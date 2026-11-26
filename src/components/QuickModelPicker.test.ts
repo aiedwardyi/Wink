@@ -336,6 +336,25 @@ describe("Quick picker style", () => {
     vi.useRealTimers();
   });
 
+  it("lays the score header on the rows' own columns so it ends where the scores end", async () => {
+    await mountPicker(atHigh, [claude, codex]);
+    await act(async () => triggerBtn().click());
+    const head = quickCard()!.querySelector(".quick-models-head")!;
+    const row = quickCard()!.querySelector(".quick-model-row")!;
+    const cells = (el: Element) => [...el.children].filter((child) => child.getAttribute("role") !== "tooltip");
+    const metaCells = (el: Element) => [...el.querySelector(".quick-model-meta")!.children].map((child) => child.classList[0]);
+    expect(cells(head)).toHaveLength(cells(row).length);
+    expect(cells(head).slice(1).map((child) => child.className)).toEqual(cells(row).slice(1).map((child) => child.className));
+    expect(metaCells(head)).toEqual(metaCells(row));
+    expect(head.querySelector(".quick-model-meta > .quick-model-score")?.hasAttribute("data-quick-score-head")).toBe(true);
+    const sheet = readFileSync(join(here, "QuickModelPicker.css"), "utf8");
+    const shared = sheet.match(/^\.quick-models-head, \.quick-model-row \{([^}]*)\}/m)?.[1] ?? "";
+    for (const prop of ["display: grid", "grid-template-columns", "gap", "padding", "border"]) expect(shared).toContain(prop);
+    for (const rule of sheet.matchAll(/^(\.quick-models-head|\.quick-model-row) \{([^}]*)\}/gm)) {
+      expect(rule[2]).not.toMatch(/\b(display|grid-template-columns|gap|padding|border):/);
+    }
+  });
+
   it.each([
     ["claude", ["low", "medium", "high", "xhigh", "max"]],
     ["muse", ["minimal", "low", "medium", "high", "xhigh", "max"]],

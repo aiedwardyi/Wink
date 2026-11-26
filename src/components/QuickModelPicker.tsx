@@ -560,19 +560,23 @@ export function QuickModelPicker({
       <div className="quick-models-scroll">
         {viewedRow && (
           <div className="quick-models-head">
-            <span
-              className="quick-score-head"
-              data-quick-score-head=""
-              title={INTEL_SOURCE}
-              onPointerDown={holdScoreTip}
-              onPointerUp={dropScoreHold}
-              onPointerCancel={dropScoreHold}
-              onPointerLeave={dropScoreHold}
-              onContextMenu={(event) => event.preventDefault()}
-            >
-              {t("modelIndex.index.intelligence")}
+            <span aria-hidden="true" />
+            <span className="quick-model-meta">
+              <span
+                className="quick-model-score quick-score-head"
+                data-quick-score-head=""
+                title={INTEL_SOURCE}
+                onPointerDown={holdScoreTip}
+                onPointerUp={dropScoreHold}
+                onPointerCancel={dropScoreHold}
+                onPointerLeave={dropScoreHold}
+                onContextMenu={(event) => event.preventDefault()}
+              >
+                {t("modelIndex.index.intelligence")}
+              </span>
+              <span aria-hidden="true" className="quick-model-tier" />
             </span>
-            <span aria-hidden="true" className="quick-model-tier" />
+            <span aria-hidden="true" className="quick-model-check" />
             {scoreTip && <span role="tooltip" data-quick-score-tip="" className="quick-score-tip">{INTEL_SOURCE}</span>}
           </div>
         )}
