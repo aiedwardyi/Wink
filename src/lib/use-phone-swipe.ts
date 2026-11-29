@@ -396,7 +396,7 @@ export function useDrawerSwipe(open: boolean, side: SidebarSide, close: () => vo
   return shell;
 }
 
-type SheetDrag = { x: number; y: number; lastY: number; lastT: number; velocity: number; pulling: boolean };
+type SheetDrag = { x: number; y: number; lastY: number; lastT: number; velocity: number; pulling: boolean; from: number };
 
 /** Puts a sheet a swipe moved back at rest at once. */
 export function clearSheetMotion(sheet: HTMLElement | null | undefined): void {
@@ -438,11 +438,14 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       sheet.style.translate = to ? `0 ${to}px` : "0 0";
       springTimer = setTimeout(done, SWIPE_MOTION_MS);
     };
+    const letGo = () => {
+      if (sheet.style.translate) spring(0, clear);
+    };
     const onStart = (e: TouchEvent) => {
       const up = upward.current;
       if (leaving) return;
       // a second finger lets go of the drag, so the sheet springs home as a release would take it
-      if (drag?.pulling && e.touches.length > 1) spring(0, clear);
+      if (drag && e.touches.length > 1) letGo();
       drag = null;
       const touch = e.touches[0];
       if (e.touches.length !== 1 || !touch || !(e.target instanceof Element)) return;
@@ -455,7 +458,8 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       clearTimeout(springTimer);
       clear();
       if (caught) move(caught);
-      drag = { x: touch.clientX, y: touch.clientY - caught, lastY: touch.clientY, lastT: e.timeStamp, velocity: 0, pulling: caught !== 0 };
+      // a caught card drags only once the finger moves, so a tap on it still clicks
+      drag = { x: touch.clientX, y: touch.clientY, lastY: touch.clientY, lastT: e.timeStamp, velocity: 0, pulling: false, from: caught };
     };
     const onMove = (e: TouchEvent) => {
       const up = upward.current;
@@ -465,8 +469,9 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       const dy = touch.clientY - drag.y;
       if (!drag.pulling) {
         const axis = lockAxis(dx, dy);
-        if (axis === "x" || (axis === "y" && (up ? dy > 0 : dy < 0))) {
+        if (axis === "x" || (axis === "y" && !drag.from && (up ? dy > 0 : dy < 0))) {
           drag = null;
+          letGo();
           return;
         }
         drag.pulling = axis === "y";
@@ -477,20 +482,27 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       if (dt > 0) drag.velocity = (touch.clientY - drag.lastY) / dt;
       drag.lastY = touch.clientY;
       drag.lastT = e.timeStamp;
-      if (!reducedMotion()) move(up ? Math.min(0, dy) : Math.max(0, dy));
+      const at = drag.from + dy;
+      if (!reducedMotion()) move(up ? Math.min(0, at) : Math.max(0, at));
     };
     const finish = (commit: boolean, e: TouchEvent) => {
       const up = upward.current;
       const done = drag;
       drag = null;
-      if (!done?.pulling) return;
+      if (!done) return;
+      if (!done.pulling) {
+        letGo();
+        return;
+      }
       // cancelling the touchend is what keeps a drag from ending in a click
       if (e.cancelable) e.preventDefault();
       // a finger that stopped before lifting is no flick
       const velocity = e.timeStamp - done.lastT > FLICK_STILL_MS ? 0 : done.velocity;
       const sign = up ? -1 : 1;
-      const closes = commit && sheetSwipeCloses(sign * (done.lastY - done.y), sign * velocity, sheet.offsetHeight);
+      const pulled = done.from + done.lastY - done.y;
+      const closes = commit && sheetSwipeCloses(sign * pulled, sign * velocity, sheet.offsetHeight);
       if (reducedMotion()) {
+        clear();
         if (closes) latest.current();
         return;
       }
@@ -503,7 +515,6 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       // the close is the one of the card swiped, though another may take its place meanwhile
       const shut = latest.current;
       leaving = true;
-      const pulled = done.lastY - done.y;
       const at = up ? Math.min(0, pulled) : Math.max(0, pulled);
       const rect = sheet.getBoundingClientRect();
       spring(up ? at - rect.bottom : at + window.innerHeight - rect.top, () => {
@@ -523,6 +534,8 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       sheet.removeEventListener("touchend", onEnd);
       sheet.removeEventListener("touchcancel", onCancel);
       clearTimeout(springTimer);
+      // a finger still down when the swipe turns off (a turn out of the phone layout) gets no touchend
+      if (drag) clear();
     };
   }, [sheetRef, open, stays]);
 }

@@ -717,6 +717,17 @@ describe("pinned ask_user question", () => {
     expect(calls).toEqual([]);
   });
 
+  it("folds the gap under the row and the card with them, so the row never jumps as they cross", async () => {
+    screen(true);
+    await mount({ bot: bot([question]) });
+    await shrink();
+    await pull(row()!, -200);
+    const folds = [row()!, card()!].map((each) => each.closest("[data-fold]")!);
+    expect(folds.map((fold) => fold.getAttribute("data-fold"))).toEqual(["closing", "opening"]);
+    expect(folds.map((fold) => fold.className)).toEqual(["", ""]);
+    expect([row()!, card()!].map((each) => each.classList.contains("mb-2"))).toEqual([true, true]);
+  });
+
   it.each(["card", "row"] as const)("rides the finger and springs back from a short slow pull across the %s on a phone, still as it was", async (form) => {
     screen(true);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
