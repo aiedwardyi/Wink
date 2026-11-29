@@ -239,12 +239,21 @@ describe("turn leftovers", () => {
     expect(next).toContain(`- A2 open unchecked ${DAY}: Where are the keyboard shortcuts documented?`);
     expect(asksNudge(saved.asks.map((item) => ({ ...item, shown: 6 })), 7, "ok")).toBe("");
     // a fresh engine's full list marks an open promise unchecked and says to close it by ID, not redo it
-    expect(asksBlock(saved.asks, 6)).toContain("close each by ID or set it building with the job's ref through update_task_state; never start one twice.");
+    expect(asksBlock(saved.asks, 6)).toContain("close each by ID, set it building with the job's ref, or leave it open if the user put it off, through update_task_state; never start one twice.");
     expect(asksBlock([{ ...saved.asks[0]!, status: "building", ref: "PID 4128" }], 6)).toContain(`- A1 building promise ${DAY}: I'll update the picker labels. (PID 4128)`);
     // a carried question alone gets the same check on a fresh engine's full list
     const invoice = fileLeftovers(undefined, [{ ask: "Could you email the invoice?" }], 5)!.asks;
     expect(asksBlock(invoice, 6)).toContain("An unchecked row may be done or running already: check the transcript, files and running processes first");
     expect(asksBlock(invoice, 6)).toContain(`- A1 open unchecked ${DAY}: Could you email the invoice?`);
+  });
+
+  it("tells the next reply to give what is still owed now and leave open what the user put off, never decline it", () => {
+    const later = fileLeftovers(undefined, [promise("I'll leave the tag count for later, as you asked.")], 5)!.asks;
+    for (const text of [asksNudge(later, 6, "Which word do G, O, D make reversed?"), asksBlock(later, 6)]) {
+      expect(text).toContain("give or do in this reply what is still owed now");
+      expect(text).toContain("leave it open if the user put it off");
+      expect(text).not.toMatch(/declin/);
+    }
   });
 
   it("keeps a long question's mark and never nags a question or promise to be built", () => {
