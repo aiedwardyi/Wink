@@ -62,7 +62,7 @@ export const isOpenAsk = (ask: TaskAsk): boolean => ask.status !== "done" && ask
 const isQuestion = (ask: TaskAsk) => ask.kind === "question";
 const isPromise = (ask: TaskAsk) => ask.kind === "promise";
 // what Wink filed from a turn's words is unchecked: only an engine that looked closes it, by ID
-const CHECK = "check the transcript, files and running processes first, then close each by ID or set it building with the job's ref through update_task_state; never start one twice.";
+const CHECK = "check the transcript, files and running processes first; give or do in this reply what is still owed now, then close each by ID, set it building with the job's ref, or leave it open if the user put it off, through update_task_state; never start one twice.";
 const QUESTION_MARK = /[?？]$/;
 const isParked = (ask: TaskAsk, now: number) => isOpenAsk(ask) && ask.until !== undefined && ask.until > now;
 // a skipped question waits for a natural pause, so it never nags an ordinary turn

@@ -26,6 +26,7 @@ let child: ChildProcess;
 let home: string;
 let prompts: string;
 let dump: string;
+let holds: string;
 let stderr = "";
 
 type Body = { text: string } | { modelSelection: { instanceId: string; model: string } };
@@ -48,7 +49,7 @@ const waitFor = async (predicate: () => Promise<boolean>, what: string) => {
 const sent = () => existsSync(prompts) ? readFileSync(prompts, "utf8").split("\n").filter(Boolean).map((line) => z.object({ text: z.string() }).parse(JSON.parse(line)).text) : [];
 const asks = (threadId: string) => readTaskResumePacket(threadId, { dir: join(home, ".orbit", "task-state") })?.asks ?? [];
 /** What the engine's update_task_state call does, with the token its turn was handed. */
-const updateAsks = async (botId: string, threadId: string, updates: { id: string; status: string; ref?: string }[]) => {
+const updateAsks = async (botId: string, threadId: string, updates: { id?: string; ask?: string; status: string; ref?: string }[]) => {
   const token = JSON.parse(readFileSync(dump, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
   const res = await globalThis.fetch(`${BASE}/api/internal/task-state`, {
     method: "POST",
@@ -89,6 +90,8 @@ beforeAll(async () => {
   writeFileSync(join(home, ".orbit", "about-you", "declined"), "");
   prompts = join(home, "claude-prompts.ndjson");
   dump = join(home, "claude-dump.json");
+  holds = join(home, "holds");
+  mkdirSync(holds);
   const leave = join(home, "claude-leave.json");
   const result = (id: string) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: "notes" }] }] } });
   // a promise, a call, then a last line that finished nothing
@@ -115,6 +118,7 @@ beforeAll(async () => {
       // a promise in hidden notes and a question a steer talked over, then another engine that answers and finishes both
       codexLeave: codex({ FAKE_CODEX_MODE: "steer", FAKE_CODEX_COMMENTARY: JSON.stringify([{ text: "I'll update the picker labels.", phase: "commentary" }]), FAKE_CODEX_MESSAGES: JSON.stringify([{ text: "Blue.", phase: "final_answer" }]) }),
       claude: claude({ FAKE_CLAUDE_DUMP: dump }),
+      claudeHold: claude({ FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_HOLD_DIR: holds }),
       claudeDone: claude({ FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_REPLY_FIXTURE: join(home, "claude-done.json") }),
       claudeLeave: claude({ FAKE_CLAUDE_REPLY_FIXTURE: leave }),
       claudeExport: claude({ FAKE_CLAUDE_REPLY_FIXTURE: join(home, "claude-export.json") }),
@@ -141,7 +145,7 @@ beforeAll(async () => {
   await waitFor(async () => Boolean((await globalThis.fetch(`${BASE}/api/health`).catch(() => null))?.ok), "the server");
   await waitFor(async () => {
     const instances = (await api("GET", "/api/instances")).body.instances;
-    return ["codex", "codexPlain", "codexCap", "codexLogs", "codexLeave", "claude", "claudeDone", "claudeLeave", "claudeExport", "claudeRunning"].every((id) => instances.find((row: any) => row.instanceId === id)?.snapshot.state === "available");
+    return ["codex", "codexPlain", "codexCap", "codexLogs", "codexLeave", "claude", "claudeHold", "claudeDone", "claudeLeave", "claudeExport", "claudeRunning"].every((id) => instances.find((row: any) => row.instanceId === id)?.snapshot.state === "available");
   }, "the engines");
 }, 60_000);
 
@@ -286,6 +290,21 @@ it("files a question asked right before a switch once and keeps its check on eve
   expect(asks(threadId)).toMatchObject([{ id: "A1", ask: "Could you write ready.txt?", status: "open" }]);
   await updateAsks(id, threadId, [{ id: "A1", status: "done" }]);
   expect(await switched(id, "thanks")).not.toContain(ASKS_LIST);
+}, 90_000);
+
+it("files no copy of the questions an engine filed in its own words before a switch (switch-310 duplicates)", async () => {
+  const { id, threadId } = await bot("claudeHold", "claude-fake");
+  rmSync(dump, { force: true });
+  await claudeTurn(id, "hello");
+  const text = "hold:filed How many labels are there? How many tags are there?";
+  expect((await api("POST", `/api/bots/${id}/messages`, { text })).status).toBe(202);
+  await waitFor(async () => sent().some((prompt) => prompt.includes(text)), "the held turn");
+  await updateAsks(id, threadId, [{ ask: "Label count", status: "done" }, { ask: "Tag count, later", status: "open" }]);
+  writeFileSync(join(holds, "filed"), "");
+  await waitFor(async () => (await getBot(id)).busy === false, "the held turn to settle");
+  const input = await switched(id, "Which word do G, O, D make reversed?");
+  expect(asks(threadId).map((ask) => ask.ask)).toEqual(["Label count", "Tag count, later"]);
+  expect(input).not.toMatch(/^- A\d+ open unchecked .*\?$/m);
 }, 90_000);
 
 it("files nothing for questions the engine that took them answered: no row, no check, and a status question lists none", async () => {

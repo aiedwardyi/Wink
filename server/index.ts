@@ -317,7 +317,7 @@ import { TurnWatchdog } from "./turn-watchdog.ts";
 import { foldContinuationStart, joinRunningTurn } from "./continuation-turn.ts";
 import "./pending-model.ts";
 import { botClears, groupClears } from "./wire-clears.ts";
-import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
+import { answeredRows, heldForSwitch, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
 import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./turn-reply.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { updateBridgeResponse, updateStateFromMessage } from "./update-proxy.ts";
@@ -3068,8 +3068,9 @@ const heldQuestions = new Map<string, Leftover[]>();
 
 // what a turn said it would do or skipped rides to the next reply on any engine, unchecked; only an engine closes it, by ID
 function fileTurnLeftovers(threadId: string, rows: readonly Message[]): void {
-  const found = turnLeftovers([...answeredRows(rows[0], (id) => store.row(threadId, id)), ...rows]);
-  const held = found.filter((item) => item.held);
+  const turn = [...answeredRows(rows[0], (id) => store.row(threadId, id)), ...rows];
+  const found = turnLeftovers(turn);
+  const held = heldForSwitch(found.filter((item) => item.held), taskPacketForWrite(threadId)?.asks, turn[0]?.at ?? 0);
   const left = found.filter((item) => !item.held);
   if (held.length) heldQuestions.set(threadId, held);
   else heldQuestions.delete(threadId);
