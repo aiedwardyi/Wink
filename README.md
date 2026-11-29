@@ -109,11 +109,15 @@ One run on one Windows PC per row. Method, date, machine and source for each are
 
 ## Quickstart
 
-1. Install at least one [engine CLI](#engines) and sign in once.
-2. Download **[Wink-setup.exe](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe)** and run it (Windows 10 / 11, x64).
-3. Wink finds the engines on this PC. Create a bot, give it a job, and message it like anyone else.
+1. Download **[Wink-setup.exe](https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe)** and run it (Windows 10 / 11, x64).
+2. In **Connect an Engine**, install Claude or Codex in one click and sign in with your account. Wink finds the [engines](#engines) on this PC.
+3. Create a bot, give it a job, and message it like anyone else.
 
-The installer isn't code-signed yet, so SmartScreen may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
+Workers also need [Git for Windows](https://gitforwindows.org). Wink won't prompt you for it, so install it yourself.
+
+The installer isn't code-signed yet. If Edge says it "isn't commonly downloaded", click **...** on that download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.
+
+On a work PC, IT policy may block it. Use a personal PC.
 
 ## Engines
 
@@ -125,17 +129,21 @@ The installer isn't code-signed yet, so SmartScreen may say "Windows protected y
 | Grok | `grok` | `grok login` |
 | Muse | `muse` | `muse login` |
 
-Install on Windows (PowerShell):
+Installed from Wink? Sign in there too: **Settings > Connections**. The commands above are for your own terminal.
+
+To install by hand instead (Windows PowerShell):
 
 ```powershell
 irm https://claude.ai/install.ps1 | iex                  # Claude Code
-npm install -g @openai/codex                             # Codex (needs Node.js)
+irm https://chatgpt.com/codex/install.ps1 | iex          # Codex
 irm https://antigravity.google/cli/install.ps1 | iex     # Gemini (Antigravity)
 irm https://x.ai/cli/install.ps1 | iex                   # Grok
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://api.meta.ai/muse-launcher.ps1 | iex"   # Muse
 ```
 
 Engine logins stay in each CLI's own store. Wink drives the CLI with the session you already have. Add engines later in **Settings > Connections**. Muse runs natively and falls back to WSL.
+
+Claude's installer may say `.local\bin` is not in your PATH. Wink works without it. To run `claude` in your own terminal, add that folder to PATH and open a new window.
 
 ## Trust and security
 
@@ -205,7 +213,7 @@ Report vulnerabilities through [SECURITY.md](SECURITY.md).
 ## Requirements
 
 - Windows 10 or 11, x64
-- At least one engine CLI with an active login
+- At least one engine signed in (Wink can install Claude or Codex for you)
 - [Git for Windows](https://gitforwindows.org) on the PATH, for workers
 - Optional: [Tailscale](https://tailscale.com) on the PC and phone, for phone access (the free plan works)
 - To build: Node.js 24+ and pnpm 10.33
@@ -239,10 +247,10 @@ pnpm package:win    # installer in release/
 ## Troubleshooting
 
 <details>
-<summary>SmartScreen, missing engines, worker reports, phone link, updates</summary>
+<summary>Download warning, missing engines, worker reports, phone link, updates</summary>
 
-**SmartScreen blocks the installer**
-The installer isn't code-signed yet. Choose **More info**, then **Run anyway**.
+**Edge blocks the download**
+Click **...** on the download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.
 
 **An engine shows as missing**
 Install its CLI, run its sign-in command once in a terminal, then check **Settings > Connections**.
