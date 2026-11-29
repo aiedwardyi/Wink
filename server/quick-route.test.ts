@@ -311,4 +311,10 @@ describe("nominate", () => {
     for (let rep = 0; rep < reps; rep++) for (const text of texts) nominate(text);
     expect(Number(process.hrtime.bigint() - started) / 1000 / (reps * texts.length)).toBeLessThan(10);
   });
+
+  it.each(["you are", "u r"])("answers in linear time on a long run of %s", (word) => {
+    const started = process.hrtime.bigint();
+    nominate(`hey ${`${word} `.repeat(24)}working?`);
+    expect(Number(process.hrtime.bigint() - started) / 1e6).toBeLessThan(50);
+  });
 });
