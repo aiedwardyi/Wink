@@ -312,6 +312,27 @@ winOnly("resolveCli (Windows)", () => {
     }
   });
 
+  it("finds Git installed after launch once the engines re-probe", () => {
+    const previous = { PATH: process.env.PATH, ProgramFiles: process.env.ProgramFiles };
+    const programFiles = mkdtempSync(join(tmpdir(), "omb-programfiles-"));
+    try {
+      process.env.PATH = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+      process.env.ProgramFiles = programFiles;
+      resetPathCacheForTests();
+      expect(paths.findCliCandidates("git")).toEqual([]);
+      mkdirSync(join(programFiles, "Git", "cmd"), { recursive: true });
+      writeFileSync(join(programFiles, "Git", "cmd", "git.exe"), "MZ-not-really");
+      resetPathCache();
+      expect(paths.findCliCandidates("git").map((file) => file.toLowerCase())).toEqual([join(programFiles, "Git", "cmd", "git.exe").toLowerCase()]);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(programFiles, { recursive: true, force: true });
+    }
+  });
+
   it("prefers the PATHEXT hit over the extensionless sibling npm installs beside it", () => {
     shimWith("ombfake.cmd", EXE_SHIM, "ombfake.exe", "MZ-not-really");
     writeFileSync(join(dir, "ombfake"), "#!/bin/sh\n# the POSIX shim — unrunnable here\n");

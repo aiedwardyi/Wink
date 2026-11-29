@@ -17,6 +17,34 @@ describe("install PATH refresh", () => {
   });
 });
 
+describe("install Git step", () => {
+  const claude = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login" };
+  const where = (hasGit) => ({ pathEnv: "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe") });
+  const opened = async (install, hasGit) => {
+    const fake = launcher(["spawn"]);
+    expect(await openInstallTerminal(install, "win32", fake.run, where(hasGit))).toBe(true);
+    return Buffer.from(fake.calls[0].args.at(-1), "base64").toString("utf16le");
+  };
+
+  it.each([["claudeAgent"], ["codex"]])("installs Git with %s only when git is not on PATH", async (driverKind) => {
+    expect(await opened({ ...claude, driverKind }, false)).toContain("winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements");
+    expect(await opened({ ...claude, driverKind }, true)).not.toContain("Git.Git");
+  });
+
+  it("leaves engines that never touch a repo without the Git step", async () => {
+    expect(await opened({ ...claude, driverKind: "grokAgent" }, false)).not.toContain("Git.Git");
+  });
+
+  it("installs Git before the engine, refreshes PATH after it, and keeps going when it fails", () => {
+    const lines = buildInstallScript({ ...claude, needsGit: true }, "win32").split("\n");
+    const winget = lines.findIndex((line) => line.includes("Git.Git"));
+    expect(lines[winget - 1]).toBe("if (-not (Get-Command git -ErrorAction SilentlyContinue)) {");
+    expect(lines[winget + 1]).toBe(`if (-not $git) { Write-Host "Git didn't install. Install Git from https://git-scm.com/download/win, then try again in Wink." }`);
+    expect(lines[winget + 2]).toMatch(/^\$env:Path=.*GetEnvironmentVariable\('Path', 'Machine'\)/);
+    expect(winget).toBeLessThan(lines.findIndex((line) => line.includes("-EncodedCommand")));
+  });
+});
+
 function launcher(outcomes) {
   const calls = [];
   const run = (executable, args, options) => {

@@ -69,6 +69,7 @@ export function windowsKnownDirs(): string[] {
     join(process.env.SystemRoot ?? "C:\\Windows", "System32"),
     join(appData, "npm"), // npm -g shims: claude, codex
     join(process.env.ProgramFiles ?? "C:\\Program Files", "nodejs"), // Node installer: runs those shims
+    join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd"), // Git for Windows (winget Git.Git)
     join(localAppData, "Programs", "muse"), // Meta Muse native launcher
     join(localAppData, "Programs", "OpenAI", "Codex", "bin"), // Codex standalone installer
     join(home, ".grok", "bin"), // x.ai installer
