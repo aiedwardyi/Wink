@@ -473,7 +473,8 @@ describe("ChatView worker rows", () => {
       expect(entry.textContent).not.toContain("WORK");
       await act(async () => entry.click());
       expect(onOpen).toHaveBeenCalledWith(liveDone);
-      expect(workerList()).toBeNull();
+      // on desktop the pane stays: the opened worker shows in its Terminal tab
+      expect(workerList()).not.toBeNull();
     } finally {
       await unmount();
     }
