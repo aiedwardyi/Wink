@@ -1237,7 +1237,7 @@ export function planSummaryGrace(input: {
     if (cursor === undefined || !seed || seed.instanceId !== instanceId || seed.cursor !== cursor) return { safe: false, reason: "unseeded" };
     if (grace.deferredRecycle) {
       if (!prompt || /<attached-image\b/.test(grace.requestText)) return { safe: false, reason: "unknown-headroom" };
-      if (prompt.last + graceRequestTokens(input) > Math.min(grace.nativeAt, prompt.contextWindow)) return { safe: false, reason: "headroom" };
+      if (prompt.last + graceRequestTokens(input) > contextBudget(Math.min(grace.nativeAt, prompt.contextWindow))) return { safe: false, reason: "headroom" };
     }
     return { safe: true, budgetTokens: plan.budgetTokens };
   }

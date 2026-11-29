@@ -232,13 +232,17 @@ describe("a recycle send with a summary build running", () => {
   });
 
   it.each([
-    ["sends on the old native session when the request fits before its compact point", 1_000, 0],
-    ["keeps the wait when the request would pass the native compact point", 143_044, 60_000],
-  ] as const)("%s", async (_name, chars, waitedMs) => {
+    ["sends on the old native session under half its compact point", 280_000, 1_000, 0],
+    ["sends on the old native session just under half its compact point", 482_480, 3_000, 0],
+    ["keeps the wait just over half the native compact point", 482_481, 3_000, 60_000],
+    ["keeps the wait on a nearly full native session with a short request", 965_000, 44, 60_000],
+    ["keeps the wait on a nearly full native session that still fits the request", 965_000, 1_000, 60_000],
+    ["keeps the wait when the request would pass the native compact point", 965_000, 143_044, 60_000],
+  ] as const)("%s", async (_name, last, chars, waitedMs) => {
     const thread = chat();
     try {
       await thread.building();
-      const turn = await thread.send({ native: { last: 965_000, request: "x".repeat(chars) } });
+      const turn = await thread.send({ native: { last, request: "x".repeat(chars) } });
       expect(turn.dispatchedAtOnce).toBe(waitedMs === 0);
       expect(turn.summaryWaitMs).toBe(waitedMs);
       expect(turn.recycled).toBe(waitedMs > 0);
@@ -252,7 +256,7 @@ describe("a recycle send with a summary build running", () => {
     const thread = chat();
     try {
       await thread.building();
-      const turn = await thread.send({ native: { last: 965_000, request: "next request" } });
+      const turn = await thread.send({ native: { last: 480_000, request: "next request" } });
       expect(turn.recycleDeferred).toBe(true);
       const { grace } = turn.graceInputs;
       expect(planSummaryGrace({ ...turn.graceInputs, grace: { ...grace, requestText: "next request" } }).safe).toBe(true);
