@@ -3,9 +3,11 @@
 import { Check, CircleHelp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { cn } from "@/lib/cn";
-import { useI18n } from "@/lib/i18n";
-import { ANSWERED_IN_CHAT, askUserStatus, takesAnswer } from "@/lib/open-question";
+import { useI18n, type MessageKey } from "@/lib/i18n";
+import { ANSWERED_IN_CHAT, askUserStatus, takesAnswer, type AskUserStatus } from "@/lib/open-question";
 import { AskChoices } from "./PendingQuestion";
+
+const CLOSED_KEY = { superseded: "ask.superseded", askedAgain: "ask.askedAgain", replaced: "ask.askedAgain", withdrawn: "ask.withdrawn" } satisfies Record<Exclude<AskUserStatus["state"], "waiting" | "answered" | "dismissed">, MessageKey>;
 
 export function AskUserRecord({
   message,
@@ -52,7 +54,7 @@ export function AskUserRecord({
           </>
         ) : status.state !== "waiting" ? (
           <>
-            <X size={14} className="shrink-0" /> {t(status.state === "superseded" ? "ask.superseded" : status.state === "withdrawn" ? "ask.withdrawn" : "ask.askedAgain")}
+            <X size={14} className="shrink-0" /> {t(CLOSED_KEY[status.state])}
           </>
         ) : (
           <>

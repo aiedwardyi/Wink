@@ -80,8 +80,8 @@ describe("a card its asker retired", () => {
     const tap = said(answerText([old, next], old, "Later"));
     expect(askStates([old, next, tap]).get(old)).toMatchObject({ state: "answered", reply: "Later" });
     expect(askStates([old, next, tap]).get(next)).toEqual({ state: "waiting" });
-    const withdrawn = card("Rebase first?", { withdrawn: true });
-    expect(askStates([withdrawn, said(answerText([withdrawn], withdrawn, "Now"))]).get(withdrawn)).toMatchObject({ state: "answered", reply: "Now" });
+    const withdrawn = { ...card("Rebase first?", { withdrawn: "w1" }), id: "w1" };
+    expect(askStates([withdrawn, { ...said(answerText([withdrawn], withdrawn, "Now")), answersCard: "w1" }]).get(withdrawn)).toMatchObject({ state: "answered", reply: "Now" });
   });
 
   it("never closes a card with choices the person typed past", () => {
@@ -89,5 +89,26 @@ describe("a card its asker retired", () => {
     expect(askStates([old, said("also fix the picker")]).get(old)).toEqual({ state: "waiting" });
     const next = card("Which region?");
     expect(askStates([old, next, said("also fix the picker")]).get(old)).toEqual({ state: "waiting" });
+  });
+
+  it("never hands a line it held to an older question once withdrawn", () => {
+    const name = { role: "bot", kind: "options", card: { askUser: true as const, subtitle: "What should we call it?", staysOpen: true as const } };
+    const held = { id: "u1", ...said("hm") };
+    const pick = { ...card("Release now?", { withdrawn: "u1" }), id: "c2" };
+    const states = askStates([name, pick, held]);
+    expect(states.get(name)).toEqual({ state: "waiting" });
+    expect(states.get(pick)).toEqual({ state: "withdrawn" });
+    expect(askStates([name, pick, held, said("Orbit")]).get(name)).toMatchObject({ state: "answered", reply: "Orbit" });
+  });
+
+  it("never takes a typed choice word, only a tap", () => {
+    const withdrawn = { ...card("Rebase first?", { withdrawn: "w1" }), id: "w1" };
+    expect(askStates([withdrawn, said("Now")]).get(withdrawn)).toEqual({ state: "withdrawn" });
+    const old = card("Release now? 8 fixes");
+    const next = { ...card("Release now? 14 fixes", { replaces: "Release now? 8 fixes", withdrawn: "n1" }), id: "n1" };
+    const states = askStates([old, next, said("Later")]);
+    expect(states.get(old)).toEqual({ state: "replaced" });
+    expect(states.get(next)).toEqual({ state: "withdrawn" });
+    expect(askStates([withdrawn, { ...said("Now"), answersCard: "w1" }]).get(withdrawn)).toMatchObject({ state: "answered", reply: "Now" });
   });
 });

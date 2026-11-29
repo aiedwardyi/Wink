@@ -29,8 +29,8 @@ export interface OptionCardData {
   replyId?: string;
   /** an ask_user card: the asker's older question it re-asks, which then reads asked again */
   replaces?: string;
-  /** an ask_user card its asker withdrew; a tap still answers it */
-  withdrawn?: true;
+  /** an ask_user card its asker withdrew: the path's newest row then, so lines up to it still read as sent while it waited; a tap still answers it */
+  withdrawn?: string;
   /** permission asks: the tool being requested (drives the approval box) */
   tool?: string;
   /** why auto mode stopped to ask anyway */

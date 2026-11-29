@@ -53,7 +53,7 @@ describe("AskUserRecord", () => {
     expect(replaced).toContain("Asked again below");
     expect(replaced).toContain(">Staging</button>");
     expect(replaced).toContain("opacity-70");
-    const withdrawn = ask("q1", { staysOpen: true, withdrawn: true });
+    const withdrawn = ask("q1", { staysOpen: true, withdrawn: "q1" });
     const markup = renderToStaticMarkup(createElement(AskUserRecord, { message: withdrawn, transcript: [withdrawn], askerName: "Ada", onPick: () => {} }));
     expect(markup).toContain("Withdrawn<");
     expect(markup).toContain(">Staging</button>");

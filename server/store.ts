@@ -98,8 +98,8 @@ export interface OptionCardData {
   answeredBy?: string;
   /** an ask_user card: the asker's older question it re-asks, which then reads asked again */
   replaces?: string;
-  /** an ask_user card its asker withdrew; a tap still answers it */
-  withdrawn?: true;
+  /** an ask_user card its asker withdrew: the path's newest row then, so lines up to it still read as sent while it waited; a tap still answers it */
+  withdrawn?: string;
   /** permission cards: the tool being requested, so the card can show what
    * is actually being asked and offer "always allow this tool". */
   tool?: string;

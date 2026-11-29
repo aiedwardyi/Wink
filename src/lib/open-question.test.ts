@@ -231,7 +231,7 @@ describe("a question its asker retired", () => {
     const newer = ask("r2", { staysOpen: true, subtitle: "Release now? 14 fixes", replaces: "Release now? 8 fixes" });
     expect(needsYou([older, newer]).questions).toEqual([newer]);
     expect(canAnswerCard([older, newer], "r1")).toBe(true);
-    const withdrawn = ask("r3", { staysOpen: true, withdrawn: true });
+    const withdrawn = ask("r3", { staysOpen: true, withdrawn: "r3" });
     expect(chatNeedsYou([withdrawn])).toBe(false);
     expect(canAnswerCard([withdrawn], "r3")).toBe(true);
     expect(canAnswerCard([ask("r4", { staysOpen: true, dismissed: true })], "r4")).toBe(false);

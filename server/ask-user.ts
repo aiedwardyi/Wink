@@ -113,7 +113,7 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     }
     let closed = deps.cancelHeld(from.id, request.fromThreadId, question);
     for (const [message, by] of closing) {
-      const card = by ? { ...message.card!, answered: ANSWERED_IN_CHAT, answeredBy: by.id } : { ...message.card!, withdrawn: true as const };
+      const card = by ? { ...message.card!, answered: ANSWERED_IN_CHAT, answeredBy: by.id } : { ...message.card!, withdrawn: path.at(-1)!.id };
       closed = Boolean(deps.patchMessage(request.fromThreadId, message.id, { card })) || closed;
     }
     return { status: 200, body: closed || !settled ? { closed } : { closed, settled } };
@@ -270,8 +270,13 @@ export function watchSkippedQuestions(
     if (store.importingSync) return;
     if (change.type === "message" && !change.imported && isAskUserCard(change.message)) {
       const path = store.activePath(change.threadId);
-      const card = skippedQuestion(path.at(-1)?.id === change.message.id ? path.slice(0, -1) : path, change.message)?.card;
+      const before = path.at(-1)?.id === change.message.id ? path.slice(0, -1) : path;
+      const replaces = change.message.card!.replaces;
+      const replaced = replaces ? [...askStates(before, before.length, change.message)].find(([card, state]) => state.state === "replaced" && card.card!.subtitle.trim() === replaces)?.[0] : undefined;
+      const skipped = skippedQuestion(before, change.message);
+      const card = skipped === replaced ? undefined : skipped?.card;
       if (card) update(change.threadId, (book) => addQuestionAsk(book, card.subtitle, card.options, now()));
+      if (replaced) update(change.threadId, (book) => answered(book, answerQuestionAsk(book?.asks, replaced.card!.subtitle, replaced.at, now())));
     } else if (change.type === "message" && !change.imported && isSentByPerson(change.message)) {
       // a typed answer leaves no patch; only a thread with a filed question pays for the walk
       update(change.threadId, (book) => {
@@ -283,7 +288,7 @@ export function watchSkippedQuestions(
         }
         return null;
       });
-    } else if (change.type === "message.patch" && isAskUserCard(change.message) && change.message.card!.answered) {
+    } else if (change.type === "message.patch" && isAskUserCard(change.message) && (change.message.card!.answered || change.message.card!.withdrawn)) {
       // a card-typed answer can land just after its message filed the card as skipped
       const { card, at } = change.message;
       update(change.threadId, (book) => answered(book, answerQuestionAsk(book?.asks, card!.subtitle, at, now())));

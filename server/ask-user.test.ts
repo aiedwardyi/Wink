@@ -392,6 +392,29 @@ describe("skipped ask_user questions", () => {
     expect(h.asks()).toEqual([]);
   });
 
+  it("never files a question a re-worded one replaced, and takes back one filed before", () => {
+    const h = watched();
+    h.append(askCard("c1", "Release now? 8 fixes", {}, { staysOpen: true }));
+    h.append(askCard("c2", "Release now? 14 fixes", { at: 3 }, { staysOpen: true, replaces: "Release now? 8 fixes" }));
+    expect(h.asks()).toEqual([]);
+    const filedFirst = watched();
+    filedFirst.append(askCard("c1", "Release now? 8 fixes", {}, { staysOpen: true }));
+    filedFirst.append(askCard("c2", "Which region?", { at: 3 }, { staysOpen: true }));
+    expect(filedFirst.asks()).toEqual([filed("A1", "Release now? 8 fixes")]);
+    filedFirst.append(askCard("c3", "Release now? 14 fixes", { at: 4 }, { staysOpen: true, replaces: "Release now? 8 fixes" }));
+    expect(filedFirst.asks()).toEqual([filed("A2", "Which region?")]);
+  });
+
+  it("takes back a filed question its asker withdrew", () => {
+    const h = watched();
+    const card = askCard("c1", "Rebase first?", {}, { staysOpen: true });
+    h.append(card);
+    h.append(askCard("c2", "Which region?", { at: 3 }, { staysOpen: true }));
+    expect(h.asks()).toEqual([filed("A1", "Rebase first?")]);
+    h.patch({ ...card, card: { ...card.card!, withdrawn: "c2" } });
+    expect(h.asks()).toEqual([]);
+  });
+
   it("reads the transcript before the message, not with it", () => {
     expect(skippedQuestion([askCard("c1", "Ship it?")], askCard("c2", "Next?"))?.id).toBe("c1");
     expect(skippedQuestion([], askCard("c2", "Next?"))).toBeNull();
@@ -437,13 +460,13 @@ describe("retiring an older question", () => {
     const h = open(askCard("c1", "Rebase first?", {}, { staysOpen: true }));
     const res = ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Rebase first?", close: true, withdrawn: true });
     expect(res).toEqual({ status: 200, body: { closed: true } });
-    expect(h.patched).toEqual([{ messageId: "c1", card: expect.objectContaining({ withdrawn: true }) }]);
+    expect(h.patched).toEqual([{ messageId: "c1", card: expect.objectContaining({ withdrawn: "c1" }) }]);
     expect(h.patched[0].card).not.toHaveProperty("answered");
     expect(h.appended).toEqual([]);
   });
 
   it("still takes a tap on a retired card, never on a settled one", () => {
-    expect(settledAsk([askCard("c1", "Rebase first?", {}, { staysOpen: true, withdrawn: true })], "c1")).toBeNull();
+    expect(settledAsk([askCard("c1", "Rebase first?", {}, { staysOpen: true, withdrawn: "c1" })], "c1")).toBeNull();
     const replaced = [askCard("c1", "Release now? 8 fixes", {}, { staysOpen: true }), askCard("c2", "Release now? 14 fixes", {}, { staysOpen: true, replaces: "Release now? 8 fixes" })];
     expect(settledAsk(replaced, "c1")).toBeNull();
     expect(settledAsk([askCard("c1", "Rebase first?", {}, { staysOpen: true, dismissed: true })], "c1")?.id).toBe("c1");

@@ -10,7 +10,8 @@ interface Row {
   from?: { botId?: string };
   author?: { kind: string };
   call?: CallTag;
-  card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; dismissed?: boolean; replaces?: string; withdrawn?: true };
+  answersCard?: string;
+  card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; dismissed?: boolean; replaces?: string; withdrawn?: string };
 }
 
 export type AskState =
@@ -71,6 +72,16 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
   const states = new Map<T, AskState>();
   const asked: T[] = [];
   let open: T[] = [];
+  // a withdrawn card holds the lines sent while it waited, up to the row its `withdrawn` names
+  const held = new Map<T, number>();
+  const holds = (card: T, from: number) => {
+    for (let index = from + 1; index < end; index++) {
+      if (messages[index]!.id !== card.card!.withdrawn) continue;
+      held.set(card, index);
+      return true;
+    }
+    return false;
+  };
   const live = (card: T) => {
     const status = states.get(card);
     return Boolean(status && takesAnswer(status));
@@ -80,6 +91,13 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     open = open.filter((entry) => entry !== card);
   };
   for (let index = 0; index <= end; index++) {
+    for (const [card, until] of held) {
+      if (index <= until) continue;
+      held.delete(card);
+      if (states.get(card)?.state !== "waiting") continue;
+      states.set(card, { state: "withdrawn" });
+      open = open.filter((entry) => entry !== card);
+    }
     const message = index < end ? messages[index]! : then;
     if (!message) break;
     if (isAskUserCard(message)) {
@@ -95,7 +113,7 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
       asked.push(message);
       const card = message.card!;
       if (card.dismissed && !card.answered) states.set(message, { state: "dismissed" });
-      else if (card.withdrawn && !card.answered) states.set(message, { state: "withdrawn" });
+      else if (card.withdrawn && !card.answered && !holds(message, index)) states.set(message, { state: "withdrawn" });
       else {
         states.set(message, { state: "waiting" });
         open.push(message);
@@ -109,10 +127,11 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
       if (live(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
       continue;
     }
-    // a tapped choice can arrive before its answered patch
+    // a tapped choice can arrive before its answered patch; a typed one answers only a waiting card
     const latest = asked.at(-1);
     if (latest?.card!.options?.includes(text.trim())) {
-      if (live(latest)) answer(latest, text, message);
+      const tapped = message.answersCard !== undefined && message.answersCard === latest.id;
+      if (tapped ? live(latest) : states.get(latest)?.state === "waiting") answer(latest, text, message);
       continue;
     }
     const top = open.at(-1);
