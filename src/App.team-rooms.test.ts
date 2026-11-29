@@ -453,7 +453,7 @@ describe("Team rooms for the host", () => {
     await boot({ groups: [teamRoom()], route: (call) => call.path === "/api/rooms/r1/files" ? Response.json({ files: [{ id, name: "map.png", type: "image/png", bytes: 2048, at: 1, sender: "Edward" }], used: 0, capacity: 1, error: null }) : undefined });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await click(button("Show and media"));
-    await click(document.querySelector("[data-pane-tool=media]"));
+    await click(await found(() => $("[data-pane-tool=media]")));
     await vi.waitFor(() => expect($("[data-media-grid] img")?.getAttribute("src")).toBe(`/api/rooms/r1/files/${id}/preview`));
     await click(button("Show and media"));
     await vi.waitFor(() => expect($("[data-show-media]")).toBeNull());
