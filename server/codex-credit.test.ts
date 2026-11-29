@@ -70,17 +70,17 @@ describe("OpenAI credit Codex account", () => {
     const account = credit?.codexCredit(DATA_DIR, { codex: { driver: "codex" } }, KEY)?.account;
     expect(account).toEqual({ id: "codex-credit", of: "codex", home: join(DATA_DIR, "codex-credit"), generation: 1 });
     const launch = accountLaunch(account!, "codex", ["--model", "fixture"], { OPENAI_API_KEY: "inherited-wrong", CODEX_HOME: "inherited-wrong", PATH: "fixture-path" }, true, KEY);
-    expect(launch.args).toEqual(["--model", "fixture", "-c", `sqlite_home=${JSON.stringify(join(account!.home, "state"))}`,
-      "-c", 'model_providers.openai_credit.name="OpenAI credit"', "-c", 'model_providers.openai_credit.base_url="https://api.openai.com/v1"',
-      "-c", `model_providers.openai_credit.env_key="${ENV}"`, "-c", 'model_providers.openai_credit.wire_api="responses"',
-      "-c", 'model_provider="openai_credit"', "-c", `shell_environment_policy.exclude=["${ENV}"]`]);
+    expect(launch.args).toEqual(["--model", "fixture", "-c", `sqlite_home='''${join(account!.home, "state")}'''`,
+      "-c", "model_providers.openai_credit.name='OpenAI credit'", "-c", "model_providers.openai_credit.base_url='https://api.openai.com/v1'",
+      "-c", `model_providers.openai_credit.env_key='${ENV}'`, "-c", "model_providers.openai_credit.wire_api='responses'",
+      "-c", "model_provider='openai_credit'", "-c", `shell_environment_policy.exclude=['${ENV}']`]);
     expect(launch.args.join(" ")).not.toContain(KEY);
     expect(launch.env).toEqual({ PATH: "fixture-path", CODEX_HOME: account!.home, CODEX_SQLITE_HOME: join(account!.home, "state"), [ENV]: KEY });
     expect(() => accountLaunch(account!, "codex", [], {}, true)).toThrow("OpenAI credit needs a saved OpenAI key");
   });
 
   it("keeps ChatGPT accounts on today's args even when a key is passed", () => {
-    const today = ["--model", "fixture", "-c", `sqlite_home=${JSON.stringify(join(CHATGPT.home, "state"))}`, "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"'];
+    const today = ["--model", "fixture", "-c", `sqlite_home='''${join(CHATGPT.home, "state")}'''`, "-c", "forced_login_method='chatgpt'", "-c", "model_provider='openai'"];
     for (const account of [CHATGPT, { ...CHATGPT, id: "codex-credit", generation: 0 }]) {
       const launch = accountLaunch(account, "codex", ["--model", "fixture"], {}, true, KEY);
       expect(launch.args).toEqual(today);
@@ -103,7 +103,7 @@ describe("OpenAI credit Codex account", () => {
       const launch = await f.prepare({ ...f.input, command: `$env:CODEX_HOME='${value}'; codex --model fixture 'task'` });
       if (launch?.kind !== "managed") throw new Error("Expected a managed launch");
       expect(launch).toMatchObject({ account: { id: "codex-credit", generation: 1, name: "OpenAI credit" }, clearEnv: [ENV], line: "Worker account: OpenAI credit." });
-      expect(launch.args).toEqual(expect.arrayContaining(['model_provider="openai_credit"', `model_providers.openai_credit.env_key="${ENV}"`, "--no-daemon"]));
+      expect(launch.args).toEqual(expect.arrayContaining(["model_provider='openai_credit'", `model_providers.openai_credit.env_key='${ENV}'`, "--no-daemon"]));
       expect(launch.args.join(" ")).not.toMatch(/forced_login_method|sk-proj/);
       expect(launch.environment).toMatchObject({ [ENV]: KEY, CODEX_HOME: f.home });
       expect(launch.environment.OPENAI_API_KEY).toBeUndefined();

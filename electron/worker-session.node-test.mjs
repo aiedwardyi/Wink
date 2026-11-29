@@ -12,7 +12,7 @@ import { createTerminalHost } from "./terminal-host.mjs";
 import { createTerminalBridge } from "./terminal-bridge.mjs";
 import { installOrbitMsg } from "./terminal-mailbox.mjs";
 import { managedWorkerCommand } from "./terminal-worker.mjs";
-import { claudeSessionArgs, codexSessionArgs, resumeSessionReason } from "./worker-session.mjs";
+import { claudeSessionArgs, claudeSessionSettings, codexSessionArgs, resumeSessionReason } from "./worker-session.mjs";
 
 async function fixture(t, engine = "codex", overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "session-"));
@@ -238,7 +238,8 @@ test("Claude without settings gets only the session hook", () => {
   const updated = claudeSessionArgs(args, "C:/bin");
   assert.deepEqual(updated.slice(0, -2), args);
   assert.equal(updated.at(-2), "--settings");
-  const settings = JSON.parse(updated.at(-1));
+  assert.equal(updated.at(-1), path.join("C:/bin", "claude-session.json"));
+  const settings = JSON.parse(claudeSessionSettings("C:/bin"));
   assert.deepEqual(Object.keys(settings), ["hooks"]);
   assert.deepEqual(Object.keys(settings.hooks), ["SessionStart"]);
   assert.equal(settings.hooks.SessionStart.length, 1);

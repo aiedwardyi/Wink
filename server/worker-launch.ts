@@ -14,6 +14,7 @@ import { applyCredentialAllowlist } from "./config.ts";
 import { workerSession } from "./worker-session.ts";
 import { baseAccount, resumeArgs, type WorkerResume } from "./worker-resume.ts";
 import { requireCodexPromoAccount } from "../electron/codex-promo.mjs";
+import { isWindowsQuote } from "../electron/worker-session.mjs";
 
 const ENGINES = new Map([
   ["claude", { driver: "claudeAgent", base: "claude", name: "Claude" }],
@@ -42,10 +43,10 @@ function tokens(command: string) {
       if (quote === '"' && !/["\\$`\n]/.test(next)) { token += char; started = true; continue; }
       i++;
       if (next !== "\n") { token += next; started = true; }
+    } else if (windows && quote === "'" && isWindowsQuote(char) && isWindowsQuote(command[i + 1])) {
+      token += command[++i]; started = true;
     } else if (char === "'" && quote !== '"') {
-      if (windows && quote && command[i + 1] === "'") { token += "'"; i++; }
-      else quote = quote ? "" : "'";
-      started = true;
+      quote = quote ? "" : "'"; started = true;
     } else if (char === '"' && quote !== "'") {
       quote = quote ? "" : '"'; started = true;
     } else if (char === "$" && quote !== "'") {

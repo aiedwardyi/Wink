@@ -26,6 +26,11 @@ try {
 exit 0
 `;
 
+// PowerShell reads each of these as a single quote, and a pair of them inside a single-quoted string as the second one.
+export const isWindowsQuote = (mark) => mark?.length === 1 && "'\u2018\u2019\u201a\u201b".includes(mark);
+
+export const quoteWindows = (value) => `'${value.replace(/./gsu, (mark) => isWindowsQuote(mark) ? mark + mark : mark)}'`;
+
 export function workerSessionHook(dir) {
   return `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(dir, "orbit-session.ps1").replace(/\\/g, "/")}"`;
 }
@@ -40,20 +45,24 @@ function claudeSettings(args) {
   } catch { return null; }
 }
 
+const claudeSessionHook = (dir) => ({ matcher: "startup|resume", hooks: [{ type: "command", command: workerSessionHook(dir), timeout: 15 }] });
+
+export const claudeSessionSettings = (dir) => `${JSON.stringify({ hooks: { SessionStart: [claudeSessionHook(dir)] } }, null, 2)}\n`;
+
 export function claudeSessionArgs(args, dir) {
   const existing = claudeSettings(args);
   if (!existing) return args;
-  const hook = { matcher: "startup|resume", hooks: [{ type: "command", command: workerSessionHook(dir), timeout: 15 }] };
   const { index, inline, value } = existing;
-  const settings = JSON.stringify({ ...value, hooks: { ...value.hooks, SessionStart: [...(value.hooks?.SessionStart ?? []), hook] } });
-  if (index < 0) return [...args, "--settings", settings];
+  // Windows PowerShell 5.1 strips the double quotes from an inline JSON argument, so the hook alone goes by file.
+  if (index < 0) return [...args, "--settings", path.join(dir, "claude-session.json")];
+  const settings = JSON.stringify({ ...value, hooks: { ...value.hooks, SessionStart: [...(value.hooks?.SessionStart ?? []), claudeSessionHook(dir)] } });
   args[inline ? index : index + 1] = inline ? `--settings=${settings}` : settings;
   return args;
 }
 
 export function codexSessionArgs(dir, platform) {
   // Windows PowerShell 5.1 strips embedded double quotes from native arguments, so these values use only single quotes.
-  const command = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File '${path.join(dir, "orbit-session.ps1").replace(/\\/g, "/").replace(/'/g, "''")}'`;
+  const command = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${quoteWindows(path.join(dir, "orbit-session.ps1").replace(/\\/g, "/"))}`;
   const hook = { async: false, command, timeout: 15, type: "command" };
   // Trust only this declaration in the invocation layer, never all discovered hooks.
   const identity = { event_name: "session_start", hooks: [hook], matcher: "startup|resume" };
