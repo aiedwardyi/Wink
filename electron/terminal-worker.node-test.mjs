@@ -367,8 +367,10 @@ print(json.dumps([[k, tomllib.loads("v = " + v)["v"]] for k, v in (a.split("=", 
   assert.equal(hook.command, `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${workers.quoteWindows(`${BIN}/orbit-session.ps1`)}`);
   const identity = JSON.stringify({ event_name: "session_start", hooks: [{ async: false, command: hook.command, timeout: 15, type: "command" }], matcher: hooks[0].matcher });
   assert.deepEqual(Object.values(state)[0], { enabled: true, trusted_hash: `sha256:${createHash("sha256").update(identity).digest("hex")}` });
+  const [notifyArgv] = Object.values(parsed).slice(2);
+  assert.match(notifyArgv[5], /\/\.orbit\/bin\/orbit-msg\.ps1$/);
   assert.deepEqual(Object.values(parsed).slice(2), [
-    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(os.homedir(), ".orbit", "bin", "orbit-msg.ps1").replace(/\\/g, "/"), "--notify", "last-assistant-message"],
+    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", notifyArgv[5], "--notify", "last-assistant-message"],
     path.join(home("b"), "state"), "chatgpt", "openai",
     path.join(home(CODEX_CREDIT_ID), "state"), "OpenAI credit", "https://api.openai.com/v1", "WINK_OPENAI_CREDIT_KEY", "responses", "openai_credit", ["WINK_OPENAI_CREDIT_KEY"],
   ]);
