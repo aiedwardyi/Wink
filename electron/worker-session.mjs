@@ -26,7 +26,10 @@ try {
 exit 0
 `;
 
-export const quoteWindows = (value) => `'${value.replace(/['\u2018\u2019\u201a\u201b]/g, (mark) => mark + mark)}'`;
+// PowerShell reads each of these as a single quote, and a pair of them inside a single-quoted string as the second one.
+export const isWindowsQuote = (mark) => mark?.length === 1 && "'\u2018\u2019\u201a\u201b".includes(mark);
+
+export const quoteWindows = (value) => `'${value.replace(/./gsu, (mark) => isWindowsQuote(mark) ? mark + mark : mark)}'`;
 
 export function workerSessionHook(dir) {
   return `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(dir, "orbit-session.ps1").replace(/\\/g, "/")}"`;
