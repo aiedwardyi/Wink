@@ -70,8 +70,24 @@ describe("gates", () => {
     ["a date still to come", "- Dentist on 11-02, then again 12-01", false],
     ["no written date, only the stamp", "- Likes tea (noted 2026-10-01)", false],
     ["a range, not a date", "- Replies run 3-5 lines", false],
+    ["a short stamp, not a written date", "- Call the shop (noted 11-07)", false],
+    ["a sentence with no date", "- Dentist on 11-02 at 3pm. Bring the forms", false],
+    ["a colon's details under a past date", "- Launch-day checklist for 11-19: post at 09:00, answer comments till noon.", true],
   ])("expired: %s", (_, text, past) => {
     expect(expired(text, "2026-11-26")).toBe(past);
+  });
+
+  // a real night's archive, retold without names: each mixes a lasting fact into a past one-off, so it stays whole
+  it.each([
+    ["a domain and who publishes", "- 2026-10-23: the site presentable + domain example-life.com DONE; the sports ad replaced (dad's call). Dad publishes the article himself. Broadcast on the site due ~1 month. Rest on hold until the next family talk"],
+    ["a 20-year friendship", "- The user builds a friend's 3-year anniversary page (11-18). The friend and the user: friends 20+ years. The user launches a product 11-19, keep their time cost tiny"],
+    ["a launch id and a file to read", "- PH live 11-19 17:00 KST, launch 1234567, producthunt.com/posts/app-10. Read memory\\ph-launch.md before any PH check (MCP config dir, what it can't read)"],
+    ["film stances and a lean", "- Video 2026-10-18: the teaser dropped (dad: shows nothing of the site, not the look we need). Dad then ruled out any video for the 10-19 meeting (a $50-60 retry isn't worth it if it misses). 4 film stances on record; the user leaned to 2 (aerials)"],
+    ["a wish that still stands", "- GF anniversary 11-18 (she visits 11-21): she wants a suede crescent bag in sandy taupe $395, eyeing 1 month (noted 11-07)"],
+    ["who leads and where the details are", "- Hackathon: accepted, starts Tue 2026-10-27; the career bot leads. Agent claim checker + kernel-challenge demo data. Details in ROADMAP.md Hackathon Track"],
+  ])("keeps a mixed note with %s", (_, line) => {
+    expect(expired(line, "2026-11-29")).toBe(false);
+    expect(planDream(memory(line), [{ kind: "expired", at: 2, by: [] }], "2026-11-29")).toEqual([]);
   });
 
   it.each([

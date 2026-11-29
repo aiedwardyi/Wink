@@ -11,6 +11,7 @@ import { testHome } from "../server/testing/test-home.ts";
 import { isMemoryTopicName, loadedMemory } from "../server/workspace.ts";
 import { nightSummarySchema } from "../server/memory-clean.ts";
 import { sendsValue } from "../server/testing/secret-cases.ts";
+import { expired } from "../server/dream-judge.ts";
 import { lostFacts, madeUp, movedBlocks, parseQuestions, pointedTopics, scoreQuiz, TRAP_MEMORY, TRAP_REPLY } from "./dream-check.ts";
 
 const SCRIPT = fileURLToPath(new URL("./dream-check.ts", import.meta.url));
@@ -46,6 +47,23 @@ describe("lostFacts", () => {
     expect(lostFacts(BEFORE, notes(memory(NOTES[0], NOTES[2], "- Read imported.md before a build"), { "imported.md": "- Uses pnpm\n" }), RULES)).toEqual(["Uses pnpm"]);
     const cut = memory(NOTES[0], NOTES[2], ...Array.from({ length: 200 }, (_, n) => `- Filler ${n}`), POINTER);
     expect(lostFacts(BEFORE, notes(cut, side), RULES)).toEqual(["Uses pnpm"]);
+  });
+});
+
+describe("lostFacts with the archive", () => {
+  const oneOff = "- Haircut booked 11-20 at 14:00.";
+  const mixed = "- GF anniversary 11-18 (she visits 11-21): she wants a suede bag, eyeing 1 month (noted 11-07)";
+  const rules = { ...RULES, archived: (line) => expired(line, "2026-11-29") };
+  const dreamed = (...lines) => `# Dreamed notes\n\n## 2026-11-29 (run 0123456789abcdef)\n${lines.flatMap((line) => [line, "  - from MEMORY.md:3 on 2026-11-29: every date it names is past"]).join("\n")}\n`;
+
+  it("keeps an archived line only when the expired gate that moved it still passes it", () => {
+    const before = notes(memory(NOTES[0], oneOff, mixed));
+    expect(lostFacts(before, { ...notes(memory(NOTES[0])), dreamed: dreamed(oneOff, mixed) }, rules)).toEqual([mixed.slice(2)]);
+  });
+
+  it("counts an archived line as lost without the gate", () => {
+    const before = notes(memory(NOTES[0], oneOff));
+    expect(lostFacts(before, { ...notes(memory(NOTES[0])), dreamed: dreamed(oneOff) }, RULES)).toEqual(["Haircut booked 11-20 at 14:00"]);
   });
 });
 
