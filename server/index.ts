@@ -8515,7 +8515,6 @@ const verifyDoc = createVerifyDoc({
     return startTurn(botId, prompt, { threadId, cardContinuation: true, onDispatchError: failed }).then(() => true, error => { if (isBusyRejection(error)) return false; throw error; });
   },
   deviceId: () => profileSyncSettings.deviceId,
-  broadcastPatch: (threadId, message) => broadcast({ kind: "message.patch", threadId, message: clientMessage(message) }),
   log: line => console.log(line),
 });
 const webRead = webReadRoute(createWebReader({

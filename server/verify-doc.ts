@@ -7,7 +7,7 @@ import type { VerifyCardData, VerifyCardStatus } from "../shared/live-verify.ts"
 import { VERIFY_DOC_FINDINGS, type VerifyDocFinding, type VerifyDocMark } from "../shared/verify-doc.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
-import type { Message, Store } from "./store.ts";
+import type { Store } from "./store.ts";
 import { chunkDoc, chunkPrompt, dateClashes, DOC_EXTS, docText, findingAt, fixPrompt, lineIndex, mergePrompt, nameTwins, numberingHits, parseChunkReply, parseMergeReply, readDoc, type DocChunk, type DocHit, type DocText } from "./verify-doc-text.ts";
 import { verifyCardText } from "./verify-message.ts";
 import { createReplay, VERIFY_REPLAYS_DIR } from "./verify-replay.ts";
@@ -19,10 +19,6 @@ const AT_ONCE = 3;
 const MIN_CHARS = 1_000;
 const CAP_CHARS = 300_000;
 const MAX_BYTES = 32 * 1024 * 1024;
-const PULSE_MS = 1_000;
-const BEAT_MS = 5_000;
-// A reload reads the stored card; it must move inside verifyCardStale's 70 s.
-const SAVE_MS = 30_000;
 const WAITING = 4;
 const KEPT = 50;
 const CACHED_FILES = 12;
@@ -41,8 +37,6 @@ export interface VerifyDocDeps {
   /** starts the bot's fix turn; false when the bot is busy, `failed` when it never dispatched, a queued turn dispatches only when `ready` */
   fix: (botId: string, threadId: string, prompt: string, failed: () => void, ready: () => Promise<boolean>) => Promise<boolean>;
   deviceId: () => string;
-  /** an SSE-only message.patch */
-  broadcastPatch: (threadId: string, message: Message) => void;
   log: (line: string) => void;
   quietMs?: number;
 }
@@ -50,7 +44,7 @@ export interface VerifyDocDeps {
 interface Picked { file: string; site: string; doc: DocText; sha: string; cut: number; fixable: boolean }
 interface Parsed { hits: DocHit[]; names: string[]; dates: string[] }
 interface Run { runId: string; threadId: string; card: VerifyCardData; recording: ReturnType<typeof createReplay>; aborter: AbortController; messageId?: string; saved?: Promise<void> }
-interface Slot { token: object; input?: DocStart; timer?: ReturnType<typeof setTimeout>; run?: Run; orphan?: string }
+interface Slot { token: object; input?: DocStart; timer?: ReturnType<typeof setTimeout>; run?: Run }
 // One user turn's fix rounds on one file; `token` marks its fix turn once asked to start, `listed` the latest round's findings.
 interface Fix { botId: string; humanId: string; roots: string[]; file: string; sha: string; rounds: number; handed: Map<string, { row: VerifyDocFinding; count: number }>; listed: string[]; fixing: boolean; prompt?: string; messageId?: string; token?: string; timer?: ReturnType<typeof setTimeout> }
 
@@ -83,19 +77,6 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
     const fields = { text: verifyCardText(run.card), verify: run.card, quiet: true as const, ...(group && bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) };
     if (run.messageId && store.patchMessage(run.threadId, run.messageId, fields)) return;
     run.messageId = store.appendMessage(run.threadId, { role: "bot", kind: "note", ...fields, origin: deps.deviceId() }).id;
-  };
-  const patchCard = (run: Run, patch: Partial<VerifyCardData>) => {
-    const stored = store.messagesFor(run.threadId).find(message => message.id === run.messageId);
-    if (stored?.verify?.runId === run.runId) deps.broadcastPatch(run.threadId, { ...stored, verify: { ...run.card, ...patch } });
-  };
-  // The card of a replaced check would spin until stale when the next check does not run.
-  const dropOrphan = (slot: Slot, threadId: string) => {
-    const stored = slot.orphan ? store.messagesFor(threadId).find(message => message.id === slot.orphan)?.verify : undefined;
-    if (stored) {
-      const card: VerifyCardData = { ...stored, status: "blocked", errorCode: "cancelled", endedAt: Date.now() };
-      store.patchMessage(threadId, slot.orphan!, { text: verifyCardText(card), verify: card });
-    }
-    slot.orphan = undefined;
   };
   const unfix = (threadId: string) => {
     const fx = fixes.get(threadId);
@@ -192,37 +173,28 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
     if (picked && !engine?.generateText) deps.log(`Live Verify: no text engine for ${threadId}`);
     giveBack(threadId);
     unfix(threadId);
-    if (!picked || !engine?.generateText || !deps.enabled() || checked.get(`${threadId}\n${picked.file}`)?.sha === picked.sha) return dropOrphan(slot, threadId);
+    if (!picked || !engine?.generateText || !deps.enabled() || checked.get(`${threadId}\n${picked.file}`)?.sha === picked.sha) return;
     const { file, site, doc, sha, cut } = picked, generate = engine.generateText.bind(engine);
     const humanId = input.humanId ?? "", budget = `${threadId}\n${humanId}\n${file}`;
     let fx = budgets.get(budget);
     const parts = chunkDoc(doc), startedAt = Date.now(), runId = randomUUID();
     const run: Run = {
-      runId, threadId, messageId: slot.orphan ?? fx?.messageId, aborter: new AbortController(),
+      runId, threadId, messageId: fx?.messageId, aborter: new AbortController(),
       recording: createReplay({ v: 1, runId, site, page: site, startedAt, tiles: { desktop: [1280, 720], phone: [392, 800] } }),
       card: {
         v: 1, runId, owner: botId, site, entry: file, status: "running", mode: "auto", decisionNonce: randomBytes(16).toString("hex"), offeredAt: startedAt, startedAt,
-        doc: { pages: doc.pageCount, lines: doc.lineStarts.length, chunks: [0, parts.length], page: 1, beat: startedAt, by: {}, ...(cut ? { cut } : {}) },
+        doc: { pages: doc.pageCount, lines: doc.lineStarts.length, chunks: [0, parts.length], by: {}, ...(cut ? { cut } : {}) },
       },
     };
     const live = run.card.doc!, signal = run.aborter.signal;
-    slot.orphan = undefined;
     slot.run = run;
     runs.set(runId, run);
-    writeCard(botId, run);
     const ms = () => Date.now() - startedAt;
     const mark = (value: VerifyDocMark) => run.recording.add(chunk(2, value));
     mark({ ms: 0, kind: "doc-text", lines: doc.text.split("\n").map(redactSecretsInText), pageStarts: doc.pages.flatMap((page, i) => i && page === doc.pages[i - 1] ? [] : [i]) });
 
-    let dirty = true, savedAt = startedAt, timedOut = false, compared = true, next = 0, done = 0;
-    const pulse = setInterval(() => {
-      const now = Date.now();
-      if (now - live.beat! >= BEAT_MS) { live.beat = now; dirty = true; }
-      if (now - savedAt >= SAVE_MS) { savedAt = now; writeCard(botId, run); }
-      if (dirty) { dirty = false; patchCard(run, { live: true }); }
-    }, PULSE_MS);
+    let timedOut = false, compared = true, next = 0, done = 0;
     const deadline = setTimeout(() => { timedOut = true; run.aborter.abort(); }, CHECK_MS);
-    pulse.unref?.();
     deadline.unref?.();
     const cache = caches.get(file) ?? new Map<string, Parsed>();
     remember(caches, file, cache, CACHED_FILES);
@@ -235,7 +207,6 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
       found.set(key, row);
       live.by![row.kind] = (live.by![row.kind] ?? 0) + 1;
       mark({ ms: ms(), kind: "doc-finding", finding: { ...row, quote: redactSecretsInText(row.quote), fix: redactSecretsInText(row.fix), ...(row.note ? { note: redactSecretsInText(row.note) } : {}) } });
-      dirty = true;
     };
     const lost = (part: DocChunk | null, error: unknown) => {
       if (signal.aborted && !timedOut) return;
@@ -247,8 +218,6 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
         const part = parts[next++]!, body = doc.text.slice(part.start, part.end), key = sha256(body);
         const from = lineIndex(doc, part.start), to = lineIndex(doc, Math.max(part.start, part.end - 1));
         keys.add(key);
-        live.page = doc.pages[from];
-        dirty = true;
         mark({ ms: ms(), kind: "doc-chunk", from: from + 1, to: to + 1, state: "start" });
         let parsed = cache.get(key);
         if (!parsed) {
@@ -276,8 +245,6 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
       const many = parts.length > 1, clashes = signal.aborted ? [] : dateClashes(doc, dates), twins = signal.aborted ? [] : nameTwins(doc, names);
       const prompt = signal.aborted ? null : mergePrompt(doc, many ? names : [], many ? dates : [], clashes, twins);
       if (prompt) {
-        live.page = undefined;
-        dirty = true;
         try {
           const reply = parseMergeReply(await generate(prompt, { ephemeral: true, lean: true, timeoutMs: CALL_MS, signal }), doc);
           if (!reply.ok) throw new Error("the reply was not the JSON asked for");
@@ -286,7 +253,6 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
         } catch (error) { compared = false; lost(null, error); }
       }
     } finally {
-      clearInterval(pulse);
       clearTimeout(deadline);
     }
     if (slot.run !== run || disposed) {
@@ -326,10 +292,15 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
       remember(budgets, budget, fx, KEPT);
       remember(fixes, threadId, fx, KEPT);
     }
+    // A clean check stays quiet; a card already in the chat still takes the result.
+    if (!run.messageId && whole && !cut && !shown.length && !fixed) {
+      runs.delete(runId);
+      return;
+    }
     run.card = {
       ...run.card, status, endedAt: Date.now(), ...(status === "blocked" ? { errorCode: timedOut ? "timeout" : "internal" } : {}), ...(pages.length ? { notChecked: pages } : {}), ...(fixed ? { fixed } : {}),
       doc: {
-        ...live, page: undefined, beat: undefined, findings: shown.slice(0, VERIFY_DOC_FINDINGS), findingTotal: shown.length, ...(compared ? {} : { uncompared: true }),
+        ...live, findings: shown.slice(0, VERIFY_DOC_FINDINGS), findingTotal: shown.length, ...(compared ? {} : { uncompared: true }),
         ...(listed.length ? { fixing: true } : {}), ...(fixed && fx ? { fixedFindings: gone.slice(0, VERIFY_DOC_FINDINGS) } : {}),
       },
     };
@@ -348,20 +319,20 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
     if (!slot?.input || disposed) return;
     slot.timer = undefined;
     const input = slot.input, token = slot.token;
-    if (!deps.enabled()) { slot.input = undefined; return dropOrphan(slot, threadId); }
+    if (!deps.enabled()) { slot.input = undefined; return; }
     if (deps.busy(input.botId, threadId)) {
       slot.timer = setTimeout(fire, quietMs, threadId);
       return;
     }
     slot.input = undefined;
-    if (waiting >= WAITING) { deps.log(`Live Verify: skipped ${threadId}, too many document checks waiting`); return dropOrphan(slot, threadId); }
+    if (waiting >= WAITING) { deps.log(`Live Verify: skipped ${threadId}, too many document checks waiting`); return; }
     waiting++;
     chain = chain.then(() => { waiting--; return slot.token === token ? check(slot, input, token) : undefined; }).catch(() => {}).finally(() => {
       if (slots.get(threadId) === slot && slot.token === token && !slot.run && !slot.timer) slots.delete(threadId);
     });
   };
 
-  /** One check per thread, `quietMs` after the last call; a newer call replaces a running check on its card. */
+  /** One check per thread, `quietMs` after the last call; a newer call replaces a running check. */
   function schedule(input: DocStart) {
     if (disposed || !input.roots[0]) return;
     if (fixes.get(input.threadId)?.timer) drop(input.threadId);
@@ -373,7 +344,6 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
     slot.input = was ? { ...input, paths, scanned: paths.filter(path => !known(was, path) && !known(input, path)) } : input;
     slot.token = {};
     if (slot.run) {
-      slot.orphan = slot.run.messageId;
       slot.run.aborter.abort();
       slot.run = undefined;
     }
