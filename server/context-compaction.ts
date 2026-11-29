@@ -1209,12 +1209,18 @@ export interface SummaryGrace {
   overheadTokens?: number | null;
   /** the engine compacts its own session here; a resumed one never waits on Wink */
   nativeAt?: number | null;
+  /** the old session takes a recycle's turn, so even a native one must hold it */
+  deferredRecycle?: boolean;
   native?: {
     instanceId: string;
     cursor: unknown;
     seed: ResumeSeed | undefined;
     prompt: SessionPrompt | undefined;
   };
+}
+
+function graceRequestTokens(input: { grace: SummaryGrace; taskRecordText: string; reserveTokens?: number }): number {
+  return (input.reserveTokens ?? 0) + estimateContextTokens([{ text: input.grace.requestText }, { text: input.taskRecordText }]);
 }
 
 export function planSummaryGrace(input: {
@@ -1227,8 +1233,12 @@ export function planSummaryGrace(input: {
   if (grace.nativeAt) {
     if (grace.rewound || grace.fresh || grace.recycle) return { safe: false, reason: "session-recycle" };
     if (!plan.needed && plan.status !== "fits") return { safe: false, reason: "invalid-context" };
-    const { instanceId, cursor, seed } = grace.native ?? {};
+    const { instanceId, cursor, seed, prompt } = grace.native ?? {};
     if (cursor === undefined || !seed || seed.instanceId !== instanceId || seed.cursor !== cursor) return { safe: false, reason: "unseeded" };
+    if (grace.deferredRecycle) {
+      if (!prompt || /<attached-image\b/.test(grace.requestText)) return { safe: false, reason: "unknown-headroom" };
+      if (prompt.last + graceRequestTokens(input) > Math.min(grace.nativeAt, prompt.contextWindow)) return { safe: false, reason: "headroom" };
+    }
     return { safe: true, budgetTokens: plan.budgetTokens };
   }
   if (!grace.knownWindow || !Number.isSafeInteger(grace.knownWindow)) return { safe: false, reason: "unknown-window" };
@@ -1250,8 +1260,7 @@ export function planSummaryGrace(input: {
     return { safe: false, reason: "unknown-headroom" };
   }
   // The native prompt includes raw tools and startup; counting history again leaves their full cost reserved.
-  const budgetTokens = Math.floor(window * SUMMARY_GRACE_INPUT_SHARE) - overhead - (input.reserveTokens ?? 0) -
-    estimateContextTokens([{ text: grace.requestText }, { text: input.taskRecordText }]);
+  const budgetTokens = Math.floor(window * SUMMARY_GRACE_INPUT_SHARE) - overhead - graceRequestTokens(input);
   const tokens = plan.needed ? plan.estimatedTokensBefore : plan.estimatedTokens;
   return tokens <= budgetTokens ? { safe: true, budgetTokens } : { safe: false, reason: "headroom" };
 }

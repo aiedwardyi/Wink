@@ -5727,10 +5727,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       : undefined,
   };
   const graceInputs = { plan: planBeforeSummary, grace: summaryGrace, taskRecordText: durableTaskRecordText || "No durable task record is available.", reserveTokens: notesBeforeSummary?.tokens };
+  const readOnly = opts?.readOnly === true || opts?.webReader === true;
   // A recycle replays history the running build has not summarized yet, so the old session takes this turn.
-  const recycleAwaitsSummary = summaryGrace.recycle && opts?.readOnly !== true && instance.adapter.hasBackgroundWork?.(threadId) !== true &&
-    summaryBuild.inflight(threadId) && planSummaryGrace({ ...graceInputs, grace: { ...summaryGrace, recycle: false } }).safe;
-  if (recycleAwaitsSummary) summaryGrace.recycle = false;
+  const recycleAwaitsSummary = summaryGrace.recycle && !readOnly && instance.adapter.hasBackgroundWork?.(threadId) !== true &&
+    summaryBuild.inflight(threadId) && planSummaryGrace({ ...graceInputs, grace: { ...summaryGrace, recycle: false, deferredRecycle: true } }).safe;
+  if (recycleAwaitsSummary) Object.assign(summaryGrace, { recycle: false, deferredRecycle: true });
   const sessionResumes = planSummaryGrace(graceInputs).safe;
   const nativeReplay = planBeforeSummary.needed && codexReplayEligible &&
     (summaryGrace.fresh || (!summaryGrace.recycle &&
@@ -6138,7 +6139,6 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     const releaseStarting = takeStartingHold(bot.id);
     let systemSeed: ReturnType<typeof systemSeeds.set> | undefined;
     try {
-      const readOnly = opts?.readOnly === true || opts?.webReader === true;
       if (readOnly && instance.adapter.capabilities.readOnlyTurns !== true) throw new Error(`${bot.name} can't answer other people here: its engine can't work read-only`);
       if (readOnly) readOnlyTurnThreads.add(threadId);
       else readOnlyTurnThreads.delete(threadId);

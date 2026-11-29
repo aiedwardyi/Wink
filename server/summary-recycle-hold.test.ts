@@ -14,14 +14,14 @@ const from = source.indexOf("  const summaryGrace: SummaryGrace = {");
 const prepare = source.slice(from, source.indexOf("\n  const replaysNatively =", from));
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
 ${prepare}
-  return { summaryWaitMs, summaryWait, prepared, transcript, recycled, recycleDeferred };
+  return { summaryWaitMs, summaryWait, prepared, transcript, recycled, recycleDeferred, graceInputs };
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const runPrepare = new Function(`${javascript}\nreturn run;`)();
 
 const TASK_RECORD = "Goal: preserve context";
 const FAT = { first: 10_000, last: 120_000, contextWindow: 200_000 };
 
-type Case = { rewound?: boolean; switched?: boolean; noRoom?: boolean };
+type Case = { rewound?: boolean; switched?: boolean; noRoom?: boolean; webReader?: boolean; native?: { last: number; request: string } };
 
 function chat(failingBuilds = 0, buildMs = 80_000) {
   const messages: Message[] = Array.from({ length: 70 }, (_, index) => [
@@ -68,15 +68,18 @@ function chat(failingBuilds = 0, buildMs = 80_000) {
     const userMessage = store.appendMessage("thread", { role: "user", kind: "text", text: "next request" });
     const messagesBeforeSummary = store.activePath();
     const skipTranscript = new Set([userMessage.id]);
-    const planBeforeSummary = planCompaction({ messages: messagesBeforeSummary, contextWindow: 200_000, excludeIds: skipTranscript, userName: "User", referenceMessages: messages });
+    const window = options.native ? 1_000_000 : 200_000;
+    const planBeforeSummary = planCompaction({ messages: messagesBeforeSummary, contextWindow: window, excludeIds: skipTranscript, userName: "User", referenceMessages: messages });
     const capabilities = { sessionModelSwitch: options.switched ? "unsupported" : "in-session" };
     const scope = {
-      text: "next request", catalogWindow: 200_000, modelContextWindow: 200_000, requestText: "next request", selectionChanged: Boolean(options.switched),
+      text: "next request", catalogWindow: window, modelContextWindow: window, requestText: options.native?.request ?? "next request", selectionChanged: Boolean(options.switched),
       engineIsFresh, instanceId: "claude", model: "opus", task: { ...task, lastModel: options.switched ? "sonnet" : "opus" },
       instance: { ...instance, adapter: { ...instance.adapter, capabilities } }, planBeforeSummary, rewound: Boolean(options.rewound),
       shouldRecycleProviderSession, recovering: false, countLastTurnToolRounds, countSessionToolRounds, messagesBeforeSummary, skipTranscript,
-      nativeSessionTokenBudget, sessionPrompt: options.noRoom ? { ...sessionPrompt, last: 146_000 } : sessionPrompt, nativeAt: null, threadId: "thread",
-      decodeInjectId: () => null, durableTaskRecordText: TASK_RECORD, notesBeforeSummary: null, opts: {}, summaryBuild, planSummaryGrace,
+      nativeSessionTokenBudget, threadId: "thread",
+      sessionPrompt: options.native ? { first: 10_000, last: options.native.last, contextWindow: window } : options.noRoom ? { ...sessionPrompt, last: 146_000 } : sessionPrompt,
+      nativeAt: options.native ? 967_000 : null,
+      decodeInjectId: () => null, durableTaskRecordText: TASK_RECORD, notesBeforeSummary: null, opts: options.webReader ? { webReader: true } : {}, summaryBuild, planSummaryGrace,
       codexReplayEligible: false, replayRoom: 0, requestTokens: 0, prepareNativeReplay, nativeReplayBudget, fitsOnNativePrompt,
       latencySendId: "send", summarizesOnEstimate, store, holdNotes: undefined, paneNotesForTurn, console,
       bot: { id: "bot", threadId: "thread", rewound: Boolean(options.rewound) }, taskPacketForWrite: () => null, storedTaskRecord: null,
@@ -89,7 +92,7 @@ function chat(failingBuilds = 0, buildMs = 80_000) {
       userMessage, supersededCompactionIds, resumeSessionUnseeded, guestSessions: { guestTurn: () => false, ownerTurn: () => {} },
     };
     let done = false;
-    const result = (runPrepare(scope) as Promise<{ summaryWaitMs: number; summaryWait?: { mode: string; waitedMs: number; reason?: string }; prepared: { status: string; transcript?: Array<{ text: string }> }; recycled: boolean; recycleDeferred: boolean }>)
+    const result = (runPrepare(scope) as Promise<{ summaryWaitMs: number; summaryWait?: { mode: string; waitedMs: number; reason?: string }; prepared: { status: string; transcript?: Array<{ text: string }> }; recycled: boolean; recycleDeferred: boolean; graceInputs: Parameters<typeof planSummaryGrace>[0] }>)
       .finally(() => { done = true; });
     await vi.advanceTimersByTimeAsync(0);
     const dispatchedAtOnce = done;
@@ -213,6 +216,7 @@ describe("a recycle send with a summary build running", () => {
     ["a rewind", { rewound: true }],
     ["a model switch", { switched: true }],
     ["no room on the old session", { noRoom: true }],
+    ["a borrowed web reader", { webReader: true }],
   ] as const)("keeps the wait for %s", async (_name, options) => {
     const thread = chat();
     try {
@@ -222,6 +226,37 @@ describe("a recycle send with a summary build running", () => {
       expect(turn.summaryWaitMs).toBe(60_000);
       expect(turn.summaryWait).toEqual(expect.objectContaining({ mode: "waited", waitedMs: 60_000, reason: "session-recycle" }));
       expect(turn.prepared.transcript![0]!.text).toContain("retained decisions");
+    } finally {
+      thread.summaryBuild.dispose();
+    }
+  });
+
+  it.each([
+    ["sends on the old native session when the request fits before its compact point", 1_000, 0],
+    ["keeps the wait when the request would pass the native compact point", 143_044, 60_000],
+  ] as const)("%s", async (_name, chars, waitedMs) => {
+    const thread = chat();
+    try {
+      await thread.building();
+      const turn = await thread.send({ native: { last: 965_000, request: "x".repeat(chars) } });
+      expect(turn.dispatchedAtOnce).toBe(waitedMs === 0);
+      expect(turn.summaryWaitMs).toBe(waitedMs);
+      expect(turn.recycled).toBe(waitedMs > 0);
+      expect(turn.recycleDeferred).toBe(waitedMs === 0);
+    } finally {
+      thread.summaryBuild.dispose();
+    }
+  });
+
+  it("keeps the dispatch wait when the system update leaves the old native session no room", async () => {
+    const thread = chat();
+    try {
+      await thread.building();
+      const turn = await thread.send({ native: { last: 965_000, request: "next request" } });
+      expect(turn.recycleDeferred).toBe(true);
+      const { grace } = turn.graceInputs;
+      expect(planSummaryGrace({ ...turn.graceInputs, grace: { ...grace, requestText: "next request" } }).safe).toBe(true);
+      expect(planSummaryGrace({ ...turn.graceInputs, grace: { ...grace, requestText: "x".repeat(21_000) + "next request" } })).toEqual({ safe: false, reason: "headroom" });
     } finally {
       thread.summaryBuild.dispose();
     }
