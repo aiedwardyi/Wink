@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Loader2, Menu } from "lucide-react";
 import {
   StoreProvider,
@@ -36,6 +36,7 @@ import { UpdateBanner } from "@/components/UpdateBanner";
 import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView } from "@/components/LazyView";
+import { PaneEdge, paneRoom, usePaneWidth } from "@/components/PaneTabs";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { I18nProvider, useI18n } from "@/lib/i18n";
@@ -70,6 +71,7 @@ import { useMonoHud } from "@/lib/use-mono-hud";
 import { useUsageOrderSync } from "@/lib/usage-order";
 import { trackFeature, trackScreen } from "@/lib/usage-stats";
 import "@/components/VerifyWatch.css";
+import "@/components/ShowPane.css";
 
 const Onboarding = lazyView(() => import("@/components/Onboarding").then((m) => ({ default: m.Onboarding })));
 const SettingsPanel = lazyView(() => import("@/components/SettingsPanel").then((m) => ({ default: m.SettingsPanel })));
@@ -208,7 +210,15 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // a desktop terminal docks beside the chat; a phone's covers it
   const terminalCovers = terminalOpen && phoneMenuVisible;
   const terminalDock = usePresence(terminalOpen && !phoneMenuVisible);
+  const terminalDockRef = useRef<HTMLDivElement | null>(null);
+  const [paneWidth, setPaneWidth] = usePaneWidth();
+  // Matches the dock's clamp in styles.css: the terminal can always reach its own default width.
+  const terminalRoom = () => {
+    const chat = terminalDockRef.current?.parentElement?.clientWidth ?? window.innerWidth;
+    return Math.max(paneRoom(chat), 440, chat * 0.52);
+  };
   const captureTerminalDock = useCallback((dock: HTMLDivElement | null) => {
+    terminalDockRef.current = dock;
     if (!dock || !terminalOpen || phoneMenuVisible) return;
     const measure = () => {
       const { width } = dock.getBoundingClientRect();
@@ -914,7 +924,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
             }}
           </PhoneChatPages>
           {bot && terminalViews[bot.id] !== undefined && (
-            <div className="orbit-terminal-overlay absolute inset-0 z-20 flex" ref={captureTerminalDock} data-open={terminalOpen} data-side={!phoneMenuVisible || undefined} data-side-panel={!phoneMenuVisible ? "" : undefined} data-closing={terminalDock.closing || undefined} inert={!terminalOpen} aria-hidden={!terminalOpen}>
+            <div className="orbit-terminal-overlay absolute inset-0 z-20 flex" ref={captureTerminalDock} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined } as CSSProperties} data-open={terminalOpen} data-side={!phoneMenuVisible || undefined} data-side-panel={!phoneMenuVisible ? "" : undefined} data-closing={terminalDock.closing || undefined} inert={!terminalOpen} aria-hidden={!terminalOpen}>
+              {terminalOpen && !phoneMenuVisible && <PaneEdge pane={terminalDockRef} width={paneWidth} onWidth={setPaneWidth} room={terminalRoom} />}
               <LazyView fallback={<BootFallback label={t("terminal.connecting")} />}>
                 {window.ogb?.terminal ? (
                   <TerminalWorkspace key={bot.id} bot={bot} visible={terminalOpen} focusBlocked={nativeViewOverlayOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onPaneOrder={onPaneOrder} />

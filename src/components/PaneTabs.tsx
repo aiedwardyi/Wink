@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Bot, FileText, Folder, Globe, History, Image as ImageIcon, Images, Map as MapIcon, MonitorCheck, Plus, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -293,23 +293,44 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
   );
 }
 
+/** The widest a side pane may grow in a dock this wide. */
+export const paneRoom = (dock: number) => Math.max(PANE_MIN, dock - CHAT_MIN);
+
+const paneWidthViews = new Set<() => void>();
+let paneWidthKept: number | undefined;
+let paneWidthUnsaved = false;
+const readPaneWidth = () => {
+  if (paneWidthUnsaved) return paneWidthKept;
+  try {
+    const px = Number(localStorage.getItem(PANE_WIDTH_KEY));
+    return px >= PANE_MIN ? px : undefined;
+  } catch {
+    return paneWidthKept;
+  }
+};
+const setPaneWidth = (px: number | undefined) => {
+  paneWidthKept = px;
+  for (const view of paneWidthViews) view();
+};
+const watchPaneWidth = (view: () => void) => {
+  paneWidthViews.add(view);
+  return () => { paneWidthViews.delete(view); };
+};
+
+/** One width for every side pane and the docked terminal, so a resize in one shows in the others. */
 export function usePaneWidth() {
-  return useState<number | undefined>(() => {
-    try {
-      const px = Number(globalThis.localStorage?.getItem(PANE_WIDTH_KEY));
-      return px >= PANE_MIN ? px : undefined;
-    } catch {
-      return undefined;
-    }
-  });
+  return [useSyncExternalStore(watchPaneWidth, readPaneWidth), setPaneWidth] as const;
 }
 
 /** The pane's left edge: drag or arrow keys to resize, double-click for the default. The width is kept per PC. */
-export function PaneEdge({ pane, width, onWidth }: { pane: RefObject<HTMLElement | null>; width?: number; onWidth: (px: number | undefined) => void }) {
+export function PaneEdge({ pane, width, onWidth, room: reach }: { pane: RefObject<HTMLElement | null>; width?: number; onWidth: (px: number | undefined) => void; room?: () => number }) {
   const { t } = useI18n();
   const drag = useRef<{ id: number; x0: number; w0: number; max: number; px: number; frame: number } | null>(null);
+  // The unmount cleanup below runs the first render's end, so a cancel reads the width from here.
+  const shown = useRef(width);
+  shown.current = width;
   const [held, setHeld] = useState(false);
-  const room = () => Math.max(PANE_MIN, (pane.current?.closest<HTMLElement>(".verify-watch-dock")?.clientWidth ?? window.innerWidth) - CHAT_MIN);
+  const room = reach ?? (() => paneRoom(pane.current?.closest<HTMLElement>(".verify-watch-dock")?.clientWidth ?? window.innerWidth));
   const write = (px: number | undefined) => {
     if (px === undefined) pane.current?.style.removeProperty("--pane-width");
     else pane.current?.style.setProperty("--pane-width", `${px}px`);
@@ -318,7 +339,9 @@ export function PaneEdge({ pane, width, onWidth }: { pane: RefObject<HTMLElement
     try {
       if (px === undefined) localStorage.removeItem(PANE_WIDTH_KEY);
       else localStorage.setItem(PANE_WIDTH_KEY, String(px));
+      paneWidthUnsaved = false;
     } catch {
+      paneWidthUnsaved = true;
       // Storage blocked: the width lasts until the app closes.
     }
     onWidth(px);
@@ -332,7 +355,7 @@ export function PaneEdge({ pane, width, onWidth }: { pane: RefObject<HTMLElement
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
     delete document.documentElement.dataset.paneDragging;
-    if (!commit) return write(width);
+    if (!commit) return write(shown.current);
     write(d.px);
     keep(d.px);
   };

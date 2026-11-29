@@ -324,6 +324,47 @@ describe("worker list shortcut", () => {
     }
   });
 
+  it("resizes the docked terminal from the side pane's edge and keeps the shared width", async () => {
+    localStorage.setItem("omb-pane-width", "600");
+    const { host, press, unmount } = await mount();
+    let width = 600;
+    const measure = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return this.matches(".orbit-terminal-overlay") ? new DOMRect(0, 0, width, 900) : measure.call(this);
+    });
+    const grow = async (overlay: HTMLElement) => {
+      const grip = overlay.querySelector<HTMLElement>("[data-pane-edge] [role=separator]")!;
+      await act(async () => { grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true })); });
+    };
+    try {
+      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
+      const overlay = host.querySelector<HTMLElement>('.orbit-terminal-overlay[data-open="true"]')!;
+      expect(overlay.querySelectorAll("[data-pane-edge]")).toHaveLength(1);
+      expect(overlay.style.getPropertyValue("--pane-width")).toBe("600px");
+      Object.defineProperty(overlay.parentElement!, "clientWidth", { configurable: true, value: 1400 });
+      await grow(overlay);
+      expect([overlay.style.getPropertyValue("--pane-width"), localStorage.getItem("omb-pane-width")]).toEqual(["624px", "624"]);
+      // A narrow window still lets the terminal keep its own default width instead of snapping to the chat's minimum.
+      Object.defineProperty(overlay.parentElement!, "clientWidth", { configurable: true, value: 960 });
+      width = 499;
+      await grow(overlay);
+      expect(localStorage.getItem("omb-pane-width")).toBe("499");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("leaves the phone terminal without a resize edge", async () => {
+    const { host, press, unmount } = await mount(false, true);
+    try {
+      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
+      expect(host.querySelector('.orbit-terminal-overlay[data-open="true"]')).not.toBeNull();
+      expect(host.querySelector(".orbit-terminal-overlay [data-pane-edge]")).toBeNull();
+    } finally {
+      await unmount();
+    }
+  });
+
   it("shuts the terminal's own list when the docked terminal closes", async () => {
     const { host, press, unmount } = await mount();
     const backquote = () => press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
