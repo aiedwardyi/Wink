@@ -27,7 +27,7 @@ function fake(routes: Routes) {
       robots.push(url.href);
       const rules = routes[key];
       if (rules?.error) throw rules.error;
-      return { status: rules?.status ?? (rules ? 200 : 404), headers: { "content-type": "text/plain" }, body: Buffer.from(rules?.body ?? rules?.html ?? ""), truncated: false };
+      return { status: rules?.status ?? (rules ? 200 : 404), headers: { "content-type": "text/plain", ...(rules?.location ? { location: rules.location } : {}) }, body: Buffer.from(rules?.body ?? rules?.html ?? ""), truncated: false };
     }
     requests.push(key);
     const fixture = routes[key];
@@ -1138,5 +1138,74 @@ describe("web_read Hacker News", () => {
     expect(result.tried[0]).toMatch(/HTTP 429, algolia\.com paused/);
     expect(reader.gate.held("hn.algolia.com")).toMatch(/429/);
     expect(requests).toEqual([ITEM_API, ITEM]);
+  });
+
+  it("gives the API the search page's date range, author, type and sort", async () => {
+    const api = new URL("https://hn.algolia.com/api/v1/search_by_date");
+    for (const [key, value] of Object.entries({ query: "sqlite", tags: "comment,(author_drh)", page: "0", numericFilters: "created_at_i>1577836800,created_at_i<1609459200" })) api.searchParams.set(key, value);
+    const { transport, requests } = fake({ [api.href]: recorded("search-sqlite.json") });
+    const result = await createWebReader({ transport }).read("https://hn.algolia.com/?query=sqlite%20by%3Adrh&type=comment&sort=byDate&page=0&dateRange=custom&dateStart=1577836800&dateEnd=1609459200&prefix=false");
+    expect(result).toMatchObject({ status: "ok", route: "hn:search" });
+    expect(requests).toEqual([api.href]);
+  });
+
+  it.each([
+    "https://hn.algolia.com/?q=sqlite&dateRange=custom",
+    "https://hn.algolia.com/?q=sqlite&sort=byRelevance",
+    "https://hn.algolia.com/?q=sqlite&type=everything",
+    "https://hn.algolia.com/?q=sqlite&prefix=true",
+    "https://hn.algolia.com/?q=sqlite&storyText=false",
+  ])("a search page setting the API can't be given gets the plain fetch, not unfiltered hits: %s", async (url) => {
+    const { transport, requests } = fake({ [url]: hnPage });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(requests).toEqual([url]);
+  });
+
+  it.each([
+    ["an item with only its id", ITEM, ITEM_API, { id: 50683565 }, /step 1 HN API: not an HN item/],
+    ["hits with no readable record", "https://hn.algolia.com/?q=sqlite", SEARCH_API, { nbHits: 1, hits: [{ message: "missing fields" }] }, /step 1 HN API: not an HN search/],
+  ])("an Algolia answer missing its fields (%s) falls back to the plain fetch", async (_name, url, apiUrl, data, why) => {
+    const { transport, requests } = fake({ [apiUrl]: { type: "application/json", body: JSON.stringify(data) }, [url]: hnPage });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toMatch(why);
+    expect(requests).toEqual([apiUrl, url]);
+  });
+
+  it("an empty Algolia search shows zero hits", async () => {
+    const { transport } = fake({ [SEARCH_API]: { type: "application/json", body: '{"nbHits":0,"hits":[]}' } });
+    const result = await createWebReader({ transport }).read(SEARCH_API);
+    expect(result).toMatchObject({ status: "ok", route: "hn:search" });
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\nHN search: 0 hits, showing 0`);
+  });
+
+  it("a comment hit keeps the story's link", async () => {
+    const url = "https://hn.algolia.com/api/v1/search?query=sqlite&tags=comment";
+    const hit = { objectID: "12345678", story_title: "SQLite notes", story_url: "https://example.org/sqlite", url: null, author: "reader", created_at: "2020-05-01T00:00:00Z", comment_text: "A useful index for this query." };
+    const { transport } = fake({ [url]: { type: "application/json", body: JSON.stringify({ nbHits: 1, hits: [hit] }) } });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result.text.split("\n").at(-1)).toBe('1. reader on "SQLite notes": A useful index for this query. | 2020-05-01 | https://news.ycombinator.com/item?id=12345678 | https://example.org/sqlite');
+  });
+
+  it("never follows the HN API's robots.txt off algolia.com", async () => {
+    const { transport, requests, robots } = fake({ "https://hn.algolia.com/robots.txt": { status: 301, location: "https://elsewhere.example.net/robots.txt" }, [ITEM]: hnPage });
+    const result = await createWebReader({ transport }).read(ITEM);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toMatch(/^step 1 HN API: robots\.txt: redirected off algolia\.com, not followed/);
+    expect(robots).toEqual(["https://hn.algolia.com/robots.txt", "https://news.ycombinator.com/robots.txt"]);
+    expect(requests).toEqual([ITEM]);
+  });
+
+  it("a failed hn.algolia.com search spends one unit of the site's budget, not two", async () => {
+    const SEARCH_PAGE = "https://hn.algolia.com/?q=sqlite";
+    const earlier = Array.from({ length: SITE_BUDGET - 1 }, (_, i) => `https://hn.algolia.com/page-${i}`);
+    const { transport, requests } = fake({ ...Object.fromEntries(earlier.map((url) => [url, hnPage])), [SEARCH_API]: { status: 500, type: "application/json", body: "{}" }, [SEARCH_PAGE]: hnPage });
+    const reader = createWebReader({ transport });
+    for (const url of earlier) expect(await reader.read(url)).toMatchObject({ status: "ok" });
+    const result = await reader.read(SEARCH_PAGE);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toBe("step 1 HN API: HTTP 500");
+    expect(requests).toEqual([...earlier, SEARCH_API, SEARCH_PAGE]);
   });
 });

@@ -151,7 +151,7 @@ export function createWebReader(deps: WebReaderDeps = {}) {
         admitted.add(siteKey(current.hostname));
       }
       if (opts.robots) {
-        const closed = await robotsVerdict(current, admitted, opts.deadline);
+        const closed = await robotsVerdict(current, admitted, opts.deadline, opts.site);
         if (closed) return { error: closed };
       }
       // A 429 from another read can pause the site while this one waited.
@@ -183,11 +183,11 @@ export function createWebReader(deps: WebReaderDeps = {}) {
   }
 
   /** Why robots.txt closes this path to Wink, or null. One fetch per origin, cached a day; a 5xx or unreachable file counts as closed (RFC 9309). */
-  async function robotsVerdict(url: URL, admitted: Set<string>, deadline?: AbortSignal): Promise<string | null> {
+  async function robotsVerdict(url: URL, admitted: Set<string>, deadline?: AbortSignal, site?: string): Promise<string | null> {
     const label = "robots.txt";
     let hit = robotsCache.get(url.origin);
     if (!hit || now() - hit.at >= ROBOTS_CACHE_MS) {
-      const got = await get(new URL("/robots.txt", url.origin), label, { admitted, deadline });
+      const got = await get(new URL("/robots.txt", url.origin), label, { admitted, deadline, site });
       if ("error" in got) return `${label}: ${got.error}${got.gated ? "" : ", so the site counts as closed to automated reads"}`;
       const { status } = got.hop;
       if (status === 429) {
@@ -289,9 +289,9 @@ export function createWebReader(deps: WebReaderDeps = {}) {
   }
 
   /** An HN thread or search read from the Algolia API, or why it failed (then the plain fetch runs). */
-  async function hackerNews(hn: HnRoute, deadline: AbortSignal): Promise<Step | string> {
+  async function hackerNews(hn: HnRoute, deadline: AbortSignal, admitted: Set<string>): Promise<Step | string> {
     const label = "step 1 HN API";
-    const got = await get(hn.api, label, { robots: true, deadline, site: "algolia.com" });
+    const got = await get(hn.api, label, { admitted, robots: true, deadline, site: "algolia.com" });
     if ("error" in got) return `${label}: ${got.error}`;
     if (got.hop.status === 429) {
       gate.pause(got.url.hostname);
@@ -309,9 +309,9 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     return { ok: true, route: `hn:${hn.kind}`, text, tried: [`${label}: ok, ${text.length.toLocaleString("en-US")} chars`], keep: true };
   }
 
-  async function fetchPage(url: URL, deadline: AbortSignal): Promise<Step> {
+  async function fetchPage(url: URL, deadline: AbortSignal, admitted?: Set<string>): Promise<Step> {
     const label = "step 2 fetch";
-    const got = await get(url, label, { robots: true, deadline });
+    const got = await get(url, label, { admitted, robots: true, deadline });
     if ("error" in got) return { ok: false, route: "fetch", text: "", tried: [`${label}: ${got.error}`], final: got.final, searchOnly: got.searchOnly };
     const { hop, url: landed } = got;
     const type = (hop.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
@@ -362,9 +362,11 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     const deadline = AbortSignal.timeout(deadlineMs);
     const hn = hnRoute(url, now());
     if (hn) {
-      const read = await hackerNews(hn, deadline);
+      // A failed hn.algolia.com search falls back to the same site, which this read has already paid for.
+      const admitted = new Set<string>();
+      const read = await hackerNews(hn, deadline, admitted);
       if (typeof read !== "string") return read;
-      const page = await fetchPage(url, deadline);
+      const page = await fetchPage(url, deadline, admitted);
       return { ...page, tried: [read, ...page.tried] };
     }
     const id = youtubeId(url);
