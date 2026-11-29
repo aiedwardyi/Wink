@@ -222,6 +222,31 @@ describe("Picker style strip", () => {
     await closesWithFade();
   });
 
+  it("quick picks nothing with the tap that closes the strip over its card", async () => {
+    await mount("quick");
+    const tapAt = (selector: string) => act(async () => {
+      picker()!.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      document.querySelector(selector)!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    });
+    const saves = () => dispatch.mock.calls.filter(([action]) => action.type === "setModel").map(([action]) => action.selection.effort);
+    await altT();
+    await tapAt('[data-quick-effort="low"]');
+    expect([strip() !== null && !strip()!.hasAttribute("data-closing"), saves()]).toEqual([false, []]);
+    await tapAt('[data-quick-effort="medium"]');
+    expect(saves()).toEqual(["medium"]);
+  });
+
+  it("quick keys move nothing under the open strip", async () => {
+    await mount("quick");
+    await altT();
+    const button = document.querySelector("[data-picker-style-button]")!;
+    for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) await press(key, {}, button);
+    expect(dispatch.mock.calls.filter(([action]) => action.type === "setModel")).toEqual([]);
+    await press("Escape", {}, button);
+    await press("ArrowRight", {}, picker());
+    expect(dispatch.mock.calls.filter(([action]) => action.type === "setModel")).toHaveLength(1);
+  });
+
   it("offers no Machine style, and a saved Machine opens on the dial", async () => {
     await mount("machine");
     expect([shown(), document.querySelector(".model-dial") !== null, document.querySelector(".model-machine")]).toEqual(["dial", true, null]);

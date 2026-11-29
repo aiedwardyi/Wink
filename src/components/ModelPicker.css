@@ -13,6 +13,11 @@
 .model-cross-backdrop[data-picker-family="gemini"] { --picker-accent: #aa7bfa; }
 .model-cross-backdrop[data-picker-family="grok"] { --picker-accent: #8b929c; }
 
+/* ModelPicker sets this for one style pass on a look switch, so the new look lands on its first frame */
+[data-look-switch], [data-look-switch] *, [data-look-switch] *::before, [data-look-switch] *::after {
+  transition: none !important;
+}
+
 .model-cross-dialog {
   --picker-spring: linear(0.0000, 0.0572, 0.1867, 0.3424, 0.4963, 0.6332, 0.7465, 0.8350, 0.9008, 0.9472, 0.9782, 0.9974, 1.0083, 1.0134, 1.0148, 1.0140, 1.0121, 1.0098, 1.0075, 1.0055, 1.0038, 1.0025, 1.0015, 1.0008, 1.0003, 1.0000, 0.9999, 0.9998, 0.9998, 0.9998, 0.9998);
   display: flex;

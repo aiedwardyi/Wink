@@ -98,6 +98,18 @@ export function ModelPickerControl({
   const dialRef = useRef<ModelDialHandle>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  // A look switch recolors every control at once, so their hover fades must not ease it in.
+  const lookKey = `${pickerLookSkin(skin, look)}:${look}`;
+  const lookKeyRef = useRef(lookKey);
+  useLayoutEffect(() => {
+    if (lookKeyRef.current === lookKey) return;
+    lookKeyRef.current = lookKey;
+    const el = dialogRef.current;
+    if (!el) return;
+    el.setAttribute("data-look-switch", "");
+    void el.offsetWidth;
+    el.removeAttribute("data-look-switch");
+  }, [lookKey]);
   const quickStyleBtnRef = useRef<HTMLSpanElement>(null);
   const focusComposerAfterCloseRef = useRef(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);

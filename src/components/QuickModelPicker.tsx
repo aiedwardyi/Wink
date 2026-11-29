@@ -346,13 +346,17 @@ export function QuickModelPicker({
   useBackLayer(!closing && !styleOpen, () => onClose("trigger"));
   useSheetSwipe(cardRef, phone && !closing, () => onClose("trigger"), true);
 
+  // A touch's click lands on the row that comes back under the finger once the strip closes.
+  const swallowClickRef = useRef(false);
   useEffect(() => {
     if (closing) return;
     const onOutside = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
+      swallowClickRef.current = false;
       if (!target) return;
       if (target.closest("[data-picker-style-strip], [data-picker-style-button]")) return;
       if (styleOpen) {
+        swallowClickRef.current = Boolean(cardRef.current?.contains(target));
         onCloseStyle();
         return;
       }
@@ -455,6 +459,7 @@ export function QuickModelPicker({
       if (target !== event.currentTarget) target?.click();
       return onClose("composer");
     }
+    if (styleOpen) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       if (efforts.length < 2) return;
       event.preventDefault();
@@ -508,6 +513,10 @@ export function QuickModelPicker({
       className="quick-card"
       style={cssVars({ top: spot.top, right: spot.right, width: spot.width, maxHeight: spot.maxHeight, "--quick-accent": activeAccent, "--quick-view-accent": viewedAccent, "--effort-heat": effortRatio })}
       onKeyDown={onKeyDown}
+      onClickCapture={(event) => {
+        if (swallowClickRef.current && event.detail > 0) event.stopPropagation();
+        swallowClickRef.current = false;
+      }}
     >
       <div aria-hidden="true" className="quick-atmo" />
       <div aria-hidden="true" className="quick-head-glow" data-flow={flowTier !== "none" ? flowTier : undefined} />
@@ -532,7 +541,8 @@ export function QuickModelPicker({
         </span>
       </div>
 
-      <div className={cn("quick-labs-wrap", styleOpen && "invisible")} inert={styleOpen}>
+      <div className={cn("contents", styleOpen && "invisible")} inert={styleOpen}>
+      <div className="quick-labs-wrap">
         <div className="quick-labs" role="tablist" aria-label={t("model.engineAxis")} style={cssVars({ "--lab-count": Math.max(rows.length, 1), "--lab-idx": viewedRowIndex })}>
           <div aria-hidden="true" className="quick-lab-thumb" />
           {rows.map((row) => {
@@ -561,7 +571,7 @@ export function QuickModelPicker({
         </div>
       </div>
 
-      <div className={cn("quick-models-scroll", styleOpen && "invisible")} inert={styleOpen}>
+      <div className="quick-models-scroll">
         {viewedRow && (
           <div className="quick-models-head">
             <span aria-hidden="true" />
@@ -628,8 +638,7 @@ export function QuickModelPicker({
       </div>
 
       <div
-        className={cn("quick-effort-deck", styleOpen && "invisible")}
-        inert={styleOpen}
+        className="quick-effort-deck"
         data-quick-effort-deck=""
         data-flow={flowTier !== "none" ? flowTier : undefined}
         data-apex={isApex || undefined}
@@ -735,6 +744,7 @@ export function QuickModelPicker({
         ) : (
           <div className="quick-fixed-effort">{t("model.quick.fixedEffort")}</div>
         )}
+      </div>
       </div>
     </div>
   );
