@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import App from "./App";
+import { closeShow } from "@/lib/show-pane";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
@@ -55,7 +56,8 @@ const mount = async (desktop = true, alert = "STALLED: no screen change for 2 mi
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(App)));
-  const terminal = () => host.querySelector<HTMLElement>('.orbit-terminal-overlay[data-open="true"]');
+  // A phone covers the chat with the terminal; a wider window shows it in the side pane's Terminal tab.
+  const terminal = () => document.querySelector<HTMLElement>(phone ? '.orbit-terminal-overlay[data-open="true"]' : 'aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal]');
   return {
     host, panes, readBot, roster, terminal,
     press: async (code: string, init: KeyboardEventInit = {}) => act(async () => {
@@ -67,6 +69,8 @@ const mount = async (desktop = true, alert = "STALLED: no screen change for 2 mi
     },
     unmount: async () => {
       await act(async () => root.unmount());
+      // The pane's tab lives in a module store, so a Terminal tab would outlast the test.
+      closeShow();
       host.remove();
       delete window.ogb;
       lastViewedPanes.clear();
@@ -124,7 +128,7 @@ it.each([[true, false], [false, false], [false, true]])("matches the mounted men
   } finally { await f.unmount(); }
 });
 
-it("keeps the remembered worker after opening Main and switching away and back", async () => {
+it("keeps the remembered worker after opening Main, switching away and back, and reopening", async () => {
   const f = await mount();
   try {
     await act(async () => f.host.querySelector<HTMLButtonElement>("main [data-show-pane-button]")!.click());
@@ -140,6 +144,9 @@ it("keeps the remembered worker after opening Main and switching away and back",
     expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2");
     await f.press("Digit2", { ctrlKey: true });
     await f.press("Digit1", { ctrlKey: true });
+    await vi.waitFor(() => expect(f.host.querySelector('button[aria-label="Open Scout\'s profile"]')).toBeTruthy());
+    expect(f.terminal()).toBeNull();
+    await f.press("Backquote", { ctrlKey: true });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2");
   } finally { await f.unmount(); }
@@ -170,7 +177,7 @@ const startOn = async (f: Awaited<ReturnType<typeof mount>>, start: "worker" | "
 it.each([
   [false, "worker"], [false, "main"], [false, "chat"],
   [true, "worker"], [true, "main"], [true, "chat"],
-] as const)("returns to the same view after another chat with desktop=%s from %s", async (desktop, start) => {
+] as const)("keeps the same terminal view after another chat, fronted again on a phone and by Ctrl+` beside the chat, with desktop=%s from %s", async (desktop, start) => {
   const phone = !desktop;
   const f = await mount(desktop, undefined, 41_000, phone);
   hostWithMain(f);
@@ -180,14 +187,16 @@ it.each([
     await vi.waitFor(() => expect(f.host.querySelector("[data-sidebar-row-id=\"b2\"]")).toBeTruthy());
     expect(f.terminal()).toBeNull();
     await openChat(f, "b1", phone);
-    if (start === "chat") {
+    if (start === "chat" || !phone) {
       await act(async () => {});
       expect(f.terminal()).toBeNull();
-    } else await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe(`Terminal / ${start === "main" ? "Scout" : "WORK-2"}`));
+    }
+    if (start !== "chat" && !phone) await f.press("Backquote", { ctrlKey: true });
+    if (start !== "chat") await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe(`Terminal / ${start === "main" ? "Scout" : "WORK-2"}`));
   } finally { await f.unmount(); }
 });
 
-it.each([false, true])("opens the chat, or Main on desktop, when the picked worker closed while away with desktop=%s", async (desktop) => {
+it.each([false, true])("opens the chat, or Main at the next Ctrl+` on desktop, when the picked worker closed while away with desktop=%s", async (desktop) => {
   const phone = !desktop;
   const f = await mount(desktop, undefined, 41_000, phone);
   hostWithMain(f);
@@ -196,8 +205,12 @@ it.each([false, true])("opens the chat, or Main on desktop, when the picked work
     await openChat(f, "b2", phone);
     f.panes.splice(1, 1);
     await openChat(f, "b1", phone);
-    if (desktop) await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / Scout"));
-    else {
+    if (desktop) {
+      await act(async () => {});
+      expect(f.terminal()).toBeNull();
+      await f.press("Backquote", { ctrlKey: true });
+      await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / Scout"));
+    } else {
       await vi.waitFor(() => expect(f.host.querySelector('.orbit-terminal-overlay[data-open="false"]')).toBeTruthy());
       expect(f.terminal()).toBeNull();
     }

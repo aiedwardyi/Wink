@@ -47,8 +47,8 @@ export function isSettingsActive(doc: Document, settingsOpen = false): boolean {
 export function isTerminalActive(doc: Document, terminalOpen = false): boolean {
   if (terminalOpen) return true;
   const active = doc.activeElement;
-  if (active?.closest('.orbit-terminal-overlay, [data-terminal]')) return true;
-  if (doc.querySelector('.orbit-terminal-overlay[data-open="true"]')) return true;
+  if (active?.closest('.orbit-terminal-overlay, [data-pane-terminal], [data-terminal]')) return true;
+  if (doc.querySelector('.orbit-terminal-overlay[data-open="true"], .show-pane:not([data-closing]) > [data-pane-terminal]:not([data-kept])')) return true;
   return false;
 }
 

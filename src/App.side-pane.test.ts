@@ -206,6 +206,7 @@ describe("side pane", () => {
       ["check", "true", "Shows once this chat has a check"],
       ["map", null, ""],
       ["timeline", null, ""],
+      ["terminal", null, ""],
     ]);
     await act(async () => watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-tool=check]")!.click());
     expect(watchPanel()?.dataset.tab).toBe("tools");
@@ -244,5 +245,77 @@ describe("side pane", () => {
       await act(() => new Promise<void>(done => setTimeout(done, 20)));
     }
     expect(document.activeElement).toBe(composer);
+  });
+});
+
+describe("terminal tab", () => {
+  const backquote = () => act(async () => { (document.activeElement ?? window).dispatchEvent(new KeyboardEvent("keydown", { code: "Backquote", key: "`", ctrlKey: true, bubbles: true, cancelable: true })); });
+  const shell = () => watchPanel()?.querySelector('main[aria-label="Terminal"]');
+  const tabs = () => [...watchPanel()?.querySelectorAll<HTMLElement>("[data-pane-tab]") ?? []].map((tab) => tab.dataset.paneTab);
+  const click = (selector: string) => act(async () => watchPanel()!.querySelector<HTMLButtonElement>(selector)!.click());
+  const mount = async () => {
+    await act(async () => root.render(createElement(App)));
+    await until(() => document.querySelector("textarea[data-orbit-composer]"));
+  };
+
+  it("Ctrl+` opens the pane on a Terminal tab and hides it again", async () => {
+    await mount();
+    await backquote();
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(openTab()).toBe("terminal");
+    expect(await until(shell)).toBeTruthy();
+    await backquote();
+    expect(await until(() => !watchPanel())).toBe(true);
+  });
+
+  it("lists Terminal in + with Ctrl+` and opens it there", async () => {
+    await mount();
+    await act(async () => pane.showMap("t1"));
+    expect(await onTab("map")).toBeTruthy();
+    await click("[data-pane-add]");
+    const row = document.querySelector<HTMLButtonElement>('[data-pane-tools-menu] [data-pane-tool="terminal"]');
+    expect(row?.textContent).toBe("TerminalCtrl+`");
+    await act(async () => row!.click());
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(tabs()).toEqual(["map", "terminal"]);
+  });
+
+  it("keeps the same shell through a tab switch and a closed tab", async () => {
+    await mount();
+    await backquote();
+    const first = await until(shell);
+    expect(first).toBeTruthy();
+    await act(async () => pane.showMap("t1"));
+    expect(await onTab("map")).toBeTruthy();
+    expect(tabs()).toEqual(["terminal", "map"]);
+    await click('[data-pane-tab="terminal"] [role=tab]');
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(shell()).toBe(first);
+    await click('[data-pane-tab="terminal"] [data-tab-close]');
+    expect(await onTab("map")).toBeTruthy();
+    expect(tabs()).toEqual(["map"]);
+    await backquote();
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(shell()).toBe(first);
+  });
+
+  it("opens the Workers tab's terminal row in the Terminal tab and keeps the pane", async () => {
+    await mount();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })); });
+    expect(await onTab("workers")).toBeTruthy();
+    await click("[data-worker-terminal]");
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(await until(shell)).toBeTruthy();
+  });
+
+  it("never fronts the Terminal tab on a chat hop and never saves it", async () => {
+    await mount();
+    await backquote();
+    expect(await onTab("terminal")).toBeTruthy();
+    await pick("b2");
+    expect(await onTab("tools")).toBeTruthy();
+    await pick("b1");
+    expect(await onTab("tools")).toBeTruthy();
+    expect(`${localStorage.getItem(pane.PANE_TABS_KEY)}${localStorage.getItem(pane.PANE_TAB_KEY)}`).not.toContain("terminal");
   });
 });

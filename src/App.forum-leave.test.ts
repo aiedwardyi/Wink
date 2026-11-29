@@ -27,7 +27,7 @@ let root: Root;
 const forumGone = () => until(() => !document.querySelector("[data-board-view]"));
 const selected = () => store.state!.selectedId;
 const paneButton = () => document.querySelector<HTMLButtonElement>("button[data-show-pane-button]");
-const overlay = () => document.querySelector('.orbit-terminal-overlay[data-open="true"]');
+const terminalTab = () => document.querySelector('aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal]');
 const pane = () => document.querySelector("aside[data-verify-watch]:not([data-closing])");
 const forumButton = () => act(async () => document.querySelector<HTMLButtonElement>("[data-board-button]")!.click());
 const esc = (target: EventTarget = document.body) => act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
@@ -113,16 +113,19 @@ describe("leaving the Forum on desktop", () => {
     expect(await until(pane)).toBeTruthy();
   });
 
-  it("a pane kept for another chat does not close the terminal of the chat picked from the Forum", async () => {
+  it("a pane kept for another chat keeps the Terminal tab of the chat picked from the Forum", async () => {
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "Backquote", key: "`", ctrlKey: true })));
-    expect(await until(overlay)).toBeTruthy();
+    expect(await until(terminalTab)).toBeTruthy();
     await act(async () => document.querySelector<HTMLElement>('[data-sidebar-row-id="b1"] [role=button]')!.click());
-    await openPane();
+    expect(await until(pane)).toBeTruthy();
     await openForum();
     await act(async () => document.querySelector<HTMLElement>('[data-sidebar-row-id="b2"] [role=button]')!.click());
     await forumGone();
     expect(selected()).toBe("b2");
-    expect(overlay()).toBeTruthy();
+    expect(await until(pane)).toBeTruthy();
+    expect(terminalTab()).toBeNull();
+    await act(async () => pane()!.querySelector<HTMLButtonElement>('[data-pane-tab="terminal"] [role=tab]')!.click());
+    expect(await until(() => terminalTab()?.querySelector('main[aria-label="Terminal"]'))).toBeTruthy();
   });
 
   it("Esc with the sidebar's New or share menu open stays in the Forum", async () => {

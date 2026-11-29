@@ -1,4 +1,5 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { Loader2, Menu } from "lucide-react";
 import {
   StoreProvider,
@@ -42,8 +43,7 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { hopTab, PANE_KEY, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
-import { paneRoom, usePaneWidth } from "@/lib/pane-width";
+import { hopTab, PANE_KEY, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
 import { buildTerminalNotification, showNotification, type NotificationTarget } from "@/lib/notify";
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -83,7 +83,6 @@ const CommandPalette = lazyView(() => import("@/components/CommandPalette").then
 const CreateBotSheet = lazyView(() => import("@/components/CreateBotSheet").then((m) => ({ default: m.CreateBotSheet })));
 const ShowPane = lazyView(() => import("@/components/ShowPane").then((m) => ({ default: m.ShowPane })));
 const TerminalWorkspace = lazyView(() => import("@/components/TerminalWorkspace").then((m) => ({ default: m.TerminalWorkspace })));
-const PaneEdge = lazyView(() => import("@/components/PaneEdge").then((m) => ({ default: m.PaneEdge })));
 const RemoteTerminalView = lazyView(() => import("@/components/RemoteTerminalView").then((m) => ({ default: m.RemoteTerminalView })));
 
 function BootFallback({
@@ -206,37 +205,34 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const forum = isForumSelection(state.selectedId);
   const bot = group || joinedId || forum ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? fallbackStartupBot(state.bots, state.groups));
   useMonoHud(bot, state.instances);
-  const terminalOpen = Boolean(bot && terminalViews[bot.id]);
-  // a desktop terminal docks beside the chat; a phone's covers it
+  const terminalThread = useTerminalThread();
+  // a desktop terminal is the side pane's Terminal tab; a phone's covers the chat
+  const terminalOpen = Boolean(bot && (phoneMenuVisible ? terminalViews[bot.id] : terminalThread === bot.threadId));
   const terminalCovers = terminalOpen && phoneMenuVisible;
-  const terminalDock = usePresence(terminalOpen && !phoneMenuVisible);
-  const terminalDockRef = useRef<HTMLDivElement | null>(null);
-  const [paneWidth, setPaneWidth] = usePaneWidth();
-  // Matches the dock's clamp in styles.css: the terminal never goes below its own default width.
-  const terminalChat = () => terminalDockRef.current?.parentElement?.clientWidth ?? window.innerWidth;
-  const terminalFloor = () => Math.max(440, terminalChat() * 0.52);
-  const terminalRoom = () => Math.max(paneRoom(terminalChat()), terminalFloor());
-  const captureTerminalDock = useCallback((dock: HTMLDivElement | null) => {
-    terminalDockRef.current = dock;
-    if (!dock || !terminalOpen || phoneMenuVisible) return;
-    const measure = () => {
-      const { width } = dock.getBoundingClientRect();
-      if (width) dock.style.setProperty("--dock-exit-width", `${width}px`);
-    };
-    measure();
-    const observer = window.ResizeObserver ? new ResizeObserver(measure) : undefined;
-    observer?.observe(dock, { box: "border-box" });
-    return () => observer?.disconnect();
-  }, [phoneMenuVisible, terminalOpen]);
+  const terminalMounted = Boolean(bot && (terminalViews[bot.id] !== undefined || terminalOpen));
+  // One box holds the terminal view: the Terminal tab hosts it on desktop, the overlay parks it otherwise.
+  const [terminalBox] = useState(() => Object.assign(document.createElement("div"), { style: "display: contents" }));
+  const terminalPark = useRef<HTMLDivElement | null>(null);
+  const parkTerminal = useCallback((park: HTMLDivElement | null) => {
+    terminalPark.current = park;
+    if (park && !terminalBox.isConnected) park.append(terminalBox);
+  }, [terminalBox]);
+  const terminalShell = useMemo(() => ({ box: terminalBox, park: () => terminalPark.current?.append(terminalBox) }), [terminalBox]);
   const webTerminal = useWebTerminalBridge(bot?.id, state.config?.features?.terminalLive === true, terminalOpen);
   // stable: a fresh one re-renders the whole transcript on every chat and terminal switch
   const botId = bot?.id;
+  const botThreadId = bot?.threadId;
   const openTerminal = useCallback(() => {
-    if (!botId) return;
+    if (!botId || !botThreadId) return;
+    if (!phoneMenuVisible) return openPaneTool("terminal", botThreadId, undefined);
     trackScreen("terminal");
     trackFeature("terminal.open");
     setTerminalViews((views) => ({ ...views, [botId]: true }));
-  }, [botId]);
+  }, [botId, botThreadId, phoneMenuVisible]);
+  // The first open mounts the view; it then stays mounted, so the shell never reloads.
+  useLayoutEffect(() => {
+    if (botId && terminalOpen && terminalViews[botId] === undefined) setTerminalViews((views) => ({ ...views, [botId]: false }));
+  }, [botId, terminalOpen, terminalViews]);
   const openTerminalPane = useCallback((sessionId: string) => {
     openTerminal();
     if (botId) setPaneFocus({ sessionId, botId });
@@ -277,9 +273,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     pendingTerminalAcknowledgements.current.set(attention.botId, sessions);
     if (terminalOpen && bot?.id === attention.botId && document.hasFocus()) acknowledgeTerminalAttention(attention);
   };
+  // Read at the click: the handlers below outlive a render.
+  const showTerminalFor = (target: { botId: string; threadId: string }) => {
+    if (isPhone()) setTerminalViews((views) => ({ ...views, [target.botId]: true }));
+    else openPaneTool("terminal", target.threadId, undefined);
+  };
   const openTerminalNotification = (target: NotificationTarget) => {
     openNotificationTarget(dispatch, target, latestState.current);
-    if (target.openTerminal) setTerminalViews((views) => ({ ...views, [target.botId]: true }));
+    if (target.openTerminal) showTerminalFor(target);
     if (target.openTerminal && target.terminalSessionId) setPaneFocus({ sessionId: target.terminalSessionId });
     if (target.openTerminal) {
       const attention = target.terminalSessionId
@@ -300,7 +301,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       { botId: attention.botId, threadId: target.threadId, openTerminal: true },
       current,
     );
-    setTerminalViews((views) => ({ ...views, [attention.botId]: true }));
+    showTerminalFor({ botId: attention.botId, threadId: target.threadId });
     setPaneFocus({ sessionId: attention.sessionId });
     requestTerminalAcknowledgement(attention);
   };
@@ -355,7 +356,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     : undefined, watchChat?.threadId);
   const paneCard = useReplaysHere(LIVE_VERIFY_V0 ? verifyCardIn(chatMessages) : undefined, watchChat?.threadId);
   const withWatch = Boolean(bot || group && (isTeamRoom(group) || LIVE_VERIFY_V0));
-  const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, toolsThread];
+  const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, toolsThread, terminalThread];
   const hop = !phoneMenuVisible && !forum && withWatch && watchChat && !terminalOpen ? hopTab(watchChat.threadId, paneThreads, checking, Boolean(bot), canWatch(paneCard)) : undefined;
   const showing = show && watchChat && show.threadId === watchChat.threadId ? show : typeof hop === "object" ? hop : undefined;
   const mediaOn = Boolean(watchChat && media === watchChat.threadId) || hop === "media";
@@ -366,10 +367,11 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const timelineOn = Boolean(watchChat && timelineThread === watchChat.threadId) || hop === "timeline";
   const toolsOn = Boolean(watchChat && toolsThread === watchChat.threadId) || hop === "tools";
   const checkOn = Boolean(watchChat && checking === watchChat.threadId) || hop === "check";
-  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || toolsOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, card: paneCard, source } : null);
+  const terminalOn = Boolean(watchChat && terminalThread === watchChat.threadId);
+  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, card: paneCard, source } : null);
   const watchDock = withWatch && watchShown.mounted ? "verify-watch-dock" : "";
-  const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : []), ...(terminalOpen && !terminalCovers ? ["terminal" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
-  const closeSlot = (panel: SlotPanel) => panel === "show" ? closePane() : panel === "terminal" ? closeTerminal() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
+  const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
+  const closeSlot = (panel: SlotPanel) => panel === "show" ? closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
   useRightSlot(slotPanels, closeSlot);
   // on desktop the Forum only hides the pane; the chat it was opened from finds it as it was
   useEffect(() => {
@@ -437,7 +439,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           dispatch({ type: "toggleAppSettings", open: !usageOpen, section: "usage" });
           return;
         }
-        const tool = PANE_TOOLS.find((tool) => tool !== "workers" && e.code === `Key${PANE_KEY[tool]}`);
+        const tool = PANE_TOOLS.find((tool) => tool !== "workers" && tool !== "terminal" && e.code === `Key${PANE_KEY[tool]}`);
         if (tool) {
           // A terminal or a text field keeps its own Alt keys; xterm types through a textarea.
           if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
@@ -552,7 +554,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       const current = latestState.current;
       openNotificationTarget(dispatch, target, current);
       if (target.openTerminal) {
-        setTerminalViews((views) => ({ ...views, [target.botId]: true }));
+        showTerminalFor(target);
         if (target.terminalSessionId) setPaneFocus({ sessionId: target.terminalSessionId });
         const attention = target.terminalSessionId
           ? { botId: target.botId, sessionId: target.terminalSessionId }
@@ -726,11 +728,27 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
 
   const closeTerminal = () => {
     paneRequest.current++;
-    if (bot) setTerminalViews((views) => ({ ...views, [bot.id]: false }));
+    if (!phoneMenuVisible) closePane();
+    else if (bot) setTerminalViews((views) => ({ ...views, [bot.id]: false }));
     requestAnimationFrame(() => {
       if (!composerNeedsTap()) conversationRef.current?.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")?.focus();
     });
   };
+
+  // Crossing the phone width carries an open terminal over: the Terminal tab on desktop, the cover on a phone.
+  const crossed = useRef(phoneMenuVisible);
+  useEffect(() => {
+    if (crossed.current === phoneMenuVisible) return;
+    crossed.current = phoneMenuVisible;
+    if (!bot) return;
+    if (phoneMenuVisible && terminalThread === bot.threadId) {
+      closePane();
+      setTerminalViews((views) => ({ ...views, [bot.id]: true }));
+    } else if (!phoneMenuVisible && terminalViews[bot.id]) {
+      setTerminalViews((views) => ({ ...views, [bot.id]: false }));
+      openPaneTool("terminal", bot.threadId, undefined);
+    }
+  }, [phoneMenuVisible]);
 
   const backNavigation = useRef<BackNavigation | null>(null);
   const selectionTrail = useRef<string[]>([]);
@@ -922,10 +940,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
               </div>;
             }}
           </PhoneChatPages>
-          {bot && terminalViews[bot.id] !== undefined && (
-            <div className="orbit-terminal-overlay absolute inset-0 z-20 flex" ref={captureTerminalDock} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined } as CSSProperties} data-open={terminalOpen} data-side={!phoneMenuVisible || undefined} data-side-panel={!phoneMenuVisible ? "" : undefined} data-closing={terminalDock.closing || undefined} inert={!terminalOpen} aria-hidden={!terminalOpen}>
-              {terminalOpen && !phoneMenuVisible && <LazyView overlay><PaneEdge pane={terminalDockRef} width={paneWidth} onWidth={setPaneWidth} room={terminalRoom} floor={terminalFloor} /></LazyView>}
-              <LazyView fallback={<BootFallback label={t("terminal.connecting")} />}>
+          {bot && terminalMounted && (
+            <div className="orbit-terminal-overlay absolute inset-0 z-20 flex" ref={parkTerminal} data-open={terminalCovers} inert={!terminalCovers} aria-hidden={!terminalCovers}>
+              {createPortal(<LazyView fallback={<BootFallback label={t("terminal.connecting")} />}>
                 {window.ogb?.terminal ? (
                   <TerminalWorkspace key={bot.id} bot={bot} visible={terminalOpen} focusBlocked={nativeViewOverlayOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onPaneOrder={onPaneOrder} />
                 ) : webTerminal ? (
@@ -933,7 +950,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
                 ) : (
                   <RemoteTerminalView key={bot.id} bot={bot} visible={terminalOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onPaneOrder={onPaneOrder} />
                 )}
-              </LazyView>
+              </LazyView>, terminalBox)}
             </div>
           )}
           {withWatch && watchPanel(terminalCovers || nativeViewOverlayOpen)}

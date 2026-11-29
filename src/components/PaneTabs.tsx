@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Bot, FileText, Folder, Globe, History, Image as ImageIcon, Images, Map as MapIcon, MonitorCheck, Plus, X, type LucideIcon } from "lucide-react";
+import { Bot, FileText, Folder, Globe, History, Image as ImageIcon, Images, Map as MapIcon, MonitorCheck, Plus, TerminalSquare, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
@@ -11,8 +11,8 @@ import { LIFT_SCALE, LONG_PRESS_MS, LONG_PRESS_SLOP, soften } from "@/lib/use-to
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
 
 export const FILE_ICON = { image: ImageIcon, pdf: FileText, page: Globe, text: FileText, folder: Folder };
-export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: MapIcon, timeline: History };
-export const TOOL_LABEL = { workers: "show.workers", media: "show.media", check: "show.check", map: "show.map", timeline: "show.timeline" } as const;
+export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: MapIcon, timeline: History, terminal: TerminalSquare };
+export const TOOL_LABEL = { workers: "show.workers", media: "show.media", check: "show.check", map: "show.map", timeline: "show.timeline", terminal: "terminal.title" } as const;
 const ROW = "flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink";
 const LIFT_SHADOW = "0 8px 24px rgb(0 0 0 / .35)";
 
@@ -29,7 +29,7 @@ function ToolRows({ rows, onPick }: { rows: readonly ToolRow[]; onPick: (tool: P
           <button key={tool} type="button" role="menuitem" data-pane-tool={tool} aria-disabled={off ? true : undefined} title={off} onClick={() => { if (!off) onPick(tool); }} className={cn(ROW, off ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
             <Icon size={16} aria-hidden className="shrink-0 text-ink-secondary" />
             <span className="flex-1">{t(TOOL_LABEL[tool])}</span>
-            <kbd className="pl-6 font-sans text-[12px] text-ink-secondary">{`Alt+${PANE_KEY[tool]}`}</kbd>
+            <kbd className="pl-6 font-sans text-[12px] text-ink-secondary">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : `Alt+${PANE_KEY[tool]}`}</kbd>
           </button>
         );
       })}
