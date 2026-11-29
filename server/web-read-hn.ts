@@ -28,7 +28,7 @@ export function hnRoute(url: URL, nowMs: number): HnRoute | null {
   const page = params.get("page") ?? "0";
   const range = params.get("dateRange") ?? "all";
   const [start, end] = [params.get("dateStart") ?? "", params.get("dateEnd") ?? ""];
-  if ((sort !== "byPopularity" && sort !== "byDate") || (type !== "all" && !TYPES.has(type)) || !/^\d{1,3}$/.test(page) || params.get("prefix") === "true" || ["none", "show"].includes(params.get("storyText") ?? "")) return null;
+  if ((sort !== "byPopularity" && sort !== "byDate") || (type !== "all" && !TYPES.has(type)) || page !== "0" || params.get("prefix") === "true" || ["none", "show"].includes(params.get("storyText") ?? "")) return null;
   const numeric: string[] = [];
   if (range === "custom") {
     if (!/^\d{1,12}$/.test(start) || !/^\d{1,12}$/.test(end)) return null;

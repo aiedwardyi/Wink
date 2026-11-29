@@ -1165,6 +1165,8 @@ describe("web_read Hacker News", () => {
     "https://hn.algolia.com/?q=sqlite&sort=byRelevance",
     "https://hn.algolia.com/?q=sqlite&type=everything",
     "https://hn.algolia.com/?q=sqlite&prefix=true",
+    "https://hn.algolia.com/?query=sqlite&page=1",
+    "https://hn.algolia.com/?query=sqlite&type=story&sort=byPopularity&dateRange=custom&dateStart=1577836800&dateEnd=1609459200&page=1&utm_source=newsletter&utm_medium=email",
   ])("a search page setting the API can't be given gets the plain fetch, not unfiltered hits: %s", async (url) => {
     const { transport, requests } = fake({ [url]: hnPage });
     const result = await createWebReader({ transport }).read(url);
