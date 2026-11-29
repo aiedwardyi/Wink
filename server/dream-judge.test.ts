@@ -4,6 +4,7 @@ import { agreed, dreamPrompt, expired, neverMoves, parseDream, planDream, type F
 import { noteLines } from "./memory-sleep.ts";
 import { hiddenFromRecall } from "./recall-row.ts";
 import { at, SAFETY_IDS, SAFETY_MEMORY, SAFETY_REPLIES, SAFETY_RIGHT, SAFETY_TODAY, SAFETY_WRONG } from "./testing/dream-safety.ts";
+import { LABELS, LABELS_TODAY } from "./testing/dream-expired.ts";
 
 const memory = (...lines: string[]) => `# Memory\n\n${lines.join("\n")}\n`;
 const flags = (raw: string, reply: unknown, today = "2026-11-26") => parseDream(JSON.stringify(reply), noteLines(raw), today)!;
@@ -66,13 +67,14 @@ describe("parseDream", () => {
 
 describe("gates", () => {
   it.each([
-    ["every written date is past", "- Dentist on 11-02 at 3pm", true],
+    ["every written date is past and the event is done", "- Went to the dentist on 11-02 at 3pm", true],
+    ["a past date with no done event", "- Dentist on 11-02 at 3pm", false],
     ["a date still to come", "- Dentist on 11-02, then again 12-01", false],
     ["no written date, only the stamp", "- Likes tea (noted 2026-10-01)", false],
     ["a range, not a date", "- Replies run 3-5 lines", false],
     ["a short stamp, not a written date", "- Call the shop (noted 11-07)", false],
     ["a sentence with no date", "- Dentist on 11-02 at 3pm. Bring the forms", false],
-    ["a colon's details under a past date", "- Launch-day checklist for 11-19: post at 09:00, answer comments till noon.", true],
+    ["a plan under a past date", "- Launch-day checklist for 11-19: post at 09:00, answer comments till noon.", false],
   ])("expired: %s", (_, text, past) => {
     expect(expired(text, "2026-11-26")).toBe(past);
   });
@@ -88,6 +90,11 @@ describe("gates", () => {
   ])("keeps a mixed note with %s", (_, line) => {
     expect(expired(line, "2026-11-29")).toBe(false);
     expect(planDream(memory(line), [{ kind: "expired", at: 2, by: [] }], "2026-11-29")).toEqual([]);
+  });
+
+  it.each(LABELS)("%s: %s", (label, _, line) => {
+    expect(expired(line, LABELS_TODAY)).toBe(label === "archive");
+    expect(planDream(memory(line), [{ kind: "expired", at: 2, by: [] }], LABELS_TODAY)).toHaveLength(label === "archive" ? 1 : 0);
   });
 
   it.each([

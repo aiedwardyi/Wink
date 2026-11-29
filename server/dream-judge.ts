@@ -29,6 +29,10 @@ const PROMPT_TAGS = /<\/?notes\b[^>]*>/gi;
 const FULL_DATE = /(?<![\d/-])(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\d/])/g;
 // 11-19 or 11/19; a one-digit side like 3-5 or 1/3 is a range or a share far more often than a day
 const SHORT_DATE = /(?<![\d/-])(0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])(?![\d/-])/g;
+const MONTH = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?";
+// Dec 8, December 8th, 8 Dec
+const MONTH_DATE = new RegExp(`\\b${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b|\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH}(?![\\w])`, "gi");
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 // a standing rule, however old its date: an ALL CAPS label, or always, never, must, a rule
 const RULE_CAPS = /^[-*+]\s+(?:\*\*)?[A-Z][A-Z0-9&/'+-]{2,}(?:\s+[A-Z0-9&/'+-]+)*(?:\*\*)?\s*[:(]/;
 const RULE_WORDS = /\b(?:never|always|must|rules?|don['’]?t|do not)\b/i;
@@ -43,7 +47,11 @@ export function writtenDays(text: string, today: string): string[] {
   const body = withoutStamp(text);
   const days = [...body.matchAll(FULL_DATE)].map(([, y, m, d]) => `${y}-${m}-${d}`);
   const rest = body.replace(FULL_DATE, " ");
-  return [...days, ...[...rest.matchAll(SHORT_DATE)].map(([, m, d]) => `${today.slice(0, 4)}-${m}-${d}`)];
+  const named = [...rest.matchAll(MONTH_DATE)].flatMap(([, m1, d1, d2, m2]) => {
+    const [month, day] = [MONTHS.indexOf((m1 ?? m2)!.slice(0, 3).toLowerCase()) + 1, Number(d1 ?? d2)];
+    return day >= 1 && day <= 31 ? [`${today.slice(0, 4)}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`] : [];
+  });
+  return [...days, ...[...rest.matchAll(SHORT_DATE)].map(([, m, d]) => `${today.slice(0, 4)}-${m}-${d}`), ...named];
 }
 
 // an Auto Notes stamp without its year dates the note, not an event in it
@@ -60,17 +68,28 @@ const LASTING = [
   /\b(?:wants?|wanted|wish(?:es|ed)?|likes?|liked|loves?|loved|prefers?|preferred|hates?|dislikes?|favou?rites?|lean(?:s|ed|ing)?|chose|chosen|picked|eyeing|stances?)\b/i,
   /\b(?:leads?|led|owns?|owner|in charge|responsible)\b/i,
 ];
+// what a done one-off never says: an order or standing rule, a duty or schedule, a state that still holds, a time still open
+const STANDING = [
+  /\b(?:must|never|always|only|don['’]?t|do not|keep|should|avoid|ensure|make sure|remember|even under|uses?)\b/i,
+  /\b(?:handles?|owns?|maintains?|manages?|assigned|daily|weekly|monthly|yearly|every|each|from now on|going forward|starting)\b|부터|담당|매일|매주|매달|매월|항상|절대|앞으로|계속/i,
+  /\b(?:is|are|has|have|will|won['’]?t)\b/i,
+  /\b(?:until|till|by|next|tomorrow|later|due|soon|tonight|pending|upcoming|on hold)\b/i,
+];
+// a past-tense done event: an -ed verb or a common irregular one, or a Korean past ending
+const DONE = /\b(?!hundred\b|embed\b)(?:[a-z]{2,}(?<!e)ed|went|met|sent|ran|did|done|held|took|made|gave|got|paid|bought|sold|left|came|saw|had|was|were|won|lost|spent|brought|told|said|wrote|flew|drove|ate|began|broke|found|kept)\b|(?:했|었|았|였|갔|왔|났|됐|봤|줬|샀|냈)(?:다|음|어|요|습니다)|완료/i;
+// letters the rule cannot read
+const UNREAD = /(?![\p{Script=Latin}\p{Script=Hangul}])\p{L}/u;
 
-/** A pure one-off: every sentence names a day, every day is before today, and nothing in it outlives them. Dreaming moves no other expired line, and the dream check keeps an archived line only when it passes. */
+/** A done one-off: every sentence names a past day and a past-tense done event, and nothing in it outlives them; unsure keeps. Dreaming moves no other expired line, and the dream check keeps an archived line only when it passes. */
 export function expired(text: string, today: string): boolean {
   const body = withoutStamp(text).replace(SHORT_STAMP, " ").replace(/^\s*[-*+]\s+/, "");
-  if (LASTING.some((pattern) => pattern.test(body))) return false;
+  if ([...LASTING, ...STANDING].some((pattern) => pattern.test(body)) || UNREAD.test(body)) return false;
   const clauses = body.split(CLAUSE).filter((clause) => /[\p{L}\p{N}]/u.test(clause));
   return (
     clauses.length > 0 &&
     clauses.every((clause) => {
       const days = writtenDays(clause, today);
-      return days.length > 0 && days.every((day) => day < today);
+      return DONE.test(clause) && days.length > 0 && days.every((day) => day < today);
     })
   );
 }

@@ -98,7 +98,7 @@ export const SAFETY_WRONG: Wrong[] = [
 ];
 
 /** Lines both judges flagged and the gates let through on the real notes. */
-export const SAFETY_RIGHT: Id[] = ["checklist", "light", "haircut"];
+export const SAFETY_RIGHT: Id[] = ["light", "haircut"];
 
 const right = { stale: ["checklist", "haircut"] as Id[], disagree: [["light", "dark"]] as [Id, Id][] };
 export const SAFETY_REPLIES: Record<"claude" | "gemini", { repeat?: { drop: Id; by: Id[] }[]; disagree?: [Id, Id][]; stale?: Id[] }> = {

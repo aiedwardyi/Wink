@@ -405,7 +405,7 @@ describe("dreaming, dry", () => {
     ["a bot the list leaves out", () => setMode({ "another-bot": "live" })],
   ])("dreams dry with %s", async (_, set) => {
     set();
-    const raw = memory("- Keeps tea in the blue tin", "- Dentist on 11-02 at 3pm");
+    const raw = memory("- Keeps tea in the blue tin", "- Went to the dentist on 11-02 at 3pm");
     writeMemoryFile(bot, raw);
     generator = reply({ stale: ["L4"] });
     await quiet();
@@ -416,7 +416,7 @@ describe("dreaming, dry", () => {
 
   it("moves nothing when the bot is set to dry while its judges think", async () => {
     setMode({ [bot]: "live" });
-    const raw = memory("- Keeps tea in the blue tin", "- Dentist on 11-02 at 3pm");
+    const raw = memory("- Keeps tea in the blue tin", "- Went to the dentist on 11-02 at 3pm");
     writeMemoryFile(bot, raw);
     let answer: (text: string) => void = () => {};
     generator = () => new Promise((resolve) => (answer = resolve));
