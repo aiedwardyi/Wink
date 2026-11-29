@@ -9,6 +9,7 @@ import { createTries, triesPath, type TryEnd } from "./tries.ts";
 import { workspaceDir } from "./workspace.ts";
 
 const end = (runId: string, extra: Partial<TryEnd> = {}): TryEnd => ({ bot: "bot-1", chat: "thread-1", runId, episode: "episode-1", status: "completed", problems: 0, files: ["site/index.html"], ...extra });
+const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", windowsHide: true });
 const rows = () => existsSync(triesPath("bot-1")) ? readFileSync(triesPath("bot-1"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
 
 beforeEach(() => removeTestData(workspaceDir("bot-1")));
@@ -57,12 +58,12 @@ it("logs a failed write and never throws", async () => {
 it("records the worktree HEAD when the checked folder is in git", async () => {
   const repo = mkdtempSync(join(tmpdir(), "wink-tries-"));
   try {
-    execFileSync("git", ["init", "-q", repo]);
-    execFileSync("git", ["-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
-    const head = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    git("init", "-q", repo);
+    git("-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "start");
+    const head = git("-C", repo, "rev-parse", "HEAD").trim();
     const tree = join(repo, "tree");
-    execFileSync("git", ["-C", repo, "worktree", "add", "-q", "-b", "side", tree]);
-    execFileSync("git", ["-C", repo, "pack-refs", "--all"]);
+    git("-C", repo, "worktree", "add", "-q", "-b", "side", tree);
+    git("-C", repo, "pack-refs", "--all");
     mkdirSync(join(tree, "site"));
     await createTries()(end("run-1", { repo }));
     await createTries()(end("run-2", { repo: join(tree, "site") }));
