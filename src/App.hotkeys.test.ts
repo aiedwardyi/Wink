@@ -325,15 +325,29 @@ describe("worker list shortcut", () => {
     }
   });
 
+  const rule = (file: string, selector: string) => { const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), "utf8"); return css.slice(css.indexOf(`${selector} {`)).match(/--dock: (clamp\(.*?\));/)?.[1] ?? ""; };
+  const dock = (expr: string, box: number, saved?: number) => {
+    const css = expr.replace(/var\(--pane-width, ([^()]+|\w+\([^()]*\))\)/, saved === undefined ? "$1" : `${saved}px`).replace(/(\d+)(px|%|cqi)/g, (_, n: string, unit: string) => unit === "px" ? n : String((Number(n) * box) / 100));
+    return Math.round(new Function("clamp", "max", "min", `return ${css}`)((lo: number, px: number, hi: number) => Math.max(lo, Math.min(px, hi)), Math.max, Math.min));
+  };
+
   it("keeps the side pane's dock max on the chat's minimum, as its edge does", () => {
-    const dir = dirname(fileURLToPath(import.meta.url));
-    const rule = (file: string, selector: string) => { const css = readFileSync(join(dir, file), "utf8"); return css.slice(css.indexOf(`${selector} {`)).match(/--dock: (clamp\(.*?\));/)![1]; };
-    const dock = (expr: string, box: number, saved?: number) => {
-      const css = expr.replace(/var\(--pane-width, ([^()]+|\w+\([^()]*\))\)/, saved === undefined ? "$1" : `${saved}px`).replace(/(\d+)(px|%|cqi)/g, (_, n: string, unit: string) => unit === "px" ? n : String((Number(n) * box) / 100));
-      return Math.round(new Function("clamp", "max", "min", `return ${css}`)((lo: number, px: number, hi: number) => Math.max(lo, Math.min(px, hi)), Math.max, Math.min));
-    };
     const pane = rule("components/VerifyWatch.css", ".verify-watch[data-wide]");
     for (const box of [983, 1636]) expect([dock(pane, box, 4000), paneRoom(box)]).toEqual([box - CHAT_MIN_WIDTH, box - CHAT_MIN_WIDTH]);
+  });
+
+  it("opens the Terminal tab in a 1046 px window as wide as the docked terminal was, never below it, and leaves the chat its minimum", async () => {
+    const { press, unmount } = await mount();
+    try {
+      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
+      await vi.waitFor(() => expect(panel()?.matches(".verify-watch[data-wide]") && panel()!.querySelector(":scope > [data-pane-terminal]")).toBeTruthy());
+    } finally {
+      await unmount();
+    }
+    // 1046 px window: the chat column and pane share a 983 px box; the docked terminal opened at 511 and floored there
+    const terminal = rule("components/VerifyWatch.css", ".verify-watch[data-wide]:has(> [data-pane-terminal])");
+    expect(terminal).not.toBe("");
+    expect([dock(terminal, 983), dock(terminal, 983, 422), dock(terminal, 983, 4000)]).toEqual([511, 511, 983 - CHAT_MIN_WIDTH]);
   });
 
   it("leaves the phone terminal without a resize edge", async () => {
