@@ -172,7 +172,10 @@ describe("settings section shortcuts", () => {
 });
 
 describe("worker list shortcut", () => {
-  const openLists = () => [...document.body.querySelectorAll("[data-worker-list]:not([data-closing])")].filter((list) => !list.closest("[data-side-panel][data-closing]"));
+  // A tab behind the open one stays mounted with data-kept.
+  const openLists = () => [...document.body.querySelectorAll("[data-worker-list]:not([data-closing], [data-kept])")].filter((list) => !list.closest("[data-side-panel][data-closing]"));
+  const panel = () => document.body.querySelector<HTMLElement>("aside[data-verify-watch]:not([data-closing])");
+  const terminalTab = () => document.body.querySelector<HTMLElement>('aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal]');
   const paneList = () => vi.waitFor(() => {
     const list = document.body.querySelector<HTMLElement>("[data-side-panel]:not([data-closing]) [data-worker-list]");
     if (!list) throw new Error("no workers list in the side pane");
@@ -272,7 +275,8 @@ describe("worker list shortcut", () => {
       await press();
       await paneList();
       await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
-      expect(host.querySelector('.orbit-terminal-overlay[data-open="true"]')?.hasAttribute("data-side")).toBe(true);
+      expect(panel()?.dataset.tab).toBe("terminal");
+      expect(host.querySelector('.orbit-terminal-overlay[data-open="true"]')).toBeNull();
       expect(openLists()).toHaveLength(0);
     } finally {
       await unmount();
@@ -280,122 +284,85 @@ describe("worker list shortcut", () => {
   });
 
   it("hands the side pane to Workers when Alt+W follows Ctrl+`", async () => {
-    const { host, press, unmount } = await mount();
+    const { press, unmount } = await mount();
     try {
       await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
-      expect(host.querySelector('.orbit-terminal-overlay[data-open="true"]')?.hasAttribute("data-side")).toBe(true);
+      const aside = panel();
+      expect(aside?.dataset.tab).toBe("terminal");
       expect((await press()).defaultPrevented).toBe(true);
       expect((await paneList()).textContent).toContain("Scout's workers");
-      expect(host.querySelector('.orbit-terminal-overlay[data-open="true"]')).toBeNull();
+      expect(panel()).toBe(aside);
+      expect(terminalTab()).toBeNull();
     } finally {
       await unmount();
     }
   });
 
-  it("holds the last committed desktop dock width through close", async () => {
-    const { host, press, unmount } = await mount();
-    const backquote = () => press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
-    const measure = Element.prototype.getBoundingClientRect;
-    const widths: number[] = [];
-    let width = 715;
-    let onResize: (() => void) | undefined;
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      if (!this.matches(".orbit-terminal-overlay")) return measure.call(this);
-      widths.push(width);
-      return new DOMRect(0, 0, width, 900);
-    });
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(private readonly callback: () => void) {}
-      observe(target: Element) {
-        if (target.matches(".orbit-terminal-overlay")) onResize = this.callback;
-      }
-      disconnect() {}
-    });
-    try {
-      await backquote();
-      const overlay = host.querySelector<HTMLElement>('.orbit-terminal-overlay[data-open="true"]')!;
-      width = 632;
-      await act(async () => onResize?.());
-      width = 582;
-      await backquote();
-      expect(overlay.hasAttribute("data-closing")).toBe(true);
-      expect(widths).toEqual([715, 632]);
-      expect(overlay.style.getPropertyValue("--dock-exit-width")).toBe("632px");
-    } finally {
-      await unmount();
-    }
-  });
-
-  it("resizes the docked terminal from the side pane's edge and keeps the shared width", async () => {
+  it("resizes the Terminal tab from the pane's one edge and keeps that width on the other tabs", async () => {
     localStorage.setItem("omb-pane-width", "800");
-    const { host, press, unmount } = await mount();
-    let width = 800;
-    const measure = Element.prototype.getBoundingClientRect;
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return this.matches(".orbit-terminal-overlay") ? new DOMRect(0, 0, width, 900) : measure.call(this);
-    });
-    const grow = async (overlay: HTMLElement) => {
-      const grip = overlay.querySelector<HTMLElement>("[data-pane-edge] [role=separator]")!;
+    const { press, unmount } = await mount();
+    try {
+      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
+      const aside = await vi.waitFor(() => {
+        const found = panel();
+        if (found?.dataset.tab !== "terminal") throw new Error("no Terminal tab");
+        return found;
+      });
+      const width = () => aside.style.getPropertyValue("--pane-width");
+      vi.spyOn(aside, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, 0, parseFloat(width()), 900));
+      Object.defineProperty(aside.closest(".verify-watch-dock")!, "clientWidth", { configurable: true, value: 1400 });
+      expect(document.body.querySelectorAll("[data-pane-edge]")).toHaveLength(1);
+      expect(width()).toBe("800px");
+      const grip = aside.querySelector<HTMLElement>("[data-pane-edge] [role=separator]")!;
       await act(async () => { grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true })); });
-    };
-    try {
-      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
-      const overlay = host.querySelector<HTMLElement>('.orbit-terminal-overlay[data-open="true"]')!;
-      expect(overlay.querySelectorAll("[data-pane-edge]")).toHaveLength(1);
-      expect(overlay.style.getPropertyValue("--pane-width")).toBe("800px");
-      Object.defineProperty(overlay.parentElement!, "clientWidth", { configurable: true, value: 1400 });
-      await grow(overlay);
-      expect([overlay.style.getPropertyValue("--pane-width"), localStorage.getItem("omb-pane-width")]).toEqual(["824px", "824"]);
-      // A narrow window still lets the terminal keep its own default width instead of snapping to the chat's minimum.
-      Object.defineProperty(overlay.parentElement!, "clientWidth", { configurable: true, value: 800 });
-      width = 440;
-      await grow(overlay);
-      expect(localStorage.getItem("omb-pane-width")).toBe("440");
+      expect([width(), localStorage.getItem("omb-pane-width")]).toEqual(["824px", "824"]);
+      await press();
+      await paneList();
+      expect(panel()).toBe(aside);
+      expect(width()).toBe("824px");
     } finally {
       await unmount();
     }
   });
 
-  it("widens the docked terminal in a 1046 px window as far as the chat's minimum and never below its default", async () => {
-    localStorage.setItem("omb-pane-width", "422");
-    const { host, press, unmount } = await mount();
-    let width = 511;
-    const measure = Element.prototype.getBoundingClientRect;
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      return this.matches(".orbit-terminal-overlay") ? new DOMRect(0, 0, width, 900) : measure.call(this);
-    });
-    const step = async (overlay: HTMLElement, key: string) => {
-      const grip = overlay.querySelector<HTMLElement>("[data-pane-edge] [role=separator]")!;
-      await act(async () => { grip.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
-      width = Number(localStorage.getItem("omb-pane-width"));
-    };
-    try {
-      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
-      const overlay = host.querySelector<HTMLElement>('.orbit-terminal-overlay[data-open="true"]')!;
-      Object.defineProperty(overlay.parentElement!, "clientWidth", { configurable: true, value: 983 });
-      await step(overlay, "ArrowRight");
-      expect(width).toBe(511);
-      for (let i = 0; i < 3; i++) await step(overlay, "ArrowLeft");
-      expect(width).toBe(983 - CHAT_MIN_WIDTH);
-    } finally {
-      await unmount();
-    }
-  });
+  const rule = (file: string, selector: string) => { const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), "utf8"); return css.slice(css.indexOf(`${selector} {`)).match(/--dock: (clamp\(.*?\));/)?.[1] ?? ""; };
+  const dock = (expr: string, box: number, saved?: number) => {
+    const css = expr.replace(/var\(--pane-width, ([^()]+|\w+\([^()]*\))\)/, saved === undefined ? "$1" : `${saved}px`).replace(/(\d+)(px|%|cqi)/g, (_, n: string, unit: string) => unit === "px" ? n : String((Number(n) * box) / 100));
+    return Math.round(new Function("clamp", "max", "min", `return ${css}`)((lo: number, px: number, hi: number) => Math.max(lo, Math.min(px, hi)), Math.max, Math.min));
+  };
 
-  it("keeps the terminal and side pane docks on one max and the terminal at least its default", () => {
-    const dir = dirname(fileURLToPath(import.meta.url));
-    const rule = (file: string, selector: string) => { const css = readFileSync(join(dir, file), "utf8"); return css.slice(css.indexOf(`${selector} {`)).match(/--dock: (clamp\(.*?\));/)![1]; };
-    const dock = (expr: string, box: number, saved?: number) => {
-      const css = expr.replace(/var\(--pane-width, ([^()]+|\w+\([^()]*\))\)/, saved === undefined ? "$1" : `${saved}px`).replace(/(\d+)(px|%|cqi)/g, (_, n: string, unit: string) => unit === "px" ? n : String((Number(n) * box) / 100));
-      return Math.round(new Function("clamp", "max", "min", `return ${css}`)((lo: number, px: number, hi: number) => Math.max(lo, Math.min(px, hi)), Math.max, Math.min));
-    };
-    const terminal = rule("styles.css", ".orbit-terminal-overlay[data-side]");
+  it("keeps the side pane's dock max on the chat's minimum, as its edge does", () => {
     const pane = rule("components/VerifyWatch.css", ".verify-watch[data-wide]");
-    for (const box of [983, 1636]) {
-      expect([dock(terminal, box, 4000), dock(pane, box, 4000), paneRoom(box)]).toEqual([box - CHAT_MIN_WIDTH, box - CHAT_MIN_WIDTH, box - CHAT_MIN_WIDTH]);
-      expect(dock(terminal, box, 380)).toBe(dock(terminal, box));
+    for (const box of [983, 1636]) expect([dock(pane, box, 4000), paneRoom(box)]).toEqual([box - CHAT_MIN_WIDTH, box - CHAT_MIN_WIDTH]);
+  });
+
+  it("opens the Terminal tab in a 1046 px window as wide as the docked terminal was, never below it, and leaves the chat its minimum", async () => {
+    const { press, unmount } = await mount();
+    try {
+      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
+      await vi.waitFor(() => expect(panel()?.matches(".verify-watch[data-wide]") && panel()!.querySelector(":scope > [data-pane-terminal]")).toBeTruthy());
+    } finally {
+      await unmount();
     }
-    expect([dock(terminal, 983), dock(terminal, 1636)]).toEqual([511, 851]);
+    // 1046 px window: the chat column and pane share a 983 px box; the docked terminal opened at 511 and floored there
+    const terminal = rule("components/VerifyWatch.css", ".verify-watch[data-wide]:has(> [data-pane-terminal])");
+    expect(terminal).not.toBe("");
+    expect([dock(terminal, 983), dock(terminal, 983, 422), dock(terminal, 983, 4000)]).toEqual([511, 511, 983 - CHAT_MIN_WIDTH]);
+  });
+
+  it("opens the phone's terminal with Ctrl+` after the window narrows with it closed", async () => {
+    const { host, press, unmount } = await mount();
+    try {
+      const media = vi.mocked(window.matchMedia);
+      const flips = media.mock.results.flatMap((result) => vi.mocked(result.value.addEventListener).mock.calls).filter(([type]) => type === "change").map(([, flip]) => flip as () => void);
+      media.mockImplementation((query) => ({ matches: query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
+      await act(async () => { for (const flip of flips) flip(); });
+      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
+      expect(host.querySelector('.orbit-terminal-overlay[data-open="true"]')).not.toBeNull();
+      expect(terminalTab()).toBeNull();
+    } finally {
+      await unmount();
+    }
   });
 
   it("leaves the phone terminal without a resize edge", async () => {
@@ -409,23 +376,23 @@ describe("worker list shortcut", () => {
     }
   });
 
-  it("shuts the terminal's own list when the docked terminal closes", async () => {
-    const { host, press, unmount } = await mount();
+  it("shuts the terminal's own list when the Terminal tab closes", async () => {
+    const { press, unmount } = await mount();
     const backquote = () => press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
     try {
       await backquote();
-      const overlay = host.querySelector('.orbit-terminal-overlay[data-open="true"]')!;
       const chip = await vi.waitFor(() => {
-        const found = overlay.querySelector<HTMLButtonElement>("[data-worker-strip]");
+        const found = terminalTab()?.querySelector<HTMLButtonElement>("[data-worker-strip]");
         if (!found) throw new Error("no worker strip in the terminal");
         return found;
       }, { timeout: 5000 });
       await act(async () => chip.click());
-      expect(overlay.querySelector("[data-worker-list]")).not.toBeNull();
+      expect(terminalTab()!.querySelector("[data-worker-list]")).not.toBeNull();
       await backquote();
+      expect(terminalTab()).toBeNull();
       await backquote();
-      expect(overlay.getAttribute("data-open")).toBe("true");
-      expect(overlay.querySelector("[data-worker-list]")).toBeNull();
+      expect(terminalTab()).not.toBeNull();
+      expect(terminalTab()!.querySelector("[data-worker-list]")).toBeNull();
     } finally {
       await unmount();
     }
@@ -435,9 +402,13 @@ describe("worker list shortcut", () => {
     const { host, press, unmount } = await mount(false, phone);
     try {
       await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
-      const overlay = host.querySelector('.orbit-terminal-overlay[data-open="true"]')!;
+      const terminal = await vi.waitFor(() => {
+        const found = phone ? host.querySelector('.orbit-terminal-overlay[data-open="true"]') : terminalTab();
+        if (!found) throw new Error("no terminal");
+        return found;
+      });
       const key = new KeyboardEvent("keydown", { code: "KeyF", key: "f", ctrlKey: true, bubbles: true, cancelable: true });
-      await act(async () => overlay.dispatchEvent(key));
+      await act(async () => terminal.dispatchEvent(key));
       expect(key.defaultPrevented).toBe(!phone);
       expect(host.querySelector("[data-chat-find]") !== null).toBe(!phone);
     } finally {
@@ -609,15 +580,15 @@ describe("split number shortcuts", () => {
       press: async (code: string, init: KeyboardEventInit = {}) => {
         const event = new KeyboardEvent("keydown", { code, bubbles: true, cancelable: true, ...init });
         await act(async () => {
-          const input = host.querySelector<HTMLTextAreaElement>(".orbit-terminal-overlay[data-open=true] textarea");
+          const input = document.querySelector<HTMLTextAreaElement>('aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal] textarea');
           input?.focus();
           (input ?? window).dispatchEvent(event);
         });
         return event;
       },
-      terminal: () => host.querySelector('.orbit-terminal-overlay[data-open="true"]'),
+      terminal: () => document.querySelector('aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal]'),
       unmount: async () => {
-        await act(async () => root.unmount());
+        await act(async () => { root.unmount(); closeShow(); });
         host.remove();
         lastViewedPanes.clear();
         vi.unstubAllGlobals();

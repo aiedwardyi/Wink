@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import App from "./App";
+import { closeShow } from "@/lib/show-pane";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
@@ -55,7 +56,8 @@ const mount = async (desktop = true, alert = "STALLED: no screen change for 2 mi
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(createElement(App)));
-  const terminal = () => host.querySelector<HTMLElement>('.orbit-terminal-overlay[data-open="true"]');
+  // A phone covers the chat with the terminal; a wider window shows it in the side pane's Terminal tab.
+  const terminal = () => document.querySelector<HTMLElement>(phone ? '.orbit-terminal-overlay[data-open="true"]' : 'aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal]');
   return {
     host, panes, readBot, roster, terminal,
     press: async (code: string, init: KeyboardEventInit = {}) => act(async () => {
@@ -67,6 +69,8 @@ const mount = async (desktop = true, alert = "STALLED: no screen change for 2 mi
     },
     unmount: async () => {
       await act(async () => root.unmount());
+      // The pane's tab lives in a module store, so a Terminal tab would outlast the test.
+      closeShow();
       host.remove();
       delete window.ogb;
       lastViewedPanes.clear();

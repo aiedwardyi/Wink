@@ -206,6 +206,7 @@ describe("side pane", () => {
       ["check", "true", "Shows once this chat has a check"],
       ["map", null, ""],
       ["timeline", null, ""],
+      ["terminal", null, ""],
     ]);
     await act(async () => watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-tool=check]")!.click());
     expect(watchPanel()?.dataset.tab).toBe("tools");
@@ -244,5 +245,112 @@ describe("side pane", () => {
       await act(() => new Promise<void>(done => setTimeout(done, 20)));
     }
     expect(document.activeElement).toBe(composer);
+  });
+});
+
+describe("terminal tab", () => {
+  const backquote = () => act(async () => { (document.activeElement ?? window).dispatchEvent(new KeyboardEvent("keydown", { code: "Backquote", key: "`", ctrlKey: true, bubbles: true, cancelable: true })); });
+  const shell = () => watchPanel()?.querySelector('main[aria-label="Terminal"]');
+  const tabs = () => [...watchPanel()?.querySelectorAll<HTMLElement>("[data-pane-tab]") ?? []].map((tab) => tab.dataset.paneTab);
+  const click = (selector: string) => act(async () => watchPanel()!.querySelector<HTMLButtonElement>(selector)!.click());
+  const mount = async () => {
+    await act(async () => root.render(createElement(App)));
+    await until(() => document.querySelector("textarea[data-orbit-composer]"));
+  };
+
+  it("Ctrl+` opens the pane on a Terminal tab and hides it again", async () => {
+    await mount();
+    await backquote();
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(openTab()).toBe("terminal");
+    expect(await until(shell)).toBeTruthy();
+    await backquote();
+    expect(await until(() => !watchPanel())).toBe(true);
+  });
+
+  it("lists Terminal in + with Ctrl+` and opens it there", async () => {
+    await mount();
+    await act(async () => pane.showMap("t1"));
+    expect(await onTab("map")).toBeTruthy();
+    await click("[data-pane-add]");
+    const row = document.querySelector<HTMLButtonElement>('[data-pane-tools-menu] [data-pane-tool="terminal"]');
+    expect(row?.textContent).toBe("TerminalCtrl+`");
+    await act(async () => row!.click());
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(tabs()).toEqual(["map", "terminal"]);
+  });
+
+  it("keeps the same shell through a tab switch and a closed tab", async () => {
+    await mount();
+    await backquote();
+    const first = await until(shell);
+    expect(first).toBeTruthy();
+    await act(async () => pane.showMap("t1"));
+    expect(await onTab("map")).toBeTruthy();
+    expect(tabs()).toEqual(["terminal", "map"]);
+    await click('[data-pane-tab="terminal"] [role=tab]');
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(shell()).toBe(first);
+    await click('[data-pane-tab="terminal"] [data-tab-close]');
+    expect(await onTab("map")).toBeTruthy();
+    expect(tabs()).toEqual(["map"]);
+    await backquote();
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(shell()).toBe(first);
+  });
+
+  it("opens the Workers tab's terminal row in the Terminal tab and keeps the pane", async () => {
+    await mount();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })); });
+    expect(await onTab("workers")).toBeTruthy();
+    await click("[data-worker-terminal]");
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(await until(shell)).toBeTruthy();
+  });
+
+  it("keeps the Terminal tab with its chat on a hop, as the docked terminal stayed with its bot, and never saves it", async () => {
+    await mount();
+    await backquote();
+    expect(await onTab("terminal")).toBeTruthy();
+    await pick("b2");
+    expect(await until(() => !watchPanel())).toBe(true);
+    await pick("b1");
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(await until(shell)).toBeTruthy();
+    await backquote();
+    expect(await until(() => !watchPanel())).toBe(true);
+    await pick("b2");
+    await pick("b1");
+    expect(watchPanel()).toBeNull();
+    expect(`${localStorage.getItem(pane.PANE_TABS_KEY)}${localStorage.getItem(pane.PANE_TAB_KEY)}`).not.toContain("terminal");
+  });
+
+  it.each(["x", "esc"] as const)("brings the Terminal tab back at its width on the same shell when Bot Details closes by %s", async (how) => {
+    localStorage.setItem("omb-pane-width", "520");
+    const open = vi.fn(async (_input: { restart?: boolean }) => ({ id: "main", cwd: "C:\\work", shell: "pwsh.exe", output: "", seq: 0, exitCode: null }));
+    Object.defineProperty(window, "ogb", { configurable: true, value: { platform: "win32", terminal: { readBot: vi.fn(async () => ({ panes: [] })), open, write: vi.fn(), resize: vi.fn(async () => {}), onData: () => () => {}, onExit: () => () => {} } } });
+    const details = () => document.querySelector("[data-settings-panel]:not([data-closing])");
+    try {
+      await mount();
+      await backquote();
+      const first = await until(shell);
+      const width = (await onTab("terminal"))!.style.getPropertyValue("--pane-width");
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+      await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Open Scout\'s profile"]')!.click());
+      expect(await until(details)).toBeTruthy();
+      expect(watchPanel()).toBeNull();
+      await act(async () => {
+        if (how === "x") document.querySelector<HTMLButtonElement>('button[aria-label="Close Bot Details"]')!.click();
+        else window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(details()).toBeNull();
+      expect(await onTab("terminal")).toBeTruthy();
+      expect(shell()).toBe(first);
+      expect(watchPanel()!.style.getPropertyValue("--pane-width")).toBe(width);
+      // a reveal reattaches to the running shell; only restart would replace it
+      expect(open.mock.calls.map(([input]) => input.restart ?? false)).toEqual([false, false]);
+    } finally {
+      Reflect.deleteProperty(window, "ogb");
+    }
   });
 });

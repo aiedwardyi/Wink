@@ -17,6 +17,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 import App from "./App";
+import { closeShow } from "@/lib/show-pane";
 
 const MIN = 60_000;
 const DRIVER: Record<string, string> = { claude: "claudeAgent", codex: "codex", grok: "grokAgent", gemini: "antigravityAgent", muse: "museAgent" };
@@ -72,6 +73,7 @@ async function mount(bot: Bot, instances: InstanceInfo[]) {
   const root = createRoot(host);
   cleanup = async () => {
     await act(async () => root.unmount());
+    closeShow();
     host.remove();
   };
   await act(async () => root.render(createElement(App)));
@@ -135,11 +137,11 @@ describe("Alt+U", () => {
     expect(settings()).toBe("usage");
   });
 
-  it("opens the chat's quick view on Alt+U while the terminal sits beside the chat", async () => {
+  it("opens the chat's quick view on Alt+U while the terminal sits in the side pane", async () => {
     await mount(botOn("claude"), instancesFor(usageBoardFixture));
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "Backquote", key: "`", ctrlKey: true, bubbles: true, cancelable: true })); });
     await settle();
-    expect(document.body.querySelector('.orbit-terminal-overlay[data-open="true"][data-side]'), "terminal docked").not.toBeNull();
+    await vi.waitFor(() => expect(document.body.querySelector('aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal]'), "terminal tab").not.toBeNull());
     await press();
     expect(quick(), "quick view").not.toBeNull();
     expect(settings()).toBeNull();

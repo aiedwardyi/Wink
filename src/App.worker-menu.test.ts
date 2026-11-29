@@ -18,8 +18,11 @@ async function until<T extends Element>(found: () => T | null) {
   return found();
 }
 const key = (init: KeyboardEventInit) => act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })));
-const menu = () => document.querySelector("[data-side-panel]:not([data-closing]) [data-worker-list]");
+// A tab behind the open one stays mounted with data-kept.
+const menu = () => document.querySelector("[data-side-panel]:not([data-closing]) [data-worker-list]:not([data-kept])");
 const strip = () => document.querySelector<HTMLButtonElement>("main [data-show-pane-button]");
+const paneTab = () => document.querySelector("aside[data-verify-watch]:not([data-closing])")?.getAttribute("data-tab");
+const title = () => document.querySelector('aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal] h1');
 const closeButton = () => document.querySelector<HTMLButtonElement>('[data-side-panel]:not([data-closing]) button[aria-label="Close"]');
 const openList = async () => {
   await act(async () => strip()!.click());
@@ -108,13 +111,13 @@ describe("the workers menu follows the view", () => {
     expect(menu()?.querySelector("h2")?.textContent).toBe("Scout's workers");
   };
 
-  it("closes when Ctrl+` switches to the terminal", async () => {
+  it("gives way when Ctrl+` switches the pane to the terminal, and stays shut when it closes", async () => {
     await openMenu();
     await key({ key: "`", code: "Backquote", ctrlKey: true });
-    expect(document.querySelector(".orbit-terminal-overlay")?.getAttribute("data-open")).toBe("true");
+    expect(paneTab()).toBe("terminal");
     expect(menu()).toBeNull();
     await key({ key: "`", code: "Backquote", ctrlKey: true });
-    expect(document.querySelector(".orbit-terminal-overlay")?.getAttribute("data-open")).toBe("false");
+    expect(paneTab()).toBeUndefined();
     expect(menu()).toBeNull();
   });
 
@@ -126,17 +129,16 @@ describe("the workers menu follows the view", () => {
     const entry = () => menu()?.querySelector<HTMLButtonElement>("li button") ?? null;
     await until(entry);
     await act(async () => entry()!.click());
-    const title = () => document.querySelector(".orbit-terminal-overlay h1");
     await until(() => (title()?.textContent?.includes("ONE") ? title() : null));
     expect(title()?.textContent).toBe("Terminal / ONE");
     await key({ key: "`", code: "Backquote", ctrlKey: true });
-    expect(document.querySelector(".orbit-terminal-overlay")?.getAttribute("data-open")).toBe("false");
+    expect(paneTab()).toBeUndefined();
     await openList();
     const row = menu()!.lastElementChild as HTMLButtonElement;
     expect(row.hasAttribute("data-worker-terminal")).toBe(true);
     await act(async () => row.click());
     expect(menu()).toBeNull();
-    expect(document.querySelector(".orbit-terminal-overlay")?.getAttribute("data-open")).toBe("true");
+    expect(paneTab()).toBe("terminal");
     expect(title()?.textContent).toBe("Terminal / Scout");
   });
 

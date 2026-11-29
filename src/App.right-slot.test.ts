@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import { closeShow, closeTab, paneTabs, showItem, showMap, showMedia, showTimeline, showWorkers, tabKey } from "@/lib/show-pane";
+import { closeShow, closeTab, paneTabs, showItem, showMap, showMedia, showTerminal, showTimeline, showWorkers, tabKey } from "@/lib/show-pane";
 import { closeVerifyWatch } from "@/lib/verify-watch";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY } from "@/lib/sidebar-preferences";
@@ -184,10 +184,10 @@ describe("right slot", () => {
     expect((watchPanel() as HTMLElement).style.getPropertyValue("--pane-width")).toBe("520px");
   });
 
-  it("closing Bot Details brings nothing back after the chat changed, another panel took the slot, or the pane was shut first", async () => {
+  it.each([["workers", showWorkers], ["terminal", showTerminal]] as const)("closing Bot Details brings nothing back on %s after the chat changed, another panel took the slot, or the pane was shut first", async (_tab, open) => {
     await act(async () => root.render(createElement(App)));
     await until(() => button("button[data-show-pane-button]"));
-    await act(async () => showWorkers("t1"));
+    await act(async () => open("t1"));
     await openDetails();
     await pick("b2");
     await wait(PRESENCE_EXIT_MS + 40);
@@ -195,7 +195,7 @@ describe("right slot", () => {
     await pick("b1");
     expect(watchPanel()).toBeNull();
 
-    await act(async () => showWorkers("t1"));
+    await act(async () => open("t1"));
     await openDetails();
     await openInspector();
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
@@ -205,7 +205,7 @@ describe("right slot", () => {
     await closeDetails("x");
     expect(watchPanel()).toBeNull();
 
-    await act(async () => showWorkers("t1"));
+    await act(async () => open("t1"));
     await openDetails();
     await act(async () => showMap("t1"));
     expect(detailsPanel()).toBeNull();
@@ -214,7 +214,7 @@ describe("right slot", () => {
     await closeDetails("esc");
     expect(watchPanel()).toBeNull();
 
-    await act(async () => showWorkers("t1"));
+    await act(async () => open("t1"));
     await openDetails();
     await act(async () => button('button[aria-label="Search bots and messages"]').click());
     await wait(PRESENCE_EXIT_MS + 40);

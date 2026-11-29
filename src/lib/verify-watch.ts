@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { VERIFY_ROUTES, verifyCardStale, type VerifyCardData, type VerifyCounts, type VerifyIssue, type VerifyTile } from "../../shared/live-verify";
 import { request } from "@/lib/api-request";
-import { checkThread, closeShow, followPane, parkShow, showCheck, showMap, showMedia, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
+import { checkThread, closeShow, followPane, parkShow, showCheck, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
 import type { Message } from "@/state/store";
 import { trackFeature, trackScreen } from "./usage-stats";
 
@@ -70,7 +70,11 @@ export function openPaneTool(tool: PaneTool, threadId: string, card: VerifyCardD
   else if (tool === "media") showMedia(threadId);
   else if (tool === "map") showMap(threadId);
   else if (tool === "timeline") showTimeline(threadId);
-  else if (open?.threadId === threadId) showCheck(threadId);
+  else if (tool === "terminal") {
+    trackScreen("terminal");
+    trackFeature("terminal.open");
+    showTerminal(threadId);
+  } else if (open?.threadId === threadId) showCheck(threadId);
   else if (card && canWatch(card, phone)) openVerifyWatch({ threadId, owner: card.owner, live: verifyCardAction(card, phone && !card.doc) === "live" });
 }
 

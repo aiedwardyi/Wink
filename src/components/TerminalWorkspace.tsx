@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type WheelEvent } from "react";
-import { ArrowLeft, ChevronDown, FolderOpen, PanelRightClose, SquareX, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, FolderOpen, SquareX, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -783,7 +783,6 @@ export function TerminalWorkspace({
     return () => onPaneOrder?.(bot.id, null);
   }, [bot.id, visible, onPaneOrder, paneOrder]);
   const watched = pane === null ? null : parseWorkerLabel(panes.find((item) => item.id === pane)?.label).nick ?? pane.slice(0, 8);
-  const leaveLabel = phone ? t("terminal.chat") : `${t("terminal.closeDocked")} (${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`)`;
   const hotkeyOf = (sessionId: string | null) => {
     if (sessionId === null) return undefined;
     const index = paneOrder.indexOf(sessionId);
@@ -793,10 +792,12 @@ export function TerminalWorkspace({
   return (
     <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-inset text-ink" aria-label={t("terminal.title")}>
       <header className={`@container/chathead flex h-[72px] shrink-0 items-center gap-3 border-b border-hairline bg-panel px-5 max-md:h-[60px] ${sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT}`}>
-        <button type="button" onClick={onClose} aria-label={leaveLabel} title={leaveLabel} className={HEADER_ICON}>
-          {phone ? <ArrowLeft size={18} /> : <PanelRightClose size={18} />}
-        </button>
-        <span className="h-5 border-l border-hairline" aria-hidden />
+        {phone && <>
+          <button type="button" onClick={onClose} aria-label={t("terminal.chat")} title={t("terminal.chat")} className={HEADER_ICON}>
+            <ArrowLeft size={18} />
+          </button>
+          <span className="h-5 border-l border-hairline" aria-hidden />
+        </>}
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-[13px] font-medium">{t("terminal.title")} <span className="text-ink-secondary">/ {pane !== null && <WorkerMark compact provider={paneProvider(workers, pane, panes.find((item) => item.id === pane)?.label)} />}{watched ?? bot.name}</span></h1>
           <div className="mt-0.5 flex min-w-0 items-center gap-2">

@@ -144,29 +144,32 @@ it.each(["seed", "event"])("closes an ended pane immediately after %s", async (s
   expect(close).toHaveBeenCalledExactlyOnceWith("worker-1");
 });
 
-it("gives all four header controls the same hover classes", async () => {
+it("gives all three header controls the same hover classes", async () => {
   const { pickWorker } = await mount();
   const mainControls = [...host.querySelectorAll<HTMLButtonElement>("header button")];
-  expect(mainControls).toHaveLength(3);
+  expect(mainControls).toHaveLength(2);
   await pickWorker();
   const controls = [...host.querySelectorAll<HTMLButtonElement>("header button")].filter((control) => !control.closest("[data-closing]"));
-  expect(controls).toHaveLength(4);
+  expect(controls).toHaveLength(3);
   const treatment = (control: HTMLElement) => [...control.classList].filter((value) => /^(hover:|transition-)/.test(value)).sort();
   for (const control of [...mainControls, ...controls]) expect(treatment(control)).toEqual(["hover:bg-raised", "hover:text-ink"]);
 });
 
 it.each([
-  ["en", false, "Close (Ctrl+`)"],
-  ["ko-KR", false, "닫기 (Ctrl+`)"],
-  ["en", true, "Chat"],
-  ["ko-KR", true, "대화"],
-])("labels the leave button in %s with phone=%s", async (locale, phone, label) => {
+  ["en", "Chat"],
+  ["ko-KR", "대화"],
+])("labels the phone's leave button in %s", async (locale, label) => {
   applyLocale(detectLocale(locale));
-  vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.assign(new EventTarget(), { matches: phone && query.includes("max-width"), media: query, onchange: null, addListener() {}, removeListener() {} }));
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.assign(new EventTarget(), { matches: query.includes("max-width"), media: query, onchange: null, addListener() {}, removeListener() {} }));
   await mount();
   const leave = host.querySelector<HTMLButtonElement>("header button")!;
   expect(leave.getAttribute("aria-label")).toBe(label);
   expect(leave.title).toBe(label);
   expect(leave.textContent).toBe("");
   expect(leave.querySelector("svg")).not.toBeNull();
+});
+
+it("leaves closing to the pane's tab on desktop, with no leave button of its own", async () => {
+  await mount();
+  expect([...host.querySelectorAll("header button")].map((button) => button.getAttribute("aria-label"))).toEqual(["Choose a folder", expect.stringContaining("Show workers")]);
 });

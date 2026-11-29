@@ -42,6 +42,10 @@ interface ShowPaneProps {
   /** the Workers tab is open */
   workers?: boolean;
   timeline?: boolean;
+  /** the Terminal tab is open */
+  terminal?: boolean;
+  /** App's one terminal view: the Terminal tab hosts its box, and `park` takes it back */
+  shell?: { box: HTMLElement; park: () => void };
   /** the pane is open with no tab: it shows the tool list */
   tools?: boolean;
   profileName?: string;
@@ -54,7 +58,7 @@ interface ShowPaneProps {
 }
 
 /** The right slot's one pane: the chat's workers, a bot's file, the checker and the chat's media, a tab each. A phone gets it as a full-screen sheet. */
-export function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, tools = false, profileName, botId, card, source, hidden, closing = false }: ShowPaneProps) {
+export function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, terminal = false, shell, tools = false, profileName, botId, card, source, hidden, closing = false }: ShowPaneProps) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const [maximized, setMaximized] = useState(false);
@@ -63,14 +67,14 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const [pulsed, setPulsed] = useState(pulses);
   const crew = useSharedWorkers(source?.threadId);
   const hasWorkers = Boolean(crew && (crew.onOpenTerminal || listedFor(crew).length > 0));
-  const tab = tools ? "tools" : workers && source ? "workers" : map ? "map" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
+  const tab = tools ? "tools" : terminal ? "terminal" : workers && source ? "workers" : map ? "map" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
   const checkable = Boolean(watch) || canWatch(card, phone);
   const threadId = source?.threadId ?? item?.threadId ?? watch?.threadId;
   const opened = usePaneTabs(threadId);
   const activeEntry: PaneEntry | null = tab === "show" ? item! : tab === "tools" ? null : tab;
   const active = activeEntry && tabKey(activeEntry);
   // Today's rules for when a tool is there: Workers with helpers, Check with a check, Map and Timeline in a bot chat.
-  const there = (entry: PaneEntry) => entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : true;
+  const there = (entry: PaneEntry) => entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
   if (activeEntry && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
   const views: TabView[] = shown.map((entry) => typeof entry === "string"
@@ -81,6 +85,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     tool === "workers" ? (source && !source.roomId ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
     : tool === "check" ? [{ tool, off: checkable ? undefined : t("show.toolOff.check") }]
     : tool === "media" ? (source ? [{ tool }] : [])
+    : tool === "terminal" ? (source && botId && !phone ? [{ tool }] : [])
     : source && botId ? [{ tool }] : []);
   const open = (entry: PaneEntry) => {
     if (!threadId) return;
@@ -191,9 +196,10 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
         : <VerifyWatchFrame key={`${watch.card.runId}:${watch.live}`} {...watch} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />)}
       {tab === "tools" && <PaneToolList rows={rows} onPick={open} />}
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
-      {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={closePane} />}
+      {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
       {keep.includes("map") && botId && <Suspense fallback={null}><MapPane key={botId} botId={botId} maximized={expanded} active={tab === "map" && !hidden && !closing} kept={hides("map")} /></Suspense>}
       {keep.includes("timeline") && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} />}
+      {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
     </aside>
   );
   // The chat's dock is a size container, which would trap a fixed sheet under the app's own buttons. One portal box moves between the dock and the body, so crossing the phone width keeps the pane mounted.
@@ -204,6 +210,19 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     return () => box.remove();
   }, [phone, box]);
   return <><div ref={place} className="contents" />{createPortal(pane, box)}</>;
+}
+
+// On desktop a worker row opens its pane in the Terminal tab, so the pane stays.
+const stay = () => {};
+
+/** The Terminal tab: App keeps the terminal mounted and its box moves in here, so the shell never reloads. */
+function TerminalSlot({ shell, maximized, kept }: { shell: { box: HTMLElement; park: () => void }; maximized: boolean; kept?: boolean }) {
+  const host = useCallback((slot: HTMLDivElement | null) => {
+    if (!slot) return;
+    slot.append(shell.box);
+    return () => { if (shell.box.parentElement === slot) shell.park(); };
+  }, [shell]);
+  return <div ref={host} data-pane-terminal className="verify-watch-frame show-terminal" data-maximized={maximized || undefined} data-kept={kept} />;
 }
 
 function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
