@@ -5727,6 +5727,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       : undefined,
   };
   const graceInputs = { plan: planBeforeSummary, grace: summaryGrace, taskRecordText: durableTaskRecordText || "No durable task record is available.", reserveTokens: notesBeforeSummary?.tokens };
+  // A recycle replays history the running build has not summarized yet, so the old session takes this turn.
+  const recycleAwaitsSummary = summaryGrace.recycle && opts?.readOnly !== true && instance.adapter.hasBackgroundWork?.(threadId) !== true &&
+    summaryBuild.inflight(threadId) && planSummaryGrace({ ...graceInputs, grace: { ...summaryGrace, recycle: false } }).safe;
+  if (recycleAwaitsSummary) summaryGrace.recycle = false;
   const sessionResumes = planSummaryGrace(graceInputs).safe;
   const nativeReplay = planBeforeSummary.needed && codexReplayEligible &&
     (summaryGrace.fresh || (!summaryGrace.recycle &&
@@ -5917,7 +5921,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     && !rewound && !fresh && task.resumeCursors[instanceId] !== undefined;
   // A recycle closes the live CLI and kills its background work. Resume it
   // instead; the first turn after that work settles recycles on the same checks.
-  let recycleDeferred = recycleWanted && !fresh && !guestRecycle && instance.adapter.hasBackgroundWork?.(threadId) === true;
+  let recycleDeferred = recycleWanted && !fresh && !guestRecycle && (instance.adapter.hasBackgroundWork?.(threadId) === true || (recycleAwaitsSummary && !compactedThisTurn));
   const recycled = (recycleWanted && !recycleDeferred) || guestRecycle;
   // Transcript-replay engines never `--resume`; clearing an already-empty
   // map is a no-op. Resume-cursor engines drop the stale/fat session here.
@@ -5940,7 +5944,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   if (rewound || fresh || recycled || recycleDeferred) {
     console.info(`[session] ${JSON.stringify({
       threadId,
-      reason: rewound ? "rewound" : fresh ? "fresh" : recycleDeferred ? "recycle-deferred-background" : guestRecycle && !recycleWanted ? "guest" : unseeded && !compactedThisTurn ? "unseeded" : recycleReason,
+      reason: rewound ? "rewound" : fresh ? "fresh" : recycleDeferred ? recycleAwaitsSummary ? "recycle-deferred-summary" : "recycle-deferred-background" : guestRecycle && !recycleWanted ? "guest" : unseeded && !compactedThisTurn ? "unseeded" : recycleReason,
       lastTurnToolRounds,
       sessionToolRounds,
       promptTokens: sessionPrompt?.last,
@@ -6546,7 +6550,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           // A cursor with no record (saved before records existed) may hold any older text.
           const unknown = resumeCursor !== undefined && delivered === undefined;
           const updated = (unknown ? null : withSystemChanges(text, delivered, system))
-            ?? (live.adapter.hasBackgroundWork?.(threadId) === true ? withSystemChanges(text, delivered ?? "", system, Infinity) : null);
+            ?? (live.adapter.hasBackgroundWork?.(threadId) === true || recycleAwaitsSummary ? withSystemChanges(text, delivered ?? "", system, Infinity) : null);
           if (updated !== null) ({ text, systemUpdate } = systemTurnInput(text, updated, instance.driverKind));
           else systemRecycle = true;
         }
