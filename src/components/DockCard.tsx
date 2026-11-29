@@ -1,11 +1,14 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { cn } from "@/lib/cn";
 import { clearSheetMotion, useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
 
-/** A card docked above the message box: on a phone it opens and closes on the call settings sheet's motion, and with onDismiss a swipe down does what its x does, the card riding the finger over the message box. */
-export function DockCard({ open, onDismiss, id, className, children }: { open: boolean; onDismiss?: () => void; id?: string; className?: string; children: ReactNode }) {
+const DockRef = createContext<RefObject<HTMLDivElement | null> | null>(null);
+const NO_DOCK: RefObject<HTMLDivElement | null> = { current: null };
+
+/** A card docked above the message box: on a phone it opens and closes on the call settings sheet's motion. */
+export function DockCard({ open, id, className, children }: { open: boolean; id?: string; className?: string; children: ReactNode }) {
   const phone = useIsPhone();
   const card = useRef<HTMLDivElement>(null);
   const { mounted, closing } = usePresence(open);
@@ -14,7 +17,6 @@ export function DockCard({ open, onDismiss, id, className, children }: { open: b
   if (!open && still) setStill(false);
   const kept = useRef(children);
   if (open) kept.current = children;
-  useSheetSwipe(card, open && phone && Boolean(onDismiss), () => onDismiss?.());
   // a new id is the next card in the same place: at rest, not where a swipe let go of the last one
   useLayoutEffect(() => {
     if (!open) return;
@@ -23,7 +25,14 @@ export function DockCard({ open, onDismiss, id, className, children }: { open: b
   if (!mounted || (closing && !phone)) return null;
   return (
     <div ref={card} data-dock-card="" data-closing={closing || undefined} inert={closing || undefined} className={cn(phone && !still && "animate-pop-in", className)}>
-      {open ? children : kept.current}
+      <DockRef.Provider value={card}>{open ? children : kept.current}</DockRef.Provider>
     </div>
   );
+}
+
+/** On a phone a swipe down folds the docked card this runs in and a swipe up opens it, the card riding the finger over the message box. */
+export function useDockFold(folded: boolean, fold: (folded: boolean) => void) {
+  const card = useContext(DockRef);
+  const phone = useIsPhone();
+  useSheetSwipe(card ?? NO_DOCK, phone && Boolean(card), () => fold(!folded), folded, true);
 }

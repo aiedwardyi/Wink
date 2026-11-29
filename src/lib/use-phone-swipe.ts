@@ -409,11 +409,14 @@ function sheetOffset(sheet: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(sheet).translate?.split(" ")[1] ?? "") || 0;
 }
 
-/** Swipe down on the open bottom sheet in `sheetRef` (up with `up`) to close it through `close`. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. While it is off its rest place it carries data-sheet-moving. */
-export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boolean, close: () => void, up = false): void {
+/** Swipe down on the open bottom sheet in `sheetRef` (up with `up`) to close it through `close`. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. With `stays`, `close` runs at once and the sheet springs home instead, for a card that only changes shape. While it is off its rest place it carries data-sheet-moving. */
+export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boolean, close: () => void, up = false, stays = false): void {
   const latest = useRef(close);
+  // read live, so a card the swipe turned around keeps springing home instead of snapping there
+  const upward = useRef(up);
   useLayoutEffect(() => {
     latest.current = close;
+    upward.current = up;
   });
 
   useEffect(() => {
@@ -436,6 +439,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       springTimer = setTimeout(done, SWIPE_MOTION_MS);
     };
     const onStart = (e: TouchEvent) => {
+      const up = upward.current;
       if (leaving) return;
       // a second finger lets go of the drag, so the sheet springs home as a release would take it
       if (drag?.pulling && e.touches.length > 1) spring(0, clear);
@@ -454,6 +458,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       drag = { x: touch.clientX, y: touch.clientY - caught, lastY: touch.clientY, lastT: e.timeStamp, velocity: 0, pulling: caught !== 0 };
     };
     const onMove = (e: TouchEvent) => {
+      const up = upward.current;
       const touch = e.touches[0];
       if (!drag || !touch) return;
       const dx = touch.clientX - drag.x;
@@ -475,6 +480,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       if (!reducedMotion()) move(up ? Math.min(0, dy) : Math.max(0, dy));
     };
     const finish = (commit: boolean, e: TouchEvent) => {
+      const up = upward.current;
       const done = drag;
       drag = null;
       if (!done?.pulling) return;
@@ -488,7 +494,8 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
         if (closes) latest.current();
         return;
       }
-      if (!closes) {
+      if (!closes || stays) {
+        if (closes) latest.current();
         spring(0, clear);
         return;
       }
@@ -517,5 +524,5 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       sheet.removeEventListener("touchcancel", onCancel);
       clearTimeout(springTimer);
     };
-  }, [sheetRef, open, up]);
+  }, [sheetRef, open, stays]);
 }

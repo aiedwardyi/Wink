@@ -143,7 +143,7 @@ export function TaskRecoveryCard({
     });
   };
   return (
-    <DockCard open={visible} onDismiss={dismiss}>
+    <DockCard open={visible}>
       {visible && (
         <TaskRecoveryStrip
           packet={packet}

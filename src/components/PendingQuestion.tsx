@@ -14,6 +14,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { isPhone, lockAxis, reducedMotion, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
 import { markCut } from "@/lib/scroll-cut";
+import { useDockFold } from "./DockCard";
 import { Fold } from "./Fold";
 import { QUOTE_LABEL, QUOTE_TEXT } from "./ReplyQuote";
 
@@ -132,6 +133,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     if (value) foldQuestion(message.id);
     else mark(rowQuestions, message.id, false);
   };
+  useDockFold(folded, fold);
   const hide = () => {
     setGlowing(false);
     mark(hiddenQuestions, message.id, true);
@@ -241,7 +243,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
           }}
           onTouchStart={(event) => {
             touch.current = null;
-            // on a phone a swipe down closes the card as its x does (DockCard), so only desktop folds on it
+            // on a phone the dock's drag folds the card (useDockFold), so only desktop folds here
             if (event.touches.length !== 1 || isPhone() || (event.target as Element).closest("button")) return;
             for (let el = event.target as Element | null; el && el !== event.currentTarget; el = el.parentElement) {
               if (el.scrollTop > 0) return;

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -8,16 +8,23 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
 
-import { DockCard } from "./DockCard";
+import { DockCard, useDockFold } from "./DockCard";
 
 let host: HTMLDivElement;
 let root: Root;
 
 const screen = (phone: boolean, reduce = false) => vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: (phone && query.includes("max-width")) || (reduce && query.includes("reduce")), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
-const render = (open: boolean, props: { id?: string; onDismiss?: () => void } = {}) =>
+const render = (open: boolean, props: { id?: string } = {}) =>
   act(async () => root.render(createElement(DockCard, { open, ...props, children: open ? createElement("p", null, props.id ?? "Question") : null })));
+function Folding({ start }: { start: boolean }) {
+  const [folded, fold] = useState(start);
+  useDockFold(folded, fold);
+  return createElement("p", { "data-folded": String(folded) }, "Question");
+}
+const renderFold = (start = false, id?: string) => act(async () => root.render(createElement(DockCard, { open: true, id, children: createElement(Folding, { start }) })));
+const folded = () => host.querySelector("[data-folded]")!.getAttribute("data-folded");
 const dock = () => host.querySelector<HTMLElement>("[data-dock-card]");
-// a finger pulled straight down, lifting where it stopped unless it holds on
+// a finger pulled straight down (up when negative), lifting where it stopped unless it holds on
 const pull = (target: Element, dy: number, ms = 200, hold = false) => act(async () => {
   for (const [type, y, at] of [["touchstart", 100, 0], ["touchmove", 100 + dy, ms / 2], ...hold ? [] : [["touchend", 100 + dy, ms] as const]] as const) {
     const event = new Event(type, { bubbles: true, cancelable: true });
@@ -82,7 +89,7 @@ it("closes at once with reduced motion", async () => {
 
 it("rides the finger over the message box, out of the tray's clip, while it is dragged", async () => {
   screen(true);
-  await render(true, { onDismiss: vi.fn() });
+  await renderFold();
   await pull(dock()!, 80, 200, true);
   expect(dock()!.style.translate).toBe("0 80px");
   expect(dock()!.hasAttribute("data-sheet-moving")).toBe(true);
@@ -91,37 +98,55 @@ it("rides the finger over the message box, out of the tray's clip, while it is d
   expect(motion).toMatch(/\[data-dock-card\]\[data-sheet-moving\] \{\s*position: relative;\s*z-index: 1;/);
 });
 
-it("glides off the screen on the chat pages' spring before a swipe closes it, and the next card shows at rest", async () => {
+it("folds on a swipe down and springs home from where the finger let go, still open", async () => {
   screen(true);
-  const onDismiss = vi.fn();
-  await render(true, { id: "a", onDismiss });
+  await renderFold();
   await pull(dock()!, 200);
-  expect(onDismiss).not.toHaveBeenCalled();
+  expect(folded()).toBe("true");
+  expect(dock()!.hasAttribute("data-closing")).toBe(false);
   expect(dock()!.style.transition).toBe(`translate ${SWIPE_MOTION_MS}ms ${SWIPE_SPRING}`);
-  expect(dock()!.style.translate).toBe(`0 ${200 + window.innerHeight}px`);
-  await vi.waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(1));
-  await render(true, { id: "b", onDismiss });
+  expect(dock()!.style.translate).toBe("0 0");
+  await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
   expect(dock()!.style.translate).toBe("");
-  expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false);
 });
 
-it("dismisses the card that was swiped when the next one takes its place mid-glide, and ignores a touch meanwhile", async () => {
+it("opens a folded card on a swipe up, riding the finger up, and a swipe down folds it again", async () => {
   screen(true);
-  const first = vi.fn();
-  const next = vi.fn();
-  await render(true, { id: "a", onDismiss: first });
+  await renderFold(true);
   await pull(dock()!, 200);
-  await render(true, { id: "b", onDismiss: next });
-  await pull(dock()!, 200, 200, true);
+  expect(folded()).toBe("true");
   expect(dock()!.style.translate).toBe("");
-  await vi.waitFor(() => expect(first).toHaveBeenCalledTimes(1));
-  expect(next).not.toHaveBeenCalled();
+  await pull(dock()!, -80, 200, true);
+  expect(dock()!.style.translate).toBe("0 -80px");
+  await pull(dock()!, -200);
+  expect(folded()).toBe("false");
+  expect(dock()!.style.translate).toBe("0 0");
+  await vi.waitFor(() => expect(dock()!.style.translate).toBe(""));
+  await pull(dock()!, 200);
+  expect(folded()).toBe("true");
+});
+
+it("counts a fast flick", async () => {
+  screen(true);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
+  await renderFold();
+  await pull(dock()!, 40, 40);
+  expect(folded()).toBe("true");
+});
+
+it("shows the next card at rest", async () => {
+  screen(true);
+  await renderFold(false, "a");
+  await pull(dock()!, 80, 200, true);
+  await renderFold(false, "b");
+  expect(dock()!.style.translate).toBe("");
+  expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false);
 });
 
 it("catches a spring back where it is when the finger comes down again", async () => {
   screen(true);
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
-  await render(true, { onDismiss: vi.fn() });
+  await renderFold();
   await pull(dock()!, 60, 600);
   expect(dock()!.style.translate).toBe("0 0");
   const computed = window.getComputedStyle;
@@ -131,20 +156,18 @@ it("catches a spring back where it is when the finger comes down again", async (
   expect(dock()!.style.translate).toBe("0 40px");
 });
 
-it("springs back from a short slow pull", async () => {
+it("springs back from a short slow pull, still open", async () => {
   screen(true);
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
-  const onDismiss = vi.fn();
-  await render(true, { onDismiss });
+  await renderFold();
   await pull(dock()!, 60, 600);
-  expect(onDismiss).not.toHaveBeenCalled();
+  expect(folded()).toBe("false");
   expect(dock()!.style.translate).toBe("0 0");
 });
 
 it("springs back to rest when a second finger comes down mid-drag", async () => {
   screen(true);
-  const onDismiss = vi.fn();
-  await render(true, { onDismiss });
+  await renderFold();
   await pull(dock()!, 80, 200, true);
   await act(async () => {
     const event = new Event("touchstart", { bubbles: true, cancelable: true });
@@ -155,20 +178,32 @@ it("springs back to rest when a second finger comes down mid-drag", async () => 
   expect(dock()!.style.translate).toBe("0 0");
   await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
   expect(dock()!.style.translate).toBe("");
-  expect(onDismiss).not.toHaveBeenCalled();
+  expect(folded()).toBe("false");
 });
 
-it("never swipes without onDismiss", async () => {
+it("folds and opens at once with reduced motion", async () => {
+  screen(true, true);
+  await renderFold();
+  await pull(dock()!, 200);
+  expect(folded()).toBe("true");
+  expect(dock()!.style.translate).toBe("");
+  await pull(dock()!, -200);
+  expect(folded()).toBe("false");
+  expect(dock()!.style.translate).toBe("");
+});
+
+it("never swipes a card without a fold state", async () => {
   screen(true);
   await render(true);
   await pull(dock()!, 200);
   expect(dock()!.style.translate).toBe("");
+  expect(dock()!.hasAttribute("data-closing")).toBe(false);
 });
 
 it("never swipes on desktop", async () => {
   screen(false);
-  const onDismiss = vi.fn();
-  await render(true, { onDismiss });
+  await renderFold();
   await pull(dock()!, 200);
-  expect(onDismiss).not.toHaveBeenCalled();
+  expect(folded()).toBe("false");
+  expect(dock()!.style.translate).toBe("");
 });
