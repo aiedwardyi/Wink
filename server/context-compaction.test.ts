@@ -3060,3 +3060,23 @@ describe("replay engine metadata", () => {
     }
   });
 });
+
+describe("typed values under a full block", () => {
+  const tag = (index: number) => Array.from({ length: 3 }, (_, place) => String.fromCharCode(97 + (Math.floor(index / 26 ** place) % 26))).join("");
+  it.each([
+    ["quoted UI labels", (index: number) => `the manual displays "Page Section${tag(index)}" above the navigation bar.`],
+    ["names", (index: number) => `the contact for desk ${tag(index)} is Nora ${tag(index).toUpperCase().slice(0, 1)}${tag(index).slice(1)}.`],
+  ])("keeps an older reference after 245 %s", async (_name, newer) => {
+    const messages: Message[] = [message("m1", "the locker combination reference is 84726.")];
+    for (let index = 0; index < 245; index++) {
+      messages.push(message(`m${2 * index + 2}`, newer(index)), message(`m${2 * index + 3}`, "understood.", { role: "bot" }));
+    }
+    const result = await prepareModelContext({
+      messages, contextWindow: 16_000, taskRecordText: "Review interface copy.",
+      summarize: async () => "SUMMARY\nThe user reviewed interface copy.",
+    });
+    if (result.status !== "ready" || !result.compaction) throw new Error("expected a summary");
+    expect(result.compaction.summary).toContain("84726");
+    expect(result.transcript.some((item) => item.text.includes("84726"))).toBe(true);
+  });
+});
