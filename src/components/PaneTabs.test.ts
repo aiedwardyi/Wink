@@ -5,8 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { useI18n } from "@/lib/i18n";
+import { PANE_WIDTH_KEY, usePaneWidth } from "@/lib/pane-width";
 import { closeShow, paneTabs, showCheck, showMap, showMedia, showTimeline, showWorkers, usePaneTabs, type PaneTool } from "@/lib/show-pane";
-import { PANE_WIDTH_KEY, PaneEdge, PaneTabs, PaneToolMenu, TOOL_ICON, TOOL_LABEL, usePaneWidth, type TabView } from "./PaneTabs";
+import { PaneEdge } from "./PaneEdge";
+import { PaneTabs, PaneToolMenu, TOOL_ICON, TOOL_LABEL, type TabView } from "./PaneTabs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

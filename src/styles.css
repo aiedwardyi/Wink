@@ -151,10 +151,10 @@
   to { transform: translateX(0); }
 }
 
-/* Desktop docks the terminal in the side pane's spot, a bit wider than the pane until its edge sets the shared width, with its slide in and out. */
+/* Desktop docks the terminal in the side pane's spot, never narrower than a bit wider than the pane, its edge widening it on the shared width, with its slide in and out. */
 @media (min-width: 768px) {
   .orbit-terminal-overlay[data-side] {
-    --dock: clamp(380px, var(--pane-width, max(440px, 52%)), max(440px, 52%, 100% - 560px));
+    --dock: clamp(max(440px, 52%), var(--pane-width, max(440px, 52%)), max(440px, 52%, 100% - 420px));
     position: absolute;
     left: auto;
     z-index: 20;
