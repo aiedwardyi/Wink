@@ -88,6 +88,8 @@ export async function openBlankTerminal(platform = process.platform, run = execF
 
 // An installer can download for a minute before its first line; say what is coming first.
 const INSTALL_NAMES = { claudeAgent: "Claude Code", codex: "Codex", antigravityAgent: "Gemini (Antigravity)", grokAgent: "Grok", museAgent: "Meta Muse" };
+// Repo and worktree jobs need git, and Claude Code on Windows runs through Git Bash.
+const NEEDS_GIT = new Set(["claudeAgent", "codex"]);
 const installingLine = (driverKind) => `Installing ${INSTALL_NAMES[driverKind] ?? "the engine"}. This can take 1-2 minutes...`;
 
 /** Terminal opens at 80x24, which hides agy's sign-in code box below the fold. */
@@ -114,7 +116,7 @@ export async function openSignInTerminal({ command, driverKind }, platform = pro
   return false;
 }
 
-export function buildInstallScript({ command, needsNode, signInCommand, driverKind }, platform) {
+export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind }, platform) {
   const signIn = signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(signInCommand) ? signInCommand : null;
   const agy = driverKind === "antigravityAgent";
   if (platform === "win32") {
@@ -126,6 +128,14 @@ export function buildInstallScript({ command, needsNode, signInCommand, driverKi
     return [
       "$ErrorActionPreference='Stop'",
       `Write-Host '${installingLine(driverKind)}'`,
+      ...(needsGit ? [
+        refreshPath,
+        "if (-not (Get-Command git -ErrorAction SilentlyContinue)) {",
+        "$git = $false; try { winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements; $git = $LASTEXITCODE -eq 0 } catch {}",
+        `if (-not $git) { Write-Host "Git didn't install. Install Git from https://git-scm.com/download/win, then try again in Wink." }`,
+        refreshPath,
+        "}",
+      ] : []),
       ...(needsNode && /^\s*npm(?:\s|$)/.test(command) ? [
         refreshPath,
         "if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {",
@@ -145,9 +155,15 @@ export function buildInstallScript({ command, needsNode, signInCommand, driverKi
   return `echo '${installingLine(driverKind)}'\n${signIn ? `{\n${command}\n} && ${path} && ${agy ? "AGY_CLI_DISABLE_AUTO_UPDATE=true " : ""}${signIn}` : command}`;
 }
 
-export async function openInstallTerminal(install, platform = process.platform, run = execFile) {
+export async function openInstallTerminal(install, platform = process.platform, run = execFile, deps = {}) {
   if (platform === "win32") {
-    return launch("cmd.exe", ["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand", Buffer.from(buildInstallScript(install, platform), "utf16le").toString("base64")], { windowsHide: true }, run);
+    const needsGit = NEEDS_GIT.has(install.driverKind) && !hasOnPath("git", {
+      platform,
+      pathEnv: deps.pathEnv ?? process.env.PATH,
+      pathExt: deps.pathExt ?? process.env.PATHEXT,
+      existsSync: deps.existsSync ?? defaultExistsSync,
+    });
+    return launch("cmd.exe", ["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand", Buffer.from(buildInstallScript({ ...install, needsGit }, platform), "utf16le").toString("base64")], { windowsHide: true }, run);
   }
   if (platform === "darwin") {
     return openMacTerminal(buildInstallScript(install, platform), run);
