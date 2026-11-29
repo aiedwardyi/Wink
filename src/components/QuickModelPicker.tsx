@@ -566,6 +566,8 @@ export function QuickModelPicker({
                 className="quick-model-score quick-score-head"
                 data-quick-score-head=""
                 title={INTEL_SOURCE}
+                // Chromium's touch adjustment skips unfocusable nodes and sends a hold here to the row below.
+                tabIndex={-1}
                 onPointerDown={holdScoreTip}
                 onPointerUp={dropScoreHold}
                 onPointerCancel={dropScoreHold}

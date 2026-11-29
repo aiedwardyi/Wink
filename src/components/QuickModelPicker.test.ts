@@ -324,6 +324,7 @@ describe("Quick picker style", () => {
     const head = quickCard()!.querySelector<HTMLElement>("[data-quick-score-head]")!;
     expect(head.textContent).toBe("Intelligence");
     expect(head.title).toBe("Artificial Analysis Intelligence Index v5.0.1");
+    expect(head.matches("button, [tabindex]")).toBe(true);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await act(async () => { head.dispatchEvent(new window.PointerEvent("pointerdown", { pointerType: "touch", bubbles: true })); });
