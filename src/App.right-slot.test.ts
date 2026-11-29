@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import { closeShow, closeTab, paneTabs, showItem, tabKey } from "@/lib/show-pane";
+import { closeShow, closeTab, paneTabs, showItem, showMap, showMedia, showTimeline, showWorkers, tabKey } from "@/lib/show-pane";
 import { closeVerifyWatch } from "@/lib/verify-watch";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { SIDEBAR_COLLAPSED_KEY, SIDEBAR_WIDTH_KEY } from "@/lib/sidebar-preferences";
@@ -36,6 +36,10 @@ async function openDetails() {
   await act(async () => button('button[aria-label="Open Scout\'s profile"]').click());
   expect(await until(detailsPanel)).toBeTruthy();
 }
+const closeDetails = (how: "x" | "esc") => act(async () => {
+  if (how === "x") button('button[aria-label="Close Bot Details"]').click();
+  else window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+});
 async function openInspector() {
   await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true })));
   const option = await until(() => [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(each => each.textContent?.includes("Open Inspector")));
@@ -159,6 +163,64 @@ describe("right slot", () => {
     expect(watchPanel()).toBeTruthy();
   });
 
+  it.each([
+    ["workers", () => showWorkers("t1"), "x"],
+    ["map", () => showMap("t1"), "esc"],
+    ["timeline", () => showTimeline("t1"), "x"],
+    ["media", () => showMedia("t1"), "esc"],
+    ["check", openWatch, "x"],
+    ["show", () => showItem({ threadId: "t1", path: "C:\\w\\a.png", kind: "image" }), "esc"],
+  ] as const)("closing Bot Details brings the pane back on %s at its width", async (tab, open, how) => {
+    localStorage.setItem("omb-pane-width", "520");
+    await act(async () => root.render(createElement(App)));
+    await until(() => button("button[data-show-pane-button]"));
+    await act(async () => open());
+    expect(await until(() => document.querySelector(`aside[data-verify-watch][data-tab="${tab}"]`))).toBeTruthy();
+    await openDetails();
+    expect(watchPanel()).toBeNull();
+    await closeDetails(how);
+    expect(detailsPanel()).toBeNull();
+    expect(watchPanel()?.getAttribute("data-tab")).toBe(tab);
+    expect((watchPanel() as HTMLElement).style.getPropertyValue("--pane-width")).toBe("520px");
+  });
+
+  it("closing Bot Details brings nothing back after the chat changed, another panel took the slot, or the pane was shut first", async () => {
+    await act(async () => root.render(createElement(App)));
+    await until(() => button("button[data-show-pane-button]"));
+    await act(async () => showWorkers("t1"));
+    await openDetails();
+    await pick("b2");
+    await wait(PRESENCE_EXIT_MS + 40);
+    expect([detailsPanel(), watchPanel()]).toEqual([null, null]);
+    await pick("b1");
+    expect(watchPanel()).toBeNull();
+
+    await act(async () => showWorkers("t1"));
+    await openDetails();
+    await openInspector();
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await wait(PRESENCE_EXIT_MS + 40);
+    expect(inspectorPanel()).toBeUndefined();
+    await openDetails();
+    await closeDetails("x");
+    expect(watchPanel()).toBeNull();
+
+    await act(async () => showWorkers("t1"));
+    await openDetails();
+    await act(async () => showMap("t1"));
+    expect(detailsPanel()).toBeNull();
+    await act(async () => closeShow());
+    await openDetails();
+    await closeDetails("esc");
+    expect(watchPanel()).toBeNull();
+
+    await act(async () => showWorkers("t1"));
+    await openDetails();
+    await act(async () => button('button[aria-label="Search bots and messages"]').click());
+    await wait(PRESENCE_EXIT_MS + 40);
+    expect([detailsPanel(), watchPanel()]).toEqual([null, null]);
+  });
+
   it("folds the bot list to faces while open and restores its width on close", async () => {
     localStorage.setItem(SIDEBAR_WIDTH_KEY, "300");
     await act(async () => root.render(createElement(App)));
@@ -168,6 +230,10 @@ describe("right slot", () => {
     await openDetails();
     expect(botList().style.width).toBe("64px");
     await act(async () => button('button[aria-label="Close Bot Details"]').click());
+    await wait(PRESENCE_EXIT_MS + 40);
+    expect(watchPanel()).toBeTruthy();
+    expect(botList().style.width).toBe("64px");
+    await act(async () => button("button[data-show-pane-button]").click());
     await wait(PRESENCE_EXIT_MS + 40);
     expect(botList().style.width).toBe("300px");
     expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBeNull();

@@ -250,7 +250,27 @@ export function showCheck(threadId: string) {
 
 export const checkThread = () => checking;
 
+let parked: { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null } | null = null;
+
+/** Shuts the pane but keeps the tab it was on, for unparkShow. */
+export function parkShow() {
+  const was = { showing, media, checking, mapping, working, timeline, tools };
+  closeShow();
+  parked = was;
+}
+
+/** Brings back the parked pane when it was this chat's; forgets it either way. */
+export function unparkShow(threadId?: string): boolean {
+  const was = parked;
+  parked = null;
+  if (!was || !threadId || ![was.showing?.threadId, was.media, was.checking, was.mapping, was.working, was.timeline, was.tools].includes(threadId)) return false;
+  ({ showing, media, checking, mapping, working, timeline, tools } = was);
+  emit();
+  return true;
+}
+
 export function closeShow() {
+  parked = null;
   if (!showing && !media && !checking && !mapping && !working && !timeline && !tools && !terminal) return;
   showing = null;
   media = null;

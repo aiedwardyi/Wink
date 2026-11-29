@@ -40,7 +40,7 @@ import { LazyView } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { I18nProvider, useI18n } from "@/lib/i18n";
-import { canWatch, closePane, followChat, openPaneTool, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
+import { canWatch, closePane, followChat, openPaneTool, parkPane, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { hopTab, PANE_KEY, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
@@ -373,8 +373,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, card: paneCard, source } : null);
   const watchDock = withWatch && watchShown.mounted ? "verify-watch-dock" : "";
   const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
-  const closeSlot = (panel: SlotPanel) => panel === "show" ? closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
-  useRightSlot(slotPanels, closeSlot);
+  const closeSlot = (panel: SlotPanel, by?: SlotPanel) => panel === "show" ? by === "details" ? parkPane() : closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
+  // Bot Details hands the slot back to the pane it pushed out
+  useRightSlot(slotPanels, closeSlot, (panel, now) => { if (panel === "details") unparkPane(now.length ? undefined : watchChat?.threadId); });
   // on desktop the Forum only hides the pane; the chat it was opened from finds it as it was
   useEffect(() => {
     const left = !phoneMenuVisible && !forum && terminalThread && terminalThread !== watchChat?.threadId ? state.bots.find((b) => b.threadId === terminalThread) : undefined;
@@ -910,7 +911,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
         onClose={closeDrawer}
         onTerminalAttention={openTerminalAttention}
         folded={slotShown}
-        onUnfold={() => slotPanels.forEach(closeSlot)}
+        // closePane first, so a pane Bot Details pushed out stays shut too
+        onUnfold={() => { closePane(); slotPanels.forEach((panel) => closeSlot(panel)); }}
       />
       {boardShown && <BoardView hidden={nativeViewOverlayOpen} closing={boardClosing} />}
       {noEngines ? (

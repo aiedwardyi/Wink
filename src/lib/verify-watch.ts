@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { VERIFY_ROUTES, verifyCardStale, type VerifyCardData, type VerifyCounts, type VerifyIssue, type VerifyTile } from "../../shared/live-verify";
 import { request } from "@/lib/api-request";
-import { checkThread, closeShow, followPane, showCheck, showMap, showMedia, showTerminal, showTimeline, showWorkers, type PaneTool } from "@/lib/show-pane";
+import { checkThread, closeShow, followPane, parkShow, showCheck, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
 import type { Message } from "@/state/store";
 import { trackFeature, trackScreen } from "./usage-stats";
 
@@ -38,10 +38,30 @@ export function toggleVerifyWatch(next: VerifyWatchOpen) {
   else showCheck(next.threadId);
 }
 
+let parked: VerifyWatchOpen | null = null;
+
 /** The right pane's close: the checker goes with the file. */
 export function closePane() {
+  parked = null;
   closeVerifyWatch();
   closeShow();
+}
+
+/** Bot Details takes the slot: the pane shuts, keeping its tab and checker to come back on. */
+export function parkPane() {
+  const watching = open;
+  closeVerifyWatch();
+  parkShow();
+  parked = watching;
+}
+
+/** Brings back the pane Bot Details parked when it was this chat's; forgets it either way. */
+export function unparkPane(threadId?: string) {
+  const watching = parked;
+  parked = null;
+  if (!unparkShow(threadId) || !watching) return;
+  open = watching;
+  emit();
 }
 
 /** A tool from the pane's tabs, its tool list or its Alt key. Check fronts the checker open in this chat, else opens the chat's last check when it can show one. */
