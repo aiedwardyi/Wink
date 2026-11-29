@@ -266,6 +266,42 @@ describe("memory pass", () => {
     expect(stored()).toEqual({ threads: {} });
   });
 
+  it.each([
+    ["a reply that does not parse", () => generate.mockResolvedValueOnce("UNKNOWN")],
+    ["a helper error", () => generate.mockRejectedValueOnce(new Error("helper crashed"))],
+  ])("asks again once after %s and saves the batch without a new message", async (_, fail) => {
+    fail();
+    generate.mockResolvedValueOnce(facts(["Prefers pnpm", "I prefer pnpm"]));
+    say("t1", "I prefer pnpm");
+    await settle("t1", 3 * MINUTE);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(memoryFileRaw("bot-t1")).toBe("");
+    await vi.advanceTimersByTimeAsync(3 * MINUTE);
+    await pass.idle();
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- Prefers pnpm (noted 2026-10-15)\n`);
+    pass.dispose();
+    expect(stored()).toEqual({ threads: {} });
+  });
+
+  it("logs a second reply that does not parse and leaves the batch for the next message", async () => {
+    generate.mockResolvedValue("noted");
+    const first = say("t1", "I prefer pnpm").id;
+    await settle("t1", 3 * MINUTE);
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    await pass.idle();
+    expect(generate).toHaveBeenCalledTimes(2);
+    const unparsed = vi.mocked(console.info).mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"result":"unparsed"'));
+    expect(unparsed).toHaveLength(2);
+    expect(JSON.parse(unparsed[0]!.replace("[memory-pass] ", ""))).toMatchObject({ threadId: "t1", lines: 1, output: 5 });
+    const next = say("t1", "I use vim").id;
+    await settle("t1", 3 * MINUTE);
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(generate.mock.calls[2]![0]).toContain("I prefer pnpm");
+    pass.dispose();
+    expect(stored()).toEqual({ threads: { t1: [first, next] } });
+  });
+
   it("makes five settlements cost one attempt on a limited account", async () => {
     const limits: RateLimitsMap = new Map();
     const own = { instanceId: "acct-live", enabled: true, driverKind: "codex", generateText: vi.fn(async () => {
