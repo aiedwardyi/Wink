@@ -772,7 +772,8 @@ describe("verify_site replies", () => {
 describe("verify_site tries", () => {
   beforeEach(() => store.patchBot(botId, { autoApprove: true }));
   const folder = () => join(DATA_DIR, "workspaces", botId);
-  const rows = () => existsSync(triesPath(botId)) ? readFileSync(triesPath(botId), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  // A poll can land mid-append: keep only rows that ended with their newline.
+  const rows = () => existsSync(triesPath(botId)) ? readFileSync(triesPath(botId), "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [];
   const dead = { checker: "LINKS", tile: "desktop", rule: "missing target", where: "a#x", measured: "#x has no target" } as const;
 
   it("saves a failing check and its clean re-run as two linked tries, and never writes notes", async () => {

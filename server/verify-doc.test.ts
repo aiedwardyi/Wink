@@ -32,7 +32,8 @@ const fixEnded = () => doc.ended({ threadId: "thread", docFix: doc.fixTurn("bot"
 const cards = () => messages.filter(message => message.verify).map(message => message.verify as VerifyCardData);
 const tries = () => {
   const path = triesPath("bot");
-  return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.files[0] === join(root, "script.md")) : [];
+  // A poll can land mid-append: keep only rows that ended with their newline.
+  return existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)).filter(row => row.files[0] === join(root, "script.md")) : [];
 };
 const done = () => vi.waitFor(() => expect(cards().at(-1)?.status).toBe("completed"), { timeout: 5_000 });
 const store = {
