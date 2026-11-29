@@ -88,15 +88,24 @@ async function mount(post: () => Promise<Response> = async () => Response.json({
 }
 
 describe("held task resume card", () => {
-  it.each(["x", "swipe down"] as const)("closes with its %s on a phone and records the dismiss", async (how) => {
+  it("closes with its x on a phone and records the dismiss", async () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
     const f = await mount();
-    if (how === "x") await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Dismiss saved task reminder"]')!.click());
-    else await pull(f.host.querySelector('[role="status"]')!, 200);
+    await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Dismiss saved task reminder"]')!.click());
     const posts = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(`/tasks/${bot.threadId}/recovery`));
     await vi.waitFor(() => expect(posts().map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ updatedAt: 1, flushReason: "stop" }]));
     await vi.waitFor(() => expect(f.host.querySelector("[data-dock-card]")!.hasAttribute("data-closing")).toBe(true));
     await vi.waitFor(() => expect(f.host.querySelector('[role="status"]')).toBeNull());
+  });
+
+  it("stays put on a swipe down on a phone", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
+    const f = await mount();
+    await pull(f.host.querySelector('[role="status"]')!, 200);
+    expect(f.host.querySelector("[data-dock-card]")!.hasAttribute("data-sheet-moving")).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(`/tasks/${bot.threadId}/recovery`))).toEqual([]);
+    expect(f.host.querySelector<HTMLElement>("[data-dock-card]")!.style.translate).toBe("");
+    expect(f.host.querySelector('[role="status"]')).not.toBeNull();
   });
 
   it.each(["en", "ko"] as const)("keeps %s pending copy until the resumed turn starts", async (locale) => {

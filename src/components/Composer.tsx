@@ -1266,7 +1266,7 @@ export function Composer({
             </div>
           )}
         </DockCard>
-        <DockCard open={Boolean(question)} id={question?.id} onDismiss={dismissQuestion}>
+        <DockCard open={Boolean(question)} id={question?.id}>
           {question && (
             <PendingQuestionPanel
               key={question.id}

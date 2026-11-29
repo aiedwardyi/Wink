@@ -161,7 +161,7 @@ const swipe = (target: Element, dx: number, dy = 0) => act(async () => {
   touch("touchmove", 100 + dx / 2, 100 + dy / 2);
   touch("touchend", 100 + dx, 100 + dy);
 });
-// a finger pulled straight down, lifting where it stopped
+// a finger pulled straight down (up when negative), lifting where it stopped
 const pull = (target: Element, dy: number, ms = 200) => act(async () => {
   for (const [type, y, at] of [["touchstart", 100, 0], ["touchmove", 100 + dy, ms / 2], ["touchend", 100 + dy, ms]] as const) {
     const event = new Event(type, { bubbles: true, cancelable: true });
@@ -693,41 +693,67 @@ describe("pinned ask_user question", () => {
     expect(calls).toEqual([]);
   });
 
-  it.each(["card", "row"] as const)("dismisses on a swipe down across the %s on a phone, exactly as its x", async (form) => {
-    screen(true);
-    await mount({ bot: bot([question]) });
-    if (form === "row") await shrink();
-    await pull(form === "row" ? row()! : card()!, 200);
-    await vi.waitFor(() => expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ dismissed: true }]));
-    expect(sent("POST", "/api/bots/asker/messages")).toEqual([]);
-    await rerender({ bot: bot([{ ...question, card: { ...question.card!, dismissed: true } }]) });
-    expect(pin()!.closest("[data-dock-card]")!.hasAttribute("data-closing")).toBe(true);
-    // it glided off the screen before the dismiss, so its fade plays out of sight
-    expect(pin()!.closest<HTMLElement>("[data-dock-card]")!.style.translate).toBe(`0 ${200 + window.innerHeight}px`);
-    await vi.waitFor(() => expect(pin()).toBeNull());
-    expect(dot()).toBeNull();
-  });
-
-  it("dismisses only the swiped question on a phone when a newer one takes its place mid-glide", async () => {
+  it("folds on a swipe down across the card on a phone, as its chevron does, and never dismisses", async () => {
     screen(true);
     await mount({ bot: bot([question]) });
     await pull(card()!, 200);
-    const next = { ...ask({ subtitle: "Deploy now?" }), at: 3 };
-    await rerender({ bot: bot([question, next]) });
-    expect(card()?.textContent).toContain("Deploy now?");
-    await vi.waitFor(() => expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ dismissed: true }]));
-    expect(sent("PATCH", `/api/bots/asker/cards/${next.id}`)).toEqual([]);
-    expect(card()?.textContent).toContain("Deploy now?");
+    expect(row()).not.toBeNull();
+    expect(row()!.querySelector("button[aria-expanded]")!.getAttribute("aria-label")).toContain("Ship to prod or staging?");
+    expect(pin()!.closest("[data-dock-card]")!.hasAttribute("data-closing")).toBe(false);
+    await settle();
+    expect(card()).toBeNull();
+    expect(dot()).toBeNull();
+    expect(calls).toEqual([]);
   });
 
-  it("springs back from a short slow pull on a phone, still the open card", async () => {
+  it("opens on a swipe up across the row on a phone, and never answers or dismisses", async () => {
+    screen(true);
+    await mount({ bot: bot([question]) });
+    await shrink();
+    await pull(row()!, -200);
+    await settle();
+    expect(card()).not.toBeNull();
+    expect(row()).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("folds the gap under the row and the card with them, so the row never jumps as they cross", async () => {
+    screen(true);
+    await mount({ bot: bot([question]) });
+    await shrink();
+    await pull(row()!, -200);
+    const folds = [row()!, card()!].map((each) => each.closest("[data-fold]")!);
+    expect(folds.map((fold) => fold.getAttribute("data-fold"))).toEqual(["closing", "opening"]);
+    expect(folds.map((fold) => fold.className)).toEqual(["", ""]);
+    expect([row()!, card()!].map((each) => each.classList.contains("mb-2"))).toEqual([true, true]);
+  });
+
+  it.each(["card", "row"] as const)("rides the finger and springs back from a short slow pull across the %s on a phone, still as it was", async (form) => {
     screen(true);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
     await mount({ bot: bot([question]) });
-    await pull(card()!, 60, 600);
+    if (form === "row") await shrink();
+    const dy = form === "row" ? -60 : 60;
+    const target = form === "row" ? row()! : card()!;
+    const dockCard = target.closest<HTMLElement>("[data-dock-card]")!;
+    await act(async () => {
+      for (const [type, y, at] of [["touchstart", 100, 0], ["touchmove", 100 + dy, 300]] as const) {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperties(event, { touches: { value: [{ clientX: 100, clientY: y }] }, timeStamp: { value: at } });
+        target.dispatchEvent(event);
+      }
+    });
+    expect(dockCard.style.translate).toBe(`0 ${dy}px`);
+    await act(async () => {
+      const event = new Event("touchend", { bubbles: true, cancelable: true });
+      Object.defineProperties(event, { touches: { value: [] }, changedTouches: { value: [{ clientX: 100, clientY: 100 + dy }] }, timeStamp: { value: 600 } });
+      target.dispatchEvent(event);
+    });
+    expect(dockCard.style.translate).toBe("0 0");
+    await settle();
     expect(calls).toEqual([]);
-    expect(card()).not.toBeNull();
-    expect(row()).toBeNull();
+    expect(form === "row" ? row() : card()).not.toBeNull();
+    expect(form === "row" ? card() : row()).toBeNull();
   });
 
   it("leaves a scrolled question's text, a sideways swipe and a tapped choice to do what they did on a phone", async () => {
@@ -743,13 +769,16 @@ describe("pinned ask_user question", () => {
     expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ answered: "Prod" }]);
   });
 
-  it("closes at once on a swipe down with reduced motion", async () => {
+  it("folds and opens at once on a swipe with reduced motion", async () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width") || query.includes("reduce"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
     await mount({ bot: bot([question]) });
     await pull(card()!, 200);
-    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ dismissed: true }]);
-    await rerender({ bot: bot([{ ...question, card: { ...question.card!, dismissed: true } }]) });
-    expect(pin()).toBeNull();
+    expect(card()).toBeNull();
+    expect(row()).not.toBeNull();
+    await pull(row()!, -200);
+    expect(row()).toBeNull();
+    expect(card()).not.toBeNull();
+    expect(calls).toEqual([]);
   });
 
   it("still folds on a swipe down on desktop, and never dismisses there", async () => {

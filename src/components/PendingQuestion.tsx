@@ -14,6 +14,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { isPhone, lockAxis, reducedMotion, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
 import { markCut } from "@/lib/scroll-cut";
+import { useDockFold } from "./DockCard";
 import { Fold } from "./Fold";
 import { QUOTE_LABEL, QUOTE_TEXT } from "./ReplyQuote";
 
@@ -132,6 +133,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     if (value) foldQuestion(message.id);
     else mark(rowQuestions, message.id, false);
   };
+  useDockFold(folded, fold);
   const hide = () => {
     setGlowing(false);
     mark(hiddenQuestions, message.id, true);
@@ -180,12 +182,13 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   );
   return (
     <>
-      <Fold open={folded} className="mb-2">
+      {/* the gap sits inside each fold, as two folds crossing would hold two gaps at once */}
+      <Fold open={folded}>
         <div
           data-pending-question={message.id}
           data-question-row=""
           data-no-swipe=""
-          className={cn("relative touch-pan-y", FRAME)}
+          className={cn("relative mb-2 touch-pan-y", FRAME)}
           onTouchStart={(event) => {
             const point = event.touches[0];
             slide.current = event.touches.length === 1 && point ? { x: point.clientX, y: point.clientY, at: event.timeStamp, axis: null } : null;
@@ -230,7 +233,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
           </div>
         </div>
       </Fold>
-      <Fold open={!folded} className="mb-2">
+      <Fold open={!folded}>
         <div
           ref={fitChoices}
           role="region"
@@ -241,7 +244,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
           }}
           onTouchStart={(event) => {
             touch.current = null;
-            // on a phone a swipe down closes the card as its x does (DockCard), so only desktop folds on it
+            // on a phone the dock's drag folds the card (useDockFold), so only desktop folds here
             if (event.touches.length !== 1 || isPhone() || (event.target as Element).closest("button")) return;
             for (let el = event.target as Element | null; el && el !== event.currentTarget; el = el.parentElement) {
               if (el.scrollTop > 0) return;
@@ -256,7 +259,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
             if (start?.id === message.id && end && end.clientY - start.y > 48 && Math.abs(end.clientX - start.x) < 24) fold(true);
           }}
           onTouchCancel={() => { touch.current = null; }}
-          className={cn("relative flex max-h-[30dvh] flex-col", FRAME, glowing && "arrival-glow")}
+          className={cn("relative mb-2 flex max-h-[30dvh] flex-col", FRAME, glowing && "arrival-glow")}
         >
           {/* the lead keeps its own column so the question starts where the row's line does */}
           <div className={cn("flex min-h-0 gap-2 py-3", FILL)}>
