@@ -1,0 +1,465 @@
+From fe8509dcbcfdd6d4f243c9e12a6c1a5c8d9fdf8d Mon Sep 17 00:00:00 2001
+From: aiedwardyi <41576951+aiedwardyi@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 12:26:58 +0900
+Subject: [PATCH 1/2] feat: meaning search fallback in memory lookup when the
+ word gate is silent
+
+---
+ server/memory-dense-worker.ts | 52 +++++++++++++++++++
+ server/memory-dense.test.ts   | 81 +++++++++++++++++++++++++++++
+ server/memory-dense.ts        | 79 ++++++++++++++++++++++++++++
+ server/memory-lookup.ts       | 96 ++++++++++++++++++++++++-----------
+ 4 files changed, 277 insertions(+), 31 deletions(-)
+ create mode 100644 server/memory-dense-worker.ts
+ create mode 100644 server/memory-dense.test.ts
+ create mode 100644 server/memory-dense.ts
+
+diff --git a/server/memory-dense-worker.ts b/server/memory-dense-worker.ts
+new file mode 100644
+index 000000000..e77f0a07f
+--- /dev/null
++++ b/server/memory-dense-worker.ts
+@@ -0,0 +1,52 @@
++import { createRequire } from "node:module";
++import { join } from "node:path";
++import { parentPort, workerData } from "node:worker_threads";
++
++type Job = { kind: "passages"; id: number; texts: string[] } | { kind: "query"; text: string; buffer: SharedArrayBuffer };
++type Extract = (texts: string[], options: { pooling: "mean"; normalize: true }) => Promise<{ data: Float32Array }>;
++type ExtractOptions = { dtype: "q8"; device: "cpu"; session_options: { intraOpNumThreads: number; interOpNumThreads: number } };
++
++const BATCH = 32;
++// SAFETY: memory-dense.ts starts this worker with these fields
++const { dir, model, threads } = workerData as { dir: string; model: string; threads: number };
++// SAFETY: the meaning-search folder holds this package; the app build never ships it
++const { env, pipeline } = createRequire(join(dir, "package.json"))("@huggingface/transformers") as {
++  env: { cacheDir: string; allowRemoteModels: boolean };
++  pipeline: (task: string, model: string, options: ExtractOptions) => Promise<Extract>;
++};
++env.cacheDir = join(dir, "models");
++env.allowRemoteModels = false;
++const ready = pipeline("feature-extraction", model, { dtype: "q8", device: "cpu", session_options: { intraOpNumThreads: threads, interOpNumThreads: 1 } });
++
++const embed = async (texts: string[]) => (await (await ready)(texts, { pooling: "mean", normalize: true })).data;
++
++async function run(job: Job) {
++  if (job.kind === "query") {
++    const flag = new Int32Array(job.buffer, 0, 1);
++    try {
++      new Float32Array(job.buffer, 4).set(await embed([`query: ${job.text}`]));
++      Atomics.store(flag, 0, 1);
++    } catch {
++      Atomics.store(flag, 0, 2);
++    }
++    Atomics.notify(flag, 0);
++    return;
++  }
++  try {
++    const vectors: Float32Array[] = [];
++    for (let at = 0; at < job.texts.length; at += BATCH) {
++      const data = await embed(job.texts.slice(at, at + BATCH).map((text) => `passage: ${text}`));
++      const size = data.length / Math.min(BATCH, job.texts.length - at);
++      for (let start = 0; start < data.length; start += size) vectors.push(data.slice(start, start + size));
++    }
++    parentPort!.postMessage({ id: job.id, vectors });
++  } catch (error) {
++    parentPort!.postMessage({ id: job.id, error: error instanceof Error ? error.message : String(error) });
++  }
++}
++
++// one job at a time, in order, so a query never races a build for the session
++let chain = Promise.resolve();
++parentPort!.on("message", (job: Job) => {
++  chain = chain.then(() => run(job));
++});
+diff --git a/server/memory-dense.test.ts b/server/memory-dense.test.ts
+new file mode 100644
+index 000000000..f564cf2fc
+--- /dev/null
++++ b/server/memory-dense.test.ts
+@@ -0,0 +1,81 @@
++import { randomUUID } from "node:crypto";
++import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { describe, expect, it } from "vitest";
++
++import { DATA_DIR } from "./config.ts";
++import type { Embedder } from "./memory-dense.ts";
++import { createMemoryLookup } from "./memory-lookup.ts";
++
++const NOTES = ["- Picked: Postgres holds the billing ledger, 2026-11-02", "- Theme: the sidebar stays dark", "- Kettle harbor lantern note"].join("\n");
++const settle = async () => {
++  await new Promise((resolve) => setImmediate(resolve));
++  await new Promise((resolve) => setImmediate(resolve));
++};
++
++// a ledger row and the "money records" ask share a direction and nothing else does
++function fake(near: number, wait = false): Embedder & { asked: string[] } {
++  const axis = (on: boolean) => Float32Array.from({ length: 4 }, (_, at) => (at === (on ? 0 : 1) ? 1 : 0));
++  const asked: string[] = [];
++  return {
++    asked,
++    passages: async (texts) => texts.map((text) => axis(text.includes("ledger"))),
++    query(text) {
++      asked.push(text);
++      if (wait) return null;
++      if (!text.includes("money records")) return Float32Array.from([0, 0, 1, 0]);
++      return Float32Array.from([near, Math.sqrt(1 - near * near), 0, 0]);
++    },
++  };
++}
++
++async function lookupWith(embedder: Embedder | null) {
++  const botId = `bot-${randomUUID()}`;
++  mkdirSync(DATA_DIR, { recursive: true });
++  writeFileSync(join(DATA_DIR, "lookup-bots.json"), JSON.stringify([botId]));
++  const notes = join(DATA_DIR, `${randomUUID()}.md`);
++  writeFileSync(notes, NOTES);
++  const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => notes, embedder });
++  await lookup.refresh(botId);
++  return { botId, lookup };
++}
++
++const lastLog = () => {
++  const file = join(DATA_DIR, "lookup-log.jsonl");
++  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1)!) : undefined;
++};
++
++describe("meaning search fallback", () => {
++  it("shows the closest row when the word gate is silent", async () => {
++    const { botId, lookup } = await lookupWith(fake(0.9));
++    const given = lookup.take(botId, "t1", undefined, "where do we keep the money records");
++    expect(given).toHaveLength(1);
++    expect(given[0]).toContain("Postgres holds the billing ledger");
++    await settle();
++    expect(lastLog()).toMatchObject({ fired: true, reason: "dense", rows: [{ row: expect.stringMatching(/:1$/), score: 0.9 }] });
++  });
++
++  it("stays silent below the threshold", async () => {
++    const { botId, lookup } = await lookupWith(fake(0.85));
++    expect(lookup.take(botId, "t1", undefined, "where do we keep the money records")).toEqual([]);
++  });
++
++  it("stays silent past the deadline", async () => {
++    const { botId, lookup } = await lookupWith(fake(0.99, true));
++    expect(lookup.take(botId, "t1", undefined, "where do we keep the money records")).toEqual([]);
++  });
++
++  it("never runs when the word gate fires", async () => {
++    const embedder = fake(0.99);
++    const { botId, lookup } = await lookupWith(embedder);
++    expect(lookup.take(botId, "t1", undefined, "kettle harbor lantern")[0]).toContain("Kettle harbor lantern note");
++    expect(embedder.asked).toEqual([]);
++  });
++
++  it("shows a row once per session", async () => {
++    const { botId, lookup } = await lookupWith(fake(0.9));
++    expect(lookup.take(botId, "t1", undefined, "where do we keep the money records")).toHaveLength(1);
++    lookup.accepted(botId, "t1");
++    expect(lookup.take(botId, "t1", undefined, "where do we keep the money records")).toEqual([]);
++  });
++});
+diff --git a/server/memory-dense.ts b/server/memory-dense.ts
+new file mode 100644
+index 000000000..1952384bc
+--- /dev/null
++++ b/server/memory-dense.ts
+@@ -0,0 +1,79 @@
++// Meaning search for the lookup: multilingual-e5-small (int8 ONNX, about 120 MB) in a worker, outside the app build.
++// The bench names its folder with WINK_DENSE_DIR (node_modules with @huggingface/transformers, and models/).
++import { createHash } from "node:crypto";
++import { readFileSync } from "node:fs";
++import { join } from "node:path";
++import { Worker } from "node:worker_threads";
++
++export const DENSE_TAU = 0.86;
++export const DENSE_MS = 100;
++export const DENSE_MODEL = "Xenova/multilingual-e5-small";
++export const DENSE_MODEL_SHA = "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193";
++export const DENSE_DIM = 384;
++const THREADS = 4;
++
++export interface Embedder {
++  passages(texts: string[]): Promise<Float32Array[]>;
++  /** Blocks the caller up to ms; null past it. */
++  query(text: string, ms: number): Float32Array | null;
++}
++
++let shared: Embedder | undefined;
++
++export function denseEmbedder(): Embedder {
++  if (shared) return shared;
++  const dir = process.env.WINK_DENSE_DIR;
++  if (!dir) throw new Error("WINK_DENSE_DIR names no meaning-search folder");
++  const file = join(dir, "models", DENSE_MODEL, "onnx", "model_quantized.onnx");
++  const sha = createHash("sha256").update(readFileSync(file)).digest("hex");
++  if (sha !== DENSE_MODEL_SHA) throw new Error(`${file} hashes ${sha}, not the frozen ${DENSE_MODEL_SHA}`);
++  const worker = new Worker(new URL("./memory-dense-worker.ts", import.meta.url), { workerData: { dir, model: DENSE_MODEL, threads: THREADS } });
++  // held only while a build waits on it, so an idle worker never keeps the process up
++  worker.unref();
++  const waiting = new Map<number, { done: (vectors: Float32Array[]) => void; fail: (error: Error) => void }>();
++  let next = 0;
++  let failed: Error | undefined;
++  const settle = (id: number) => {
++    waiting.delete(id);
++    if (!waiting.size) worker.unref();
++  };
++  worker.on("message", ({ id, vectors, error }: { id: number; vectors?: Float32Array[]; error?: string }) => {
++    if (vectors) waiting.get(id)?.done(vectors);
++    else waiting.get(id)?.fail(new Error(`passage embedding failed: ${error}`));
++    settle(id);
++  });
++  worker.on("error", (error: Error) => {
++    failed = error;
++    for (const [id, job] of waiting) {
++      job.fail(error);
++      settle(id);
++    }
++  });
++  const cache = new Map<string, Float32Array>();
++  shared = {
++    async passages(texts) {
++      const missing = [...new Set(texts.filter((text) => !cache.has(text)))];
++      if (missing.length) {
++        if (failed) throw failed;
++        const id = next++;
++        worker.ref();
++        const vectors = await new Promise<Float32Array[]>((done, fail) => {
++          waiting.set(id, { done, fail });
++          worker.postMessage({ kind: "passages", id, texts: missing });
++        });
++        missing.forEach((text, at) => cache.set(text, vectors[at]!));
++      }
++      return texts.map((text) => cache.get(text)!);
++    },
++    query(text, ms) {
++      if (failed) throw failed;
++      const buffer = new SharedArrayBuffer(4 + DENSE_DIM * 4);
++      const flag = new Int32Array(buffer, 0, 1);
++      worker.postMessage({ kind: "query", text, buffer });
++      if (Atomics.wait(flag, 0, 0, ms) === "timed-out") return null;
++      if (Atomics.load(flag, 0) !== 1) throw new Error("query embedding failed");
++      return new Float32Array(buffer, 4, DENSE_DIM);
++    },
++  };
++  return shared;
++}
+diff --git a/server/memory-lookup.ts b/server/memory-lookup.ts
+index a746bbafa..8bc88109b 100644
+--- a/server/memory-lookup.ts
++++ b/server/memory-lookup.ts
+@@ -12,6 +12,7 @@ import { z } from "zod";
+ import { latestTaskAsks } from "../shared/task-ask-list.ts";
+ import { aboutYouFile, aboutYouPastTheCut, botImportFile, botImportPastTheCut } from "./about-you.ts";
+ import { DREAMED_FILE } from "./dream-archive.ts";
++import { DENSE_MS, DENSE_TAU, denseEmbedder, type Embedder } from "./memory-dense.ts";
+ import { secretLike, userTyping, withoutBlocks } from "./memory-pass.ts";
+ import { isSyncedFile } from "./memory-sync.ts";
+ import { currentOnly, PICKS_FILE } from "./picks.ts";
+@@ -55,6 +56,7 @@ const SCAN_POSTINGS = 2_000;
+ // copies kept for undo: their lines were taken out of memory on purpose
+ const BACKUP = /^(?:MEMORY-(?:pre|full)-|pre-drift-fix-)|-history/i;
+ const DEADLINE_EVERY = 256;
++const QUERY_CHARS = 2_000;
+ 
+ const STOP = new Set("a an and are as at be but by can could did do does for from had has have how i if in into is it its me my no not of on or our should so than that the their them then there these they this to too us was we were what when where which who why will with would you your ok okay yes yeah please thanks thank hey hi just let lets go some".split(" "));
+ const CHAT = new Set("u ur ya im ive id ill youre dont doesnt didnt cant wont isnt arent wasnt werent thats whats hows theres heres lol haha btw pls plz thx ty idk imo tldr cool nice great good sweet sure right really actually maybe probably also still already again now today tomorrow yesterday later soon first next last back way thing things stuff something anything everything nothing one two three more most much many very all any each every both other another same new old big little think thought know knew see saw seen look looks looking looked want wanted need needed needs wait waiting waited mean means meant say said says tell told ask asked asking give gave given get got getting make made making take took taken put use used using try tried trying come came going gone went like lot lots bit kind sort done sent send ready happen happened help".split(" "));
+@@ -77,6 +79,8 @@ export interface RecallIndex {
+   possible(terms: Terms): boolean;
+   hits(terms: Terms): RecallHit[];
+   gate(terms: Terms, hits: RecallHit[]): RecallHit[];
++  /** the piece closest in meaning, when at least DENSE_TAU close; null without an embedder */
++  dense(query: string): RecallHit | null;
+   close(): void;
+ }
+ 
+@@ -190,7 +194,7 @@ function hasNearPair(positions: number[][]): boolean {
+     first.some((x) => second.some((y) => Math.abs(x - y) <= NEAR_WORDS))));
+ }
+ 
+-export async function buildRecallIndex(files: NoteFile[]): Promise<RecallIndex> {
++export async function buildRecallIndex(files: NoteFile[], embedder?: Embedder): Promise<RecallIndex> {
+   const parsed = files.flatMap(piecesOfFile);
+   const latest = new Map<string, string>();
+   for (const piece of parsed.flat()) if (piece.date > (latest.get(piece.topic) ?? "")) latest.set(piece.topic, piece.date);
+@@ -205,6 +209,8 @@ export async function buildRecallIndex(files: NoteFile[]): Promise<RecallIndex>
+     if ((index + 1) % YIELD_EVERY === 0) await yieldLoop();
+   }
+   db.exec("COMMIT");
++  // embedded here, at build, so a send only embeds the typed words
++  const vectors = embedder ? await embedder.passages(pieces.map((piece) => piece.text)) : null;
+   const search = db.prepare(`SELECT rowid AS id, bm25(notes) AS score FROM notes WHERE notes MATCH ? ORDER BY bm25(notes), rowid LIMIT ${HIT_LIMIT}`);
+ 
+   const documents = new Map<string, number>();
+@@ -352,6 +358,20 @@ export async function buildRecallIndex(files: NoteFile[]): Promise<RecallIndex>
+         return positions.length >= 2 && rare && cover / whole >= MIN_COVER && hasNearPair(positions);
+       });
+     },
++    dense(query) {
++      const typed = query.slice(0, QUERY_CHARS).trim();
++      if (!embedder || !vectors?.length || !typed) return null;
++      const wanted = embedder.query(typed, DENSE_MS);
++      if (!wanted) return null;
++      let best = 0;
++      let score = -Infinity;
++      for (const [at, vector] of vectors.entries()) {
++        let dot = 0;
++        for (let i = 0; i < vector.length; i++) dot += vector[i]! * wanted[i]!;
++        if (dot > score) [best, score] = [at, dot];
++      }
++      return score >= DENSE_TAU ? { ...pieces[best]!, score } : null;
++    },
+     close: () => db.close(),
+   };
+ }
+@@ -364,6 +384,8 @@ export interface MemoryLookupDeps {
+   now?: () => number;
+   /** High-resolution ms, for the budget. */
+   clock?: () => number;
++  /** Meaning search when the word gate is silent; null turns it off. */
++  embedder?: Embedder | null;
+ }
+ 
+ /* oxlint-disable anti-slop/no-unknown-parameters -- provider resume cursors are opaque. */
+@@ -391,7 +413,8 @@ type LookupLog = {
+   rows: Array<{ row: string; score: number }>;
+   ms: number;
+   fired: boolean;
+-  reason: "fired" | "no-index" | "no-words" | "no-match" | "shown" | "budget" | "error";
++  reason: "fired" | "dense" | "no-index" | "no-words" | "no-match" | "shown" | "budget" | "error";
++  denseMs?: number;
+ };
+ 
+ type Source = { source: string; tier: 0 | 1; path: string; mtime: number; size: number };
+@@ -513,6 +536,8 @@ async function readNoteFiles(botId: string, sources: Source[]): Promise<NoteFile
+ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
+   const now = deps.now ?? Date.now;
+   const clock = deps.clock ?? (() => performance.now());
++  // the add-on folder is checked here, so a run without it fails at start instead of scoring the word gate alone
++  const embedder = deps.embedder === undefined ? denseEmbedder() : deps.embedder;
+   const logFile = join(deps.dataDir, LOG_FILE);
+   // null: no list, so every bot
+   let listed: Set<string> | null = null;
+@@ -566,7 +591,7 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
+       const asks = on(botId) ? parkedAsksFile(deps.asks?.(botId) ?? [], now()) : null;
+       const signature = JSON.stringify([sources, asks?.text]);
+       if (indexes.get(botId)?.signature === signature) return;
+-      const index = await buildRecallIndex([...await readNoteFiles(botId, sources), ...(asks ? [asks] : [])]);
++      const index = await buildRecallIndex([...await readNoteFiles(botId, sources), ...(asks ? [asks] : [])], embedder ?? undefined);
+       if (runs.get(botId) !== run || (!on(botId) && !overflow && !ownOverflow)) {
+         index.close();
+         return;
+@@ -620,6 +645,29 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
+ 
+   const logged = (hits: RecallHit[]) => hits.map((hit) => ({ row: hit.ref, score: Number(hit.score.toFixed(3)) }));
+ 
++  const show = (entry: LookupLog, botId: string, threadId: string, session: string, passed: RecallHit[], reason: "fired" | "dense"): string[] => {
++    const newest = new Map<string, RecallHit>();
++    for (const hit of passed) if (!newest.has(hit.topic)) newest.set(hit.topic, hit);
++    const mark = sessionMark(botId, threadId, session);
++    const unseen = [...newest.values()].filter((hit) => !mark.rows.has(hit.key)).sort((a, b) => a.tier - b.tier);
++    if (!unseen.length) {
++      entry.reason = "shown";
++      return [];
++    }
++    const picked: RecallHit[] = [];
++    let chars = 0;
++    for (const hit of unseen) {
++      if (picked.length === MAX_ROWS || chars + hit.text.length > MAX_CHARS) break;
++      picked.push(hit);
++      chars += hit.text.length;
++    }
++    pending.set(markKey(botId, threadId), { session, rows: picked.map((hit) => hit.key) });
++    entry.rows = logged(picked);
++    entry.fired = true;
++    entry.reason = reason;
++    return [[RECALL_HEADER, ...picked.map((hit) => `- ${hit.source}, ${hit.date}: ${hit.text}`)].join("\n")];
++  };
++
+   const lookup = (entry: LookupLog, botId: string, threadId: string, session: string, text: string): string[] => {
+     const started = clock();
+     const over = () => {
+@@ -633,41 +681,27 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
+       entry.reason = "no-index";
+       return [];
+     }
+-    const terms = index.terms(searchable(userTyping(text, false)), over, searchable(clippedParagraphs(text)));
++    const typed = searchable(userTyping(text, false));
++    const terms = index.terms(typed, over, searchable(clippedParagraphs(text)));
+     entry.words = terms.list;
+     if (over()) return [];
+-    if (!terms.list.length) {
+-      entry.reason = "no-words";
+-      return [];
+-    }
+-    if (!index.possible(terms)) return [];
++    // the word gate speaks first; meaning search only when it is silent
++    const silent = (reason: LookupLog["reason"]) => {
++      entry.reason = reason;
++      const from = clock();
++      const hit = index.dense(typed);
++      if (embedder) entry.denseMs = Number((clock() - from).toFixed(2));
++      return hit ? show(entry, botId, threadId, session, [hit], "dense") : [];
++    };
++    if (!terms.list.length) return silent("no-words");
++    if (!index.possible(terms)) return silent("no-match");
+     const hits = index.hits(terms);
+     entry.rows = logged(hits.slice(0, 3));
+     if (over()) return [];
+     const passed = index.gate(terms, hits);
+     if (over()) return [];
+-    if (!passed.length) return [];
+-
+-    const newest = new Map<string, RecallHit>();
+-    for (const hit of passed) if (!newest.has(hit.topic)) newest.set(hit.topic, hit);
+-    const mark = sessionMark(botId, threadId, session);
+-    const unseen = [...newest.values()].filter((hit) => !mark.rows.has(hit.key)).sort((a, b) => a.tier - b.tier);
+-    if (!unseen.length) {
+-      entry.reason = "shown";
+-      return [];
+-    }
+-    const picked: RecallHit[] = [];
+-    let chars = 0;
+-    for (const hit of unseen) {
+-      if (picked.length === MAX_ROWS || chars + hit.text.length > MAX_CHARS) break;
+-      picked.push(hit);
+-      chars += hit.text.length;
+-    }
+-    pending.set(markKey(botId, threadId), { session, rows: picked.map((hit) => hit.key) });
+-    entry.rows = logged(picked);
+-    entry.fired = true;
+-    entry.reason = "fired";
+-    return [[RECALL_HEADER, ...picked.map((hit) => `- ${hit.source}, ${hit.date}: ${hit.text}`)].join("\n")];
++    if (!passed.length) return silent("no-match");
++    return show(entry, botId, threadId, session, passed, "fired");
+   };
+ 
+   return {
+-- 
+2.53.0.windows.1
+
+
+From 180a80813d129c687347322987f91ff525911ade Mon Sep 17 00:00:00 2001
+From: aiedwardyi <41576951+aiedwardyi@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 12:26:59 +0900
+Subject: [PATCH 2/2] feat: meaning search fallback threshold 0.866
+
+---
+ server/memory-dense.ts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/server/memory-dense.ts b/server/memory-dense.ts
+index 1952384bc..7854edf34 100644
+--- a/server/memory-dense.ts
++++ b/server/memory-dense.ts
+@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { Worker } from "node:worker_threads";
+ 
+-export const DENSE_TAU = 0.86;
++export const DENSE_TAU = 0.866;
+ export const DENSE_MS = 100;
+ export const DENSE_MODEL = "Xenova/multilingual-e5-small";
+ export const DENSE_MODEL_SHA = "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193";
+-- 
+2.53.0.windows.1
