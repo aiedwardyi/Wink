@@ -168,6 +168,11 @@ describe("typed value lines", () => {
     ["a Title Case name mid-sentence", "the vendor contact for the kiosks is Marisol Okafor", "name:Marisol Okafor"],
     ["a pick", "the theme color we picked for the demo is burnt saffron", "pref:burnt saffron"],
     ["a favorite", "my favorite editor is neovim", "pref:neovim"],
+    ["a nickname", "my bicycle is nicknamed Emberfox.", "name:Emberfox"],
+    ["a contact", "our interpreter today is Nina Solano.", "name:Nina Solano"],
+    ["a name given with call", "we call the rehearsal space Moss.", "name:Moss"],
+    ["a self-introduction", "my name is Tamsin.", "name:Tamsin"],
+    ["a quoted codename", 'the build is codenamed "snow-glass".', "name:snow-glass"],
   ])("carries %s said in words", (_name, text, key) => {
     expect(typedValueLines([user(text)]).map((entry) => [entry.line, entry.keys])).toEqual([[`- 11-08 ${text}`, [key]]]);
   });
@@ -186,6 +191,36 @@ describe("typed value lines", () => {
     ["code identifiers", "the bug is in useState and MyComponent"],
   ])("reads no name or pick from %s", (_name, text) => {
     expect(typedValueLines([user(text)]).flatMap((entry) => entry.keys).filter((key) => /^(?:name|pref):/.test(key))).toEqual([]);
+  });
+
+  it.each([
+    ["a sentence start", [user("Morning Status looks fine.")]],
+    ["a sentence after a stop", [user("We are finished. Release Notes can wait.")]],
+    ["a quoted title", [user('the preview prints "Winter Harbor" on the placeholder.')]],
+    ["a quoted heading", [user("the paragraph begins “Open Issues” on every page.")]],
+    ["a markdown heading", [user("### Release Notes")]],
+    ["a plain heading", [user("Release Notes")]],
+    ["a heading in prose", [user("please delete the heading Release Notes before publishing.")]],
+    ["code identifiers in prose", [user("please inspect loadUserState and RenderGraph.")]],
+    ["a function call in prose", [user("the caller called a function twice.")]],
+    ["a model with a version", [user("we benchmarked Gemini Flash 2.5 today.")]],
+    ["a model with no version", [user("does Gemini Flash support audio?")]],
+    ["Korean text", [user("여기서 제목이 잘려 보입니다.")]],
+    ["Korean with a UI label", [user("화면에서 Advanced Settings 항목이 잘려요.")]],
+    ["a bot message", [bot("the helper is nicknamed Sunbird.")]],
+    ["a copy of a bot message", [bot("the helper is nicknamed Sunbird."), user("the helper is nicknamed Sunbird.")]],
+    ["the bot quoted inline", [bot("I prefer buttons."), user('the bot said "my favorite button is green".')]],
+    ["a quoted example pick", [user('the example only says "the preferred layout is wide".')]],
+    ["a negated pick", [user("it is false that my favorite color is green.")]],
+    ["a timestamped log", [user(Array.from({ length: 80 }, (_, index) => `2026-11-29 08:00 worker called service ${index}`).join("\n"))]],
+    ["log paragraphs", [user(Array.from({ length: 50 }, () => "WARN loading Remote Catalog failed").join("\n\n"))]],
+    ["a wrapped paste", [user("<pasted_content>we called an engineer</pasted_content>")]],
+    ["an ordinary call", [user("I called yesterday to check the invoice.")]],
+    ["an API method", [user("the handler called fetchUserData once.")]],
+    ["UI navigation", [user("open Print Settings to check the margins.")]],
+    ["a placeholder name", [user("the videos might be named something else.")]],
+  ])("reads no name or pick from %s", (_name, messages) => {
+    expect(typedValueLines(messages).flatMap((entry) => entry.keys).filter((key) => /^(?:name|pref):/.test(key))).toEqual([]);
   });
 
   it("records where each line's message sits", () => {
@@ -267,6 +302,37 @@ describe("typed values block", () => {
     expect(block(bytes(TYPED_VALUES_HEADER) + 10, "the budget is 40,000")).toBe("");
     expect(block(0, "the budget is 40,000")).toBe("");
     expect(block(-5, "the budget is 40,000")).toBe("");
+  });
+
+  it.each([
+    ["a name", "the vendor contact for the kiosks is Marisol Okafor."],
+    ["a quoted heading", 'the heading "Open Questions" is duplicated in the release notes.'],
+  ])("keeps every line it holds without %s when the block is full", (_name, newer) => {
+    const older = [user("the parcel reference is 84726."), ...Array.from({ length: 400 }, (_, index) => user(`the ticket reference is ${50_000 + index}.`))];
+    const without = block(12_000, ...older.map((message) => message.text!)).split("\n").slice(2);
+    const lines = typedValuesBlock(typedValueLines([...older, user(newer)]), 12_000).split("\n");
+    expect(lines).toEqual(expect.arrayContaining(without));
+    expect(bytes(lines.join("\n"))).toBeLessThanOrEqual(12_000);
+  });
+
+  it("adds names in the room the other lines leave, newest first", () => {
+    const names = Array.from({ length: 40 }, (_, index) => `the contact for desk ${String.fromCharCode(65 + (index % 26))}${index >= 26 ? "a" : ""} is Nora Pell${"x".repeat(index)}`);
+    const full = block(1_000, "the parcel reference is 84726.", ...names);
+    expect(bytes(full)).toBeLessThanOrEqual(1_000);
+    expect(full).toContain("84726");
+    expect(full).toContain(names.at(-1));
+    expect(full).not.toContain(`${names[0]}\n`);
+    expect(block(12_000, "the budget is 40,000", "the contact is Nora Pell")).toBe(`${TYPED_VALUES_HEADER}\n- 11-08 the budget is 40,000\n- 11-08 the contact is Nora Pell`);
+  });
+
+  it("gives names their own room on top, past lines the block keeps", () => {
+    const texts = [...Array.from({ length: 30 }, (_, index) => `plant number ${10_000 + index} goes here`), "the contact is Nora Pell"];
+    const lines = typedValueLines(texts.map((text) => user(text)));
+    const without = typedValuesBlock(lines, 600);
+    const roomy = typedValuesBlock(lines, 600, 200);
+    expect(without).not.toContain("Nora Pell");
+    expect(roomy.split("\n").slice(2)).toEqual([...without.split("\n").slice(2), "- 11-08 the contact is Nora Pell"]);
+    expect(bytes(roomy)).toBeLessThanOrEqual(800);
   });
 
   it("gives the same bytes for the same rows", () => {
