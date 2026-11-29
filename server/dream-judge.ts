@@ -44,10 +44,33 @@ export function writtenDays(text: string, today: string): string[] {
   return [...days, ...[...rest.matchAll(SHORT_DATE)].map(([, m, d]) => `${today.slice(0, 4)}-${m}-${d}`)];
 }
 
-/** A one-off whose every written day is before today; a note with no written day never expires. */
+// an Auto Notes stamp without its year dates the note, not an event in it
+const SHORT_STAMP = /\(noted \d{1,2}[-/]\d{1,2}\)/g;
+// a sentence, or a part after a semicolon; a colon's details belong to the day before it
+const CLAUSE = /(?<=[.!?])\s+|;\s*/;
+// what outlives a one-off's day: a file or path it points to, a link or id still in use, a person's tie, a wish or stance, who leads
+const LASTING = [
+  /(?:^|[^\w.])[\w-]+(?:\.[\w-]+)*\.(?:md|txt|json|jsonl|ya?ml|toml|csv|pdf|html?|[cm]?[jt]sx?|py|sh|ps1)\b/i,
+  /\b[a-z][\w-]*[\\/][\w.-]/i,
+  /https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|dev|ai|app|co|kr|me|gg|xyz)\b/i,
+  /#\d+|\b\d{5,}\b|\b(?=[a-f]*\d)[0-9a-f]{7,40}\b/i,
+  /\b(?:friends?|dad|father|mom|mother|parents?|wife|husband|gf|bf|girlfriend|boyfriend|partner|son|daughter|sister|brother|family|married|anniversary|birthday)\b/i,
+  /\b(?:wants?|wanted|wish(?:es|ed)?|likes?|liked|loves?|loved|prefers?|preferred|hates?|dislikes?|favou?rites?|lean(?:s|ed|ing)?|chose|chosen|picked|eyeing|stances?)\b/i,
+  /\b(?:leads?|led|owns?|owner|in charge|responsible)\b/i,
+];
+
+/** A pure one-off: every sentence names a day, every day is before today, and nothing in it outlives them. Dreaming moves no other expired line, and the dream check keeps an archived line only when it passes. */
 export function expired(text: string, today: string): boolean {
-  const days = writtenDays(text, today);
-  return days.length > 0 && days.every((day) => day < today);
+  const body = withoutStamp(text).replace(SHORT_STAMP, " ").replace(/^\s*[-*+]\s+/, "");
+  if (LASTING.some((pattern) => pattern.test(body))) return false;
+  const clauses = body.split(CLAUSE).filter((clause) => /[\p{L}\p{N}]/u.test(clause));
+  return (
+    clauses.length > 0 &&
+    clauses.every((clause) => {
+      const days = writtenDays(clause, today);
+      return days.length > 0 && days.every((day) => day < today);
+    })
+  );
 }
 
 /** Lines no judge may move: a standing rule, the user's quoted words with a date, anything under a pinned, locked, picks or decisions heading, and a line recall could not return from the archive. */
