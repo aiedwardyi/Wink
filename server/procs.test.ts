@@ -154,7 +154,7 @@ describe("spawnCli direct start", () => {
     });
     expect(await output(child)).toBe(`1 ${account.home}`);
     expect(seen.slice(0, 2)).toEqual([script, "app-server"]);
-    expect(seen).toContain('model_provider="openai"');
+    expect(seen).toContain("model_provider='openai'");
   });
 
   it("falls back to the CLI when the direct start cannot run", async () => {

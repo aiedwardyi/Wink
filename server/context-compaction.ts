@@ -56,6 +56,9 @@ const VALUES_CAP_TOKENS = 4_000;
 // The block's own room, taken from the tail so the summary text is never cut for it.
 const VALUES_ROOM_TOKENS = 2_400;
 const VALUES_ROOM_SHARE = 0.04;
+// Names and picks get their own room on top, from what the tail leaves free, so they never take another value's room or the tail's.
+const WORDS_ROOM_TOKENS = 400;
+const WORDS_ROOM_SHARE = 0.02;
 // A stand-in is rebuilt to fit, so there the block takes its share first.
 const VALUES_FALLBACK_SHARE = 0.4;
 const FALLBACK_EXCERPTS = 4;
@@ -349,11 +352,12 @@ function valuesRoomFor(lines: readonly TypedLine[], budgetTokens: number): numbe
   return lines.length ? Math.min(VALUES_ROOM_TOKENS, Math.floor(budgetTokens * VALUES_ROOM_SHARE)) : 0;
 }
 
-/** The text, then the values block in what the text leaves of maxTokens and of the row's length limit. */
-function withTypedValues(text: string, lines: readonly TypedLine[], maxTokens: number): string {
+/** The text, then the values block in what the text leaves of maxTokens and of the row's length limit, names and picks also in wordsTokens. */
+function withTypedValues(text: string, lines: readonly TypedLine[], maxTokens: number, wordsTokens = 0): string {
   if (!lines.length) return text;
   const room = Math.min(VALUES_CAP_TOKENS, maxTokens - messageTokens(summaryMessage(`${text}\n\n`, 0)));
-  const block = typedValuesBlock(lines, Math.min(room * 3, SUMMARY_MAX_CHARS - text.length - 2));
+  const maxBytes = Math.min(room * 3, SUMMARY_MAX_CHARS - text.length - 2);
+  const block = typedValuesBlock(lines, maxBytes, Math.max(0, Math.min(wordsTokens * 3, SUMMARY_MAX_CHARS - text.length - 2 - maxBytes)));
   return block ? `${text}\n\n${block}` : text;
 }
 
@@ -1065,6 +1069,7 @@ export type CompactionPlan =
       /** value lines of the covered rows; the block is rebuilt from them at every write */
       typedLines: TypedLine[];
       valuesRoom: number;
+      wordsRoom: number;
     }
   | {
       needed: false;
@@ -1161,6 +1166,9 @@ export function planCompaction(input: {
     tail = [];
   }
   const coveredThroughIndex = Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1);
+  const coveredLines = typedLines.filter((line) => line.index <= coveredThroughIndex);
+  const tailFree = tailBudget - tail.reduce((sum, unit) => sum + messageTokens(unit), 0);
+  const wordsRoom = coveredLines.some((line) => line.words) ? Math.max(0, Math.min(WORDS_ROOM_TOKENS, Math.floor(budgetTokens * WORDS_ROOM_SHARE), tailFree)) : 0;
   if (coveredThroughIndex < 0) {
     return { needed: false, status: "failed", error: "Context summarization found no durable message boundary." };
   }
@@ -1185,8 +1193,9 @@ export function planCompaction(input: {
     estimatedTokensBefore: Math.max(1, currentTokens),
     transcript: currentTranscript,
     ...(deferredMail.length ? { deferredMail } : {}),
-    typedLines: typedLines.filter((line) => line.index <= coveredThroughIndex),
+    typedLines: coveredLines,
     valuesRoom,
+    wordsRoom,
   };
 }
 
@@ -1338,7 +1347,7 @@ function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget:
 function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[]): ContextCompactionV1 {
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
-    summary: withTypedValues(withGoals(summary, goals?.() ?? [], plan.summaryBudget), plan.typedLines, plan.summaryBudget + plan.valuesRoom),
+    summary: withTypedValues(withGoals(summary, goals?.() ?? [], plan.summaryBudget), plan.typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom),
     coveredThroughId: plan.coveredThrough.id,
     firstKeptId: plan.tail.find((unit) => !plan.deferredMail?.some((row) => row.id === unit.id))?.id ?? null,
     contextWindow: plan.contextWindow,

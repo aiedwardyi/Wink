@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { quoteWindows } from "../../electron/worker-session.mjs";
 import type { ModelCatalog } from "../contracts.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { TERMINAL_KEYS, type TerminalKey } from "../terminal-keys.ts";
@@ -43,7 +44,7 @@ const CLAUDE_BUSY_RE = /^[·✢✳✶✻✽*][\s─]+\S[^\n]*…(?:\s+\(|\s*$)/m
 // Its input box opens with a rule over a "❯" prompt, or ">" in 2.1.29x on Windows; ">>" is a shell continuation.
 const CLAUDE_PROMPT_RE = /^──[^\n]*\n(?:❯|>(?!>))/mu;
 const MUSE_SCREEN_RE = /^\s*Muse Code\b|^── Voice input \(Alt\+V to start\) ─/mu;
-// Where electron/main.mjs installs orbit-msg; forward slashes survive the JSON inside notify.
+// Where electron/main.mjs installs orbit-msg.
 const ORBIT_MSG_PS1 = join(homedir(), ".orbit", "bin", "orbit-msg.ps1").replace(/\\/g, "/");
 // Installed beside orbit-msg; Claude Code refuses to start when --settings names a missing file.
 const CLAUDE_WORKER_SETTINGS = join(homedir(), ".orbit", "bin", "claude-worker.json").replace(/\\/g, "/");
@@ -54,10 +55,11 @@ const ORBIT_PANE_VARS = ["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL"
 export function workerReportText(platform: NodeJS.Platform, claudeSettings = existsSync(CLAUDE_WORKER_SETTINGS)) {
   return platform === "win32"
     ? {
-        claude: claudeSettings ? `--settings '${CLAUDE_WORKER_SETTINGS}' ` : "",
+        claude: claudeSettings ? `--settings ${quoteWindows(CLAUDE_WORKER_SETTINGS)} ` : "",
         agy: "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; ",
         env: ORBIT_PANE_VARS.map((name) => `-c "shell_environment_policy.set.${name}='$env:${name}'" `).join(""),
-        notify: `-c 'notify=["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File","${ORBIT_MSG_PS1}","--notify","last-assistant-message"]' `,
+        // Windows PowerShell 5.1 strips double quotes from native arguments, so the TOML uses only single quotes.
+        notify: `-c ${quoteWindows(`notify=['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','''${ORBIT_MSG_PS1}''','--notify','last-assistant-message']`)} `,
         read: "Do not poll it for a worker's final report: that arrives on its own as a pane note in this thread.",
         spawn: `Every card, Claude included, ends with the line the worker runs last: orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME> "<text>". That report arrives as a pane note in this thread; do not poll for it.`,
       }

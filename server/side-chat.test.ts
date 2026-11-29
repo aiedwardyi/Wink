@@ -97,6 +97,19 @@ describe("quickAsk on a fork", () => {
     expect(text).toBe("where's the plan?");
   });
 
+  it("asks a send the bot already took for one short line, never a handoff", async () => {
+    const stub = stubFork();
+    const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "help me answer ur questions", ack: true });
+    stub.emit({ type: "done", ok: true, text: "On it, I'll lay out each question with my pick." });
+    expect(await pending).toMatchObject({ route: "answer", text: "I'll lay out each question with my pick." });
+    const [preamble, text] = stub.inputs[0]!.text.split("\n\n");
+    expect(preamble).toMatch(/^\[Quick helper\. .*already reached your main task as their own words.*never reply HANDOFF\.\]$/);
+    expect(preamble).not.toContain("reply with exactly HANDOFF");
+    expect(preamble).not.toContain("acknowledge what they said");
+    expect(preamble).toContain("Never open with filler");
+    expect(text).toBe("help me answer ur questions");
+  });
+
   it("hands the main's live state to the fork", async () => {
     const stub = stubFork();
     const at = new Date().toISOString();
@@ -281,15 +294,28 @@ describe("dropOpener", () => {
     ["On item 3 the test is flaky.", "On item 3 the test is flaky."],
     ["네가 말한 파일은 server에 있어요.", "네가 말한 파일은 server에 있어요."],
     ["Port 8080.", "Port 8080."],
+    ["notes.md says Tue Nov 24.", "notes.md says Tue Nov 24."],
   ])("%s", (line, expected) => {
     expect(dropOpener(line)).toBe(expected);
   });
 
-  it.each([["Sure, port 8080.", "Port 8080."], ["네, 8080이에요.", "8080이에요."], ["notes.md says Tue Nov 24.", "notes.md says Tue Nov 24."]])("drops a filler opener from any answer: %s", async (said, line) => {
+  it.each([
+    "Got it, the header should be blue from here on.",
+    "Noted, the header should be blue from here on.",
+    "Sure, the header should be blue from here on.",
+    "알겠어요, the header should be blue from here on.",
+  ])("an ack line lands without its opener: %s", async (said) => {
+    const stub = stubFork();
+    const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "the header should be blue from now on", ack: true });
+    stub.emit({ type: "done", ok: true, text: said });
+    expect(await pending).toMatchObject({ route: "answer", text: "The header should be blue from here on." });
+  });
+
+  it("leaves a quick answer that is not an ack alone", async () => {
     const stub = stubFork();
     const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "what port?" });
-    stub.emit({ type: "done", ok: true, text: said });
-    expect(await pending).toMatchObject({ route: "answer", text: line });
+    stub.emit({ type: "done", ok: true, text: "Sure, port 8080." });
+    expect(await pending).toMatchObject({ route: "answer", text: "Sure, port 8080." });
   });
 });
 

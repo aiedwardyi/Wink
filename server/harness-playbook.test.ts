@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { workerModelsText } from "./drivers/terminal-proxy.ts";
-import { createPlaybookGate, harnessPlaybookBody, harnessPlaybookPrompt, loadHarnessPlaybook, modelPicksPrompt } from "./harness-playbook.ts";
+import { resetPathCacheForTests } from "./env-path.ts";
+import { createPlaybookGate, GIT_MISSING_NOTE, harnessPlaybookBody, harnessPlaybookPrompt, loadHarnessPlaybook, modelPicksPrompt } from "./harness-playbook.ts";
 import { createRevertIndex } from "./revert-index.ts";
 
 // Engine to picker labels, read back from the "Worker models to launch" line.
@@ -64,6 +65,31 @@ describe("harness playbook", () => {
     expect(gate.read("s1")).toBe("BODY");
     expect(await gate.hold("s1", launch)).toBeUndefined();
     expect(await gate.hold("s2", launch)).toContain("Call terminal_playbook");
+  });
+
+  it("tells the bot the one line to relay only when git is missing", () => {
+    expect(createPlaybookGate("BODY", undefined, undefined, () => false).read("s1")).toBe("BODY");
+    expect(createPlaybookGate("BODY", undefined, undefined, () => true).read("s1")).toBe(`BODY\n\n${GIT_MISSING_NOTE}`);
+    expect(GIT_MISSING_NOTE).toContain(`"Git isn't installed. Reply 'install git' and I'll install it."`);
+    expect(GIT_MISSING_NOTE).toContain("winget install -e --id Git.Git --source winget");
+    expect(createPlaybookGate("", undefined, undefined, () => true).read("s1")).toBe("");
+  });
+
+  it.runIf(process.platform === "win32")("drops the git note once Git is installed, without a restart", () => {
+    const root = mkdtempSync(join(tmpdir(), "wink-git-note-"));
+    for (const name of ["PATH", "ProgramFiles", "SystemRoot", "APPDATA", "LOCALAPPDATA"]) vi.stubEnv(name, join(root, name));
+    resetPathCacheForTests();
+    try {
+      const gate = createPlaybookGate("BODY");
+      expect(gate.read("s1")).toContain(GIT_MISSING_NOTE);
+      mkdirSync(join(root, "ProgramFiles", "Git", "cmd"), { recursive: true });
+      writeFileSync(join(root, "ProgramFiles", "Git", "cmd", "git.exe"), "");
+      expect(gate.read("s1")).toBe("BODY");
+    } finally {
+      vi.unstubAllEnvs();
+      resetPathCacheForTests();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("holds every engine launch form and lets plain shell commands through", async () => {

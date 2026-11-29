@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { testHome } from "./testing/test-home.ts";
+import { createFixtureHome, testHome } from "./testing/test-home.ts";
 
 import type { AccountContext } from "./account-policy.ts";
 import { createAccountNames } from "./account-names.ts";
@@ -543,7 +543,7 @@ describe("trusted worker accounts", () => {
     expect(launch.environment).not.toHaveProperty("OpenAI_Api_Key");
     expect(launch.environment).not.toHaveProperty("CLAUDE_CONFIG_DIR");
     expect(launch.args).toContain("--no-daemon");
-    expect(launch.args).toContain('forced_login_method="chatgpt"');
+    expect(launch.args).toContain("forced_login_method='chatgpt'");
     expect(f.refresh).toHaveBeenCalledExactlyOnceWith(f.third.id, undefined);
   });
 
@@ -678,6 +678,37 @@ describe("trusted worker accounts", () => {
     if (launch?.kind !== "managed") throw new Error("expected managed launch");
     expect(launch.args.join(" ")).not.toContain("claude-worker.json");
     expect(launch.args.slice(-2)).toEqual(["--setting-sources", "user,project,local"]);
+  });
+
+  let quotedProfile: string | undefined;
+  it.each([
+    { engine: "claude", routed: true }, { engine: "claude", routed: false }, { engine: "codex", routed: true }, { engine: "codex", routed: false },
+  ] as const)("keeps the installed $engine report paths for a quoted Windows profile with routing $routed", async ({ engine, routed }) => {
+    const f = await fixture();
+    quotedProfile ??= createFixtureHome("O’Neil 'Q' $x 한글-");
+    const bin = join(quotedProfile, ".orbit", "bin").replace(/\\/g, "/");
+    vi.stubEnv("HOME", quotedProfile);
+    vi.stubEnv("USERPROFILE", quotedProfile);
+    try {
+      const fresh = "./drivers/terminal-proxy.ts?quoted-profile";
+      // SAFETY: the query only loads a fresh copy of the same module, which reads the stubbed profile for its install paths.
+      const report = (await import(fresh) as typeof import("./drivers/terminal-proxy.ts")).workerReportText("win32", true);
+      const command = engine === "claude"
+        ? `claude --model fixture --effort high --dangerously-skip-permissions ${report.claude}'task'`
+        : `codex --model fixture -c model_reasoning_effort=high --dangerously-bypass-approvals-and-sandbox ${report.env}${report.notify}'task'`;
+      const installed = engine === "claude" ? ["--settings", `${bin}/claude-worker.json`]
+        : ["-c", `notify=['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File','''${bin}/orbit-msg.ps1''','--notify','last-assistant-message']`];
+      const parsed = workers!.workerCommand(command);
+      if (parsed.kind !== "managed") throw new Error("Expected a managed command");
+      expect(parsed.args.join("\n")).toContain(installed.join("\n"));
+      const unused = vi.fn(() => { throw new Error("unexpected routed work"); });
+      const launch = routed ? await f.prepare({ ...f.input, command })
+        : await workers!.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused })({ ...f.input, command, unrouted: true });
+      expect(launch).toMatchObject({ kind: routed ? "managed" : "unrouted", workerSettings: engine === "claude" });
+      const args = launch?.kind === "unrouted" ? launch.session?.template?.args ?? [] : launch?.kind === "managed" ? launch.args : [];
+      if (engine === "claude" && routed) expect(args.join(" ")).not.toContain("claude-worker.json");
+      else expect(args.join("\n")).toContain(installed.join("\n"));
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it.each(["& codex 'task'", "codex 'task'; echo done", "pwsh -Command codex", "pnpm exec codex 'task'", "C:/bin/codex.cmd 'task'", "'codex' 'task'", "codex $(whoami)", "codex 'task\x1b[D'"])("refuses ambiguous workers: %s", async (command) => {

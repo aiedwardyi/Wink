@@ -17,13 +17,15 @@ export interface TypedLine {
   line: string;
   /** a later line with the same key replaces this one */
   keys: string[];
+  /** a name or pick said in words: it takes only the room the other lines leave */
+  words?: true;
 }
 
 interface Rule {
   kind: string;
   pattern: RegExp;
   normal?: (match: string) => string;
-  accept?: (match: string) => boolean;
+  accept?: (match: string, at: number, sentence: string) => boolean;
   /** takes its text so no later rule counts the digits, but makes no line alone */
   context?: true;
 }
@@ -62,6 +64,12 @@ function datelike(match: string): boolean {
 }
 
 const lower = (match: string) => match.toLowerCase();
+const unquote = (match: string) => match.replace(/^["“']/, "");
+/** No quote left open before the match: a value may open its own quote ("codenamed \"snow-glass\""). */
+function unquoted(_match: string, at: number, sentence: string): boolean {
+  const before = sentence.slice(0, at);
+  return (before.match(/"/g)?.length ?? 0) % 2 === 0 && (before.match(/“/g)?.length ?? 0) <= (before.match(/”/g)?.length ?? 0);
+}
 const amount = (match: string) => match.replace(/[\s,]/g, "").toLowerCase();
 
 // Ordered: an earlier rule takes its text, so a later one never counts the same digits again.
@@ -88,6 +96,20 @@ const RULES: Rule[] = [
   { kind: "number", pattern: /(?<![\w./\\:#@-])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w/\\:-]|\.\d)/g, normal: (match) => match.replace(/,/g, "") },
 ];
 
+// A name, codename or pick said in words has no digits to catch it by, so each rule needs the words that state it.
+// They read what the rules above leave and never inside a quote, so a quoted example or a bot's words stay out.
+const NAME_START = "[\"“']?(?!(?:a|an|by|for|from|in|on|at|to|with|when|if|after|before|once|out|up|something|anything|nothing|whatever)\\b)";
+const WORD_RULES: Rule[] = [
+  { kind: "name", pattern: new RegExp(`(?<=\\b(?:is|was|are|were|be|been|being|gets?|got)\\s+(?:called|named|nicknamed|codenamed)\\s+|\\bcodename(?:\\s+for\\s+[^.,;!?]{1,40}?)?\\s+is\\s+)${NAME_START}(?:the\\s+)?[A-Za-z][\\w'-]*(?:\\s+[A-Z][\\w'-]*){0,2}`, "g"), normal: unquote, accept: unquoted },
+  { kind: "name", pattern: /(?<=\b(?:I|we|they)\s+call\s+(?:it|him|her|them|this|that|(?:the|our|my|this)(?:\s+[a-z][\w'-]*){1,3})\s+)[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2}/g, accept: unquoted },
+  { kind: "name", pattern: /(?<=\b(?:[Mm]y|[Oo]ur|[Hh]is|[Hh]er|[Tt]heir)\s+name\s+is\s+)[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2}/g, accept: unquoted },
+  // A Title Case run only as what something "is", whole and not before a version: "the contact is Marisol Okafor", not a heading or "Claude Opus 5.5".
+  { kind: "name", pattern: /(?<=\b(?:is|was)\s+)[A-Z][a-z]+(?: [A-Z][a-z]+)+\b(?!\s+(?:[A-Z][a-z]|\d))/g, accept: unquoted },
+  // A pick or favorite only as its own clause, so "it is false that my favorite is green" stays out.
+  { kind: "pref", pattern: /(?<=(?:^|[:;(]\s*)(?:[Tt]he|[Oo]ur|[Mm]y)\s+[\w ]{1,40}?\s+(?:I|we)\s+(?:picked|chose|prefer|went\s+with|settled\s+on|agreed\s+on)\b[^.!?]{0,30}?\s(?:is|was|are)\s+)[a-z][\w'-]*(?:\s+[a-z][\w'-]*)?/g, accept: unquoted },
+  { kind: "pref", pattern: /(?<=(?:^|[:;(]\s*)(?:[Mm]y|[Oo]ur)\s+(?:favou?rite|preferred)\s+[\w ]{1,30}?\s+(?:is|are)\s+)[A-Za-z][\w'-]*(?:\s+[\w'-]+)?/g, accept: unquoted },
+];
+
 const SHORT_KINDS = new Set(["number", "quantity", "money", "time", "date"]);
 const FILLER = new Set("is are was were be to of in on at by for the an and or but so if it its we you me my our this that with from as do did does has have had not no yes ok okay lol btw pls please just like".split(" "));
 
@@ -103,25 +125,30 @@ function sentences(text: string): string[] {
     const noise = MACHINE_LINE.test(line) || CODE_LINE.test(line);
     for (const sentence of line.replace(LIST_MARK, "").split(/(?<=[.!?。])\s+/).map((part) => part.trim()).filter(Boolean)) {
       if (!held && !noise) kept.push(sentence);
-      held = credential(sentence) && ((!valuesIn(sentence).length && !/«redacted \d+ chars»/.test(sentence)) || DANGLING.test(sentence));
+      held = credential(sentence) && ((!valuesIn(sentence).values.length && !/«redacted \d+ chars»/.test(sentence)) || DANGLING.test(sentence));
     }
   }
   return kept;
 }
 
-function valuesIn(sentence: string): Value[] {
-  const found: Value[] = [];
+/** The values the first rules find, then the names and picks in what they leave. */
+function valuesIn(sentence: string) {
   let rest = sentence;
-  for (const { kind, pattern, normal, accept, context } of RULES) {
-    rest = rest.replace(pattern, (match: string, at: number) => {
-      if (accept && !accept(match)) return match;
-      if (!context) found.push({ kind, value: normal ? normal(match) : match, at, end: at + match.length });
-      return " ".repeat(match.length);
-    });
-  }
-  return found
-    .filter((value) => value.kind !== "number" || value.value.replace(/\D/g, "").length >= 2)
-    .sort((a, b) => a.at - b.at);
+  const read = (rules: Rule[]) => {
+    const found: Value[] = [];
+    for (const { kind, pattern, normal, accept, context } of rules) {
+      rest = rest.replace(pattern, (match: string, at: number) => {
+        if (accept && !accept(match, at, sentence)) return match;
+        if (!context) found.push({ kind, value: normal ? normal(match) : match, at, end: at + match.length });
+        return " ".repeat(match.length);
+      });
+    }
+    return found
+      .filter((value) => value.kind !== "number" || value.value.replace(/\D/g, "").length >= 2)
+      .sort((a, b) => a.at - b.at);
+  };
+  const values = read(RULES);
+  return { values, words: read(WORD_RULES) };
 }
 
 /** A short number is told apart by the word next to it, a long one by the word it follows: the same digits about another thing are another fact. */
@@ -184,59 +211,79 @@ export function typedValueLines(messages: readonly Message[], excludeIds: Readon
     const date = new Date(message.at);
     const day = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
     for (const sentence of sentences(userTyping(message.text, false))) {
-      const values = valuesIn(sentence);
-      if (!values.length || credential(sentence)) continue;
+      const { values, words } = valuesIn(sentence);
+      if ((!values.length && !words.length) || credential(sentence)) continue;
       if (sentence.length >= PASTED_MIN_CHARS) {
         recent ??= botTexts.slice(-PASTED_FROM_MESSAGES).map(flat);
         const said = flat(sentence);
         if (recent.some((text) => text.includes(said))) continue;
       }
-      const keys = keysOf(sentence, values);
-      for (const clip of clips(sentence, values)) {
-        lines.push({ index, line: `- ${day} ${clip.text.replace(/\s+/g, " ")}`, keys: [...new Set(clip.values.map((value) => keys.get(value)!))] });
+      for (const [found, extra] of [[values, false], [words, true]] as const) {
+        if (!found.length) continue;
+        const keys = keysOf(sentence, found);
+        for (const clip of clips(sentence, found)) {
+          const line = `- ${day} ${clip.text.replace(/\s+/g, " ")}`;
+          const entry: TypedLine = { index, line, keys: [...new Set(clip.values.map((value) => keys.get(value)!))] };
+          if (extra) entry.words = true;
+          lines.push(entry);
+        }
       }
     }
   });
   return lines;
 }
 
-/** The block within maxBytes: a value stays with its newest line and the oldest lines fall off first. Same lines, same bytes. */
-export function typedValuesBlock(lines: readonly TypedLine[], maxBytes: number): string {
+/**
+ * The block within maxBytes: a value stays with its newest line and the oldest lines fall off first. Same lines, same bytes.
+ * Names and picks fill what the other lines leave of it plus wordBytes, so they never push out a line the block would keep without them.
+ */
+export function typedValuesBlock(lines: readonly TypedLine[], maxBytes: number, wordBytes = 0): string {
   interface Kept {
+    order: number;
     line: string;
     keys: Set<string>;
     bytes: number;
   }
-  const kept = new Set<Kept>();
-  const owner = new Map<string, Kept>();
-  let used = bytes(TYPED_VALUES_HEADER);
-  let leftOut = 0;
-  const note = () => `[${leftOut} older lines left out]`;
-  const size = () => used + (leftOut ? bytes(note()) + 1 : 0);
-  const remove = (entry: Kept) => {
-    kept.delete(entry);
-    for (const key of entry.keys) if (owner.get(key) === entry) owner.delete(key);
-    used -= entry.bytes;
+  const note = (leftOut: number) => (leftOut ? bytes(`[${leftOut} older lines left out]`) + 1 : 0);
+  /** Adds lines oldest first after fixed bytes and left-out lines, dropping the oldest of them while over limit and more than keep remain. */
+  const fill = (entries: readonly Kept[], limit: number, fixedBytes: number, fixedLeftOut: number, keep: number) => {
+    const kept = new Set<Kept>();
+    const owner = new Map<string, Kept>();
+    let used = fixedBytes;
+    let leftOut = 0;
+    const size = () => used + note(fixedLeftOut + leftOut);
+    const remove = (entry: Kept) => {
+      kept.delete(entry);
+      for (const key of entry.keys) if (owner.get(key) === entry) owner.delete(key);
+      used -= entry.bytes;
+    };
+    for (const entry of entries) {
+      for (const key of entry.keys) {
+        const earlier = owner.get(key);
+        owner.set(key, entry);
+        if (!earlier || !kept.has(earlier)) continue;
+        earlier.keys.delete(key);
+        if (!earlier.keys.size) remove(earlier);
+      }
+      kept.add(entry);
+      used += entry.bytes;
+      // The first removal adds the left-out note, so size() can grow before it shrinks.
+      while (size() > limit && kept.size > keep) {
+        remove(kept.values().next().value!);
+        leftOut += 1;
+      }
+    }
+    return { kept, used, leftOut, fits: size() <= limit };
   };
-  for (const { line, keys } of lines) {
-    const entry: Kept = { line, keys: new Set(keys), bytes: bytes(line) + 1 };
-    for (const key of entry.keys) {
-      const earlier = owner.get(key);
-      owner.set(key, entry);
-      if (!earlier || !kept.has(earlier)) continue;
-      earlier.keys.delete(key);
-      if (!earlier.keys.size) remove(earlier);
-    }
-    kept.add(entry);
-    used += entry.bytes;
-    // The first removal adds the left-out note, so size() can grow before it shrinks.
-    while (size() > maxBytes && kept.size > 1) {
-      remove(kept.values().next().value!);
-      leftOut += 1;
-    }
-  }
-  if (!kept.size || size() > maxBytes) return "";
-  return [TYPED_VALUES_HEADER, ...(leftOut ? [note()] : []), ...[...kept].map((entry) => entry.line)].join("\n");
+  const entries = lines.map(({ line, keys, words }, order) => ({ order, line, keys: new Set(keys), bytes: bytes(line) + 1, words }));
+  const values = entries.filter((entry) => !entry.words);
+  const first = fill(values, maxBytes, bytes(TYPED_VALUES_HEADER), 0, 1);
+  if (values.length && !first.fits) return "";
+  const shown = new Set([...first.kept].map((entry) => entry.line));
+  const words = fill(entries.filter((entry) => entry.words && !shown.has(entry.line)), maxBytes + wordBytes, first.used, first.leftOut, 0);
+  const [kept, leftOut] = words.fits ? [[...first.kept, ...words.kept], first.leftOut + words.leftOut] : [[...first.kept], first.leftOut];
+  if (!kept.length) return "";
+  return [TYPED_VALUES_HEADER, ...(leftOut ? [`[${leftOut} older lines left out]`] : []), ...kept.sort((a, b) => a.order - b.order).map((entry) => entry.line)].join("\n");
 }
 
 /** A summary's own text: the values block is rebuilt at every write, never read back. */

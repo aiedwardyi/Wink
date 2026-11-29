@@ -163,7 +163,7 @@ describe("terminal proxy", () => {
     const win = workerReportText("win32");
     expect(win.env).toBe(["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH"].map((name) => `-c "shell_environment_policy.set.${name}='$env:${name}'" `).join(""));
     expect(win.env).not.toContain("inherit");
-    expect(win.notify).toBe(`-c 'notify=["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File","${orbitMsg}","--notify","last-assistant-message"]' `);
+    expect(win.notify).toBe(`-c 'notify=[''powershell.exe'',''-NoProfile'',''-ExecutionPolicy'',''Bypass'',''-File'',''''''${orbitMsg}'''''',''--notify'',''last-assistant-message'']' `);
     expect(win.spawn).toContain("orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME>");
     expect(win.read).toContain("pane note");
     const linux = workerReportText("linux");

@@ -4,6 +4,7 @@ export const BOTTOM_FOLLOW_THRESHOLD = 16;
 
 const followScrollTops = new WeakMap<HTMLElement, number>();
 const followScrollEvents = new WeakSet<Event>();
+const touchHeld = new WeakSet<HTMLElement>();
 
 /** Bubbles from a box opening in place: following the bottom would push it out of view. */
 export const STOP_FOLLOW_EVENT = "orbit:stop-follow";
@@ -19,7 +20,22 @@ export function onStopFollow(el: HTMLElement | null, stop: () => void, revealed:
   };
 }
 
+/** Only the finger moves a touched chat. The lift is heard on the touch's own target: a row re-rendered under the finger still gets its touchend. */
+export function holdFollowForTouch(el: HTMLElement, event: TouchEvent, lifted: () => void): void {
+  const target = event.target ?? el;
+  const lift = () => {
+    target.removeEventListener("touchend", lift);
+    target.removeEventListener("touchcancel", lift);
+    touchHeld.delete(el);
+    lifted();
+  };
+  touchHeld.add(el);
+  target.addEventListener("touchend", lift);
+  target.addEventListener("touchcancel", lift);
+}
+
 export function scrollToFollowBottom(el: HTMLElement): number {
+  if (touchHeld.has(el)) return el.scrollTop;
   const previousTop = el.scrollTop;
   el.scrollTo({ top: el.scrollHeight });
   const top = el.scrollTop;

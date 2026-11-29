@@ -1,5 +1,7 @@
 import path from "node:path";
-import { claudeSessionArgs, codexSessionArgs } from "./worker-session.mjs";
+import { claudeSessionArgs, codexSessionArgs, quoteWindows } from "./worker-session.mjs";
+
+export { quoteWindows };
 
 export async function resolveWorkerLaunch(access, bridge, input, fetchImpl = fetch) {
   if (!access?.token || !bridge?.token) throw new Error("Worker launch service is unavailable");
@@ -12,8 +14,6 @@ export async function resolveWorkerLaunch(access, bridge, input, fetchImpl = fet
   if (!response.ok) throw new Error(body.error || "Worker launch was refused");
   return body.launch;
 }
-
-export const quoteWindows = (value) => `'${value.replace(/['\u2018\u2019\u201a\u201b]/g, (mark) => mark + mark)}'`;
 
 export function managedWorkerCommand(worker, environment, platform, binDir) {
   const quote = platform === "win32" ? quoteWindows : (value) => `'${value.replace(/'/g, "'\\''")}'`;

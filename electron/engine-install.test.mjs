@@ -264,7 +264,7 @@ describe("install terminal script", () => {
       queueMicrotask(() => child.emit("spawn"));
       return child;
     });
-    expect(await terminal.openInstallTerminal(descriptor, platform, run)).toBe(platform !== "linux");
+    expect(await terminal.openInstallTerminal(descriptor, platform, run, { pathEnv: "" })).toBe(platform !== "linux");
     if (platform === "linux") expect(run).not.toHaveBeenCalled();
     else {
       expect(run).toHaveBeenCalledOnce();
@@ -272,7 +272,7 @@ describe("install terminal script", () => {
       expect(file).toBe(platform === "win32" ? "cmd.exe" : "osascript");
       if (platform === "win32") {
         expect(args.slice(0, -1)).toEqual(["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand"]);
-        expect(Buffer.from(args.at(-1), "base64").toString("utf16le")).toBe(terminal.buildInstallScript(descriptor, platform));
+        expect(Buffer.from(args.at(-1), "base64").toString("utf16le")).toBe(terminal.buildInstallScript({ ...descriptor, needsGit: true }, platform));
       } else expect(args.join(" ")).toContain("do script");
     }
   });

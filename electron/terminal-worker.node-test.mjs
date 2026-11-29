@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
 import { createTerminalHost } from "./terminal-host.mjs";
 import { mailboxGrant } from "./terminal-mailbox.mjs";
+import { codexSessionArgs } from "./worker-session.mjs";
 
 const workers = await import("./terminal-worker.mjs").catch(() => null);
 const policy = await import("../server/worker-launch.ts").catch(() => null);
@@ -287,6 +289,104 @@ test("PowerShell parses smart-quoted prompts without extra commands", { skip: pr
     input: JSON.stringify(commands), encoding: "utf8", windowsHide: true,
   });
   assert.deepEqual(JSON.parse(parsed), prompts);
+});
+
+const PROFILE = "C:/Users/O'Neil Smith\u2019s";
+const BIN = `${PROFILE}/.orbit/bin`;
+const ECHO = ["-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "--"];
+
+async function workerLaunchCommands() {
+  const { accountLaunch } = await import("../server/account-policy.ts");
+  const { CODEX_CREDIT_ID } = await import("../server/codex-credit.ts");
+  const { workerReportText } = await import("../server/drivers/terminal-proxy.ts");
+  const account = (id, of) => ({ id, of, home: `${PROFILE}/.orbit/accounts/${id}`, generation: 2 });
+  const managed = (engine, args, extra = {}) => workers.managedWorkerCommand({ executable: process.execPath, args: [...ECHO, ...args], session: { engine }, ...extra }, {}, "win32", BIN);
+  const node = `& ${[process.execPath, ...ECHO].map(workers.quoteWindows).join(" ")}`;
+  const report = workerReportText("win32", true);
+  return {
+    "claude, no settings": managed("claude", accountLaunch(account("a", "claude"), "claudeAgent", ["-p", "task"], {}, true).args),
+    "claude, worker settings": managed("claude", ["task"], { workerSettings: true }),
+    "codex": managed("codex", accountLaunch(account("b", "codex"), "codex", ["task"], {}, true).args),
+    "codex credit": managed("codex", accountLaunch(account(CODEX_CREDIT_ID, "codex"), "codex", ["task"], {}, true, "fixture-key").args),
+    "unrouted claude": workers.unroutedWorkerCommand({ kind: "unrouted", args: [], session: { engine: "claude" } }, node, BIN),
+    "unrouted codex": workers.unroutedWorkerCommand({ kind: "unrouted", args: [], session: { engine: "codex" } }, node, BIN),
+    "bot report flags": `${node} ${report.claude}${report.env}${report.notify}'task'`,
+  };
+}
+
+for (const shell of ["powershell.exe", path.join(process.env.ProgramFiles ?? "C:/Program Files", "PowerShell", "7", "pwsh.exe")]) {
+  const name = path.basename(shell);
+  test(`${name} passes every worker launch argument unchanged`, { skip: process.platform !== "win32" || (name === "pwsh.exe" && !existsSync(shell)) }, async () => {
+    const commands = await workerLaunchCommands();
+    const script = `$ProgressPreference = 'SilentlyContinue'
+      [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+      $commands = [Console]::In.ReadToEnd() | ConvertFrom-Json
+      $results = foreach ($command in $commands) {
+        $tokens = $null; $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseInput($command, [ref]$tokens, [ref]$errors)
+        if ($errors.Count) { throw "Unparsed: $command" }
+        $elements = $ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true)[0].CommandElements | Select-Object -Skip 1
+        $sent = @($elements | ForEach-Object {
+          if ($_ -is [Management.Automation.Language.CommandParameterAst]) { $_.Extent.Text }
+          elseif ($_ -is [Management.Automation.Language.ExpandableStringExpressionAst]) { $ExecutionContext.InvokeCommand.ExpandString($_.Value) }
+          else { $_.SafeGetValue() } })
+        @{ sent = ConvertTo-Json -Compress -InputObject $sent; received = [string](Invoke-Expression $command) }
+      }
+      ConvertTo-Json -Compress -InputObject @($results)`;
+    const output = execFileSync(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+      input: JSON.stringify(Object.values(commands)), encoding: "utf8", windowsHide: true, timeout: 30_000,
+    });
+    const results = JSON.parse(output).map(({ sent, received }) => ({ sent: JSON.parse(sent), received: JSON.parse(received) }));
+    Object.keys(commands).forEach((label, i) => assert.deepEqual(results[i].received, results[i].sent.slice(ECHO.length), label));
+    assert.ok(results[0].received.includes(path.join(BIN, "claude-session.json")));
+  });
+}
+
+test("codex -c values parse as TOML with no double quote for PowerShell 5.1 to strip", async (t) => {
+  const python = ["python3", "python"].find((bin) => spawnSync(bin, ["-c", "import tomllib"], { windowsHide: true }).status === 0);
+  if (!python) {
+    assert.ok(!process.env.CI, "Python 3.11+ is needed for tomllib");
+    return t.skip("no Python with tomllib");
+  }
+  const { accountLaunch } = await import("../server/account-policy.ts");
+  const { CODEX_CREDIT_ID } = await import("../server/codex-credit.ts");
+  const { workerReportText } = await import("../server/drivers/terminal-proxy.ts");
+  const home = (id) => `${PROFILE}/.orbit/accounts/${id}`;
+  const unquote = (text) => text.slice(1, -1).replace(/(['\u2018\u2019\u201a\u201b])\1/g, "$1");
+  const notify = /^-c ('.*') $/s.exec(workerReportText("win32", true).notify)[1];
+  const args = [...codexSessionArgs(BIN, "win32"), "-c", unquote(notify),
+    ...accountLaunch({ id: "b", of: "codex", home: home("b"), generation: 2 }, "codex", [], {}).args,
+    ...accountLaunch({ id: CODEX_CREDIT_ID, of: "codex", home: home(CODEX_CREDIT_ID), generation: 2 }, "codex", [], {}, true, "fixture-key").args];
+  const values = args.filter((_, i) => args[i - 1] === "-c");
+  for (const value of values) assert.doesNotMatch(value, /"/, value);
+  const parse = String.raw`import json, sys, tomllib
+print(json.dumps([[k, tomllib.loads("v = " + v)["v"]] for k, v in (a.split("=", 1) for a in json.load(sys.stdin))]))`;
+  const parsed = Object.fromEntries(JSON.parse(execFileSync(python, ["-c", parse], { input: JSON.stringify(values), encoding: "utf8", windowsHide: true, env: { ...process.env, PYTHONUTF8: "1" } })).map(([key, value], i) => [`${i}:${key}`, value]));
+  const [hooks, state] = Object.values(parsed);
+  const hook = hooks[0].hooks[0];
+  assert.equal(hook.command, `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${workers.quoteWindows(`${BIN}/orbit-session.ps1`)}`);
+  const identity = JSON.stringify({ event_name: "session_start", hooks: [{ async: false, command: hook.command, timeout: 15, type: "command" }], matcher: hooks[0].matcher });
+  assert.deepEqual(Object.values(state)[0], { enabled: true, trusted_hash: `sha256:${createHash("sha256").update(identity).digest("hex")}` });
+  const [notifyArgv] = Object.values(parsed).slice(2);
+  assert.match(notifyArgv[5], /\/\.orbit\/bin\/orbit-msg\.ps1$/);
+  assert.deepEqual(Object.values(parsed).slice(2), [
+    ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", notifyArgv[5], "--notify", "last-assistant-message"],
+    path.join(home("b"), "state"), "chatgpt", "openai",
+    path.join(home(CODEX_CREDIT_ID), "state"), "OpenAI credit", "https://api.openai.com/v1", "WINK_OPENAI_CREDIT_KEY", "responses", "openai_credit", ["WINK_OPENAI_CREDIT_KEY"],
+  ]);
+});
+
+test("PowerShell reads the codex hook path with any apostrophe", { skip: process.platform !== "win32" }, () => {
+  const command = /command='''(.*)''',timeout/.exec(codexSessionArgs(BIN, "win32")[1])[1];
+  const script = `[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $tokens = $null; $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$tokens, [ref]$errors)
+    if ($errors.Count) { throw 'Unparsed hook command' }
+    $ast.EndBlock.Statements[0].PipelineElements[0].CommandElements[-1].Value`;
+  const file = execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    input: command, encoding: "utf8", windowsHide: true, timeout: 10_000,
+  });
+  assert.equal(file.trim(), `${BIN}/orbit-session.ps1`);
 });
 
 test("the terminal test command includes worker account regressions", () => {

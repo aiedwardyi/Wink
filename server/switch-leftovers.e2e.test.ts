@@ -5,7 +5,7 @@
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -26,6 +26,8 @@ let child: ChildProcess;
 let home: string;
 let prompts: string;
 let dump: string;
+let holds: string;
+let clock: string;
 let stderr = "";
 
 type Body = { text: string } | { modelSelection: { instanceId: string; model: string } };
@@ -48,7 +50,7 @@ const waitFor = async (predicate: () => Promise<boolean>, what: string) => {
 const sent = () => existsSync(prompts) ? readFileSync(prompts, "utf8").split("\n").filter(Boolean).map((line) => z.object({ text: z.string() }).parse(JSON.parse(line)).text) : [];
 const asks = (threadId: string) => readTaskResumePacket(threadId, { dir: join(home, ".orbit", "task-state") })?.asks ?? [];
 /** What the engine's update_task_state call does, with the token its turn was handed. */
-const updateAsks = async (botId: string, threadId: string, updates: { id: string; status: string; ref?: string }[]) => {
+const updateAsks = async (botId: string, threadId: string, updates: { id?: string; ask?: string; status: string; ref?: string }[]) => {
   const token = JSON.parse(readFileSync(dump, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
   const res = await globalThis.fetch(`${BASE}/api/internal/task-state`, {
     method: "POST",
@@ -89,6 +91,9 @@ beforeAll(async () => {
   writeFileSync(join(home, ".orbit", "about-you", "declined"), "");
   prompts = join(home, "claude-prompts.ndjson");
   dump = join(home, "claude-dump.json");
+  holds = join(home, "holds");
+  mkdirSync(holds);
+  clock = join(home, "clock");
   const leave = join(home, "claude-leave.json");
   const result = (id: string) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: "notes" }] }] } });
   // a promise, a call, then a last line that finished nothing
@@ -115,13 +120,14 @@ beforeAll(async () => {
       // a promise in hidden notes and a question a steer talked over, then another engine that answers and finishes both
       codexLeave: codex({ FAKE_CODEX_MODE: "steer", FAKE_CODEX_COMMENTARY: JSON.stringify([{ text: "I'll update the picker labels.", phase: "commentary" }]), FAKE_CODEX_MESSAGES: JSON.stringify([{ text: "Blue.", phase: "final_answer" }]) }),
       claude: claude({ FAKE_CLAUDE_DUMP: dump }),
+      claudeHold: claude({ FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_HOLD_DIR: holds }),
       claudeDone: claude({ FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_REPLY_FIXTURE: join(home, "claude-done.json") }),
       claudeLeave: claude({ FAKE_CLAUDE_REPLY_FIXTURE: leave }),
       claudeExport: claude({ FAKE_CLAUDE_REPLY_FIXTURE: join(home, "claude-export.json") }),
       claudeRunning: claude({ FAKE_CLAUDE_REPLY_FIXTURE: join(home, "claude-running.json") }),
     },
   }));
-  child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+  child = spawn(process.execPath, ["--import", pathToFileURL(join(SERVER_DIR, "testing", "clock-hook.ts")).href, join(SERVER_DIR, "index.ts")], {
     cwd: join(SERVER_DIR, ".."),
     env: {
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"]
@@ -133,6 +139,7 @@ beforeAll(async () => {
       CODEX_HOME: join(home, ".codex"),
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
       OMB_PORT: String(PORT),
+      CLOCK_FILE: clock,
     },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
@@ -141,7 +148,7 @@ beforeAll(async () => {
   await waitFor(async () => Boolean((await globalThis.fetch(`${BASE}/api/health`).catch(() => null))?.ok), "the server");
   await waitFor(async () => {
     const instances = (await api("GET", "/api/instances")).body.instances;
-    return ["codex", "codexPlain", "codexCap", "codexLogs", "codexLeave", "claude", "claudeDone", "claudeLeave", "claudeExport", "claudeRunning"].every((id) => instances.find((row: any) => row.instanceId === id)?.snapshot.state === "available");
+    return ["codex", "codexPlain", "codexCap", "codexLogs", "codexLeave", "claude", "claudeHold", "claudeDone", "claudeLeave", "claudeExport", "claudeRunning"].every((id) => instances.find((row: any) => row.instanceId === id)?.snapshot.state === "available");
   }, "the engines");
 }, 60_000);
 
@@ -288,6 +295,62 @@ it("files a question asked right before a switch once and keeps its check on eve
   expect(await switched(id, "thanks")).not.toContain(ASKS_LIST);
 }, 90_000);
 
+type Own = { ask: string; status: string; ref?: string; until?: string };
+const QUESTIONS = ["How wide is the banner?", "How many tags are there?"];
+const LATER = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+/** A turn held on the questions, the engine's own rows filed before it (clock: the server's clock then; a stopped one stamps the message too) or while it ran, then a switch: the saved rows and the next engine's input. */
+async function heldSwitch(hold: string, questions: string[], own: { before?: Own[]; clock?: string; during?: Own[] }) {
+  const { id, threadId } = await bot("claudeHold", "claude-fake");
+  rmSync(dump, { force: true });
+  await claudeTurn(id, "hello");
+  if (own.clock) writeFileSync(clock, own.clock);
+  if (own.before) await updateAsks(id, threadId, own.before);
+  if (!own.clock?.startsWith("=")) rmSync(clock, { force: true });
+  const text = [`hold:${hold}`, ...questions].join("\n");
+  expect((await api("POST", `/api/bots/${id}/messages`, { text })).status).toBe(202);
+  rmSync(clock, { force: true });
+  await waitFor(async () => sent().some((prompt) => prompt.includes(text)), "the held turn");
+  if (own.during) await updateAsks(id, threadId, own.during);
+  writeFileSync(join(holds, hold), "");
+  await waitFor(async () => (await getBot(id)).busy === false, "the held turn to settle");
+  const input = await switched(id, "Reverse DOG.");
+  return { rows: asks(threadId), input };
+}
+const kept = ({ rows, input }: { rows: ReturnType<typeof asks>; input: string }, questions: string[]) => {
+  for (const question of questions) {
+    expect(rows.filter((row) => row.status === "open").map((row) => row.ask)).toContain(question);
+    expect(input.split("\n").some((line) => /^- A\d+ open unchecked/.test(line) && line.includes(question))).toBe(true);
+  }
+};
+
+it("files both unanswered questions at a switch though the engine filed two unrelated tasks that turn", async () => {
+  const result = await heldSwitch("unrelated", QUESTIONS, { during: [{ ask: "Back up the logs", status: "done" }, { ask: "Reorder the bookmarks", status: "open" }] });
+  expect(result.rows.map((row) => row.ask)).toEqual(["Back up the logs", "Reorder the bookmarks", ...QUESTIONS]);
+  kept(result, QUESTIONS);
+}, 90_000);
+
+it.each([
+  { status: "open" },
+  { status: "done" },
+  { status: "declined" },
+  { status: "building", ref: "PID 4128" },
+  { status: "waiting-for-user" },
+  { status: "parked", until: LATER },
+])("files the question at a switch beside an unrelated $status row the engine filed that turn", async (row) => {
+  const result = await heldSwitch(`status-${row.status}`, QUESTIONS.slice(0, 1), { during: [{ ask: "Reorder the bookmarks", ...row }] });
+  // a parked row is saved open with its date
+  if (row.status === "parked") expect(result.rows[0]).toMatchObject({ status: "open", until: expect.any(Number) });
+  kept(result, QUESTIONS.slice(0, 1));
+}, 90_000);
+
+it("files the question at a switch beside an older row stamped later than the message (clock skew)", async () => {
+  kept(await heldSwitch("skew", QUESTIONS.slice(0, 1), { clock: "+60000", before: [{ ask: "Reorder the bookmarks", status: "open" }] }), QUESTIONS.slice(0, 1));
+}, 90_000);
+
+it("files the question at a switch beside an older row stamped the same millisecond as the message", async () => {
+  kept(await heldSwitch("tie", QUESTIONS.slice(0, 1), { clock: `=${Date.now()}`, before: [{ ask: "Reorder the bookmarks", status: "open" }] }), QUESTIONS.slice(0, 1));
+}, 90_000);
+
 it("files nothing for questions the engine that took them answered: no row, no check, and a status question lists none", async () => {
   const { id, threadId } = await bot("claude", "claude-fake");
   for (const text of ["What is 2+2?", "thanks", "And what is 3+3?", "ok", "Could you write ready.txt?", "Why is CI red?", "great", "what's the status?", "fine"]) {
@@ -300,3 +363,19 @@ it("files nothing for questions the engine that took them answered: no row, no c
   expect(await switched(id, "hello", "claudeDone")).not.toContain(ASKS_LIST);
   expect(asks(threadId)).toEqual([]);
 }, 120_000);
+
+it("files the question beside an order the sidekick only sent its fixed line for", async () => {
+  const { id, threadId } = await bot("claudeHold", "claude-fake");
+  rmSync(dump, { force: true });
+  await claudeTurn(id, "hello");
+  const text = "hold:receipt";
+  expect((await api("POST", `/api/bots/${id}/messages`, { text })).status).toBe(202);
+  await waitFor(async () => sent().some((prompt) => prompt.includes(text)), "the held turn");
+  const mixed = "Check the release notes. Which reviewer owns the launch checklist?";
+  expect((await api("POST", `/api/bots/${id}/messages`, { text: mixed })).body).toMatchObject({ steered: true });
+  await waitFor(async () => (await getBot(id)).messages.some((row: any) => row.text === "One moment while I finish this step, then I'll do it."), "the sidekick's fixed line");
+  writeFileSync(join(holds, "receipt"), "");
+  await waitFor(async () => (await getBot(id)).busy === false, "the held turn to settle");
+  const input = await switched(id, "Continue after the switch.");
+  kept({ rows: asks(threadId), input }, ["Which reviewer owns the launch checklist?"]);
+}, 90_000);

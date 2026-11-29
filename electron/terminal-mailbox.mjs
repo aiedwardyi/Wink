@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { WORKER_SESSION_PS1, workerSessionHook } from "./worker-session.mjs";
+import { WORKER_SESSION_PS1, claudeSessionSettings, workerSessionHook } from "./worker-session.mjs";
 import { MAILBOX_ID_PS1, MAILBOX_DELIVERY_PS1 } from "./mailbox-send.mjs";
 
 const ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -502,6 +502,7 @@ export function orbitBinFiles(dir, profile = "") {
     ["orbit-status.ps1", ORBIT_STATUS_PS1.replace(/\r?\n/g, "\r\n")],
     ["orbit-session.ps1", WORKER_SESSION_PS1.replaceAll("__ORBIT_PROFILE__", encodedProfile).replace(/\r?\n/g, "\r\n")],
     ["claude-worker.json", claudeWorkerSettings(dir)],
+    ["claude-session.json", claudeSessionSettings(dir)],
   ];
 }
 
