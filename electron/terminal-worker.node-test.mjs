@@ -7,6 +7,7 @@ import path from "node:path";
 
 import { createTerminalHost } from "./terminal-host.mjs";
 import { mailboxGrant } from "./terminal-mailbox.mjs";
+import { codexSessionArgs } from "./worker-session.mjs";
 
 const workers = await import("./terminal-worker.mjs").catch(() => null);
 const policy = await import("../server/worker-launch.ts").catch(() => null);
@@ -287,6 +288,16 @@ test("PowerShell parses smart-quoted prompts without extra commands", { skip: pr
     input: JSON.stringify(commands), encoding: "utf8", windowsHide: true,
   });
   assert.deepEqual(JSON.parse(parsed), prompts);
+});
+
+test("Windows PowerShell passes the codex session hook flags unchanged", { skip: process.platform !== "win32" }, () => {
+  const binDir = "C:/Users/O'Neil Smith/.orbit/bin";
+  const command = workers.managedWorkerCommand({ executable: process.execPath, args: ["-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", "--"], session: { engine: "codex" } }, {}, "win32", binDir);
+  const script = "$ProgressPreference = 'SilentlyContinue'; $command = [Console]::In.ReadToEnd(); Invoke-Expression $command";
+  const output = execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+    input: command, encoding: "utf8", windowsHide: true, timeout: 10_000,
+  });
+  assert.deepEqual(JSON.parse(output), codexSessionArgs(binDir, "win32"));
 });
 
 test("the terminal test command includes worker account regressions", () => {

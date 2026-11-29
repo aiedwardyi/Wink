@@ -52,15 +52,16 @@ export function claudeSessionArgs(args, dir) {
 }
 
 export function codexSessionArgs(dir, platform) {
-  const command = workerSessionHook(dir);
+  // Windows PowerShell 5.1 strips embedded double quotes from native arguments, so these values use only single quotes.
+  const command = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File '${path.join(dir, "orbit-session.ps1").replace(/\\/g, "/").replace(/'/g, "''")}'`;
   const hook = { async: false, command, timeout: 15, type: "command" };
   // Trust only this declaration in the invocation layer, never all discovered hooks.
   const identity = { event_name: "session_start", hooks: [hook], matcher: "startup|resume" };
   const hash = `sha256:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
   const source = platform === "win32" ? "C:\\<session-flags>\\config.toml" : "/<session-flags>/config.toml";
   const key = `${source}:session_start:0:0`;
-  return ["-c", `hooks.SessionStart=[{matcher="startup|resume",hooks=[{type="command",command=${JSON.stringify(command)},timeout=15}]}]`,
-    "-c", `hooks.state={${JSON.stringify(key)}={enabled=true,trusted_hash=${JSON.stringify(hash)}}}`];
+  return ["-c", `hooks.SessionStart=[{matcher='startup|resume',hooks=[{type='command',command='''${command}''',timeout=15}]}]`,
+    "-c", `hooks.state={'${key}'={enabled=true,trusted_hash='${hash}'}}`];
 }
 
 export function createWorkerSession(worker, pane, cwd, bridgeUrl) {
