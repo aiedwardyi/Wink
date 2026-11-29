@@ -1,5 +1,4 @@
 import type { Message } from "./store.ts";
-import type { TaskAsk } from "./task-asks.ts";
 
 // #2073's first-person commitment, in English or Korean
 const COMMIT = /\b(?:i['’]ll|i will(?! not\b)|i['’]m going to|i am going to)\b|(?:할|볼|드릴|둘|놓을)\s?[게께]요?(?=[\s.!~]|$)/i;
@@ -76,12 +75,6 @@ export function answeredRows(first: Message | undefined, row: (id: string) => Me
 
 /** note: a later line of the turn saying that work is running; held: a question of the turn's newest message, which this engine answered, so it rides on only when another engine or model takes the next turn */
 export interface Leftover { ask: string; promise?: true; note?: string; held?: true }
-
-/** The held questions a switch files: none once the engine filed as many asks of its own since the turn began as there are, since it put the message on the list in its own words. Counted, never read. */
-export function heldForSwitch(held: readonly Leftover[], asks: readonly TaskAsk[] | undefined, since: number): Leftover[] {
-  const own = (asks ?? []).filter((ask) => ask.key === undefined && ask.kind === undefined && ask.at >= since).length;
-  return own >= held.length ? [] : [...held];
-}
 
 /** What a settled turn may have left open, to carry to the next reply unchecked: every "I'll" it kept, its last text's too, then each question of the user's the quick helper did not answer: one a newer message steered over or folded in files now, the newest message's is held. A false one costs one checked line, so no wording decides an ask was answered or done: no line closes, narrows or drops a filed ask. rows: the turn in order, from the messages it answered. */
 export function turnLeftovers(rows: readonly Message[]): Leftover[] {

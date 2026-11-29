@@ -5,7 +5,7 @@
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -27,6 +27,7 @@ let home: string;
 let prompts: string;
 let dump: string;
 let holds: string;
+let clock: string;
 let stderr = "";
 
 type Body = { text: string } | { modelSelection: { instanceId: string; model: string } };
@@ -92,6 +93,7 @@ beforeAll(async () => {
   dump = join(home, "claude-dump.json");
   holds = join(home, "holds");
   mkdirSync(holds);
+  clock = join(home, "clock");
   const leave = join(home, "claude-leave.json");
   const result = (id: string) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: "notes" }] }] } });
   // a promise, a call, then a last line that finished nothing
@@ -125,7 +127,7 @@ beforeAll(async () => {
       claudeRunning: claude({ FAKE_CLAUDE_REPLY_FIXTURE: join(home, "claude-running.json") }),
     },
   }));
-  child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+  child = spawn(process.execPath, ["--import", pathToFileURL(join(SERVER_DIR, "testing", "clock-hook.ts")).href, join(SERVER_DIR, "index.ts")], {
     cwd: join(SERVER_DIR, ".."),
     env: {
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"]
@@ -137,6 +139,7 @@ beforeAll(async () => {
       CODEX_HOME: join(home, ".codex"),
       CLAUDE_CONFIG_DIR: join(home, ".claude"),
       OMB_PORT: String(PORT),
+      CLOCK_FILE: clock,
     },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
@@ -292,19 +295,60 @@ it("files a question asked right before a switch once and keeps its check on eve
   expect(await switched(id, "thanks")).not.toContain(ASKS_LIST);
 }, 90_000);
 
-it("files no copy of the questions an engine filed in its own words before a switch (switch-310 duplicates)", async () => {
+type Own = { ask: string; status: string; ref?: string; until?: string };
+const QUESTIONS = ["How wide is the banner?", "How many tags are there?"];
+const LATER = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+/** A turn held on the questions, the engine's own rows filed before it (clock: the server's clock then; a stopped one stamps the message too) or while it ran, then a switch: the saved rows and the next engine's input. */
+async function heldSwitch(hold: string, questions: string[], own: { before?: Own[]; clock?: string; during?: Own[] }) {
   const { id, threadId } = await bot("claudeHold", "claude-fake");
   rmSync(dump, { force: true });
   await claudeTurn(id, "hello");
-  const text = "hold:filed How many labels are there? How many tags are there?";
+  if (own.clock) writeFileSync(clock, own.clock);
+  if (own.before) await updateAsks(id, threadId, own.before);
+  if (!own.clock?.startsWith("=")) rmSync(clock, { force: true });
+  const text = [`hold:${hold}`, ...questions].join("\n");
   expect((await api("POST", `/api/bots/${id}/messages`, { text })).status).toBe(202);
+  rmSync(clock, { force: true });
   await waitFor(async () => sent().some((prompt) => prompt.includes(text)), "the held turn");
-  await updateAsks(id, threadId, [{ ask: "Label count", status: "done" }, { ask: "Tag count, later", status: "open" }]);
-  writeFileSync(join(holds, "filed"), "");
+  if (own.during) await updateAsks(id, threadId, own.during);
+  writeFileSync(join(holds, hold), "");
   await waitFor(async () => (await getBot(id)).busy === false, "the held turn to settle");
-  const input = await switched(id, "Which word do G, O, D make reversed?");
-  expect(asks(threadId).map((ask) => ask.ask)).toEqual(["Label count", "Tag count, later"]);
-  expect(input).not.toMatch(/^- A\d+ open unchecked .*\?$/m);
+  const input = await switched(id, "Reverse DOG.");
+  return { rows: asks(threadId), input };
+}
+const kept = ({ rows, input }: { rows: ReturnType<typeof asks>; input: string }, questions: string[]) => {
+  for (const question of questions) {
+    expect(rows.filter((row) => row.status === "open").map((row) => row.ask)).toContain(question);
+    expect(input.split("\n").some((line) => /^- A\d+ open unchecked/.test(line) && line.includes(question))).toBe(true);
+  }
+};
+
+it("files both unanswered questions at a switch though the engine filed two unrelated tasks that turn", async () => {
+  const result = await heldSwitch("unrelated", QUESTIONS, { during: [{ ask: "Back up the logs", status: "done" }, { ask: "Reorder the bookmarks", status: "open" }] });
+  expect(result.rows.map((row) => row.ask)).toEqual(["Back up the logs", "Reorder the bookmarks", ...QUESTIONS]);
+  kept(result, QUESTIONS);
+}, 90_000);
+
+it.each([
+  { status: "open" },
+  { status: "done" },
+  { status: "declined" },
+  { status: "building", ref: "PID 4128" },
+  { status: "waiting-for-user" },
+  { status: "parked", until: LATER },
+])("files the question at a switch beside an unrelated $status row the engine filed that turn", async (row) => {
+  const result = await heldSwitch(`status-${row.status}`, QUESTIONS.slice(0, 1), { during: [{ ask: "Reorder the bookmarks", ...row }] });
+  // a parked row is saved open with its date
+  if (row.status === "parked") expect(result.rows[0]).toMatchObject({ status: "open", until: expect.any(Number) });
+  kept(result, QUESTIONS.slice(0, 1));
+}, 90_000);
+
+it("files the question at a switch beside an older row stamped later than the message (clock skew)", async () => {
+  kept(await heldSwitch("skew", QUESTIONS.slice(0, 1), { clock: "+60000", before: [{ ask: "Reorder the bookmarks", status: "open" }] }), QUESTIONS.slice(0, 1));
+}, 90_000);
+
+it("files the question at a switch beside an older row stamped the same millisecond as the message", async () => {
+  kept(await heldSwitch("tie", QUESTIONS.slice(0, 1), { clock: `=${Date.now()}`, before: [{ ask: "Reorder the bookmarks", status: "open" }] }), QUESTIONS.slice(0, 1));
 }, 90_000);
 
 it("files nothing for questions the engine that took them answered: no row, no check, and a status question lists none", async () => {

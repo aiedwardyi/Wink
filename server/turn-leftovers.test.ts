@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
 import { ASK_VERDICT_MS, asksBlock, asksNudge, fileLeftovers, type TaskAsk } from "./task-asks.ts";
-import { answeredRows, heldForSwitch, turnLeftovers } from "./turn-leftovers.ts";
+import { answeredRows, turnLeftovers } from "./turn-leftovers.ts";
 
 let n = 0;
 // fixtures sit just past the epoch, which is 12-31 west of UTC: the list labels the local day
@@ -245,25 +245,6 @@ describe("turn leftovers", () => {
     const invoice = fileLeftovers(undefined, [{ ask: "Could you email the invoice?" }], 5)!.asks;
     expect(asksBlock(invoice, 6)).toContain("An unchecked row may be done or running already: check the transcript, files and running processes first");
     expect(asksBlock(invoice, 6)).toContain(`- A1 open unchecked ${DAY}: Could you email the invoice?`);
-  });
-
-  it("files the held questions at a switch only when the engine filed fewer asks that turn than the message asked (switch-310 duplicates)", () => {
-    const message = user("The teal bin holds 2 labels and the amber bin holds 4. How many labels are there? The banner is two panels, each 4 cm wide. What is its total width? There are 3 paper tags and 4 cloth tags. How many tags are there?");
-    const reply = bot("There are 6 labels. I'll work out the banner width next. I'm leaving the tag count for later, as you asked.");
-    const held = turnLeftovers([message, reply]).filter((item) => item.held);
-    expect(held.map((item) => item.ask)).toEqual(["How many labels are there?", "What is its total width?", "How many tags are there?"]);
-    const own = (id: string, text: string, status: TaskAsk["status"], at = message.at): TaskAsk => ({ ...ask(id, text, status), at, changedAt: at });
-    const filed = [own("A1", "Label count", "done"), own("A2", "Banner width (two 4 cm panels)", "open"), { ...own("A3", "Tag count (3 paper + 4 cloth)", "open"), until: 99 }];
-    const carried = { ...own("A4", "I'll work out the banner width next.", "open"), kind: "promise" as const, key: "k".repeat(64) };
-    expect(heldForSwitch(held, [...filed, carried], message.at)).toEqual([]);
-    const switched = fileLeftovers({ asks: [...filed, carried], lastAskId: 4 }, heldForSwitch(held, [...filed, carried], message.at), 9);
-    expect(switched).toBeNull();
-    // fewer of its own that turn: an older row, a card question, a filed leftover and a promise never count
-    const fewer = [own("A1", "Label count", "done"), own("A2", "Banner width", "open", message.at - 1), { ...own("A3", "Tags?", "open"), kind: "question" as const }, carried];
-    expect(heldForSwitch(held, fewer, message.at)).toEqual(held);
-    expect(fileLeftovers({ asks: fewer, lastAskId: 4 }, heldForSwitch(held, fewer, message.at), 9)!.asks.slice(4).map((item) => item.ask)).toEqual(held.map((item) => item.ask));
-    // an ordinary turn on the same engine files none of them
-    expect(fileLeftovers(undefined, turnLeftovers([message, reply]).filter((item) => !item.held), 9)!.asks.map((item) => item.ask)).toEqual(["I'll work out the banner width next."]);
   });
 
   it("tells the next reply to give what is still owed now and leave open what the user put off, never decline it", () => {
