@@ -48,6 +48,8 @@ export interface PhoneRelayOptions {
   account?: RelayAccountSource;
   /** The sign-in page's base. A PC enrolled on another base answers there too. */
   frontDoor?: string | null;
+  /** Another PC of this Google account uploaded a change. */
+  onPoked?(): void;
 }
 
 export interface PhoneRelay {
@@ -63,6 +65,8 @@ export interface PhoneRelay {
   sendSnag?(snag: TeamSnag): Promise<boolean>;
   /** This PC's person used Wink just now. */
   sendActive?(): void;
+  /** This PC uploaded a change its account's other PCs should pull. */
+  poke?(): void;
   /** A short room code pointing at this PC, or null. `long` asks for 8 characters. */
   mintRoomCode?(long?: boolean): Promise<{ code: string; exp: number } | null>;
 }

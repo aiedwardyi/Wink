@@ -65,6 +65,7 @@ export function createPhoneRelay(options: PhoneRelayOptions, deps: PhoneRelayDep
     accountReady: () => runtime.accountReady(),
     sendSnag: (snag) => runtime.sendSnag(snag),
     sendActive: () => runtime.sendActive(),
+    poke: () => runtime.poke(),
     mintRoomCode: (long) => runtime.mintRoomCode(long),
   };
 }
@@ -198,6 +199,7 @@ class RelayRuntime {
       },
       account: () => this.authAccount(),
       onAccount: (next) => this.refreshAccount(next),
+      onPoked: this.options.onPoked,
       onChange: () => this.update(),
     });
     this.syncAccount();
@@ -242,6 +244,10 @@ class RelayRuntime {
 
   sendActive(): void {
     this.client?.sendActive();
+  }
+
+  poke(): void {
+    this.client?.poke();
   }
 
   reauth(): void {

@@ -9,7 +9,12 @@ import { decodeDrivePath } from "./drive-mirror.ts";
 import { GoogleAccount, type GoogleSession } from "./google-account.ts";
 import { GOOGLE_BINDING_FILE, GOOGLE_TABLE_FILE, createGoogleSync, googleSyncRoute, readGoogleBinding, type GoogleSync } from "./google-sync.ts";
 import { ensureMemorySyncDevice, peerMemoryLanded, syncBotMemory, type MemorySyncLedger } from "./memory-sync.ts";
+import { PhoneAccess } from "./phone-access.ts";
 import { requestCredentials } from "./phone-auth.ts";
+import { createPhoneRelay } from "./phone-relay/runtime.ts";
+import { readIdentity, writeAccount } from "./phone-relay/store.ts";
+import { FakeClock } from "./phone-relay/testing/fake-clock.ts";
+import { enroll, rig, type Rig } from "./phone-relay/testing/harness.ts";
 import { createSyncOperation, loadOrCreateSyncWorkspace, readSyncOperations, writeSyncOperation } from "./profile-sync.ts";
 import { FakeDrive } from "./testing/fake-drive.ts";
 import { THREAD_SYNC_V2_CUTOVER_FILE } from "./thread-sync-v2-gate.ts";
@@ -1011,5 +1016,145 @@ describe("auto start after sign-in", { timeout: 60_000 }, () => {
     expect(work.activations).toHaveLength(1);
     expect(readGoogleBinding(work.dataDir)).toEqual(binding);
     expect(work.logs).toEqual([]);
+  });
+});
+
+describe("relay pokes between PCs", { timeout: 60_000 }, () => {
+  let r: Rig;
+  const accesses: PhoneAccess[] = [];
+
+  beforeEach(async () => {
+    r = await rig({ enroll: false });
+    r.relay.offerPokes = true;
+    r.relay.forwardPokes = true;
+  });
+
+  afterEach(async () => {
+    for (const access of accesses.splice(0)) await access.stop();
+    await r.close();
+  });
+
+  /** Joins the relay as server/index.ts wires it: uploads poke, pokes pull. */
+  async function relayed(pc: PC, extra: Partial<Parameters<typeof createGoogleSync>[0]> = {}): Promise<PhoneAccess> {
+    const dir = join(pc.dataDir, "relay");
+    mkdirSync(dir, { recursive: true });
+    await enroll(dir, r.relay, r.config);
+    const identity = readIdentity(dir);
+    if (identity.kind !== "ok") throw new Error("not enrolled");
+    writeAccount(dir, r.relay.accountFor(identity.value.label, pc.account.owner()!.sub));
+    const access: PhoneAccess = new PhoneAccess({
+      dataDir: dir,
+      env: {},
+      staticDir: null,
+      config: () => r.config,
+      saveEnabled: () => {},
+      start: (options) => createPhoneRelay(options, { clock: new FakeClock(), env: {}, connector: r.relay.connector(), ctSource: null, acmeInsecureDirectories: true }),
+      google: { webClientId: "web-client", sub: () => pc.account.owner()?.sub ?? null, idToken: () => null, freshIdToken: async () => null, name: () => pc.name },
+      onPoked: () => pc.sync.poked(),
+    });
+    accesses.push(access);
+    pc.sync.stop();
+    pc.sync = boot(pc, { uploaded: () => access.poke(), passMs: 60_000, ...extra });
+    await access.start((_req, res) => void res.end());
+    await connected(access);
+    await settle(pc);
+    return access;
+  }
+
+  const connected = (access: PhoneAccess) => vi.waitFor(() => expect(access.status().state).toBe("connected"), { timeout: 10_000 });
+
+  async function reply(home: PC, cut: number): Promise<{ path: string; text: string }> {
+    const path = `threads-v2/${home.bots[0].syncId}/thread-Counsel/${home.writerId}/head.json`;
+    const text = JSON.stringify({ thread: "thread-Counsel", cut });
+    write(home.folder!, path, text);
+    await settle(home);
+    return { path, text };
+  }
+
+  const landed = (pc: PC, sent: { path: string; text: string }) => existsSync(join(pc.folder!, ...sent.path.split("/"))) && readFileSync(join(pc.folder!, ...sent.path.split("/")), "utf8") === sent.text;
+
+  it("pulls a reply on the other PC as soon as it uploads, long before the next pass", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")] });
+    const work = makePC("work");
+    await startOn(home);
+    await startOn(work);
+    await relayed(home);
+    await relayed(work);
+
+    const sent = await reply(home, 2);
+    await vi.waitFor(() => expect(landed(work, sent)).toBe(true), { timeout: 5_000 });
+    expect(r.relay.count("poke")).toBe(1);
+  });
+
+  it("leaves the reply to the next pass when the relay is old or the other PC is off it", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")] });
+    const work = makePC("work");
+    await startOn(home);
+    await startOn(work);
+    r.relay.offerPokes = false;
+    const homeRelay = await relayed(home);
+    const workRelay = await relayed(work, { passMs: 500 });
+
+    const old = await reply(home, 2);
+    await vi.waitFor(() => expect(landed(work, old)).toBe(true), { timeout: 5_000 });
+    expect(r.relay.count("poke")).toBe(0);
+    expect(r.relay.count("control:close")).toBe(0);
+
+    await workRelay.stop();
+    r.relay.offerPokes = true;
+    await homeRelay.restart();
+    await connected(homeRelay);
+    const missed = await reply(home, 3);
+    await vi.waitFor(() => expect(r.relay.count("poke")).toBe(1));
+    expect(r.relay.count("poked")).toBe(0);
+    await vi.waitFor(() => expect(landed(work, missed)).toBe(true), { timeout: 5_000 });
+  });
+
+  it("does not wake a PC on another Google account", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")] });
+    const work = makePC("work");
+    const other = makePC("other");
+    await startOn(home);
+    await startOn(work);
+    await startOn(other, B);
+    await relayed(home);
+    await relayed(work);
+    await relayed(other);
+    const calls = drives.get(B.sub)!.calls.length;
+
+    const sent = await reply(home, 2);
+    await vi.waitFor(() => expect(landed(work, sent)).toBe(true), { timeout: 5_000 });
+    expect(r.relay.count("poked")).toBe(1);
+    await other.sync.idle();
+    expect(drives.get(B.sub)!.calls.length).toBe(calls);
+  });
+
+  it("keeps a rate-limit wait when poked and pulls once it ends", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")] });
+    const work = makePC("work");
+    await startOn(home);
+    await startOn(work);
+    await relayed(home);
+    let limited = false;
+    let limitedCalls = 0;
+    await relayed(work, {
+      fetch: (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (!limited) return driveA().fetch(input, init);
+        limitedCalls++;
+        return url.pathname === `/drive/v3/files/${driveA().root().id}` ? Promise.resolve(new Response(null, { status: 429 })) : driveA().fetch(input, init);
+      },
+    });
+    limited = true;
+    await settle(work);
+    const calls = limitedCalls;
+
+    const sent = await reply(home, 2);
+    await vi.waitFor(() => expect(r.relay.count("poked")).toBe(1));
+    await work.sync.idle();
+    expect(limitedCalls).toBe(calls);
+    expect(landed(work, sent)).toBe(false);
+    limited = false;
+    await vi.waitFor(() => expect(landed(work, sent)).toBe(true), { timeout: 5_000 });
   });
 });

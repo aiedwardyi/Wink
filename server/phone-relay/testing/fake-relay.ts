@@ -35,6 +35,7 @@ import type { RelayConnector } from "../client.ts";
 import { enrollPayload } from "../enroll.ts";
 import { googleEnrollPayload } from "../google-enroll.ts";
 import { SpliceStream } from "../ingress.ts";
+import { decodeAccountClaims } from "../store.ts";
 import { listenLocal } from "./net.ts";
 import type { TestCa } from "./pki.ts";
 
@@ -46,6 +47,9 @@ interface Control {
   session: string;
   poolToken: string;
   socket: TLSSocket;
+  /** From the auth's wka1, unverified. */
+  subHash?: string;
+  pokes: boolean;
 }
 
 export interface EnrollAnswer {
@@ -85,6 +89,8 @@ export class FakeRelay extends EventEmitter {
   offerPokes = false;
   /** Every poke frame, as parsed. */
   readonly pokes: RelayMessage[] = [];
+  /** Forward each poke to the sender's account's other PCs that asked for pokes, as the hub does. */
+  forwardPokes = false;
   reportOwner?: string;
   readonly snags: unknown[] = [];
   enrollAnswer: ((body: string) => EnrollAnswer) | null = null;
@@ -312,7 +318,8 @@ export class FakeRelay extends EventEmitter {
             this.record("control:bad-auth");
             return socket.destroy();
           }
-          control = { label: msg.label, session: newNonce(), poolToken: newNonce(), socket };
+          const subHash = msg.account ? decodeAccountClaims(msg.account)?.subHash : undefined;
+          control = { label: msg.label, session: newNonce(), poolToken: newNonce(), socket, subHash, pokes: msg.pokes === true };
           const old = this.controls.get(msg.label);
           this.controls.set(msg.label, control);
           if (old) old.socket.write(encodeFrame({ type: "notice", code: "superseded" }));
@@ -343,6 +350,7 @@ export class FakeRelay extends EventEmitter {
           this.pokes.push(msg);
           this.record("poke");
           if (!this.offerPokes) socket.destroy();
+          else if (this.forwardPokes && control?.subHash) this.forwardPoke(control);
         }
       }
     });
@@ -417,6 +425,14 @@ export class FakeRelay extends EventEmitter {
       const answer = this.enrollAnswer ? this.enrollAnswer(body) : this.defaultEnroll(body);
       res.writeHead(answer.status, { "content-type": "application/json", ...answer.headers }).end(answer.body);
     });
+  }
+
+  private forwardPoke(sender: Control): void {
+    for (const peer of this.controls.values()) {
+      if (peer === sender || !peer.pokes || peer.subHash !== sender.subHash) continue;
+      peer.socket.write(encodeFrame({ type: "poked" }));
+      this.record("poked");
+    }
   }
 
   /** Mints a wka1 for `label` and Google `sub`, as the relay would. */

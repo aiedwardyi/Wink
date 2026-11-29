@@ -109,6 +109,8 @@ export interface PhoneAccessOptions {
   google?: PhoneGoogleAccount;
   /** The team room door. Without it, every /room path is 404. */
   room?(req: IncomingMessage, res: ServerResponse, relay: { host: string; peer: string | null }): Promise<void>;
+  /** Another PC of this Google account uploaded a change. */
+  onPoked?(): void;
 }
 
 /** This PC's Google sign-in, as phone sign-in needs it. */
@@ -284,6 +286,7 @@ export class PhoneAccess {
           if (this.relay === relay) this.options.onChange?.();
         },
         frontDoor: this.options.teamBase,
+        onPoked: this.options.onPoked,
       };
       const google = this.options.google;
       if (this.google && google) {
@@ -332,6 +335,10 @@ export class PhoneAccess {
 
   sendActive(): void {
     this.relay?.sendActive?.();
+  }
+
+  poke(): void {
+    this.relay?.poke?.();
   }
 
   private get openCodeFile(): string {
