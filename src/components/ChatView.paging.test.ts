@@ -1549,6 +1549,7 @@ describe("open window and jump pill", () => {
     await act(async () => {
       touch(scroller, "touchstart", 100);
       touch(scroller, "touchmove", 160);
+      touch(scroller, "touchend", 160);
     });
     await act(async () => scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -10, bubbles: true })));
     expect(pill(host)).toBeUndefined();
@@ -1605,6 +1606,41 @@ describe("open window and jump pill", () => {
     expect(scroller.scrollTop).toBe(1800);
   });
 
+  it("moves a streaming chat only with the finger until it lifts, then follows again", async () => {
+    const thread = lettered("x", 30);
+    pagedServer("thread-x", [], { bots: [bot(thread, false)], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("x row 29;"));
+    const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    const size = { client: 400, scroll: 1000 };
+    layout(scroller, size);
+    scroller.scrollTop = 600;
+    // a slow drag toward older rows, still short of the distance that breaks follow
+    await act(async () => {
+      touch(scroller, "touchstart", 100);
+      touch(scroller, "touchmove", 106);
+    });
+    scroller.scrollTop = 594;
+    await act(async () => scroller.dispatchEvent(new Event("scroll")));
+    size.scroll = 1400;
+    await resize();
+    await arrive("thread-a", { id: "x30", at: 1, role: "user", kind: "text", text: "x row 30;" });
+    await act(async () => vi.advanceTimersByTimeAsync(16));
+    expect(scroller.scrollTop).toBe(594);
+    await act(async () => touch(scroller, "touchend", 106));
+    expect(scroller.scrollTop).toBe(1400);
+
+    // a sideways swipe from a row that streams away under the finger
+    const finger = scroller.appendChild(document.createElement("div"));
+    await act(async () => touch(finger, "touchstart", 100));
+    finger.remove();
+    size.scroll = 1800;
+    await resize();
+    expect(scroller.scrollTop).toBe(1400);
+    await act(async () => touch(finger, "touchend", 100));
+    expect(scroller.scrollTop).toBe(1800);
+  });
+
   const threadOf = (view: "chat" | "room") => (view === "chat" ? "thread-a" : "thread-g");
   const snapshotOf = (view: "chat" | "room", messages: Message[], hasMore: boolean) =>
     view === "chat" ? { bots: [bot(messages, hasMore)], groups: [] } : { bots: [], groups: [room(messages, hasMore)] };
@@ -1623,6 +1659,7 @@ describe("open window and jump pill", () => {
     });
     scroller.scrollTop = 500;
     await act(async () => scroller.dispatchEvent(new Event("scroll")));
+    await act(async () => touch(scroller, "touchend", 160));
     expect(scroller.style.overflowAnchor).toBe("auto");
     const scrollTo = vi.spyOn(scroller, "scrollTo");
     let top = scroller.scrollTop;
@@ -1718,6 +1755,7 @@ describe("open window and jump pill", () => {
     await act(async () => {
       touch(scroller, "touchstart", 100);
       touch(scroller, "touchmove", 160);
+      touch(scroller, "touchend", 160);
     });
     size.scroll = 1000;
     await arrive(threadOf(view), { id: "x3", at: 1, role: "user", kind: "text", text: "x row 3;" });
