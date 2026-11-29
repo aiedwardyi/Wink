@@ -10,6 +10,7 @@ import { effortHeat } from "@/lib/effort-heat";
 import { pickerPrice } from "@/lib/model-index";
 import { pickerLookSkin, type PickerLook } from "@/lib/picker-look";
 import { useBackLayer } from "@/lib/use-back-layer";
+import { cn } from "@/lib/cn";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import type { SkinId } from "@/lib/skins";
@@ -513,7 +514,7 @@ export function QuickModelPicker({
       {effortIndex >= 0 && <div aria-hidden="true" className="quick-card-neon" />}
 
       <div className="quick-head">
-        <div className="quick-head-left">
+        <div className={cn("quick-head-left", styleOpen && "invisible")} inert={styleOpen}>
           <span className="quick-head-title">{t("model.engineAxis")}</span>
           {(previewIntel != null || previewPriceCompact) && (
             <span
@@ -531,7 +532,7 @@ export function QuickModelPicker({
         </span>
       </div>
 
-      <div className="quick-labs-wrap">
+      <div className={cn("quick-labs-wrap", styleOpen && "invisible")} inert={styleOpen}>
         <div className="quick-labs" role="tablist" aria-label={t("model.engineAxis")} style={cssVars({ "--lab-count": Math.max(rows.length, 1), "--lab-idx": viewedRowIndex })}>
           <div aria-hidden="true" className="quick-lab-thumb" />
           {rows.map((row) => {
@@ -560,7 +561,7 @@ export function QuickModelPicker({
         </div>
       </div>
 
-      <div className="quick-models-scroll">
+      <div className={cn("quick-models-scroll", styleOpen && "invisible")} inert={styleOpen}>
         {viewedRow && (
           <div className="quick-models-head">
             <span aria-hidden="true" />
@@ -627,7 +628,8 @@ export function QuickModelPicker({
       </div>
 
       <div
-        className="quick-effort-deck"
+        className={cn("quick-effort-deck", styleOpen && "invisible")}
+        inert={styleOpen}
         data-quick-effort-deck=""
         data-flow={flowTier !== "none" ? flowTier : undefined}
         data-apex={isApex || undefined}
