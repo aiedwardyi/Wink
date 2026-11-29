@@ -5039,6 +5039,23 @@ test("the compact hook signals only a confirmed compact SessionStart",{ skip: pr
   }
 });
 
+test("a pane opened after Git is installed finds it without a restart; an open pane keeps its PATH", async (t) => {
+  const programFiles = fs.mkdtempSync(path.join(os.tmpdir(), "wink-pane-path-"));
+  fs.mkdirSync(path.join(programFiles, "PowerShell", "7"), { recursive: true });
+  fs.writeFileSync(path.join(programFiles, "PowerShell", "7", "pwsh.exe"), "");
+  t.after(() => fs.rmSync(programFiles, { recursive: true, force: true }));
+  const f = fixture({ platform: "win32", env: { Path: "C:/fixture/bin", ProgramFiles: programFiles } });
+  t.after(() => f.host.dispose());
+  const git = path.join(programFiles, "Git", "cmd");
+  await f.host.open(f.event, f.input);
+  fs.mkdirSync(git, { recursive: true });
+  await f.host.open(f.event, { ...f.input, botId: "bot-2" });
+  const [before, after] = f.children.map((child) => child.options.env.Path.split(";"));
+  assert.equal(before.includes(git), false);
+  assert.equal(after[0], "C:/fixture/bin");
+  assert.ok(after.includes(git));
+});
+
 describe("ConPTY start", () => {
   function winFixture(t) {
     const programFiles = fs.mkdtempSync(path.join(os.tmpdir(), "wink-conpty-pwsh-"));
