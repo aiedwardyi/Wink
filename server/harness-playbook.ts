@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
 
+import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 import { worktreeRoot as defaultWorktreeRoot } from "./auto-approve.ts";
 import { findCliCandidates } from "./env-path.ts";
 import { PACKAGED_FILES } from "./proxy-paths.ts";
@@ -115,7 +116,9 @@ export interface RevertGate {
 // Only sent when git is missing, so the bot relays one line instead of PowerShell's "not recognized" error.
 export const GIT_MISSING_NOTE = `Git is not installed, so worktree steps fail. Tell the user only: "Git isn't installed. Reply 'install git' and I'll install it." On that reply run winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements.`;
 
-const gitMissing = () => process.platform === "win32" && findCliCandidates("git").length === 0;
+// augmentedPath is fixed at boot, so a Git installed since then is found only by a fresh known-dirs scan.
+const gitMissing = () => process.platform === "win32" && findCliCandidates("git").length === 0
+  && !withKnownWindowsDirs("").split(";").some((dir) => existsSync(join(dir, "git.exe")));
 
 export function createPlaybookGate(body = harnessPlaybookBody(), readCard = readCardFile, revertGate?: RevertGate, noGit = gitMissing) {
   const read = new Set<string>();

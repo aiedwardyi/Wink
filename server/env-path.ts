@@ -15,8 +15,11 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, sta
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, extname, join } from "node:path";
+import { windowsKnownDirs } from "../shared/windows-path.mjs";
 import { writeFileAtomic } from "./atomic.ts";
 import { resolveDataDir } from "./data-dir.ts";
+
+export { windowsKnownDirs };
 
 /** nvm keeps every node version's bin dir separately; newest first so a
  * CLI installed under the latest node wins. */
@@ -47,39 +50,6 @@ function knownDirs(): string[] {
     join(home, ".deno", "bin"),
     join(home, "bin"),
     ...nvmBinDirs(),
-  ];
-}
-
-/** Windows equivalents of knownDirs. A GUI app inherits the user PATH at
- * launch, but only at launch: a CLI installed while the app is running is
- * invisible until it restarts, because Windows never pushes PATH changes
- * into a live process. Scanning the standard install locations recovers
- * those without a restart — `~/.grok/bin` (the x.ai installer), the Meta Muse
- * native launcher, `%APPDATA%\npm` (global npm shims), and
- * `%LOCALAPPDATA%\agy\bin` cover every engine we ship an install command for. */
-export function windowsKnownDirs(): string[] {
-  const home = homedir();
-  const appData = process.env.APPDATA ?? join(home, "AppData", "Roaming");
-  const localAppData = process.env.LOCALAPPDATA ?? join(home, "AppData", "Local");
-  return [
-    // System32 first: wsl.exe (and taskkill) live here, and GUI-launched
-    // apps often inherit a PATH without it — without this nothing
-    // WSL-backed resolves, and Meta reports Not installed while `muse`
-    // works fine in the user's own terminal.
-    join(process.env.SystemRoot ?? "C:\\Windows", "System32"),
-    join(appData, "npm"), // npm -g shims: claude, codex
-    join(process.env.ProgramFiles ?? "C:\\Program Files", "nodejs"), // Node installer: runs those shims
-    join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "cmd"), // Git for Windows (winget Git.Git)
-    join(localAppData, "Programs", "muse"), // Meta Muse native launcher
-    join(localAppData, "Programs", "OpenAI", "Codex", "bin"), // Codex standalone installer
-    join(home, ".grok", "bin"), // x.ai installer
-    join(localAppData, "agy", "bin"), // Antigravity installer
-    join(home, ".local", "bin"), // claude native installer
-    join(home, ".claude", "local"),
-    join(home, "bin"),
-    join(home, ".bun", "bin"),
-    join(home, ".deno", "bin"),
-    join(home, "go", "bin"),
   ];
 }
 

@@ -16,6 +16,7 @@ import { nudgeApiBlip } from "./pane-blip.mjs";
 import { mapBase } from "./map-base.mjs";
 import { createMapEvents } from "./map-events.mjs";
 import { withClaudePaneEnv } from "../shared/claude-launch-env.mjs";
+import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 
 const require = createRequire(import.meta.url);
 const OUTPUT_LIMIT = 256 * 1024;
@@ -1334,6 +1335,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     const workerSession = createWorkerSession(worker, id, cwd, sessionBridge());
     const baseHead = botPane ? await mapBase(cwd) : null;
     const paneEnv = terminalPaneEnv(source, { pane: id, bot: input.botId, teacher: folder.teacher, mailbox: mail });
+    // Windows never pushes PATH changes into a running app, so a CLI installed since launch is added here.
+    const pathKey = platform === "win32" ? Object.keys(paneEnv).find((name) => name.toUpperCase() === "PATH") : null;
+    if (pathKey) paneEnv[pathKey] = withKnownWindowsDirs(paneEnv[pathKey], env);
     if (workerSession) Object.assign(paneEnv, workerSession.env);
     const nick = botPane && scratchRoot ? paneNick(input.label) : null;
     if (nick) {
