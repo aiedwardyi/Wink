@@ -250,11 +250,11 @@ export function showCheck(threadId: string) {
 
 export const checkThread = () => checking;
 
-let parked: { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null } | null = null;
+let parked: { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null } | null = null;
 
 /** Shuts the pane but keeps the tab it was on, for unparkShow. */
 export function parkShow() {
-  const was = { showing, media, checking, mapping, working, timeline, tools };
+  const was = { showing, media, checking, mapping, working, timeline, tools, terminal };
   closeShow();
   parked = was;
 }
@@ -263,8 +263,8 @@ export function parkShow() {
 export function unparkShow(threadId?: string): boolean {
   const was = parked;
   parked = null;
-  if (!was || !threadId || ![was.showing?.threadId, was.media, was.checking, was.mapping, was.working, was.timeline, was.tools].includes(threadId)) return false;
-  ({ showing, media, checking, mapping, working, timeline, tools } = was);
+  if (!was || !threadId || ![was.showing?.threadId, was.media, was.checking, was.mapping, was.working, was.timeline, was.tools, was.terminal].includes(threadId)) return false;
+  ({ showing, media, checking, mapping, working, timeline, tools, terminal } = was);
   emit();
   return true;
 }

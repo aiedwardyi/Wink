@@ -324,4 +324,33 @@ describe("terminal tab", () => {
     expect(watchPanel()).toBeNull();
     expect(`${localStorage.getItem(pane.PANE_TABS_KEY)}${localStorage.getItem(pane.PANE_TAB_KEY)}`).not.toContain("terminal");
   });
+
+  it.each(["x", "esc"] as const)("brings the Terminal tab back at its width on the same shell when Bot Details closes by %s", async (how) => {
+    localStorage.setItem("omb-pane-width", "520");
+    const open = vi.fn(async (_input: { restart?: boolean }) => ({ id: "main", cwd: "C:\\work", shell: "pwsh.exe", output: "", seq: 0, exitCode: null }));
+    Object.defineProperty(window, "ogb", { configurable: true, value: { platform: "win32", terminal: { readBot: vi.fn(async () => ({ panes: [] })), open, write: vi.fn(), resize: vi.fn(async () => {}), onData: () => () => {}, onExit: () => () => {} } } });
+    const details = () => document.querySelector("[data-settings-panel]:not([data-closing])");
+    try {
+      await mount();
+      await backquote();
+      const first = await until(shell);
+      const width = (await onTab("terminal"))!.style.getPropertyValue("--pane-width");
+      await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+      await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Open Scout\'s profile"]')!.click());
+      expect(await until(details)).toBeTruthy();
+      expect(watchPanel()).toBeNull();
+      await act(async () => {
+        if (how === "x") document.querySelector<HTMLButtonElement>('button[aria-label="Close Bot Details"]')!.click();
+        else window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(details()).toBeNull();
+      expect(await onTab("terminal")).toBeTruthy();
+      expect(shell()).toBe(first);
+      expect(watchPanel()!.style.getPropertyValue("--pane-width")).toBe(width);
+      // a reveal reattaches to the running shell; only restart would replace it
+      expect(open.mock.calls.map(([input]) => input.restart ?? false)).toEqual([false, false]);
+    } finally {
+      Reflect.deleteProperty(window, "ogb");
+    }
+  });
 });
