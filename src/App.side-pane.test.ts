@@ -308,14 +308,20 @@ describe("terminal tab", () => {
     expect(await until(shell)).toBeTruthy();
   });
 
-  it("never fronts the Terminal tab on a chat hop and never saves it", async () => {
+  it("keeps the Terminal tab with its chat on a hop, as the docked terminal stayed with its bot, and never saves it", async () => {
     await mount();
     await backquote();
     expect(await onTab("terminal")).toBeTruthy();
     await pick("b2");
-    expect(await onTab("tools")).toBeTruthy();
+    expect(await until(() => !watchPanel())).toBe(true);
     await pick("b1");
-    expect(await onTab("tools")).toBeTruthy();
+    expect(await onTab("terminal")).toBeTruthy();
+    expect(await until(shell)).toBeTruthy();
+    await backquote();
+    expect(await until(() => !watchPanel())).toBe(true);
+    await pick("b2");
+    await pick("b1");
+    expect(watchPanel()).toBeNull();
     expect(`${localStorage.getItem(pane.PANE_TABS_KEY)}${localStorage.getItem(pane.PANE_TAB_KEY)}`).not.toContain("terminal");
   });
 });

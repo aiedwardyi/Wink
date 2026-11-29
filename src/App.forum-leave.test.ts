@@ -113,18 +113,15 @@ describe("leaving the Forum on desktop", () => {
     expect(await until(pane)).toBeTruthy();
   });
 
-  it("a pane kept for another chat keeps the Terminal tab of the chat picked from the Forum", async () => {
+  it("a pane kept for another chat does not close the Terminal tab of the chat picked from the Forum", async () => {
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "Backquote", key: "`", ctrlKey: true })));
     expect(await until(terminalTab)).toBeTruthy();
     await act(async () => document.querySelector<HTMLElement>('[data-sidebar-row-id="b1"] [role=button]')!.click());
-    expect(await until(pane)).toBeTruthy();
+    await openPane();
     await openForum();
     await act(async () => document.querySelector<HTMLElement>('[data-sidebar-row-id="b2"] [role=button]')!.click());
     await forumGone();
     expect(selected()).toBe("b2");
-    expect(await until(pane)).toBeTruthy();
-    expect(terminalTab()).toBeNull();
-    await act(async () => pane()!.querySelector<HTMLButtonElement>('[data-pane-tab="terminal"] [role=tab]')!.click());
     expect(await until(() => terminalTab()?.querySelector('main[aria-label="Terminal"]'))).toBeTruthy();
   });
 

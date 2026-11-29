@@ -357,7 +357,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const paneCard = useReplaysHere(LIVE_VERIFY_V0 ? verifyCardIn(chatMessages) : undefined, watchChat?.threadId);
   const withWatch = Boolean(bot || group && (isTeamRoom(group) || LIVE_VERIFY_V0));
   const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, toolsThread, terminalThread];
-  const hop = !phoneMenuVisible && !forum && withWatch && watchChat && !terminalOpen ? hopTab(watchChat.threadId, paneThreads, checking, Boolean(bot), canWatch(paneCard)) : undefined;
+  // A chat left on its Terminal tab gets it back, as the docked terminal stayed with its bot; the tab never follows to another chat.
+  const terminalBack = Boolean(!phoneMenuVisible && bot && terminalViews[bot.id]);
+  const hop = !phoneMenuVisible && !forum && withWatch && watchChat && !terminalOpen && !terminalBack ? hopTab(watchChat.threadId, paneThreads.filter((thread) => thread !== terminalThread), checking, Boolean(bot), canWatch(paneCard)) : undefined;
   const showing = show && watchChat && show.threadId === watchChat.threadId ? show : typeof hop === "object" ? hop : undefined;
   const mediaOn = Boolean(watchChat && media === watchChat.threadId) || hop === "media";
   const source = watchChat && { threadId: watchChat.threadId, messages: chatMessages, hasMore: watchChat.hasMore, roomId: room?.hosted.roomId };
@@ -375,8 +377,13 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useRightSlot(slotPanels, closeSlot);
   // on desktop the Forum only hides the pane; the chat it was opened from finds it as it was
   useEffect(() => {
+    const left = !phoneMenuVisible && !forum && terminalThread && terminalThread !== watchChat?.threadId ? state.bots.find((b) => b.threadId === terminalThread) : undefined;
+    if (left) setTerminalViews((views) => ({ ...views, [left.id]: true }));
     if (!phoneMenuVisible && (forum || watchChat && [...paneThreads, checking].includes(watchChat.threadId))) return;
-    if (hop && watchChat) followChat(watchChat.threadId, Boolean(bot), paneCard);
+    if (terminalBack && bot) {
+      setTerminalViews((views) => ({ ...views, [bot.id]: false }));
+      openPaneTool("terminal", bot.threadId, undefined);
+    } else if (hop && watchChat) followChat(watchChat.threadId, Boolean(bot), paneCard);
     else closePane();
   }, [state.selectedId]);
   useAutoShow(room ? undefined : watchChat?.threadId, chatMessages, !phoneMenuVisible && !watch && slotPanels.every((panel) => panel === "show"));
@@ -839,7 +846,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     };
     window.addEventListener("keydown", toggleTerminal, true);
     return () => window.removeEventListener("keydown", toggleTerminal, true);
-  }, [bot?.id, group?.id, nativeViewOverlayOpen, terminalOpen]);
+  }, [bot?.id, group?.id, nativeViewOverlayOpen, terminalOpen, phoneMenuVisible]);
 
   // ChatView stays mounted under the terminal and across bot switches, so its header menus are told to close.
   useEffect(() => {

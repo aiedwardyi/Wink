@@ -350,6 +350,21 @@ describe("worker list shortcut", () => {
     expect([dock(terminal, 983), dock(terminal, 983, 422), dock(terminal, 983, 4000)]).toEqual([511, 511, 983 - CHAT_MIN_WIDTH]);
   });
 
+  it("opens the phone's terminal with Ctrl+` after the window narrows with it closed", async () => {
+    const { host, press, unmount } = await mount();
+    try {
+      const media = vi.mocked(window.matchMedia);
+      const flips = media.mock.results.flatMap((result) => vi.mocked(result.value.addEventListener).mock.calls).filter(([type]) => type === "change").map(([, flip]) => flip as () => void);
+      media.mockImplementation((query) => ({ matches: query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
+      await act(async () => { for (const flip of flips) flip(); });
+      await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
+      expect(host.querySelector('.orbit-terminal-overlay[data-open="true"]')).not.toBeNull();
+      expect(terminalTab()).toBeNull();
+    } finally {
+      await unmount();
+    }
+  });
+
   it("leaves the phone terminal without a resize edge", async () => {
     const { host, press, unmount } = await mount(false, true);
     try {
