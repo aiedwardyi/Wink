@@ -128,7 +128,7 @@ it.each([[true, false], [false, false], [false, true]])("matches the mounted men
   } finally { await f.unmount(); }
 });
 
-it("keeps the remembered worker after opening Main, switching away and back, and reopening", async () => {
+it("keeps the remembered worker after opening Main and switching away and back", async () => {
   const f = await mount();
   try {
     await act(async () => f.host.querySelector<HTMLButtonElement>("main [data-show-pane-button]")!.click());
@@ -144,9 +144,6 @@ it("keeps the remembered worker after opening Main, switching away and back, and
     expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2");
     await f.press("Digit2", { ctrlKey: true });
     await f.press("Digit1", { ctrlKey: true });
-    await vi.waitFor(() => expect(f.host.querySelector('button[aria-label="Open Scout\'s profile"]')).toBeTruthy());
-    expect(f.terminal()).toBeNull();
-    await f.press("Backquote", { ctrlKey: true });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2");
   } finally { await f.unmount(); }
@@ -177,7 +174,7 @@ const startOn = async (f: Awaited<ReturnType<typeof mount>>, start: "worker" | "
 it.each([
   [false, "worker"], [false, "main"], [false, "chat"],
   [true, "worker"], [true, "main"], [true, "chat"],
-] as const)("keeps the same terminal view after another chat, fronted again on a phone and by Ctrl+` beside the chat, with desktop=%s from %s", async (desktop, start) => {
+] as const)("returns to the same view after another chat with desktop=%s from %s", async (desktop, start) => {
   const phone = !desktop;
   const f = await mount(desktop, undefined, 41_000, phone);
   hostWithMain(f);
@@ -187,16 +184,14 @@ it.each([
     await vi.waitFor(() => expect(f.host.querySelector("[data-sidebar-row-id=\"b2\"]")).toBeTruthy());
     expect(f.terminal()).toBeNull();
     await openChat(f, "b1", phone);
-    if (start === "chat" || !phone) {
+    if (start === "chat") {
       await act(async () => {});
       expect(f.terminal()).toBeNull();
-    }
-    if (start !== "chat" && !phone) await f.press("Backquote", { ctrlKey: true });
-    if (start !== "chat") await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe(`Terminal / ${start === "main" ? "Scout" : "WORK-2"}`));
+    } else await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe(`Terminal / ${start === "main" ? "Scout" : "WORK-2"}`));
   } finally { await f.unmount(); }
 });
 
-it.each([false, true])("opens the chat, or Main at the next Ctrl+` on desktop, when the picked worker closed while away with desktop=%s", async (desktop) => {
+it.each([false, true])("opens the chat, or Main on desktop, when the picked worker closed while away with desktop=%s", async (desktop) => {
   const phone = !desktop;
   const f = await mount(desktop, undefined, 41_000, phone);
   hostWithMain(f);
@@ -205,12 +200,8 @@ it.each([false, true])("opens the chat, or Main at the next Ctrl+` on desktop, w
     await openChat(f, "b2", phone);
     f.panes.splice(1, 1);
     await openChat(f, "b1", phone);
-    if (desktop) {
-      await act(async () => {});
-      expect(f.terminal()).toBeNull();
-      await f.press("Backquote", { ctrlKey: true });
-      await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / Scout"));
-    } else {
+    if (desktop) await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / Scout"));
+    else {
       await vi.waitFor(() => expect(f.host.querySelector('.orbit-terminal-overlay[data-open="false"]')).toBeTruthy());
       expect(f.terminal()).toBeNull();
     }
