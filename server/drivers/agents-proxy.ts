@@ -468,7 +468,7 @@ const TOOLS = [
   {
     name: "ask_user",
     description:
-      "Ask the user something you need to keep going: a decision, a preference, missing information, or sign-off before something consequential. It does not pause you: the question shows as a card at the bottom of their chat, your row in their bot list glows, and they get an alert. Their answer arrives as a message from them; an answer to an earlier question starts with Re: and that question. Keep working on anything that does not depend on it; if nothing is left, end your turn. Give choices for quick picks, including yes/no and permission questions, and leave them out for open questions. Earlier unanswered questions stay open on their screen, so never re-ask them; to re-word one, set replaces to its exact text. When you ask, withdraw older questions that no longer make sense; leave unrelated ones. Never use it for optional offers like 'want me to...?'.",
+      "Ask the user something you need to keep going: a decision, a preference, missing information, or sign-off before something consequential. It does not pause you: they get a pinned card and an alert. Their answer arrives as a message; an answer to an earlier question starts with Re: and that question. Keep working on anything that does not depend on it; if nothing is left, end your turn. Give choices for quick picks, including yes/no and permission questions, and leave them out for open questions. Earlier questions stay open, so never re-ask them; to re-word one, pass replaces. Never use it for optional offers like 'want me to...?'.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -476,8 +476,8 @@ const TOOLS = [
         question: { type: "string", description: "One short question, 1-2 lines on a phone. Background goes in your message, not here. When closing, repeat the exact question." },
         close: { type: "boolean", description: "Close your matching open question as answered in chat. Use when the user answered it in their own words; no new card or alert." },
         answer: { type: "string", description: "Exact words" },
-        withdrawn: { type: "boolean", description: "With close: withdraw a question that no longer makes sense; no answer needed." },
-        replaces: { type: "string", description: "Exact text of your older open question this re-words." },
+        withdrawn: { type: "boolean", description: "With close: moot, no answer needed." },
+        replaces: { type: "string", description: "Exact older question this re-words." },
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
           type: "array",
