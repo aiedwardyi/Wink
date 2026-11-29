@@ -21,6 +21,7 @@ import { SendSequencer } from "./send-idempotency.ts";
 import { drainSteeredMessages, foldQueuedSends, initializeSteerQueue, queueMark, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
 import { Store, type Message } from "./store.ts";
 import { turnAddedMessage } from "./turn-reply.ts";
+import { turnLeftovers } from "./turn-leftovers.ts";
 
 const queueFails = vi.hoisted(() => ({ on: false }));
 vi.mock("./steer-queue.ts", async (importOriginal) => {
@@ -237,6 +238,26 @@ describe("quick route", () => {
     await vi.waitFor(() => expect(h.steer).toHaveBeenCalledTimes(2));
     expect(h.ask).not.toHaveBeenCalled();
     expect(botLines(h).slice(1)).toEqual(["One moment while I finish this step, then I'll do it."]);
+  });
+
+  it("leaves the question beside an order owed when the fixed line was the only reply", async () => {
+    const h = harness({ consumed: true });
+    const text = "Check the release notes. Which reviewer owns the launch checklist?";
+    await h.send({ text });
+    await vi.waitFor(() => expect(h.steer).toHaveBeenCalledTimes(2));
+    expect(h.ask).not.toHaveBeenCalled();
+    expect(botLines(h)).toEqual(["One moment while I finish this step, then I'll do it."]);
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "The notes are ready." });
+    expect(turnLeftovers(h.rows())).toEqual([{ ask: "Which reviewer owns the launch checklist?", held: true }]);
+  });
+
+  it("carries no question the helper answered beside the work", async () => {
+    const h = harness({ consumed: true, result: { route: "answer", text: "Yes, it supports Windows.", ms: 1 } });
+    await h.send({ text: "Can you confirm whether it supports Windows, please?" });
+    await h.settled();
+    expect(botLines(h)).toEqual(["Yes, it supports Windows."]);
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Settings page is done." });
+    expect(turnLeftovers(h.rows())).toEqual([]);
   });
 
   it("leaves a steered send alone when the helper has no reply", async () => {

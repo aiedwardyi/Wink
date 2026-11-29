@@ -719,7 +719,10 @@ const playTurn = (prompt: JsonValue, held = false) => {
     const poll = setInterval(() => {
       if (!existsSync(gate)) return;
       clearInterval(poll);
+      const late = steered;
       playTurn(prompt, true);
+      // the CLI answers steers that missed the held request as their own query
+      if (late.length) playTurn({ type: "user", message: { role: "user", content: late.join(" | ") } });
     }, 10);
     return;
   }
