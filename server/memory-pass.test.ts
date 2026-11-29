@@ -2242,6 +2242,16 @@ describe("memory pass", () => {
     expect(shown?.pictures).toEqual([]);
   });
 
+  it("never files a line sent while a later-withdrawn card waited as an older card's pick", () => {
+    const rows = [
+      row({ id: "c1", role: "bot", kind: "options", card: { title: "Q", subtitle: "Which folder?", options: [], askUser: true, staysOpen: true } }),
+      row({ id: "c2", role: "bot", kind: "options", card: { title: "Q", subtitle: "Send the contract?", options: ["Yes", "No"], askUser: true, staysOpen: true, withdrawn: "r1" } }),
+      row({ id: "u1", text: "I am still reading." }),
+      row({ id: "r1", role: "bot", text: "Take your time." }),
+    ];
+    expect(replyTurns(rows, ["u1"], join(dataDir, "attachments")).get("u1")?.cardId).toBeUndefined();
+  });
+
   it("never lands the same pick twice", async () => {
     writeMemoryFile("bot-t1", "# Memory\n");
     const timeline = '# Decision timeline\n\n## 2026-10-01 09:00 | repo indent | current\n- Picked: Repo uses tabs\n- Said: "tabs"\n';

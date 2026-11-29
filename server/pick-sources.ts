@@ -161,7 +161,8 @@ export function replyTurns(messages: readonly Message[], ids: string[], attachme
     if (edited.length) return edited;
     const tapped = replaced.findLast((row) => row.answersCard)?.answersCard;
     if (tapped) return [tapped];
-    for (const [card, state] of askStates(path)) if (state.state === "answered" && state.by === answer && (!card.card?.options?.length || card.card.options.includes(text.trim()))) return [card.id];
+    // rows past the reply place a later withdrawal, so the card it named still held the reply
+    for (const [card, state] of askStates([...path, ...messages.slice(byId.get(answer.id)! + 1)], path.length)) if (state.state === "answered" && state.by === answer && (!card.card?.options?.length || card.card.options.includes(text.trim()))) return [card.id];
     return [];
   };
   for (let i = messages.length - 1; i >= 0 && wanted.size; i -= 1) {

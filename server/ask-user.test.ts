@@ -415,6 +415,22 @@ describe("skipped ask_user questions", () => {
     expect(h.asks()).toEqual([]);
   });
 
+  it("keeps a room peer's row on the same words when the asker retires its own", () => {
+    const peer = { from: { botId: "bot-b", name: "Max", color: "teal" as const } };
+    const own = { from: { botId: "bot-a", name: "Ada", color: "teal" as const } };
+    for (const retire of ["replaced", "withdrawn"]) {
+      const h = watched();
+      h.append(askCard("c1", "Ready to publish?", peer, { staysOpen: true }));
+      const card = askCard("c2", "Ready to publish?", { ...own, at: 2 }, { staysOpen: true });
+      h.append(card);
+      h.append(askCard("c3", "Which date?", { ...own, at: 3 }, { staysOpen: true }));
+      expect(h.asks()).toEqual([filed("A1", "Ready to publish?")]);
+      if (retire === "replaced") h.append(askCard("c4", "Publish on Monday?", { ...own, at: 4 }, { staysOpen: true, replaces: "Ready to publish?" }));
+      else h.patch({ ...card, card: { ...card.card!, withdrawn: "c3" } });
+      expect(h.asks()).toContainEqual(filed("A1", "Ready to publish?"));
+    }
+  });
+
   it("reads the transcript before the message, not with it", () => {
     expect(skippedQuestion([askCard("c1", "Ship it?")], askCard("c2", "Next?"))?.id).toBe("c1");
     expect(skippedQuestion([], askCard("c2", "Next?"))).toBeNull();

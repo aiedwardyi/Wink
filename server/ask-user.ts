@@ -266,17 +266,20 @@ export function watchSkippedQuestions(
   now = Date.now,
 ): void {
   const answered = (book: AskBook | undefined, asks: TaskAsk[] | null): SavedAsks | null => asks && { asks, lastAskId: lastAskIdOf(book) };
+  // the row is filed by words: a room peer still waiting on the same words keeps it
+  const askedElsewhere = (states: Map<Message, AskState>, question: string) => [...states].some(([card, state]) => state.state === "waiting" && card.card!.subtitle.trim() === question.trim());
   store.onChange((change) => {
     if (store.importingSync) return;
     if (change.type === "message" && !change.imported && isAskUserCard(change.message)) {
       const path = store.activePath(change.threadId);
       const before = path.at(-1)?.id === change.message.id ? path.slice(0, -1) : path;
       const replaces = change.message.card!.replaces;
-      const replaced = replaces ? [...askStates(before, before.length, change.message)].find(([card, state]) => state.state === "replaced" && card.card!.subtitle.trim() === replaces)?.[0] : undefined;
+      const states = replaces ? askStates(before, before.length, change.message) : undefined;
+      const replaced = states && [...states].find(([card, state]) => state.state === "replaced" && card.card!.subtitle.trim() === replaces)?.[0];
       const skipped = skippedQuestion(before, change.message);
       const card = skipped === replaced ? undefined : skipped?.card;
       if (card) update(change.threadId, (book) => addQuestionAsk(book, card.subtitle, card.options, now()));
-      if (replaced) update(change.threadId, (book) => answered(book, answerQuestionAsk(book?.asks, replaced.card!.subtitle, replaced.at, now())));
+      if (replaced && !askedElsewhere(states!, replaced.card!.subtitle)) update(change.threadId, (book) => answered(book, answerQuestionAsk(book?.asks, replaced.card!.subtitle, replaced.at, now())));
     } else if (change.type === "message" && !change.imported && isSentByPerson(change.message)) {
       // a typed answer leaves no patch; only a thread with a filed question pays for the walk
       update(change.threadId, (book) => {
@@ -291,6 +294,7 @@ export function watchSkippedQuestions(
     } else if (change.type === "message.patch" && isAskUserCard(change.message) && (change.message.card!.answered || change.message.card!.withdrawn)) {
       // a card-typed answer can land just after its message filed the card as skipped
       const { card, at } = change.message;
+      if (!card!.answered && askedElsewhere(askStates(store.activePath(change.threadId)), card!.subtitle)) return;
       update(change.threadId, (book) => answered(book, answerQuestionAsk(book?.asks, card!.subtitle, at, now())));
     }
   });

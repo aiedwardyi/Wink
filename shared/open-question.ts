@@ -72,10 +72,10 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
   const states = new Map<T, AskState>();
   const asked: T[] = [];
   let open: T[] = [];
-  // a withdrawn card holds the lines sent while it waited, up to the row its `withdrawn` names
+  // a withdrawn card holds the lines sent while it waited, up to the row its `withdrawn` names, which may lie past `end`
   const held = new Map<T, number>();
   const holds = (card: T, from: number) => {
-    for (let index = from + 1; index < end; index++) {
+    for (let index = from + 1; index < messages.length; index++) {
       if (messages[index]!.id !== card.card!.withdrawn) continue;
       held.set(card, index);
       return true;
@@ -113,7 +113,7 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
       asked.push(message);
       const card = message.card!;
       if (card.dismissed && !card.answered) states.set(message, { state: "dismissed" });
-      else if (card.withdrawn && !card.answered && !holds(message, index)) states.set(message, { state: "withdrawn" });
+      else if (card.withdrawn && !holds(message, index)) states.set(message, { state: "withdrawn" });
       else {
         states.set(message, { state: "waiting" });
         open.push(message);

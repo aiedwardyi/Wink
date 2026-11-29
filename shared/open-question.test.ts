@@ -111,4 +111,19 @@ describe("a card its asker retired", () => {
     expect(states.get(next)).toEqual({ state: "withdrawn" });
     expect(askStates([withdrawn, { ...said("Now"), answersCard: "w1" }]).get(withdrawn)).toMatchObject({ state: "answered", reply: "Now" });
   });
+
+  it("holds a line sent before a withdrawal the read stops short of", () => {
+    const name = { role: "bot", kind: "options", card: { askUser: true as const, subtitle: "Which folder?", staysOpen: true as const } };
+    const pick = { ...card("Send it?", { withdrawn: "r1" }), id: "c2" };
+    const aside = said("I am still reading.");
+    expect(askStates([name, pick, aside, { id: "r1", role: "bot", kind: "text" }], 3).get(name)).toEqual({ state: "waiting" });
+  });
+
+  it("a late tap on a withdrawn card leaves the answer typed after it", () => {
+    const name = { role: "bot", kind: "options", card: { askUser: true as const, subtitle: "What should we call it?", staysOpen: true as const } };
+    const pick = { ...card("Release now?", { withdrawn: "c2", answered: "Now" }), id: "c2" };
+    const states = askStates([name, pick, said("Orbit"), { ...said("Now"), answersCard: "c2" }]);
+    expect(states.get(name)).toMatchObject({ state: "answered", reply: "Orbit" });
+    expect(states.get(pick)).toMatchObject({ state: "answered", reply: "Now" });
+  });
 });
