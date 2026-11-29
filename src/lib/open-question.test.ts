@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { anyChatNeedsYou, askUserStatus, chatMovedOn, chatNeedsYou, needsYou, openQuestion, pinnedQuestion, questionJumpId } from "./open-question";
+import { anyChatNeedsYou, askUserStatus, canAnswerCard, chatMovedOn, chatNeedsYou, needsYou, openQuestion, pinnedQuestion, questionJumpId } from "./open-question";
 import type { Message } from "@/state/store";
 
 let at = 0;
@@ -222,5 +222,18 @@ describe("questionJumpId", () => {
     expect(questionJumpId(messages, newest, pinnedQuestion(messages))).toBeNull();
     // edited away: the older card sits on a branch the chat no longer shows
     expect(questionJumpId([typed("u2"), botText("b2"), newest], old, newest)).toBeNull();
+  });
+});
+
+describe("a question its asker retired", () => {
+  it("leaves the pin, the count and the glow but still takes a tap", () => {
+    const older = ask("r1", { staysOpen: true, subtitle: "Release now? 8 fixes" });
+    const newer = ask("r2", { staysOpen: true, subtitle: "Release now? 14 fixes", replaces: "Release now? 8 fixes" });
+    expect(needsYou([older, newer]).questions).toEqual([newer]);
+    expect(canAnswerCard([older, newer], "r1")).toBe(true);
+    const withdrawn = ask("r3", { staysOpen: true, withdrawn: true });
+    expect(chatNeedsYou([withdrawn])).toBe(false);
+    expect(canAnswerCard([withdrawn], "r3")).toBe(true);
+    expect(canAnswerCard([ask("r4", { staysOpen: true, dismissed: true })], "r4")).toBe(false);
   });
 });

@@ -27,6 +27,10 @@ export interface OptionCardData {
   staysOpen?: true;
   /** an ask_user card: the asking turn's last text; absent when that turn wrote none */
   replyId?: string;
+  /** an ask_user card: the asker's older question it re-asks, which then reads asked again */
+  replaces?: string;
+  /** an ask_user card its asker withdrew; a tap still answers it */
+  withdrawn?: true;
   /** permission asks: the tool being requested (drives the approval box) */
   tool?: string;
   /** why auto mode stopped to ask anyway */

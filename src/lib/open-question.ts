@@ -4,10 +4,10 @@
 // sidebar glow, the pin over the composer and the inline record can never disagree.
 import type { Message } from "@/state/store";
 import { isShownMessage } from "./shown-message";
-import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, type AskState } from "../../shared/open-question";
+import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, takesAnswer, type AskState } from "../../shared/open-question";
 
 export { ANSWERED_IN_CHAT } from "../../shared/open-question";
-export { isAskUserCard, isSentByPerson };
+export { isAskUserCard, isSentByPerson, takesAnswer };
 
 export interface NeedsYou {
   /** The chat's newest open ask_user card, if any. */
@@ -93,7 +93,7 @@ export function askUserStatus(messages: readonly Message[], message: Message): A
 /** False only for an ask_user card that already settled, so a stale tap cannot answer it again. */
 export function canAnswerCard(messages: readonly Message[], messageId: string): boolean {
   const message = messages.find((candidate) => candidate.id === messageId);
-  return !message || !isAskUserCard(message) || askUserStatus(messages, message).state === "waiting";
+  return !message || !isAskUserCard(message) || takesAnswer(askUserStatus(messages, message));
 }
 
 /** For the control hiding the rows (drawer button, collapsed sidebar or

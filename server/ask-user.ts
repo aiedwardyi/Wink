@@ -6,7 +6,7 @@
 // activity is never set to waiting-on-you.
 import { z } from "zod";
 
-import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isSentByPerson, scanQuestion, type AskState } from "../shared/open-question.ts";
+import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isSentByPerson, scanQuestion, takesAnswer, type AskState } from "../shared/open-question.ts";
 import { cardAnswer, QUOTED, spoken } from "./pick-sources.ts";
 import { replyExcerpt } from "./replies.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
@@ -27,6 +27,10 @@ export const askUserRequestSchema = z
     close: z.boolean().optional().catch(undefined),
     // with close: the person's words that answered it, as they typed them
     answer: z.string().optional().catch(undefined),
+    // with close: the bot retires a question that no longer makes sense
+    withdrawn: z.boolean().optional().catch(undefined),
+    // the exact text of the bot's older open question this one re-asks
+    replaces: z.string().optional().catch(undefined),
     // models also send the mark as "true" or 1
     fact: z.preprocess((value) => (value === "true" || value === 1 ? true : value), z.boolean()).optional().catch(undefined),
   })
@@ -75,7 +79,7 @@ export interface AskUserDeps<B extends Sender> {
 
 export interface AskUserResult {
   status: number;
-  body: { error: string } | { messageId: string } | { held: true } | { closed: boolean; settled?: Exclude<AskState["state"], "waiting"> } | { notice: string };
+  body: { error: string } | { messageId: string; open?: string[] } | { held: true; open?: string[] } | { closed: boolean; settled?: Exclude<AskState["state"], "waiting"> } | { notice: string };
 }
 
 export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: AskUserRequest): AskUserResult {
@@ -86,15 +90,20 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
   if (!owner) return { status: 403, body: { error: "source thread does not belong to sender" } };
   const question = request.question.trim().slice(0, ASK_USER_QUESTION_MAX);
   if (!question) return { status: 400, body: { error: "question required" } };
+  const own = (message: Message) => (owner.group ? message.from?.botId === from.id : !message.from);
   if (request.close) {
     let settled: Exclude<AskState["state"], "waiting"> | undefined;
     const path = deps.activePath(request.fromThreadId);
-    const closing: [Message, Message][] = [];
+    const closing: [Message, Message | null][] = [];
     for (const [message, state] of askStates(path)) {
       if (message.card!.subtitle.trim() !== question) continue;
-      if (owner.group ? message.from?.botId !== from.id : Boolean(message.from)) continue;
+      if (!own(message)) continue;
       if (state.state !== "waiting") {
         settled = state.state;
+        continue;
+      }
+      if (request.withdrawn) {
+        closing.push([message, null]);
         continue;
       }
       // a card closed with no message to file loses its answer at the next restart
@@ -104,12 +113,19 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     }
     let closed = deps.cancelHeld(from.id, request.fromThreadId, question);
     for (const [message, by] of closing) {
-      const card = { ...message.card!, answered: ANSWERED_IN_CHAT, answeredBy: by.id };
+      const card = by ? { ...message.card!, answered: ANSWERED_IN_CHAT, answeredBy: by.id } : { ...message.card!, withdrawn: true as const };
       closed = Boolean(deps.patchMessage(request.fromThreadId, message.id, { card })) || closed;
     }
     return { status: 200, body: closed || !settled ? { closed } : { closed, settled } };
   }
   const choices = askUserChoices(request.choices);
+  const replaces = request.replaces?.trim();
+  // listed so the bot sorts them now: only it or the person ever retires one
+  const open: string[] = [];
+  for (const [card, state] of askStates(deps.activePath(request.fromThreadId))) {
+    const asked = card.card!.subtitle.trim();
+    if (state.state === "waiting" && own(card) && asked !== question && asked !== replaces) open.push(asked);
+  }
   const notice = request.fact && (() => {
     try {
       return deps.forum?.(from.id, request.fromThreadId, question, choices);
@@ -123,6 +139,7 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     kind: "options",
     card: { title: ASK_USER_TITLE, subtitle: question, options: choices, askUser: true, staysOpen: true },
   };
+  if (replaces && replaces !== question) message.card!.replaces = replaces;
   // rooms attribute the question to the member who asked, like show_image
   if (owner.group) message.from = { botId: from.id, name: from.name, color: from.color };
   const threadId = request.fromThreadId;
@@ -138,7 +155,8 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     deps.notifyQuestion(from, target, question);
   }, question, Boolean(notice));
   if (notice) return { status: 200, body: { notice } };
-  return posted ? { status: 201, body: { messageId: posted.id } } : { status: 202, body: { held: true } };
+  const also = open.length ? { open } : {};
+  return posted ? { status: 201, body: { messageId: posted.id, ...also } } : { status: 202, body: { held: true, ...also } };
 }
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -189,7 +207,7 @@ const isAskUserCard = (message: Message) => message.kind === "options" && Boolea
 
 /** The stored row of a question already answered, dismissed or closed: it takes no second answer, such as a tap from a screen that missed the close. */
 export function settledAsk(messages: readonly Message[], messageId: string): Message | null {
-  for (const [message, state] of askStates(messages)) if (message.id === messageId) return state.state === "waiting" ? null : message;
+  for (const [message, state] of askStates(messages)) if (message.id === messageId) return takesAnswer(state) ? null : message;
   return null;
 }
 

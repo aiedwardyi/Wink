@@ -1,10 +1,10 @@
 // A bot's ask_user question as it reads in the transcript. The pinned one is
-// answered above the composer; an older one still waiting keeps its choices here.
+// answered above the composer; an older one still waiting, or retired by its asker, keeps its choices here.
 import { Check, CircleHelp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { ANSWERED_IN_CHAT, askUserStatus } from "@/lib/open-question";
+import { ANSWERED_IN_CHAT, askUserStatus, takesAnswer } from "@/lib/open-question";
 import { AskChoices } from "./PendingQuestion";
 
 export function AskUserRecord({
@@ -39,7 +39,7 @@ export function AskUserRecord({
     >
       {askerName && <div className="text-[13px] font-semibold text-ink">{t("ask.asks", { name: askerName })}</div>}
       <div className="mt-1 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">{card.subtitle}</div>
-      {waiting && onPick && <AskChoices options={card.options} onPick={onPick} />}
+      {takesAnswer(status) && onPick && <AskChoices options={card.options} onPick={onPick} />}
       <div className="mt-3 flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
         {status.state === "answered" ? (
           <>
@@ -50,9 +50,9 @@ export function AskUserRecord({
           <>
             <X size={14} className="shrink-0" /> {t("ask.dismissed")}
           </>
-        ) : status.state === "superseded" || status.state === "askedAgain" ? (
+        ) : status.state !== "waiting" ? (
           <>
-            <X size={14} className="shrink-0" /> {t(status.state === "askedAgain" ? "ask.askedAgain" : "ask.superseded")}
+            <X size={14} className="shrink-0" /> {t(status.state === "superseded" ? "ask.superseded" : status.state === "withdrawn" ? "ask.withdrawn" : "ask.askedAgain")}
           </>
         ) : (
           <>

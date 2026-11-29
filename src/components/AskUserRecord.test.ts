@@ -46,6 +46,19 @@ describe("AskUserRecord", () => {
     expect(render(older, [older, ask("q3", { staysOpen: true })])).toContain("Asked again below");
   });
 
+  it("greys a question its asker retired and keeps its choices live", () => {
+    const older = ask("q1", { staysOpen: true });
+    const newer = ask("q2", { staysOpen: true, subtitle: "Prod, staging or canary?", replaces: "Prod or staging?" });
+    const replaced = renderToStaticMarkup(createElement(AskUserRecord, { message: older, transcript: [older, newer], askerName: "Ada", onPick: () => {} }));
+    expect(replaced).toContain("Asked again below");
+    expect(replaced).toContain(">Staging</button>");
+    expect(replaced).toContain("opacity-70");
+    const withdrawn = ask("q1", { staysOpen: true, withdrawn: true });
+    const markup = renderToStaticMarkup(createElement(AskUserRecord, { message: withdrawn, transcript: [withdrawn], askerName: "Ada", onPick: () => {} }));
+    expect(markup).toContain("Withdrawn<");
+    expect(markup).toContain(">Staging</button>");
+  });
+
   it("reads a card the bot closed as answered in chat, with no live choices", () => {
     const closed = ask("q1", { staysOpen: true, answered: "Answered in chat" });
     const transcript = [closed, ask("q2", { staysOpen: true, subtitle: "Which branch?" })];

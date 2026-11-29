@@ -243,7 +243,7 @@ beforeAll(async () => {
           return res.end(JSON.stringify(["answered", "dismissed"].includes(lastAskUserBody.question) ? { closed: false, settled: lastAskUserBody.question } : lastAskUserBody.question === "unknown" ? { closed: false } : { closed: true }));
         }
         res.writeHead(201, { "content-type": "application/json" });
-        res.end(JSON.stringify({ messageId: "msg-ask" }));
+        res.end(JSON.stringify(lastAskUserBody.replaces ? { messageId: "msg-ask", open: ["Which region?", "Lunch?"] } : { messageId: "msg-ask" }));
       });
       return;
     }
@@ -537,6 +537,25 @@ describe("agents-proxy MCP surface", () => {
     expect(unknown.result.content[0].text).toBe("No matching open question.");
     const refused = await callTool("ask_user", { question: "no source", close: true });
     expect(refused.result).toMatchObject({ isError: true, content: [{ text: "Couldn't close: answer required" }] });
+  });
+
+  it("forwards a re-ask's replaces and lists the bot's other open questions", async () => {
+    const list = await rpc("tools/list");
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "ask_user");
+    expect(tool.inputSchema.properties.replaces).toMatchObject({ type: "string" });
+    expect(tool.description).toContain("replaces");
+    const res = await callTool("ask_user", { question: "Release now? 14 fixes", replaces: "Release now? 8 fixes" });
+    expect(lastAskUserBody).toEqual({ fromBotId: "bot-asker", fromThreadId: "thread-asker-routine", question: "Release now? 14 fixes", replaces: "Release now? 8 fixes" });
+    expect(res.result.content[0].text).toBe('Asked. Their answer will arrive as a new message. Your older questions still open: "Which region?"; "Lunch?". Withdraw each one this makes moot with close:true, withdrawn:true and its exact question; leave unrelated ones open.');
+  });
+
+  it("withdraws a moot question with no answer", async () => {
+    const list = await rpc("tools/list");
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "ask_user");
+    expect(tool.inputSchema.properties.withdrawn).toMatchObject({ type: "boolean" });
+    const res = await callTool("ask_user", { question: "Rebase first?", close: true, withdrawn: true });
+    expect(lastAskUserBody).toEqual({ fromBotId: "bot-asker", fromThreadId: "thread-asker-routine", question: "Rebase first?", close: true, withdrawn: true });
+    expect(res.result.content[0].text).toBe("Withdrawn.");
   });
 
   it("forwards a fact mark so the Forum may answer first", async () => {

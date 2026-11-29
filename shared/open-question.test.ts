@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ANSWERED_IN_CHAT, answerText, isSentByPerson, scanQuestion } from "./open-question.ts";
+import { ANSWERED_IN_CHAT, answerText, askStates, isSentByPerson, scanQuestion } from "./open-question.ts";
 
 const ask = { role: "bot", kind: "options", card: { askUser: true as const } };
 
@@ -47,3 +47,47 @@ describe("a settled card", () => {
   });
 });
 
+
+describe("a card its asker retired", () => {
+  const card = (subtitle: string, extra: object = {}) => ({ role: "bot", kind: "options", card: { askUser: true as const, subtitle, staysOpen: true as const, options: ["Now", "Later"], ...extra } });
+  const said = (text: string) => ({ role: "user", kind: "text", text });
+
+  it("reads asked again once a re-worded question replaces it", () => {
+    const old = card("Release now? 8 fixes");
+    const next = card("Release now? 14 fixes", { replaces: "Release now? 8 fixes" });
+    expect(askStates([old, next]).get(old)).toEqual({ state: "replaced" });
+    expect(scanQuestion([old, next])).toBe(next);
+  });
+
+  it("reads withdrawn with no words from the person", () => {
+    const old = card("Rebase first?", { withdrawn: true });
+    expect(askStates([old]).get(old)).toEqual({ state: "withdrawn" });
+    expect(scanQuestion([old])).toBeNull();
+  });
+
+  it("leaves an unrelated older card and another asker's card waiting", () => {
+    const region = card("Which region?");
+    const theirs = { ...card("Release now? 8 fixes"), from: { botId: "max" } };
+    const next = card("Release now? 14 fixes", { replaces: "Release now? 8 fixes" });
+    const states = askStates([region, theirs, next]);
+    expect(states.get(region)).toEqual({ state: "waiting" });
+    expect(states.get(theirs)).toEqual({ state: "waiting" });
+  });
+
+  it("still takes a tap on it", () => {
+    const old = card("Release now? 8 fixes");
+    const next = card("Release now? 14 fixes", { replaces: "Release now? 8 fixes" });
+    const tap = said(answerText([old, next], old, "Later"));
+    expect(askStates([old, next, tap]).get(old)).toMatchObject({ state: "answered", reply: "Later" });
+    expect(askStates([old, next, tap]).get(next)).toEqual({ state: "waiting" });
+    const withdrawn = card("Rebase first?", { withdrawn: true });
+    expect(askStates([withdrawn, said(answerText([withdrawn], withdrawn, "Now"))]).get(withdrawn)).toMatchObject({ state: "answered", reply: "Now" });
+  });
+
+  it("never closes a card with choices the person typed past", () => {
+    const old = card("Release now?");
+    expect(askStates([old, said("also fix the picker")]).get(old)).toEqual({ state: "waiting" });
+    const next = card("Which region?");
+    expect(askStates([old, next, said("also fix the picker")]).get(old)).toEqual({ state: "waiting" });
+  });
+});

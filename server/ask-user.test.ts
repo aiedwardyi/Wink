@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
-import { ASK_USER_QUESTION_MAX, askTurnTexts, askUserCardPatchSchema, askUserChoices, askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, skippedQuestion, watchSkippedQuestions, type AskUserDeps, type AskUserRequest } from "./ask-user.ts";
+import { ASK_USER_QUESTION_MAX, askTurnTexts, askUserCardPatchSchema, askUserChoices, askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, settledAsk, skippedQuestion, watchSkippedQuestions, type AskUserDeps, type AskUserRequest } from "./ask-user.ts";
 import type { MausColor, Message, StoreChange } from "./store.ts";
 import type { TaskAsk } from "./task-asks.ts";
 
@@ -396,5 +396,56 @@ describe("skipped ask_user questions", () => {
     expect(skippedQuestion([askCard("c1", "Ship it?")], askCard("c2", "Next?"))?.id).toBe("c1");
     expect(skippedQuestion([], askCard("c2", "Next?"))).toBeNull();
     expect(skippedQuestion([askCard("c1", "Ship it?"), said("u0", "hm")], said("u1", "hm"))).toBeNull();
+  });
+});
+
+describe("retiring an older question", () => {
+  const open = (...cards: Message[]) => {
+    const h = harness();
+    const patched: Array<{ messageId: string; card: unknown }> = [];
+    h.deps.activePath = () => cards;
+    h.deps.patchMessage = (_threadId, messageId, patch) => {
+      patched.push({ messageId, card: patch.card });
+      return cards.find((card) => card.id === messageId) ?? null;
+    };
+    return { ...h, patched };
+  };
+
+  it("marks a re-worded re-ask and lists the bot's other open questions", () => {
+    const h = open(askCard("c1", "Release now? 8 fixes", {}, { staysOpen: true }), askCard("c2", "Which region?", {}, { staysOpen: true }));
+    const res = ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Release now? 14 fixes", replaces: " Release now? 8 fixes " });
+    expect(res).toEqual({ status: 201, body: { messageId: "m-1", open: ["Which region?"] } });
+    expect(h.appended[0].message.card?.replaces).toBe("Release now? 8 fixes");
+  });
+
+  it("lists open questions on a held ask too, and adds nothing when none wait", () => {
+    const h = open(askCard("c1", "Which region?", {}, { staysOpen: true }), askCard("c2", "Lunch?", {}, { answered: "Yes", staysOpen: true }));
+    h.deps.whenSettled = () => {};
+    expect(ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Ship it?" })).toEqual({ status: 202, body: { held: true, open: ["Which region?"] } });
+    expect(ask(open().deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Ship it?" })).toEqual({ status: 201, body: { messageId: "m-1" } });
+  });
+
+  it("lists only the asker's own questions in a room", () => {
+    const ada = { botId: "bot-a", name: "Ada", color: "teal" as const };
+    const max = { botId: "bot-m", name: "Max", color: "teal" as const };
+    const h = harness(new Map([["bot-a:room-1", { group: {} }]]));
+    h.deps.activePath = () => [askCard("c1", "Which region?", { from: ada }, { staysOpen: true }), askCard("c2", "Lunch?", { from: max }, { staysOpen: true })];
+    expect(ask(h.deps, { fromBotId: "bot-a", fromThreadId: "room-1", question: "Ship it?" }).body).toEqual({ messageId: "m-1", open: ["Which region?"] });
+  });
+
+  it("withdraws a moot question without the person's words", () => {
+    const h = open(askCard("c1", "Rebase first?", {}, { staysOpen: true }));
+    const res = ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Rebase first?", close: true, withdrawn: true });
+    expect(res).toEqual({ status: 200, body: { closed: true } });
+    expect(h.patched).toEqual([{ messageId: "c1", card: expect.objectContaining({ withdrawn: true }) }]);
+    expect(h.patched[0].card).not.toHaveProperty("answered");
+    expect(h.appended).toEqual([]);
+  });
+
+  it("still takes a tap on a retired card, never on a settled one", () => {
+    expect(settledAsk([askCard("c1", "Rebase first?", {}, { staysOpen: true, withdrawn: true })], "c1")).toBeNull();
+    const replaced = [askCard("c1", "Release now? 8 fixes", {}, { staysOpen: true }), askCard("c2", "Release now? 14 fixes", {}, { staysOpen: true, replaces: "Release now? 8 fixes" })];
+    expect(settledAsk(replaced, "c1")).toBeNull();
+    expect(settledAsk([askCard("c1", "Rebase first?", {}, { staysOpen: true, dismissed: true })], "c1")?.id).toBe("c1");
   });
 });

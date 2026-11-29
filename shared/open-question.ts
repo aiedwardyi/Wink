@@ -10,7 +10,7 @@ interface Row {
   from?: { botId?: string };
   author?: { kind: string };
   call?: CallTag;
-  card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; dismissed?: boolean };
+  card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; dismissed?: boolean; replaces?: string; withdrawn?: true };
 }
 
 export type AskState =
@@ -18,7 +18,14 @@ export type AskState =
   | { state: "answered"; reply: string; by?: Row }
   | { state: "dismissed" }
   | { state: "superseded" }
-  | { state: "askedAgain" };
+  | { state: "askedAgain" }
+  | { state: "replaced" }
+  | { state: "withdrawn" };
+
+/** Waiting, or retired by its asker: off the pin, yet a tap still answers it. */
+export function takesAnswer(status: { state: AskState["state"] }): boolean {
+  return status.state === "waiting" || status.state === "replaced" || status.state === "withdrawn";
+}
 
 const QUOTE_CHARS = 120;
 /** What a card the bot closed with ask_user close:true reads as answered with. */
@@ -57,13 +64,17 @@ export function answerText(messages: readonly Row[], card: Row, answer: string):
 
 const sameAsker = (left: Row, right: Row) => left.from?.botId === right.from?.botId;
 
-/** Every ask_user card's state. A staysOpen card waits until answered, dismissed or asked again word for word;
+/** Every ask_user card's state. A staysOpen card waits until answered, dismissed, withdrawn or asked again (word for word, or named by `replaces`);
  * an older card closes as the person types past it or a newer card arrives. */
 /** `end` and `then` read `messages.slice(0, end)` followed by `then` without copying a long chat's path. */
 export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T): Map<T, AskState> {
   const states = new Map<T, AskState>();
   const asked: T[] = [];
   let open: T[] = [];
+  const live = (card: T) => {
+    const status = states.get(card);
+    return Boolean(status && takesAnswer(status));
+  };
   const answer = (card: T, text: string, by: T) => {
     states.set(card, { state: "answered", reply: firstLine(text), by });
     open = open.filter((entry) => entry !== card);
@@ -73,14 +84,18 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     if (!message) break;
     if (isAskUserCard(message)) {
       const subtitle = message.card!.subtitle?.trim();
+      const replaces = message.card!.replaces;
       for (const older of open) {
         if (!older.card!.staysOpen) states.set(older, { state: "superseded" });
-        else if (older.card!.subtitle?.trim() === subtitle && sameAsker(older, message)) states.set(older, { state: "askedAgain" });
+        else if (!sameAsker(older, message)) continue;
+        else if (older.card!.subtitle?.trim() === subtitle) states.set(older, { state: "askedAgain" });
+        else if (replaces && older.card!.subtitle?.trim() === replaces) states.set(older, { state: "replaced" });
       }
       open = open.filter((older) => states.get(older)?.state === "waiting");
       asked.push(message);
       const card = message.card!;
       if (card.dismissed && !card.answered) states.set(message, { state: "dismissed" });
+      else if (card.withdrawn && !card.answered) states.set(message, { state: "withdrawn" });
       else {
         states.set(message, { state: "waiting" });
         open.push(message);
@@ -91,13 +106,13 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     const text = message.text ?? "";
     const quoted = text.startsWith("Re: “") ? asked.findLast((card) => text.startsWith(answerPrefix(card))) : undefined;
     if (quoted) {
-      if (open.includes(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
+      if (live(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
       continue;
     }
     // a tapped choice can arrive before its answered patch
     const latest = asked.at(-1);
     if (latest?.card!.options?.includes(text.trim())) {
-      if (open.includes(latest)) answer(latest, text, message);
+      if (live(latest)) answer(latest, text, message);
       continue;
     }
     const top = open.at(-1);

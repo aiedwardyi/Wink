@@ -468,7 +468,7 @@ const TOOLS = [
   {
     name: "ask_user",
     description:
-      "Ask the user something you need to keep going: a decision, a preference, missing information, or sign-off before something consequential. It does not pause you: the question shows as a card at the bottom of their chat, your row in their bot list glows, and they get an alert. Their answer arrives as a message from them; an answer to an earlier question starts with Re: and that question. Keep working on anything that does not depend on it; if nothing is left, end your turn. Give choices for quick picks, including yes/no and permission questions, and leave them out for open questions. Earlier unanswered questions stay open on their screen, so never re-ask them; ask the exact same question again only to change it, which replaces the earlier card. Never use it for optional offers like 'want me to...?'.",
+      "Ask the user something you need to keep going: a decision, a preference, missing information, or sign-off before something consequential. It does not pause you: the question shows as a card at the bottom of their chat, your row in their bot list glows, and they get an alert. Their answer arrives as a message from them; an answer to an earlier question starts with Re: and that question. Keep working on anything that does not depend on it; if nothing is left, end your turn. Give choices for quick picks, including yes/no and permission questions, and leave them out for open questions. Earlier unanswered questions stay open on their screen, so never re-ask them; to re-word one, set replaces to its exact text. When you ask, withdraw older questions that no longer make sense; leave unrelated ones. Never use it for optional offers like 'want me to...?'.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -476,6 +476,8 @@ const TOOLS = [
         question: { type: "string", description: "One short question, 1-2 lines on a phone. Background goes in your message, not here. When closing, repeat the exact question." },
         close: { type: "boolean", description: "Close your matching open question as answered in chat. Use when the user answered it in their own words; no new card or alert." },
         answer: { type: "string", description: "Exact words" },
+        withdrawn: { type: "boolean", description: "With close: withdraw a question that no longer makes sense; no answer needed." },
+        replaces: { type: "string", description: "Exact text of your older open question this re-words." },
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
           type: "array",
@@ -1025,12 +1027,14 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     if (!question) return { text: "ask_user needs a question.", isError: true };
     if (!THREAD_ID) return { text: "Couldn't ask: no active thread.", isError: true };
     // the harness trims, dedupes and caps the choices
-    const body = JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, question, choices: args.choices, ...(args.close === true && { close: true, answer: args.answer }), fact: args.fact });
+    const body = JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, question, choices: args.choices, ...(args.close === true && { close: true, answer: args.answer, withdrawn: args.withdrawn === true || undefined }), replaces: args.replaces, fact: args.fact });
     try {
       const result = await api("/api/internal/ask-user", { method: "POST", body });
-      if (args.close === true) return { text: result.closed ? "Closed as answered in chat." : result.settled === "answered" ? "Already closed; the user answered it." : result.settled === "dismissed" ? "Already closed; the user dismissed it." : result.settled ? "Already closed." : "No matching open question." };
+      if (args.close === true) return { text: result.closed ? (args.withdrawn === true ? "Withdrawn." : "Closed as answered in chat.") : result.settled === "answered" ? "Already closed; the user answered it." : result.settled === "dismissed" ? "Already closed; the user dismissed it." : result.settled ? "Already closed." : "No matching open question." };
       if (typeof result.notice === "string") return { text: result.notice };
-      return { text: "Asked. Their answer will arrive as a new message." };
+      const open: string[] = Array.isArray(result.open) ? result.open : [];
+      const sort = open.length ? ` Your older questions still open: ${open.map((asked) => `"${asked}"`).join("; ")}. Withdraw each one this makes moot with close:true, withdrawn:true and its exact question; leave unrelated ones open.` : "";
+      return { text: `Asked. Their answer will arrive as a new message.${sort}` };
     } catch (e) {
       return { text: `Couldn't ${args.close === true ? "close" : "ask"}: ${e instanceof Error ? e.message : String(e)}`, isError: true };
     }

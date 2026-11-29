@@ -96,6 +96,10 @@ export interface OptionCardData {
   replyId?: string;
   /** an ask_user card the bot closed as answered in chat: the person's message it answered */
   answeredBy?: string;
+  /** an ask_user card: the asker's older question it re-asks, which then reads asked again */
+  replaces?: string;
+  /** an ask_user card its asker withdrew; a tap still answers it */
+  withdrawn?: true;
   /** permission cards: the tool being requested, so the card can show what
    * is actually being asked and offer "always allow this tool". */
   tool?: string;
