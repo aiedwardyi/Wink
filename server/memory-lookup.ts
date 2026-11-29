@@ -56,7 +56,7 @@ const SCAN_POSTINGS = 2_000;
 // copies kept for undo: their lines were taken out of memory on purpose
 const BACKUP = /^(?:MEMORY-(?:pre|full)-|pre-drift-fix-)|-history/i;
 // history kept on purpose is never a stale copy
-const HISTORY = /(?:^|[/-])(?:archive|archived|history|backup)(?:[/.-]|$)/i;
+const HISTORY = /(?:^|[/._-])(?:archives?|archived|histor(?:y|ies)|backups?|bak)(?:[/._-]|$)/i;
 const DEADLINE_EVERY = 256;
 
 const STOP = new Set("a an and are as at be but by can could did do does for from had has have how i if in into is it its me my no not of on or our should so than that the their them then there these they this to too us was we were what when where which who why will with would you your ok okay yes yeah please thanks thank hey hi just let lets go some".split(" "));
@@ -526,6 +526,7 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
   const runs = new Map<string, number>();
   const building = new Map<string, Promise<void>>();
   const owed = new Set<string>();
+  const searching = new Map<string, Promise<StaleCopy[]>>();
   const shown = new Map<string, { cursor: string; rows: Set<string> }>();
   const pending = new Map<string, { session: string; rows: string[] }>();
   const markKey = (botId: string, threadId: string) => `${botId}\0${threadId}`;
@@ -678,10 +679,12 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
   return {
     refresh,
     ready(botId) {
-      if (!owed.has(botId)) return undefined;
+      if (!owed.has(botId) && !searching.has(botId)) return undefined;
       // a later refresh replaces the one awaited, so wait out each until the newest lands
       return (async () => {
         while (owed.has(botId)) await building.get(botId);
+        // the memory check chained on the search when it started it, so its notice is cached before this resumes
+        while (searching.has(botId)) await searching.get(botId)!.then(() => {}, () => {});
       })();
     },
     take(botId, threadId, cursor, text) {
@@ -711,13 +714,28 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
       if (mark?.cursor === "") mark.cursor = cursorKey(cursor);
       return refresh(botId);
     },
-    async copies(botId, replaced) {
-      while (building.has(botId)) await building.get(botId);
-      const index = indexes.get(botId)?.index;
-      if (!index) return [];
-      const copySource = (source: string) => source.startsWith("memory/") && source !== DREAMED_FILE && source !== IMPORT_SOURCE && !HISTORY.test(source);
-      const found = replaced.flatMap((line) => staleCopies(index.hits(index.terms(line.before)).filter((hit) => copySource(hit.source)), line));
-      return found.filter((copy, at) => found.findIndex((other) => other.ref === copy.ref) === at);
+    copies(botId, replaced) {
+      const search = (async () => {
+        while (building.has(botId)) await building.get(botId);
+        // a sync pull or an edit since that build began is not in it; an unchanged file set returns before reading
+        await refresh(botId);
+        const index = indexes.get(botId)?.index;
+        if (!index) return [];
+        const copySource = (source: string) => source.startsWith("memory/") && source !== DREAMED_FILE && source !== IMPORT_SOURCE && !HISTORY.test(source);
+        const found = replaced.flatMap((line) => {
+          const hits = index.hits(index.terms(line.before));
+          // Dreaming moved the line out word for word: an archived line, not a rewrite
+          if (hits.some((hit) => hit.source === DREAMED_FILE && hit.text.includes(line.before))) return [];
+          return staleCopies(hits.filter((hit) => copySource(hit.source)), line);
+        });
+        return found.filter((copy, at) => found.findIndex((other) => other.ref === copy.ref) === at);
+      })();
+      searching.set(botId, search);
+      const done = () => {
+        if (searching.get(botId) === search) searching.delete(botId);
+      };
+      search.then(done, done);
+      return search;
     },
   };
 }

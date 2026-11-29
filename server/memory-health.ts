@@ -86,13 +86,17 @@ export function createMemoryHealthCheck(deps: MemoryHealthCheckDeps): MemoryHeal
   const notices = new Map<Part, Map<string, string>>(PARTS.map(({ name }) => [name, new Map()]));
   const shown: SessionNoticeMarks = {};
   const shownText = new Map<string, string>();
+  const comebacks = new Map<string, number>();
   const loaded = new Map<string, string>();
   const watched = new Map<string, ReplacedLine[]>();
   const runs = new Map<string, number>();
   const key = (part: Part, threadId: string) => `${part}:${threadId}`;
   const put = (part: Part, botId: string, notice: string) => {
-    if (notice) notices.get(part)!.set(botId, notice);
-    else notices.get(part)!.delete(botId);
+    const held = notices.get(part)!;
+    // a part that cleared and came back is news again, even in words this session saw
+    if (notice && !held.has(botId)) comebacks.set(key(part, botId), (comebacks.get(key(part, botId)) ?? 0) + 1);
+    if (notice) held.set(botId, notice);
+    else held.delete(botId);
   };
   // the read stays synchronous, so a failure reaches the caller as before; only the copy search is async
   const refresh = (botId: string): Promise<void> => {
@@ -136,9 +140,10 @@ export function createMemoryHealthCheck(deps: MemoryHealthCheckDeps): MemoryHeal
         const notice = notices.get(name)!.get(botId);
         const mark = key(name, threadId);
         if (!notice) return [];
-        if (!(changes && shownText.get(mark) !== notice) && !sessionNoticeDue(shown, session, mark, at)) return [];
+        const seen = `${comebacks.get(key(name, botId))}\n${notice}`;
+        if (!(changes && shownText.get(mark) !== seen) && !sessionNoticeDue(shown, session, mark, at)) return [];
         shown[mark] = { cursor: session, at };
-        shownText.set(mark, notice);
+        shownText.set(mark, seen);
         return [notice];
       }).join("\n\n");
     },

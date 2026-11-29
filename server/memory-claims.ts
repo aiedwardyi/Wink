@@ -9,7 +9,8 @@ export type StaleCopy = { ref: string; text: string; before: string };
 const LISTED = 3;
 const QUOTE_CHARS = 60;
 
-const QUOTES = /"[^"\n]*"|“[^”\n]*”/g;
+// a straight single quote is a quote only with no letter outside it, so "owner's" stays a word
+const QUOTES = /"[^"\n]*"|“[^”\n]*”|‘[^‘\n]*’|(?<![\p{L}\p{N}])'[^'\n]*'(?![\p{L}\p{N}])/gu;
 const STATE = [
   /\b(?:already\s+)?exists?\b|\bexisted\b/i,
   // "built" as a state, never inside a name like built.md
@@ -23,12 +24,14 @@ const PUBLICISH = /\b(?:public|live|deployed|published|launched|hosted|on (?:the
 const NEG = /\b(?:not|never|no|isn't|wasn't|aren't|don't|doesn't|nothing|without)\b[^.;:]{0,25}$/i;
 // a rule or a question about a claim, not the claim: "before claiming X exists", "WHAT IS PUBLIC"
 const RULE = /\b(?:if|whether|before|unless|until|check|verify|ask|claim(?:ing|s)?|say(?:ing)?|assume|once|what|which|where|who|how|when)\b[^.;:]{0,30}$/i;
+// a person or what is theirs is a profile fact, not a thing to link: "she is up", "her first novel was published"
+const PERSONAL = /^(?:he|she|i|you|(?:the\s+)?(?:her|his|(?:owner|user)['’]s)\b.*)$/i;
 const URL = /\bhttps?:\/\/\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:dev|com|io|app|net|org|ai|co|kr|me|sh)\b/i;
 // a memory/ pointer says where the note is, not where the thing is
 const WHERE = new RegExp([
   URL.source,
   String.raw`(?:[A-Za-z]:\\|~[\\/])\S+`,
-  String.raw`\b(?!MEMORY\.md\b)(?!memory[\\/])(?=[\w.-]*[A-Za-z])[\w.-]+[\\/][\w.\\/-]+`,
+  String.raw`(?<![\w.\\/-])(?!MEMORY\.md\b)(?![.\\/]*memory[\\/])(?=[\w.-]*[A-Za-z])[\w.-]+[\\/][\w.\\/-]+`,
   String.raw`(?<![\\/\w.-])(?!MEMORY\.md\b)[\w-]+\.(?:md|ts|tsx|js|mjs|cjs|json|ps1|py|ya?ml|html|csv|txt|toml|sh)\b`,
   String.raw`#\d{2,}|\bPRs? ?#?\d{2,}\b`,
   String.raw`\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b`,
@@ -37,6 +40,10 @@ const WHERE = new RegExp([
   "`(?!memory[\\\\/]|MEMORY\\.md`)[^`\\n]+`",
 ].join("|"), "i");
 const UNCHECKED = /\bunchecked\b|\bnot (?:yet )?checked\b|\b(?:user|owner|he|she|they) says\b|\b(?:his|her|their|user's|owner's) word\b/i;
+// "...; unchecked." marks the clause before it; "Unchecked: ..." marks the whole line
+const MARKER = /^\W*(?:unchecked|not (?:yet )?checked)\W*$/i;
+const LABEL = /^\W*(?:unchecked|not (?:yet )?checked)\s*[:\])]/i;
+const CLAUSES = /;\s|\.\s|,\s+(?=(?:but|although|though|whereas|while|yet)\s)/i;
 const FENCE = /^\s*(?:```|~~~)/;
 const DATES = /\b(?:20\d{2}-)?\d{1,2}-\d{1,2}\b/g;
 const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+/;
@@ -53,25 +60,31 @@ function quote(text: string): string {
   return plain.length <= QUOTE_CHARS ? plain : `${plain.slice(0, QUOTE_CHARS).replace(/\s+\S*$/, "")}...`;
 }
 
-function listed(items: string[]): string {
-  const shown = items.slice(0, LISTED);
+function listed(items: string[], cap = LISTED): string {
+  const shown = items.slice(0, cap);
   const more = items.length - shown.length;
   const all = more ? [...shown, `${more} more`] : shown;
   return all.length === 1 ? all[0]! : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
 }
 
-/** Each clause that says something exists, is built, live or done, with the words before its verb. */
+/** Each clause that says something exists, is built, live or done, with the words before its verb; who said it counts only in its own clause. */
 function claimsIn(line: string): Array<{ clause: string; before: string }> {
   const found: Array<{ clause: string; before: string }> = [];
-  for (const clause of line.replace(QUOTES, '"..."').split(/;\s|\.\s/)) {
+  const clauses = line.replace(QUOTES, '"..."').split(CLAUSES);
+  if (LABEL.test(clauses[0]!.replace(BULLET, ""))) return [];
+  clauses.forEach((clause, at) => {
+    if (UNCHECKED.test(clause) || MARKER.test(clauses[at + 1] ?? "")) return;
     const match = STATE.map((state) => state.exec(clause)).find(Boolean);
-    if (!match) continue;
+    if (!match) return;
     const before = clause.slice(0, match.index);
-    if (NEG.test(before) || RULE.test(before)) continue;
+    if (NEG.test(before) || RULE.test(before) || PERSONAL.test(subjectOf(before))) return;
     found.push({ clause, before });
-  }
+  });
   return found;
 }
+
+// the words right before the verb, after any lead-in: "An early riser, she " is "she"
+const subjectOf = (before: string) => before.replace(BULLET, "").split(/,\s*/).at(-1)!.replace(/^(?:and|but|so|then)\s+/i, "").trim();
 
 /** Lines of loaded memory that claim something is there with nothing saying where; firstLine numbers a later part of the file. */
 export function claimFlags(text: string, firstLine = 1): ClaimFlag[] {
@@ -83,7 +96,7 @@ export function claimFlags(text: string, firstLine = 1): ClaimFlag[] {
       fence = !fence;
       return;
     }
-    if (fence || !HINT.test(line) || /^\s*#/.test(line) || UNCHECKED.test(line)) return;
+    if (fence || !HINT.test(line) || /^\s*#/.test(line)) return;
     for (const { clause } of claimsIn(line)) {
       // a draft folder proves it exists, not that it is public
       const kind = PUBLICISH.test(clause) ? "link" : "where";
@@ -95,41 +108,91 @@ export function claimFlags(text: string, firstLine = 1): ClaimFlag[] {
   return flags;
 }
 
-function facts(text: string): string[] {
+type Unit = { text: string; fact: boolean };
+type Hunk = { removed: string[]; added: string[] };
+
+// every non-blank line; headings and fenced lines anchor the diff but are never facts
+function units(text: string): Unit[] {
   let fence = false;
-  return text.split("\n").flatMap((raw) => {
+  return text.split("\n").flatMap((raw): Unit[] => {
     const line = raw.trim();
-    if (FENCE.test(line)) fence = !fence;
-    if (fence || FENCE.test(line) || !line || line.startsWith("#")) return [];
-    return [line.replace(BULLET, "")];
+    if (!line) return [];
+    if (FENCE.test(line)) {
+      fence = !fence;
+      return [{ text: line, fact: false }];
+    }
+    return fence || line.startsWith("#") ? [{ text: line, fact: false }] : [{ text: line.replace(BULLET, ""), fact: true }];
   });
 }
 
-/** MEMORY.md lines rewritten to say something new: never a line removed, moved, reordered or only trimmed. */
-export function replacedLines(prev: string, next: string): ReplacedLine[] {
-  const before = facts(prev);
-  const after = facts(next);
-  const had = new Set(before);
-  const kept = new Set(after);
-  const added = after.filter((line) => !had.has(line));
-  const removed = before.filter((line) => !kept.has(line));
-  if (!added.length || !removed.length) return [];
-  return removed.filter((line) => !next.includes(line)).flatMap((line) => {
-    const old = content(line);
-    let best: { line: string; score: number } | undefined;
-    for (const candidate of added) {
-      const now = content(candidate);
-      const both = shared(old, now);
-      const score = both / Math.min(old.size, now.size);
-      if (both >= 2 && score >= 0.4 && score > (best?.score ?? 0)) best = { line: candidate, score };
+/** Removed and added facts of each changed stretch, between lines both versions keep in the same order. */
+function hunks(prev: Unit[], next: Unit[]): Hunk[] {
+  let start = 0;
+  while (start < prev.length && start < next.length && prev[start]!.text === next[start]!.text) start++;
+  let end = 0;
+  while (end < prev.length - start && end < next.length - start && prev[prev.length - 1 - end]!.text === next[next.length - 1 - end]!.text) end++;
+  const a = prev.slice(start, prev.length - end);
+  const b = next.slice(start, next.length - end);
+  const width = b.length + 1;
+  const common = new Uint32Array((a.length + 1) * width);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      common[i * width + j] = a[i]!.text === b[j]!.text ? common[(i + 1) * width + j + 1]! + 1 : Math.max(common[(i + 1) * width + j]!, common[i * width + j + 1]!);
     }
-    if (!best) return [];
-    const now = content(best.line);
-    const pointers = content((best.line.match(POINTER) ?? []).join(" "));
-    const gone = [...old].some((word) => !now.has(word));
-    const said = [...now].some((word) => !old.has(word) && !pointers.has(word));
-    return gone && said ? [{ before: line, after: best.line }] : [];
+  }
+  const out: Hunk[] = [];
+  const empty = (): Hunk => ({ removed: [], added: [] });
+  let hunk = empty();
+  const close = () => {
+    if (hunk.removed.length || hunk.added.length) out.push(hunk);
+    hunk = empty();
+  };
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i]!.text === b[j]!.text) {
+      close();
+      i++;
+      j++;
+    } else if (j >= b.length || (i < a.length && common[(i + 1) * width + j]! >= common[i * width + j + 1]!)) {
+      if (a[i]!.fact) hunk.removed.push(a[i]!.text);
+      i++;
+    } else {
+      if (b[j]!.fact) hunk.added.push(b[j]!.text);
+      j++;
+    }
+  }
+  close();
+  return out;
+}
+
+/** MEMORY.md lines rewritten in place to say something new: never a line removed, moved, reordered or only trimmed. */
+export function replacedLines(prev: string, next: string): ReplacedLine[] {
+  const before = units(prev);
+  const after = units(next);
+  const had = new Set(before.map((unit) => unit.text));
+  return hunks(before, after).flatMap(({ removed, added: changed }) => {
+    // an addition under another heading, or a line moved in from elsewhere, is not this line's rewrite
+    const added = changed.filter((line) => !had.has(line));
+    return added.length ? removed.filter((line) => !next.includes(line)).flatMap((line) => rewrite(line, added)) : [];
   });
+}
+
+function rewrite(line: string, added: string[]): ReplacedLine[] {
+  const old = content(line);
+  let best: { line: string; score: number } | undefined;
+  for (const candidate of added) {
+    const now = content(candidate);
+    const both = shared(old, now);
+    const score = both / Math.min(old.size, now.size);
+    if (both >= 2 && score >= 0.4 && score > (best?.score ?? 0)) best = { line: candidate, score };
+  }
+  if (!best) return [];
+  const now = content(best.line);
+  const pointers = content((best.line.match(POINTER) ?? []).join(" "));
+  const gone = [...old].some((word) => !now.has(word));
+  const said = [...now].some((word) => !old.has(word) && !pointers.has(word));
+  return gone && said ? [{ before: line, after: best.line }] : [];
 }
 
 const subjects = (line: string) => claimsIn(line).map(({ before }) => content(before.split(/\s+/).slice(-5).join(" ")));
@@ -170,8 +233,25 @@ export function claimNotice(flags: readonly ClaimFlag[]): string {
   return `[Memory check: ${listed(items)} ${flags.length === 1 ? "says" : "say"} something is there but not where. Keep the line; add where it is and when you checked, or mark it "user says ...; unchecked".]`;
 }
 
+/** Each replaced line with its own copies, 3 copies listed in all, one per line first. */
 export function copiesNotice(copies: readonly StaleCopy[]): string {
   if (!copies.length) return "";
-  const items = copies.map((copy) => `${copy.ref} ("${quote(copy.text)}")`);
-  return `[Memory check: you replaced "${quote(copies[0]!.before)}" in MEMORY.md, but ${listed(items)} may still say the old line. Update it or mark it old, never delete it.]`;
+  const groups = new Map<string, StaleCopy[]>();
+  for (const copy of copies) groups.set(copy.before, [...(groups.get(copy.before) ?? []), copy]);
+  const shown = new Set<StaleCopy>();
+  for (let round = 0; shown.size < Math.min(LISTED, copies.length); round++) {
+    for (const [, rows] of groups) if (rows[round] && shown.size < LISTED) shown.add(rows[round]!);
+  }
+  let unnamed = 0;
+  const parts = [...groups].flatMap(([before, rows]) => {
+    const items = rows.filter((copy) => shown.has(copy)).map((copy) => `${copy.ref} ("${quote(copy.text)}")`);
+    if (!items.length) {
+      unnamed += rows.length;
+      return [];
+    }
+    const more = rows.length - items.length;
+    return [`you replaced "${quote(before)}" in MEMORY.md, but ${listed(more ? [...items, `${more} more`] : items, Infinity)} may still say the old line`];
+  });
+  const rest = unnamed ? `; ${unnamed} more ${unnamed === 1 ? "copy" : "copies"} of other replaced lines may too` : "";
+  return `[Memory check: ${parts.join("; ")}${rest}. Update it or mark it old, never delete it.]`;
 }
