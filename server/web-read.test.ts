@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -1076,5 +1077,66 @@ describe("web_read review follow-ups", () => {
     expect(result.status).toBe("blocked");
     expect(robots).toContain("https://consent.youtube.com/robots.txt");
     expect(requests).not.toContain(consent);
+  });
+});
+
+describe("web_read Hacker News", () => {
+  const recorded = (name: string) => ({ type: "application/json; charset=utf-8", body: readFileSync(new URL(`../test/fixtures/hn/${name}`, import.meta.url)) });
+  const ITEM = "https://news.ycombinator.com/item?id=50683565";
+  const ITEM_API = "https://hn.algolia.com/api/v1/items/50683565";
+  const SEARCH_API = "https://hn.algolia.com/api/v1/search?query=sqlite&tags=story";
+  const hnPage = { html: page("Lua as a Query Language | Hacker News", paras(4, "Thread")) };
+
+  it("reads an HN item through the Algolia API as one compact thread, never fetching news.ycombinator.com", async () => {
+    const { transport, requests, robots } = fake({ [ITEM_API]: recorded("item-50683565.json") });
+    const result = await createWebReader({ transport }).read(ITEM);
+    expect(result).toMatchObject({ status: "ok", route: "hn:item" });
+    expect(requests).toEqual([ITEM_API]);
+    expect(robots).toEqual(["https://hn.algolia.com/robots.txt"]);
+    expect(result.text.startsWith(`${WEB_READ_PAGE_MARK}\n# Lua as a Query Language\nhttps://remy.wang/blog/lua-ql.html\n40 points · by remywang · 2026-11-29 · 11 comments\n`)).toBe(true);
+    expect(result.text).toMatch(/\n- shakna: > Sadly comparisons/);
+    expect(result.text).toMatch(/\n {2}- remywang: Nice! Yes I meant the type is coerced to bool/);
+    expect(result.text).not.toMatch(/<p>|&#x27;|rel="nofollow"/);
+    expect(result.text.length).toBeLessThanOrEqual(TEXT_CAP + 80);
+  });
+
+  it("reads an Algolia search URL and the hn.algolia.com search page as 20 compact hits", async () => {
+    const { transport, requests } = fake({ [SEARCH_API]: recorded("search-sqlite.json") });
+    const reader = createWebReader({ transport });
+    for (const url of [SEARCH_API, "https://hn.algolia.com/?q=sqlite"]) {
+      const result = await reader.read(url);
+      expect(result).toMatchObject({ status: "ok", route: "hn:search" });
+      const hits = result.text.split("\n").filter((line) => /^\d+\. /.test(line));
+      expect(hits).toHaveLength(20);
+      expect(hits[0]).toBe("1. Hosting SQLite databases on GitHub Pages or any static file hoster | 1812 pts, 244 comments, 2021-05-02 | https://news.ycombinator.com/item?id=27016630 | https://phiresky.github.io/blog/2021/hosting-sqlite-databases-on-github-pages/");
+      expect(result.text).not.toMatch(/_highlightResult|<em>/);
+      expect(result.text.length).toBeLessThan(4_200);
+    }
+    expect(requests).toEqual([SEARCH_API, SEARCH_API]);
+  });
+
+  it.each([
+    ["HTTP 500", { status: 500, type: "application/json", body: "{}" }, /step 1 HN API: HTTP 500/],
+    ["bad JSON", { type: "application/json", body: "{not json" }, /step 1 HN API: not JSON/],
+    ["timeout", { error: Object.assign(new Error("slow"), { name: "TimeoutError" }) }, /step 1 HN API: no answer in 10 s/],
+    ["wrong shape", { type: "application/json", body: '{"message":"ObjectID does not exist"}' }, /step 1 HN API: not an HN item/],
+  ] as Array<[string, Fixture, RegExp]>)("an Algolia %s falls back to the plain fetch of the HN page", async (_name, fixture, why) => {
+    const { transport, requests } = fake({ [ITEM_API]: fixture, [ITEM]: hnPage });
+    const result = await createWebReader({ transport }).read(ITEM);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toMatch(why);
+    expect(result.tried[1]).toMatch(/^step 2 fetch: ok/);
+    expect(result.text).toMatch(/Thread paragraph 3/);
+    expect(requests).toEqual([ITEM_API, ITEM]);
+  });
+
+  it("an Algolia 429 pauses algolia.com and falls back to the plain fetch", async () => {
+    const { transport, requests } = fake({ [ITEM_API]: { status: 429 }, [ITEM]: hnPage });
+    const reader = createWebReader({ transport });
+    const result = await reader.read(ITEM);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toMatch(/HTTP 429, algolia\.com paused/);
+    expect(reader.gate.held("hn.algolia.com")).toMatch(/429/);
+    expect(requests).toEqual([ITEM_API, ITEM]);
   });
 });

@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 
 import { markPage, WEB_READ_FIRST_MARK, WEB_READ_OWN_TOOL, WEB_READ_SEARCH_ONLY, WEB_READ_STOP, type WebReadReader, type WebReadResult } from "../shared/web-read.ts";
 import { json, readBody } from "./http-helpers.ts";
+import { hnItemText, hnRoute, hnSearchText, type HnRoute } from "./web-read-hn.ts";
 import { MAX_BODY_BYTES, nodeTransport, refusedTarget, type Hop, type Transport } from "./web-read-net.ts";
 import { parseRobots, robotsAllows, type RobotsRule } from "./web-read-robots.ts";
 import { bodyText, capText, challengeReason, htmlToText, pdfToText } from "./web-read-text.ts";
@@ -287,6 +288,27 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     return { ...fromPage, meta: fromPage.meta || fromApi.meta, tried: [...tried, ...fromPage.tried] };
   }
 
+  /** An HN thread or search read from the Algolia API, or why it failed (then the plain fetch runs). */
+  async function hackerNews(hn: HnRoute, deadline: AbortSignal): Promise<Step | string> {
+    const label = "step 1 HN API";
+    const got = await get(hn.api, label, { robots: true, deadline, site: "algolia.com" });
+    if ("error" in got) return `${label}: ${got.error}`;
+    if (got.hop.status === 429) {
+      gate.pause(got.url.hostname);
+      return `${label}: HTTP 429, algolia.com paused for 10 min, no retry`;
+    }
+    if (got.hop.status !== 200) return `${label}: HTTP ${got.hop.status}`;
+    let data: unknown;
+    try {
+      data = JSON.parse(got.hop.body.toString("utf8"));
+    } catch {
+      return `${label}: not JSON`;
+    }
+    const text = hn.kind === "item" ? hnItemText(data) : hnSearchText(data);
+    if (!text) return `${label}: not an HN ${hn.kind}`;
+    return { ok: true, route: `hn:${hn.kind}`, text, tried: [`${label}: ok, ${text.length.toLocaleString("en-US")} chars`], keep: true };
+  }
+
   async function fetchPage(url: URL, deadline: AbortSignal): Promise<Step> {
     const label = "step 2 fetch";
     const got = await get(url, label, { robots: true, deadline });
@@ -338,6 +360,13 @@ export function createWebReader(deps: WebReaderDeps = {}) {
 
   async function ladder(url: URL): Promise<Step> {
     const deadline = AbortSignal.timeout(deadlineMs);
+    const hn = hnRoute(url, now());
+    if (hn) {
+      const read = await hackerNews(hn, deadline);
+      if (typeof read !== "string") return read;
+      const page = await fetchPage(url, deadline);
+      return { ...page, tried: [read, ...page.tried] };
+    }
     const id = youtubeId(url);
     if (!id) return fetchPage(url, deadline);
     const video = await youtube(id, deadline);
