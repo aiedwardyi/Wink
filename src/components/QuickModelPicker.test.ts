@@ -209,16 +209,15 @@ describe("Quick picker style", () => {
     await act(async () => triggerBtn().click());
 
     expect(quickCard()?.getAttribute("data-flow")).toBeNull();
-    expect(quickCard()?.querySelector(".quick-card-neon")).toBeNull();
+    expect(quickCard()?.querySelector(".quick-thumb-neon")).toBeNull();
 
     await click('[data-quick-effort="xhigh"]');
-    expect(quickCard()?.querySelector('.quick-card-neon[data-flow="xhigh"]')).not.toBeNull();
-    expect(quickCard()?.querySelector(".quick-deck-aurora")).toBeNull();
+    expect(quickCard()?.getAttribute("data-flow")).toBe("xhigh");
+    expect(quickCard()?.querySelector(".quick-thumb-neon")).toBeNull();
     expect(quickCard()?.style.getPropertyValue("--quick-accent")).toBe(modelFamilyAccent("claudeAgent"));
 
     await click('[data-quick-effort="max"]');
-    expect(quickCard()?.querySelector('.quick-card-neon[data-flow="max"]')).not.toBeNull();
-    expect(quickCard()?.querySelector(".quick-deck-aurora")).not.toBeNull();
+    expect(quickCard()?.getAttribute("data-flow")).toBe("max");
     expect(quickCard()?.querySelector(".quick-thumb-neon")).not.toBeNull();
 
     await click('[data-quick-lab="codex"]');
@@ -317,6 +316,72 @@ describe("Quick picker style", () => {
 
     await clickThenPress('[data-quick-effort="low"]', "ArrowRight");
     expect(effort()).toBe("medium");
+  });
+
+  it("names the score column and its source on hover and on a long press", async () => {
+    await mountPicker(atHigh, [claude, codex]);
+    await act(async () => triggerBtn().click());
+    const head = quickCard()!.querySelector<HTMLElement>("[data-quick-score-head]")!;
+    expect(head.textContent).toBe("Intelligence");
+    expect(head.title).toBe("Artificial Analysis Intelligence Index v5.0.1");
+    expect(head.matches("button, [tabindex]")).toBe(true);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => { head.dispatchEvent(new window.PointerEvent("pointerdown", { pointerType: "touch", bubbles: true })); });
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(quickCard()!.querySelector("[data-quick-score-tip]")).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(150); });
+    expect(quickCard()!.querySelector("[data-quick-score-tip]")?.textContent).toBe("Artificial Analysis Intelligence Index v5.0.1");
+    await act(async () => { vi.advanceTimersByTime(2400); });
+    expect(quickCard()!.querySelector("[data-quick-score-tip]")).toBeNull();
+    vi.useRealTimers();
+  });
+
+  it("lays the score header on the rows' own columns so it ends where the scores end", async () => {
+    await mountPicker(atHigh, [claude, codex]);
+    await act(async () => triggerBtn().click());
+    const head = quickCard()!.querySelector(".quick-models-head")!;
+    const row = quickCard()!.querySelector(".quick-model-row")!;
+    const cells = (el: Element) => [...el.children].filter((child) => child.getAttribute("role") !== "tooltip");
+    const metaCells = (el: Element) => [...el.querySelector(".quick-model-meta")!.children].map((child) => child.classList[0]);
+    expect(cells(head)).toHaveLength(cells(row).length);
+    expect(cells(head).slice(1).map((child) => child.className)).toEqual(cells(row).slice(1).map((child) => child.className));
+    expect(metaCells(head)).toEqual(metaCells(row));
+    expect(head.querySelector(".quick-model-meta > .quick-model-score")?.hasAttribute("data-quick-score-head")).toBe(true);
+    const sheet = readFileSync(join(here, "QuickModelPicker.css"), "utf8");
+    const shared = sheet.match(/^\.quick-models-head, \.quick-model-row \{([^}]*)\}/m)?.[1] ?? "";
+    for (const prop of ["display: grid", "grid-template-columns", "gap", "padding", "border"]) expect(shared).toContain(prop);
+    for (const rule of sheet.matchAll(/^(\.quick-models-head|\.quick-model-row) \{([^}]*)\}/gm)) {
+      expect(rule[2]).not.toMatch(/\b(display|grid-template-columns|gap|padding|border):/);
+    }
+  });
+
+  it.each([
+    ["claude", ["low", "medium", "high", "xhigh", "max"]],
+    ["muse", ["minimal", "low", "medium", "high", "xhigh", "max"]],
+    ["grok", ["low", "medium", "high"]],
+  ] as const)("steps effort heat up at every %s level to full at the top", async (id, levels) => {
+    const engine = makeInstance(id, `${id}Agent`, [{ id: `${id}-1`, label: id }], [...levels]);
+    await mountPicker({ instanceId: id, model: `${id}-1`, effort: levels[0], mode: "pinned" }, [engine]);
+    await act(async () => triggerBtn().click());
+    expect([...quickCard()!.querySelectorAll("[data-quick-effort]")].map((el) => el.getAttribute("data-quick-effort"))).toEqual(levels);
+    const heats: number[] = [];
+    for (const level of levels) {
+      await click(`[data-quick-effort="${level}"]`);
+      heats.push(Number(quickCard()!.style.getPropertyValue("--effort-heat")));
+      expect(quickCard()!.querySelector(".quick-card-neon")).not.toBeNull();
+      expect(quickCard()!.querySelector(".quick-deck-aurora")).not.toBeNull();
+    }
+    heats.forEach((heat, i) => expect(heat).toBeGreaterThan(i ? heats[i - 1]! : 0));
+    expect(heats.at(-1)).toBe(1);
+    const sheet = readFileSync(join(here, "QuickModelPicker.css"), "utf8");
+    for (const layer of ["quick-card", "quick-head-glow", "quick-card-neon", "quick-deck-aurora", "quick-effort-deck", "quick-effort-track", "quick-thumb-body"]) {
+      expect(sheet).toMatch(new RegExp(`\\.${layer} \\{[^}]*var\\(--effort-heat`));
+    }
+    for (const box of ["quick-card", "quick-effort-deck"]) {
+      expect(sheet, `.${box}: its glow layers overflow it; clip keeps a focus or click from scrolling it`).toMatch(new RegExp(`\\.${box} \\{[^}]*overflow: clip`));
+    }
+    expect(sheet, "Extra High must not jump: drive the layer from --effort-heat instead of a data-flow=\"xhigh\" rule").not.toMatch(/data-flow="xhigh"/);
   });
 
   it.each(["dial", "list", "chart"] as const)("leaves the %s header button as it is today at Max", async (view) => {
