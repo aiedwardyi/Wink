@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { claimFlags, replacedLines, staleCopies } from "./memory-claims.ts";
+import { claimFlags, copiesNotice, replacedLines, staleCopies } from "./memory-claims.ts";
 
 const row = (ref: string, text: string) => ({ ref, source: ref.slice(0, ref.lastIndexOf(":")), text });
 
@@ -57,6 +57,13 @@ describe("replacedLines", () => {
     expect(replacedLines(`${old}\n- other note here\n`, `- other note here\n${old}\n`)).toEqual([]);
     expect(replacedLines(`${old}\n`, `- Proof notes: ${old.slice(2)} Board 336 is next.\n`)).toEqual([]);
     expect(replacedLines(`${old}\n`, "- PROOF PAGE: public eval page exists.\n")).toEqual([]);
+  });
+});
+
+describe("copiesNotice", () => {
+  it("lists 3 copies and counts the rest", () => {
+    const copies = ["a", "b", "c", "d", "e"].map((name) => ({ ref: `memory/${name}.md:1`, text: "Public eval page exists.", before: "Public eval page exists." }));
+    expect(copiesNotice(copies)).toContain("memory/c.md:1 (\"Public eval page exists.\") and 2 more may still say the old line");
   });
 });
 

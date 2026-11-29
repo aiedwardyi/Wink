@@ -57,7 +57,6 @@ const SCAN_POSTINGS = 2_000;
 const BACKUP = /^(?:MEMORY-(?:pre|full)-|pre-drift-fix-)|-history/i;
 // history kept on purpose is never a stale copy
 const HISTORY = /(?:^|[/-])(?:archive|archived|history|backup)(?:[/.-]|$)/i;
-const MAX_COPIES = 3;
 const DEADLINE_EVERY = 256;
 
 const STOP = new Set("a an and are as at be but by can could did do does for from had has have how i if in into is it its me my no not of on or our should so than that the their them then there these they this to too us was we were what when where which who why will with would you your ok okay yes yeah please thanks thank hey hi just let lets go some".split(" "));
@@ -718,7 +717,7 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
       if (!index) return [];
       const copySource = (source: string) => source.startsWith("memory/") && source !== DREAMED_FILE && source !== IMPORT_SOURCE && !HISTORY.test(source);
       const found = replaced.flatMap((line) => staleCopies(index.hits(index.terms(line.before)).filter((hit) => copySource(hit.source)), line));
-      return found.filter((copy, at) => found.findIndex((other) => other.ref === copy.ref) === at).slice(0, MAX_COPIES);
+      return found.filter((copy, at) => found.findIndex((other) => other.ref === copy.ref) === at);
     },
   };
 }
