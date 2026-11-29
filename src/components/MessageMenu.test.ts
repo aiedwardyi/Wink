@@ -120,6 +120,10 @@ function transcriptScroll(host: HTMLElement) {
       expect(el.scrollTop).toBe(300);
       notify();
     }),
+    held: () => act(async () => {
+      resizeTranscript!([], {} as ResizeObserver);
+      expect(el.scrollTop).toBe(0);
+    }),
     user: () => act(async () => { el.scrollTop = 250; notify(); }),
   };
 }
@@ -794,13 +798,13 @@ describe("message menu on touch", () => {
     for (const button of menu.querySelectorAll("button")) expect(button.className).toMatch(/\b(size-10|min-h-10)\b/);
   });
 
-  it("keeps a phone hold through bottom follow", async () => {
+  it("keeps a phone hold still through a growing reply", async () => {
     const host = await mountChat(bot([botMsg("b1", "hello")]));
     const scroll = transcriptScroll(host);
     stubTouchScreen();
     const el = content(host, "b1");
     await touch("touchstart", el, [[100, 120]]);
-    await scroll.follow();
+    await scroll.held();
     await wait(500);
     expect(messageMenu()).not.toBeNull();
     await touch("touchend", el);
