@@ -763,7 +763,8 @@ interface PassLog {
   replaced?: number;
   tweaks?: number;
   ms: number;
-  result: "saved" | "none" | "busy" | "too-large" | "conflict" | "error";
+  output?: number;
+  result: "saved" | "none" | "busy" | "too-large" | "conflict" | "error" | "unparsed";
 }
 
 interface Batch {
@@ -800,6 +801,8 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
   const running = new Map<string, { botId: string; done: Promise<void>; controller: AbortController }>();
   // a pass asked for while one runs: the running one read its rows first
   const again = new Set<string>();
+  // the batch last asked again after a failed reply, so the same rows are never asked a third time
+  const retried = new Map<string, string>();
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let warned = false;
   let disposed = false;
@@ -872,6 +875,13 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     }, IDLE_MS);
     timer.unref?.();
     timers.set(threadId, timer);
+  };
+
+  const retryOnce = (botId: string, threadId: string, ids: string[]) => {
+    const batch = ids.join(" ");
+    if (retried.get(threadId) === batch) return;
+    retried.set(threadId, batch);
+    arm(botId, threadId);
   };
 
   const enqueue = (botId: string, threadId: string) => {
@@ -1178,7 +1188,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         return warnOnce("engine CLI missing or signed out");
       }
       log({ botId, threadId, lines: lines.length, ms: now() - started, result: "error" });
-      return;
+      return retryOnce(botId, threadId, ids);
     } finally {
       if (trace && !request) trace.request("helper:unknown", undefined);
       endPass?.();
@@ -1187,7 +1197,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     // switched off mid-pass: write nothing, and the dropped ids stay dropped
     if (disposed || signal.aborted || !deps.enabled(botId)) return;
     const facts = parseFacts(output);
-    if (facts === null) return;
+    if (facts === null) {
+      log({ botId, threadId, lines: lines.length, ms: now() - started, output: output.length, result: "unparsed" });
+      return retryOnce(botId, threadId, ids);
+    }
+    retried.delete(threadId);
     land(botId, threadId, { ids, owes, facts, source: lines }, memory, raw, now() - started);
   };
 
