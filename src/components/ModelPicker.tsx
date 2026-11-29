@@ -1,4 +1,4 @@
-import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Atom, BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Hexagon, Leaf, MoonStar, Mountain, Orbit, Sparkle, Sparkles, Sun, X } from "lucide-react";
 import { shownModelSelection, useStore, type Bot, type ModelSelection } from "@/state/store";
@@ -71,7 +71,9 @@ export function ModelPickerControl({
   const draft = withPickerEffort(state.instances.find((instance) => instance.instanceId === draftSelection.instanceId), draftSelection);
   const [customOpen, setCustomOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
-  const strip = usePresence(open && styleOpen);
+  // A look pick recolors everything under the strip, so it leaves at once instead of fading out in the new look.
+  const strip = usePresence(open && styleOpen && picked);
+  const stripShown = strip.mounted && strip.value === picked;
   useBackLayer(open && customOpen, () => setCustomOpen(false));
   const [query, setQuery] = useState("");
   const dialFits = useModelDialFits(dial);
@@ -237,11 +239,22 @@ export function ModelPickerControl({
   };
   // The shown view takes focus back, so its keys and Enter work again.
   const refocus = () => dialogRef.current?.focus();
+  const stripFromRef = useRef<HTMLElement | null>(null);
+  const openStrip = () => {
+    const from = document.activeElement;
+    stripFromRef.current = from instanceof HTMLElement && !from.closest("[data-picker-style-button]") ? from : null;
+    setStyleOpen(true);
+  };
   const closeStrip = () => {
     setStyleOpen(false);
     if (document.activeElement?.closest("[data-picker-style-strip]")) refocus();
   };
-  const styleButton = dial ? <PickerStyleButton shown={shown} open={styleOpen} onToggle={() => styleOpen ? closeStrip() : setStyleOpen(true)} /> : null;
+  const toggleStrip = () => (styleOpen ? closeStrip() : openStrip());
+  // The view sits inert under the strip, so its focus can only come back once the strip is closed.
+  useLayoutEffect(() => {
+    if (!styleOpen && document.activeElement === dialogRef.current) stripFromRef.current?.focus({ preventScroll: true });
+  }, [styleOpen]);
+  const styleButton = dial ? <PickerStyleButton shown={shown} open={styleOpen} onToggle={toggleStrip} /> : null;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -437,8 +450,7 @@ export function ModelPickerControl({
           if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyT") {
             event.preventDefault();
             if (event.repeat) return;
-            if (styleOpen) closeStrip();
-            else setStyleOpen(true);
+            toggleStrip();
             return;
           }
           if ((dialView || chartView) && dialRef.current?.key(event)) return;
@@ -481,8 +493,9 @@ export function ModelPickerControl({
         <header className="model-cross-header">
           <h2 className="sr-only">{t("model.choose")}</h2>
           {styleButton}
-          <button data-picker-action type="button" onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
+          <button data-picker-action type="button" className={cn(styleOpen && "invisible")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
+        <div className={cn("contents", styleOpen && "invisible")} inert={styleOpen}>
         {dialView ? <ModelDial rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
@@ -580,7 +593,8 @@ export function ModelPickerControl({
           <button data-picker-action type="button" className="model-cross-binding" onClick={close}><kbd>Esc</kbd>{t("createBot.cancel")}</button>
         </footer>
         </>}
-        {strip.mounted && <PickerStyleStrip closing={strip.closing} shown={shown} styles={styles} picked={picked} skin={skin} onStyle={chooseStyle} onLook={savePickerLook} onDone={closeStrip} />}
+        </div>
+        {stripShown && <PickerStyleStrip closing={strip.closing} shown={shown} styles={styles} picked={picked} skin={skin} onStyle={chooseStyle} onLook={savePickerLook} onDone={closeStrip} />}
       </div>
     </div>
   );
@@ -610,14 +624,14 @@ export function ModelPickerControl({
               triggerRef={triggerRef}
               styleButtonRef={quickStyleBtnRef}
               styleOpen={styleOpen}
-              onToggleStyle={() => (styleOpen ? closeStrip() : setStyleOpen(true))}
+              onToggleStyle={toggleStrip}
               onCloseStyle={closeStrip}
               onClose={closeQuick}
               onCommit={commitQuick}
               refreshInstances={refreshInstances}
               selection={resolvedSelection}
             />
-            {strip.mounted && (
+            {stripShown && (
               <div
                 className="picker-style-host"
                 data-skin={pickerLookSkin(skin, look)}

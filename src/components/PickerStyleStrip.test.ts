@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
+import { savePickerLook } from "@/lib/picker-look";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { Bot, InstanceInfo } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
@@ -107,6 +108,40 @@ describe("Picker style strip", () => {
     expect(picker()).toBeNull();
   });
 
+  it.each(["dial", "list", "chart", "quick"])("%s hides in place under the open strip, all but its frame and Style button", async (view) => {
+    await mount(view);
+    for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage, [data-quick-model]"); i++) await wait(5);
+    const content = picker()!;
+    const live = () => [...content.querySelectorAll("*")]
+      .filter((el) => (el.matches("button, input, [tabindex]") || (el.children.length === 0 && el.textContent!.trim())) && !el.closest("[inert], [data-picker-style-strip], [data-picker-style-button], .sr-only"));
+    expect(live().length).toBeGreaterThan(3);
+    await altT();
+    expect(live()).toEqual([]);
+    expect([...content.querySelectorAll("[inert]")].every((el) => el.classList.contains("invisible"))).toBe(true);
+    expect(document.querySelector("[data-picker-style-button]")?.closest("[inert]")).toBeNull();
+    await press("Escape");
+    await wait(PRESENCE_EXIT_MS + 40);
+    expect(live().length).toBeGreaterThan(3);
+    expect(content.querySelector("[inert], .invisible")).toBeNull();
+  });
+
+  it.each(["list", "quick"])("%s comes back as it was when the strip closes without a pick", async (view) => {
+    await mount(view);
+    const cell = () => document.querySelector<HTMLElement>(view === "list" ? '[data-model-cell][aria-pressed="true"]' : "[data-quick-model][aria-checked='true']")!;
+    const state = () => [...document.querySelectorAll("[aria-pressed='true'], [aria-checked='true']")].filter((el) => !el.closest("[data-picker-style-strip]")).map((el) => el.textContent).join("|");
+    const before = state();
+    for (const close of [() => altT(), () => press("Escape"), () => act(async () => { (view === "list" ? backdrop() : document.body).dispatchEvent(new MouseEvent(view === "list" ? "mousedown" : "pointerdown", { bubbles: true })); }), () => tap("[data-picker-style-button]")]) {
+      cell().focus();
+      const focused = document.activeElement;
+      expect(focused).toBe(cell());
+      await altT();
+      expect(strip()).not.toBeNull();
+      await close();
+      await wait(PRESENCE_EXIT_MS + 40);
+      expect([strip(), picker()?.querySelector("[inert]") ?? null, document.activeElement === focused, state()]).toEqual([null, null, true, before]);
+    }
+  });
+
   it("opens the strip with Alt+T from the local-model search box", async () => {
     await mount("list");
     await tap('button[aria-expanded="false"]:not([data-picker-style-button])');
@@ -139,6 +174,7 @@ describe("Picker style strip", () => {
     expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
     expect(backdrop().hasAttribute("data-light")).toBe(false);
     await tap('[data-picker-look="light"]');
+    await altT();
     expect(looks()).toEqual(["Auto", "Dark", "Light*", "Atelier"]);
     expect([backdrop().hasAttribute("data-light"), localStorage.getItem("omb-model-picker-look")]).toEqual([true, "light"]);
     await act(async () => root.unmount());
@@ -146,6 +182,7 @@ describe("Picker style strip", () => {
     expect(backdrop().hasAttribute("data-light")).toBe(true);
     await altT();
     await tap('[data-picker-look="theme"]');
+    await altT();
     expect(looks()).toEqual(["Auto*", "Dark", "Light", "Atelier"]);
     expect([backdrop().hasAttribute("data-light"), localStorage.getItem("omb-model-picker-look")]).toEqual([false, null]);
   });
@@ -155,8 +192,10 @@ describe("Picker style strip", () => {
     await altT();
     await tap(tile);
     expect([shown(), localStorage.getItem("omb-model-picker-view"), localStorage.getItem("omb-model-picker-look")].join()).toBe(tile.includes("list") ? "list,list," : "dial,dial,light");
-    await closesWithFade();
+    if (tile.includes("list")) await closesWithFade();
+    expect(strip()).toBeNull();
     expect(document.activeElement?.closest("[data-model-picker-content]")).not.toBeNull();
+    expect(picker()!.querySelector("[inert]")).toBeNull();
   });
 
   it("leaves Enter and Space native on a focused tile, and its click closes the strip", async () => {
@@ -168,6 +207,18 @@ describe("Picker style strip", () => {
     for (const key of ["Enter", " "]) expect((await press(key, {}, tile)).defaultPrevented).toBe(false);
     await act(async () => tile.click());
     expect(localStorage.getItem("omb-model-picker-look")).toBe("atelier");
+    expect(strip()).toBeNull();
+  });
+
+  it.each(["dial", "quick"])("%s takes a look pick at once, never fading the strip out in the new look", async (view) => {
+    savePickerLook("dark");
+    await mount(view);
+    await altT();
+    expect(picker()!.closest("[data-light]")).toBeNull();
+    await tap('[data-picker-look="light"]');
+    expect([strip(), picker()!.closest("[data-light]") !== null]).toEqual([null, true]);
+    await altT();
+    await tap('[data-picker-look="light"]');
     await closesWithFade();
   });
 
