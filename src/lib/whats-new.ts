@@ -17,6 +17,7 @@ import forumFirstClip from "@/assets/whats-new/1.0.287-forum.webp";
 import paneClip from "@/assets/whats-new/1.0.302-pane.mp4";
 import quickClip from "@/assets/whats-new/1.0.303-quick.mp4";
 import quickMotionClip from "@/assets/whats-new/1.0.304-quick.mp4";
+import terminalClip from "@/assets/whats-new/1.0.312-terminal.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -24,7 +25,7 @@ import type { SkinId } from "./skins";
 type Copy = Record<LocaleId, string>;
 
 /** What Show me opens in this chat. */
-export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | { skins: SkinId[] };
+export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | "terminal" | { skins: SkinId[] };
 
 /** Every tile after 1.0.278 is a moving clip plus a Show me that opens the feature; whats-new.test.ts enforces it. `how` and `still` only keep older tiles as they shipped. */
 export type WhatsNewTile = { clip: string; lightClip?: string; still?: true; title: Copy; line: Copy } & ({ show: WhatsNewTarget } | { how: Copy });
@@ -223,7 +224,18 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   "1.0.309": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
   "1.0.310": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
   "1.0.311": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
-  "1.0.312": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.312": {
+    title: { en: "New in Wink 1.0.312", ko: "Wink 1.0.312 새 기능" },
+    tiles: [
+      {
+        clip: terminalClip,
+        title: { en: "Terminal in the side pane", ko: "사이드 패널 터미널" },
+        line: { en: "Open a terminal as a side-pane tab. It keeps the same shell when you switch tabs or chats.", ko: "터미널을 사이드 패널 탭으로 열어요. 탭이나 대화를 바꿔도 같은 셸이 그대로 있어요." },
+        show: "terminal",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */
