@@ -102,7 +102,7 @@ describe("held task resume card", () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
     const f = await mount();
     await pull(f.host.querySelector('[role="status"]')!, 200);
-    await new Promise((done) => setTimeout(done, 300));
+    expect(f.host.querySelector("[data-dock-card]")!.hasAttribute("data-sheet-moving")).toBe(false);
     expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith(`/tasks/${bot.threadId}/recovery`))).toEqual([]);
     expect(f.host.querySelector<HTMLElement>("[data-dock-card]")!.style.translate).toBe("");
     expect(f.host.querySelector('[role="status"]')).not.toBeNull();
