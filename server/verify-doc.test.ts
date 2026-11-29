@@ -6,8 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { VerifyCardData } from "../shared/live-verify.ts";
-import { DATA_DIR } from "./config.ts";
 import type { Message } from "./store.ts";
+import { triesPath } from "./tries.ts";
 import { createVerifyDoc, type DocStart } from "./verify-doc.ts";
 import { readReplay } from "./verify-replay.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
@@ -31,7 +31,7 @@ const write = (edits: Record<number, string>) => writeFile(join(root, "script.md
 const fixEnded = () => doc.ended({ threadId: "thread", docFix: doc.fixTurn("bot", "thread", fix.mock.calls.at(-1)![2]) });
 const cards = () => messages.filter(message => message.verify).map(message => message.verify as VerifyCardData);
 const tries = () => {
-  const path = join(DATA_DIR, "workspaces", "bot", "tries.ndjson");
+  const path = triesPath("bot");
   return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.files[0] === join(root, "script.md")) : [];
 };
 const done = () => vi.waitFor(() => expect(cards().at(-1)?.status).toBe("completed"), { timeout: 5_000 });

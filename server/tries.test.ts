@@ -1,18 +1,21 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { removeTestData } from "./testing/test-home.ts";
-import { createTries, triesPath, type TryEnd } from "./tries.ts";
+import { createTries, triesPath, VERIFY_TRIES_DIR, type TryEnd } from "./tries.ts";
 import { workspaceDir } from "./workspace.ts";
 
 const end = (runId: string, extra: Partial<TryEnd> = {}): TryEnd => ({ bot: "bot-1", chat: "thread-1", runId, episode: "episode-1", status: "completed", problems: 0, files: ["site/index.html"], ...extra });
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", windowsHide: true });
 const rows = () => existsSync(triesPath("bot-1")) ? readFileSync(triesPath("bot-1"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
 
-beforeEach(() => removeTestData(workspaceDir("bot-1")));
+beforeEach(() => {
+  removeTestData(workspaceDir("bot-1"));
+  removeTestData(VERIFY_TRIES_DIR);
+});
 
 it("saves one row for a run that finishes twice", async () => {
   const record = createTries();
@@ -48,6 +51,12 @@ it("returns before touching the disk, so the check never waits on it", async () 
   expect(rows()).toEqual([{ ts: expect.any(String), bot: "bot-1", chat: "thread-1", runId: "run-1", episode: "episode-1", try: 1, expected: 0, got: 0, fixed: false, status: "completed", files: ["site/index.html"] }]);
 });
 
+it("saves outside the bot's folder, so a check ending after trash makes no folder there", async () => {
+  await createTries()(end("run-1"));
+  expect(rows()).toHaveLength(1);
+  expect(existsSync(workspaceDir("bot-1"))).toBe(false);
+});
+
 it("logs a failed write and never throws", async () => {
   mkdirSync(triesPath("bot-1"), { recursive: true });
   const log = vi.fn();
@@ -69,6 +78,23 @@ it("records the worktree HEAD when the checked folder is in git", async () => {
     await createTries()(end("run-2", { repo: join(tree, "site") }));
     await createTries()(end("run-3", { repo: join(tmpdir(), "wink-tries-missing") }));
     expect(rows().map(row => row.sha)).toEqual([head, head, undefined]);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+it("keeps a HEAD only when it reads as a commit id", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "wink-tries-"));
+  try {
+    const dot = join(repo, ".git");
+    mkdirSync(join(dot, "refs", "heads"), { recursive: true });
+    writeFileSync(join(repo, "secret.txt"), "private line\n");
+    writeFileSync(join(dot, "refs", "heads", "main"), "ref: refs/heads/other\n");
+    for (const [i, text] of ["not a sha\n", "ref: ../secret.txt\n", "ref: refs/heads/main\n", `${"a".repeat(40)}\n`].entries()) {
+      writeFileSync(join(dot, "HEAD"), text);
+      await createTries()(end(`run-${i}`, { repo }));
+    }
+    expect(rows().map(row => row.sha)).toEqual([undefined, undefined, undefined, "a".repeat(40)]);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

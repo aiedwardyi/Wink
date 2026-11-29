@@ -1,11 +1,12 @@
-// Live Verify tries: one "expected -> got" row per finished check, appended to the bot's own folder, never to its notes.
+// Live Verify tries: one "expected -> got" row per finished check, kept in the data folder, never in a bot's folder or notes.
 import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 import type { VerifyCardStatus, VerifyErrorCode } from "../shared/live-verify.ts";
-import { workspaceDir } from "./workspace.ts";
+import { DATA_DIR } from "./config.ts";
 
-export const TRIES_FILE = "tries.ndjson";
+// Not in the bot's folder: Live Verify refuses a site folder that holds any other file.
+export const VERIFY_TRIES_DIR = join(DATA_DIR, "verify-tries");
 const KEPT = 500;
 
 export type TryStatus = "completed" | "blocked" | "timeout" | "cancelled";
@@ -15,7 +16,8 @@ export interface TryEnd { bot: string; chat: string; runId: string; episode: str
 
 const writes = new Map<string, Promise<void>>();
 
-export const triesPath = (botId: string) => join(workspaceDir(botId), TRIES_FILE);
+export const triesPath = (botId: string) => join(VERIFY_TRIES_DIR, `${botId}.ndjson`);
+const hex = (text: string | undefined) => text && /^[0-9a-f]{40,64}$/.test(text) ? text : undefined;
 
 // Read from .git, not by running git: a child process would hold the checked folder open on Windows.
 async function head(dir: string): Promise<string | undefined> {
@@ -24,10 +26,10 @@ async function head(dir: string): Promise<string | undefined> {
     if (info) {
       const git = info.isFile() ? resolve(at, (await readFile(dot, "utf8")).replace(/^gitdir:\s*/, "").trim()) : dot;
       const ref = (await readFile(join(git, "HEAD"), "utf8")).trim();
-      if (!ref.startsWith("ref: ")) return /^[0-9a-f]{40,64}$/.test(ref) ? ref : undefined;
+      if (!ref.startsWith("ref: ")) return hex(ref);
       const common = resolve(git, (await readFile(join(git, "commondir"), "utf8").catch(() => ".")).trim()), name = ref.slice(5);
       const loose = (await readFile(join(common, name), "utf8").catch(() => "")).trim();
-      return loose || (await readFile(join(common, "packed-refs"), "utf8").catch(() => "")).split("\n").find(line => line.trimEnd().endsWith(` ${name}`))?.split(" ")[0];
+      return hex(loose || (await readFile(join(common, "packed-refs"), "utf8").catch(() => "")).split("\n").find(line => line.trimEnd().endsWith(` ${name}`))?.split(" ")[0]);
     }
     if (dirname(at) === at) return undefined;
   }

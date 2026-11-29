@@ -16,6 +16,7 @@ import { paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { hasLocalUndeliveredPaneNote, isWakeNote } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
+import { triesPath } from "./tries.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { createVerifySite, type VerifyBridge } from "./verify-site.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -771,7 +772,7 @@ describe("verify_site replies", () => {
 describe("verify_site tries", () => {
   beforeEach(() => store.patchBot(botId, { autoApprove: true }));
   const folder = () => join(DATA_DIR, "workspaces", botId);
-  const rows = () => existsSync(join(folder(), "tries.ndjson")) ? readFileSync(join(folder(), "tries.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const rows = () => existsSync(triesPath(botId)) ? readFileSync(triesPath(botId), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
   const dead = { checker: "LINKS", tile: "desktop", rule: "missing target", where: "a#x", measured: "#x has no target" } as const;
 
   it("saves a failing check and its clean re-run as two linked tries, and never writes notes", async () => {
@@ -789,8 +790,22 @@ describe("verify_site tries", () => {
     expect(Number.isNaN(Date.parse(first.ts))).toBe(false);
     expect(readFileSync(join(folder(), "MEMORY.md"), "utf8")).toBe("# Memory\n\n- keep this\n");
     expect(readFileSync(join(folder(), "memory", "topic.md"), "utf8")).toBe("topic\n");
-    expect(readdirSync(folder()).sort()).toEqual(["MEMORY.md", "memory", "tries.ndjson"]);
+    expect(readdirSync(folder()).sort()).toEqual(["MEMORY.md", "memory"]);
     expect(readdirSync(join(folder(), "memory"))).toEqual(["topic.md"]);
+  });
+
+  it("re-checks a site built in the bot's own folder and shows it fixed", async () => {
+    work = folder();
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, "index.html"), "<!doctype html><h1>Hi</h1>");
+    bridge!.states = finalStates(result([dead, { ...dead, where: "a#y" }]));
+    expect((await tool({ entry: "index.html" })).body).toMatchObject({ status: "completed" });
+    await until(() => rows().length === 1);
+    bridge!.states = finalStates(result());
+    expect((await tool({ entry: "index.html" })).body).toMatchObject({ status: "completed" });
+    expect(card()).toMatchObject({ issueTotal: 0, fixed: 2 });
+    const [first, second] = await until(() => rows().length === 2 && rows());
+    expect(second).toMatchObject({ episode: first.episode, try: 2, got: 0, fixed: true });
   });
 
   it("saves a check that could not finish as no reading, never as zero problems", async () => {
@@ -809,7 +824,7 @@ describe("verify_site tries", () => {
   });
 
   it("keeps the check and its card when a try cannot be saved", async () => {
-    mkdirSync(join(folder(), "tries.ndjson"), { recursive: true });
+    mkdirSync(triesPath(botId), { recursive: true });
     const logged = vi.spyOn(console, "log").mockImplementation(() => {});
     bridge!.states = finalStates(result([dead]));
     expect((await tool({ entry: "site" })).body).toMatchObject({ status: "completed" });
