@@ -5,8 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { useI18n } from "@/lib/i18n";
+import { PANE_WIDTH_KEY, usePaneWidth } from "@/lib/pane-width";
 import { closeShow, paneTabs, showCheck, showMap, showMedia, showTimeline, showWorkers, usePaneTabs, type PaneTool } from "@/lib/show-pane";
-import { PANE_WIDTH_KEY, PaneEdge, PaneTabs, PaneToolMenu, TOOL_ICON, TOOL_LABEL, usePaneWidth, type TabView } from "./PaneTabs";
+import { PaneEdge } from "./PaneEdge";
+import { PaneTabs, PaneToolMenu, TOOL_ICON, TOOL_LABEL, type TabView } from "./PaneTabs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,6 +26,12 @@ function Edge() {
   const pane = useRef<HTMLElement>(null);
   const [width, setWidth] = usePaneWidth();
   return createElement("aside", { ref: pane, style: { "--pane-width": width ? `${width}px` : undefined } as CSSProperties }, createElement(PaneEdge, { pane, width, onWidth: setWidth }));
+}
+
+function Dock({ edge }: { edge: boolean }) {
+  const pane = useRef<HTMLElement>(null);
+  const [width, setWidth] = usePaneWidth();
+  return createElement("aside", { ref: pane, style: { "--pane-width": width ? `${width}px` : undefined } as CSSProperties }, edge && createElement(PaneEdge, { pane, width, onWidth: setWidth }));
 }
 
 const tabs = () => [...host.querySelectorAll<HTMLElement>("[data-pane-tab]")];
@@ -156,6 +164,43 @@ it("Esc cancels an edge resize, the arrow keys step the width and a double-click
   expect([width(), localStorage.getItem(PANE_WIDTH_KEY)]).toEqual(["520px", "520"]);
   await act(async () => { edge.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   expect([width(), localStorage.getItem(PANE_WIDTH_KEY)]).toEqual(["", null]);
+});
+
+it("shows one resize on every pane that shares the width", async () => {
+  vi.stubGlobal("innerWidth", 1440);
+  localStorage.setItem(PANE_WIDTH_KEY, "520");
+  await act(async () => root.render(createElement("div", null, createElement(Edge), createElement(Edge))));
+  const [first, second] = host.querySelectorAll("aside");
+  first.getBoundingClientRect = () => ({ width: 520 }) as DOMRect;
+  await press(first.querySelector("[data-pane-edge]")!, "ArrowLeft");
+  expect([first, second].map((aside) => aside.style.getPropertyValue("--pane-width"))).toEqual(["544px", "544px"]);
+});
+
+it("an edge that goes away mid-drag leaves the pane at its latest width", async () => {
+  vi.stubGlobal("innerWidth", 1440);
+  localStorage.setItem(PANE_WIDTH_KEY, "520");
+  await act(async () => root.render(createElement(Dock, { edge: true })));
+  const aside = host.querySelector("aside")!;
+  const width = () => aside.style.getPropertyValue("--pane-width");
+  aside.getBoundingClientRect = () => ({ width: parseFloat(width()) || 500 }) as DOMRect;
+  await press(host.querySelector("[data-pane-edge]")!, "ArrowLeft");
+  await point(host.querySelector("[data-pane-edge]")!, "pointerdown", 1000);
+  await point(host.querySelector("[data-pane-edge]")!, "pointermove", 900);
+  await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+  expect(width()).toBe("644px");
+  await act(async () => root.render(createElement(Dock, { edge: false })));
+  expect(width()).toBe("544px");
+});
+
+it("keeps a resize when the width cannot be saved", async () => {
+  vi.stubGlobal("innerWidth", 1440);
+  localStorage.setItem(PANE_WIDTH_KEY, "520");
+  vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new Error("quota"); });
+  await act(async () => root.render(createElement("div", null, createElement(Edge), createElement(Edge))));
+  const [first, second] = host.querySelectorAll("aside");
+  first.getBoundingClientRect = () => ({ width: 520 }) as DOMRect;
+  await press(first.querySelector("[data-pane-edge]")!, "ArrowLeft");
+  expect([first, second].map((aside) => aside.style.getPropertyValue("--pane-width"))).toEqual(["544px", "544px"]);
 });
 
 it("opens the + menu above the phone sheet", async () => {

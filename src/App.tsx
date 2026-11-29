@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Loader2, Menu } from "lucide-react";
 import {
   StoreProvider,
@@ -43,6 +43,7 @@ import { canWatch, closePane, followChat, openPaneTool, useVerifyWatch, verifyCa
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { hopTab, PANE_KEY, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { paneRoom, usePaneWidth } from "@/lib/pane-width";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
 import { buildTerminalNotification, showNotification, type NotificationTarget } from "@/lib/notify";
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -82,6 +83,7 @@ const CommandPalette = lazyView(() => import("@/components/CommandPalette").then
 const CreateBotSheet = lazyView(() => import("@/components/CreateBotSheet").then((m) => ({ default: m.CreateBotSheet })));
 const ShowPane = lazyView(() => import("@/components/ShowPane").then((m) => ({ default: m.ShowPane })));
 const TerminalWorkspace = lazyView(() => import("@/components/TerminalWorkspace").then((m) => ({ default: m.TerminalWorkspace })));
+const PaneEdge = lazyView(() => import("@/components/PaneEdge").then((m) => ({ default: m.PaneEdge })));
 const RemoteTerminalView = lazyView(() => import("@/components/RemoteTerminalView").then((m) => ({ default: m.RemoteTerminalView })));
 
 function BootFallback({
@@ -208,7 +210,14 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // a desktop terminal docks beside the chat; a phone's covers it
   const terminalCovers = terminalOpen && phoneMenuVisible;
   const terminalDock = usePresence(terminalOpen && !phoneMenuVisible);
+  const terminalDockRef = useRef<HTMLDivElement | null>(null);
+  const [paneWidth, setPaneWidth] = usePaneWidth();
+  // Matches the dock's clamp in styles.css: the terminal never goes below its own default width.
+  const terminalChat = () => terminalDockRef.current?.parentElement?.clientWidth ?? window.innerWidth;
+  const terminalFloor = () => Math.max(440, terminalChat() * 0.52);
+  const terminalRoom = () => Math.max(paneRoom(terminalChat()), terminalFloor());
   const captureTerminalDock = useCallback((dock: HTMLDivElement | null) => {
+    terminalDockRef.current = dock;
     if (!dock || !terminalOpen || phoneMenuVisible) return;
     const measure = () => {
       const { width } = dock.getBoundingClientRect();
@@ -914,7 +923,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
             }}
           </PhoneChatPages>
           {bot && terminalViews[bot.id] !== undefined && (
-            <div className="orbit-terminal-overlay absolute inset-0 z-20 flex" ref={captureTerminalDock} data-open={terminalOpen} data-side={!phoneMenuVisible || undefined} data-side-panel={!phoneMenuVisible ? "" : undefined} data-closing={terminalDock.closing || undefined} inert={!terminalOpen} aria-hidden={!terminalOpen}>
+            <div className="orbit-terminal-overlay absolute inset-0 z-20 flex" ref={captureTerminalDock} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined } as CSSProperties} data-open={terminalOpen} data-side={!phoneMenuVisible || undefined} data-side-panel={!phoneMenuVisible ? "" : undefined} data-closing={terminalDock.closing || undefined} inert={!terminalOpen} aria-hidden={!terminalOpen}>
+              {terminalOpen && !phoneMenuVisible && <LazyView overlay><PaneEdge pane={terminalDockRef} width={paneWidth} onWidth={setPaneWidth} room={terminalRoom} floor={terminalFloor} /></LazyView>}
               <LazyView fallback={<BootFallback label={t("terminal.connecting")} />}>
                 {window.ogb?.terminal ? (
                   <TerminalWorkspace key={bot.id} bot={bot} visible={terminalOpen} focusBlocked={nativeViewOverlayOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onPaneOrder={onPaneOrder} />
