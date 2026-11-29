@@ -1150,11 +1150,21 @@ describe("web_read Hacker News", () => {
   });
 
   it.each([
+    ["https://hn.algolia.com/?q=sqlite&storyText=false", SEARCH_API],
+    ["https://hn.algolia.com/?q=sqlite&utm_source=newsletter", SEARCH_API],
+    ["https://hn.algolia.com/?dateRange=all&page=0&prefix=&query=DuckDB+%E2%80%93+An+embeddable+SQL+database+like+SQLite%2C+but+supports+Postgres+features&sort=byDate&storyText=false&type=story", "https://hn.algolia.com/api/v1/search_by_date?query=DuckDB+%E2%80%93+An+embeddable+SQL+database+like+SQLite%2C+but+supports+Postgres+features&tags=story&page=0"],
+  ])("a search page with settings or links the API ignores still maps: %s", async (url, api) => {
+    const { transport, requests } = fake({ [api]: recorded("search-sqlite.json") });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result).toMatchObject({ status: "ok", route: "hn:search" });
+    expect(requests).toEqual([api]);
+  });
+
+  it.each([
     "https://hn.algolia.com/?q=sqlite&dateRange=custom",
     "https://hn.algolia.com/?q=sqlite&sort=byRelevance",
     "https://hn.algolia.com/?q=sqlite&type=everything",
     "https://hn.algolia.com/?q=sqlite&prefix=true",
-    "https://hn.algolia.com/?q=sqlite&storyText=false",
   ])("a search page setting the API can't be given gets the plain fetch, not unfiltered hits: %s", async (url) => {
     const { transport, requests } = fake({ [url]: hnPage });
     const result = await createWebReader({ transport }).read(url);

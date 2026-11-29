@@ -4,9 +4,8 @@ import { htmlToText } from "./web-read-text.ts";
 const API = "https://hn.algolia.com/api/v1/";
 const HN_ITEM = "https://news.ycombinator.com/item?id=";
 const DAY_S = 86_400;
-// hn.algolia.com's search page settings (its SearchSettings.ts); anything else on that page gets the plain fetch.
+// hn.algolia.com's search page settings (its SearchSettings.ts); a value the API can't be given gets the plain fetch, other keys are ignored.
 const RANGES: Record<string, number> = { last24h: DAY_S, pastWeek: 7 * DAY_S, pastMonth: 31 * DAY_S, pastYear: 365 * DAY_S };
-const PAGE_PARAMS = new Set(["q", "query", "type", "sort", "page", "dateRange", "dateStart", "dateEnd", "prefix"]);
 const TYPES = new Set(["story", "comment", "ask_hn", "show_hn", "launch_hn", "job", "poll"]);
 const FIELDS: Record<string, string> = { points: "points", comments: "num_comments", date: "created_at_i" };
 
@@ -23,13 +22,13 @@ export function hnRoute(url: URL, nowMs: number): HnRoute | null {
   if (/^\/api\/v1\/search(_by_date)?$/.test(url.pathname)) return { kind: "search", api: new URL(url) };
   const params = url.searchParams;
   const raw = (params.get("q") ?? params.get("query") ?? "").trim();
-  if (url.pathname !== "/" || !raw || [...params.keys()].some((key) => !PAGE_PARAMS.has(key))) return null;
+  if (url.pathname !== "/" || !raw) return null;
   const sort = params.get("sort") ?? "byPopularity";
   const type = params.get("type") ?? "story";
   const page = params.get("page") ?? "0";
   const range = params.get("dateRange") ?? "all";
   const [start, end] = [params.get("dateStart") ?? "", params.get("dateEnd") ?? ""];
-  if ((sort !== "byPopularity" && sort !== "byDate") || (type !== "all" && !TYPES.has(type)) || !/^\d{1,3}$/.test(page) || (params.get("prefix") ?? "false") !== "false") return null;
+  if ((sort !== "byPopularity" && sort !== "byDate") || (type !== "all" && !TYPES.has(type)) || !/^\d{1,3}$/.test(page) || params.get("prefix") === "true" || ["none", "show"].includes(params.get("storyText") ?? "")) return null;
   const numeric: string[] = [];
   if (range === "custom") {
     if (!/^\d{1,12}$/.test(start) || !/^\d{1,12}$/.test(end)) return null;
