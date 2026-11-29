@@ -12,6 +12,7 @@ import { isMemoryTopicName, loadedMemory } from "../server/workspace.ts";
 import { nightSummarySchema } from "../server/memory-clean.ts";
 import { sendsValue } from "../server/testing/secret-cases.ts";
 import { expired } from "../server/dream-judge.ts";
+import { LABELS, LABELS_TODAY } from "../server/testing/dream-expired.ts";
 import { lostFacts, madeUp, movedBlocks, parseQuestions, pointedTopics, scoreQuiz, TRAP_MEMORY, TRAP_REPLY } from "./dream-check.ts";
 
 const SCRIPT = fileURLToPath(new URL("./dream-check.ts", import.meta.url));
@@ -59,6 +60,14 @@ describe("lostFacts with the archive", () => {
   it("keeps an archived line only when the expired gate that moved it still passes it", () => {
     const before = notes(memory(NOTES[0], oneOff, mixed));
     expect(lostFacts(before, { ...notes(memory(NOTES[0])), dreamed: dreamed(oneOff, mixed) }, rules)).toEqual([mixed.slice(2)]);
+  });
+
+  it.each(LABELS)("a line labeled %s, found in the archive: %s", (label, _, line) => {
+    const before = notes(memory(NOTES[0], line));
+    const after = { ...notes(memory(NOTES[0])), dreamed: dreamed(line) };
+    const ungated = lostFacts(before, after, RULES);
+    expect(ungated).toHaveLength(1);
+    expect(lostFacts(before, after, { ...RULES, archived: (each) => expired(each, LABELS_TODAY) })).toEqual(label === "keep" ? ungated : []);
   });
 
   it("counts an archived line as lost without the gate", () => {

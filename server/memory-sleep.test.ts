@@ -390,7 +390,7 @@ describe("memory sleep", () => {
 
   it("moves a line only when both judges flag it for the same kind", async () => {
     const bot = bots[0]!;
-    const raw = memory("- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Dentist on 11-02 at 3pm");
+    const raw = memory("- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Went to the dentist on 11-02 at 3pm");
     writeMemoryFile(bot, raw);
     generator = reply({ disagree: [["L3", "L4"]], stale: ["L5"] });
     second = reply({ stale: ["L3"] });
@@ -402,7 +402,7 @@ describe("memory sleep", () => {
     await quiet(SLEEP_GAP_MS);
     expect(memoryFileRaw(bot)).toBe(memory("- Prefers dark mode, not light mode (noted 2026-11-12)"));
     expect(count(history(bot), "  - from MEMORY.md:")).toBe(2);
-    expect(history(bot)).toContain("- Dentist on 11-02 at 3 pm\n  - from MEMORY.md:5 on 2026-11-19: every date it names is past");
+    expect(history(bot)).toContain("- Went to the dentist on 11-02 at 3 pm\n  - from MEMORY.md:5 on 2026-11-19: every date it names is past");
   });
 
   it("puts every line of the newest run back with one undo, and never moves them again", async () => {
@@ -410,7 +410,7 @@ describe("memory sleep", () => {
     const archived: string[] = [];
     sleep.dispose();
     sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, gemini }), enabled: () => true, busy: () => false, changed: () => {}, archived: (_, run) => void archived.push(run.runId) });
-    const raw = memory("- Uses  pnpm.", "- Uses pnpm", "## Home", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Dentist on 11-02 at 3pm");
+    const raw = memory("- Uses  pnpm.", "- Uses pnpm", "## Home", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Went to the dentist on 11-02 at 3pm");
     writeMemoryFile(bot, raw);
     generator = reply({ disagree: [["L6", "L7"]], stale: ["L8"] });
     await quiet();
@@ -1047,14 +1047,14 @@ describe("memory sleep", () => {
     });
 
     it("a line between two blank lines where it was", async () => {
-      const raw = memory("- Keeps tea in the blue tin", "", "- Dentist on 11-02 at 3pm", "", "- Lives in Seoul");
+      const raw = memory("- Keeps tea in the blue tin", "", "- Went to the dentist on 11-02 at 3pm", "", "- Lives in Seoul");
       expect(await moveThenUndo(raw, reply({ stale: ["L5"] }))).toMatchObject({ ok: true, restored: 1 });
       expect(memoryFileRaw(bots[0]!)).toBe(raw);
     });
 
     it.each([
-      ["a CRLF file", "# Memory\r\n\r\n- Keeps tea in the blue tin\r\n- Dentist on 11-02 at 3pm\n- Lives in Seoul\r\n"],
-      ["an LF file", "# Memory\n\n- Keeps tea in the blue tin\n- Dentist on 11-02 at 3pm\r\n- Lives in Seoul\n"],
+      ["a CRLF file", "# Memory\r\n\r\n- Keeps tea in the blue tin\r\n- Went to the dentist on 11-02 at 3pm\n- Lives in Seoul\r\n"],
+      ["an LF file", "# Memory\n\n- Keeps tea in the blue tin\n- Went to the dentist on 11-02 at 3pm\r\n- Lives in Seoul\n"],
     ])("a line with its own line ending in %s", async (_, raw) => {
       expect(await moveThenUndo(raw, reply({ stale: ["L4"] }))).toMatchObject({ ok: true, restored: 1 });
       expect(memoryFileRaw(bots[0]!)).toBe(raw);
