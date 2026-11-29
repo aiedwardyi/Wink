@@ -176,7 +176,7 @@ function checkLaunches(f: ReturnType<typeof fixture>, kind: string) {
     expect(launch.env[kind === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"]).toBe(f.account.home);
     if (kind === "codex") {
       expect(launch.env.CODEX_SQLITE_HOME).toBe(join(f.account.home, "state"));
-      expect(launch.args).toContain('forced_login_method="chatgpt"');
+      expect(launch.args).toContain("forced_login_method='chatgpt'");
     } else if (launch.args[0] === "auth" || launch.args[0] === "--version") expect(launch.args).not.toContain("--setting-sources");
     else expect(launch.args.slice(-2)).toEqual(["--setting-sources", launch.args.includes("--include-partial-messages") ? "user,project,local" : "project,local"]);
   }
@@ -474,7 +474,7 @@ it.each(["claudeAgent", "codex"] as const)("keeps %s no-account merge and dispat
   await recorder.until((event) => event.type === "turn.completed");
   expect(f.launches.length - launchCount).toBe(1);
   expect(f.launches.at(-1)!.args).not.toContain("--setting-sources");
-  expect(f.launches.at(-1)!.args).not.toContain('forced_login_method="chatgpt"');
+  expect(f.launches.at(-1)!.args).not.toContain("forced_login_method='chatgpt'");
   expect(read.mock.calls.filter(([path]) => String(path).includes("accounts.json"))).toEqual([]);
   expect(open.mock.calls.filter(([path]) => String(path).includes("accounts.json"))).toEqual([]);
   recorder.stop();

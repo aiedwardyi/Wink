@@ -10,13 +10,14 @@ export const CODEX_CREDIT_ENV = "WINK_OPENAI_CREDIT_KEY";
 export type CodexCredit = { account: AccountContext; key: string };
 
 // Codex reads the key from the named variable, so argv never carries it.
+// Windows PowerShell 5.1 strips double quotes from native arguments, so these values use only single quotes.
 export const CODEX_CREDIT_ARGS = [
-  "-c", `model_providers.openai_credit.name=${JSON.stringify(CODEX_CREDIT_NAME)}`,
-  "-c", 'model_providers.openai_credit.base_url="https://api.openai.com/v1"',
-  "-c", `model_providers.openai_credit.env_key=${JSON.stringify(CODEX_CREDIT_ENV)}`,
-  "-c", 'model_providers.openai_credit.wire_api="responses"',
-  "-c", 'model_provider="openai_credit"',
-  "-c", `shell_environment_policy.exclude=${JSON.stringify([CODEX_CREDIT_ENV])}`,
+  "-c", `model_providers.openai_credit.name='${CODEX_CREDIT_NAME}'`,
+  "-c", "model_providers.openai_credit.base_url='https://api.openai.com/v1'",
+  "-c", `model_providers.openai_credit.env_key='${CODEX_CREDIT_ENV}'`,
+  "-c", "model_providers.openai_credit.wire_api='responses'",
+  "-c", "model_provider='openai_credit'",
+  "-c", `shell_environment_policy.exclude=['${CODEX_CREDIT_ENV}']`,
 ];
 
 export function codexCredit(dataDir: string, bases: InstanceConfigMap, key: string | undefined): CodexCredit | undefined {

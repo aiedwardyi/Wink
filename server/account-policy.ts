@@ -63,14 +63,16 @@ export function accountLaunch(
   }
   env.CODEX_HOME = account.home;
   env.CODEX_SQLITE_HOME = join(account.home, "state");
+  // Windows PowerShell 5.1 strips double quotes from native arguments; a ''' string also keeps a ' in the path.
+  const sqliteHome = `sqlite_home='''${env.CODEX_SQLITE_HOME}'''`;
   if (isCodexCredit(account)) {
     if (!creditKey) throw new Error("OpenAI credit needs a saved OpenAI key");
     env[CODEX_CREDIT_ENV] = creditKey;
-    return { env, args: [...args, "-c", `sqlite_home=${JSON.stringify(env.CODEX_SQLITE_HOME)}`, ...CODEX_CREDIT_ARGS] };
+    return { env, args: [...args, "-c", sqliteHome, ...CODEX_CREDIT_ARGS] };
   }
   return { env, args: [...args,
-    "-c", `sqlite_home=${JSON.stringify(env.CODEX_SQLITE_HOME)}`,
-    "-c", 'forced_login_method="chatgpt"',
-    "-c", 'model_provider="openai"',
+    "-c", sqliteHome,
+    "-c", "forced_login_method='chatgpt'",
+    "-c", "model_provider='openai'",
   ] };
 }

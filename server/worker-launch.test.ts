@@ -543,7 +543,7 @@ describe("trusted worker accounts", () => {
     expect(launch.environment).not.toHaveProperty("OpenAI_Api_Key");
     expect(launch.environment).not.toHaveProperty("CLAUDE_CONFIG_DIR");
     expect(launch.args).toContain("--no-daemon");
-    expect(launch.args).toContain('forced_login_method="chatgpt"');
+    expect(launch.args).toContain("forced_login_method='chatgpt'");
     expect(f.refresh).toHaveBeenCalledExactlyOnceWith(f.third.id, undefined);
   });
 
