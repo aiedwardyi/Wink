@@ -113,7 +113,7 @@ One run on one Windows PC per row. Method, date, machine and source for each are
 2. In **Connect an Engine**, install Claude or Codex in one click and sign in with your account. Wink finds the [engines](#engines) on this PC.
 3. Create a bot, give it a job, and message it like anyone else.
 
-Workers also need [Git for Windows](https://gitforwindows.org). Wink won't prompt you for it, so install it yourself.
+Workers also need [Git for Windows](https://gitforwindows.org). Installing Claude or Codex from Wink adds it if it's missing (click **Yes** if Windows asks). If it's still missing, the bot offers to install it.
 
 The installer isn't code-signed yet. If Edge says it "isn't commonly downloaded", click **...** on that download, then **Keep**. Next click the arrow beside **Delete** and choose **Keep anyway**.
 
