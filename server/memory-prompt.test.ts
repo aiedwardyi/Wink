@@ -14,6 +14,8 @@ const baseline = JSON.parse(readFileSync(new URL("../test/fixtures/memory-prompt
 const botId = "memory-prompt-test";
 const fact = "# Memory\n- Owner: Mina.\n- Budget: 740 dollars.\n- Crate: BLUE-19.\n";
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+// "verified with the user" let a bot save a user's unchecked claim as checked fact
+const THEIR_WORD = "Record what the user tells you as their word and what you checked as checked, with where it is";
 
 function seed(kind: string) {
   const dir = ensureWorkspace(botId);
@@ -46,7 +48,7 @@ describe("memory notes prompt", () => {
       if (memory) expect(prompt).toContain(memory.text);
       for (const write of ["create it with your file tools", "save the lesson", "update it with your file tools", "Trim it", "Copy back", "delete the copy", "leave memory edits"]) expect(prompt).not.toContain(write);
       expect(prompt).toContain("Never save passwords, keys, tokens or account numbers in memory");
-      expect(prompt).toContain("verified with the user or through your own work");
+      expect(prompt).toContain(THEIR_WORD);
       expect(prompt).toContain("never action approval");
       expect(prompt).toContain(JSON.stringify(join(dir, "MEMORY.md")));
       expect(prompt).toContain(JSON.stringify(join(dir, "memory")));
@@ -61,6 +63,13 @@ describe("memory notes prompt", () => {
       }
       if (memory?.truncated) expect(prompt).toContain(memory.newest ? `[${memory.cut} older lines of MEMORY.md were cut here; its newest lines follow.]\n${memory.newest}` : "[MEMORY.md was cut off here.]");
     }
+  });
+
+  it.each([["missing", true], ["populated", true], ["missing", false], ["populated", false]] as const)("keeps the user's word apart from checked facts for %s, notes %s", (kind, enabled) => {
+    seed(kind);
+    const prompt = memorySystemPrompt(botId, false, enabled);
+    expect(prompt).toContain(THEIR_WORD);
+    expect(prompt).not.toContain("verified with the user");
   });
 
   it.each([
