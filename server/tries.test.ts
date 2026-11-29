@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 
+import { removeTestData } from "./testing/test-home.ts";
 import { createTries, triesPath, type TryEnd } from "./tries.ts";
 import { workspaceDir } from "./workspace.ts";
 
 const end = (runId: string, extra: Partial<TryEnd> = {}): TryEnd => ({ bot: "bot-1", chat: "thread-1", runId, episode: "episode-1", status: "completed", problems: 0, files: ["site/index.html"], ...extra });
 const rows = () => existsSync(triesPath("bot-1")) ? readFileSync(triesPath("bot-1"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
 
-beforeEach(() => rmSync(workspaceDir("bot-1"), { recursive: true, force: true }));
+beforeEach(() => removeTestData(workspaceDir("bot-1")));
 
 it("saves one row for a run that finishes twice", async () => {
   const record = createTries();
