@@ -3338,7 +3338,7 @@ const memoryLookup = withBoardRecall(createMemoryLookup({
   asks: (botId) => botAsks(store.bot(botId), (threadId) => store.taskPacket(threadId), notOwnerChats()),
 }), createBoardRecall({ on: () => forumRecallEnabled(cfg), board, projectOf: boardProject, room: sharedTurn(store, joinedRoomThreads), calls: boardCalls }));
 for (const bot of store.bots) void memoryLookup.refresh(bot.id, true);
-const memoryHealthCheck = createMemoryHealthCheck({ health: memoryHealth, dropped: (botId) => memoryPass.droppedNotes(botId) });
+const memoryHealthCheck = createMemoryHealthCheck({ health: memoryHealth, dropped: (botId) => memoryPass.droppedNotes(botId), copies: (botId, replaced) => memoryLookup.copies(botId, replaced) });
 void startupTiming.track("memoryHealth", () => memoryHealthCheck.refreshAll(store.bots.map((bot) => bot.id)));
 // Room thread → the instruction id its running turn was dispatched against.
 const roomTurnInstruction = new Map<string, string>();

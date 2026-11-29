@@ -82,6 +82,11 @@ describe("createMemoryHealthCheck", () => {
     expect(check.take("b", "t1", undefined)).toContain("Memory check");
   });
 
+  it("lets a failed read reach the caller", () => {
+    const check = createMemoryHealthCheck({ health: () => { throw new Error("read failed"); }, dropped: () => undefined, now: () => NOW });
+    expect(() => check.refresh("bot")).toThrow("read failed");
+  });
+
   it("take reads only the cached notice", () => {
     const health = vi.fn(() => ({ longLines: 2, orphans: [] }));
     const dropped = vi.fn(() => undefined);

@@ -1,12 +1,15 @@
 // A bot's memory check: long lines, side files with no pointer, auto notes
-// a full file turned away. Computed after a reply settles, never at send.
+// a full file turned away, claims with no where, copies a fix left behind.
+// Computed after a reply settles, never at send.
 import { setImmediate } from "node:timers/promises";
 
+import { claimNotice, copiesNotice, replacedLines, type ReplacedLine, type StaleCopy } from "./memory-claims.ts";
 import { OVERFLOW_FILE, type DroppedNotes } from "./memory-pass.ts";
 import { sessionNoticeDue, type SessionNoticeMarks } from "./session-notice.ts";
 import { MEMORY_LINE_MAX_BYTES, type MemoryHealth } from "./workspace.ts";
 
 const LISTED_ORPHANS = 3;
+const WATCHED_LINES = 10;
 
 const monthDay = (ms: number) => {
   const date = new Date(ms);
@@ -51,54 +54,101 @@ export function memoryNotice(health: MemoryHealth, dropped?: DroppedNotes): stri
 export interface MemoryHealthCheckDeps {
   health: (botId: string) => MemoryHealth;
   dropped: (botId: string) => DroppedNotes | undefined;
+  /** Side-file rows that may still say a replaced MEMORY.md line. */
+  copies?: (botId: string, replaced: ReplacedLine[]) => Promise<StaleCopy[]>;
   now?: () => number;
 }
 
 /* oxlint-disable anti-slop/no-unknown-parameters -- provider resume cursors are opaque. */
 export interface MemoryHealthCheck {
-  refresh(botId: string): void;
+  /** Resolves once a copy search it started has landed. */
+  refresh(botId: string): Promise<void>;
   /** One bot per event-loop turn, so boot never waits on file reads. */
   refreshAll(botIds: string[]): Promise<void>;
   /** The cached notice when due in this provider session, else "". No I/O. */
   take(botId: string, threadId: string, cursor: unknown): string;
-  settled(botId: string, threadId: string, cursor: unknown): void;
+  settled(botId: string, threadId: string, cursor: unknown): Promise<void>;
 }
 
 const cursorKey = (cursor: unknown) => (cursor === undefined || cursor === null ? "" : JSON.stringify(cursor));
 /* oxlint-enable anti-slop/no-unknown-parameters */
 
+// the claim and copy parts show again whenever their text changes, so a new flag never waits for a new session
+const PARTS = [
+  { name: "memory-health", changes: false },
+  { name: "memory-claims", changes: true },
+  { name: "memory-copies", changes: true },
+] as const;
+type Part = (typeof PARTS)[number]["name"];
+
 export function createMemoryHealthCheck(deps: MemoryHealthCheckDeps): MemoryHealthCheck {
   const now = deps.now ?? Date.now;
-  const notices = new Map<string, string>();
+  const notices = new Map<Part, Map<string, string>>(PARTS.map(({ name }) => [name, new Map()]));
   const shown: SessionNoticeMarks = {};
-  const key = (threadId: string) => `memory-health:${threadId}`;
-  const refresh = (botId: string) => {
-    const notice = memoryNotice(deps.health(botId), deps.dropped(botId));
-    if (notice) notices.set(botId, notice);
-    else notices.delete(botId);
+  const shownText = new Map<string, string>();
+  const loaded = new Map<string, string>();
+  const watched = new Map<string, ReplacedLine[]>();
+  const runs = new Map<string, number>();
+  const key = (part: Part, threadId: string) => `${part}:${threadId}`;
+  const put = (part: Part, botId: string, notice: string) => {
+    if (notice) notices.get(part)!.set(botId, notice);
+    else notices.get(part)!.delete(botId);
+  };
+  // the read stays synchronous, so a failure reaches the caller as before; only the copy search is async
+  const refresh = (botId: string): Promise<void> => {
+    const health = deps.health(botId);
+    put("memory-health", botId, memoryNotice(health, deps.dropped(botId)));
+    put("memory-claims", botId, claimNotice(health.claims ?? []));
+    const prev = loaded.get(botId);
+    if (health.memory === undefined) loaded.delete(botId);
+    else loaded.set(botId, health.memory);
+    const replaced = prev !== undefined && health.memory !== undefined && prev !== health.memory ? replacedLines(prev, health.memory) : [];
+    // a line put back ends its watch; a watch ends once no copy is left
+    const watching = [...(watched.get(botId) ?? []).filter((line) => !health.memory?.includes(line.before)), ...replaced]
+      .filter((line, at, all) => all.findIndex((other) => other.before === line.before) === at)
+      .slice(-WATCHED_LINES);
+    const run = (runs.get(botId) ?? 0) + 1;
+    runs.set(botId, run);
+    if (!watching.length || !deps.copies) {
+      watched.delete(botId);
+      put("memory-copies", botId, "");
+      return Promise.resolve();
+    }
+    watched.set(botId, watching);
+    return deps.copies(botId, watching).then((found) => {
+      if (runs.get(botId) !== run) return;
+      watched.set(botId, watching.filter((line) => found.some((copy) => copy.before === line.before)));
+      put("memory-copies", botId, copiesNotice(found));
+    }, () => {});
   };
   return {
     refresh,
     async refreshAll(botIds) {
       for (const botId of botIds) {
         await setImmediate();
-        refresh(botId);
+        await refresh(botId);
       }
     },
     take(botId, threadId, cursor) {
-      const notice = notices.get(botId);
-      if (!notice) return "";
       const at = now();
       const session = cursorKey(cursor);
-      if (!sessionNoticeDue(shown, session, key(threadId), at)) return "";
-      shown[key(threadId)] = { cursor: session, at };
-      return notice;
+      return PARTS.flatMap(({ name, changes }) => {
+        const notice = notices.get(name)!.get(botId);
+        const mark = key(name, threadId);
+        if (!notice) return [];
+        if (!(changes && shownText.get(mark) !== notice) && !sessionNoticeDue(shown, session, mark, at)) return [];
+        shown[mark] = { cursor: session, at };
+        shownText.set(mark, notice);
+        return [notice];
+      }).join("\n\n");
     },
     settled(botId, threadId, cursor) {
       // a fresh session has a cursor only once the turn that carried the notice ran
-      const mark = shown[key(threadId)];
-      if (mark?.cursor === "") mark.cursor = cursorKey(cursor);
-      refresh(botId);
+      for (const { name } of PARTS) {
+        const mark = shown[key(name, threadId)];
+        if (mark?.cursor === "") mark.cursor = cursorKey(cursor);
+      }
+      return refresh(botId);
     },
   };
 }

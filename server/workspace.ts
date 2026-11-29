@@ -14,6 +14,7 @@ import { join } from "node:path";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
+import { claimFlags, type ClaimFlag } from "./memory-claims.ts";
 import { applyPicks, PICKS_FILE, picksBlock, pinnedGoals, timelineHolds, type PinnedGoal } from "./picks.ts";
 import { currentTurnTrace } from "./turn-timing.ts";
 
@@ -330,8 +331,8 @@ export function listMemoryTopics(botId: string): Array<{ name: string; bytes: nu
 
 export const MEMORY_LINE_MAX_BYTES = 300;
 
-/** `untriggered`: side files named only in sentences that never say when to read them. */
-export type MemoryHealth = { longLines: number; orphans: string[]; untriggered?: string[] };
+/** `untriggered`: side files named only in sentences that never say when to read them. `memory`: the loaded lines, for the replaced-line diff. */
+export type MemoryHealth = { longLines: number; orphans: string[]; untriggered?: string[]; claims?: ClaimFlag[]; memory?: string };
 
 const NAME_CHAR = /[A-Za-z0-9_-]/;
 // "never act on" and "Quote:" lines carry the rule themselves; the file is history or the user's words
@@ -373,7 +374,12 @@ export function memoryHealth(botId: string): MemoryHealth {
     names = [];
   }
   const memory = loadMemory(botId);
-  return memoryHealthOf(memory ? [memory.text, memory.newest ?? ""].join("\n") : "", names);
+  const text = memory ? [memory.text, memory.newest ?? ""].join("\n") : "";
+  const health = memoryHealthOf(text, names);
+  if (!memory) return health;
+  // the newest lines sit past the lines the cut leaves out
+  const newestAt = memory.text.split("\n").length + (memory.cut ?? 0) + 1;
+  return { ...health, claims: [...claimFlags(memory.text), ...(memory.newest ? claimFlags(memory.newest, newestAt) : [])], memory: text };
 }
 
 /** Read one topic file. The name gate runs here too, not only in the HTTP

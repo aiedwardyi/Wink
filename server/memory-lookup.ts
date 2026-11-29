@@ -12,6 +12,7 @@ import { z } from "zod";
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
 import { aboutYouFile, aboutYouPastTheCut, botImportFile, botImportPastTheCut } from "./about-you.ts";
 import { DREAMED_FILE } from "./dream-archive.ts";
+import { staleCopies, type ReplacedLine, type StaleCopy } from "./memory-claims.ts";
 import { secretLike, userTyping, withoutBlocks } from "./memory-pass.ts";
 import { isSyncedFile } from "./memory-sync.ts";
 import { currentOnly, PICKS_FILE } from "./picks.ts";
@@ -54,6 +55,9 @@ const SIDE_DEPTH = 3;
 const SCAN_POSTINGS = 2_000;
 // copies kept for undo: their lines were taken out of memory on purpose
 const BACKUP = /^(?:MEMORY-(?:pre|full)-|pre-drift-fix-)|-history/i;
+// history kept on purpose is never a stale copy
+const HISTORY = /(?:^|[/-])(?:archive|archived|history|backup)(?:[/.-]|$)/i;
+const MAX_COPIES = 3;
 const DEADLINE_EVERY = 256;
 
 const STOP = new Set("a an and are as at be but by can could did do does for from had has have how i if in into is it its me my no not of on or our should so than that the their them then there these they this to too us was we were what when where which who why will with would you your ok okay yes yeah please thanks thank hey hi just let lets go some".split(" "));
@@ -379,6 +383,8 @@ export interface MemoryLookup {
   /** The last take never reached the provider, so its rows are still unseen. */
   release(botId: string, threadId: string): void;
   settled(botId: string, threadId: string, cursor: unknown): Promise<void>;
+  /** Side-file rows that may still say each replaced MEMORY.md line, from the index once its pending build lands. */
+  copies(botId: string, replaced: ReplacedLine[]): Promise<StaleCopy[]>;
 }
 
 export const cursorKey = (cursor: unknown) => (cursor === undefined || cursor === null ? "" : JSON.stringify(cursor));
@@ -705,6 +711,14 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
       const mark = shown.get(key);
       if (mark?.cursor === "") mark.cursor = cursorKey(cursor);
       return refresh(botId);
+    },
+    async copies(botId, replaced) {
+      while (building.has(botId)) await building.get(botId);
+      const index = indexes.get(botId)?.index;
+      if (!index) return [];
+      const copySource = (source: string) => source.startsWith("memory/") && source !== DREAMED_FILE && source !== IMPORT_SOURCE && !HISTORY.test(source);
+      const found = replaced.flatMap((line) => staleCopies(index.hits(index.terms(line.before)).filter((hit) => copySource(hit.source)), line));
+      return found.filter((copy, at) => found.findIndex((other) => other.ref === copy.ref) === at).slice(0, MAX_COPIES);
     },
   };
 }

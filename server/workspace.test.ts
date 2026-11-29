@@ -475,19 +475,21 @@ describe("workspace", () => {
 
   it("memoryHealth counts loaded lines over 300 bytes and side files with no pointer", () => {
     const dir = ensureWorkspace(BOT);
-    writeFileSync(join(dir, "MEMORY.md"), `# Memory\n- ${"x".repeat(298)}\n- ${"y".repeat(299)}\n- deploys: read memory/deploys.md first\n- see auth\n`);
+    const memory = `# Memory\n- ${"x".repeat(298)}\n- ${"y".repeat(299)}\n- deploys: read memory/deploys.md first\n- see auth\n`;
+    writeFileSync(join(dir, "MEMORY.md"), memory);
     for (const name of ["deploys.md", "auth.md", "billing.md", "MEMORY.conflict-e059d14f.md"]) {
       writeFileSync(join(dir, "memory", name), "notes\n");
     }
-    expect(memoryHealth(BOT)).toEqual({ longLines: 1, orphans: ["billing.md"], untriggered: ["auth.md"] });
+    expect(memoryHealth(BOT)).toEqual({ longLines: 1, orphans: ["billing.md"], untriggered: ["auth.md"], claims: [], memory: `${memory}\n` });
   });
 
   it("memoryHealth is clean for a healthy or empty memory", () => {
     expect(memoryHealth(BOT)).toEqual({ longLines: 0, orphans: [], untriggered: [] });
     const dir = ensureWorkspace(BOT);
-    writeFileSync(join(dir, "MEMORY.md"), "# Memory\n- the user prefers pnpm\n- deploys: read memory/deploys.md first\n");
+    const memory = "# Memory\n- the user prefers pnpm\n- deploys: read memory/deploys.md first\n";
+    writeFileSync(join(dir, "MEMORY.md"), memory);
     writeFileSync(join(dir, "memory", "deploys.md"), "notes\n");
-    expect(memoryHealth(BOT)).toEqual({ longLines: 0, orphans: [], untriggered: [] });
+    expect(memoryHealth(BOT)).toEqual({ longLines: 0, orphans: [], untriggered: [], claims: [], memory: `${memory}\n` });
   });
 
   it("memoryHealthOf counts a topic as named only by its whole name", () => {
