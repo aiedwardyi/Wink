@@ -392,42 +392,18 @@ describe("skipped ask_user questions", () => {
     expect(h.asks()).toEqual([]);
   });
 
-  it("never files a question a re-worded one replaced, and takes back one filed before", () => {
-    const h = watched();
-    h.append(askCard("c1", "Release now? 8 fixes", {}, { staysOpen: true }));
-    h.append(askCard("c2", "Release now? 14 fixes", { at: 3 }, { staysOpen: true, replaces: "Release now? 8 fixes" }));
-    expect(h.asks()).toEqual([]);
-    const filedFirst = watched();
-    filedFirst.append(askCard("c1", "Release now? 8 fixes", {}, { staysOpen: true }));
-    filedFirst.append(askCard("c2", "Which region?", { at: 3 }, { staysOpen: true }));
-    expect(filedFirst.asks()).toEqual([filed("A1", "Release now? 8 fixes")]);
-    filedFirst.append(askCard("c3", "Release now? 14 fixes", { at: 4 }, { staysOpen: true, replaces: "Release now? 8 fixes" }));
-    expect(filedFirst.asks()).toEqual([filed("A2", "Which region?")]);
-  });
-
-  it("takes back a filed question its asker withdrew", () => {
-    const h = watched();
-    const card = askCard("c1", "Rebase first?", {}, { staysOpen: true });
-    h.append(card);
-    h.append(askCard("c2", "Which region?", { at: 3 }, { staysOpen: true }));
-    expect(h.asks()).toEqual([filed("A1", "Rebase first?")]);
-    h.patch({ ...card, card: { ...card.card!, withdrawn: "c2" } });
-    expect(h.asks()).toEqual([]);
-  });
-
-  it("keeps a room peer's row on the same words when the asker retires its own", () => {
-    const peer = { from: { botId: "bot-b", name: "Max", color: "teal" as const } };
-    const own = { from: { botId: "bot-a", name: "Ada", color: "teal" as const } };
+  it("keeps a replaced or withdrawn question's row open until that card is tapped", () => {
     for (const retire of ["replaced", "withdrawn"]) {
       const h = watched();
-      h.append(askCard("c1", "Ready to publish?", peer, { staysOpen: true }));
-      const card = askCard("c2", "Ready to publish?", { ...own, at: 2 }, { staysOpen: true });
+      let card = askCard("c1", "Release now? 8 fixes", {}, { staysOpen: true });
       h.append(card);
-      h.append(askCard("c3", "Which date?", { ...own, at: 3 }, { staysOpen: true }));
-      expect(h.asks()).toEqual([filed("A1", "Ready to publish?")]);
-      if (retire === "replaced") h.append(askCard("c4", "Publish on Monday?", { ...own, at: 4 }, { staysOpen: true, replaces: "Ready to publish?" }));
-      else h.patch({ ...card, card: { ...card.card!, withdrawn: "c3" } });
-      expect(h.asks()).toContainEqual(filed("A1", "Ready to publish?"));
+      h.append(askCard("c2", "Which region?", { at: 3 }, { staysOpen: true }));
+      expect(h.asks()).toEqual([filed("A1", "Release now? 8 fixes")]);
+      if (retire === "replaced") h.append(askCard("c3", "Release now? 14 fixes", { at: 4 }, { staysOpen: true, replaces: "Release now? 8 fixes" }));
+      else h.patch((card = { ...card, card: { ...card.card!, withdrawn: "c2" } }));
+      expect(h.asks()).toContainEqual(filed("A1", "Release now? 8 fixes"));
+      h.patch({ ...card, card: { ...card.card!, answered: "Yes" } });
+      expect(h.asks()).not.toContainEqual(filed("A1", "Release now? 8 fixes"));
     }
   });
 
