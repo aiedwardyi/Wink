@@ -161,6 +161,33 @@ describe("typed value lines", () => {
     expect(typedValueLines([user(text)]).map((entry) => [entry.line, entry.keys])).toEqual([[`- 11-08 ${text}`, [key]]]);
   });
 
+  it.each([
+    ["a name after called", "my neighbor's cat is called Pumpernickel", "name:Pumpernickel"],
+    ["a name after named", "the staging bucket is named teal-harbor", "name:teal-harbor"],
+    ["a codename", "the codename for the rewrite is Project Kestrel", "name:Project Kestrel"],
+    ["a Title Case name mid-sentence", "the vendor contact for the kiosks is Marisol Okafor", "name:Marisol Okafor"],
+    ["a pick", "the theme color we picked for the demo is burnt saffron", "pref:burnt saffron"],
+    ["a favorite", "my favorite editor is neovim", "pref:neovim"],
+  ])("carries %s said in words", (_name, text, key) => {
+    expect(typedValueLines([user(text)]).map((entry) => [entry.line, entry.keys])).toEqual([[`- 11-08 ${text}`, [key]]]);
+  });
+
+  it.each([
+    ["Title Case at a sentence start", "Visual Studio Code keeps crashing"],
+    ["a Title Case sentence", "Next Steps"],
+    ["I and a capital word", "well, I Think That Works"],
+    ["a heading", "## Open Questions"],
+    ["a bold heading", "**Open Questions**"],
+    ["tab-separated headers", "Variable\tWhat it holds\tExample\tHow to use it"],
+    ["a label after a colon", "Plan: Next Steps for launch"],
+    ["a model id", "switch to claude-opus-5-5 for this"],
+    ["model codes", "use GPT-5 and gpt-4o here"],
+    ["a model name before its version", "switch to Claude Opus 5.5 for this"],
+    ["code identifiers", "the bug is in useState and MyComponent"],
+  ])("reads no name or pick from %s", (_name, text) => {
+    expect(typedValueLines([user(text)]).flatMap((entry) => entry.keys).filter((key) => /^(?:name|pref):/.test(key))).toEqual([]);
+  });
+
   it("records where each line's message sits", () => {
     expect(typedValueLines([user("hello"), bot("hi"), user("the budget is 40,000")]).map((entry) => entry.index)).toEqual([2]);
   });

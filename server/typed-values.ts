@@ -80,6 +80,12 @@ const RULES: Rule[] = [
   { kind: "file", pattern: /\b[\w.-]+\.(?:tsx?|mjs|cjs|jsx?|json|md|ps1|py|css|html|ya?ml|csv|db|txt|png|jpe?g|svg|toml|sh|exe|pdf|docx?|xlsx?|log|zip|mp4|mov|mkv|webm|mp3|wav|gif|webp)\b/gi, context: true },
   { kind: "code", pattern: /\b[A-Z][A-Z0-9]{1,}(?:-[A-Z0-9]+)+\b/g },
   { kind: "ident", pattern: /\b(?:[a-z]+(?:[A-Z][a-z0-9]+)+|[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+|[A-Za-z0-9]+(?:_[A-Za-z0-9]+)+)\b/g, context: true },
+  // A name, codename or pick stated in words has no digits to catch it by.
+  { kind: "name", pattern: /(?<=\b(?:called|named|codenamed|nicknamed|codename(?:\s+for\s+[^.,;!?]{1,40}?)?\s+is)\s+)(?:the\s+)?[A-Za-z][\w'-]*(?:\s+[A-Z][\w'-]*){0,2}/g },
+  // Title Case counts only mid-sentence, as a whole run and not before a version: "I Think" and "Claude Opus 5.5" are no names.
+  { kind: "name", pattern: /(?<!^|[.!?:]\s*|\b[A-Z][\w'-]*\s+)\b[A-Z][a-z]+(?: [A-Z][a-z]+)+\b(?!\s+(?:[A-Z][a-z]|\d))/g },
+  { kind: "pref", pattern: /(?<=\b(?:I|we)\s+(?:picked|chose|prefer|went\s+with|settled\s+on|agreed\s+on)\b[^.!?]{0,40}?\s(?:is|was|are)\s+)[a-z][\w'-]*(?:\s+[a-z][\w'-]*)?/g },
+  { kind: "pref", pattern: /(?<=\b(?:favou?rite|preferred)\s+[\w ]{1,30}?\s+(?:is|are)\s+)[A-Za-z][\w'-]*(?:\s+[\w'-]+)?/g },
   { kind: "money", pattern: /(?:[$₩€£]\s?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[$₩€£]\s?\d+(?:\.\d+)?)(?:\s?(?:k|m|b|bn|million|billion|thousand)\b)?/gi, normal: amount },
   { kind: "quantity", pattern: /\b\d+\s?[x×]\s?\d+\b/g, normal: amount },
   { kind: "quantity", pattern: new RegExp(`(?<![\\w.\\/\\\\:#@-])-?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?\\s?${UNIT}(?![A-Za-z])`, "gi"), normal: amount },
