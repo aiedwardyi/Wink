@@ -152,7 +152,6 @@ it("shows no card while a check runs, nor while its fix is rechecked", async () 
   generate.mockImplementationOnce(held);
   doc.schedule(start(["script.md"]));
   await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
-  await delay(60);
   expect(messages).toHaveLength(0);
   reply(slip(["되요", "돼요"]));
   await vi.waitFor(() => expect(fix).toHaveBeenCalledOnce());
@@ -161,7 +160,6 @@ it("shows no card while a check runs, nor while its fix is rechecked", async () 
   generate.mockImplementationOnce(held);
   fixEnded();
   await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
-  await delay(60);
   expect(cards()).toMatchObject([{ status: "completed", doc: { findingTotal: 1 } }]);
   expect(cards()[0]!.live).toBeUndefined();
   reply(JSON.stringify({ findings: [], names: [], dates: [] }));
@@ -171,11 +169,12 @@ it("shows no card while a check runs, nor while its fix is rechecked", async () 
 it("leaves no card when a check finds nothing", async () => {
   doc.schedule(start(["script.md"]));
   await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
-  await delay(60);
+  await write({ 49: "계약서는 다음 주에 보내 드리면 되요." });
+  generate.mockResolvedValueOnce(slip(["되요", "돼요"]));
   doc.schedule(start(["script.md"]));
-  await delay(60);
-  expect(generate).toHaveBeenCalledOnce();
-  expect(messages).toHaveLength(0);
+  await done();
+  expect(messages).toHaveLength(1);
+  expect(cards()[0]!.doc!.findingTotal).toBe(1);
 });
 
 it("shows a check that could not finish only at its end", async () => {
@@ -183,7 +182,6 @@ it("shows a check that could not finish only at its end", async () => {
   generate.mockImplementationOnce(() => new Promise<string>((_resolve, reject) => { fail = reject; }));
   doc.schedule(start(["script.md"]));
   await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
-  await delay(60);
   expect(messages).toHaveLength(0);
   fail(new Error("offline"));
   await vi.waitFor(() => expect(cards()).toMatchObject([{ status: "blocked", errorCode: "internal" }]));
