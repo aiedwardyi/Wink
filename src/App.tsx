@@ -924,7 +924,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           </PhoneChatPages>
           {bot && terminalViews[bot.id] !== undefined && (
             <div className="orbit-terminal-overlay absolute inset-0 z-20 flex" ref={captureTerminalDock} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined } as CSSProperties} data-open={terminalOpen} data-side={!phoneMenuVisible || undefined} data-side-panel={!phoneMenuVisible ? "" : undefined} data-closing={terminalDock.closing || undefined} inert={!terminalOpen} aria-hidden={!terminalOpen}>
-              {terminalOpen && !phoneMenuVisible && <PaneEdge pane={terminalDockRef} width={paneWidth} onWidth={setPaneWidth} room={terminalRoom} floor={terminalFloor} />}
+              {terminalOpen && !phoneMenuVisible && <LazyView overlay><PaneEdge pane={terminalDockRef} width={paneWidth} onWidth={setPaneWidth} room={terminalRoom} floor={terminalFloor} /></LazyView>}
               <LazyView fallback={<BootFallback label={t("terminal.connecting")} />}>
                 {window.ogb?.terminal ? (
                   <TerminalWorkspace key={bot.id} bot={bot} visible={terminalOpen} focusBlocked={nativeViewOverlayOpen} paneFocus={botPaneFocus} onClose={closeTerminal} onPaneOrder={onPaneOrder} />

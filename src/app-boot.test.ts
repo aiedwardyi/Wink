@@ -58,6 +58,18 @@ describe("first-chat boot keeps off-screen panels out of the initial module grap
     expect(app).toMatch(/CreateBotSheet required=\{createBotRequired\} closing=\{closing\} \/>[\s\S]*?<\/LazyView>/);
     expect(app.match(/<LazyView overlay>/g)?.length).toBeGreaterThanOrEqual(6);
   });
+
+  it("renders every lazyView inside a LazyView boundary", () => {
+    const names = [...app.matchAll(/^const (\w+) = lazyView\(/gm)].map((m) => m[1]);
+    expect(names.length).toBeGreaterThan(5);
+    const unguarded = names.flatMap((name) => [...app.matchAll(new RegExp(`<${name}[\\s/>]`, "g"))]
+      .filter((m) => {
+        const before = app.slice(0, m.index);
+        return (before.match(/<LazyView[\s>]/g)?.length ?? 0) <= (before.match(/<\/LazyView>/g)?.length ?? 0);
+      })
+      .map(() => name));
+    expect(unguarded, "wrap these in <LazyView> (overlay for small parts) so a failed chunk shows Reload instead of unmounting the app").toEqual([]);
+  });
 });
 
 describe("update reload", () => {
