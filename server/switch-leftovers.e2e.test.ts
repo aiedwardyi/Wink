@@ -363,3 +363,19 @@ it("files nothing for questions the engine that took them answered: no row, no c
   expect(await switched(id, "hello", "claudeDone")).not.toContain(ASKS_LIST);
   expect(asks(threadId)).toEqual([]);
 }, 120_000);
+
+it("files the question beside an order the sidekick only sent its fixed line for", async () => {
+  const { id, threadId } = await bot("claudeHold", "claude-fake");
+  rmSync(dump, { force: true });
+  await claudeTurn(id, "hello");
+  const text = "hold:receipt";
+  expect((await api("POST", `/api/bots/${id}/messages`, { text })).status).toBe(202);
+  await waitFor(async () => sent().some((prompt) => prompt.includes(text)), "the held turn");
+  const mixed = "Check the release notes. Which reviewer owns the launch checklist?";
+  expect((await api("POST", `/api/bots/${id}/messages`, { text: mixed })).body).toMatchObject({ steered: true });
+  await waitFor(async () => (await getBot(id)).messages.some((row: any) => row.text === "One moment while I finish this step, then I'll do it."), "the sidekick's fixed line");
+  writeFileSync(join(holds, "receipt"), "");
+  await waitFor(async () => (await getBot(id)).busy === false, "the held turn to settle");
+  const input = await switched(id, "Continue after the switch.");
+  kept({ rows: asks(threadId), input }, ["Which reviewer owns the launch checklist?"]);
+}, 90_000);

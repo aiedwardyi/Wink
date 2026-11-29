@@ -339,7 +339,7 @@ export async function answerQuick(deps: QuickDeps, botId: string, threadId: stri
   const text = ask.text ?? "";
   if (isOrder(text)) {
     if (!bot || !pending(store, threadId, ask)) return;
-    store.appendMessage(threadId, { role: "bot", kind: "text", text: orderAck(text), engine: instance?.driverKind, quick: { state: "answer", askId: ask.id } });
+    store.appendMessage(threadId, { role: "bot", kind: "text", text: orderAck(text), engine: instance?.driverKind, quick: { state: "answer", askId: ask.id, receipt: true } });
     // this route never gave the bot the order, so it waits for the bot's next turn here
     queueAsk(store, botId, threadId, ask);
     deps.drain();
@@ -379,8 +379,10 @@ export const repliedUnder = (path: Message[], ask: Message) => {
 };
 
 /** The helper's reply as a row under the ask, then a note to the bot while it still works there. */
-async function land(store: QuickDeps["store"], instance: ProviderInstance | null | undefined, current: BotRecord, threadId: string, ask: Message, text: string): Promise<void> {
-  const answer = store.appendMessage(threadId, { role: "bot", kind: "text", text, engine: instance?.driverKind, quick: { state: "answer", askId: ask.id } });
+async function land(store: QuickDeps["store"], instance: ProviderInstance | null | undefined, current: BotRecord, threadId: string, ask: Message, text: string, receipt = false): Promise<void> {
+  const quick: NonNullable<Message["quick"]> = { state: "answer", askId: ask.id };
+  if (receipt) quick.receipt = true;
+  const answer = store.appendMessage(threadId, { role: "bot", kind: "text", text, engine: instance?.driverKind, quick });
   if (!current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
   const note = `${NOTE_HEAD} Q: ${ask.text?.trim()} A: ${text}`;
   await steerUntilTaken(instance?.adapter, threadId, note, () => {
@@ -396,7 +398,8 @@ export async function ackQuick(deps: HelperDeps, botId: string, threadId: string
   const instance = bot ? deps.instance(bot, threadId) : null;
   if (!instance) return;
   const text = sent.text ?? "";
-  const result: QuickResult = isOrder(text)
+  const order = isOrder(text);
+  const result: QuickResult = order
     ? { route: "answer", text: orderAck(text), ms: 0 }
     : await askHelper(deps, instance, botId, threadId, sent, true);
   const current = store.bot(botId);
@@ -404,5 +407,5 @@ export async function ackQuick(deps: HelperDeps, botId: string, threadId: string
   const path = store.activePath(threadId);
   // an edit or rewind dropped the send, or the finished turn already replied to it
   if (!path.some((row) => row.id === sent.id && row.text === sent.text) || (!current.busy && repliedUnder(path, sent))) return;
-  await land(store, instance, current, threadId, sent, result.text);
+  await land(store, instance, current, threadId, sent, result.text, order);
 }
