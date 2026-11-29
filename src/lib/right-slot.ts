@@ -10,7 +10,7 @@ export function slotEvictions(was: readonly SlotPanel[], now: readonly SlotPanel
 }
 
 // a layout effect, so both panels never paint side by side for a frame
-/** `left` hears each panel that shut on its own, with the slot as it is now. */
+/** `left` hears each panel that left the slot, closed or pushed out, with the slot as it is now. */
 export function useRightSlot(open: readonly SlotPanel[], close: (panel: SlotPanel, by: SlotPanel) => void, left?: (panel: SlotPanel, now: readonly SlotPanel[]) => void) {
   const was = useRef(open);
   useLayoutEffect(() => {
