@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { VerifyCardData } from "../shared/live-verify.ts";
 import type { Message } from "./store.ts";
 import { createVerifyDoc, type DocStart } from "./verify-doc.ts";
+import { readReplay } from "./verify-replay.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 import { docxFixture } from "./testing/docx-fixture.ts";
 
@@ -23,6 +24,7 @@ let fix: ReturnType<typeof vi.fn<(botId: string, threadId: string, prompt: strin
 let doc: ReturnType<typeof createVerifyDoc>;
 const start = (paths: string[], humanId = "human"): DocStart => ({ botId: "bot", threadId: "thread", roots: [root], paths, humanId });
 const slip = (...quotes: [string, string][]) => JSON.stringify({ findings: quotes.map(([quote, fix]) => ({ kind: "spelling", quote, fix, note: "맞춤법" })), names: [], dates: [] });
+const slipped = () => generate.mockResolvedValueOnce(slip(["회의에서", "회의에서는"]));
 const write = (edits: Record<number, string>) => writeFile(join(root, "script.md"), LINES.map((line, i) => edits[i] ?? line).join("\n"));
 const fixEnded = () => doc.ended({ threadId: "thread", docFix: doc.fixTurn("bot", "thread", fix.mock.calls.at(-1)![2]) });
 const cards = () => messages.filter(message => message.verify).map(message => message.verify as VerifyCardData);
@@ -55,11 +57,12 @@ beforeEach(async () => {
   engine = { generateText: generate };
   log = vi.fn();
   fix = vi.fn().mockResolvedValue(true);
-  doc = createVerifyDoc({ store: store as never, instanceFor: () => engine, busy: () => busy, enabled: () => on, fix, deviceId: () => "device", broadcastPatch: vi.fn(), log, quietMs: 20 });
+  doc = createVerifyDoc({ store: store as never, instanceFor: () => engine, busy: () => busy, enabled: () => on, fix, deviceId: () => "device", log, quietMs: 20 });
   await writeFile(join(root, "script.md"), LINES.join("\n"));
 });
 
 it("checks a document once after 20 quick edits", async () => {
+  slipped();
   for (let i = 0; i < 20; i++) doc.schedule(start(["script.md"]));
   await done();
   await delay(60);
@@ -69,6 +72,7 @@ it("checks a document once after 20 quick edits", async () => {
 });
 
 it("does not check the same content twice", async () => {
+  slipped();
   doc.schedule(start(["script.md"]));
   await done();
   doc.schedule(start(["script.md"]));
@@ -81,9 +85,9 @@ it("waits while the bot is still working", async () => {
   busy = true;
   doc.schedule(start(["script.md"]));
   await delay(100);
-  expect(cards()).toHaveLength(0);
+  expect(generate).not.toHaveBeenCalled();
   busy = false;
-  await done();
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
 });
 
 it("skips dev files, notes in code projects, memory, small files and other kinds, but checks a .docx anywhere", async () => {
@@ -98,8 +102,9 @@ it("skips dev files, notes in code projects, memory, small files and other kinds
   await writeFile(join(root, "page.html"), big);
   for (const path of ["README.md", "app/notes.md", "memory/today.md", "small.txt", "page.html", "../outside.md"]) doc.schedule(start([path]));
   await delay(150);
-  expect(cards()).toHaveLength(0);
+  expect(generate).not.toHaveBeenCalled();
   await writeFile(join(root, "app", "brief.docx"), docxFixture(LINES));
+  slipped();
   doc.schedule(start(["app/brief.docx"]));
   await done();
   expect(cards()[0]!.site).toBe("app/brief.docx");
@@ -138,6 +143,50 @@ it("hands findings to the bot's fix turn, then rechecks the fixed file on the sa
   expect(cards()[0]!.doc!.fixing).toBeUndefined();
   expect(generate).toHaveBeenCalledTimes(2);
   expect(fix).toHaveBeenCalledOnce();
+});
+
+it("shows no card while a check runs, nor while its fix is rechecked", async () => {
+  await write({ 49: "계약서는 다음 주에 보내 드리면 되요." });
+  let reply!: (text: string) => void;
+  const held = () => new Promise<string>(resolve => { reply = resolve; });
+  generate.mockImplementationOnce(held);
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
+  await delay(60);
+  expect(messages).toHaveLength(0);
+  reply(slip(["되요", "돼요"]));
+  await vi.waitFor(() => expect(fix).toHaveBeenCalledOnce());
+  expect(cards()).toMatchObject([{ status: "completed", doc: { fixing: true, findingTotal: 1 } }]);
+  await write({ 49: "계약서는 다음 주에 보내 드리면 돼요." });
+  generate.mockImplementationOnce(held);
+  fixEnded();
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
+  await delay(60);
+  expect(cards()).toMatchObject([{ status: "completed", doc: { findingTotal: 1 } }]);
+  expect(cards()[0]!.live).toBeUndefined();
+  reply(JSON.stringify({ findings: [], names: [], dates: [] }));
+  await vi.waitFor(() => expect(cards()).toMatchObject([{ status: "completed", fixed: 1, doc: { findingTotal: 0 } }]));
+});
+
+it("leaves no card when a check finds nothing", async () => {
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
+  await delay(60);
+  doc.schedule(start(["script.md"]));
+  await delay(60);
+  expect(generate).toHaveBeenCalledOnce();
+  expect(messages).toHaveLength(0);
+});
+
+it("shows a check that could not finish only at its end", async () => {
+  let fail!: (error: Error) => void;
+  generate.mockImplementationOnce(() => new Promise<string>((_resolve, reject) => { fail = reject; }));
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
+  await delay(60);
+  expect(messages).toHaveLength(0);
+  fail(new Error("offline"));
+  await vi.waitFor(() => expect(cards()).toMatchObject([{ status: "blocked", errorCode: "internal" }]));
 });
 
 it("waits until the bot is free to start the fix turn, and retries a busy start", async () => {
@@ -336,7 +385,7 @@ it("drops a queued room fix when auto verify is turned off while it rereads the 
 it("hands no fix when auto verify is turned off while it rereads the file", async () => {
   let off = false;
   doc.dispose();
-  doc = createVerifyDoc({ store: store as never, instanceFor: () => engine, busy: () => { if (off && !busy) on = false; return busy; }, enabled: () => on, fix, deviceId: () => "device", broadcastPatch: vi.fn(), log, quietMs: 20 });
+  doc = createVerifyDoc({ store: store as never, instanceFor: () => engine, busy: () => { if (off && !busy) on = false; return busy; }, enabled: () => on, fix, deviceId: () => "device", log, quietMs: 20 });
   await write({ 49: "계약서는 다음 주에 보내 드리면 되요." });
   generate.mockImplementationOnce(async () => { busy = true; return slip(["되요", "돼요"]); });
   doc.schedule(start(["script.md"]));
@@ -522,14 +571,13 @@ it("shows a name slip only after the comparison call confirms it", async () => {
     return JSON.stringify({ findings: merges.length > 1 ? [{ kind: "names", quote: "준오", fix: "준호", note: "typo" }] : [] });
   });
   doc.schedule(start(["script.md"]));
-  await done();
+  await vi.waitFor(() => expect(merges).toHaveLength(1));
   expect(merges[0]).toContain("준오: 나중에 하자.");
-  expect(cards()[0]!.doc!.findingTotal).toBe(0);
   await writeFile(join(root, "script.md"), [...lines, "덧붙인 줄이에요."].join("\n"));
   doc.schedule(start(["script.md"]));
-  await vi.waitFor(() => expect(cards()).toHaveLength(2));
   await done();
-  expect(cards()[1]!.doc!.findings).toEqual([{ kind: "names", line: 41, page: 1, quote: "준오", fix: "준호", note: "다른 곳은 준호 (6번)" }]);
+  expect(cards()).toHaveLength(1);
+  expect(cards()[0]!.doc!.findings).toEqual([{ kind: "names", line: 41, page: 1, quote: "준오", fix: "준호", note: "다른 곳은 준호 (6번)" }]);
 });
 
 it("keeps a date slip the comparison confirms, whatever kind or order it writes", async () => {
@@ -560,28 +608,26 @@ it("keeps secrets out of the replay, like the card", async () => {
   const lines = [...LINES];
   lines[9] = "export DATABASE_PASSWORD=hunter2hunter2";
   await writeFile(join(root, "script.md"), lines.join("\n"));
-  let reply!: (text: string) => void;
-  generate.mockImplementationOnce(() => new Promise<string>(resolve => { reply = resolve; }));
+  generate.mockResolvedValueOnce(JSON.stringify({ findings: [{ kind: "spelling", quote: "DATABASE_PASSWORD=hunter2hunter2", fix: "DATABASE_PASSWORD=hunter2hunter3" }], names: [], dates: [] }));
   doc.schedule(start(["script.md"]));
-  await vi.waitFor(() => expect(cards()[0]?.status).toBe("running"));
-  const run = doc.run(cards()[0]!.runId)!;
-  reply(JSON.stringify({ findings: [{ kind: "spelling", quote: "DATABASE_PASSWORD=hunter2hunter2", fix: "DATABASE_PASSWORD=hunter2hunter3" }], names: [], dates: [] }));
-  await done();
-  const replay = run.recording.file().toString();
+  await vi.waitFor(() => expect(cards()[0]?.replay?.at(-1)).toBe(cards()[0]!.runId), { timeout: 5_000 });
+  const replay = (await readReplay("thread", cards()[0]!.runId))!.toString();
   expect(replay).toContain("doc-finding");
   expect(replay).not.toContain("hunter2");
 });
 
 it("stores the replay on the card, so a reloaded chat can watch it", async () => {
+  slipped();
   doc.schedule(start(["script.md"]));
   await done();
   await vi.waitFor(() => expect(cards().at(-1)!.replay?.at(-1)).toBe(cards().at(-1)!.runId), { timeout: 5_000 });
 });
 
-it("lets a newer edit replace a running check on the same card", async () => {
+it("lets a newer edit replace a running check", async () => {
   generate.mockImplementationOnce((_prompt, opts) => new Promise((_resolve, reject) => opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")))));
+  slipped();
   doc.schedule(start(["script.md"]));
-  await vi.waitFor(() => expect(cards()[0]?.status).toBe("running"));
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledOnce());
   await writeFile(join(root, "script.md"), [...LINES, "마지막 문단을 덧붙였어요."].join("\n"));
   doc.schedule(start(["script.md"]));
   await done();
