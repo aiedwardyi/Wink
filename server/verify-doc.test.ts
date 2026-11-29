@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { VerifyCardData } from "../shared/live-verify.ts";
+import { DATA_DIR } from "./config.ts";
 import type { Message } from "./store.ts";
 import { createVerifyDoc, type DocStart } from "./verify-doc.ts";
 import { readReplay } from "./verify-replay.ts";
@@ -28,6 +30,10 @@ const slipped = () => generate.mockResolvedValueOnce(slip(["회의에서", "회�
 const write = (edits: Record<number, string>) => writeFile(join(root, "script.md"), LINES.map((line, i) => edits[i] ?? line).join("\n"));
 const fixEnded = () => doc.ended({ threadId: "thread", docFix: doc.fixTurn("bot", "thread", fix.mock.calls.at(-1)![2]) });
 const cards = () => messages.filter(message => message.verify).map(message => message.verify as VerifyCardData);
+const tries = () => {
+  const path = join(DATA_DIR, "workspaces", "bot", "tries.ndjson");
+  return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.files[0] === join(root, "script.md")) : [];
+};
 const done = () => vi.waitFor(() => expect(cards().at(-1)?.status).toBe("completed"), { timeout: 5_000 });
 const store = {
   bot: () => ({ id: "bot", name: "Atlas", color: "blue" }),
@@ -185,6 +191,33 @@ it("shows a check that could not finish only at its end", async () => {
   expect(messages).toHaveLength(0);
   fail(new Error("offline"));
   await vi.waitFor(() => expect(cards()).toMatchObject([{ status: "blocked", errorCode: "internal" }]));
+});
+
+it("saves a document check and its fixed recheck as two linked tries", async () => {
+  await write({ 49: "계약서는 다음 주에 보내 드리면 되요." });
+  generate.mockResolvedValueOnce(slip(["되요", "돼요"]));
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(fix).toHaveBeenCalledOnce());
+  await write({ 49: "계약서는 다음 주에 보내 드리면 돼요." });
+  fixEnded();
+  await vi.waitFor(() => expect(tries()).toHaveLength(2));
+  const [first, second] = tries();
+  expect(first).toMatchObject({ bot: "bot", chat: "thread", try: 1, expected: 0, got: 1, fixed: false, status: "completed" });
+  expect(second).toMatchObject({ bot: "bot", chat: "thread", episode: first.episode, try: 2, expected: 0, got: 0, fixed: true, status: "completed" });
+});
+
+it("saves a quiet clean document check as a try, with no card", async () => {
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(tries()).toHaveLength(1));
+  expect(messages).toHaveLength(0);
+  expect(tries()[0]).toMatchObject({ try: 1, expected: 0, got: 0, fixed: false, status: "completed" });
+});
+
+it("saves a document check that could not finish as no reading", async () => {
+  generate.mockRejectedValueOnce(new Error("offline"));
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(tries()).toHaveLength(1));
+  expect(tries()[0]).toMatchObject({ got: null, fixed: false, status: "blocked" });
 });
 
 it("waits until the bot is free to start the fix turn, and retries a busy start", async () => {

@@ -8,6 +8,7 @@ import { VERIFY_DOC_FINDINGS, type VerifyDocFinding, type VerifyDocMark } from "
 import type { ProviderInstance } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { Store } from "./store.ts";
+import { createTries } from "./tries.ts";
 import { chunkDoc, chunkPrompt, dateClashes, DOC_EXTS, docText, findingAt, fixPrompt, lineIndex, mergePrompt, nameTwins, numberingHits, parseChunkReply, parseMergeReply, readDoc, type DocChunk, type DocHit, type DocText } from "./verify-doc-text.ts";
 import { verifyCardText } from "./verify-message.ts";
 import { createReplay, VERIFY_REPLAYS_DIR } from "./verify-replay.ts";
@@ -71,6 +72,7 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
   const slots = new Map<string, Slot>(), runs = new Map<string, Run>();
   const checked = new Map<string, { sha: string; keys: Set<string> }>(), caches = new Map<string, Map<string, Parsed>>(), fixes = new Map<string, Fix>(), budgets = new Map<string, Fix>();
   let chain = Promise.resolve(), waiting = 0, disposed = false;
+  const tries = createTries(deps.log);
 
   const writeCard = (botId: string, run: Run) => {
     const bot = store.bot(botId), group = store.conversationForBot(botId, run.threadId)?.group;
@@ -175,7 +177,7 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
     unfix(threadId);
     if (!picked || !engine?.generateText || !deps.enabled() || checked.get(`${threadId}\n${picked.file}`)?.sha === picked.sha) return;
     const { file, site, doc, sha, cut } = picked, generate = engine.generateText.bind(engine);
-    const humanId = input.humanId ?? "", budget = `${threadId}\n${humanId}\n${file}`;
+    const humanId = input.humanId ?? "", budget = `${threadId}\n${humanId}\n${file}`, episode = JSON.stringify([botId, threadId, humanId, file]);
     let fx = budgets.get(budget);
     const parts = chunkDoc(doc), startedAt = Date.now(), runId = randomUUID();
     const run: Run = {
@@ -258,6 +260,7 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
     if (slot.run !== run || disposed) {
       run.recording.finish({ status: "blocked", ms: ms(), issues: [], notChecked: [] });
       runs.delete(runId);
+      void tries({ bot: botId, chat: threadId, runId, episode, status: "blocked", errorCode: "cancelled", files: [file] });
       return;
     }
     slot.run = undefined;
@@ -292,6 +295,7 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
       remember(budgets, budget, fx, KEPT);
       remember(fixes, threadId, fx, KEPT);
     }
+    void tries({ bot: botId, chat: threadId, runId, episode, status, errorCode: status === "blocked" ? timedOut ? "timeout" : "internal" : undefined, problems: shown.length, files: [file], repo: dirname(file) });
     // A clean check stays quiet; a card already in the chat still takes the result.
     if (!run.messageId && whole && !cut && !shown.length && !fixed) {
       runs.delete(runId);

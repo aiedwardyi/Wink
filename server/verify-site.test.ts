@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { realpath, unlink } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -765,6 +765,56 @@ describe("verify_site replies", () => {
   it("maps a bridge busy start to busy", async () => {
     bridge!.startReply = "busy";
     expect((await tool({ entry: "site" })).body).toMatchObject({ status: "blocked", errorCode: "busy" });
+  });
+});
+
+describe("verify_site tries", () => {
+  beforeEach(() => store.patchBot(botId, { autoApprove: true }));
+  const folder = () => join(DATA_DIR, "workspaces", botId);
+  const rows = () => existsSync(join(folder(), "tries.ndjson")) ? readFileSync(join(folder(), "tries.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+  const dead = { checker: "LINKS", tile: "desktop", rule: "missing target", where: "a#x", measured: "#x has no target" } as const;
+
+  it("saves a failing check and its clean re-run as two linked tries, and never writes notes", async () => {
+    mkdirSync(join(folder(), "memory"), { recursive: true });
+    writeFileSync(join(folder(), "MEMORY.md"), "# Memory\n\n- keep this\n");
+    writeFileSync(join(folder(), "memory", "topic.md"), "topic\n");
+    bridge!.states = finalStates(result([dead, { ...dead, where: "a#y" }]));
+    await tool({ entry: "site" });
+    bridge!.states = finalStates(result());
+    await tool({ entry: "site" });
+    const [first, second] = await until(() => rows().length === 2 && rows());
+    expect(first).toMatchObject({ bot: botId, chat: threadId, try: 1, expected: 0, got: 2, fixed: false, status: "completed", files: [card()!.entry] });
+    expect(second).toMatchObject({ bot: botId, chat: threadId, episode: first.episode, try: 2, expected: 0, got: 0, fixed: true, status: "completed", files: first.files });
+    expect(second.runId).not.toBe(first.runId);
+    expect(Number.isNaN(Date.parse(first.ts))).toBe(false);
+    expect(readFileSync(join(folder(), "MEMORY.md"), "utf8")).toBe("# Memory\n\n- keep this\n");
+    expect(readFileSync(join(folder(), "memory", "topic.md"), "utf8")).toBe("topic\n");
+    expect(readdirSync(folder()).sort()).toEqual(["MEMORY.md", "memory", "tries.ndjson"]);
+    expect(readdirSync(join(folder(), "memory"))).toEqual(["topic.md"]);
+  });
+
+  it("saves a check that could not finish as no reading, never as zero problems", async () => {
+    bridge!.startReply = "busy";
+    await tool({ entry: "site" });
+    bridge!.startReply = "started";
+    const pending = tool({ entry: "site" });
+    await until(() => bridge!.starts.length === 2);
+    turnRegistry.start("turn-2", { botId, threadId, owner: "user", depth: 0 });
+    await pending;
+    flags.limits.runMs = 200;
+    bridge!.states = [{ runId: "x", revision: 1, state: "running", counts: counts(3), result: null }];
+    await tool({ entry: "site" });
+    const saved = await until(() => rows().length === 3 && rows());
+    expect(saved.map(row => [row.status, row.got, row.fixed])).toEqual([["blocked", null, false], ["cancelled", null, false], ["timeout", null, false]]);
+  });
+
+  it("keeps the check and its card when a try cannot be saved", async () => {
+    mkdirSync(join(folder(), "tries.ndjson"), { recursive: true });
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    bridge!.states = finalStates(result([dead]));
+    expect((await tool({ entry: "site" })).body).toMatchObject({ status: "completed" });
+    expect(card()).toMatchObject({ status: "completed", issueTotal: 1 });
+    await until(() => logged.mock.calls.some(([line]) => String(line).includes("could not save a try")));
   });
 });
 

@@ -14,6 +14,7 @@ import { callerSnapshot } from "./comms-root.ts";
 import type { DecisionRow } from "./decision-log.ts";
 import { json, readBody } from "./http-helpers.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
+import { createTries } from "./tries.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { VERIFY_REASONS, verifyCardText, verifyProblems, verifyReplyText } from "./verify-message.ts";
 import { createReplay, listReplays, readReplay, replayThread, VERIFY_REPLAYS_DIR } from "./verify-replay.ts";
@@ -237,6 +238,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
   const pending = new Map<string, AbortController>();
   const queue: Array<() => void> = [];
   let slot: string | null = null;
+  const tries = createTries();
   const enabled = () => LIVE_VERIFY_V0 && (deps.platform ?? process.platform) === "win32";
   const reserve = (runId: string) => (slot === null || slot === runId ? ((slot = runId), true) : false);
   const free = (runId: string) => {
@@ -312,6 +314,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
     if (status === "completed" && issues?.length && episode && !sameTurn) found.set(key, { turnId: episode, problems: issues.length });
     else if (fixed || !sameTurn) found.delete(key);
     const reply: VerifyToolReply = { status, runId: run.runId, ...(result ? { result } : {}), ...(errorCode ? { errorCode } : {}), text: verifyReplyText(status, run.site, { result, errorCode, counts }) };
+    void tries({ bot: run.botId, chat: run.threadId, runId: run.runId, episode: run.episode ?? (run.turnId || run.runId), status, errorCode, problems: issues?.length, files: [run.card.entry ?? run.site], repo: verifyLoopbackUrl(run.root) ? undefined : run.root });
     if (run.held && !run.messageId && !counts?.completed && !issues?.length) {
       if (run.recording) void Promise.resolve(run.stream).finally(() => { if (runs.get(run.runId) === run) runs.delete(run.runId); });
       drop(run);
