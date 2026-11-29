@@ -2,6 +2,27 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.311] - 2026-11-30
+
+### Changed
+- Bots can read and search Hacker News.
+- Long chats keep names, codenames and your picks word for word when summarized.
+- Installing Claude or Codex also installs Git when it is missing, and bots say so plainly when Git is not there.
+- The effort glow steps up at every level, and the picker shows a plain Effort label.
+
+### Fixed
+- A reply shows up on your other PCs in about a second.
+- A CLI or Git installed while Wink is open works in new terminals without a restart.
+- Helpers start on Windows PowerShell 5.1, also with an apostrophe in the user folder.
+- Codex helpers start again on the current Codex.
+- The terminal's left edge drags like the side pane, and file names show wider at narrow windows.
+- The sidekick answers every message sent mid-reply again, with no "Got it" opener.
+- A question sent beside an order is still owed after a model switch.
+- Saving facts from a chat retries once instead of skipping.
+- Stop during Import Memory saving waits until the engine exits.
+- On the phone, dragging a chat while a reply streams no longer stutters.
+- On the phone, swiping a question card folds and opens it instead of closing it.
+
 ## [1.0.310] - 2026-11-29
 
 ### Changed
