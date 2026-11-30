@@ -129,8 +129,13 @@ ${PANEL} { padding: 14px 16px; border-radius: calc(var(--radius) + 4px); font-si
 const COLOR = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
 const FONT = /^[\w\s",'-]{1,240}$/;
 const RADIUS = /^\d{1,2}(\.\d{1,3})?(px|rem)$/;
-const OPT_IN = /<(?:html|body)\b[^>]*?\sclass\s*=\s*(?:"[^"]*\bwink\b|'[^']*\bwink\b|wink\b)/i;
-const DOCTYPE = /^(?:\xEF\xBB\xBF)?\s*<!doctype[^>]*>/i;
+const ROOT_TAG = /<(?:html|body)\b[^>]*>/gi;
+const CLASS_ATTR = /\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+const DOCTYPE = /^(?:\xEF\xBB\xBF)?(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i;
+const asksForKit = (text: string) => [...text.matchAll(ROOT_TAG)].some(([tag]) => {
+  const attr = CLASS_ATTR.exec(tag);
+  return (attr?.[1] ?? attr?.[2] ?? attr?.[3] ?? "").toLowerCase().split(/\s+/).includes("wink");
+});
 /** A bigger page is served as it is. */
 export const PAGE_KIT_MAX = 4 * 1024 * 1024;
 
@@ -154,7 +159,7 @@ function theme(search: URLSearchParams): string {
 /** The page with the kit right after its doctype, or null when the page did not ask for it. */
 export function withPageKit(page: Buffer, search: URLSearchParams): Buffer | null {
   const text = page.toString("latin1");
-  if (!OPT_IN.test(text)) return null;
+  if (!asksForKit(text)) return null;
   const at = DOCTYPE.exec(text)?.[0].length ?? (text.startsWith("\xEF\xBB\xBF") ? 3 : 0);
   return Buffer.concat([page.subarray(0, at), Buffer.from(`<style data-wink-kit>@layer wink {${KIT}${theme(search)}}</style>`), page.subarray(at)]);
 }

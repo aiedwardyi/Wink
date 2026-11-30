@@ -203,15 +203,15 @@ contextBridge.exposeInMainWorld("ogb", {
    * when its type could run. The chat bubble shows the rejection text
    * verbatim, so strip the "Error invoking remote method" wrapper
    * ipcRenderer adds around a main-process throw. */
-  openFile: (filePath, base) =>
-    invoke("desktop:open-file", filePath, base),
+  openFile: (filePath, base, copy) =>
+    invoke("desktop:open-file", filePath, base, copy),
   /** Pops the native right-click menu for a local file link. Rejects with
    *  the same readable reason as openFile. */
   fileMenu: (filePath, base) =>
     invoke("desktop:file-menu", filePath, base),
   /** Copies a local file to where the save dialog points. */
-  saveFile: (filePath) =>
-    invoke("desktop:save-file", filePath),
+  saveFile: (filePath, copy) =>
+    invoke("desktop:save-file", filePath, copy),
   /** Reveals a local file in its folder. */
   showInFolder: (filePath, base) =>
     invoke("desktop:show-file", filePath, base),

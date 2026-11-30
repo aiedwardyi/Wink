@@ -254,6 +254,31 @@ describe("file link menu", () => {
   });
 });
 
+describe("page copy open", () => {
+  const kit = new TextEncoder().encode("<style data-wink-kit></style>");
+
+  it("opens a kit copy of an html page and leaves the page itself alone", async () => {
+    const shell = fakeShell();
+    const p = path.join(dir, "board.html");
+    fs.writeFileSync(p, "<html class=wink>");
+    assert.equal(await openLocalFile(p, { shell, copy: kit, tmp: dir }), "open");
+    const [[, opened]] = shell.calls;
+    assert.notEqual(opened, await fs.promises.realpath(p));
+    assert.equal(path.basename(opened), "board.html");
+    assert.equal(fs.readFileSync(opened, "utf8"), "<style data-wink-kit></style>");
+    assert.equal(fs.readFileSync(p, "utf8"), "<html class=wink>");
+  });
+
+  it("opens any other file, or a page given no copy, as it is", async () => {
+    for (const [name, copy] of [["board.html", undefined], ["notes.txt", kit], ["x.pdf", "<style>"]]) {
+      const shell = fakeShell();
+      const p = file(name);
+      await openLocalFile(p, { shell, copy, tmp: dir });
+      assert.deepEqual(shell.calls, [["open", await fs.promises.realpath(p)]]);
+    }
+  });
+});
+
 describe("file save", () => {
   it("copies a file outside any bot folder to the chosen path", async () => {
     const p = file("desktop-cert.docx");
@@ -261,6 +286,19 @@ describe("file save", () => {
     const dialog = { showSaveDialog: async (_window, options) => ({ canceled: options.defaultPath !== path.join(dir, "desktop-cert.docx"), filePath: dest }) };
     assert.equal(await saveLocalFile(p, { dialog, downloads: dir }), true);
     assert.equal(fs.readFileSync(dest, "utf8"), "x");
+  });
+
+  it("writes the page copy it is handed, and still copies a file byte for byte without one", async () => {
+    const p = path.join(dir, "week.html");
+    fs.writeFileSync(p, Buffer.from([0x3c, 0xe9, 0x3e]));
+    const dest = path.join(dir, "week-copy.html");
+    const dialog = { showSaveDialog: async () => ({ canceled: false, filePath: dest }) };
+    assert.equal(await saveLocalFile(p, { dialog, downloads: dir }), true);
+    assert.deepEqual(fs.readFileSync(dest), fs.readFileSync(p));
+    const kit = new TextEncoder().encode("<style data-wink-kit></style><html class=wink>");
+    assert.equal(await saveLocalFile(p, { dialog, downloads: dir, copy: kit }), true);
+    assert.equal(fs.readFileSync(dest, "utf8"), "<style data-wink-kit></style><html class=wink>");
+    assert.deepEqual(fs.readFileSync(p), Buffer.from([0x3c, 0xe9, 0x3e]));
   });
 
   it("opens no dialog for a folder or a rejected path", async () => {

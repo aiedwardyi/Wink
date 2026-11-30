@@ -1,4 +1,6 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { fileMenuTemplate } from "./context-menu.mjs";
@@ -38,14 +40,26 @@ export async function resolveOpenTarget(rawPath, { base, fsp = fs.promises, plat
   return { filePath, directory: false, action: OPENABLE_EXTENSIONS.has(ext) ? "open" : "reveal" };
 }
 
-export async function openLocalFile(rawPath, { shell, ...options }) {
+const isPage = (filePath) => /^\.html?$/i.test(path.extname(filePath));
+
+// A page with the kit styles inlined opens from a temp copy; the bot's own file is never written.
+async function openedCopy(filePath, copy, tmp, fsp) {
+  const folder = path.join(tmp, "wink-pages", crypto.createHash("sha1").update(filePath).digest("hex").slice(0, 12));
+  await fsp.mkdir(folder, { recursive: true });
+  const dest = path.join(folder, path.basename(filePath));
+  await fsp.writeFile(dest, copy);
+  return dest;
+}
+
+export async function openLocalFile(rawPath, { shell, copy, tmp = os.tmpdir(), ...options }) {
   const { filePath, action } = await resolveOpenTarget(rawPath, options);
   if (action === "reveal") {
     shell.showItemInFolder(filePath);
     return action;
   }
+  const target = action === "open" && copy instanceof Uint8Array && isPage(filePath) ? await openedCopy(filePath, copy, tmp, options.fsp ?? fs.promises) : filePath;
   // openPath resolves an error string rather than rejecting
-  if (await shell.openPath(filePath)) throw new Error(action === "folder" ? "That folder could not be opened" : "That file could not be opened");
+  if (await shell.openPath(target)) throw new Error(action === "folder" ? "That folder could not be opened" : "That file could not be opened");
   return action;
 }
 
@@ -56,17 +70,19 @@ export async function showLocalFile(rawPath, { shell, ...options }) {
 
 // The save dialog confirms before overwriting. Picking the file itself copies
 // nothing; realpath catches it under another case or a short 8.3 name too.
-export async function saveFileCopy(filePath, { dialog, downloads, window, fsp = fs.promises }) {
+export async function saveFileCopy(filePath, { dialog, downloads, window, copy, fsp = fs.promises }) {
   const { canceled, filePath: dest } = await dialog.showSaveDialog(window, { defaultPath: path.join(downloads, path.basename(filePath)) });
   if (canceled || !dest || (await fsp.realpath(dest).catch(() => null)) === filePath) return false;
-  await fsp.copyFile(filePath, dest);
+  // A kit page's copy is the page with its kit styles inlined, which the server made; the file itself has none.
+  if (copy instanceof Uint8Array && isPage(filePath)) await fsp.writeFile(dest, copy);
+  else await fsp.copyFile(filePath, dest);
   return true;
 }
 
-export async function saveLocalFile(rawPath, { dialog, downloads, window, ...options }) {
+export async function saveLocalFile(rawPath, { dialog, downloads, window, copy, ...options }) {
   const { filePath, directory } = await resolveOpenTarget(rawPath, options);
   if (directory) throw new Error("That path is not a file");
-  return saveFileCopy(filePath, { dialog, downloads, window, fsp: options.fsp });
+  return saveFileCopy(filePath, { dialog, downloads, window, copy, fsp: options.fsp });
 }
 
 // File name the Save dialog offers for an image menu target. A data: URL

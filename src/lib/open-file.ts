@@ -66,14 +66,20 @@ export function openFile(file: FileTap, hands: FileHands = {}): void {
   saveFile(src, showName(path));
 }
 
-/** The desktop app copies a bot's file through its save dialog; elsewhere the browser downloads it. */
-export function saveFile(src: string, name: string, path?: string) {
+/** A kit page's own file has no kit styles, so the desktop writes the themed page the pane shows; any other file is left to copy. */
+async function kitCopy(page?: string): Promise<Uint8Array | undefined> {
+  const res = page ? await fetch(page).catch(() => null) : null;
+  return res?.ok && res.headers.has("x-page-kit") ? new Uint8Array(await res.arrayBuffer()) : undefined;
+}
+
+/** The desktop app copies a bot's file through its save dialog; elsewhere the browser downloads it. `page` is the themed address of a page the pane shows. */
+export function saveFile(src: string, name: string, path?: string, page?: string) {
   const save = path ? window.ogb?.saveFile : undefined;
-  if (save) return void save(path!).catch(() => {});
+  if (save) return void kitCopy(page).then((copy) => (copy ? save(path!, copy) : save(path!))).catch(() => {});
   // An empty link would download this page instead.
   if (!src) return;
   const link = document.createElement("a");
-  link.href = src;
+  link.href = page ?? src;
   link.download = name;
   // A room's file is on another origin, where the browser ignores `download` and would leave the app.
   link.target = "_blank";
@@ -91,10 +97,10 @@ export function openInApp(path: string, base?: string): Promise<void> {
 export const openOnPc = (host: string, threadId: string, path: string): Promise<void> | null => window.ogb?.openPeerFile?.(host, threadId, path) ?? null;
 
 /** The pane's Open: the desktop hands its own file to its app, anything else opens in a new tab. */
-export function openOutside(src: string, path?: string) {
+export function openOutside(src: string, path?: string, page?: string) {
   const open = window.ogb?.openFile;
-  if (open && path) void open(path).catch(() => {});
-  else window.open(src, "_blank", "noopener,noreferrer");
+  if (open && path) void kitCopy(page).then((copy) => (copy ? open(path, undefined, copy) : open(path))).catch(() => {});
+  else window.open(page ?? src, "_blank", "noopener,noreferrer");
 }
 
 /** The phone's PC answered nothing, or a proxy answered for it. */

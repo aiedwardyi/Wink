@@ -54,6 +54,8 @@ for (const [name, channel, args] of [
   ["openEngineInstall", "engine:install", ["engine", true]],
   ["deviceWindow.open", "device-window:open", ["host", "device", "relay-host"]],
   ["openPeerFile", "desktop:open-peer-file", ["host", "thread", "C:/a.docx"]],
+  ["openFile", "desktop:open-file", ["C:/a.html", undefined, new Uint8Array([1])]],
+  ["saveFile", "desktop:save-file", ["C:/a.html", new Uint8Array([1])]],
   ["readMediaImage", "desktop:read-media-image", ["https://images.example.test/a.png"]],
   ["saveMediaImage", "desktop:save-media-image", ["https://images.example.test/a.png", "photo.png"]],
   ["errorReportConsent", "error-reports:get", []],

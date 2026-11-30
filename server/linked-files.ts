@@ -318,6 +318,7 @@ function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, s
     "x-content-type-options": "nosniff",
     "content-disposition": contentDisposition(basename(filePath), attachment),
   };
+  if (body) shared["x-page-kit"] = "1";
   if (scope && mime === "text/html; charset=utf-8") shared["content-security-policy"] = htmlPolicy(req, scope);
   else if (scope) {
     // Fonts and module scripts load in CORS mode from the page's opaque origin.

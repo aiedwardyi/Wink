@@ -575,6 +575,61 @@ it.each([["en", "Save a copy"], ["ko", "사본 저장"]] as const)("saves the sh
   }
 });
 
+const kitPage = (headers: HeadersInit) => {
+  const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const probe = new Headers(init?.headers).has("range");
+    const response = new Response(probe ? null : "<style data-wink-kit></style>", { status: probe ? 206 : 200, headers: probe ? {} : headers });
+    Object.defineProperty(response, "url", { value: String(url).startsWith(granted) ? String(url) : granted });
+    return response;
+  });
+};
+const written = (bytes?: Uint8Array) => (bytes ? new TextDecoder().decode(bytes) : "");
+
+it("saves a kit page with its kit styles through the desktop dialog, and a plain page as the file", async () => {
+  const saveFile = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(window, "ogb", { configurable: true, value: { saveFile } });
+  try {
+    kitPage({ "x-page-kit": "1" });
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    await act(async () => button("Save a copy")!.click());
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(saveFile.mock.calls[0][0]).toBe("C:\\w\\week.html");
+    expect(written(saveFile.mock.calls[0][1])).toBe("<style data-wink-kit></style>");
+    saveFile.mockClear();
+    kitPage({});
+    await render({ item: item("C:\\w\\plain.html", "page"), hidden: false });
+    await act(async () => button("Save a copy")!.click());
+    expect(saveFile).toHaveBeenCalledWith("C:\\w\\plain.html");
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+});
+
+it("opens a kit page's styled copy on the desktop, and its themed address in a browser", async () => {
+  const openFile = vi.fn().mockResolvedValue(undefined);
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile } });
+  try {
+    kitPage({ "x-page-kit": "1" });
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    expect(openFile.mock.calls[0].slice(0, 2)).toEqual(["C:\\w\\week.html", undefined]);
+    expect(written(openFile.mock.calls[0][2])).toBe("<style data-wink-kit></style>");
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+  const skin = document.documentElement.style;
+  skin.setProperty("--color-app", "#f8f9fb");
+  try {
+    await render({ item: item("C:\\w\\month.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^http:\/\/localhost:8799\/api\/threads\/t1\/linked-file\/page\/grant\/\?.*bg=%23f8f9fb/), "_blank", "noopener,noreferrer");
+  } finally {
+    skin.cssText = "";
+  }
+});
+
 it("downloads the shown file in a browser", async () => {
   const saved: [string | null, string | null][] = [];
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push([this.getAttribute("href"), this.getAttribute("download")]); });
