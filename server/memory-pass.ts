@@ -124,9 +124,9 @@ export type NoteOut = { why: "usage"; until: number | null } | { why: "signed-ou
 export function noteOut(id: string | undefined, textModel: string | undefined, usage?: NoteLimits, now = Date.now()): NoteOut | null {
   const report = id && usage ? usage.limits.get(id) : undefined;
   // a window spent in one pool while the helper's own pool still has room: the helper's own rejection decides
-  const spent = exhaustedWindow(report?.windows?.filter((w) => !w.otherPoolLeft || (textModel ?? AGY_TEXT_MODEL) !== AGY_TEXT_MODEL), now);
+  const spent = report?.windows?.filter((w) => (!w.otherPoolLeft || (textModel ?? AGY_TEXT_MODEL) !== AGY_TEXT_MODEL) && exhaustedWindow([w], now)) ?? [];
   const held = report?.noteLimit?.resetsAt ?? 0;
-  if (spent || held > now) return { why: "usage", until: Math.max(spent?.resetsAt ?? 0, held > now ? held : 0) || null };
+  if (spent.length || held > now) return { why: "usage", until: Math.max(...spent.map((w) => w.resetsAt ?? 0), held > now ? held : 0) || null };
   return id && usage?.signedOut?.has(id) ? { why: "signed-out" } : null;
 }
 

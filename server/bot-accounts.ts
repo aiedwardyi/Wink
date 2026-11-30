@@ -159,7 +159,8 @@ export class BotAccounts {
       }
     };
     const account = this.noteAccount();
-    return { claude: noteGenerator(this.registry.instances(), account) ?? (account ? out(account.instanceId, this.registry.get(account.instanceId)?.textModel) : { why: "off" }), gemini: gemini() };
+    const claude = account?.instanceId ?? this.registry.instances().find((instance) => instance.driverKind === "claudeAgent" && instance.enabled && instance.generateText)?.instanceId;
+    return { claude: noteGenerator(this.registry.instances(), account, undefined, usage) ?? (claude ? out(claude, this.registry.get(claude)?.textModel) : { why: "off" }), gemini: gemini() };
   }
 
   references(bot: BotRecord, id: string): boolean {

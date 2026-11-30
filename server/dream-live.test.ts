@@ -4,11 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { AccountService } from "./accounts.ts";
 import { createAskPrs } from "./ask-prs.ts";
+import { BotAccounts } from "./bot-accounts.ts";
 import { createDreamLive, landings, type DreamPlan } from "./dream-live.ts";
 import type { DreamJudges } from "./dream-judge.ts";
 import type { NoteGenerator } from "./memory-pass.ts";
 import { createMemorySleep, planTidy, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySleep } from "./memory-sleep.ts";
+import type { ProviderRegistry } from "./harness/registry.ts";
+import type { RateLimitsMap } from "./rate-limits-store.ts";
+import type { Store } from "./store.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
 import { TASK_STATE_MAX_BYTES, type TaskResumePacket } from "./task-state.ts";
 import { loadedMemory, MEMORY_MAX_LINES, memoryFileRaw, writeMemoryFile } from "./workspace.ts";
@@ -131,6 +136,7 @@ describe("dreaming, dry", () => {
   let generator: NoteGenerator;
   let generate: ReturnType<typeof vi.fn<NoteGenerator>>;
   let hold: Promise<void> | undefined;
+  let claude: DreamJudges["claude"] | undefined;
   let gemini: DreamJudges["gemini"] | undefined;
   let changed: ReturnType<typeof vi.fn<(botId: string) => void>>;
   let bot: string;
@@ -158,7 +164,7 @@ describe("dreaming, dry", () => {
       },
       reverted: async () => (pr) => reverts.has(pr),
     });
-    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), judges: () => ({ claude: generate, gemini: gemini !== undefined ? gemini : async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
+    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), judges: () => ({ claude: claude !== undefined ? claude : generate, gemini: gemini !== undefined ? gemini : async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
   };
   const quiet = async (wait = SLEEP_IDLE_MS) => {
     await vi.advanceTimersByTimeAsync(wait);
@@ -196,6 +202,7 @@ describe("dreaming, dry", () => {
     generator = reply({});
     generate = vi.fn<NoteGenerator>((...args) => generator(...args));
     hold = undefined;
+    claude = undefined;
     gemini = undefined;
     changed = vi.fn();
     setMode({ [bot]: "dry" });
@@ -300,6 +307,24 @@ describe("dreaming, dry", () => {
     await quiet();
     expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "gemini", why: "usage", until: NOW + 8 * DAY } });
     expect(generate).not.toHaveBeenCalled();
+  });
+
+  it.each(["direct", "main"] as const)("saves when Claude's usage resets while it is out, calling neither judge (%s)", async (route) => {
+    const call = vi.fn(async () => "[]");
+    const instances = [{ instanceId: "claude", driverKind: "claudeAgent", enabled: true, generateText: call },
+      ...(route === "main" ? [{ instanceId: "main", driverKind: "claudeAgent", enabled: true, generateText: call, account: { of: "claude" } }] : [])];
+    const accounts = { defaultFor: (of: string) => route === "main" && of === "claude" ? "main" : undefined,
+      get: (id: string) => id === "main" ? { of: "claude", state: "ready" } : undefined, drains: {} } as unknown as AccountService;
+    const registry = { instances: () => instances, get: (id: string) => instances.find((instance) => instance.instanceId === id), accountAvailable: () => true } as unknown as ProviderRegistry;
+    const limits: RateLimitsMap = new Map([[route === "main" ? "main" : "claude", { windows: [{ id: "five_hour", usedPercent: 100, resetsAt: NOW + DAY / 8 }], observedAt: new Date(NOW).toISOString() }]]);
+    claude = new BotAccounts(accounts, registry, {} as Store, { captured: () => null }).dreamJudges({ limits, save: vi.fn() }).claude;
+    const judge = vi.fn<NoteGenerator>(async () => "[]");
+    gemini = judge;
+    writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
+    await quiet();
+    expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "claude", why: "usage", until: NOW + DAY / 8 } });
+    expect(call).not.toHaveBeenCalled();
+    expect(judge).not.toHaveBeenCalled();
   });
 
   it("reads a bot with no notes as checked, at no tokens, while a judge is out", async () => {

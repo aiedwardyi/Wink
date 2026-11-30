@@ -2725,6 +2725,11 @@ describe("note generator", () => {
       expect(noteOut("grok", undefined, usage(), now)).toBeNull();
     });
 
+    it("says the helper is off until the last of its spent windows resets", () => {
+      const windows = [{ id: "five_hour", usedPercent: 100, resetsAt: now + 2 * HOUR }, { id: "seven_day", usedPercent: 100, resetsAt: now + 48 * HOUR }];
+      expect(noteOut("grok", undefined, usage({ windows, observedAt: new Date(now).toISOString() }), now)).toEqual({ why: "usage", until: now + 48 * HOUR });
+    });
+
     it("helper's own Gemini Models pool spent, another pool free: helper stays off, 0 calls until reset", async () => {
       const live = JSON.parse(readFileSync(new URL("./testing/fixtures/agy-usage-live.jsonl", import.meta.url), "utf8").split("\n")[0]!).command.data;
       const reset = now + 72 * HOUR;

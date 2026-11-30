@@ -141,6 +141,7 @@ interface FieldVersion {
 export interface ProfileSyncState {
   bots: Record<string, SyncedBot>;
   botOrigins: Record<string, string>;
+  botFallbacks: Record<string, string>;
   sections: Record<string, SyncedSection>;
   rooms: Record<string, SyncedRoom>;
   order: SyncOrder;
@@ -264,6 +265,7 @@ export function emptyProfileSyncState(): ProfileSyncState {
   return {
     bots: {},
     botOrigins: {},
+    botFallbacks: {},
     sections: {},
     rooms: {},
     order: { sectionOrder: [], itemOrder: {} },
@@ -385,12 +387,15 @@ export function applySyncOperations(
     markApplied(operation.operationId);
   }
   // A bot's publisher is its first full write that saw no other; a skewed clock or a peer's edit can sort first.
-  // A base still missing after BASE_LOST_MS was never published, so every PC reading the log picks the same publisher.
+  // A base still missing after BASE_LOST_MS only names a fallback, so a publisher delivered later still wins on every PC.
   for (const [botId, writes] of fullWrites) {
-    const origin = writes.find((write) => (!write.baseCheckpoint || appliedOrder.has(write.baseCheckpoint) ||
-      (now !== undefined && now - write.recordedAt >= BASE_LOST_MS)) &&
+    const origin = (lost: boolean) => writes.find((write) => (!write.baseCheckpoint || appliedOrder.has(write.baseCheckpoint) ||
+      (lost && now !== undefined && now - write.recordedAt >= BASE_LOST_MS)) &&
       !writes.some((other) => other !== write && operationSawPrior(write, other, appliedOrder)));
-    if (origin) state.botOrigins[botId] = origin.deviceId;
+    const known = origin(false);
+    const fallback = known ? undefined : origin(true);
+    if (known) state.botOrigins[botId] = known.deviceId;
+    else if (fallback) state.botFallbacks[botId] = fallback.deviceId;
   }
   state.appliedOperationIds = [...appliedOperationIds].slice(-10_000);
   state.checkpoint = state.appliedOperationIds.at(-1) ?? state.checkpoint;

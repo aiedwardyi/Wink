@@ -55,6 +55,8 @@ describe("cleanup copy", () => {
     expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Gemini is out of usage until Dec 3." : "메모를 확인하지 못했어요: Gemini 사용량이 12월 3일까지 소진됐어요.");
     await act(async () => root.render(createElement(MemoryCleanRow, { run: { ...run, dream: { ...dream, notes: { ...dream.notes, reason: { judge: "gemini" as const, why: "signed-out" as const } } } }, onUndo: vi.fn() })));
     expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Gemini is signed out." : "메모를 확인하지 못했어요: Gemini에서 로그아웃됐어요.");
+    await act(async () => root.render(createElement(MemoryCleanRow, { run: { ...run, dream: { ...dream, notes: { ...dream.notes, reason: { judge: "claude" as const, why: "usage" as const, until: new Date(2026, 11, 1, 9).getTime() } } } }, onUndo: vi.fn() })));
+    expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Claude is out of usage until Dec 1." : "메모를 확인하지 못했어요: Claude 사용량이 12월 1일까지 소진됐어요.");
   });
   it("omits zero-count details", async () => {
     await mount(createElement(MemoryCleanRow, { run: { ...run, merged: 0, replaced: 0 }, onUndo: vi.fn() }));
