@@ -235,6 +235,8 @@ export function createVerifySite(deps: VerifySiteDeps) {
   const runs = new Map<string, Run>();
   const found = new Map<string, { turnId: string; problems: number }>();
   const episodes = new Map<string, string>();
+  // A tool card's turn, so a Rerun of it, which has no turn, saves its try in the same episode.
+  const tried = new Map<string, string>();
   const pending = new Map<string, AbortController>();
   const queue: Array<() => void> = [];
   let slot: string | null = null;
@@ -314,7 +316,9 @@ export function createVerifySite(deps: VerifySiteDeps) {
     if (status === "completed" && issues?.length && episode && !sameTurn) found.set(key, { turnId: episode, problems: issues.length });
     else if (fixed || !sameTurn) found.delete(key);
     const reply: VerifyToolReply = { status, runId: run.runId, ...(result ? { result } : {}), ...(errorCode ? { errorCode } : {}), text: verifyReplyText(status, run.site, { result, errorCode, counts }) };
-    void tries({ bot: run.botId, chat: run.threadId, runId: run.runId, episode: run.episode ?? (run.turnId || run.runId), status, errorCode, problems: issues?.length, files: [run.card.entry ?? run.site], repo: verifyLoopbackUrl(run.root) ? undefined : run.root });
+    const tryEpisode = run.episode ?? (run.turnId || tried.get(run.messageId ?? "") || run.runId);
+    // result.issues stops at 40; issueTotal counts every row the runner found.
+    void tries({ bot: run.botId, chat: run.threadId, runId: run.runId, episode: tryEpisode, status, errorCode, problems: issues && result ? issues.length + result.issueTotal - result.issues.length : undefined, files: [run.card.entry ?? run.site], repo: verifyLoopbackUrl(run.root) ? undefined : run.root });
     if (run.held && !run.messageId && !counts?.completed && !issues?.length) {
       if (run.recording) void Promise.resolve(run.stream).finally(() => { if (runs.get(run.runId) === run) runs.delete(run.runId); });
       drop(run);
@@ -332,6 +336,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
     }
     try {
       writeCard(run, { status, counts, issues, issueTotal: issues?.length, notChecked: result?.notChecked, details, errorCode, fixed, endedAt: Date.now() });
+      tried.set(run.messageId!, tryEpisode);
       if (run.recording) patchCard(run, { live: undefined });
     } catch {
       return blocked("internal", run.site);

@@ -207,6 +207,23 @@ it("saves a document check and its fixed recheck as two linked tries", async () 
   expect(second).toMatchObject({ bot: "bot", chat: "thread", episode: first.episode, try: 2, expected: 0, got: 0, fixed: true, status: "completed" });
 });
 
+it("saves a recheck that could not read every part as no reading, never as fixed", async () => {
+  const long = Array.from({ length: 900 }, (_, i) => `${i + 1}번째 문단입니다. 오늘 회의에서 정한 내용을 차례로 적어 둡니다.`);
+  long[49] = "계약서는 다음 주에 보내 드리면 되요.";
+  await writeFile(join(root, "script.md"), long.join("\n"));
+  generate.mockResolvedValueOnce(slip(["되요", "돼요"]));
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(fix).toHaveBeenCalledOnce());
+  long[49] = "계약서는 다음 주에 보내 드리면 돼요.";
+  await writeFile(join(root, "script.md"), long.join("\n"));
+  generate.mockRejectedValueOnce(new Error("offline"));
+  fixEnded();
+  await vi.waitFor(() => expect(tries()).toHaveLength(2));
+  const [first, second] = tries();
+  expect(first).toMatchObject({ try: 1, got: 1, status: "completed" });
+  expect(second).toMatchObject({ episode: first.episode, try: 2, got: null, fixed: false, status: "completed" });
+});
+
 it("saves a quiet clean document check as a try, with no card", async () => {
   doc.schedule(start(["script.md"]));
   await vi.waitFor(() => expect(tries()).toHaveLength(1));

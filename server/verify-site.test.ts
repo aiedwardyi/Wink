@@ -809,6 +809,25 @@ describe("verify_site tries", () => {
     expect(second).toMatchObject({ episode: first.episode, try: 2, got: 0, fixed: true });
   });
 
+  it("links a Rerun of a tool card to the try it repeats", async () => {
+    bridge!.states = finalStates(result([dead, { ...dead, where: "a#y" }]));
+    await tool({ entry: "site" });
+    const previous = card()!;
+    turnRegistry.settle("turn-1");
+    bridge!.states = finalStates(result());
+    expect((await decide(previous.runId, "rerun", previous.decisionNonce)).status).toBe(200);
+    const [first, second] = await until(() => rows().length === 2 && rows());
+    expect(second).toMatchObject({ episode: first.episode, try: 2, got: 0, fixed: true });
+    expect(card()?.fixed).toBeUndefined();
+  });
+
+  it("saves the full problem count when the list is capped", async () => {
+    bridge!.states = finalStates(result(Array.from({ length: 40 }, (_, i) => ({ ...dead, where: `a#${i}` })), { issueTotal: 55 }));
+    await tool({ entry: "site" });
+    const [row] = await until(() => rows().length === 1 && rows());
+    expect(row).toMatchObject({ got: 55, status: "completed" });
+  });
+
   it("saves a check that could not finish as no reading, never as zero problems", async () => {
     bridge!.startReply = "busy";
     await tool({ entry: "site" });
