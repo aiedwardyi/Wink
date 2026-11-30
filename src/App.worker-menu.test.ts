@@ -121,7 +121,7 @@ describe("the workers menu follows the view", () => {
     expect(menu()).toBeNull();
   });
 
-  it("opens the terminal on Main from the list's terminal row", async () => {
+  it("opens a worker's terminal from the list, which has no terminal row", async () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => url.startsWith("/api/bots/b1/terminal")
       ? Promise.resolve(new Response(JSON.stringify({ panes: [{ sessionId: "b1000000-0000-4000-8000-000000000000", label: "ONE | Opus 5.5 | high" }] }), { headers: { "Content-Type": "application/json" } }))
       : new Promise<Response>(() => {})));
@@ -134,12 +134,7 @@ describe("the workers menu follows the view", () => {
     await key({ key: "`", code: "Backquote", ctrlKey: true });
     expect(paneTab()).toBeUndefined();
     await openList();
-    const row = menu()!.lastElementChild as HTMLButtonElement;
-    expect(row.hasAttribute("data-worker-terminal")).toBe(true);
-    await act(async () => row.click());
-    expect(menu()).toBeNull();
-    expect(paneTab()).toBe("terminal");
-    expect(title()?.textContent).toBe("Terminal / Scout");
+    expect(menu()!.querySelector("[data-worker-terminal]")).toBeNull();
   });
 
   it("closes when a hotkey switches to another bot", async () => {

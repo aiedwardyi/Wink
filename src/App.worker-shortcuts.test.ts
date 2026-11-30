@@ -131,13 +131,7 @@ it.each([[true, false], [false, false], [false, true]])("matches the mounted men
 it("keeps the remembered worker after opening Main and switching away and back", async () => {
   const f = await mount();
   try {
-    await act(async () => f.host.querySelector<HTMLButtonElement>("main [data-show-pane-button]")!.click());
-    const terminalRow = await vi.waitFor(() => {
-      const row = document.querySelector<HTMLButtonElement>("[data-side-panel] [data-worker-terminal]");
-      if (!row) throw new Error("no terminal row in the side pane");
-      return row;
-    });
-    await act(async () => terminalRow.click());
+    await f.press("Backquote", { ctrlKey: true });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     const rows = await f.list();
     await act(async () => rows.find((row) => row.title.startsWith("WORK-2 "))!.click());
@@ -158,8 +152,13 @@ const hostWithMain = (f: Awaited<ReturnType<typeof mount>>) => f.roster.mockImpl
   if (sessionId !== "main" && !f.panes.some((pane) => pane.sessionId === sessionId)) return new Response(JSON.stringify({ error: "Unknown terminal" }), { status: 404 });
   return new Response(JSON.stringify({ sessionId, generation: 1, screenText: "ready", panes: [{ sessionId: "main", label: null, main: true }, ...f.panes] }));
 });
-const startOn = async (f: Awaited<ReturnType<typeof mount>>, start: "worker" | "main" | "chat") => {
+const startOn = async (f: Awaited<ReturnType<typeof mount>>, start: "worker" | "main" | "chat", phone: boolean) => {
   if (start === "chat") return;
+  if (start === "main" && !phone) {
+    await f.press("Backquote", { ctrlKey: true });
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / Scout"));
+    return;
+  }
   await act(async () => f.host.querySelector<HTMLButtonElement>("main [data-show-pane-button]")!.click());
   const row = await vi.waitFor(() => {
     const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-side-panel] li button, [data-side-panel] [data-worker-terminal]")];
@@ -179,7 +178,7 @@ it.each([
   const f = await mount(desktop, undefined, 41_000, phone);
   hostWithMain(f);
   try {
-    await startOn(f, start);
+    await startOn(f, start, phone);
     await openChat(f, "b2", phone);
     await vi.waitFor(() => expect(f.host.querySelector("[data-sidebar-row-id=\"b2\"]")).toBeTruthy());
     expect(f.terminal()).toBeNull();
@@ -196,7 +195,7 @@ it.each([false, true])("opens the chat, or Main on desktop, when the picked work
   const f = await mount(desktop, undefined, 41_000, phone);
   hostWithMain(f);
   try {
-    await startOn(f, "worker");
+    await startOn(f, "worker", phone);
     await openChat(f, "b2", phone);
     f.panes.splice(1, 1);
     await openChat(f, "b1", phone);
