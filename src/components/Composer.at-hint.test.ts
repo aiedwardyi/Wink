@@ -59,7 +59,7 @@ describe("message box hint teaches @", () => {
   });
 
   it("says how to ask another bot once there are two", async () => {
-    expect(await hint([active, bot("Scout")], { bot: active })).toBe("Message Active, or type @ to ask another bot");
+    expect(await hint([active, bot("Scout")], { bot: active })).toBe("Message Active, or @ a bot for help");
   });
 
   it("leaves a group's own hint alone", async () => {
