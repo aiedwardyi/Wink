@@ -1456,6 +1456,33 @@ describe("memory pass", () => {
     expect(stored().held).toBeUndefined();
   });
 
+  it.each(["retry", "restart"])("never writes a held note again when a hand edit removes its older copy and dates it back a day below another row, then a %s", async (how) => {
+    writeMemoryFile("bot-t1", `# Memory\n${"- note\n".repeat(198)}`);
+    mkdirSync(dirname(overflowPath()), { recursive: true });
+    const head = "# Auto notes overflow\n\n";
+    const older = `${head}- Office location: Cedar Hall (noted 2026-10-13)\n- Office location: Birch Hall (noted 2026-10-14)\n`;
+    writeFileSync(overflowPath(), older);
+    lockMemoryOnce();
+    generate.mockResolvedValueOnce(facts(["Office location: Cedar Hall", "I am back at Cedar Hall for work"]));
+    say("t1", "I am back at Cedar Hall for work");
+    await settle("t1", 3 * MINUTE);
+    expect(overflow()).toBe(`${older}- Office location: Cedar Hall (noted 2026-10-15)\n`);
+    const edited = `${head}- Office location: Birch Hall (noted 2026-10-14)\n- Office location: Cedar Hall (noted 2026-10-14)\n- Brings lunch on Thursdays (noted 2026-10-15)\n`;
+    writeFileSync(overflowPath(), edited);
+    generate.mockResolvedValueOnce(facts(["Likes jasmine tea", "I drink jasmine tea"]));
+    say("t1", "I drink jasmine tea");
+    if (how === "restart") {
+      pass.dispose();
+      pass = start();
+    }
+    await settle("t1", 3 * MINUTE);
+    await settle("t1", 3 * MINUTE);
+    expect(overflow()).toBe(`${edited}- Likes jasmine tea (noted 2026-10-15)\n`);
+    expect(chips("t1")).toHaveLength(2);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(stored().held).toBeUndefined();
+  });
+
   it.each([
     ["the same note", "# Memory\n- note\n- Works at Acme (noted 2026-10-15)\n"],
     ["the note in other words", "# Memory\n- note\n- User's job is at Acme\n"],
