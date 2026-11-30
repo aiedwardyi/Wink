@@ -8,7 +8,7 @@ import { Fold } from "./Fold";
 import { Card, ROW_BUTTON, Section } from "./SettingsPrimitives";
 
 type Source = { source: string; facts: string[]; date?: string };
-type Added = { source: string; found: number };
+type Added = { source: string; found: number; added: number };
 
 const STEP = "flex items-center justify-between gap-4";
 const STEP_TITLE = "text-[13px] font-medium text-ink";
@@ -133,7 +133,7 @@ export function AboutYouCard() {
       if (seq === listSeq.current) setSources(body.sources);
       setText("");
       setMore(false);
-      setNote(body.found ? { text: t("aboutYou.success", { source: body.source || t("importCard.anotherAi") }), ok: true } : { text: t("aboutYou.noFacts"), ok: false });
+      setNote(body.added ? { text: t("aboutYou.success", { source: body.source || t("importCard.anotherAi") }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
     } catch (error) {
       setNote({ text: (error as { status?: number }).status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"), ok: false });
     } finally {

@@ -171,6 +171,19 @@ describe("About You card", () => {
     expect(host.textContent).not.toContain("4417");
   });
 
+  it("a paste that adds nothing new says so instead of calling it a success", async () => {
+    request.mockImplementation(async (_path: string, init?: RequestInit) => init?.method === "POST"
+      ? Response.json({ source: "ChatGPT", found: 2, added: 0, duplicates: 2, hidden: 0, flagged: [], sources })
+      : Response.json({ sources }));
+    await render();
+    await click("Add More");
+    await type("- The user is Dana Park; call her Dana.\n- Speaks Korean and English.\nSource: ChatGPT");
+    await click("Add to Memory");
+    const note = host.querySelector('[role="status"]')!;
+    expect(note.textContent).toBe("Nothing new. It was all saved already.");
+    expect(note.classList.contains("text-success")).toBe(false);
+  });
+
   it("the success line and the Imported Memories heading read in Korean too", async () => {
     localStorage.setItem("omb-locale", "ko");
     await render();
