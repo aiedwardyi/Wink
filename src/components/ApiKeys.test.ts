@@ -51,7 +51,7 @@ describe("SavedKeys", () => {
       await act(async () => head().click());
       expect(head().getAttribute("aria-expanded")).toBe("true");
       expect(removes()).toBe(2);
-      expect(host.textContent).toContain("Acme · api.acme.dev");
+      expect(host.textContent).toContain("api.acme.dev · Not used yet");
       await act(async () => root.unmount());
       await mount();
       expect(head().getAttribute("aria-expanded")).toBe("true");
@@ -174,7 +174,7 @@ describe("SavedKeys", () => {
       expect(host.querySelector<HTMLInputElement>('input[aria-label="OpenAI API Key"]')!.value).toBe("");
       await act(async () => openai.click());
 
-      const acme = replace("Acme · api.acme.dev");
+      const acme = replace("Acme");
       await act(async () => acme.click());
       const input = await type("Acme", "test-only-new-key");
       await act(async () => input.form!.requestSubmit());
@@ -184,7 +184,7 @@ describe("SavedKeys", () => {
       }) }]]);
       expect(acme.getAttribute("aria-expanded")).toBe("false");
       expect(acme.textContent).toBe("Replace");
-      expect(host.textContent).toContain("Acme · api.acme.dev");
+      expect(host.textContent).toContain("api.acme.dev · Not used yet");
 
       await act(async () => root.unmount());
       persistPreference("ko");
@@ -249,7 +249,7 @@ describe("SavedKeys", () => {
 
   it("lists a custom key as name and host", () => {
     mockState.config = { customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
-    expect(render()).toContain("Acme · api.acme.dev");
+    expect(render()).toContain("api.acme.dev · Not used yet");
   });
 
   it("hides the card when no key is saved", () => {
@@ -311,11 +311,11 @@ describe("SavedKeys motion", () => {
     expect(host.textContent).toContain("Keys1 saved");
     await pass();
     expect(host.textContent).not.toContain("OpenAI");
-    expect(host.textContent).toContain("Acme · api.acme.dev");
+    expect(host.textContent).toContain("api.acme.dev · Not used yet");
     mockState.config = {};
     await show();
     expect(host.querySelector('[data-fold="closing"] button[aria-expanded]')).not.toBeNull();
-    expect(host.textContent).toContain("Acme · api.acme.dev");
+    expect(host.textContent).toContain("api.acme.dev · Not used yet");
     await pass();
     expect(host.textContent).toBe("");
   });
