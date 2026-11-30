@@ -89,6 +89,8 @@ jobs:
         env:
           # tsc -b outgrows Node's default 2 GB heap on the 7 GB macOS runner
           NODE_OPTIONS: --max-old-space-size=6144
+          # electron-builder skips signing on pull_request builds unless told to
+          CSC_FOR_PULL_REQUEST: "true"
         run: |
           pnpm package:prepare
           pnpm build:speech
@@ -100,12 +102,13 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          team="$(printf '%s' "$APPLE_TEAM_ID" | tr -d '\r\n ')"
           for app in release/mac-arm64/Wink.app release/mac/Wink.app; do
             codesign --verify --deep --strict --verbose=2 "$app"
             info=$(codesign -dv --verbose=2 "$app" 2>&1)
             echo "$info" | grep -q "^Authority=Developer ID Application" \
               || { echo "::error::$app is not signed with a Developer ID"; exit 1; }
-            echo "$info" | grep -qx "TeamIdentifier=$APPLE_TEAM_ID" \
+            echo "$info" | grep -qx "TeamIdentifier=$team" \
               || { echo "::error::$app is signed by a different team than APPLE_TEAM_ID"; exit 1; }
             echo "$info" | grep -q "flags=.*runtime" \
               || { echo "::error::$app lacks the hardened runtime"; exit 1; }
@@ -116,7 +119,9 @@ jobs:
 
       - name: "Gate: the packaged server starts"
         run: |
-          res=release/mac-arm64/Wink.app/Contents/Resources
+          # a copy, so nothing the server writes can touch the signed bundle
+          ditto release/mac-arm64/Wink.app "$RUNNER_TEMP/smoke-app/Wink.app"
+          res="$RUNNER_TEMP/smoke-app/Wink.app/Contents/Resources"
           HOME="$RUNNER_TEMP/smoke" OMB_PORT=21987 node "$res/server/index.js" > "$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
           for _ in $(seq 1 90); do
@@ -135,11 +140,17 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           key="$RUNNER_TEMP/notary.p8"
-          printf '%s' "$APPLE_API_KEY_P8" | tr -d '\r\n ' | base64 --decode > "$key"
-          auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+          if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          else
+            printf '%s' "$APPLE_API_KEY_P8" | tr -d '\r\n ' | base64 --decode > "$key"
+          fi
+          key_id="$(printf '%s' "$APPLE_API_KEY_ID" | tr -d '\r\n ')"
+          issuer="$(printf '%s' "$APPLE_API_ISSUER" | tr -d '\r\n ')"
+          auth=(--key "$key" --key-id "$key_id" --issuer "$issuer")
           fail=0
           for f in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
-            out=$(xcrun notarytool submit "$f" "${auth[@]}" --wait --timeout 60m 2>&1) || true
+            out=$(xcrun notarytool submit "$f" "${auth[@]}" --wait 2>&1) || true
             echo "$out" | grep -E "^[[:space:]]*(id|status):" || echo "$out"
             if ! echo "$out" | grep -q "status: Accepted"; then
               echo "::error::notarization not Accepted for $f"
@@ -157,26 +168,13 @@ jobs:
             xcrun stapler staple "$f"
           done
 
-      - name: "Gate: Gatekeeper accepts what a user downloads"
-        run: |
-          fail=0
-          check() { echo "\$ $*"; "$@" 2>&1 || fail=1; echo; }
-          for dmg in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
-            check spctl -a -vvv -t install "$dmg"
-            check xcrun stapler validate "$dmg"
-          done
-          for app in release/mac-arm64/Wink.app release/mac/Wink.app; do
-            check codesign --verify --deep --strict --verbose=2 "$app"
-            check spctl -a -vvv "$app"
-            check xcrun stapler validate "$app"
-          done
-          [ $fail = 0 ] || { echo "::error::a Gatekeeper check failed (see above)"; exit 1; }
-
       - name: Hash the stapled dmgs
         run: |
           cd release
           shasum -a 256 Wink-*.dmg | tee SHA256SUMS-mac.txt
 
+      # uploaded before the last gate so a failed check can still be inspected;
+      # the job (and any Release draft that needs it) still fails
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: mac-signed-dmg
@@ -186,3 +184,20 @@ jobs:
             release/SHA256SUMS-mac.txt
           if-no-files-found: error
           retention-days: 14
+
+      - name: "Gate: Gatekeeper accepts what a user downloads"
+        run: |
+          fail=0
+          check() { echo "\$ $*"; "$@" 2>&1 || fail=1; echo; }
+          for dmg in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
+            check spctl -a -vvv -t install "$dmg"
+            echo "(info, not gated) \$ spctl -a -vvv -t open --context context:primary-signature $dmg"
+            spctl -a -vvv -t open --context context:primary-signature "$dmg" 2>&1 || true; echo
+            check xcrun stapler validate "$dmg"
+          done
+          for app in release/mac-arm64/Wink.app release/mac/Wink.app; do
+            check codesign --verify --deep --strict --verbose=2 "$app"
+            check spctl -a -vvv "$app"
+            check xcrun stapler validate "$app"
+          done
+          [ $fail = 0 ] || { echo "::error::a Gatekeeper check failed (see above)"; exit 1; }
