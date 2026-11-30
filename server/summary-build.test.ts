@@ -4,11 +4,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { applicableCompaction, buildCompaction, isFallbackSummary, planCompaction, prepareModelContext, summarizesOnEstimate } from "./context-compaction.ts";
+import { buildCompaction, isFallbackSummary, planCompaction, prepareModelContext } from "./context-compaction.ts";
 import type { Message } from "./store.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer } from "./summary-build.ts";
 import { createSummaryRepair } from "./summary-repair.ts";
-import { resumeSessionUnseeded } from "./turn-context.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
@@ -639,164 +638,19 @@ describe("summary build after settle", () => {
     expect(appended).toEqual([]);
   });
 
-  it("a send whose context fits waits 0 and the build lands past its turn", async () => {
+  it("a send whose context fits waits 0 and lands nothing", async () => {
     const { calls, generateText } = deferred();
-    const { threads, appended, state, build, sendPrepares } = setup(generateText);
+    const { threads, appended, state, build } = setup(generateText);
     threads.set("t", overBudgetThread("a"));
 
     build.onSettled("bot", "t");
     await tick();
     state.busy = true;
     threads.get("t")!.push(message("send", "next on a bigger window"));
-    expect(await build.settle("t", claudeSend, 90_000, () => false)).toBe(0);
-    expect(calls[0]!.signal?.aborted).toBe(false);
+    const settled = build.settle("t", claudeSend, 90_000, () => false);
 
-    calls[0]!.resolve("SUMMARY\nbuilt");
-    await build.idle();
-    expect(appended).toEqual([]);
-    threads.get("t")!.push(message("reply", "answered", { role: "bot" }));
-    state.busy = false;
-    build.onSettled("bot", "t");
-    await build.idle();
-
-    expect(calls).toHaveLength(1);
-    expect(appended).toHaveLength(1);
-    threads.get("t")!.push(message("next", "and then"));
-    const { prepared, summarize } = await sendPrepares("t", "next");
-    expect(summarize).not.toHaveBeenCalled();
-    expect(prepared).toMatchObject({ status: "ready", compactionId: appended[0]!.id });
-  });
-
-  it("a send at the 60-turn trigger finds the build that fired at 48 landed and waits 0", async () => {
-    const generateText = vi.fn(() => new Promise<string>((resolve) => setTimeout(() => resolve("SUMMARY\nbuilt"), 27_000)));
-    const { threads, appended, state, build, store, sendPrepares } = setup(generateText);
-    threads.set("t", overBudgetThread("a", 49));
-    build.onSettled("bot", "t");
-    for (let turn = 49; turn <= 60; turn++) {
-      await vi.advanceTimersByTimeAsync(30_000);
-      threads.get("t")!.push(message(`au${turn}`, `request ${turn}`), message(`ab${turn}`, `outcome ${turn}`, { role: "bot" }));
-      build.onSettled("bot", "t");
-    }
-
-    state.busy = true;
-    threads.get("t")!.push(message("send", "next question"));
-    const sent = build.settle("t", claudeSend, 90_000, () => summarizesOnEstimate(planCompaction({ messages: store.activePath("t"), contextWindow: WINDOW })));
-    await vi.advanceTimersByTimeAsync(27_000);
-
-    expect(await sent).toBe(0);
-    expect(generateText).toHaveBeenCalledOnce();
-    expect(appended).toHaveLength(1);
-    const { prepared, summarize } = await sendPrepares("t", "send");
-    expect(summarize).not.toHaveBeenCalled();
-    expect(prepared).toMatchObject({ status: "ready", compactionId: appended[0]!.id });
-  });
-
-  it.each([
-    ["965k cursor after a 4,096-token reply", { recycle: true, nativeAt: 967_000 }, "session-recycle"],
-    ["Grok at 260k", { recycle: true }, "session-recycle"],
-    ["web reader", { recycle: true }, "session-recycle"],
-    ["rewind", { rewound: true }, "session-recycle"],
-    ["switch", { fresh: true }, "session-recycle"],
-    ["image", { requestText: '<attached-image path="shot.png" />' }, "unknown-headroom"],
-  ])("a %s send that needs a summary waits on the early build as before", async (_label, patch, reason) => {
-    const { calls, generateText } = deferred();
-    const { threads, appended, state, build } = setup(generateText);
-    threads.set("t", overBudgetThread("a", 49));
-    build.onSettled("bot", "t");
-    await tick();
-    state.busy = true;
-    threads.get("t")!.push(message("send", "next request"));
-    const inputs = graceInputs(threads.get("t")!);
-    const sent = build.settle("t", claudeSend, 90_000, () => true, { grace: { ...inputs, grace: { ...grace, ...patch } } });
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(calls[0]!.signal?.aborted).toBe(false);
-    calls[0]!.resolve("SUMMARY\nbuilt");
-    expect(await sent).toBe(20_000);
-    expect(appended).toHaveLength(1);
-    const lines = vi.mocked(console.info).mock.calls.map(([line]) => String(line)).filter((line) => line.startsWith("[summary-wait] "));
-    expect(JSON.parse(lines.at(-1)!.slice("[summary-wait] ".length))).toMatchObject({ mode: "waited", waitedMs: 20_000, reason });
-  });
-
-  it("builds nothing at 48 turns", async () => {
-    const generateText = vi.fn(async () => "SUMMARY\nbuilt");
-    const { threads, build } = setup(generateText);
-    threads.set("t", overBudgetThread("a", 48));
-    build.onSettled("bot", "t");
-    await build.idle();
-    expect(generateText).not.toHaveBeenCalled();
-  });
-
-  it("a send that needs a summary the early build has not landed waits on it as before", async () => {
-    const { calls, generateText } = deferred();
-    const { threads, appended, state, build, sendPrepares } = setup(generateText);
-    threads.set("t", overBudgetThread("a", 49));
-    build.onSettled("bot", "t");
-    await tick();
-    expect(calls).toHaveLength(1);
-
-    state.busy = true;
-    threads.get("t")!.push(message("send", "x ".repeat(400_000)));
-    const sent = build.settle("t", claudeSend, 90_000, () => true);
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(calls[0]!.signal?.aborted).toBe(false);
-    calls[0]!.resolve("SUMMARY\nbuilt");
-
-    expect(await sent).toBe(20_000);
-    expect(appended).toHaveLength(1);
-    const { prepared } = await sendPrepares("t", "send");
-    expect(prepared).toMatchObject({ status: "ready" });
-    expect(calls).toHaveLength(1);
-  });
-
-  it("a fitting Grok send after the early build keeps its session and every earlier reply", async () => {
-    const generateText = vi.fn(async () => "SUMMARY\nshort");
-    const { threads, appended, state, build, store } = setup(generateText);
-    state.window = 500_000;
-    const rows = overBudgetThread("a", 49);
-    rows[7] = message("ab3", "checksum 7f3a9c", { role: "bot" });
-    threads.set("t", rows);
-    build.onSettled("bot", "t");
-    await build.idle();
-    expect(generateText).toHaveBeenCalledOnce();
-    build.onSettled("bot", "t");
-    await build.idle();
-
-    threads.get("t")!.push(message("send", "what was the checksum?"));
-    const plan = planCompaction({ messages: store.activePath("t"), contextWindow: 500_000 });
-    expect(await build.settle("t", claudeSend, 90_000, () => summarizesOnEstimate(plan), { contextWindow: 500_000 })).toBe(0);
-
-    const path = store.activePath("t");
-    const seed = { instanceId: "grok", cursor: "session", compactionId: null };
-    expect(resumeSessionUnseeded({ instanceId: "grok", cursor: "session", seed, latestCompactionId: applicableCompaction(path)?.messageId ?? null })).toBe(false);
-    const prepared = await prepareModelContext({ messages: path, contextWindow: 500_000, taskRecordText: "Goal: build", excludeIds: new Set(["send"]), summarize: async () => "SUMMARY\ninline" });
-    expect(JSON.stringify(prepared)).toContain("checksum 7f3a9c");
-    expect(appended).toEqual([]);
-  });
-
-  it("a send on a narrower model does not wait on the old model's early build", async () => {
-    const signals: AbortSignal[] = [];
-    const generateText = vi.fn((_prompt: string, opts?: { signal?: AbortSignal }) => {
-      if (opts?.signal) signals.push(opts.signal);
-      return new Promise<string>((resolve) => setTimeout(() => resolve("SUMMARY\nbuilt"), 61_000));
-    });
-    const { threads, appended, state, build } = setup(generateText);
-    state.window = 500_000;
-    threads.set("t", Array.from({ length: 49 }, (_, index) => nativeTurn(`h${index}`, harbor(3_000))).flat());
-    build.onSettled("bot", "t");
-    await tick();
-    expect(generateText).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    state.window = 100_000;
-    state.busy = true;
-    threads.get("t")!.push(message("send", "next on the smaller model"));
-    const sent = build.settle("t", claudeSend, 90_000, () => true, { contextWindow: 100_000 });
-    await vi.advanceTimersByTimeAsync(61_000);
-
-    const waited = await sent;
-    expect(waited).toBe(0);
-    expect(inlineDeadlineMs(claudeSend, waited)).toBe(90_000);
-    expect(signals[0]!.aborted).toBe(true);
+    expect(calls[0]!.signal?.aborted).toBe(true);
+    expect(await settled).toBe(0);
     await build.idle();
     expect(appended).toEqual([]);
   });
@@ -1130,8 +984,7 @@ describe("summary build after settle", () => {
     expect(await settle("e", 20_245, -40_655)).toBe(1);
     expect(await settle("f", 60_000, 39_755)).toBe(2);
     expect(await settle("g", 61_000, 1_000)).toBe(2);
-    expect(await settle("h", 66_800, 5_800)).toBe(2);
-    expect(await settle("i", 67_000, 200)).toBe(3);
+    expect(await settle("h", 66_800, 5_800)).toBe(3);
   });
 
   it("never builds a no-op near the engine's point", async () => {

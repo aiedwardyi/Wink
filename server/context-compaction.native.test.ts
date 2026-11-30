@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import { codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeCycleMoved, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay } from "./context-compaction.ts";
+import { codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay } from "./context-compaction.ts";
 import { ownerTopics } from "./one-mind.ts";
 import type { Message } from "./store.ts";
 import { buildTurnContext, reportedWindow } from "./turn-context.ts";
@@ -138,43 +138,6 @@ describe("native compaction plan", () => {
   it("queues the summary before Claude compacts under a 100k override", () => {
     const nativeAt = nativeCompactAt("claudeAgent", "claude-opus-5-5", 1_000_000, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" });
     expect(nearNativeCompact({ last: 58_047, growth: 24_000, nativeAt })).toBe(true);
-  });
-
-  it("starts a background build at 0.8 of Wink's point and keeps that cycle built until the engine's own point", () => {
-    expect(nearNativeCompact({ last: 696_240, nativeAt: 967_000, ahead: true })).toBe(true);
-    expect(nearNativeCompact({ last: 696_239, nativeAt: 967_000, ahead: true })).toBe(false);
-    expect(nearNativeCompact({ last: 696_240, nativeAt: 967_000 })).toBe(false);
-    expect(nativeCycleMoved({ last: 966_999, builtAt: 696_240, nativeAt: 967_000 })).toBe(false);
-    expect(nativeCycleMoved({ last: 967_000, builtAt: 696_240, nativeAt: 967_000 })).toBe(true);
-    expect(nativeCycleMoved({ last: 599_541, builtAt: 696_240, nativeAt: 967_000 })).toBe(false);
-    expect(nativeCycleMoved({ last: 599_540, builtAt: 696_240, nativeAt: 967_000 })).toBe(true);
-    // a cycle built below the early point keeps today's gap
-    expect(nativeCycleMoved({ last: 396_699, builtAt: 300_000, nativeAt: 967_000 })).toBe(false);
-    expect(nativeCycleMoved({ last: 396_700, builtAt: 300_000, nativeAt: 967_000 })).toBe(true);
-    expect(nativeCycleMoved({ last: 966_999, builtAt: 880_000, nativeAt: 967_000 })).toBe(false);
-    expect(nativeCycleMoved({ last: 976_700, builtAt: 880_000, nativeAt: 967_000 })).toBe(true);
-  });
-
-  it("plans a background build past 48 user turns while the send waits for 60", () => {
-    const turns = (count: number) => longThread().slice(0, count * 2);
-    expect(planCompaction({ messages: turns(48), contextWindow: 1_000_000, ahead: true })).toMatchObject({ needed: false });
-    expect(planCompaction({ messages: turns(49), contextWindow: 1_000_000, ahead: true })).toMatchObject({ needed: true });
-    expect(planCompaction({ messages: turns(60), contextWindow: 1_000_000 })).toMatchObject({ needed: false });
-    expect(planCompaction({ messages: turns(61), contextWindow: 1_000_000 })).toMatchObject({ needed: true });
-  });
-
-  it("plans a background build past 0.8 of the token budget with the send's tail", () => {
-    const thread = (tokens: number) => Array.from({ length: 10 }, (_, index) => [
-      message(`u${index}`, "x".repeat(Math.floor((tokens / 10) * 3) - 100)),
-      message(`b${index}`, "ok", { role: "bot" }),
-    ]).flat();
-    const early = planCompaction({ messages: thread(48_000), contextWindow: 100_000, ahead: true });
-    expect(early.needed).toBe(true);
-    expect(planCompaction({ messages: thread(48_000), contextWindow: 100_000 })).toMatchObject({ needed: false });
-    const late = planCompaction({ messages: thread(52_000), contextWindow: 100_000 });
-    if (!early.needed || !late.needed) throw new Error("expected plans");
-    expect(early.budgetTokens).toBe(late.budgetTokens);
-    expect(early.summaryBudget).toBe(late.summaryBudget);
   });
 
   it("reads a record with no growth as none", () => {

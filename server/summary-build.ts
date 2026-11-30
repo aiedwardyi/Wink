@@ -1,6 +1,7 @@
 import { applicableCompaction, buildCompaction, nativeCycleMoved, planCompaction, planSummaryGrace, repairTarget, type CompactionNeeded, type NativePromptSize } from "./context-compaction.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import type { Message, Store } from "./store.ts";
+import { createSummaryAhead } from "./summary-ahead.ts";
 import { abortable, logSummaryCall, type SummaryCallContext } from "./summary-repair.ts";
 import type { NativePrompt } from "./turn-context.ts";
 import { goalsOf } from "./workspace.ts";
@@ -60,7 +61,7 @@ export interface SummaryBuild {
     instance: Pick<ProviderInstance, "generateText" | "textTimeoutMs">,
     capMs: number,
     summarizes: () => boolean,
-    options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void; contextWindow?: number },
+    options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void },
   ): Promise<number>;
   /** Resolves once no build is running; a parked one stays queued. */
   idle(): Promise<void>;
@@ -78,8 +79,6 @@ interface Built {
   coveredIndex: number;
   compaction: ContextCompactionV1;
   nativeLast?: number;
-  contextWindow: number;
-  early: boolean;
 }
 
 /** What a build sends, read when its turn settled: a wait changes when the call runs, never the summary. */
@@ -88,9 +87,6 @@ interface Ready {
   taskRecordText: string;
   plan: CompactionNeeded;
   nativeLast?: number;
-  contextWindow: number;
-  /** base would not summarize yet, so the row waits for the send that would */
-  early: boolean;
 }
 
 interface BuildJob {
@@ -111,7 +107,6 @@ interface ActiveRun {
   threadId: string;
   done: Promise<void>;
   controller: AbortController;
-  ready?: Ready;
 }
 
 /** The deadline the send's summary call gets after waiting on a build. */
@@ -142,6 +137,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   const retries = new Set<ReturnType<typeof setTimeout>>();
   let active: ActiveRun | null = null;
   let disposed = false;
+  const ahead = createSummaryAhead(deps);
 
   const nativeCycleBuilt: SummaryBuild["nativeCycleBuilt"] = (threadId, nativePrompt, nativeAt) => {
     const builtAt = nativeBuiltAt.get(threadId);
@@ -160,21 +156,21 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   };
 
   // Waiting and grace sends append past the captured leaf without changing its prefix.
-  const stale = (built: Built, unmoved: boolean): string | null => {
+  const place = (built: Built, unmoved: boolean): boolean => {
     const path = deps.store.activePath(built.threadId);
     const leafHolds = unmoved && !graceThreads.has(built.threadId) ? deps.store.activeLeaf(built.threadId) === built.leafId : path[built.leafIndex]?.id === built.leafId;
-    if (!leafHolds) return "leaf-moved";
-    const previous = applicableCompaction(path);
-    if ((previous?.messageId ?? null) !== built.previousId || JSON.stringify(previous && !("unsupported" in previous) ? previous.value : null) !== built.previousValue) return "compaction-changed";
-    if (prefixKey(path.slice(0, built.coveredIndex + 1)) !== built.prefix) return "prefix-changed";
-    return null;
-  };
-
-  const place = (built: Built, unmoved: boolean): boolean => {
-    const reason = stale(built, unmoved);
     graceThreads.delete(built.threadId);
-    if (reason) {
-      drop(built, reason);
+    if (!leafHolds) {
+      drop(built, "leaf-moved");
+      return false;
+    }
+    const previous = applicableCompaction(path);
+    if ((previous?.messageId ?? null) !== built.previousId || JSON.stringify(previous && !("unsupported" in previous) ? previous.value : null) !== built.previousValue) {
+      drop(built, "compaction-changed");
+      return false;
+    }
+    if (prefixKey(path.slice(0, built.coveredIndex + 1)) !== built.prefix) {
+      drop(built, "prefix-changed");
       return false;
     }
     deps.store.appendCompaction(built.threadId, built.compaction);
@@ -185,17 +181,6 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   const land = (built: Built): boolean => {
     // The engine compacts at the start of its next turn, so a held row would land after that.
     if (built.nativeLast !== undefined) return place(built, false);
-    // A new row would recycle a session that still fits, so the send that summarizes places it.
-    if (built.early) {
-      const reason = stale(built, false);
-      if (!reason) {
-        held.set(built.threadId, built);
-        return true;
-      }
-      held.delete(built.threadId);
-      drop(built, reason);
-      return false;
-    }
     if (deps.busy(built.botId, built.threadId)) {
       held.set(built.threadId, built);
       return true;
@@ -244,7 +229,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     const inputs = await deps.sendInputs(botId, threadId, messages);
     if (disposed || controller.signal.aborted || !inputs?.instance.generateText) return null;
     const nativePrompt = inputs.nativeAt && settledPrompt?.cursor === inputs.cursor ? settledPrompt : undefined;
-    const planInput = {
+    const plan = planCompaction({
       messages,
       contextWindow: inputs.contextWindow,
       excludeIds: inputs.excludeIds,
@@ -254,18 +239,14 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       nativeCycleBuilt: nativeCycleBuilt(threadId, nativePrompt, inputs.nativeAt),
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
-    };
-    const plan = planCompaction({ ...planInput, ahead: true });
-    if (!plan.needed) return null;
-    return { instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last, contextWindow: inputs.contextWindow, early: !planCompaction(planInput).needed };
+    });
+    return plan.needed ? { instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last } : null;
   };
 
-  const run = async (job: BuildJob, current: ActiveRun) => {
+  const run = async (job: BuildJob, controller: AbortController) => {
     const { botId, threadId, messages, leafId } = job;
-    const { controller } = current;
     const ready = job.ready ?? await prepare(job, controller);
     if (!ready || !leafId) return;
-    current.ready = ready;
     // every settle looks idle, so only the quiet wait tells a paused chat from one whose next send is on its way
     if (ready.nativeLast !== undefined && (!job.ready || deps.busy(botId, threadId))) return park(Object.assign(job, { ready }));
     const { instance, plan } = ready;
@@ -297,13 +278,13 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       taskRecordText: ready.taskRecordText,
       goals: () => goalsOf(botId),
       signal: controller.signal,
-      summarize: (prompt) =>
-        abortable(instance.generateText!(prompt, { timeoutMs: BUILD_CALL_TIMEOUT_MS, signal: controller.signal }), controller.signal),
+      summarize: ahead.summarizer(threadId, controller.signal, (prompt, signal) =>
+        abortable(instance.generateText!(prompt, { timeoutMs: BUILD_CALL_TIMEOUT_MS, signal }), signal)),
       onSummaryCall: (record) => logSummaryCall(context, record),
     }).finally(() => clearTimeout(timer));
     if (disposed) return;
     if (result.status === "ready") {
-      land({ botId, threadId, leafId, leafIndex: messages.length - 1, previousId: plan.previous?.messageId ?? null, previousValue, prefix, coveredIndex, compaction: result.compaction, nativeLast: ready.nativeLast, contextWindow: ready.contextWindow, early: ready.early });
+      land({ botId, threadId, leafId, leafIndex: messages.length - 1, previousId: plan.previous?.messageId ?? null, previousValue, prefix, coveredIndex, compaction: result.compaction, nativeLast: ready.nativeLast });
       return;
     }
     graceThreads.delete(threadId);
@@ -319,7 +300,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     const next = queue.splice(at, 1)[0]!;
     const current: ActiveRun = { threadId: next.threadId, done: Promise.resolve(), controller: new AbortController() };
     active = current;
-    current.done = run(next, current)
+    current.done = run(next, current.controller)
       .catch((error) => {
         console.warn(`[summary-build] run failed (${error instanceof Error ? error.name : "error"})`);
       })
@@ -331,6 +312,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
 
   const onSettled = (botId: string, threadId: string) => {
     if (disposed) return;
+    ahead.settled(botId, threadId);
     const pending = held.get(threadId);
     if (pending && land(pending)) return;
     const parked = queue.find((item) => item.threadId === threadId && item.parked);
@@ -355,6 +337,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     nativeCycleBuilt,
     markNativeBuilt: (threadId, last) => { nativeBuiltAt.set(threadId, last); },
     async settle(threadId, instance, capMs, summarizes, options) {
+      ahead.sent(threadId);
       const queued = queue.findIndex((item) => item.threadId === threadId);
       const current = active?.threadId === threadId ? active : null;
       if (!current && queued < 0 && !held.has(threadId)) return 0;
@@ -373,34 +356,23 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       const reason = grace && !grace.safe ? grace.reason : "ordinary-compaction";
       if (queued >= 0) queue.splice(queued, 1);
       graceThreads.delete(threadId);
-      if (!instance.generateText || instance.textTimeoutMs === undefined) {
+      if (!instance.generateText || instance.textTimeoutMs === undefined || !summarizes()) {
         current?.controller.abort();
         held.delete(threadId);
         logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: 0, reason });
         return 0;
       }
-      if (!summarizes()) {
-        // A build ahead of the trigger keeps running and lands past this send's leaf.
-        if (current || held.has(threadId)) graceThreads.add(threadId);
-        logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: 0, reason });
-        return 0;
-      }
-      // Base had no build running here, and one planned on another window cannot fit this send.
-      const otherWindow = (ready: { early: boolean; contextWindow: number } | undefined) =>
-        Boolean(ready?.early && options?.contextWindow !== undefined && ready.contextWindow !== options.contextWindow);
-      const waitOn = current && !otherWindow(current.ready) ? current : null;
-      if (current && !waitOn) current.controller.abort();
       let waited = 0;
-      if (waitOn) {
-        const cap = setTimeout(() => waitOn.controller.abort(), capMs);
-        await waitOn.done.finally(() => clearTimeout(cap));
+      if (current) {
+        ahead.answer(threadId);
+        const cap = setTimeout(() => current.controller.abort(), capMs);
+        await current.done.finally(() => clearTimeout(cap));
         waited = Date.now() - started;
       }
       const built = held.get(threadId);
       if (built) {
         held.delete(threadId);
-        if (otherWindow(built)) drop(built, "window-changed");
-        else place(built, false);
+        place(built, false);
       }
       logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: waited, reason });
       return waited;
@@ -410,6 +382,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     },
     dispose() {
       disposed = true;
+      ahead.dispose();
       queue.length = 0;
       held.clear();
       graceThreads.clear();
