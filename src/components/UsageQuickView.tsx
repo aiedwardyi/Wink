@@ -5,7 +5,7 @@ import { ChevronRight, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { EASE_ENTRANCE, MOTION_FAST_MS } from "@/lib/motion";
-import { reducedMotion } from "@/lib/phone-swipe";
+import { PHONE_SHEET_MAX, reducedMotion } from "@/lib/phone-swipe";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngine } from "@/lib/usage-board";
 import { checkedMain, type UsageBoardState } from "@/lib/usage-board-client";
@@ -71,7 +71,8 @@ function place(anchor: HTMLElement, phone: boolean, terminal: boolean): Spot {
     const room = rect.top - gap - (height >= ROOMY ? top : keptTop(top));
     const maxHeight = Math.max(FOOTER_KEPT, Math.floor(Math.min(cap, room)));
     const edge = terminal ? 0 : 16;
-    return { left: edge, bottom, width: window.innerWidth - 2 * edge, maxHeight, dimBottom: window.innerHeight - rect.top };
+    const width = Math.min(PHONE_SHEET_MAX, window.innerWidth - 2 * edge);
+    return { left: (window.innerWidth - width) / 2, bottom, width, maxHeight, dimBottom: window.innerHeight - rect.top };
   }
   const width = Math.min(380, window.innerWidth - 24);
   const left = Math.max(12, Math.min(anchor.getBoundingClientRect().left - 4, window.innerWidth - width - 12));

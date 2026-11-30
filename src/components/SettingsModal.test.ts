@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { catalogs } from "@/lib/i18n-catalog";
+import { PHONE_SHEET_MAX } from "@/lib/phone-swipe";
 import { saveRainbowBox } from "@/lib/rainbow-box";
 import { SKINS } from "@/lib/skins";
 import { saveTerminalPopups, terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -264,6 +265,19 @@ describe("SettingsModal friends chrome", () => {
     expect(checked()).toContain("Off");
     const source = readFileSync(join(here, "SettingsModal.tsx"), "utf8");
     expect(source).toContain("onChange={saveRainbowBox}");
+  });
+
+  it("keeps the phone settings card at most a phone wide, except the full-screen Model Index", () => {
+    const dialog = (html: string) => html.match(/<div role="dialog"[^>]*>/)?.[0] ?? "";
+    try {
+      // SAFETY: isPhone() only reads matches.
+      window.matchMedia = ((media: string) => ({ media, matches: true })) as typeof window.matchMedia;
+      expect(dialog(markup("general"))).toContain(`max-width:${PHONE_SHEET_MAX}px`);
+      expect(dialog(markup("models-index"))).not.toContain("max-width");
+    } finally {
+      Reflect.deleteProperty(window, "matchMedia");
+    }
+    expect(dialog(markup("general"))).not.toContain("max-width");
   });
 
   it("leaves the model picker look to the theme, with no row for it", () => {
