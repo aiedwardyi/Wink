@@ -103,7 +103,7 @@ describe("first engine connection", () => {
     expect(row.querySelector("button")?.textContent).toBe(label);
     expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
     expect(host.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
-    await click(locale === "en" ? "Show Commands" : "명령어 보기");
+    await click(locale === "en" ? "Show Commands" : "명령 보기");
     const commands = host.querySelector("[data-engine-connect-commands]")!;
     expect(commands.textContent).not.toContain(locale === "en" ? "Sign in to Claude" : "Claude에 로그인");
     expect(commands.textContent).not.toContain(locale === "en" ? "Install Claude" : "Claude 설치");
