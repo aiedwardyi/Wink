@@ -45,17 +45,9 @@ describe("SavedKeys", () => {
     try {
       await mount();
       expect(head().textContent).toBe("Keys2 saved");
-      expect(head().getAttribute("aria-expanded")).toBe("false");
-      expect(removes()).toBe(0);
-
-      await act(async () => head().click());
       expect(head().getAttribute("aria-expanded")).toBe("true");
       expect(removes()).toBe(2);
       expect(host.textContent).toContain("api.acme.dev · Not used yet");
-      await act(async () => root.unmount());
-      await mount();
-      expect(head().getAttribute("aria-expanded")).toBe("true");
-      expect(removes()).toBe(2);
 
       await act(async () => head().click());
       expect(head().getAttribute("aria-expanded")).toBe("false");
@@ -63,6 +55,13 @@ describe("SavedKeys", () => {
       await mount();
       expect(head().getAttribute("aria-expanded")).toBe("false");
       expect(removes()).toBe(0);
+
+      await act(async () => head().click());
+      expect(head().getAttribute("aria-expanded")).toBe("true");
+      await act(async () => root.unmount());
+      await mount();
+      expect(head().getAttribute("aria-expanded")).toBe("true");
+      expect(removes()).toBe(2);
 
       persistPreference("ko");
       await act(async () => root.unmount());
@@ -74,6 +73,27 @@ describe("SavedKeys", () => {
       host.remove();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("starts a list of 5 or more keys folded until the user picks", () => {
+    const keys = (count: number) => ({ customKeys: Array.from({ length: count }, (_, i) => ({ host: `api${i}.acme.dev`, name: `Acme ${i}` })) });
+    const expanded = () => {
+      const host = document.createElement("div");
+      host.innerHTML = render();
+      return host.querySelector("button[aria-expanded]")!.getAttribute("aria-expanded");
+    };
+    localStorage.removeItem("omb-keys-open");
+    mockState.config = keys(5);
+    expect(expanded()).toBe("false");
+    mockState.config = keys(4);
+    expect(expanded()).toBe("true");
+
+    localStorage.setItem("omb-keys-open", "1");
+    mockState.config = keys(20);
+    expect(expanded()).toBe("true");
+    localStorage.setItem("omb-keys-open", "0");
+    mockState.config = keys(4);
+    expect(expanded()).toBe("false");
   });
 
   it("confirms deletion in-page, cancels without a request, and leaves text input usable", async () => {

@@ -26,12 +26,15 @@ import { AccountHead } from "./AccountConnections";
 import { ACCOUNT_ROW, AccountGroup } from "./UsageDesk";
 
 const OPEN_KEY = "omb-keys-open";
+/** Until the user picks, a list this long or longer starts folded. */
+const FOLD_KEYS_AT = 5;
 
-function loadKeysOpen(): boolean {
+function loadKeysOpen(): boolean | null {
   try {
-    return localStorage.getItem(OPEN_KEY) === "1";
+    const stored = localStorage.getItem(OPEN_KEY);
+    return stored === null ? null : stored === "1";
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -75,7 +78,7 @@ export function SavedKeys() {
   const dialog = usePresence(removing);
   const shown = useRef<SavedKey[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(loadKeysOpen);
+  const [chosen, setChosen] = useState(loadKeysOpen);
   const [replacing, setReplacing] = useState<CredentialId | null>(null);
   const [menu, setMenu] = useState<CredentialId | null>(null);
   const [value, setValue] = useState("");
@@ -130,8 +133,9 @@ export function SavedKeys() {
     }
   };
 
+  const open = chosen ?? saved.length < FOLD_KEYS_AT;
   const toggle = () => {
-    setOpen(!open);
+    setChosen(!open);
     try {
       localStorage.setItem(OPEN_KEY, open ? "0" : "1");
     } catch {
