@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -7,9 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLocale, I18nProvider, persistPreference } from "@/lib/i18n";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 
-const { mockState, mockApi } = vi.hoisted(() => {
+const { mockState, mockApi, mockPhone } = vi.hoisted(() => {
   return {
     mockState: { config: undefined as unknown, bots: [] as unknown[] },
+    mockPhone: { value: false },
     mockApi: vi.fn((..._args: unknown[]): Promise<unknown> => new Promise(() => {})),
   };
 });
@@ -19,6 +23,8 @@ vi.mock("@/state/store", async (importOriginal) => ({
   api: mockApi,
   useStore: () => ({ state: mockState, dispatch: () => undefined }),
 }));
+
+vi.mock("@/lib/use-phone-swipe", async (original) => ({ ...await original<typeof import("@/lib/use-phone-swipe")>(), useIsPhone: () => mockPhone.value }));
 
 import { relativeTimeLabel, SavedKeys } from "./ApiKeys";
 import { ROW_BUTTON } from "./SettingsPrimitives";
@@ -270,6 +276,24 @@ describe("SavedKeys", () => {
   it("lists a custom key as name and host", () => {
     mockState.config = { customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
     expect(render()).toContain("api.acme.dev · Not used yet");
+  });
+
+  it("keeps a phone row's second line out of its ... button's column", () => {
+    mockState.config = { customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
+    const menuRow = () => {
+      const host = document.createElement("div");
+      host.innerHTML = render();
+      return host.querySelector("[data-account-email]")!.closest("[data-key-menu]");
+    };
+    expect(menuRow()).toBeNull();
+    mockPhone.value = true;
+    try {
+      expect(menuRow()).not.toBeNull();
+    } finally {
+      mockPhone.value = false;
+    }
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "UsageDesk.css"), "utf8");
+    expect(css).toMatch(/^\[data-key-menu\] \.usage-email \{ grid-column: 1; \}$/m);
   });
 
   it("hides the card when no key is saved", () => {

@@ -172,7 +172,7 @@ export function SavedKeys() {
             </>;
             return (
               <Fold key={id} open={saved.some((each) => each.id === id)} className={ACCOUNT_ROW}>
-                <div data-account-row={id}>
+                <div data-account-row={id} data-key-menu={phone ? "" : undefined}>
                   <AccountHead name={<span className="min-w-0 [overflow-wrap:anywhere]">{service?.name ?? label}</span>}
                     email={service ? `${service.host} · ${used}` : used}
                     control={phone ? <button type="button" aria-label={t("keys.actions")} aria-expanded={menu === id} aria-controls={actionsId}
