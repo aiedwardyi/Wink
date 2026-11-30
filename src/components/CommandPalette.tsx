@@ -12,6 +12,8 @@ import { landOnSearchHit } from "@/lib/focus-message";
 import { useI18n } from "@/lib/i18n";
 import { usePresence } from "@/lib/use-presence";
 import { switchVia, trackFeature, trackScreen } from "@/lib/usage-stats";
+import { isPhone } from "@/lib/phone-swipe";
+import { KEY_CHIP, SHORTCUTS, shortcutLabel, sidebarBotIds } from "@/lib/shortcuts";
 
 type PaletteCommand = {
   kind: "command";
@@ -43,7 +45,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // modifier chord never collides with typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !e.shiftKey && !e.altKey) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === SHORTCUTS.palette[1].toLowerCase() && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         setOpen((o) => !o);
       }
@@ -107,6 +109,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   if (!presence.mounted) return null;
 
   const bots = rankByName(state.bots.filter((b) => !b.hidden), q);
+  // Ctrl+1..9 open the sidebar's first nine bot rows; a phone shows no keys.
+  const botNumbers = isPhone() ? [] : sidebarBotIds().slice(0, 9);
   const rooms = rankByName(listedGroups(state.groups), q);
   const hits = listedSearchHits(messageHits, state.groups);
   const activeBot = state.bots.find((bot) => bot.id === state.selectedId);
@@ -215,7 +219,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
             placeholder={t("palette.search")}
             className="w-full bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
           />
-          <kbd className="shrink-0 rounded-md border border-hairline/40 px-1.5 py-0.5 text-[11px] text-ink-secondary">
+          <kbd className={KEY_CHIP}>
             esc
           </kbd>
         </div>
@@ -240,6 +244,9 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                 <span className="truncate text-[14px] text-ink">{bot.name}</span>
                 {bot.title && (
                   <span className="min-w-0 truncate text-[12.5px] text-ink-secondary">{bot.title}</span>
+                )}
+                {botNumbers.includes(bot.id) && (
+                  <kbd className={cn(KEY_CHIP, "-my-1 ml-auto")}>{shortcutLabel("jump", botNumbers.indexOf(bot.id) + 1)}</kbd>
                 )}
               </>,
             ),

@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -7,9 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLocale, I18nProvider, persistPreference } from "@/lib/i18n";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 
-const { mockState, mockApi } = vi.hoisted(() => {
+const { mockState, mockApi, mockPhone } = vi.hoisted(() => {
   return {
     mockState: { config: undefined as unknown, bots: [] as unknown[] },
+    mockPhone: { value: false },
     mockApi: vi.fn((..._args: unknown[]): Promise<unknown> => new Promise(() => {})),
   };
 });
@@ -19,6 +23,8 @@ vi.mock("@/state/store", async (importOriginal) => ({
   api: mockApi,
   useStore: () => ({ state: mockState, dispatch: () => undefined }),
 }));
+
+vi.mock("@/lib/use-phone-swipe", async (original) => ({ ...await original<typeof import("@/lib/use-phone-swipe")>(), useIsPhone: () => mockPhone.value }));
 
 import { relativeTimeLabel, SavedKeys } from "./ApiKeys";
 import { ROW_BUTTON } from "./SettingsPrimitives";
@@ -45,17 +51,9 @@ describe("SavedKeys", () => {
     try {
       await mount();
       expect(head().textContent).toBe("Keys2 saved");
-      expect(head().getAttribute("aria-expanded")).toBe("false");
-      expect(removes()).toBe(0);
-
-      await act(async () => head().click());
       expect(head().getAttribute("aria-expanded")).toBe("true");
       expect(removes()).toBe(2);
-      expect(host.textContent).toContain("Acme · api.acme.dev");
-      await act(async () => root.unmount());
-      await mount();
-      expect(head().getAttribute("aria-expanded")).toBe("true");
-      expect(removes()).toBe(2);
+      expect(host.textContent).toContain("api.acme.dev · Not used yet");
 
       await act(async () => head().click());
       expect(head().getAttribute("aria-expanded")).toBe("false");
@@ -63,6 +61,13 @@ describe("SavedKeys", () => {
       await mount();
       expect(head().getAttribute("aria-expanded")).toBe("false");
       expect(removes()).toBe(0);
+
+      await act(async () => head().click());
+      expect(head().getAttribute("aria-expanded")).toBe("true");
+      await act(async () => root.unmount());
+      await mount();
+      expect(head().getAttribute("aria-expanded")).toBe("true");
+      expect(removes()).toBe(2);
 
       persistPreference("ko");
       await act(async () => root.unmount());
@@ -74,6 +79,27 @@ describe("SavedKeys", () => {
       host.remove();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("starts a list of 5 or more keys folded until the user picks", () => {
+    const keys = (count: number) => ({ customKeys: Array.from({ length: count }, (_, i) => ({ host: `api${i}.acme.dev`, name: `Acme ${i}` })) });
+    const expanded = () => {
+      const host = document.createElement("div");
+      host.innerHTML = render();
+      return host.querySelector("button[aria-expanded]")!.getAttribute("aria-expanded");
+    };
+    localStorage.removeItem("omb-keys-open");
+    mockState.config = keys(5);
+    expect(expanded()).toBe("false");
+    mockState.config = keys(4);
+    expect(expanded()).toBe("true");
+
+    localStorage.setItem("omb-keys-open", "1");
+    mockState.config = keys(20);
+    expect(expanded()).toBe("true");
+    localStorage.setItem("omb-keys-open", "0");
+    mockState.config = keys(4);
+    expect(expanded()).toBe("false");
   });
 
   it("confirms deletion in-page, cancels without a request, and leaves text input usable", async () => {
@@ -174,7 +200,7 @@ describe("SavedKeys", () => {
       expect(host.querySelector<HTMLInputElement>('input[aria-label="OpenAI API Key"]')!.value).toBe("");
       await act(async () => openai.click());
 
-      const acme = replace("Acme · api.acme.dev");
+      const acme = replace("Acme");
       await act(async () => acme.click());
       const input = await type("Acme", "test-only-new-key");
       await act(async () => input.form!.requestSubmit());
@@ -184,7 +210,7 @@ describe("SavedKeys", () => {
       }) }]]);
       expect(acme.getAttribute("aria-expanded")).toBe("false");
       expect(acme.textContent).toBe("Replace");
-      expect(host.textContent).toContain("Acme · api.acme.dev");
+      expect(host.textContent).toContain("api.acme.dev · Not used yet");
 
       await act(async () => root.unmount());
       persistPreference("ko");
@@ -249,7 +275,25 @@ describe("SavedKeys", () => {
 
   it("lists a custom key as name and host", () => {
     mockState.config = { customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
-    expect(render()).toContain("Acme · api.acme.dev");
+    expect(render()).toContain("api.acme.dev · Not used yet");
+  });
+
+  it("keeps a phone row's second line out of its ... button's column", () => {
+    mockState.config = { customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
+    const menuRow = () => {
+      const host = document.createElement("div");
+      host.innerHTML = render();
+      return host.querySelector("[data-account-email]")!.closest("[data-key-menu]");
+    };
+    expect(menuRow()).toBeNull();
+    mockPhone.value = true;
+    try {
+      expect(menuRow()).not.toBeNull();
+    } finally {
+      mockPhone.value = false;
+    }
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "UsageDesk.css"), "utf8");
+    expect(css).toMatch(/^\[data-key-menu\] \.usage-email \{ grid-column: 1; \}$/m);
   });
 
   it("hides the card when no key is saved", () => {
@@ -311,11 +355,11 @@ describe("SavedKeys motion", () => {
     expect(host.textContent).toContain("Keys1 saved");
     await pass();
     expect(host.textContent).not.toContain("OpenAI");
-    expect(host.textContent).toContain("Acme · api.acme.dev");
+    expect(host.textContent).toContain("api.acme.dev · Not used yet");
     mockState.config = {};
     await show();
     expect(host.querySelector('[data-fold="closing"] button[aria-expanded]')).not.toBeNull();
-    expect(host.textContent).toContain("Acme · api.acme.dev");
+    expect(host.textContent).toContain("api.acme.dev · Not used yet");
     await pass();
     expect(host.textContent).toBe("");
   });

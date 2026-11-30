@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
 import { linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
+import { SHORTCUTS } from "./shortcuts";
 
 export { linkedFileSrc, localLinks, showKind, showName, type ShowKind } from "./chat-media";
 
@@ -80,7 +81,7 @@ export type PaneEntry = z.infer<typeof openedTab> | "terminal";
 export type PaneTool = Exclude<PaneEntry, ShowItem>;
 export const PANE_TOOLS: readonly PaneTool[] = ["workers", "media", "check", "map", "timeline", "terminal"];
 // Alt plus the letter opens the tool. Alt+M, R, T, I and U are taken app-wide; Terminal keeps Ctrl+`.
-export const PANE_KEY: Record<Exclude<PaneTool, "terminal">, string> = { workers: "W", media: "P", check: "C", map: "G", timeline: "L" };
+export const PANE_KEY: Record<Exclude<PaneTool, "terminal">, string> = { workers: SHORTCUTS.workers[1], media: SHORTCUTS.media[1], check: SHORTCUTS.check[1], map: SHORTCUTS.map[1], timeline: SHORTCUTS.timeline[1] };
 export const PANE_TABS_KEY = "omb-pane-tabs";
 export const tabKey = (tab: PaneEntry) => typeof tab === "string" ? tab : `file:${tab.src ?? tab.path}`;
 const opened = new Map<string, PaneEntry[]>();

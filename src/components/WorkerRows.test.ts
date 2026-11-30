@@ -307,7 +307,7 @@ describe("WorkerChip", () => {
       expect(phone.querySelector(".bg-accent")).not.toBeNull();
       expect(phone.textContent).toBe(count === 1 ? "" : String(count));
       expect(host.querySelector("[data-worker-strip]")?.getAttribute("aria-label")).toBe(`${count} working, 0 waiting, 0 failed, 0 done. Show workers`);
-      expect(host.querySelector("[data-worker-strip]")?.getAttribute("title")).toBe("Workers (Alt+W)");
+      expect(host.querySelector("[data-worker-strip]")?.getAttribute("title")).toBe("Workers");
     } finally {
       await unmount();
     }
@@ -409,7 +409,7 @@ describe("WorkerChip", () => {
       await act(async () => chip()!.click());
       const list = host.querySelector("[data-worker-list]")!;
       const [work, late] = [...list.querySelectorAll("li button")];
-      expect(work.getAttribute("title")).toBe("WORK (Alt+1)");
+      expect([work.getAttribute("title"), work.getAttribute("data-tip-key")]).toEqual(["WORK", "Alt+1"]);
       expect(work.textContent).not.toContain("Alt");
       expect(late.hasAttribute("title")).toBe(false);
       expect(list.querySelector("[data-worker-terminal]")?.hasAttribute("title")).toBe(false);
@@ -643,7 +643,7 @@ describe("WorkerChip", () => {
         expect(chip.textContent).toBe("");
         expect(chip.querySelector(".rounded-full")).toBeNull();
       }
-      expect(host.querySelector("[data-worker-strip]")?.getAttribute("title")).toBe("Workers (Alt+W)");
+      expect(host.querySelector("[data-worker-strip]")?.getAttribute("title")).toBe("Workers");
     } finally {
       await unmount();
     }

@@ -85,7 +85,7 @@ describe("password-looking lines are held back, never dropped", () => {
     const kept = await post(aboutYouRoutes.add, { keep: ["Office door PIN: 4417"], source: "ChatGPT" });
     expect(kept).toMatchObject({ status: 200, body: { added: 1, flagged: [], hidden: 0 } });
     expect(readFileSync(aboutYouFile(), "utf8")).toContain("- Office door PIN: 4417 (from ChatGPT, ");
-    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Plays cello on weekends.", "Office door PIN: 4417"] }]);
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Plays cello on weekends.", "Office door PIN: 4417"], date: expect.any(String) }]);
     expect(readFileSync(aboutYouFile(), "utf8")).not.toContain("hunter2");
   });
 
@@ -161,11 +161,12 @@ describe("the chat route never echoes a flagged line", () => {
     return String(JSON.parse(raw).text);
   }
 
-  it("names how many and where to review them, not what they say", async () => {
+  it("names how many, not what they say", async () => {
     const text = await chat(flaggedPaste);
     expect(text).toContain("Added 2 new.");
     expect(text).toContain(en["aboutYou.flaggedChat"].replace("{count}", "2"));
-    expect(text).toContain("Settings > Import Memory");
+    expect(text).toContain("Skipped 2 lines that look like passwords.");
+    expect(text).not.toContain("Keep");
     expect(text).not.toContain("hunter2");
     expect(text).not.toContain("4417");
     expect(readFileSync(aboutYouFile(), "utf8")).not.toContain("hunter2");

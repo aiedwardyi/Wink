@@ -12,7 +12,7 @@ import { useDialTouch } from "@/lib/use-dial-touch";
 import { useI18n } from "@/lib/i18n";
 import { ProviderMark } from "./ProviderIcons";
 import { EngineSignIn, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
-import { altKeyLabel } from "./PickerStyleStrip";
+import { shortcutKeys } from "@/lib/shortcuts";
 import "./ModelDial.css";
 
 const DIAL_QUERY = "(pointer: fine)";
@@ -662,7 +662,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
             <span><kbd>←</kbd><kbd>→</kbd>{t("model.modelAxis")}</span>
             <span><kbd>Enter</kbd>{t("settings.profile.save")}</span>
             <span><kbd>Esc</kbd>{t("createBot.cancel")}</span>
-            <span><kbd>{altKeyLabel()}</kbd><kbd>T</kbd>{t("model.style")}</span>
+            <span>{shortcutKeys("pickerStyle").map((key) => <kbd key={key}>{key}</kbd>)}{t("model.style")}</span>
           </span>
           <span>{item?.label.toUpperCase()} · <b>{names[index]?.name.toUpperCase()}</b> · {String(index + 1).padStart(2, "0")}/{String(count).padStart(2, "0")}</span>
         </footer>

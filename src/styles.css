@@ -2529,6 +2529,12 @@ html:lang(ko) {
   --radius-xl: 8px;
 }
 
+/* Precision reads in the roomier Geist; Snow Night keeps Space Grotesk. */
+[data-skin="precision"]:not(:lang(ko)) {
+  --font-sans: var(--font-geist) "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Malgun Gothic", system-ui, sans-serif;
+}
+
 /* Korean keeps the old faces: Space Grotesk first would set the Hangul baseline and spaces. */
 [data-skin="snow-night"]:lang(ko),
 [data-skin="precision"]:lang(ko) {
