@@ -32,6 +32,7 @@ describe("harness compile cache", () => {
   });
 
   it("leaves the boot alone when the runtime has no compile cache", () => {
-    expect(enableHarnessCompileCache(packaged, undefined)).toBe(false);
+    // SAFETY: null stands in for the missing API; undefined would select the real default.
+    expect(enableHarnessCompileCache(packaged, null as never)).toBe(false);
   });
 });
