@@ -2491,12 +2491,53 @@ html:lang(ko) {
 }
 
 /* ── Precision ─────────────────────────────────────────────────────────────
-   Linear-inspired charcoal with a cool periwinkle signal. The transcript is
+   Linear-inspired charcoal with a calm gray signal. The transcript is
    compact and rule-led: assistant prose stays open while user turns sit in a
    quiet inset block.
    ───────────────────────────────────────────────────────────────────────── */
-[data-skin="snow-night"],
 [data-skin="precision"] {
+  --color-app: #121316;
+  --color-panel: #191a1f;
+  --color-raised: #23252c;
+  --color-raised-hover: #2b2e36;
+  --color-card: #23252c;
+  --color-inset: #0f1013;
+  --color-control: #272a32;
+  --color-hairline: #353944;
+
+  --color-ink: #eeeff3;
+  --color-ink-secondary: #a3a7b3;
+
+  --color-accent: #c3c6ce;
+  --color-accent-border: #d2d5dc;
+  --color-accent-text: #d2d5dc;
+  --color-focus: #d2d5dc;
+  --color-accent-ink: #121316;
+  --color-bubble-user: #1d2028;
+
+  --color-success: #7bd8a6;
+  --color-danger: #ff8c98;
+  --color-danger-ink: #121316;
+  --color-warning: #e7c56e;
+  --color-scrollbar: #3b3f4a;
+  --color-maus-line: #a3a7b3;
+
+  --font-sans: var(--font-geist) "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "Malgun Gothic", system-ui, sans-serif;
+  --radius-lg: 6px;
+  --radius-xl: 8px;
+}
+
+/* Limit bars fill flat gray at the weight of the reset time beside them. In
+   the accent, the lit cells and their tinted track read as one bright rail. */
+@scope ([data-skin="precision"]) to ([data-skin]) {
+  .usage-cells.text-accent {
+    color: var(--color-ink-secondary);
+  }
+}
+
+/* Snow Night keeps the charcoal with the cool periwinkle signal, in Space Grotesk. */
+[data-skin="snow-night"] {
   --color-app: #121316;
   --color-panel: #191a1f;
   --color-raised: #23252c;

@@ -216,14 +216,39 @@ describe("skins", () => {
     expect(SKIN_IDS).not.toContain("letelier");
   });
 
-  it("sets Precision in Space Grotesk with bubbles on both sides, wide, and no side line", () => {
-    expect(css.match(/\[data-skin="precision"\]\s*\{([^}]*)\}/)![1]).toMatch(/--font-sans:\s*"Space Grotesk"/);
+  it("sets Precision in Geist with bubbles on both sides, wide, and no side line", () => {
+    expect(css.match(/\[data-skin="precision"\]\s*\{([^}]*)\}/)![1]).toMatch(/--font-sans:\s*var\(--font-geist\) "Inter"/);
     expect(css).toMatch(/\[data-skin="precision"\]:lang\(ko\) \{\s*--font-sans: "Inter"/);
     const own = css.match(/@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{([\s\S]*?)\n\}/)![1];
     expect(own).toContain("max-width: min(54rem, 94%);");
     expect(own).toMatch(/\[data-orbit-message="bot"\] \[data-orbit-message-content\] \{\s*background: var\(--color-card\);/);
     expect(own).toMatch(/\[data-orbit-message="user"\] \[data-orbit-message-content\] \{\s*box-shadow: none;/);
     expect(css).toMatch(/@media \(max-width: 767px\) \{\s*@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{\s*\[data-orbit-message-body\] \{\s*max-width: 96%;/);
+  });
+
+  it("calms Precision's signal to a neutral gray on the same charcoal, with links that stay readable", () => {
+    const signal = ["--color-accent", "--color-accent-border", "--color-accent-text", "--color-focus"];
+    for (const name of signal) expect(spread(cssToken("precision", name)!), name).toBeLessThanOrEqual(12);
+    // Links are text-accent and underlined; they clear 4.5:1 on every ground a message sits on.
+    for (const ground of ["--color-app", "--color-panel", "--color-card", "--color-raised", "--color-bubble-user"]) {
+      expect(contrast(cssToken("precision", "--color-accent")!, cssToken("precision", ground)!), ground).toBeGreaterThanOrEqual(4.5);
+    }
+    // Snow Night keeps the periwinkle and Space Grotesk; every other token still matches, so Precision's grounds did not move.
+    const tokens = (id: string): Record<string, string> =>
+      Object.fromEntries([...css.match(new RegExp(`\\[data-skin="${id}"\\]\\s*\\{([^}]*)\\}`))![1].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.replace(/\s+/g, " ")]));
+    const [calm, night] = [tokens("precision"), tokens("snow-night")];
+    expect(night["--color-accent"]).toBe("#929fff");
+    expect(night["--font-sans"]).toMatch(/^"Space Grotesk"/);
+    for (const name of [...signal, "--font-sans"]) {
+      delete calm[name];
+      delete night[name];
+    }
+    expect(calm).toEqual(night);
+  });
+
+  it("fills Precision's limit bars in flat secondary gray, not the bright accent", () => {
+    const own = css.match(/@scope \(\[data-skin="precision"\]\) to \(\[data-skin\]\) \{([\s\S]*?)\n\}/)![1];
+    expect(own).toMatch(/\.usage-cells\.text-accent \{\s*color: var\(--color-ink-secondary\);\s*\}/);
   });
 
   it("lets no skin undo the phone bot bubble width", () => {
@@ -1793,8 +1818,11 @@ describe("Lagoon and Snow scene themes", () => {
   });
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {
+    // Precision alone took the calm gray signal, Geist and gray limit bars; Snow Night keeps the periwinkle and Space Grotesk.
+    const own = ['[data-skin="precision"] {', '@scope ([data-skin="precision"]) to ([data-skin]) {'];
+    const bare = (selector: string) => selector.replace(/\/\*[\s\S]*?\*\//g, "").trim();
     for (const [twin, base] of [["snow", "wink-day"], ["snow-night", "precision"]] as const) {
-      const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`));
+      const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && !own.includes(bare(selector)));
       expect(lists.length).toBeGreaterThan(2);
       for (const selector of lists) expect(selector, selector.trim()).toContain(`[data-skin="${twin}"]`);
       expect(tokensOf(twin)).toEqual(tokensOf(base));
