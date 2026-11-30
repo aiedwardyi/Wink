@@ -356,7 +356,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
       {listed.length > 0
         ? <WorkerEntries inset nickFirst runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
         : source && <p className="px-3 py-4 text-[13px] text-ink-secondary">{t("terminal.workersEmpty", { name: source.name })}</p>}
-      {source?.onOpenTerminal && <TerminalEntry inset onOpenTerminal={source.onOpenTerminal} onClose={onClose} />}
+      {phone && source?.onOpenTerminal && <TerminalEntry inset onOpenTerminal={source.onOpenTerminal} onClose={onClose} />}
     </div>
   );
 }
