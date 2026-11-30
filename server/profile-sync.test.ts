@@ -93,6 +93,23 @@ describe("profile sync operations", () => {
     expect(applySyncOperations(emptyProfileSyncState(), [other, created, peer]).botOrigins).toEqual(origins);
   });
 
+  it("waits for the creator when a peer's rename arrives first, with Instructions in the bot op or their own", () => {
+    const other = operation({ operationId: "other", deviceId: "device-b", entityId: "bot-2", changes: { name: "Coach", title: "", description: "", color: "red" } });
+    const peer = operation({ operationId: "peer", deviceId: "device-b", sequence: 2, recordedAt: 1_700_000_000_005, baseCheckpoint: "other",
+      changes: { name: "Renamed Tutor", title: "Teacher", color: "green" } });
+    const staged = (...batches: ProfileSyncOperation[][]) =>
+      batches.reduce((state, batch) => applySyncOperations(state, batch), emptyProfileSyncState()).botOrigins;
+    const origins = { "bot-1": "device-a", "bot-2": "device-b" };
+    for (const description of ["Teaches Python", "D".repeat(4_001)]) {
+      const created = ownOpSyncChanges({ entity: "bot", entityId: "bot-1", changes: { name: "Tutor", title: "", description, color: "blue" } })
+        .map((item, index) => operation({ ...item, operationId: `created-${index}`, sequence: index + 1, recordedAt: 1_700_000_000_001 }));
+      expect(staged([other, peer], created)).toEqual(origins);
+      expect(staged([other, peer], created.slice(0, 1), created.slice(1))).toEqual(origins);
+      expect(staged([other], created, [peer])).toEqual(origins);
+      expect(staged([other, peer, ...created])).toEqual(origins);
+    }
+  });
+
   it("replays duplicate and out-of-order records idempotently", () => {
     const newer = operation({ operationId: "op-2", deviceId: "device-b", sequence: 2, recordedAt: 1_700_000_000_002, changes: { title: "Teacher" } });
     const older = operation({ operationId: "op-1", deviceId: "device-a", sequence: 1, recordedAt: 1_700_000_000_001 });

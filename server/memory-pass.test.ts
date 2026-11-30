@@ -2972,7 +2972,7 @@ describe("memory pass wiring", () => {
     expect(bots).toContain("patch.memoryNotes = body.memoryNotes;");
     expect(index).toContain("memoryNotes: bot.memoryNotes ?? null,");
     expect(index).toContain('if ("memoryNotes" in apply) patch.memoryNotes = typeof apply.memoryNotes === "boolean" ? apply.memoryNotes : undefined;');
-    expect(index).toContain("ownOpSyncChanges(compatibleSyncChanges(synced, unsynced))");
+    expect(index).toContain("ownOpSyncChanges(publishableSyncChanges(compatibleSyncChanges(synced, unsynced)))");
   });
 
   it("takes notes only for engines that load MEMORY.md", () => {

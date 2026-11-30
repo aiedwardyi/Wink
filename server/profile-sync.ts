@@ -342,6 +342,8 @@ function setField(
   }
 }
 
+const FULL_WRITE_FIELDS = ["name", "title", "description", "color"];
+
 export function applySyncOperations(
   initial: ProfileSyncState,
   operations: Iterable<ProfileSyncOperation>,
@@ -374,7 +376,7 @@ export function applySyncOperations(
     }
     const changes = validateChanges(operation) ?? {};
     if (operation.entity === "bot" && !Object.hasOwn(state.botOrigins, operation.entityId) &&
-        ["name", "title", "color"].every((key) => Object.hasOwn(changes, key))) {
+        FULL_WRITE_FIELDS.every((key) => Object.hasOwn(changes, key))) {
       fullWrites.set(operation.entityId, [...(fullWrites.get(operation.entityId) ?? []), operation]);
     }
     for (const [field, value] of Object.entries(changes)) {
@@ -741,7 +743,11 @@ export function compatibleSyncChanges(synced: Record<string, string>, item: Sync
 export function ownOpSyncChanges(item: SyncEntityValues): SyncEntityValues[] {
   const own = item.entity === "bot" ? ownOpFields(item.changes).map(([field]) => field) : [];
   const rest = Object.fromEntries(Object.entries(item.changes).filter(([field]) => !own.includes(field)));
-  return [rest, ...own.map((field) => ({ [field]: item.changes[field] }))]
+  // Instructions in their own op keep name, title and color beside them, so a new bot's op is still a full write
+  const ownOp = (field: string) => field === "description"
+    ? Object.fromEntries(FULL_WRITE_FIELDS.filter((key) => key in item.changes).map((key) => [key, item.changes[key]]))
+    : { [field]: item.changes[field] };
+  return [rest, ...own.map(ownOp)]
     .filter((changes) => Object.keys(changes).length)
     .map((changes) => ({ ...item, changes }));
 }
