@@ -32,6 +32,7 @@ function DreamList({ dream }: { dream: DreamRun }) {
   return <ul className="mt-1 list-disc space-y-1 pl-4">{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>;
 }
 
+const JUDGE_NAMES = { claude: "Claude", codex: "Codex", grok: "Grok", muse: "Muse", gemini: "Gemini" } as const;
 const JUDGE_OUT = { off: "bot.dreamJudgeOff", unavailable: "bot.dreamJudgeUnavailable", "signed-out": "bot.dreamJudgeSignedOut", failed: "bot.dreamJudgeFailed", unreadable: "bot.dreamJudgeUnreadable" } as const;
 
 function DreamRow({ run, className }: { run: MemoryCleanRun & { dream: DreamRun }; className?: string }) {
@@ -44,7 +45,7 @@ function DreamRow({ run, className }: { run: MemoryCleanRun & { dream: DreamRun 
   const count = (n: number, one: "bot.dreamNote" | "bot.dreamTodo", many: "bot.dreamNotes" | "bot.dreamTodos") => t(n === 1 ? one : many, { count: n });
   const judgeOut = (reason: DreamRun["notes"]["reason"]) => {
     if (!reason) return t("bot.dreamNotesNotChecked");
-    const judge = reason.judge === "claude" ? "Claude" : "Gemini";
+    const judge = JUDGE_NAMES[reason.judge];
     if (reason.why !== "usage") return t(JUDGE_OUT[reason.why], { judge });
     return reason.until ? t("bot.dreamJudgeUsage", { judge, date: new Intl.DateTimeFormat(localeTag(locale), { month: "short", day: "numeric" }).format(reason.until) }) : t("bot.dreamJudgeUsageNoDate", { judge });
   };

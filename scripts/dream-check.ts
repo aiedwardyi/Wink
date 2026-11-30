@@ -414,7 +414,7 @@ async function main(): Promise<number> {
         bots: () => [id],
         // a disposable copy: its pass moves lines, as a live bot's would
         live: () => true,
-        judges: () => ({ claude: seat("claude"), gemini: seat("gemini") }),
+        judges: () => ({ claude: seat("claude"), codex: seat("codex") }),
         enabled: () => true,
         busy: () => false,
         changed: () => {},

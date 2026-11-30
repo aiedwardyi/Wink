@@ -113,6 +113,20 @@ describe("gates", () => {
     expect(noteLines(memory("## Decisions", "- Dentist on 11-02"))).toEqual([]);
   });
 
+  it("moves a repeat whose keeper under another heading says every word, its heading too", () => {
+    const raw = memory("## Replies", "- Wants short replies (noted 2026-11-01)", "## Style", "- Wants short replies with bullets (noted 2026-11-10)");
+    expect(planDream(raw, [{ kind: "repeat", at: 3, by: [5] }], "2026-11-26")).toEqual([
+      { at: 3, text: "- Wants short replies (noted 2026-11-01)", by: "- Wants short replies with bullets (noted 2026-11-10)", why: "duplicate" },
+    ]);
+  });
+
+  it.each([
+    ["a repeat whose keeper lacks the heading's words", ["## Mom", "- Likes green tea (noted 2026-11-01)", "## Dad", "- Likes green tea in the morning (noted 2026-11-10)"], "repeat"],
+    ["a replaced line", ["## Home", "- Prefers light mode (noted 2026-10-01)", "## Work", "- Prefers dark mode, not light mode (noted 2026-11-12)"], "replaced"],
+  ] as const)("keeps %s under another heading", (_, lines, kind) => {
+    expect(planDream(memory(...lines), [{ kind, at: 3, by: [5] }], "2026-11-26")).toEqual([]);
+  });
+
   it("moves a repeat only when the newer line keeps every word and fact", () => {
     const raw = memory("- Wants short replies (noted 2026-11-01)", "- Wants short replies with bullets (noted 2026-11-10)", "- Wants replies (noted 2026-11-12)");
     expect(planDream(raw, [{ kind: "repeat", at: 2, by: [3] }], "2026-11-26").map(({ at }) => at)).toEqual([2]);

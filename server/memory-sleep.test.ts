@@ -217,7 +217,7 @@ describe("memory sleep", () => {
   let generator: NoteGenerator | null;
   let generate: ReturnType<typeof vi.fn<NoteGenerator>>;
   let second: NoteGenerator | null | undefined;
-  let gemini: ReturnType<typeof vi.fn<NoteGenerator>>;
+  let codex: ReturnType<typeof vi.fn<NoteGenerator>>;
   let perBot: Map<string, NoteGenerator>;
   let ledgers: Map<string, MemorySyncLedger>;
   let bots: string[];
@@ -232,7 +232,7 @@ describe("memory sleep", () => {
       live: () => true,
       judges: (botId) => {
         const own = perBot.get(botId);
-        return own ? { claude: own, gemini: own } : { claude: generator && generate, gemini: second === null ? null : generator && gemini };
+        return own ? { claude: own, codex: own } : { claude: generator && generate, codex: second === null ? null : generator && codex };
       },
       enabled: (botId) => on && !away.has(botId),
       busy: (botId) => busy.has(botId),
@@ -265,8 +265,8 @@ describe("memory sleep", () => {
     generator = reply({});
     generate = vi.fn<NoteGenerator>((...args) => generator!(...args));
     second = undefined;
-    // the same answer as Claude's, from one call, unless a test gives Gemini its own
-    gemini = vi.fn<NoteGenerator>((...args) => (second ? second(...args) : generate.mock.results.at(-1)!.value as Promise<string>));
+    // the same answer as Claude's, from one call, unless a test gives Codex its own
+    codex = vi.fn<NoteGenerator>((...args) => (second ? second(...args) : generate.mock.results.at(-1)!.value as Promise<string>));
     perBot = new Map();
     ledgers = new Map();
     bots = [`sleep-bot-${++seq}`];
@@ -373,10 +373,10 @@ describe("memory sleep", () => {
   });
 
   it.each([
-    ["is signed out", () => { second = null; }, "gemini judge unavailable"],
-    ["fails", () => { second = async () => { throw new Error("quota"); }; }, "gemini judge failed"],
-    ["answers with no JSON", () => { second = async () => "sorry"; }, "gemini judge reply unreadable"],
-  ])("moves nothing, not even twins, and logs why while the Gemini judge %s", async (_, down, why) => {
+    ["is signed out", () => { second = null; }, "codex judge unavailable"],
+    ["fails", () => { second = async () => { throw new Error("quota"); }; }, "codex judge failed"],
+    ["answers with no JSON", () => { second = async () => "sorry"; }, "codex judge reply unreadable"],
+  ])("moves nothing, not even twins, and logs why while the Codex judge %s", async (_, down, why) => {
     const bot = bots[0]!;
     const raw = memory("- Uses  pnpm.", "- Uses pnpm", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)");
     generator = reply({ disagree: [["L5", "L6"]] });
@@ -386,6 +386,30 @@ describe("memory sleep", () => {
     expect(memoryFileRaw(bot)).toBe(raw);
     expect(existsSync(dreamedPath(bot))).toBe(false);
     expect(vi.mocked(console.info).mock.calls.some(([line]) => String(line).includes(`"reason":"${why}"`) && String(line).includes('"result":"unjudged"'))).toBe(true);
+  });
+
+  it("seats Grok while Codex is out, so two makers still judge", async () => {
+    const bot = bots[0]!;
+    const grok = vi.fn<NoteGenerator>(async () => JSON.stringify({ disagree: [["L3", "L4"]] }));
+    sleep.dispose();
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, codex: { why: "usage", until: null }, grok }), enabled: () => true, busy: () => false, changed: () => {} });
+    generator = reply({ disagree: [["L3", "L4"]] });
+    writeMemoryFile(bot, memory("- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)"));
+    await quiet();
+    expect(grok).toHaveBeenCalledTimes(1);
+    expect(memoryFileRaw(bot)).toBe(memory("- Prefers dark mode, not light mode (noted 2026-11-12)"));
+  });
+
+  it("calls no judge and names Codex while it and every stand-in are out", async () => {
+    const bot = bots[0]!;
+    const raw = memory("- Uses  pnpm.", "- Uses pnpm");
+    sleep.dispose();
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, codex: { why: "usage", until: null }, grok: { why: "off" }, muse: null }), enabled: () => true, busy: () => false, changed: () => {} });
+    writeMemoryFile(bot, raw);
+    await quiet();
+    expect(generate).not.toHaveBeenCalled();
+    expect(memoryFileRaw(bot)).toBe(raw);
+    expect(vi.mocked(console.info).mock.calls.some(([line]) => String(line).includes('"reason":"codex judge unavailable"'))).toBe(true);
   });
 
   it("moves a line only when both judges flag it for the same kind", async () => {
@@ -409,7 +433,7 @@ describe("memory sleep", () => {
     const bot = bots[0]!;
     const archived: string[] = [];
     sleep.dispose();
-    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, gemini }), enabled: () => true, busy: () => false, changed: () => {}, archived: (_, run) => void archived.push(run.runId) });
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, codex }), enabled: () => true, busy: () => false, changed: () => {}, archived: (_, run) => void archived.push(run.runId) });
     const raw = memory("- Uses  pnpm.", "- Uses pnpm", "## Home", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Went to the dentist on 11-02 at 3pm");
     writeMemoryFile(bot, raw);
     generator = reply({ disagree: [["L6", "L7"]], stale: ["L8"] });

@@ -6,11 +6,14 @@ import { loadWindow, negates, noteLines, planTidy, replaces, tokens, twinKey, ty
 import { hiddenFromRecall } from "./recall-row.ts";
 
 export const DREAM_MOVES_MAX = 20;
-export const DREAM_GEMINI = "gemini-4-hydrogen-low";
+/** Seat order: Claude and Codex judge; while one cannot run, the next engine that can takes its seat. Each is another maker. */
+export const DREAM_ENGINES = ["claude", "codex", "grok", "muse"] as const;
+export const DREAM_CODEX = "gpt-6.2-sol";
+export type JudgeEngine = (typeof DREAM_ENGINES)[number];
 /** Why a judge cannot run here: not set up on this PC, its account not ready, out of usage or signed out. */
 export type JudgeOut = NoteOut | { why: "off" | "unavailable" };
-/** Claude's helper (Haiku 5.5 low) and Gemini 4 Hydrogen low; why not, or null, while that engine cannot run here. */
-export type DreamJudges = { claude: NoteGenerator | JudgeOut | null; gemini: NoteGenerator | JudgeOut | null };
+/** Claude's helper (Haiku 5.5 low), Codex on GPT-6.2 Sol, and the engines that stand in; why not, or null, while one cannot run here. */
+export type DreamJudges = Partial<Record<JudgeEngine, NoteGenerator | JudgeOut | null>>;
 const REFS_MAX = 60;
 
 export type Kind = "repeat" | "replaced" | "expired";
@@ -196,6 +199,7 @@ export function covers(drop: string, by: readonly string[]): boolean {
 /** Exact twins as Sleep finds them that both judges flagged as repeats of a twin, then up to DREAM_MOVES_MAX of the agreed flags that pass the code gates. */
 export function planDream(raw: string, flags: readonly Flag[], today: string, movedBefore: ReadonlySet<string> = new Set()): Move[] {
   const all = raw.split("\n").map((line) => line.replace(/\r$/, ""));
+  const under = (line: NoteLine) => (line.section >= 0 ? all[line.section]!.replace(/^#+\s*/, "") : "");
   const lines = new Map(noteLines(raw).map((line) => [line.at, line] as const));
   const twinFlagged = (line: NoteLine) =>
     flags.some((flag) => flag.kind === "repeat" && flag.at === line.at && flag.by.length > 0 && flag.by.every((at) => lines.has(at) && twinKey(lines.get(at)!.text) === twinKey(line.text)));
@@ -214,13 +218,15 @@ export function planDream(raw: string, flags: readonly Flag[], today: string, mo
     if (flag.kind === "expired") {
       if (keep.length || !expired(line.text, today)) continue;
     } else {
-      // never in favor of a line the prompt does not load, and only under the same heading
-      if (!keep.length || keep.some((each) => each.section !== line.section || (loaded(line) && !loaded(each)))) continue;
+      // never in favor of a line the prompt does not load; a replaced line only under the same heading, a repeat under any heading whose keeper says every word
+      if (!keep.length || keep.some((each) => (flag.kind !== "repeat" && each.section !== line.section) || (loaded(line) && !loaded(each)))) continue;
       if (flag.kind === "repeat") {
         // the keeper is newer: by its stamp when both carry one, else by where it sits; a head line stays, since the newest lines roll out
         const newer = (each: NoteLine) => (line.date && each.date ? each.date > line.date : each.at > line.at);
         if (!keep.every(newer) || (line.at < head && keep.some((each) => each.at >= head))) continue;
         if (!covers(line.text, keep.map(({ text }) => text)) || !factsSurvive(line.text, keep.map(({ text }) => text))) continue;
+        // judges never see headings: a keeper elsewhere also says the drop's heading, or Mom's tea would go for Dad's
+        if (under(line) && keep.some((each) => each.section !== line.section) && !covers(under(line), keep.map((each) => `${under(each)} ${each.text}`))) continue;
       } else if (keep.length !== 1 || !replaces(keep[0]!, line)) continue;
     }
     moves.push({ at: line.at, text: line.text, by: keep.map(({ text }) => text).join("\n"), why: flag.kind === "repeat" ? "duplicate" : flag.kind });

@@ -137,7 +137,7 @@ describe("dreaming, dry", () => {
   let generate: ReturnType<typeof vi.fn<NoteGenerator>>;
   let hold: Promise<void> | undefined;
   let claude: DreamJudges["claude"] | undefined;
-  let gemini: DreamJudges["gemini"] | undefined;
+  let codex: DreamJudges["codex"] | undefined;
   let changed: ReturnType<typeof vi.fn<(botId: string) => void>>;
   let bot: string;
   let seq = 0;
@@ -164,7 +164,7 @@ describe("dreaming, dry", () => {
       },
       reverted: async () => (pr) => reverts.has(pr),
     });
-    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), judges: () => ({ claude: claude !== undefined ? claude : generate, gemini: gemini !== undefined ? gemini : async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
+    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), judges: () => ({ claude: claude !== undefined ? claude : generate, codex: codex !== undefined ? codex : async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
   };
   const quiet = async (wait = SLEEP_IDLE_MS) => {
     await vi.advanceTimersByTimeAsync(wait);
@@ -203,7 +203,7 @@ describe("dreaming, dry", () => {
     generate = vi.fn<NoteGenerator>((...args) => generator(...args));
     hold = undefined;
     claude = undefined;
-    gemini = undefined;
+    codex = undefined;
     changed = vi.fn();
     setMode({ [bot]: "dry" });
     sleep = start().sleep;
@@ -301,11 +301,11 @@ describe("dreaming, dry", () => {
     expect(plans()[0]!.notes.items.map(({ text, history: file }) => [text, file])).toEqual([["- Uses pnpm", "memory/dreamed.md"]]);
   });
 
-  it("saves why notes were not checked while the Gemini judge is out of usage, calling neither judge", async () => {
-    gemini = { why: "usage", until: NOW + 8 * DAY };
+  it("saves why notes were not checked while the Codex judge is out of usage, calling neither judge", async () => {
+    codex = { why: "usage", until: NOW + 8 * DAY };
     writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
     await quiet();
-    expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "gemini", why: "usage", until: NOW + 8 * DAY } });
+    expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "codex", why: "usage", until: NOW + 8 * DAY } });
     expect(generate).not.toHaveBeenCalled();
   });
 
@@ -319,7 +319,7 @@ describe("dreaming, dry", () => {
     const limits: RateLimitsMap = new Map([[route === "main" ? "main" : "claude", { windows: [{ id: "five_hour", usedPercent: 100, resetsAt: NOW + DAY / 8 }], observedAt: new Date(NOW).toISOString() }]]);
     claude = new BotAccounts(accounts, registry, {} as Store, { captured: () => null }).dreamJudges({ limits, save: vi.fn() }).claude;
     const judge = vi.fn<NoteGenerator>(async () => "[]");
-    gemini = judge;
+    codex = judge;
     writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
     await quiet();
     expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "claude", why: "usage", until: NOW + DAY / 8 } });
@@ -327,8 +327,22 @@ describe("dreaming, dry", () => {
     expect(judge).not.toHaveBeenCalled();
   });
 
+  it("judges with Claude and Codex on GPT-6.2 Sol, never Gemini", async () => {
+    const codexCall = vi.fn(async () => "{}");
+    const instances = [{ instanceId: "claude", driverKind: "claudeAgent", enabled: true, generateText: vi.fn(async () => "{}") },
+      { instanceId: "codex", driverKind: "codex", enabled: true, generateText: codexCall, textModel: "gpt-6-luna" },
+      { instanceId: "gemini", driverKind: "antigravityAgent", enabled: true, generateText: vi.fn(async () => "{}") }];
+    const accounts = { defaultFor: () => undefined, get: () => undefined, drains: {} } as unknown as AccountService;
+    const registry = { instances: () => instances, get: (id: string) => instances.find((instance) => instance.instanceId === id), accountAvailable: () => true, accountBlocked: () => false } as unknown as ProviderRegistry;
+    const judges = new BotAccounts(accounts, registry, {} as Store, { captured: () => null }).dreamJudges({ limits: new Map(), save: vi.fn() });
+    expect(Object.keys(judges)).toEqual(["claude", "codex", "grok", "muse"]);
+    expect([judges.grok, judges.muse]).toEqual([{ why: "off" }, { why: "off" }]);
+    await (judges.codex as NoteGenerator)("notes", new AbortController().signal);
+    expect(codexCall).toHaveBeenCalledWith("notes", expect.objectContaining({ model: "gpt-6.2-sol" }));
+  });
+
   it("reads a bot with no notes as checked, at no tokens, while a judge is out", async () => {
-    gemini = null;
+    codex = null;
     await quiet();
     expect(plans()[0]!.notes).toEqual({ state: "checked", items: [] });
     expect(generate).not.toHaveBeenCalled();

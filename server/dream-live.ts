@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { DREAMED_FILE } from "./dream-archive.ts";
+import { DREAM_ENGINES } from "./dream-judge.ts";
 import { closedAskLine, refPrs, stepLeft, withClosed, type MergedPr } from "./ask-prs.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { cleanerSkip, runIdOf, sha8 } from "./memory-clean.ts";
@@ -35,7 +36,8 @@ const askItemSchema = z.object({
 });
 const NOTES_STATES = ["checked", "unchanged", "off-here", "no-model", "stopped", "conflict", "error"] as const;
 // why a "no-model" pass checked nothing: the first judge that could not run or answer
-const notesReasonSchema = z.object({ judge: z.enum(["claude", "gemini"]), why: z.enum(["off", "unavailable", "usage", "signed-out", "failed", "unreadable"]), until: z.number().nullable().optional() });
+// gemini: a plan saved while Gemini judged
+const notesReasonSchema = z.object({ judge: z.enum([...DREAM_ENGINES, "gemini"]), why: z.enum(["off", "unavailable", "usage", "signed-out", "failed", "unreadable"]), until: z.number().nullable().optional() });
 const planSchema = z.object({
   runId: z.string(),
   botId: z.string(),
