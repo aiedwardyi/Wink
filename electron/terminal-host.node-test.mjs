@@ -4521,6 +4521,60 @@ test("retires a pre-started shell nobody showed in time", async () => {
   assert.equal(f.host.readBot("bot-1").state, "no-terminal");
 });
 
+test("keeps the newest pre-started shell past the idle drop while its chat stays on screen", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const f = fixture({ now: () => Date.now() });
+  await f.host.prestart(f.event, { botId: "bot-1", cols: 80, rows: 24 });
+  f.children[0].data("PS> ");
+  t.mock.timers.tick(11 * 60_000);
+  assert.equal(f.children[0].killed, false);
+  const shown = await f.host.open(f.event, f.input);
+  assert.equal(f.children.length, 1);
+  assert.equal(shown.output, "PS> ");
+  assert.equal(shown.start, "held");
+});
+
+test("a newer pre-start lets the kept shell go once it is past the idle drop", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const f = fixture({ now: () => Date.now() });
+  await f.host.prestart(f.event, { botId: "bot-1", cols: 80, rows: 24 });
+  t.mock.timers.tick(11 * 60_000);
+  await f.host.prestart(f.event, { botId: "bot-2", cols: 80, rows: 24 });
+  assert.deepEqual(f.children.map((child) => child.killed), [true, false]);
+  assert.equal(f.host.readBot("bot-1").state, "no-terminal");
+});
+
+test("a repeat pre-start restarts the idle drop of a never-shown shell", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const f = fixture({ now: () => Date.now() });
+  await f.host.prestart(f.event, { botId: "bot-1", cols: 80, rows: 24 });
+  t.mock.timers.tick(6 * 60_000);
+  assert.equal(await f.host.prestart(f.event, { botId: "bot-1", cols: 80, rows: 24 }), false);
+  await f.host.prestart(f.event, { botId: "bot-2", cols: 80, rows: 24 });
+  t.mock.timers.tick(5 * 60_000);
+  assert.deepEqual(f.children.map((child) => child.killed), [false, false]);
+  t.mock.timers.tick(5 * 60_000);
+  assert.deepEqual(f.children.map((child) => child.killed), [true, false]);
+});
+
+test("a repeat pre-start leaves a shown shell alone", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 0 });
+  const f = fixture({ now: () => Date.now() });
+  await f.host.open(f.event, f.input);
+  assert.equal(await f.host.prestart(f.event, { botId: "bot-1", cols: 80, rows: 24 }), false);
+  await f.host.prestart(f.event, { botId: "bot-2", cols: 80, rows: 24 });
+  t.mock.timers.tick(11 * 60_000);
+  assert.equal(f.children[0].killed, false);
+  assert.equal((await f.host.open(f.event, f.input)).start, "reopen");
+});
+
+test("an open says whether it started a shell or joined a pre-start", async () => {
+  const f = fixture();
+  assert.equal((await f.host.open(f.event, f.input)).start, "cold");
+  const [, joined] = await Promise.all([f.host.prestart(f.event, { botId: "bot-2", cols: 80, rows: 24 }), f.host.open(f.event, { ...f.input, botId: "bot-2" })]);
+  assert.equal(joined.start, "starting");
+});
+
 test("a never-shown pre-start raises no alert and a panel unmount cannot cancel it", async () => {
   let releaseFolder;
   const folder = new Promise((resolve) => { releaseFolder = resolve; });

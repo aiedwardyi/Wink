@@ -86,7 +86,7 @@ declare global {
         openBot?(botId: string, input: { label?: string; cwd?: string; command?: string }): Promise<{ sessionId: string; generation: number }>;
         close?(id: string): Promise<void>;
         open(input: { botId: string; cols: number; rows: number; restart?: boolean; cwd?: string; projectCwd?: string | null; sessionId?: string }): Promise<
-          | { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[] }
+          | { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[]; start?: "cold" | "starting" | "held" | "reopen" }
           | { needsFolder: true; reason?: string }
         >;
         cancelOpen?(botId: string): Promise<boolean>;

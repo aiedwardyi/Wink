@@ -10,6 +10,8 @@ const USER_AGENT_MAX = 512;
 
 export type ColdOpenLabel = "notification" | "open" | "warm" | "resume" | "terminal";
 export type ColdOpenMark = "mount" | "sseOpen" | "hello";
+/** How a desktop open got its shell (electron/terminal-host.mjs); "mounted" never asked the host. */
+export type TerminalStart = "cold" | "starting" | "held" | "reopen" | "mounted";
 
 const NAV_FIELDS = [
   "fetchStart",
@@ -58,6 +60,7 @@ export interface ColdOpenTerminal {
   paint?: number;
   /** How long before the tap the page came back from hidden, when it did. */
   sinceResume?: number;
+  start?: TerminalStart;
 }
 
 export interface ColdOpenRecord {
@@ -197,6 +200,7 @@ interface TerminalOpen {
   sinceResume?: number;
   hiddenMs?: number;
   fetchStart?: number;
+  start?: TerminalStart;
   painting: boolean;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -286,11 +290,12 @@ export function createColdOpenTiming(page: ColdOpenPage) {
     clearTimeout(open.timer);
     try {
       const { fetchStart } = open;
-      const read = fetchStart === undefined ? undefined : page.resources().find((entry) => entry.startTime >= fetchStart - 1 && readsPane(entry.name, open.pane));
+      // A desktop open goes through the host, never an HTTP read.
+      const read = fetchStart === undefined || page.desktop ? undefined : page.resources().find((entry) => entry.startTime >= fetchStart - 1 && readsPane(entry.name, open.pane));
       const sent: ColdOpenRecord = {
         label: "terminal",
         hiddenMs: open.hiddenMs,
-        terminal: { tap: open.tap, fetchStart, read: botsRequest(read), paint, sinceResume: open.sinceResume },
+        terminal: { tap: open.tap, fetchStart, read: botsRequest(read), paint, sinceResume: open.sinceResume, start: open.start },
         ...metaFor(page.visibility()),
       };
       page.send(JSON.stringify(sent));
@@ -412,10 +417,11 @@ export function createColdOpenTiming(page: ColdOpenPage) {
       if (terminal && terminalWants(terminal, target, main)) terminal.fetchStart ??= Math.round(page.now());
     },
     /** The terminal view applied a read of `target`. */
-    terminalShown(target?: string, main?: string) {
+    terminalShown(target?: string, main?: string, start?: TerminalStart) {
       const open = terminal;
       if (!open || open.painting || open.fetchStart === undefined || !terminalWants(open, target, main)) return;
       open.painting = true;
+      open.start = start;
       page.afterPaint(() => {
         if (terminal === open) finishTerminal(Math.round(page.now()));
       });
@@ -516,8 +522,8 @@ export function noteTerminalFetching(target?: string, main?: string) {
   active?.terminalFetching(target, main);
 }
 
-export function noteTerminalShown(target?: string, main?: string) {
-  active?.terminalShown(target, main);
+export function noteTerminalShown(target?: string, main?: string, start?: TerminalStart) {
+  active?.terminalShown(target, main, start);
 }
 
 export function startWarmOpenTiming(t0: number, threadId: string) {
