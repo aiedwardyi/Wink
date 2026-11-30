@@ -148,6 +148,19 @@ it("does not send again a message that reached the PC before the page died", asy
   expect(waiting()).toEqual([]);
 });
 
+it("sends a closed room's held line once on load, so a refusal leaves one copy to recover", async () => {
+  const draftId = "group:g1:t-group";
+  localStorage.setItem("omb-room-holds", JSON.stringify({ [draftId]: [{ text: "hello", requestText: "hello", sendId: "s1", threadId: "t-group", revision: 0, attachments: [] }] }));
+
+  const refused = await page(async () => Response.json({ error: "no" }, { status: 400 }));
+  await vi.waitFor(() => expect(waiting()).toEqual([]));
+  await refused.settle();
+  expect(refused.posts).toHaveLength(1);
+  const { failedComposerSends, restoredSendId } = await import("@/lib/drafts");
+  expect(failedComposerSends(draftId)).toEqual([]);
+  expect(restoredSendId(draftId)).toBe("s1");
+});
+
 it("keeps the message as a failed send when sending it again is refused", async () => {
   const lost = await page(never);
   await lost.act(async () => lost.store().dispatch({ ...sends[0].action, onError: vi.fn() } as never));

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { STALE_RELOAD_KEY, STALE_RELOAD_WINDOW_MS } from "../../shared/stale-reload";
-import { holdReload, reloadHeld } from "./reload-hold";
+import { holdReload, holdReloadOpen, reloadHeld } from "./reload-hold";
 import { reloadOnce, reloadOnceWhenSettled, uiEntry, watchUiBuild, type UiBuildPage } from "./stale-build";
 
 const BUILT = (entry: string) =>
@@ -100,6 +100,34 @@ describe("reloadOnceWhenSettled", () => {
       await sending;
     }
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("reloads at once when only an open view holds the update reload", () => {
+    const close = holdReloadOpen();
+    const reload = vi.fn(() => true);
+    try {
+      reloadOnceWhenSettled(vi.fn(), undefined, undefined, reload);
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      close();
+    }
+  });
+
+  it("waits for a send in flight while a view is open, then reloads", async () => {
+    const close = holdReloadOpen();
+    let finish!: () => void;
+    const sending = holdReload(new Promise<void>((resolve) => (finish = resolve)));
+    const reload = vi.fn(() => true);
+    try {
+      reloadOnceWhenSettled(vi.fn(), undefined, undefined, reload);
+      expect(reload).not.toHaveBeenCalled();
+      finish();
+      await sending;
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      finish();
+      close();
+    }
   });
 });
 

@@ -2208,11 +2208,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // A send the last page lost before the PC answered goes again once, with its own sendId:
   // the server matches a copy that did arrive instead of starting it twice.
   const unconfirmedResent = useRef(false);
+  // read before this page keeps its own sends, so one still posting here is not sent twice
+  const [abandonedSends] = useState(unconfirmedSends);
   useEffect(() => {
     if (!state.hydrated || unconfirmedResent.current) return;
     unconfirmedResent.current = true;
     const fresh = stateRef.current;
-    for (const { draftId, send } of unconfirmedSends()) {
+    for (const { draftId, send } of abandonedSends) {
       const { sending, sendId, text, requestText, replyToId, threadId, after } = send;
       const owner = sending.groupId
         ? fresh.groups.find((group) => group.id === sending.groupId)
@@ -2236,7 +2238,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "send", botId: sending.botId!, text: requestText, sendId, replyToId, threadId, after, ...stamps, keep, onError: putBack });
       }
     }
-  }, [dispatch, state.hydrated]);
+  }, [abandonedSends, dispatch, state.hydrated]);
 
   // ── initial load + SSE fold ──────────────────────────────────────────
   useEffect(() => {
