@@ -4,8 +4,11 @@ import {
   CREDENTIAL_BROKER,
   CREDENTIAL_TARGETS,
   customCredentialId,
+  customCredentialTarget,
+  customKeyRecord,
   type BrokeredCredentialId,
   type CredentialId,
+  type CustomService,
 } from "../../shared/credential-request";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 import { credentialErrorMessage, saveCredential } from "@/lib/credentials";
@@ -15,6 +18,7 @@ import { usePresence } from "@/lib/use-presence";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Fold } from "./Fold";
+import { KeyForm } from "./SecretRequestCard";
 
 const OPEN_KEY = "omb-keys-open";
 
@@ -44,7 +48,7 @@ export function relativeTimeLabel(at: string, locale: string, now = Date.now()):
   return format.format(0, "minute");
 }
 
-type SavedKey = { id: CredentialId; label: string };
+type SavedKey = { id: CredentialId; label: string; target: { placeholder: string; helpUrl: string }; service?: CustomService };
 
 /** A removed key keeps its place in the list until its row has folded away. */
 function withGone(before: SavedKey[], now: SavedKey[]): SavedKey[] {
@@ -65,12 +69,15 @@ export function SavedKeys() {
   const shown = useRef<SavedKey[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(loadKeysOpen);
+  const [replacing, setReplacing] = useState<CredentialId | null>(null);
+  const [value, setValue] = useState("");
+  const [saving, setSaving] = useState(false);
   const config = state.config;
   const saved: SavedKey[] = [
     ...(Object.keys(CREDENTIAL_BROKER) as BrokeredCredentialId[])
       .filter((id) => config && BROKERED_CONFIGURED[id](config))
-      .map((id) => ({ id, label: CREDENTIAL_TARGETS[id].label })),
-    ...(config?.customKeys ?? []).map((k) => ({ id: customCredentialId(k.host), label: `${k.name} · ${k.host}` })),
+      .map((id) => ({ id, label: CREDENTIAL_TARGETS[id].label, target: CREDENTIAL_TARGETS[id] })),
+    ...(config?.customKeys ?? []).map((k) => ({ id: customCredentialId(k.host), label: `${k.name} · ${k.host}`, target: customCredentialTarget(k), service: k })),
   ];
 
   useEffect(() => {
@@ -89,6 +96,29 @@ export function SavedKeys() {
     request
       .then((status: ConfigStatus) => dispatch({ type: "configStatus", config: status }))
       .catch((e) => setError(credentialErrorMessage(e, t)));
+  };
+
+  const toggleReplace = (id: CredentialId) => {
+    setReplacing(replacing === id ? null : id);
+    setValue("");
+    setError(null);
+  };
+
+  /** Overwrites the saved key; a custom key keeps its site, header and prefix. */
+  const replace = async ({ id, service }: SavedKey) => {
+    const key = value.trim();
+    if (saving || !key) return;
+    setSaving(true);
+    setError(null);
+    try {
+      dispatch({ type: "configStatus", config: await saveCredential(id, service ? JSON.stringify(customKeyRecord(service, key)) : key) });
+      setValue("");
+      setReplacing(null);
+    } catch (e) {
+      setError(credentialErrorMessage(e, t));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const toggle = () => {
@@ -111,7 +141,8 @@ export function SavedKeys() {
       </button>
       <Fold open={open}>
         <div className="pb-1">
-          {rows.map(({ id, label }) => {
+          {rows.map((row) => {
+            const { id, label, target, service } = row;
             const use = uses[id];
             const bot = use && state.bots.find((b) => b.id === use.botId);
             return (
@@ -125,15 +156,21 @@ export function SavedKeys() {
                         : t("keys.notUsed")}
                     </div>
                   </div>
+                  <button type="button" data-replace-key="" aria-expanded={replacing === id} disabled={saving} onClick={() => toggleReplace(id)}
+                    className={cn(ROW_BUTTON, "text-ink")}>{t(replacing === id ? "keys.cancel" : "keys.replace")}</button>
                   <button
                     type="button"
-                    onClick={() => setRemoving({ id, label })}
+                    onClick={() => setRemoving(row)}
                     aria-label={t("connections.removeKey")}
                     className={ROW_BUTTON}
                   >
                     {t("keys.remove")}
                   </button>
                 </div>
+                <Fold open={replacing === id}>
+                  <KeyForm target={id} label={service?.name ?? label} placeholder={target.placeholder} helpUrl={target.helpUrl} value={value}
+                    onChange={setValue} saving={saving} submitLabel={t("secret.saveSecurely")} onSubmit={() => void replace(row)} className="pb-2 pt-1" />
+                </Fold>
               </Fold>
             );
           })}

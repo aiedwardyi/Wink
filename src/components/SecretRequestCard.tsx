@@ -103,7 +103,9 @@ export function SecretRequestCard({
       : t("secret.savedWillContinue")
     : declined
       ? t("secret.declined")
-      : secret.description;
+      : secret.replace
+        ? `${t("secret.replacesSaved")} ${secret.description}`
+        : secret.description;
   const footerLabel = declined
     ? t("secret.footerDeclineFailed")
     : secret.resumed

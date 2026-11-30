@@ -883,15 +883,20 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const fromThreadId = String(body.fromThreadId ?? from.threadId);
       const owner = connectorThread(from.id, fromThreadId);
       if (!owner) return json(res, 403, { error: "source conversation does not belong to sender" });
+      if (tokenMismatch(deps.resolveCommsCaller?.(req.headers?.authorization), from.id, fromThreadId)) return json(res, 403, { error: "source conversation does not belong to sender" });
       const custom = body.credentialId === "custom" ? parseCustomService(body.service) : undefined;
       if (custom && "error" in custom) return json(res, 400, { error: custom.error });
       if (!custom && !isCredentialTargetId(body.credentialId)) {
         return json(res, 400, { error: "unsupported credential id" });
       }
-      const service = custom?.service;
+      const saved = custom && body.replace === true ? cfg.customKeys?.[custom.service.host] : undefined;
+      // A replacement swaps only the value: the bot names just the host, the saved name, header and prefix stay.
+      const service = custom && saved?.key ? { ...custom.service, name: saved.name, header: saved.header, prefix: saved.prefix } : custom?.service;
       const credentialId: CredentialId = service ? customCredentialId(service.host) : body.credentialId as CredentialTargetId;
       const target = service ? customCredentialTarget(service) : CREDENTIAL_TARGETS[body.credentialId as CredentialTargetId];
-      if (credentialIsConfigured(cfg, credentialId)) {
+      const configured = credentialIsConfigured(cfg, credentialId);
+      const replace = configured && body.replace === true;
+      if (configured && !replace) {
         return json(res, 200, { alreadyConfigured: true, label: target.label });
       }
       const existing = store.messagesFor(fromThreadId).find((message) =>
@@ -914,6 +919,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           helpUrl: target.helpUrl,
           requestKey: randomUUID(),
           ...(service ? { service } : {}),
+          ...(replace ? { replace } : {}),
         },
       });
       return json(res, 201, { messageId: message.id, label: target.label });

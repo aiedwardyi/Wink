@@ -10,7 +10,7 @@ import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 const { mockState, mockApi } = vi.hoisted(() => {
   return {
     mockState: { config: undefined as unknown, bots: [] as unknown[] },
-    mockApi: vi.fn((): Promise<unknown> => new Promise(() => {})),
+    mockApi: vi.fn((..._args: unknown[]): Promise<unknown> => new Promise(() => {})),
   };
 });
 
@@ -136,6 +136,99 @@ describe("SavedKeys", () => {
       await act(async () => root.unmount());
       host.remove();
       window.confirm = previousConfirm;
+      vi.unstubAllGlobals();
+      mockApi.mockReset().mockImplementation(() => new Promise(() => {}));
+    }
+  });
+
+  it("replaces a saved key in place: Replace opens the key form, Save overwrites, Cancel keeps the old key", async () => {
+    mockState.config = { imageGen: { configured: true }, customKeys: [{ host: "api.acme.dev", name: "Acme", header: "x-api-key", prefix: "" }] };
+    mockApi.mockImplementation(async (...args: unknown[]) => (args[0] === "/api/key-uses" ? { uses: {} } : { saved: true, config: mockState.config }));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const replace = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button[data-replace-key]")]
+      .find((button) => button.closest("[data-fold]")?.textContent?.includes(label))!;
+    const type = async (label: string, value: string) => {
+      const input = host.querySelector<HTMLInputElement>(`input[type="password"][aria-label="${label}"]`)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      return input;
+    };
+    const saves = () => mockApi.mock.calls.filter(([path]) => path === "/api/credentials");
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(SavedKeys))));
+      expect(host.querySelector('input[type="password"]')).toBeNull();
+      const openai = replace("OpenAI API Key");
+      expect(openai.textContent).toBe("Replace");
+      await act(async () => openai.click());
+      expect(openai.getAttribute("aria-expanded")).toBe("true");
+      expect(openai.textContent).toBe("Cancel");
+      await type("OpenAI API Key", "test-only-abandoned-key");
+      await act(async () => openai.click());
+      expect(openai.getAttribute("aria-expanded")).toBe("false");
+      expect(saves()).toHaveLength(0);
+      await act(async () => openai.click());
+      expect(host.querySelector<HTMLInputElement>('input[aria-label="OpenAI API Key"]')!.value).toBe("");
+      await act(async () => openai.click());
+
+      const acme = replace("Acme · api.acme.dev");
+      await act(async () => acme.click());
+      const input = await type("Acme", "test-only-new-key");
+      await act(async () => input.form!.requestSubmit());
+      expect(saves()).toEqual([["/api/credentials", { method: "POST", body: JSON.stringify({
+        target: "custom:api.acme.dev",
+        value: JSON.stringify({ name: "Acme", header: "x-api-key", prefix: "", key: "test-only-new-key" }),
+      }) }]]);
+      expect(acme.getAttribute("aria-expanded")).toBe("false");
+      expect(acme.textContent).toBe("Replace");
+      expect(host.textContent).toContain("Acme · api.acme.dev");
+
+      await act(async () => root.unmount());
+      persistPreference("ko");
+      const again = createRoot(host);
+      await act(async () => again.render(createElement(I18nProvider, null, createElement(SavedKeys))));
+      expect([...host.querySelectorAll("button")].map((button) => button.textContent)).toContain("바꾸기");
+      await act(async () => again.unmount());
+    } finally {
+      persistPreference("en");
+      host.remove();
+      vi.unstubAllGlobals();
+      mockApi.mockReset().mockImplementation(() => new Promise(() => {}));
+    }
+  });
+
+  it("keeps Cancel off while a replacement is being written", async () => {
+    mockState.config = { imageGen: { configured: true } };
+    let finish = (_value: unknown) => {};
+    mockApi.mockImplementation((...args: unknown[]) => (args[0] === "/api/key-uses"
+      ? Promise.resolve({ uses: {} })
+      : new Promise((resolve) => { finish = resolve; })));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(SavedKeys))));
+      const button = host.querySelector<HTMLButtonElement>("button[data-replace-key]")!;
+      await act(async () => button.click());
+      const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "test-only-new-key");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => input.form!.requestSubmit());
+      expect(button.disabled).toBe(true);
+      await act(async () => button.click());
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => finish({ saved: true, config: mockState.config }));
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(button.textContent).toBe("Replace");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
       vi.unstubAllGlobals();
       mockApi.mockReset().mockImplementation(() => new Promise(() => {}));
     }
