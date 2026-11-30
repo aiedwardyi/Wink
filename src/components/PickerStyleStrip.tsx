@@ -4,11 +4,11 @@ import type { ModelPickerView } from "@/lib/model-picker-view";
 import { PICKER_LOOK_CHOICES, pickerLook, pickerLookSkin, shownPickerLook, type PickerLook, type PickerLookChoice } from "@/lib/picker-look";
 import type { SkinId } from "@/lib/skins";
 import { useI18n } from "@/lib/i18n";
+import { SHORTCUTS, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 import "./PickerStyleStrip.css";
 
 const FRONT = 4;
 
-export const altKeyLabel = () => /Mac/i.test(globalThis.navigator?.platform ?? "") ? "Option" : "Alt";
 
 const pt = (cx: number, cy: number, r: number, a: number) => [cx + r * Math.cos(a * Math.PI / 180), cy + r * Math.sin(a * Math.PI / 180)].map((n) => n.toFixed(1));
 const arc = (cx: number, cy: number, r: number, a0: number, a1: number) => {
@@ -167,7 +167,7 @@ export function PickerStyleButton({ shown, open, onToggle }: { shown: ModelPicke
   const { t } = useI18n();
   const { Icon } = STYLES.find((style) => style.id === shown) ?? STYLES[0]!;
   return (
-    <button type="button" className="picker-style-button" data-picker-style-button data-picker-view={shown} aria-haspopup="dialog" aria-expanded={open} aria-keyshortcuts="Alt+T" aria-label={`${t("model.style")}: ${t(`settings.pickerStyle.${shown}`)}`} title={`${t("model.style")} (${altKeyLabel()}+T)`} onClick={onToggle}>
+    <button type="button" className="picker-style-button" data-picker-style-button data-picker-view={shown} aria-haspopup="dialog" aria-expanded={open} aria-keyshortcuts={SHORTCUTS.pickerStyle.join("+")} aria-label={`${t("model.style")}: ${t(`settings.pickerStyle.${shown}`)}`} title={t("model.style")} data-tip-key={shortcutLabel("pickerStyle")} onClick={onToggle}>
       <Icon size={13} aria-hidden /><span>{t(`settings.pickerStyle.${shown}`)}</span><ChevronDown size={12} aria-hidden />
     </button>
   );
@@ -276,7 +276,7 @@ export function PickerStyleStrip({ closing, shown, styles, picked, skin, anchor,
 
   return (
     <div ref={root} className="picker-style-strip animate-pop-in" data-picker-style-strip data-closing={closing || undefined} inert={closing} role="dialog" aria-label={t("model.style")} onKeyDown={onKeyDown}>
-      <TileRow kind="style" title={t("model.style")} hint={<span className="pss-keys"><kbd>{altKeyLabel()}</kbd><kbd>T</kbd></span>} more={(count) => t("model.style.more", { count })}
+      <TileRow kind="style" title={t("model.style")} hint={<span className="pss-keys">{shortcutKeys("pickerStyle").map((key) => <kbd key={key}>{key}</kbd>)}</span>} more={(count) => t("model.style.more", { count })}
         tiles={styleTiles} selected={shown} onPick={(style) => { onStyle(style); onDone(); }} />
       <TileRow kind="look" title={t("model.look")} hint={picked === "theme" && <small>{t("model.look.followsTheme")}</small>} more={(count) => t("model.look.more", { count })}
         tiles={lookTiles} selected={picked} onPick={(choice) => { onLook(choice); onDone(); }} />

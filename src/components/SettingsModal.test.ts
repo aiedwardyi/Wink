@@ -179,11 +179,13 @@ describe("SettingsModal friends chrome", () => {
     ]);
   });
 
-  it("keeps Alt+T and Alt+U as nav shortcuts without hint text or a name tooltip", () => {
+  it("keeps Alt+T and Alt+U as nav shortcuts without hint text, shown only on hover", () => {
     const html = markup("themes");
     expect(html).not.toContain(">Alt+T<");
     expect(html).not.toContain(">Alt+U<");
-    expect(html).not.toContain('title="Themes"');
+    expect(html).toContain('title="Themes" data-tip-key="Alt+T"');
+    expect(html).toContain('title="Usage" data-tip-key="Alt+U"');
+    expect(html).not.toContain('title="General"');
     expect(html).toContain('aria-label="Themes"');
     expect(html).toContain('aria-keyshortcuts="Alt+T"');
     expect(html).toContain('aria-keyshortcuts="Alt+U"');

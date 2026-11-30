@@ -192,7 +192,7 @@ describe("ModelPicker friends chip", () => {
     expect(html).not.toContain("Current model");
     expect(html).not.toContain("Switch engine");
     expect(html).not.toContain("data-model-picker-content");
-    expect(html).toContain(`title="Stay on this engine while it works. Currently Grok 4.6. (${shortcut}+M)"`);
+    expect(html).toContain(`title="Stay on this engine while it works. Currently Grok 4.6." data-tip-key="${shortcut}+M"`);
   });
 
   it("shows the full selected model at any width, never the bare engine name", () => {
