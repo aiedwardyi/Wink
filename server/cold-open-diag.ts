@@ -38,7 +38,9 @@ const botsRequest = z
   .strict();
 const sse = z.object({ created: ms, open: ms.optional(), errors: size, lastError: ms.optional() }).strict();
 const cache = z.object({ hit: z.boolean(), paint: ms.optional() }).strict();
-const terminal = z.object({ tap: ms, fetchStart: ms.optional(), read: botsRequest.optional(), paint: ms.optional(), sinceResume: ms.optional() }).strict();
+const terminal = z
+  .object({ tap: ms, fetchStart: ms.optional(), read: botsRequest.optional(), paint: ms.optional(), sinceResume: ms.optional(), start: z.enum(["cold", "starting", "held", "reopen", "mounted"]).optional() })
+  .strict();
 const server = z.object({ botsMs: ms, sseClients: size, uptimeS: size }).partial().strict();
 const nav = z
   .object({

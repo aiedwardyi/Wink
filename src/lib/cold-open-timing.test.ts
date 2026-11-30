@@ -744,6 +744,22 @@ describe("cold-open timing", () => {
     expect(fake.sent).toHaveLength(2);
   });
 
+  it("records a desktop terminal open with how it got its shell and no HTTP read", () => {
+    const fake = createFake();
+    const timing = createColdOpenTiming({ ...fake.page, desktop: true });
+    fake.at(5_000);
+    timing.terminalOpened(null);
+    fake.at(5_010);
+    timing.terminalFetching(undefined);
+    fake.at(7_400);
+    timing.terminalShown(undefined, undefined, "cold");
+    fake.at(7_420);
+    fake.paint();
+    expect(fake.sent).toEqual([
+      { desktop: true, label: "terminal", terminal: { tap: 5_000, fetchStart: 5_010, paint: 7_420, start: "cold" }, displayMode: "standalone", visibility: "visible", build: "index-DNyEQLOj.js", userAgent: USER_AGENT },
+    ]);
+  });
+
   it("leaves a pending cold open alone while a terminal opens", () => {
     const fake = createFake("https://home.example/?t0=1800000000500");
     const timing = createColdOpenTiming(fake.page);

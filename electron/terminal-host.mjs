@@ -1373,7 +1373,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       failure: null, attentionReported: false, activityArmed: false, activityCooldownUntil: 0, activityTimer: null,
       outputParser: createTerminalOutputParser(), screen: createTerminalScreen({ cols: input.cols, rows: input.rows }), cols: input.cols ?? 80, rows: input.rows ?? 24, desktopSize: null, pendingInputEcho: "", truncated: false,
       workerReady: false, mail, compactSignal: paneEnv.ORBIT_COMPACT_SIGNAL ?? null, reportSignal: paneEnv.ORBIT_REPORT_SIGNAL ?? null, reportLost: null, teacher: folder.teacher ?? input.botId, worker: false, engine: null, stallArmedAt: 0, stallChangedAt: 0, stallScreenAt: 0, stallText: null,
-      stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, noteAt: 0, prestartedAt: null,
+      stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, noteAt: 0, prestartedAt: null, prestartTimer: null,
       commandInputs: [], commandInput: "", commandUserInput: false, runningCommand: null, shellExecuting: false, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
       claudeTrust: false, claudeTrustMoved: false, claudeTrustAnswered: false, claudeTrustTimer: null,
     };
@@ -1534,14 +1534,20 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     active.set(operation.key, replacement.id);
     if (operation.existing && operation.existing !== replacement) retireQuietly(operation.existing);
     if (operation.prestart && !operation.claimed) holdPrestarted(replacement);
-    return snapshot(replacement);
+    return { ...snapshot(replacement), start: operation.prestart ? "starting" : "cold" };
   };
+  // The newest background ask is the chat on screen: its shell outlives the idle drop until a newer ask.
+  let newestPrestart = null;
   const holdPrestarted = (session) => {
+    const previous = newestPrestart;
+    newestPrestart = session;
+    if (previous && previous !== session && previous.prestartedAt !== null && now() - previous.prestartedAt >= prestartIdleMs) retireQuietly(previous, true);
     session.prestartedAt = now();
-    const timer = setTimeout(() => {
-      if (session.prestartedAt !== null) retireQuietly(session, true);
+    clearTimeout(session.prestartTimer);
+    session.prestartTimer = setTimeout(() => {
+      if (session.prestartedAt !== null && session !== newestPrestart) retireQuietly(session, true);
     }, prestartIdleMs);
-    timer.unref?.();
+    session.prestartTimer.unref?.();
   };
   const unshownPrestarts = () => [...sessions.values()].filter((session) => session.prestartedAt !== null && !session.retired && active.get(session.key) === session.id);
   const openMain = async (event, input, { prestart = false, trusted = false } = {}) => {
@@ -1562,8 +1568,12 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       return inFlight.promise;
     }
     const existing = current(key);
-    if (existing && prestart) return null;
+    if (existing && prestart) {
+      if (existing.prestartedAt !== null) holdPrestarted(existing);
+      return null;
+    }
     if (existing && input.restart !== true) {
+      const start = existing.prestartedAt === null ? "reopen" : "held";
       existing.prestartedAt = null;
       const { cols, rows, alternate } = existing.screen.snapshot();
       // Diff-rendering TUIs cannot be rebuilt from trimmed history; a size bounce forces a full repaint.
@@ -1573,7 +1583,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
           void Promise.resolve(existing.pty.resize(cols, rows)).catch(() => {});
         } catch {}
       }
-      return snapshot(existing);
+      return { ...snapshot(existing), start };
     }
     if (prestart) {
       // The oldest never-shown shell makes room for the chat the user is on now.
