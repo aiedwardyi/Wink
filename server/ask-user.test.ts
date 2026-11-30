@@ -179,6 +179,7 @@ const askCard = (id: string, question: string, extra: Partial<Message> = {}, car
 });
 const said = (id: string, text: string, extra: Partial<Message> = {}): Message => ({ id, at: 2, role: "user", kind: "text", text, ...extra });
 const OPEN = '[2 of your question cards are still open: "Ship it?"; "Which region?". If their latest message answers one in their own words, close that card with ask_user close:true, its exact question text and their exact words as answer.]';
+const ONE = '[Your question card is still open: "Ship it?". If their latest message answers it in their own words, close it with ask_user close:true, its exact question text and their exact words as answer.]';
 const CLOSED = '[Your question card ("Ship it?") closed unanswered when they typed their latest message. It is gone from their screen; if you still need it, ask again.]';
 
 describe("closed ask_user card note", () => {
@@ -208,10 +209,10 @@ describe("closed ask_user card note", () => {
     expect(turnPrompt([said("u0", "hi"), typed], typed)).toBe("ok");
   });
 
-  it("tells the bot nothing when its card stays open past the typed message", () => {
+  it("tells the bot its card is still open when it stays open past the typed message", () => {
     const ada = { botId: "bot-a", name: "Ada", color: "teal" as const };
-    expect(closedAskNotes([askCard("c1", "Ship it?", {}, { staysOpen: true }), said("u1", "hm")], "hm", "u1")).toEqual([]);
-    expect(memberClosedAskNotes([askCard("c1", "Ship it?", { from: ada }, { staysOpen: true }), said("u1", "hm")], "bot-a")).toEqual([]);
+    expect(closedAskNotes([askCard("c1", "Ship it?", {}, { staysOpen: true }), said("u1", "hm")], "hm", "u1")).toEqual([ONE]);
+    expect(memberClosedAskNotes([askCard("c1", "Ship it?", { from: ada }, { staysOpen: true }), said("u1", "hm")], "bot-a")).toEqual([ONE]);
   });
 
   it("treats a tapped choice as the answer even before its patch lands", () => {
@@ -237,12 +238,12 @@ describe("closed ask_user card note", () => {
     expect(turnPrompt([...open, typed], typed)).toBe(`${OPEN}\n\nCurrent message:\n\nstaging first`);
   });
 
-  it("lists every open card when they type while two or more wait", () => {
+  it("lists every open card when they type while one or more wait", () => {
     const open = [askCard("c1", "Ship it?", {}, { staysOpen: true }), askCard("c2", "Which region?", {}, { staysOpen: true })];
     expect(closedAskNotes([...open, said("u1", "staging first")], "staging first", "u1")).toEqual([OPEN]);
     expect(closedAskNotes(open, "staging first")).toEqual([OPEN]);
     expect(closedAskNotes([...open, said("u1", "Yes")], "Yes", "u1")).toEqual([]);
-    expect(closedAskNotes([open[0]!, said("u1", "hm")], "hm", "u1")).toEqual([]);
+    expect(closedAskNotes([open[0]!, said("u1", "hm")], "hm", "u1")).toEqual([ONE]);
     const ada = { botId: "bot-a", name: "Ada", color: "teal" as const };
     const grace = { botId: "bot-g", name: "Grace", color: "teal" as const };
     const room = [
@@ -252,7 +253,7 @@ describe("closed ask_user card note", () => {
       said("u1", "hm"),
     ];
     expect(memberClosedAskNotes(room, "bot-a")).toEqual([OPEN]);
-    expect(memberClosedAskNotes(room, "bot-g")).toEqual([]);
+    expect(memberClosedAskNotes(room, "bot-g")).toEqual([ONE.replace("Ship it?", "Lunch?")]);
   });
 
   it("tells only the asking room member, until it next speaks", () => {

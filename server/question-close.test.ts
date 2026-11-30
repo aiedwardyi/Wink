@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import { AskHold } from "./ask-hold.ts";
-import { askUserRequestSchema, postAskUser, type AskUserDeps } from "./ask-user.ts";
+import { askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, type AskUserDeps } from "./ask-user.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { Store, type BotRecord } from "./store.ts";
@@ -63,13 +63,13 @@ describe("close question", () => {
   });
 
   it.each([
-    ["names no words", undefined, /^answer required/],
-    ["names words only a message before the card holds", "Before the card.", /^no message/],
-  ])("refuses a close that %s and keeps the card open", (_name, answer, error) => {
+    ["names no words", undefined, true, /^answer required/],
+    ["comes before the person typed since the card", "Before the card.", false, /^no message/],
+  ])("refuses a close that %s and keeps the card open", (_name, answer, typed, error) => {
     const h = harness();
     h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Before the card." });
     h.ask("Ship it?");
-    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    if (typed) h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
     expect(h.ask("Ship it?", true, h.bot.threadId, answer)).toEqual({ status: 400, body: { error: expect.stringMatching(error) } });
     expect(h.patchMessage).not.toHaveBeenCalled();
     expect(scanQuestion(h.store.activePath(h.bot.threadId))?.card?.subtitle).toBe("Ship it?");
@@ -138,6 +138,43 @@ describe("close question", () => {
     expect(h.ask("Ship it?", true)).toMatchObject({ body: { closed: false } });
     expect(h.patchMessage).not.toHaveBeenCalled();
     expect(h.store.activePath(h.bot.threadId)).toEqual(before);
+  });
+});
+
+describe("typed answer to one open card", () => {
+  it("nudges the bot at one open card with choices, and typing alone keeps it open", () => {
+    const h = harness();
+    h.ask("Ship it?");
+    const typed = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    const [note] = closedAskNotes(h.store.activePath(h.bot.threadId), typed.text!, typed.id);
+    expect(note).toContain('"Ship it?"');
+    expect(note).toContain("ask_user close:true");
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))?.card?.subtitle).toBe("Ship it?");
+  });
+
+  it.each([
+    ["quotes and case", "“ship it?”", "Use staging first."],
+    ["spacing and trailing punctuation", "  Ship   it ", "Use staging first."],
+    ["answer words the person never typed", "Ship it?", "staging, then prod"],
+  ])("closes on %s, recording the person's own message", (_name, question, answer) => {
+    const h = harness();
+    h.ask("Ship it?");
+    const card = h.store.activePath(h.bot.threadId).at(-1)!;
+    const typed = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    expect(h.ask(question, true, h.bot.threadId, answer)).toEqual({ status: 200, body: { closed: true } });
+    expect(h.store.activePath(h.bot.threadId).find((m) => m.id === card.id)?.card).toMatchObject({ answered: "Answered in chat", answeredBy: typed.id });
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))).toBeNull();
+  });
+
+  it("does the same for a room card", () => {
+    const h = harness();
+    const room = h.store.createGroup("Review", [h.bot.id]);
+    h.ask("Ship it?", false, room.threadId);
+    const card = h.store.activePath(room.threadId).find((m) => m.card?.askUser)!;
+    const typed = h.store.appendMessage(room.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    expect(memberClosedAskNotes(h.store.activePath(room.threadId), h.bot.id)).toEqual([expect.stringContaining('"Ship it?"')]);
+    expect(h.ask("ship it", true, room.threadId, "staging")).toMatchObject({ body: { closed: true } });
+    expect(h.store.activePath(room.threadId).find((m) => m.id === card.id)?.card).toMatchObject({ answered: "Answered in chat", answeredBy: typed.id });
   });
 });
 
