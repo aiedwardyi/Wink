@@ -6,7 +6,7 @@ import type { Message } from "@/state/store";
 import { isShownMessage } from "./shown-message";
 import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, type AskState } from "../../shared/open-question";
 
-export { ANSWERED_IN_CHAT } from "../../shared/open-question";
+export { ANSWERED_IN_CHAT, shownAnswer } from "../../shared/open-question";
 export { isAskUserCard, isSentByPerson };
 
 export interface NeedsYou {

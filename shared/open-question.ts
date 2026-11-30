@@ -10,6 +10,7 @@ interface Row {
   from?: { botId?: string };
   author?: { kind: string };
   call?: CallTag;
+  answersCard?: string;
   card?: { subtitle?: string; options?: string[]; askUser?: true; staysOpen?: true; requestId?: string; answered?: string; dismissed?: boolean };
 }
 
@@ -53,6 +54,12 @@ export function answerPrefix(card: Row): string {
 export function answerText(messages: readonly Row[], card: Row, answer: string): string {
   const index = messages.indexOf(card);
   return index >= 0 && messages.slice(index + 1).some(isAskUserCard) ? `${answerPrefix(card)}${answer}` : answer;
+}
+
+/** What a card answer shows the person: the question it names stays in the text for the bot. */
+export function shownAnswer(message: Row): string {
+  const text = message.text ?? "";
+  return message.answersCard ? text.replace(/^Re: “[^\n]*”\n/, "") : text;
 }
 
 const sameAsker = (left: Row, right: Row) => left.from?.botId === right.from?.botId;

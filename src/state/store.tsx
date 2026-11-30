@@ -910,6 +910,7 @@ export function reducer(state: AppState, action: Action): AppState {
           sentAfterId: action.sentAfterId,
           waited: action.waited,
           replyToId: action.replyToId,
+          answersCard: action.cardId,
           posting: true,
         }),
       };

@@ -21,6 +21,7 @@ import { editedMessageText, splitAttachedImages } from "@/lib/composer-attachmen
 import { placeTooltip } from "@/lib/tooltip-position";
 import { PLAIN_TOOLTIP_CLASS } from "@/lib/tooltips";
 import { localeTag, useI18n } from "@/lib/i18n";
+import { shownAnswer } from "@/lib/open-question";
 
 /** Long user messages collapse behind a fade so pasted walls of text don't
  * bury the conversation; bots get full markdown. */
@@ -313,9 +314,10 @@ const Bubble = memo(function Bubble({
   const markdownText =
     optionChoices?.messagePrefix != null ? optionChoices.messagePrefix : text;
   const choicesOnly = Boolean(optionChoices) && !markdownText.trim() && !quoted && !dock;
-  const webhookView = user ? webhookMessageView(text) : null;
-  const attachedImages = user && !webhookView ? splitAttachedImages(text) : null;
-  const visibleText = webhookView?.task ?? attachedImages?.display ?? text;
+  const said = shownAnswer(message);
+  const webhookView = user ? webhookMessageView(said) : null;
+  const attachedImages = user && !webhookView ? splitAttachedImages(said) : null;
+  const visibleText = webhookView?.task ?? attachedImages?.display ?? said;
   const collapsible = user && !webhookView && !expanded && userTextFolds(visibleText);
   // floated beside markdown: shorter than a line, so only the first line makes room
   const callMark = message.call && (

@@ -20,6 +20,7 @@ export type AcceptedSend = {
   /** Held until the room settled: drawn where it lands, as its stored row is. */
   waited?: boolean;
   replyToId?: string;
+  answersCard?: string;
   /** The POST has not answered: an idle snapshot cannot say whether the server has this send yet. */
   posting?: true;
 };
@@ -52,6 +53,7 @@ export function withAcceptedMessages(
       sendSeq: entry.sendSeq,
       sentAfterId: entry.sentAfterId,
       waited: entry.waited,
+      answersCard: entry.answersCard,
       placeholder: true,
     });
   }
