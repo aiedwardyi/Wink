@@ -39,6 +39,14 @@ afterEach(() => { workers = undefined; act(() => root.unmount()); host.remove();
 const render = (threadId: string) => act(async () => root.render(createElement(Probe, { threadId })));
 const press = () => act(async () => host.querySelector("button")!.click());
 
+it("hints Alt+W only where the button answers it", async () => {
+  await render("b1");
+  expect(host.querySelector("button")!.hasAttribute("data-tip-key")).toBe(false);
+  workers = { name: "Ada", runs: [], onOpenTerminal: () => {} };
+  await render("b1");
+  expect(host.querySelector("button")!.getAttribute("data-tip-key")).toBe("Alt+W");
+});
+
 it.each(["left", "right"] as const)("opens the tool list, then closes, with the bot list on the %s", async (side) => {
   saveSidebarSide(side);
   await render("b1");

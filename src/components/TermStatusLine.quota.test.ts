@@ -249,6 +249,15 @@ describe("terminal status line quota ticker", () => {
     expect(text(ticker)).not.toContain("59%");
   });
 
+  it("hints Alt+U on the status line ticker, and not while its quick view is open", async () => {
+    await mount(botOn("claude"), instancesFor(usageBoardFixture));
+    const ticker = q("[data-term-ticker]")!;
+    expect([ticker.title, ticker.dataset.tipKey]).toEqual(["Usage", "Alt+U"]);
+    await act(async () => { ticker.click(); });
+    expect(ticker.getAttribute("aria-expanded")).toBe("true");
+    expect([ticker.getAttribute("title"), ticker.getAttribute("data-tip-key")]).toEqual([null, null]);
+  });
+
   it("leaves the first Alt+U to all Usage while the ticker is hidden", async () => {
     const board = structuredClone(usageBoardFixture);
     for (const engine of board.engines) for (const account of engine.accounts) account.windows = [];
