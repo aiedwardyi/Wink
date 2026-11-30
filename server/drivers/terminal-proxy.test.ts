@@ -161,7 +161,7 @@ describe("terminal proxy", () => {
   it("adds Codex pane env, notify and orbit-msg reports on Windows only", () => {
     const orbitMsg = join(DATA_DIR, "bin", "orbit-msg.ps1").replace(/\\/g, "/");
     const win = workerReportText("win32");
-    expect(win.env).toBe(["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH"].map((name) => `-c "shell_environment_policy.set.${name}='$env:${name}'" `).join(""));
+    expect(win.env).toBe(["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH", "ORBIT_WEB_AUTH"].map((name) => `-c "shell_environment_policy.set.${name}='$env:${name}'" `).join(""));
     expect(win.env).not.toContain("inherit");
     expect(win.notify).toBe(`-c 'notify=[''powershell.exe'',''-NoProfile'',''-ExecutionPolicy'',''Bypass'',''-File'',''''''${orbitMsg}'''''',''--notify'',''last-assistant-message'']' `);
     expect(win.spawn).toContain("orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME>");

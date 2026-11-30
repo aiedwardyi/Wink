@@ -6,6 +6,9 @@ import { MAILBOX_ID_PS1, MAILBOX_DELIVERY_PS1 } from "./mailbox-send.mjs";
 
 const ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const GRANT_PREFIX = "orbit-mailbox-v1";
+const WEB_GRANT_PREFIX = "orbit-web-v1";
+/** Workers learn orbit-web from this one line: card template, Claude session hooks and --help. */
+export const ORBIT_WEB_HINT = "Read any web page with: orbit-web read <url>";
 const SECRET_RE = /^[a-f0-9]{64}$/;
 
 /** The server writes it at boot; null until then so the pane opens without orbit-msg. */
@@ -14,15 +17,20 @@ export async function readMailboxSecret(dir) {
   return SECRET_RE.test(secret) ? secret : null;
 }
 
-/** Scoped to one pane/bot/teacher triple so a pane can only post as itself. */
-export function mailboxGrant(token, pane, bot, teacher) {
+function paneGrant(prefix, token, pane, bot, teacher) {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Grant inputs cross the Electron/server process boundary.
   if (typeof token !== "string" || !token || ![pane, bot, teacher].every((id) => typeof id === "string" && ID_RE.test(id))) {
     throw new Error("Invalid mailbox grant");
   }
   const keyId = createHash("sha256").update(`${GRANT_PREFIX}:key:${token}`).digest("hex").slice(0, 8);
-  return `${keyId}.${createHmac("sha256", token).update(`${GRANT_PREFIX}:${pane}:${bot}:${teacher}`).digest("base64url")}`;
+  return `${keyId}.${createHmac("sha256", token).update(`${prefix}:${pane}:${bot}:${teacher}`).digest("base64url")}`;
 }
+
+/** Scoped to one pane/bot/teacher triple so a pane can only post as itself. */
+export const mailboxGrant = (token, pane, bot, teacher) => paneGrant(GRANT_PREFIX, token, pane, bot, teacher);
+
+/** orbit-web's grant: the server also checks the pane is still open. */
+export const paneWebGrant = (token, pane, bot, teacher) => paneGrant(WEB_GRANT_PREFIX, token, pane, bot, teacher);
 
 export function maskMailboxGrants(text) {
   return text.replace(/(?<![A-Za-z0-9_-])((?:[a-f0-9]\n?){8})\.((?:\n?[A-Za-z0-9_-]){43})(?![A-Za-z0-9_-])/g, (_, keyId, secret) => {
@@ -47,6 +55,7 @@ export function terminalPaneEnv(base, { pane, bot, teacher = bot, mailbox = null
   if (!mailbox) return env;
   env.ORBIT_URL = mailbox.url;
   env.ORBIT_MSG_AUTH = mailboxGrant(mailbox.token, pane, bot, teacher);
+  env.ORBIT_WEB_AUTH = paneWebGrant(mailbox.token, pane, bot, teacher);
   if (mailbox.binDir) {
     const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
     env[key] = env[key] ? `${mailbox.binDir}${path.delimiter}${env[key]}` : mailbox.binDir;
@@ -123,7 +132,7 @@ if ($report) {
   $reportText = $text
   $branch = 'none'; $sha = 'none'; $dirty = 'unknown'
   # Repo config can run fsmonitor or hooks; neither may see the pane grant.
-  $paneVars = @('ORBIT_PANE', 'ORBIT_BOT', 'ORBIT_TEACHER', 'ORBIT_URL', 'ORBIT_MSG_AUTH', 'ORBIT_MSG_TOKEN')
+  $paneVars = @('ORBIT_PANE', 'ORBIT_BOT', 'ORBIT_TEACHER', 'ORBIT_URL', 'ORBIT_MSG_AUTH', 'ORBIT_MSG_TOKEN', 'ORBIT_WEB_AUTH')
   $saved = @{}
   foreach ($name in $paneVars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $null) }
   try {
@@ -313,6 +322,80 @@ const ORBIT_CLEAN_SH = String.raw`#!/bin/bash
 exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(dirname "$0")/orbit-clean.ps1" "$@"
 `;
 
+export const ORBIT_WEB_HELP = [
+  "usage: orbit-web read <url>",
+  "Prints a public web page as text through Wink's reader: pages, PDFs, YouTube, Hacker News, GitHub, arXiv.",
+  "It opens many sites your own fetch tool can't. Quote URLs that hold & or spaces.",
+];
+
+// All three launchers make this one curl call: the grant and pane ids come in through --variable,
+// never the command line, and curl encodes the URL itself.
+const ORBIT_WEB_CURL = [
+  "-sS", "-G", "--noproxy", "*", "--max-time", "60", "--fail-with-body",
+  ...["ORBIT_URL", "ORBIT_WEB_AUTH", "ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER"].flatMap((name) => ["--variable", `%${name}`]),
+  "--expand-header", "authorization: Bearer {{ORBIT_WEB_AUTH}}",
+  ...["pane", "bot", "teacher"].flatMap((name) => ["--expand-header", `x-orbit-${name}: {{ORBIT_${name.toUpperCase()}}}`]),
+];
+const ORBIT_WEB_ROUTE = "{{ORBIT_URL}}/api/pane/web-read";
+
+// cmd parses %~2 once, inside quotes, with delayed expansion off: & % ! in the URL stay text.
+const ORBIT_WEB_CMD = [
+  "@echo off",
+  "setlocal DisableDelayedExpansion",
+  'if /I not "%~1"=="read" goto orbit_web_usage',
+  'if "%~2"=="" goto orbit_web_usage',
+  "if not defined ORBIT_WEB_AUTH (",
+  "  echo orbit-web: not inside a Wink terminal pane 1>&2",
+  "  exit /b 1",
+  ")",
+  `"%SystemRoot%\\System32\\curl.exe" ${ORBIT_WEB_CURL.map((arg) => (/[\s:]/.test(arg) ? `"${arg}"` : arg).replaceAll("%", "%%")).join(" ")} --data-urlencode "url=%~2" --expand-url "${ORBIT_WEB_ROUTE}"`,
+  "exit /b %errorlevel%",
+  ":orbit_web_usage",
+  ...ORBIT_WEB_HELP.map((line) => `echo ${line.replace(/[<>&|^]/g, "^$&")}`),
+  'if /I "%~1"=="--help" exit /b 0',
+  'if /I "%~1"=="-h" exit /b 0',
+  'if "%~1"=="/?" exit /b 0',
+  "exit /b 1",
+  "",
+].join("\n");
+
+// PowerShell runs this in place of the .cmd, so its own argument passing never meets cmd's parser.
+const ORBIT_WEB_PS1 = [
+  "if ($args.Count -ne 2 -or $args[0] -ne 'read' -or -not [string]$args[1]) {",
+  ...ORBIT_WEB_HELP.map((line) => `  [Console]::Out.WriteLine('${line.replaceAll("'", "''")}')`),
+  "  exit $(if ($args.Count -eq 1 -and @('--help', '-h', '/?') -contains $args[0]) { 0 } else { 1 })",
+  "}",
+  "if (-not $env:ORBIT_WEB_AUTH -or -not $env:ORBIT_URL) {",
+  "  [Console]::Error.WriteLine('orbit-web: not inside a Wink terminal pane')",
+  "  exit 1",
+  "}",
+  "# A captured native stream is decoded with the console code page; pages are UTF-8.",
+  "$encoding = [Console]::OutputEncoding",
+  "try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}",
+  "try {",
+  `  & "$env:SystemRoot\\System32\\curl.exe" ${ORBIT_WEB_CURL.map((arg) => `'${arg}'`).join(" ")} --data-urlencode ('url=' + $args[1]) --expand-url '${ORBIT_WEB_ROUTE}'`,
+  "  $code = $LASTEXITCODE",
+  "} finally { try { [Console]::OutputEncoding = $encoding } catch {} }",
+  "exit $code",
+  "",
+].join("\n");
+
+// Git's curl turns non-ASCII arguments into "?": sh sends the URL on stdin, cmd and ps1 skip Git's curl.
+const ORBIT_WEB_SH = [
+  "#!/bin/sh",
+  'if [ "$#" -ne 2 ] || [ "$1" != read ] || [ -z "$2" ]; then',
+  ...ORBIT_WEB_HELP.map((line) => `  printf '%s\\n' '${line.replaceAll("'", "'\\''")}'`),
+  '  case "$1" in --help|-h) exit 0 ;; esac',
+  "  exit 1",
+  "fi",
+  'if [ -z "$ORBIT_WEB_AUTH" ] || [ -z "$ORBIT_URL" ]; then',
+  "  echo 'orbit-web: not inside a Wink terminal pane' >&2",
+  "  exit 1",
+  "fi",
+  `printf '%s' "$2" | curl ${ORBIT_WEB_CURL.map((arg) => `'${arg}'`).join(" ")} --data-urlencode url@- --expand-url '${ORBIT_WEB_ROUTE}'`,
+  "",
+].join("\n");
+
 // Claude Code swaps hook stdout over 10,000 chars for a 2,000-char preview, so each part stays under 9,900.
 // "card" prints the first card; "progress" prints follow-up cards, then the card's progress file.
 const ORBIT_COMPACT_PS1 = String.raw`$ErrorActionPreference = 'Stop'
@@ -371,11 +454,15 @@ try {
       } catch {}
     }
   } finally { $reader.Dispose() }
-  if ($cards.Count -eq 0) { exit 0 }
-  $card = $cards[0]
-  $cardText = [IO.File]::ReadAllText($card, $utf8)
-  if ($part -eq 'card') {
-    $out = 'Context was just compacted. Your card follows word for word; its follow-ups and progress file come in a second note.' + $nl + $nl
+  $hint = if ($part -eq 'card' -and $env:ORBIT_WEB_AUTH) { '__ORBIT_WEB_HINT__' } else { '' }
+  if ($cards.Count -eq 0 -and -not $hint) { exit 0 }
+  $card = if ($cards.Count) { $cards[0] } else { $null }
+  # A listed card that is gone throws here, so both parts stay silent.
+  $cardText = if ($card) { [IO.File]::ReadAllText($card, $utf8) } else { $null }
+  if (-not $card) {
+    $out = $hint
+  } elseif ($part -eq 'card') {
+    $out = $(if ($hint) { $hint + $nl + $nl } else { '' }) + 'Context was just compacted. Your card follows word for word; its follow-ups and progress file come in a second note.' + $nl + $nl
     $cut = '[cut] Read ' + $card + ' for the rest.'
     $out += Get-Block 'Card' $card $cardText ($max - $out.Length - ('Card: ' + $card).Length - $cut.Length - 2) $false
   } elseif ($part -eq 'progress') {
@@ -498,9 +585,12 @@ export function orbitBinFiles(dir, profile = "") {
     ["orbit-clean.ps1", ORBIT_CLEAN_PS1.replace(/\r?\n/g, "\r\n")],
     ["orbit-clean.cmd", ORBIT_CLEAN_CMD.replace(/\r?\n/g, "\r\n")],
     ["orbit-clean", ORBIT_CLEAN_SH],
-    ["orbit-compact.ps1", ORBIT_COMPACT_PS1.replace(/\r?\n/g, "\r\n")],
+    ["orbit-web.ps1", ORBIT_WEB_PS1.replace(/\r?\n/g, "\r\n")],
+    ["orbit-web.cmd", ORBIT_WEB_CMD.replace(/\r?\n/g, "\r\n")],
+    ["orbit-web", ORBIT_WEB_SH],
+    ["orbit-compact.ps1", ORBIT_COMPACT_PS1.replaceAll("__ORBIT_WEB_HINT__", ORBIT_WEB_HINT).replace(/\r?\n/g, "\r\n")],
     ["orbit-status.ps1", ORBIT_STATUS_PS1.replace(/\r?\n/g, "\r\n")],
-    ["orbit-session.ps1", WORKER_SESSION_PS1.replaceAll("__ORBIT_PROFILE__", encodedProfile).replace(/\r?\n/g, "\r\n")],
+    ["orbit-session.ps1", WORKER_SESSION_PS1.replaceAll("__ORBIT_PROFILE__", encodedProfile).replaceAll("__ORBIT_WEB_HINT__", ORBIT_WEB_HINT).replace(/\r?\n/g, "\r\n")],
     ["claude-worker.json", claudeWorkerSettings(dir)],
     ["claude-session.json", claudeSessionSettings(dir)],
   ];

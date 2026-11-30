@@ -321,7 +321,7 @@ import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts"
 import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./turn-reply.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { updateBridgeResponse, updateStateFromMessage } from "./update-proxy.ts";
-import { botClosedPanes, paneLabel, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
+import { botClosedPanes, paneLabel, paneOpen, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
@@ -335,6 +335,7 @@ import { bootReads, skipBootReads, startBootReads } from "./boot-reads.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { isWakeNote, paneWakeChats, paneWakeEnabled, PANE_WAKE_PROMPT, PaneWakeScheduler } from "./pane-wake.ts";
+import { PANE_WEB_READ_ROUTE, paneWebReadRoute } from "./pane-web-read.ts";
 import { KEEP_GOING_USAGE_FRESH_MS, KeepGoing } from "./keep-going.ts";
 import { LimitWaits } from "./limit-wait.ts";
 import {
@@ -8576,14 +8577,16 @@ const verifyDoc = createVerifyDoc({
   deviceId: () => profileSyncSettings.deviceId,
   log: line => console.log(line),
 });
-const webRead = webReadRoute(createWebReader({
+const webReader = createWebReader({
   readers: () => store.bots.map((bot) => {
     const instance = registry.get(bot.modelSelection.instanceId);
     const snapshot = providerSnapshots.get(bot.modelSelection.instanceId);
     const ready = snapshot?.state === "available" && snapshot.authenticated !== false;
     return { botId: bot.id, name: bot.name, engine: ready ? instance?.driverKind ?? "" : "", busy: Boolean(bot.busy), hidden: Boolean(bot.hidden) };
   }),
-}), (header) => commsCallers.resolve(header), guestRoomTurn);
+});
+const webRead = webReadRoute(webReader, (header) => commsCallers.resolve(header), guestRoomTurn);
+const paneWebRead = paneWebReadRoute(webReader, MAILBOX_SECRET, (scope) => paneOpen(terminalBridgeAccess, scope.bot, scope.pane));
 const verifySite = createVerifySite({
   store,
   resolveCommsCaller: (header) => commsCallers.resolve(header),
@@ -8772,6 +8775,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       });
       return json(res, result.status, result.body);
     }
+    // Same pane-grant scheme as the mailbox; only panes on this PC call it.
+    if (method === "GET" && path === PANE_WEB_READ_ROUTE && !relay && isLoopbackHost(req.headers.host)) return await paneWebRead(req, res, url);
     if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !credentials.phoneSession &&
         !apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
