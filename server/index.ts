@@ -8364,7 +8364,7 @@ function configStatus() {
     imageGen: { configured: Boolean(cfg.imageGen?.key) },
     anthropic: { configured: Boolean(cfg.anthropic?.key) },
     vertex: { configured: Boolean(cfg.vertex?.key) },
-    customKeys: Object.entries(cfg.customKeys ?? {}).flatMap(([host, saved]) => (saved ? [{ host, name: saved.name }] : [])),
+    customKeys: Object.entries(cfg.customKeys ?? {}).flatMap(([host, saved]) => (saved ? [{ host, name: saved.name, header: saved.header, prefix: saved.prefix }] : [])),
     // not a secret — the sidebar shows it
     profile: {
       name: cfg.profile?.name ?? "",

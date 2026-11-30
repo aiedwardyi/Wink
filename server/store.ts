@@ -133,6 +133,8 @@ export interface SecretRequestCardData {
   requestKey: string;
   /** Custom keys only: the site the saved key is locked to. */
   service?: import("../shared/credential-request.ts").CustomService;
+  /** Asks for a new key in place of a saved one. */
+  replace?: boolean;
   provided?: boolean;
   dismissed?: boolean;
   resumed?: boolean;

@@ -204,7 +204,7 @@ beforeAll(async () => {
         res.writeHead(200, { "content-type": "application/json" });
         if (lastCredentialBody.credentialId === "custom") {
           if (lastCredentialBody.service.host === "api.saved.example") {
-            return res.end(JSON.stringify({ alreadyConfigured: true, label: "Saved Key" }));
+            return res.end(JSON.stringify(lastCredentialBody.replace ? { messageId: "msg-replace", label: "Saved Key" } : { alreadyConfigured: true, label: "Saved Key" }));
           }
           return res.end(JSON.stringify({ messageId: "msg-custom", label: "Acme" }));
         }
@@ -647,7 +647,7 @@ describe("agents-proxy MCP surface", () => {
 
   it("points a configured image key at generate_image", async () => {
     const res = await callTool("request_credential", { credential_id: "openaiImageApiKey" });
-    expect(res.result.content[0].text).toBe("OpenAI API Key is already configured. Use generate_image.");
+    expect(res.result.content[0].text).toBe("OpenAI API Key is already configured. Use generate_image. If it stopped working (401/403), call request_credential again with replace: true.");
   });
 
   it("forwards durable task progress with source ownership", async () => {
@@ -1064,7 +1064,20 @@ describe("agents-proxy MCP surface", () => {
 
   it("points a saved custom key at call_api without asking the user again", async () => {
     const res = await callTool("request_credential", { credential_id: "custom", service: { name: "Saved Key", host: "api.saved.example" } });
-    expect(res.result.content[0].text).toBe("Saved Key is already configured. Use call_api with credential_id custom:api.saved.example.");
+    expect(res.result.content[0].text).toBe("Saved Key is already configured. Use call_api with credential_id custom:api.saved.example. If it stopped working (401/403), call request_credential again with replace: true.");
+    expect(lastCredentialBody).not.toHaveProperty("replace");
+  });
+
+  it("asks for a new key in place of a saved one with replace: true", async () => {
+    const res = await callTool("request_credential", { credential_id: "custom", service: { name: "Saved Key", host: "api.saved.example" }, replace: true });
+    expect(res.result.content[0].text).toBe("A secure Saved Key key card for api.saved.example, replacing the saved key, is now visible to the user. End this turn; after they save it, use call_api with credential_id custom:api.saved.example. Never ask them to paste the key into chat.");
+    expect(lastCredentialBody).toEqual({
+      fromBotId: "bot-asker",
+      fromThreadId: "thread-asker-routine",
+      credentialId: "custom",
+      service: { name: "Saved Key", host: "api.saved.example", header: "authorization", prefix: "Bearer " },
+      replace: true,
+    });
   });
 
   it("rejects credential ids outside the fixed allowlist locally", async () => {

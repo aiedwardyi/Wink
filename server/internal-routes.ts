@@ -891,7 +891,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const service = custom?.service;
       const credentialId: CredentialId = service ? customCredentialId(service.host) : body.credentialId as CredentialTargetId;
       const target = service ? customCredentialTarget(service) : CREDENTIAL_TARGETS[body.credentialId as CredentialTargetId];
-      if (credentialIsConfigured(cfg, credentialId)) {
+      const replace = body.replace === true;
+      if (!replace && credentialIsConfigured(cfg, credentialId)) {
         return json(res, 200, { alreadyConfigured: true, label: target.label });
       }
       const existing = store.messagesFor(fromThreadId).find((message) =>
@@ -914,6 +915,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           helpUrl: target.helpUrl,
           requestKey: randomUUID(),
           ...(service ? { service } : {}),
+          ...(replace ? { replace } : {}),
         },
       });
       return json(res, 201, { messageId: message.id, label: target.label });

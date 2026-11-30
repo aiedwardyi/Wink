@@ -3829,6 +3829,15 @@ describe("harness HTTP API", () => {
       expect(await response.json()).toEqual({ alreadyConfigured: true, label: "Different label" });
       const hydrated = (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id);
       expect(hydrated.messages.some((row: { kind: string }) => row.kind === "secret")).toBe(false);
+
+      const replacing = await fetch(`${BASE}/api/internal/request-credential`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${await harnessToken(BASE)}`, "content-type": "application/json" },
+        body: JSON.stringify({ fromBotId: bot.id, credentialId: "custom", service: { name: "Saved Key", host }, replace: true }),
+      });
+      expect(replacing.status).toBe(201);
+      const replaced = (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id);
+      expect(replaced.messages.find((row: { kind: string }) => row.kind === "secret")?.secret).toMatchObject({ target: `custom:${host}`, replace: true });
     } finally {
       await api("PUT", settings, { customKeys: { [host]: null } });
       await api("DELETE", `/api/bots/${bot.id}`);
