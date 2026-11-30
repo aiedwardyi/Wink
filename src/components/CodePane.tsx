@@ -11,7 +11,7 @@ import { mapClashes } from "@/lib/map-tree";
 import { mapWorkerColor, mapWorkerSlots } from "@/lib/map-worker-colors";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { chipEffortLabel } from "@/lib/model-chip";
-import { showItem, showKind } from "@/lib/show-pane";
+import { openFile } from "@/lib/open-file";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
@@ -197,11 +197,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     pinned.current = true;
     if (phone) setFiles(false);
   };
-  const openFile = (path: string) => {
-    if (!threadId) return;
-    const kind = showKind(path);
-    showItem({ threadId, path, kind: kind === "image" || kind === "pdf" ? kind : "text", src: `${base}/raw?${new URLSearchParams({ worker: helper.id, path })}` });
-  };
+  const tap = (path: string) => openFile({ threadId, path, src: `${base}/raw?${new URLSearchParams({ worker: helper.id, path })}` });
   const marks = new Map<string, string[]>();
   for (const worker of workers) for (const file of worker.files) marks.set(file.path, [...marks.get(file.path) ?? [], worker.id]);
   const on = current ?? shown[0]?.path ?? null;
@@ -216,7 +212,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
       <div className="code-body">
         {!(phone && files) && (
           <div ref={stream} className="code-stream" onScroll={follow}>
-            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={openFile} />}
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={tap} />}
           </div>
         )}
         {files && (
@@ -224,7 +220,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={active} marks={marks} color={color} nick={nick} onOpen={openFile} /> : (
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={active} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
                   {listed.map(({ file, also }) => (

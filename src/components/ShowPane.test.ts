@@ -94,8 +94,7 @@ it("shows a text file as text", async () => {
 it.each([
   ["an announced size", () => new Response("x", { status: 200, headers: { "content-length": "1000001" } })],
   ["no announced size", () => new Response("x".repeat(1_000_001), { status: 200 })],
-  ["binary bytes", () => new Response("PK\u0003\u0004\0\0", { status: 200 })],
-])("offers Open for a text file the pane can't show, with %s", async (_, reply) => {
+])("offers Open for a text file too big for the pane, with %s", async (_, reply) => {
   vi.mocked(fetch).mockResolvedValue(reply());
   await render({ item: item("C:\\w\\huge.txt", "text"), hidden: false });
   await until(() => Boolean(host.querySelector("[data-show-fallback]")));

@@ -246,7 +246,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
           throw new Error("unshowable");
         }
         const body = await res.text();
-        if (body.length > TEXT_MAX || body.includes("\0")) throw new Error("unshowable");
+        if (body.length > TEXT_MAX) throw new Error("unshowable");
         if (!alive) return;
         setText(body);
         setReady(true);
