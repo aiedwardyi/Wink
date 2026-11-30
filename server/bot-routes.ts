@@ -120,7 +120,8 @@ export function createBotRoutes(deps: BotRouteDeps) {
           .filter((key) => body[key] !== undefined)
           .map((key) => [key, body[key]]),
       );
-      const profile = parseBotProfilePatch(profileInput, true);
+      // a job with no description becomes the bot's Instructions, so it meets the same limit
+      const profile = parseBotProfilePatch(job === undefined || "description" in profileInput ? profileInput : { ...profileInput, description: job }, true);
       if (!profile.ok) return json(res, 400, { error: profile.error });
       let section: string | undefined;
       if (body.section !== undefined && body.section !== null) {

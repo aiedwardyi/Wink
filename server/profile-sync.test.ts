@@ -46,7 +46,6 @@ import {
   writeSyncOperation,
   type ProfileSyncOperation,
 } from "./profile-sync.ts";
-import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 vi.mock("node:fs/promises", async (original) => ({ ...await original<typeof import("node:fs/promises")>() }));
@@ -91,23 +90,6 @@ describe("profile sync operations", () => {
     const origins = { "bot-1": "device-a", "bot-2": "device-b" };
     expect(applySyncOperations(emptyProfileSyncState(), [other, created]).botOrigins).toEqual(origins);
     expect(applySyncOperations(emptyProfileSyncState(), [other, created, peer]).botOrigins).toEqual(origins);
-  });
-
-  it("waits for the creator when a peer's rename arrives first, with Instructions in the bot op or their own", () => {
-    const other = operation({ operationId: "other", deviceId: "device-b", entityId: "bot-2", changes: { name: "Coach", title: "", description: "", color: "red" } });
-    const peer = operation({ operationId: "peer", deviceId: "device-b", sequence: 2, recordedAt: 1_700_000_000_005, baseCheckpoint: "other",
-      changes: { name: "Renamed Tutor", title: "Teacher", color: "green" } });
-    const staged = (...batches: ProfileSyncOperation[][]) =>
-      batches.reduce((state, batch) => applySyncOperations(state, batch), emptyProfileSyncState()).botOrigins;
-    const origins = { "bot-1": "device-a", "bot-2": "device-b" };
-    for (const description of ["Teaches Python", "D".repeat(4_001)]) {
-      const created = ownOpSyncChanges({ entity: "bot", entityId: "bot-1", changes: { name: "Tutor", title: "", description, color: "blue" } })
-        .map((item, index) => operation({ ...item, operationId: `created-${index}`, sequence: index + 1, recordedAt: 1_700_000_000_001 }));
-      expect(staged([other, peer], created)).toEqual(origins);
-      expect(staged([other, peer], created.slice(0, 1), created.slice(1))).toEqual(origins);
-      expect(staged([other], created, [peer])).toEqual(origins);
-      expect(staged([other, peer, ...created])).toEqual(origins);
-    }
   });
 
   it("replays duplicate and out-of-order records idempotently", () => {
@@ -857,37 +839,20 @@ describe("automatic bot sync", () => {
     expect(publish(a)).toEqual([]);
   });
 
-  it("carries Instructions past 4,000 characters and a rename in the same pass to the other PC", () => {
-    const folder = mkdtempSync(join(tmpdir(), "orbit-profile-sync-long-"));
-    roots.push(folder);
-    const a = device("a");
-    const b = device("b");
-    const tutor = { name: "Tutor", changes: { name: "Tutor", title: "", description: "Teaches Python", color: "blue" } as Record<string, unknown> };
-    a.bots.set("tutor", tutor);
-    for (const op of publish(a)) writeSyncOperation(folder, op);
-    importInto(b);
-    Object.assign(tutor.changes, { name: "Coach", description: "D".repeat(4_001) });
-    a.bots.set("new", { name: "New", changes: { name: "New", title: "", description: "N".repeat(4_001), color: "red" } });
-    for (const op of publish(a)) writeSyncOperation(folder, op);
-    const read = readSyncOperations(folder);
-    expect(read.invalidFiles).toEqual([]);
-    expect(applySyncOperations(emptyProfileSyncState(), read.operations).botOrigins).toEqual({ "g-a-tutor": "a", "g-a-new": "a" });
-    importInto(b);
-    const copies = [...b.bots.values()].map((bot) => bot.changes);
-    expect(copies).toContainEqual(expect.objectContaining({ name: "Coach", description: "D".repeat(4_001) }));
-    expect(copies).toContainEqual(expect.objectContaining({ name: "New", description: "N".repeat(4_001) }));
-    const legacy = readdirSync(join(folder, "changes")).filter((name) => name.endsWith(".json"))
-      .map((name) => parseSyncOperationText(readFileSync(join(folder, "changes", name), "utf8")));
-    expect(applySyncOperations(emptyProfileSyncState(), legacy).bots["g-a-tutor"]).toMatchObject({ name: "Coach", description: "Teaches Python" });
-    expect(publish(a)).toEqual([]);
-  });
-
   it("publishes the other fields when sync refuses one, and warns once per value", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const item = { entity: "bot" as const, entityId: "g-a-tutor", changes: { name: "Coach", description: "D".repeat(BOT_PROFILE_LIMITS.description + 1) } };
-    expect(publishableSyncChanges(item).changes).toEqual({ name: "Coach" });
-    expect(publishableSyncChanges(item).changes).toEqual({ name: "Coach" });
+    const synced = { "bot:g-a-tutor:name": syncValueHash("Tutor") };
+    const item = { entity: "bot" as const, entityId: "g-a-tutor", changes: { name: "Coach", color: "red", sectionId: "work", description: "D".repeat(5_000) } };
+    expect(publishableSyncChanges(synced, item).changes).toEqual({ name: "Coach", color: "red", sectionId: "work" });
+    expect(publishableSyncChanges(synced, item).changes).toEqual({ name: "Coach", color: "red", sectionId: "work" });
     expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("holds a bot never published back whole while sync refuses its Instructions", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const item = { entity: "bot" as const, entityId: "g-a-new", changes: { name: "New", title: "", description: "N".repeat(5_000), color: "red" } };
+    expect(ownOpSyncChanges(publishableSyncChanges({}, item))).toEqual([]);
     warn.mockRestore();
   });
 

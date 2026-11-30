@@ -342,8 +342,6 @@ function setField(
   }
 }
 
-const FULL_WRITE_FIELDS = ["name", "title", "description", "color"];
-
 export function applySyncOperations(
   initial: ProfileSyncState,
   operations: Iterable<ProfileSyncOperation>,
@@ -376,7 +374,7 @@ export function applySyncOperations(
     }
     const changes = validateChanges(operation) ?? {};
     if (operation.entity === "bot" && !Object.hasOwn(state.botOrigins, operation.entityId) &&
-        FULL_WRITE_FIELDS.every((key) => Object.hasOwn(changes, key))) {
+        ["name", "title", "description", "color"].every((key) => Object.hasOwn(changes, key))) {
       fullWrites.set(operation.entityId, [...(fullWrites.get(operation.entityId) ?? []), operation]);
     }
     for (const [field, value] of Object.entries(changes)) {
@@ -412,14 +410,11 @@ export function parseSyncOperationText(text: string): ProfileSyncOperation {
 }
 
 // Bot fields older builds reject travel in their own op, under an extension those builds never read.
-const OWN_OP_EXTENSIONS = { memoryNotes: "notes", projectNotes: "paths", pinnedMessageId: "pin", mascotStyle: "style", trashed: "trash", hidden: "archive", description: "about" } as const;
-// 1.0.312 and older refuse a bot op whose description passes this
-const OLD_BUILD_DESCRIPTION_CHARS = 4_000;
+const OWN_OP_EXTENSIONS = { memoryNotes: "notes", projectNotes: "paths", pinnedMessageId: "pin", mascotStyle: "style", trashed: "trash", hidden: "archive" } as const;
 
 function ownOpFields(changes: Record<string, unknown>) {
   return Object.entries(OWN_OP_EXTENSIONS).filter(([field]) => field in changes &&
-    (field !== "mascotStyle" || EXTENDED_BOT_AVATAR_IDS.has(String(changes[field]))) &&
-    (field !== "description" || String(changes[field]).trim().length > OLD_BUILD_DESCRIPTION_CHARS));
+    (field !== "mascotStyle" || EXTENDED_BOT_AVATAR_IDS.has(String(changes[field]))));
 }
 
 export function syncOperationFileName(operation: ProfileSyncOperation): string {
@@ -430,7 +425,7 @@ export function syncOperationFileName(operation: ProfileSyncOperation): string {
   return `${String(operation.sequence).padStart(12, "0")}-${safe(operation.deviceId)}-${safe(operation.operationId)}.${ext}`;
 }
 
-const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|about|room)$/.test(name);
+const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|room)$/.test(name);
 
 export function writeSyncOperation(folder: string, operation: ProfileSyncOperation): string {
   const parsed = parseSyncOperation(operation);
@@ -743,19 +738,17 @@ export function compatibleSyncChanges(synced: Record<string, string>, item: Sync
 export function ownOpSyncChanges(item: SyncEntityValues): SyncEntityValues[] {
   const own = item.entity === "bot" ? ownOpFields(item.changes).map(([field]) => field) : [];
   const rest = Object.fromEntries(Object.entries(item.changes).filter(([field]) => !own.includes(field)));
-  // Instructions in their own op keep name, title and color beside them, so a new bot's op is still a full write
-  const ownOp = (field: string) => field === "description"
-    ? Object.fromEntries(FULL_WRITE_FIELDS.filter((key) => key in item.changes).map((key) => [key, item.changes[key]]))
-    : { [field]: item.changes[field] };
-  return [rest, ...own.map(ownOp)]
+  return [rest, ...own.map((field) => ({ [field]: item.changes[field] }))]
     .filter((changes) => Object.keys(changes).length)
     .map((changes) => ({ ...item, changes }));
 }
 
 const refusedWarned = new Set<string>();
+// the fields applySyncOperations needs in one op to count it as a bot's creation
+const FULL_WRITE_FIELDS = ["name", "title", "description", "color"];
 
-/** Fields the sync schema refuses stay on this PC, warned once per value, so the other fields still publish. */
-export function publishableSyncChanges(item: SyncEntityValues): SyncEntityValues {
+/** Fields the sync schema refuses stay on this PC, warned once per value, so the other fields still publish. A bot never published waits whole, so its creation never goes out without them. */
+export function publishableSyncChanges(synced: Record<string, string>, item: SyncEntityValues): SyncEntityValues {
   const parsed = CHANGE_SCHEMAS[item.entity].safeParse(item.changes);
   if (parsed.success) return item;
   const refused = new Set(parsed.error.issues.flatMap((issue) =>
@@ -766,6 +759,8 @@ export function publishableSyncChanges(item: SyncEntityValues): SyncEntityValues
     refusedWarned.add(key);
     console.warn(`bot sync: kept ${item.entity} ${item.entityId} ${field} on this PC, sync refuses its value`);
   }
+  const created = FULL_WRITE_FIELDS.some((field) => synced[syncedKey(item.entity, item.entityId, field)] !== undefined);
+  if (item.entity === "bot" && !created && FULL_WRITE_FIELDS.some((field) => refused.has(field))) return { ...item, changes: {} };
   return { ...item, changes: Object.fromEntries(Object.entries(item.changes).filter(([field]) => !refused.has(field))) };
 }
 
