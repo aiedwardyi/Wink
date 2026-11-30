@@ -88,6 +88,12 @@ const SKIN_CHROME = Object.freeze({
 });
 
 const DEFAULT_SKIN = "ledger";
+/** The skin a first run gets when nothing is saved: the system's own setting,
+ * light -> Notebook, dark -> Precision. Mirrors systemSkin() in src/lib/skins.ts. */
+function systemSkin(dark) {
+  return dark === false ? "notebook" : "precision";
+}
+
 const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow"]);
 const SKIN_PREFERENCE_FILE = "skin-preference.json";
 const LOCAL_STORAGE_DIR = path.join("Local Storage", "leveldb");
@@ -207,6 +213,7 @@ function writePersistedSkin(userDataDir, skin) {
 module.exports = {
   SKIN_CHROME,
   DEFAULT_SKIN,
+  systemSkin,
   skinChrome,
   isKnownSkin,
   skinThemeSource,

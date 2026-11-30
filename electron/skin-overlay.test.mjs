@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const {
   SKIN_CHROME,
   DEFAULT_SKIN,
+  systemSkin,
   skinChrome,
   isKnownSkin,
   skinThemeSource,
@@ -106,6 +107,20 @@ describe("skin overlay chrome", () => {
     expect(create).toContain("win.show()");
     expect(create).toContain("backgroundColor: chrome.color");
     expect(create).not.toContain("5_000");
+  });
+
+  it("starts a first run on Notebook in a light system and Precision in a dark one", () => {
+    expect(systemSkin(false)).toBe("notebook");
+    expect(systemSkin(true)).toBe("precision");
+    expect(systemSkin(undefined)).toBe("precision");
+    expect(skinThemeSource(systemSkin(false))).toBe("light");
+    expect(skinThemeSource(systemSkin(true))).toBe("dark");
+    expect(skinChrome(systemSkin(false)).color).toBe("#ffffff");
+    expect(skinChrome(systemSkin(true)).color).toBe("#121316");
+    const main = readFileSync(join(here, "main.mjs"), "utf8");
+    expect(main).toContain("?? systemSkin(nativeTheme.shouldUseDarkColors)");
+    const create = main.slice(main.indexOf("function createWindow()"), main.indexOf("ipcMain.handle(\"engine:open-terminal\""));
+    expect(create).toContain("const persistedSkin = startSkin()");
   });
 
   it("falls back to the default skin for anything unknown, never throwing", () => {
