@@ -30,6 +30,13 @@ describe("page kit", () => {
     expect(html.startsWith("<!-- built by a bot -->\n<!-- v2 -->\n<!DOCTYPE html><style data-wink-kit>")).toBe(true);
   });
 
+  it("reads a page that opens with thousands of comments in linear time", () => {
+    const started = performance.now();
+    const html = withPageKit(Buffer.from(`${"<!-- x -->".repeat(5000)}<html class="wink"><body>Hi</body></html>`), new URLSearchParams())?.toString() ?? "";
+    expect(performance.now() - started).toBeLessThan(100);
+    expect(html.startsWith("<style data-wink-kit>")).toBe(true);
+  });
+
   it("spaces siblings only under plain flow parents, so grid and flex items line up", () => {
     const css = withPageKit(Buffer.from('<html class="wink"></html>'), new URLSearchParams())?.toString() ?? "";
     const spaced = css.split("}").map((rule) => rule.split("{")).filter(([selector, body]) => selector.includes(" + ") && /margin/.test(body ?? ""));

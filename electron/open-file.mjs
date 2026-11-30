@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { fileMenuTemplate } from "./context-menu.mjs";
 
@@ -43,11 +44,20 @@ export async function resolveOpenTarget(rawPath, { base, fsp = fs.promises, plat
 const isPage = (filePath) => /^\.html?$/i.test(path.extname(filePath));
 
 // A page with the kit styles inlined opens from a temp copy; the bot's own file is never written.
+// The copy sits elsewhere, so a base keeps its relative files pointing at the page's own folder.
+function withBase(copy, filePath) {
+  const text = Buffer.from(copy).toString("latin1");
+  const at = text.indexOf("<style data-wink-kit>");
+  if (at < 0 || /<base\b/i.test(text)) return copy;
+  const base = `<base href="${pathToFileURL(path.dirname(filePath) + path.sep).href.replaceAll("&", "&amp;")}">`;
+  return Buffer.concat([copy.subarray(0, at), Buffer.from(base), copy.subarray(at)]);
+}
+
 async function openedCopy(filePath, copy, tmp, fsp) {
   const folder = path.join(tmp, "wink-pages", crypto.createHash("sha1").update(filePath).digest("hex").slice(0, 12));
   await fsp.mkdir(folder, { recursive: true });
   const dest = path.join(folder, path.basename(filePath));
-  await fsp.writeFile(dest, copy);
+  await fsp.writeFile(dest, withBase(copy, filePath));
   return dest;
 }
 

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fileOpen, openFile, paneKind, saveFile } from "./open-file";
+import { fileOpen, openFile, openOutside, paneKind, saveFile } from "./open-file";
 import { closeShow, lastShown, linkedFileSrc } from "./show-pane";
 
 const W = "C:\\w\\";
@@ -78,6 +78,36 @@ it("shows a room's PDF and text from the room's own URL, and downloads its page 
 it("downloads what the pane would show when no chat holds it", () => {
   openFile({ path: "plan.pdf", src: "/api/joined/rooms/r9/files/1" });
   expect(saved.map((link) => link.getAttribute("href"))).toEqual(["/api/joined/rooms/r9/files/1"]);
+});
+
+describe("a themed page in a browser", () => {
+  const SRC = "/api/threads/t1/linked-file?path=C%3A%5Cw%5Cweek.html";
+  const EXPIRED = "http://localhost:8799/api/threads/t1/linked-file/page/old/?bg=%23f8f9fb&scheme=light";
+  const FRESH = "http://localhost:8799/api/threads/t1/linked-file/page/new/";
+  const grant = (url: string) => vi.stubGlobal("fetch", vi.fn(async () => Object.defineProperty(new Response(null, { status: 206 }), "url", { value: url })));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("saves from a fresh grant with the theme, not the page address kept an hour ago", async () => {
+    grant(FRESH);
+    saveFile(SRC, "week.html", undefined, EXPIRED);
+    await vi.waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].getAttribute("href")).toBe(`${FRESH}?bg=%23f8f9fb&scheme=light`);
+    expect(saved[0].getAttribute("download")).toBe("week.html");
+  });
+
+  it("opens a fresh grant with the theme", async () => {
+    grant(FRESH);
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    openOutside(SRC, undefined, EXPIRED);
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith(`${FRESH}?bg=%23f8f9fb&scheme=light`, "_blank", "noopener,noreferrer"));
+  });
+
+  it("falls back to the themed address when no grant comes back", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
+    saveFile(SRC, "week.html", undefined, EXPIRED);
+    await vi.waitFor(() => expect(saved).toHaveLength(1));
+    expect(saved[0].getAttribute("href")).toBe(EXPIRED);
+  });
 });
 
 it("downloads nothing, not this page, when a save has no link", () => {

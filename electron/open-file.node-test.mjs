@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { after, before, describe, it } from "node:test";
 
 import { fileMenuFor, imageBytes, imageFetchFor, imageSaveName, openLocalFile, saveImageCopy, saveLocalFile, showLocalFile } from "./open-file.mjs";
@@ -265,8 +266,20 @@ describe("page copy open", () => {
     const [[, opened]] = shell.calls;
     assert.notEqual(opened, await fs.promises.realpath(p));
     assert.equal(path.basename(opened), "board.html");
-    assert.equal(fs.readFileSync(opened, "utf8"), "<style data-wink-kit></style>");
+    assert.equal(fs.readFileSync(opened, "utf8"), `<base href="${pathToFileURL(path.dirname(await fs.promises.realpath(p)) + path.sep).href}"><style data-wink-kit></style>`);
     assert.equal(fs.readFileSync(p, "utf8"), "<html class=wink>");
+  });
+
+  it("points the copy's relative files back at the page's own folder, unless the page sets its own base", async () => {
+    const p = path.join(dir, "assets.html");
+    fs.writeFileSync(p, "<html class=wink>");
+    const shell = fakeShell();
+    await openLocalFile(p, { shell, copy: new TextEncoder().encode('<!doctype html><style data-wink-kit></style><html class=wink><img src="logo.png">'), tmp: dir });
+    const copy = fs.readFileSync(shell.calls[0][1], "utf8");
+    assert.ok(copy.startsWith(`<!doctype html><base href="${pathToFileURL(path.dirname(await fs.promises.realpath(p)) + path.sep).href}"><style data-wink-kit>`), copy);
+    const own = '<style data-wink-kit></style><html class=wink><base href="https://x.test/">';
+    await openLocalFile(p, { shell, copy: new TextEncoder().encode(own), tmp: dir });
+    assert.equal(fs.readFileSync(shell.calls[1][1], "utf8"), own);
   });
 
   it("opens any other file, or a page given no copy, as it is", async () => {
