@@ -1,7 +1,10 @@
 // One wording for web_read across the proxy, the harness route and the bot rules.
 export const WEB_READ_TOOL_NAME = "web_read";
 export const WEB_READ_ROUTE = "/api/internal/web-read";
+/** Only in the tool description: every turn pays for the rule, and Grok's tool schemas have a cap. */
+export const WEB_READ_KINDS = "pages, PDFs, YouTube, Hacker News, GitHub, arXiv";
 export const WEB_READ_RULE =
+  " You can read web pages. For lookups, open the top 1-2 results once and answer from them." +
   " Never tell the user a web page is blocked or unreadable until web_read returns status blocked with no next step; then list what it tried.";
 export const WEB_READ_OWN_TOOL =
   "Not final. Open this URL with your own web tool now (fetch, browse or search), not a reader or mirror site. If that fails too, call web_read again with own_tool_failed: true.";

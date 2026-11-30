@@ -48,6 +48,7 @@ const CODEX_RESTORED = [
   { id: "restored-resume", cursor: "saved-resume", hasSessionSystem: true },
   { id: "restored-reset", cursor: "saved-reset", hasSessionSystem: false },
 ];
+const restoredProbe = (id: string) => `${id}-probe`;
 const COVERED_CONTACT = "covered-owner@example.test";
 const LATER_CONTACT = "launch-owner@example.test";
 const RECENT_MILESTONE = "violet telescope";
@@ -245,6 +246,19 @@ describe("context compaction e2e", () => {
     writeFileSync(sessionSystemPath(cursor), probe.systemPrompt);
     return probe.systemPrompt;
   };
+  /** The same for a restored Codex bot, read off its probe task's thread/start. */
+  const seedCodexSessionSystem = async (botId: string, cursor: string) => {
+    expect((await api("POST", `/api/bots/${botId}/tasks/${restoredProbe(botId)}`)).status).toBe(200);
+    rmSync(dumpPath, { force: true });
+    expect((await api("POST", `/api/bots/${botId}/messages`, { text: "hello" })).status).toBe(202);
+    await waitFor(async () => existsSync(dumpPath) && (await botById(botId))?.busy === false);
+    const { calls }: { calls: CodexCall[] } = JSON.parse(readFileSync(dumpPath, "utf8"));
+    const system = calls.find((call) => call.method === "thread/start")?.params.developerInstructions;
+    expect(system).toContain("You are Restored,");
+    expect((await api("POST", `/api/bots/${botId}/tasks/${botId}`)).status).toBe(200);
+    mkdirSync(dirname(sessionSystemPath(cursor, "codex")), { recursive: true });
+    writeFileSync(sessionSystemPath(cursor, "codex"), system!);
+  };
 
   const waitFor = async (predicate: () => Promise<boolean>, timeout = 20_000) => {
     const deadline = Date.now() + timeout;
@@ -329,7 +343,7 @@ describe("context compaction e2e", () => {
         modelSelection: { instanceId: "codex", model: "gpt-fake-default" },
         resumeCursors: {}, tasks: [{ threadId: id, title: "Release", createdAt: 1, resumeCursors: {} }],
       })),
-      ...CODEX_RESTORED.map(({ id, cursor }) => ({
+      ...CODEX_RESTORED.map(({ id, cursor, hasSessionSystem }) => ({
         id, threadId: id, name: "Restored", title: "Release", color: "blue", createdAt: 1,
         modelSelection: { instanceId: "codex", model: "gpt-fake-default" },
         resumeCursors: { codex: cursor },
@@ -338,7 +352,7 @@ describe("context compaction e2e", () => {
           resumeSeed: { instanceId: "codex", cursor, compactionId: "saved", nativeReplay: true },
           nativePrompt: { cursor, first: 20_000, last: 20_000, window: { model: "gpt-fake-default", tokens: 128_000 } },
           lastInstanceId: "codex", lastModel: "gpt-fake-default",
-        }],
+        }, ...(hasSessionSystem ? [{ threadId: restoredProbe(id), title: "Probe", createdAt: 2, resumeCursors: {} }] : [])],
       })),
       {
         id: BOT_ID,
@@ -768,7 +782,7 @@ describe("context compaction e2e", () => {
         { id: "milestone", at: 6, parentId: "archive2", role: "user", kind: "text", text: `The current milestone is ${RECENT_MILESTONE}.` },
       ],
     }));
-    for (const { id, cursor, hasSessionSystem } of CODEX_RESTORED) {
+    for (const { id } of CODEX_RESTORED) {
       writeFileSync(join(dataDir, `messages-${id}.json`), JSON.stringify({
         activeLeafId: "milestone",
         messages: [
@@ -782,11 +796,6 @@ describe("context compaction e2e", () => {
           { id: "milestone", at: 125, parentId: "contact", role: "user", kind: "text", text: `The current milestone is ${RECENT_MILESTONE}.` },
         ],
       }));
-      if (hasSessionSystem) {
-        const systemPath = sessionSystemPath(cursor, "codex");
-        mkdirSync(dirname(systemPath), { recursive: true });
-        writeFileSync(systemPath, "You are Restored, a personal bot in Wink.");
-      }
     }
     for (const threadId of [
       THREAD_ID,
@@ -1054,8 +1063,9 @@ describe("context compaction e2e", () => {
     expect(prompt.includes(COVERED_CONTACT), "covered contact in switched Claude input").toBe(true);
   }, 45_000);
 
-  it.each(CODEX_RESTORED)("keeps covered values on the fresh provider thread for $id", async ({ id, hasSessionSystem }) => {
+  it.each(CODEX_RESTORED)("keeps covered values on the fresh provider thread for $id", async ({ id, cursor, hasSessionSystem }) => {
     const text = "Who receives the release handoff?";
+    if (hasSessionSystem) await seedCodexSessionSystem(id, cursor);
     rmSync(dumpPath, { force: true });
     expect((await api("POST", `/api/bots/${id}/messages`, { text })).status).toBe(202);
     await waitFor(async () => existsSync(dumpPath) && (await botById(id))?.busy === false);

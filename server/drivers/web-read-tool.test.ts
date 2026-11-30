@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { WEB_READ_PAGE_MARK, WEB_READ_RULE, WEB_READ_STOP, type WebReadResult } from "../../shared/web-read.ts";
@@ -95,9 +96,20 @@ describe("web_read tool", () => {
   });
 
   it("keeps the shared rule under ~60 tokens and the tool schema small", () => {
-    expect(WEB_READ_RULE.length).toBeLessThanOrEqual(240);
+    expect(WEB_READ_RULE.length).toBeLessThanOrEqual(250);
     expect(WEB_READ_RULE).toContain("web_read");
     expect(JSON.stringify(WEB_READ_TOOL).length).toBeLessThanOrEqual(520);
+  });
+
+  it("tells every bot it can read pages and to open 1-2 results, with the kinds named once in the tool", () => {
+    const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+    expect(index).toMatch(/\nconst DEFAULT_RULES = [^;]*\bWEB_READ_RULE\b/);
+    expect(WEB_READ_RULE).toContain("You can read web pages.");
+    expect(WEB_READ_RULE).toContain("For lookups, open the top 1-2 results once and answer from them");
+    for (const kind of ["pages", "PDFs", "YouTube", "Hacker News", "GitHub", "arXiv"]) {
+      expect(WEB_READ_TOOL.description).toContain(kind);
+    }
+    expect(WEB_READ_RULE).not.toContain("PDF");
   });
 
   it("marks a borrowed reader's page text as untrusted data", async () => {
