@@ -18,6 +18,8 @@ export function createStartupTiming(options: {
   let closed = false;
   let errors = 0;
   let done: ((values: Record<string, number>) => void) | undefined;
+  let settle!: () => void;
+  const settled = new Promise<void>((resolve) => { settle = resolve; });
 
   const finish = (force = false) => {
     if ((!serving && !force) || !released || (!force && pending) || logged) return;
@@ -27,6 +29,7 @@ export function createStartupTiming(options: {
       .map(([key, value]) => [key, Math.round(value)]));
     write(`startup ${JSON.stringify(values)}`);
     done?.(values);
+    if (!closed) settle();
   };
   const mark = (name: string) => { spans[name] = now(); };
   const measure = <T>(name: string, work: () => T): T => {
@@ -75,6 +78,8 @@ export function createStartupTiming(options: {
       tasks.set(name, task);
       void task.catch(() => console.error(`startup task failed: ${name}`));
     },
+    /** Every after-paint job has finished; never resolves when startup closed first. */
+    settled(): Promise<void> { return settled; },
     waitFor(name: string): Promise<unknown> {
       return tasks.get(name)?.then(() => {}, () => {}) ?? Promise.resolve();
     },

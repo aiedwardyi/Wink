@@ -79,6 +79,29 @@ describe("startup timing", () => {
     expect(Object.values(record).every((value) => typeof value === "number")).toBe(true);
   });
 
+  it("settles once every after-paint job is done, and never after a close", async () => {
+    let finish!: () => void;
+    const startup = createStartupTiming({ write: () => {} });
+    startup.afterPaint("accounts", () => new Promise<void>((resolve) => { finish = resolve; }));
+    const idle = vi.fn();
+    void startup.settled().then(idle);
+    startup.serving();
+    startup.paint();
+    await new Promise(setImmediate);
+    expect(idle).not.toHaveBeenCalled();
+    finish();
+    await startup.waitFor("accounts");
+    await new Promise(setImmediate);
+    expect(idle).toHaveBeenCalledOnce();
+
+    const closed = createStartupTiming({ write: () => {} });
+    const never = vi.fn();
+    void closed.settled().then(never);
+    closed.close();
+    await new Promise(setImmediate);
+    expect(never).not.toHaveBeenCalled();
+  });
+
   it("releases hidden or empty chats after the fallback", async () => {
     vi.useFakeTimers();
     const write = vi.fn();
