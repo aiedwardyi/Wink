@@ -90,7 +90,7 @@ interface ServerLine {
   re: RegExp;
   pick: (m: RegExpExecArray) => [MessageKey, Record<string, string | number>];
   /** fixed English the server must keep writing, in `file`; the drift guard scans for it */
-  file: "comms-notice.ts" | "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts";
+  file: "comms-notice.ts" | "comms-visibility.ts" | "delegations.ts" | "peer-reply-publication.ts" | "index.ts" | "one-mind.ts" | "drivers/antigravity.ts" | "drivers/retry.ts" | "../shared/replaced-models.ts" | "gemini-key-mode.ts";
   needles: string[];
 }
 
@@ -208,6 +208,12 @@ export const SERVER_LINES: ServerLine[] = [
     pick: (m) => ["chat.modelReplaced", { from: m[1], to: m[2] }],
     file: "../shared/replaced-models.ts",
     needles: [" was replaced by "],
+  },
+  {
+    re: /^This model doesn't run on a Gemini API key, so this bot moved to Gemini 4 Hydrogen \(Medium\)$/,
+    pick: () => ["chat.geminiKeyModelMoved", {}],
+    file: "gemini-key-mode.ts",
+    needles: ["This model doesn't run on a Gemini API key, so this bot moved to Gemini 4 Hydrogen (Medium)"],
   },
 ];
 

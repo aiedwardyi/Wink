@@ -11,6 +11,14 @@ export function geminiChatAuth(cfg: { gemini?: { chatAuth?: GeminiChatAuth } }):
 /** A free-tier model: 3.1 Pro is not served on a free key. */
 export const GEMINI_KEY_MODEL = "gemini-4-hydrogen-medium";
 
+/** Leaves out 3.1 Pro and the non-Gemini models agy serves only to a Google login. */
+export function geminiKeyRuns(model: string): boolean {
+  return model.startsWith("gemini-") && !model.startsWith("gemini-3.1-pro");
+}
+
+/** The one chat line when a bot moves off a model the key can't run. */
+export const GEMINI_KEY_MODEL_MOVED = "This model doesn't run on a Gemini API key, so this bot moved to Gemini 4 Hydrogen (Medium)";
+
 /** agy reads GEMINI_API_KEY only with this provider set, and --settings keeps it out of the user's own settings.json. */
 export const GEMINI_KEY_SETTINGS = { modelProvider: "gemini" } as const;
 

@@ -410,6 +410,26 @@ it("moves a Gemini key user back to the Google login before Sign In starts", asy
   }
 });
 
+it("reads Key saved on a Gemini key after a restart, and offers Replace key", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { keyMode: true,
+      instance: instance({ instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", install: { login: { args: ["login"] }, logout: ["logout"] },
+        snapshot: { state: "available", authenticated: true } }),
+    }))));
+    expect(host.querySelector("[data-account-head]")?.textContent).toContain("Key saved");
+    expect(host.textContent).not.toContain("Connected");
+    const replace = host.querySelector<HTMLButtonElement>("[data-add-key]")!;
+    expect(replace.textContent).toBe("Replace key");
+    await act(async () => replace.click());
+    expect(replace.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("[data-gemini-key]")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("shows the signed-in Gemini account beside Sign Out like Muse", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);

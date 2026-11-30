@@ -1308,7 +1308,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
   // Stream buffers belong to the canonical tail, never an optimistic send.
   const lastMessage = canonicalMessages.at(-1);
-  // the refused key's instance reads signed out only once probed again, and the key card docks on that
+  // the refused line is saved with the chat, so the key form still docks on it after a restart
   const keyRefusedRow = geminiKeyMode && lastMessage?.tool?.signIn ? lastMessage.id : undefined;
   useEffect(() => { if (keyRefusedRow) void refreshInstances("passive"); }, [keyRefusedRow, refreshInstances]);
   const whatsNewAnchor = useWhatsNewAnchor();
@@ -2003,9 +2003,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && signInEngine.snapshot.authenticated === false && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
+        <DockCard open={Boolean(signInEngine && !bot.busy && (signInEngine.snapshot.authenticated === false || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
           {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
-            ? <GeminiKeyCard /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
+            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? regenerate : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}

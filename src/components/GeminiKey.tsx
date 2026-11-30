@@ -10,7 +10,7 @@ import { KeyForm } from "./SecretRequestCard";
 const TARGET = CREDENTIAL_TARGETS.geminiApiKey;
 
 /** Saves the Gemini key to the store voice uses, then moves Gemini chat onto it. */
-export function GeminiKeyEntry({ className }: { className?: string }) {
+export function GeminiKeyEntry({ className, onSaved }: { className?: string; onSaved?: () => void }) {
   const { t } = useI18n();
   const { dispatch, refreshInstances } = useStore();
   const [value, setValue] = useState("");
@@ -27,6 +27,7 @@ export function GeminiKeyEntry({ className }: { className?: string }) {
       dispatch({ type: "configStatus", config: status });
       setValue("");
       await refreshInstances(true);
+      onSaved?.();
     } catch (e) {
       setError(credentialErrorMessage(e, t));
     } finally {
@@ -43,7 +44,7 @@ export function GeminiKeyEntry({ className }: { className?: string }) {
 }
 
 /** Gemini on a key with none saved: the chat's key card, in place of the Google sign-in. */
-export function GeminiKeyCard() {
+export function GeminiKeyCard({ onSaved }: { onSaved?: () => void }) {
   return (
     <div className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm">
       <div className="flex items-center gap-3 p-4">
@@ -52,7 +53,7 @@ export function GeminiKeyCard() {
         </div>
         <span className="truncate text-[14px] font-semibold text-ink">{TARGET.label}</span>
       </div>
-      <GeminiKeyEntry className="border-t border-hairline/40 bg-panel/40 px-4 py-3" />
+      <GeminiKeyEntry className="border-t border-hairline/40 bg-panel/40 px-4 py-3" onSaved={onSaved} />
     </div>
   );
 }

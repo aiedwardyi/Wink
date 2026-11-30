@@ -159,6 +159,30 @@ describe("ChatView Gemini key card", () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/api/instances?refresh=1"))).toBe(true);
   });
 
+  it("docks the key form after a restart while the chat's last line is the refused key", async () => {
+    const refused: Bot = { ...keyBot(true), messages: [...keyBot(true).messages, {
+      id: "refused", at: Date.UTC(2026, 10, 17, 8), role: "bot", kind: "activity",
+      tool: { name: "error: Google did not accept the saved Gemini API key.", ok: false, signIn: true },
+    }] };
+    // a fresh instance after restart reads the saved key as signed in
+    const view = await render(refused, [{ ...agy, snapshot: { state: "available", authenticated: true, authChecked: true } }]);
+    await act(async () => view.dispatch({ type: "configStatus", config: { gemini: { configured: true, chatAuth: "key" } } as never }));
+    expect(view.host.querySelectorAll("[data-gemini-key]")).toHaveLength(1);
+    expect(view.host.querySelector("[data-sign-in-card]")).toBeNull();
+
+    const status = { gemini: { configured: true, chatAuth: "key" } };
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => Response.json(url.includes("/api/credentials") ? { saved: true, config: status }
+      : url.includes("/api/instances") ? { instances: [{ ...agy, snapshot: { state: "available", authenticated: true, authChecked: true } }] } : init?.method === "PUT" ? status : {}));
+    vi.stubGlobal("fetch", fetch);
+    const input = view.host.querySelector<HTMLInputElement>("[data-gemini-key] input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "fake-new-key");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => [...view.host.querySelectorAll<HTMLButtonElement>("[data-gemini-key] button")].find((button) => /Save/.test(button.textContent!))!.click());
+    expect(fetch.mock.calls.some(([url, init]) => String(url).endsWith("/api/bots/a/messages/q/edit") && init?.body === JSON.stringify({ text: "Hi" }))).toBe(true);
+  });
+
   it("docks the key card once the chat's own card is closed", async () => {
     const host = await renderKeyMode(true);
     expect(host.querySelectorAll("[data-get-key]")).toHaveLength(1);

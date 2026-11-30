@@ -56,7 +56,7 @@ import { systemLedger } from "./system-ledger.ts";
 import { ANTIGRAVITY_KEYRING, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, signedOutMarkFile } from "./antigravity-auth.ts";
 import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
 import { unrestated } from "../turn-reply.ts";
-import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
+import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiKeyRuns, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 
@@ -712,7 +712,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       void retireStandbys("signed out");
     });
     keyringSignOut.attach();
-    const catalog = (models: ModelCatalog): ModelCatalog => keyMode ? { ...models, default: GEMINI_KEY_MODEL } : models;
+    const catalog = (models: ModelCatalog): ModelCatalog => keyMode ? { ...models, default: GEMINI_KEY_MODEL, options: models.options.filter((option) => geminiKeyRuns(option.id)) } : models;
     let models = catalog(STATIC_ANTIGRAVITY_MODELS);
     const refreshModels = async () => {
       try {

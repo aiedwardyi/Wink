@@ -3811,6 +3811,9 @@ describe("Antigravity on a Gemini API key", () => {
       expect(helper.env.GEMINI_API_KEY).toBe("fake-gemini-key");
       expect(helper.argv).toEqual(expect.arrayContaining(["--settings", JSON.stringify({ modelProvider: "gemini" })]));
       expect(keyed.adapter.capabilities.rateLimits).toBe(false);
+      expect(keyed.models.default).toBe("gemini-4-hydrogen-medium");
+      expect(keyed.models.options.filter((option) => /3\.1-pro|^claude-|^gpt-/.test(option.id))).toEqual([]);
+      expect(login.models.options.map((option) => option.id)).toEqual(expect.arrayContaining(["gemini-3.1-pro-high", "claude-opus-4-6-thinking"]));
 
       expect((await login.snapshot()).authenticated).toBe(false);
       expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBeUndefined();

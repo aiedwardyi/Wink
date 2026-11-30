@@ -517,7 +517,7 @@ import { importRooms, joinTeamRooms, publishRooms, roomEdited, roomRemoved, type
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { syncHold } from "./sync-hold.ts";
 import { callLinesSinceLastUserTurn, createLiveCallRoutes, isCallKeyCard } from "./live-call.ts";
-import { geminiChatAuth, savedKeyChatAuth } from "./gemini-key-mode.ts";
+import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns, savedKeyChatAuth } from "./gemini-key-mode.ts";
 import { antigravityCredentialStore, readAntigravityLogSignIn } from "./drivers/antigravity-auth.ts";
 import { roomTail } from "./rooms/voice-tail.ts";
 import { isVoiceLine, LIVE_VOICE, type CallTag } from "../shared/live-call.ts";
@@ -957,11 +957,14 @@ async function resolvedBotSelection(bot: BotRecord, task?: TaskRecord): Promise<
   const saved = bot.modelSelection;
   const automatic = saved.mode === "automatic";
   const chosen = automatic ? await automaticBotSelection(bot, task) : saved;
-  const selection = botAccounts.resolve({ modelSelection: chosen }, automatic ? undefined : automaticRequirements(bot));
+  const resolved = botAccounts.resolve({ modelSelection: chosen }, automatic ? undefined : automaticRequirements(bot));
+  const kind = registry.get(botAccounts.catalogInstanceId(resolved))?.driverKind;
+  const keyMove = kind === "antigravityAgent" && geminiChatAuth(cfg) === "key" && !geminiKeyRuns(resolved.model);
+  const selection = keyMove ? { ...resolved, model: GEMINI_KEY_MODEL } : resolved;
   const live = store.bot(bot.id);
   if (!live || !sameModelSelection(live.modelSelection, saved)) return selection;
-  const kind = registry.get(botAccounts.catalogInstanceId(selection))?.driverKind;
-  const line = kind && selection.model !== saved.model && currentModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
+  const line = !kind || selection.model === saved.model ? null
+    : keyMove ? GEMINI_KEY_MODEL_MOVED : currentModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
   if (line) {
     store.patchBot(bot.id, { modelSelection: { ...chosen, model: selection.model } });
     store.appendMessage(task?.threadId ?? live.activeThreadId ?? live.threadId, { role: "bot", kind: "activity", tool: { name: line, ok: true } });
