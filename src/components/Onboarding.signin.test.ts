@@ -121,12 +121,12 @@ describe("Onboarding engine check", () => {
       await act(async () => button!.click());
     };
     await click("Connect an AI");
-    await click("Open Wink");
+    await click("Skip for now");
     expect(onDone).toHaveBeenCalledOnce();
     expect(host.textContent).not.toContain("You're all set");
   });
 
-  it("lets Continue open Wink when the only engine reads as signed out, with no second button", async () => {
+  it("grays Continue while the only engine reads as signed out, then opens the all-set step once it signs in", async () => {
     localStorage.setItem("omb-locale", "en");
     const onDone = vi.fn();
     const claude = { instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available", authenticated: false }, models: { default: "", options: [] } };
@@ -134,13 +134,14 @@ describe("Onboarding engine check", () => {
     const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label);
     await act(async () => button("Continue")!.click());
     expect(button("Open Wink")).toBeUndefined();
-    expect(button("Continue")!.disabled).toBe(false);
-    await act(async () => button("Continue")!.click());
+    expect(button("Continue")!.disabled).toBe(true);
+    await act(async () => button("Skip for now")!.click());
     expect(onDone).toHaveBeenCalledOnce();
     expect(host.textContent).not.toContain("You're all set");
     vi.mocked(fetch).mockImplementation(async () => Response.json({ instances: [{ ...claude, snapshot: { state: "available", authenticated: true } }] }));
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(button("Open Wink")).toBeUndefined();
+    expect(button("Skip for now")).toBeUndefined();
     await act(async () => button("Continue")!.click());
     expect(host.textContent).toContain("You're all set");
     expect(onDone).toHaveBeenCalledOnce();
@@ -155,7 +156,7 @@ describe("Onboarding engine check", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
-  it("updates the ready row and keeps Continue enabled when the last engine signs out", async () => {
+  it("updates the ready row and grays Continue again when the last engine signs out", async () => {
     let authenticated = false;
     const instance = {
       instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
@@ -185,7 +186,7 @@ describe("Onboarding engine check", () => {
     authenticated = false;
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(ready()).toBeNull();
-    expect(next().disabled).toBe(false);
+    expect(next().disabled).toBe(true);
   });
 
   it.each(["claude", "codex"])("focuses Continue when %s becomes ready on the engine step", async (readyId) => {
@@ -201,7 +202,7 @@ describe("Onboarding engine check", () => {
     const host = await renderWith(200, vi.fn(), { instances });
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!.click());
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
-    expect(next.disabled).toBe(false);
+    expect(next.disabled).toBe(true);
     const ready = instances.map((instance) => ({ ...instance,
       snapshot: { state: instance.instanceId === readyId ? "available" : "unavailable", authenticated: instance.instanceId === readyId },
     }));
@@ -297,5 +298,57 @@ describe("Onboarding engine check", () => {
       "/api/instances?refresh=1",
       "/api/instances?refresh=1",
     ]);
+  });
+});
+
+describe("first-run gate", () => {
+  const claude = (authenticated: boolean | null) => ({ instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
+    snapshot: authenticated === null ? { state: "unavailable" } : { state: "available", authenticated }, models: { default: "", options: [] } });
+  const setup = async (authenticated: boolean | null, locale: "en" | "ko" = "en") => {
+    localStorage.setItem("omb-locale", locale);
+    vi.stubGlobal("ogb", { platform: "win32" });
+    const onDone = vi.fn();
+    const host = await renderWith(200, onDone, { instances: [claude(authenticated)] });
+    const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label);
+    await act(async () => button(authenticated === null ? (locale === "en" ? "Connect an AI" : "AI를 연결하세요") : locale === "en" ? "Continue" : "계속")!.click());
+    return { host, onDone, button };
+  };
+
+  it.each(["en", "ko"] as const)("grays Open Wink with no AI installed and offers Skip for now in %s", async (locale) => {
+    const { button } = await setup(null, locale);
+    expect(button(locale === "en" ? "Open Wink" : "Wink 열기")!.disabled).toBe(true);
+    expect(button(locale === "en" ? "Skip for now" : "지금은 건너뛰기")!.disabled).toBe(false);
+  });
+
+  it("grays Continue while Claude is installed but signed out", async () => {
+    const { button } = await setup(false);
+    expect(button("Continue")!.disabled).toBe(true);
+    expect(button("Skip for now")).toBeDefined();
+  });
+
+  it.each([[false, "Continue"], [null, "Open Wink"]] as const)("makes the gray button live with no Skip for now once one AI is signed in (was %s)", async (authenticated, label) => {
+    const { host, onDone, button } = await setup(authenticated);
+    expect(button(label)!.disabled).toBe(true);
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ instances: [claude(true)] }));
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(button(label)!.disabled).toBe(false);
+    expect(button("Skip for now")).toBeUndefined();
+    await act(async () => button(label)!.click());
+    expect(host.textContent).toContain("You're all set");
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("keeps a PC with a signed-in AI unchanged: Continue goes straight to the all-set step", async () => {
+    const { host, onDone, button } = await setup(true);
+    expect(host.textContent).toContain("You're all set");
+    expect(button("Skip for now")).toBeUndefined();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it.each([null, false] as const)("opens Wink from Skip for now (signed in %s)", async (authenticated) => {
+    const { host, onDone, button } = await setup(authenticated);
+    await act(async () => button("Skip for now")!.click());
+    expect(onDone).toHaveBeenCalledOnce();
+    expect(host.textContent).not.toContain("You're all set");
   });
 });

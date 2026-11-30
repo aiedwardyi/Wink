@@ -221,6 +221,7 @@ describe("first engine connection", () => {
     expect(host.querySelector("code")).toBeNull();
   });
 
+
   it("brings the first command into view once Show Commands has opened, never while closing", async () => {
     await connect();
     const scrolled = spyReveal();
@@ -433,7 +434,7 @@ describe("first engine connection", () => {
     expect(host.textContent).toContain("ClaudeSign In");
     expect(host.querySelector("code")).toBeNull();
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
-    expect(next.disabled).toBe(false);
+    expect(next.disabled).toBe(true);
     expect(next.className).not.toMatch(/flex-1|w-full/);
     expect(next.parentElement!.textContent).toBe("BackContinue");
     expect(host.textContent).not.toContain("Optional setup");
@@ -621,7 +622,7 @@ describe("first engine connection", () => {
     const commands = [...host.querySelectorAll("button")].find((button) => button.textContent === "Show Commands")!;
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
     expect(commands.closest("div")!.contains(next)).toBe(false);
-    expect(next.closest("[data-engine-connect-panel] > div:last-child")!.textContent).toContain("Back");
+    expect(next.parentElement!.textContent).toBe("BackContinue");
   });
 
   it("resets the connect session on Back after an engine becomes available", async () => {
