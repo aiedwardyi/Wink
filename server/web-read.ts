@@ -5,6 +5,8 @@ import { isIP } from "node:net";
 
 import { markPage, WEB_READ_FIRST_MARK, WEB_READ_OWN_TOOL, WEB_READ_SEARCH_ONLY, WEB_READ_STOP, type WebReadReader, type WebReadResult } from "../shared/web-read.ts";
 import { json, readBody } from "./http-helpers.ts";
+import { arxivRoute, type ArxivRoute } from "./web-read-arxiv.ts";
+import { githubIssueText, githubReleasesText, githubRepoText, githubRoute, type GithubRoute } from "./web-read-github.ts";
 import { hnItemText, hnRoute, hnSearchText, type HnRoute } from "./web-read-hn.ts";
 import { MAX_BODY_BYTES, nodeTransport, refusedTarget, type Hop, type Transport } from "./web-read-net.ts";
 import { parseRobots, robotsAllows, type RobotsRule } from "./web-read-robots.ts";
@@ -130,6 +132,8 @@ export function createWebReader(deps: WebReaderDeps = {}) {
   const robotsCache = new Map<string, { rules: RobotsRule[]; at: number }>();
   const deadlineMs = deps.deadlineMs ?? READ_DEADLINE_MS;
   const overDeadline = `stopped: one read gets ${deadlineMs / 1000} s in all`;
+  // GitHub's API allows 60 reads an hour without sign-in; once used up, reads skip it until it resets.
+  let githubApiUntil = 0;
 
   /** GET with redirects checked hop by hop; with `body`, one POST that is never redirected. */
   async function get(start: URL, label: string, opts: GetOpts = {}): Promise<Got> {
@@ -309,8 +313,85 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     return { ok: true, route: `hn:${hn.kind}`, text, tried: [`${label}: ok, ${text.length.toLocaleString("en-US")} chars`], keep: true };
   }
 
-  async function fetchPage(url: URL, deadline: AbortSignal, admitted?: Set<string>): Promise<Step> {
-    const label = "step 2 fetch";
+  /** One GitHub API answer: its JSON on 200, its status otherwise, or why the API can't be used now. */
+  async function githubJson(api: URL, label: string, deadline: AbortSignal, admitted: Set<string>): Promise<{ data: unknown } | { status: number } | string> {
+    const limited = () => `${label}: GitHub's limit for reads without sign-in is used up, so Wink skips its API for ${Math.ceil((githubApiUntil - now()) / 60_000)} more min`;
+    if (githubApiUntil > now()) return limited();
+    const got = await get(api, label, { admitted, robots: true, deadline, site: "github.com" });
+    if ("error" in got) return `${label}: ${got.error}`;
+    const { status, headers } = got.hop;
+    const spent = headers["x-ratelimit-remaining"] === "0";
+    const reset = Number(headers["x-ratelimit-reset"]) * 1000;
+    if (spent && Number.isFinite(reset)) githubApiUntil = Math.max(githubApiUntil, reset);
+    if (status === 429 || (status === 403 && spent)) {
+      githubApiUntil = Math.max(githubApiUntil, now() + PAUSE_429_MS);
+      return limited();
+    }
+    if (status !== 200) return { status };
+    try {
+      return { data: JSON.parse(got.hop.body.toString("utf8")) };
+    } catch {
+      return `${label}: not JSON`;
+    }
+  }
+
+  /** A GitHub repo, issue, PR, file or release list, or why it failed (then the plain fetch runs). */
+  async function github(gh: GithubRoute, deadline: AbortSignal, admitted: Set<string>): Promise<Step | string> {
+    if (gh.kind === "file") {
+      const label = "step 1 GitHub raw file";
+      const got = await get(gh.raw, label, { admitted, robots: true, deadline, site: "githubusercontent.com" });
+      if ("error" in got) return `${label}: ${got.error}`;
+      if (got.hop.status === 429) {
+        gate.pause(got.url.hostname);
+        return `${label}: HTTP 429, githubusercontent.com paused for 10 min, no retry`;
+      }
+      if (got.hop.status !== 200) return `${label}: HTTP ${got.hop.status}`;
+      if (got.hop.body.subarray(0, 8_000).includes(0)) return `${label}: not a text file`;
+      const text = `# ${gh.name}: ${gh.path}\n\n${bodyText(got.hop.body, got.hop.headers["content-type"])}`;
+      return { ok: true, route: "github:file", text, tried: [`${label}: ok, ${text.length.toLocaleString("en-US")} chars`], keep: true };
+    }
+    const label = "step 1 GitHub API";
+    const first = await githubJson(gh.kind === "repo" ? gh.repo : gh.kind === "issue" ? gh.issue : gh.releases, label, deadline, admitted);
+    if (typeof first === "string") return first;
+    if (!("data" in first)) return `${label}: HTTP ${first.status}`;
+    // The README, release and comments are extras: a repo or issue without them still reads.
+    const notes: string[] = [];
+    const extra = async (api: URL, what: string) => {
+      const got = await githubJson(api, `${label} (${what})`, deadline, admitted);
+      if (typeof got === "string") notes.push(got);
+      return typeof got === "object" && "data" in got ? got.data : null;
+    };
+    // Checked before the extras, so an answer of the wrong shape spends no more of the hourly limit.
+    let text = gh.kind === "repo" ? githubRepoText(first.data, null, null) : gh.kind === "issue" ? githubIssueText(first.data, []) : githubReleasesText(gh.name, first.data);
+    if (!text) return `${label}: not a GitHub ${gh.kind}`;
+    if (gh.kind === "repo") {
+      const [readme, release] = await Promise.all([extra(gh.readme, "README"), extra(gh.release, "latest release")]);
+      text = githubRepoText(first.data, readme, release) ?? text;
+    } else if (gh.kind === "issue" && ((first.data as { comments?: unknown }).comments as number) > 0) {
+      text = githubIssueText(first.data, await extra(gh.comments, "comments")) ?? text;
+    }
+    return { ok: true, route: `github:${gh.kind}`, text, tried: [`${label}: ok, ${text.length.toLocaleString("en-US")} chars`, ...notes], keep: true };
+  }
+
+  /** An arXiv paper: the HTML full text, else the abstract page or PDF the link named, else the other one. */
+  async function arxiv(ax: ArxivRoute, deadline: AbortSignal): Promise<Step> {
+    // However many of these requests run, one read spends one unit of arxiv.org's budget.
+    const admitted = new Set<string>();
+    const tried: string[] = [];
+    let last: Step = { ok: false, route: "arxiv", text: "", tried: [] };
+    for (const [kind, url] of ax.reads) {
+      last = await fetchPage(url, deadline, admitted, `step 1 arXiv ${kind}`);
+      tried.push(...last.tried);
+      if (last.ok) {
+        const text = kind === "abstract" ? `${last.text}\n\n[No HTML full text found. The PDF: ${ax.pdf.href}]` : last.text;
+        return { ...last, route: `arxiv:${kind.toLowerCase()}`, text, tried };
+      }
+      if (last.searchOnly || deadline.aborted) break;
+    }
+    return { ...last, tried };
+  }
+
+  async function fetchPage(url: URL, deadline: AbortSignal, admitted?: Set<string>, label = "step 2 fetch"): Promise<Step> {
     const got = await get(url, label, { admitted, robots: true, deadline });
     if ("error" in got) return { ok: false, route: "fetch", text: "", tried: [`${label}: ${got.error}`], final: got.final, searchOnly: got.searchOnly };
     const { hop, url: landed } = got;
@@ -361,14 +442,17 @@ export function createWebReader(deps: WebReaderDeps = {}) {
   async function ladder(url: URL): Promise<Step> {
     const deadline = AbortSignal.timeout(deadlineMs);
     const hn = hnRoute(url, now());
-    if (hn) {
-      // A failed hn.algolia.com search falls back to the same site, which this read has already paid for.
+    const gh = hn ? null : githubRoute(url);
+    if (hn || gh) {
+      // A failed API read falls back to the same site (api.github.com is github.com's), which this read has already paid for.
       const admitted = new Set<string>();
-      const read = await hackerNews(hn, deadline, admitted);
+      const read = hn ? await hackerNews(hn, deadline, admitted) : await github(gh!, deadline, admitted);
       if (typeof read !== "string") return read;
       const page = await fetchPage(url, deadline, admitted);
       return { ...page, tried: [read, ...page.tried] };
     }
+    const ax = arxivRoute(url);
+    if (ax) return arxiv(ax, deadline);
     const id = youtubeId(url);
     if (!id) return fetchPage(url, deadline);
     const video = await youtube(id, deadline);

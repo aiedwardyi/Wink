@@ -1,7 +1,10 @@
 // One wording for web_read across the proxy, the harness route and the bot rules.
 export const WEB_READ_TOOL_NAME = "web_read";
 export const WEB_READ_ROUTE = "/api/internal/web-read";
+/** What web_read reads, in the bot rule and the tool description, so every bot knows it can. */
+export const WEB_READ_KINDS = "any public page, PDF, YouTube transcript, Hacker News thread, GitHub repo, issue, PR, file or release, and arXiv paper";
 export const WEB_READ_RULE =
+  ` web_read reads ${WEB_READ_KINDS}. For factual, current or source-backed questions, search, then open the top 2-3 results with your own fetch tool or web_read and answer from those pages, naming them; plain chat and answers already in context need no reading.` +
   " Never tell the user a web page is blocked or unreadable until web_read returns status blocked with no next step; then list what it tried.";
 export const WEB_READ_OWN_TOOL =
   "Not final. Open this URL with your own web tool now (fetch, browse or search), not a reader or mirror site. If that fails too, call web_read again with own_tool_failed: true.";
