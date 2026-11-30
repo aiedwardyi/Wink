@@ -13,6 +13,7 @@ const user = (id: string): Message => ({ id, role: "user", kind: "text", text: "
 const bot = (id: string, text: string): Message => ({ id, role: "bot", kind: "text", text, at: 2 });
 const deck = bot("b1", "Done: [launch-deck.pdf](C:\\work\\launch-deck.pdf)");
 const page = bot("b2", "Live: [sync-flow.html](C:\\work\\sync-flow.html)");
+const memo = bot("b7", "Memo: [memo.pdf](C:\\work\\memo.pdf)");
 
 function walk(steps: Array<{ thread?: string; messages: Message[]; closed?: boolean }>) {
   let state: AutoShow = { seen: null };
@@ -53,7 +54,7 @@ it("reads link paths the way the chat renders them", () => {
 
 it("opens on its own only for a file handed over while the chat is open", () => {
   const before = [user("u1"), deck];
-  expect(walk([{ messages: before }, { messages: [...before, page] }])).toEqual([null, "C:\\work\\sync-flow.html"]);
+  expect(walk([{ messages: before }, { messages: [...before, memo] }])).toEqual([null, "C:\\work\\memo.pdf"]);
 });
 
 it("never opens for files that were there when the chat was opened", () => {
@@ -71,18 +72,33 @@ it("does not open again after a close in the same turn, and does on the next tur
     { messages: turn },
     { messages: [...turn, deck] },
     { messages: [...turn, deck], closed: true },
-    { messages: [...turn, deck, page] },
-    { messages: [...turn, deck, page, user("u2"), bot("b4", "[again.html](C:\\work\\again.html)")] },
-  ])).toEqual([null, "C:\\work\\launch-deck.pdf", null, null, "C:\\work\\again.html"]);
+    { messages: [...turn, deck, memo] },
+    { messages: [...turn, deck, memo, user("u2"), bot("b4", "[again.pdf](C:\\work\\again.pdf)")] },
+  ])).toEqual([null, "C:\\work\\launch-deck.pdf", null, null, "C:\\work\\again.pdf"]);
 });
 
-it("never opens a picture on its own, and opens the page or PDF handed over with one", () => {
+it("never opens a picture on its own, and opens the PDF handed over with one", () => {
   const turn = [user("u1")];
   const dog = bot("b5", "Here: [dog.png](C:\\work\\dog.png)");
   const both = bot("b6", "[deck.pdf](C:\\work\\deck.pdf) and [dog.jpg](C:\\work\\dog.jpg)");
   expect(walk([{ messages: turn }, { messages: [...turn, dog] }, { messages: [...turn, dog, both] }])).toEqual([null, null, "C:\\work\\deck.pdf"]);
-  expect(walk([{ messages: turn }, { messages: [...turn, page, dog] }])).toEqual([null, "C:\\work\\sync-flow.html"]);
-  expect(walk([{ messages: turn }, { messages: [...turn, page] }, { messages: [...turn, page, dog] }])).toEqual([null, "C:\\work\\sync-flow.html", null]);
+  expect(walk([{ messages: turn }, { messages: [...turn, memo, dog] }])).toEqual([null, "C:\\work\\memo.pdf"]);
+  expect(walk([{ messages: turn }, { messages: [...turn, memo] }, { messages: [...turn, memo, dog] }])).toEqual([null, "C:\\work\\memo.pdf", null]);
+});
+
+it("never opens a page on its own, only on a click", () => {
+  const turn = [user("u1")];
+  const again = bot("b3", "[again.html](C:\\work\\again.html) and [old.htm](C:\\work\\old.htm)");
+  expect(walk([{ messages: turn }, { messages: [...turn, page] }, { messages: [...turn, page, again] }])).toEqual([null, null, null]);
+});
+
+it("opens the PDF when one reply carries a page link and a PDF link", () => {
+  const turn = [user("u1")];
+  const both = bot("b3", "[deck.pdf](C:\\work\\deck.pdf) and [flow.html](C:\\work\\flow.html)");
+  const flipped = bot("b4", "[flow.html](C:\\work\\flow.html) and [deck.pdf](C:\\work\\deck.pdf)");
+  expect(walk([{ messages: turn }, { messages: [...turn, both] }])).toEqual([null, "C:\\work\\deck.pdf"]);
+  expect(walk([{ messages: turn }, { messages: [...turn, flipped] }])).toEqual([null, "C:\\work\\deck.pdf"]);
+  expect(walk([{ messages: turn }, { messages: [...turn, deck, page] }])).toEqual([null, "C:\\work\\launch-deck.pdf"]);
 });
 
 let host: HTMLElement;
@@ -117,20 +133,27 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); act(() => closeShow()); localStorage.clear(); vi.unstubAllGlobals(); });
 
+it("leaves the pane shut for a new page", async () => {
+  await render("t1", [user("u1")]);
+  await render("t1", [user("u1"), page]);
+  expect(shown).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("opens a new file in the open chat, and stays shut after the user closes it this turn", async () => {
   const turn = [user("u1")];
   await render("t1", turn);
   await render("t1", [...turn, deck]);
   expect(shown).toEqual({ threadId: "t1", path: "C:\\work\\launch-deck.pdf", kind: "pdf" });
   await act(async () => closeShow());
-  await render("t1", [...turn, deck, page]);
+  await render("t1", [...turn, deck, memo]);
   expect(shown).toBeNull();
 });
 
-it("stays shut for a new page this PC cannot serve", async () => {
+it("stays shut for a new PDF this PC cannot serve", async () => {
   served = 404;
   await render("t1", [user("u1")]);
-  await render("t1", [user("u1"), page]);
+  await render("t1", [user("u1"), deck]);
   expect(shown).toBeNull();
 });
 
@@ -143,7 +166,7 @@ function heldProbes() {
 it("drops a pending probe once the user opens another tab", async () => {
   const replies = heldProbes();
   await render("t1", [user("u1")]);
-  await render("t1", [user("u1"), page]);
+  await render("t1", [user("u1"), memo]);
   await act(async () => showMedia("t1"));
   await act(async () => { for (const reply of replies) reply(); });
   expect([shown, media]).toEqual([null, "t1"]);
@@ -152,8 +175,8 @@ it("drops a pending probe once the user opens another tab", async () => {
 it("never lets an older probe replace a newer file", async () => {
   const replies = heldProbes();
   await render("t1", [user("u1")]);
-  await render("t1", [user("u1"), page]);
-  await render("t1", [user("u1"), page, deck]);
+  await render("t1", [user("u1"), memo]);
+  await render("t1", [user("u1"), memo, deck]);
   await act(async () => { replies[1]!(); });
   await act(async () => { replies[0]!(); });
   expect(shown?.path).toBe("C:\\work\\launch-deck.pdf");
