@@ -651,7 +651,7 @@ export const en = {
   "settings.advanced.title": "Advanced",
 
   "onboarding.welcomeTitle": "Welcome to Wink",
-  "onboarding.welcomeBody": "Give a bot a job. Check in from anywhere.",
+  "onboarding.welcomeBody": "All your AIs in one app.",
   "onboarding.enginesError": "Wink is still getting ready.",
   "onboarding.enginesErrorHint": "Wait a moment, then try again.",
   "onboarding.tryAgain": "Try again",
@@ -2748,7 +2748,7 @@ export const ko = {
   "settings.advanced.title": "고급",
 
   "onboarding.welcomeTitle": "Wink에 오신 것을 환영합니다",
-  "onboarding.welcomeBody": "봇에게 일을 맡기세요. 어디서든 확인하세요.",
+  "onboarding.welcomeBody": "모든 AI를 한 앱에서.",
   "onboarding.enginesError": "Wink를 준비하고 있어요.",
   "onboarding.enginesErrorHint": "잠시 기다린 후 다시 시도해 주세요.",
   "onboarding.tryAgain": "다시 시도",
