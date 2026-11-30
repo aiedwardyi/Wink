@@ -55,7 +55,7 @@ import { trackReplyText, trackStream } from "@/lib/usage-stats";
 import { trackAction } from "@/lib/usage-stats-actions";
 import { holdReload } from "@/lib/reload-hold";
 import { usageBoardFrame, usageBoardReconnected } from "@/lib/usage-board-client";
-import { botDraftId, recoverFailedComposerSend, returnSendsToComposer, takeClosedRoomHold, takeQueuedDraft } from "@/lib/drafts";
+import { botDraftId, confirmUnconfirmedSend, keepUnconfirmedSend, recoverFailedComposerSend, rememberFailedComposerSend, returnSendsToComposer, takeClosedRoomHold, takeQueuedDraft, unconfirmedSends } from "@/lib/drafts";
 import { hapticTick } from "@/lib/phone-swipe";
 import { isShownMessage } from "@/lib/shown-message";
 import { arrivalChatForFrame, arrivalChatForRoutinePatch, noteArrival } from "@/lib/arrival-glow";
@@ -1579,6 +1579,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             action.threadId ?? stateRef.current.bots.find((bot) => bot.id === action.botId)?.threadId;
           const sendId = action.sendId;
           if (!sendId) break;
+          const keep = typeof threadId === "string" ? action.keep : undefined;
+          if (keep) {
+            keepUnconfirmedSend(keep.draftId, {
+              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, after: action.after,
+              sending: { botId: action.botId, actedAt: action.actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId },
+            });
+          }
           const pending: { stop?: Promise<{ removed: boolean; returned: boolean }> } = {};
           postingBotSends.current.set(sendId, pending);
           let retainDraft = false;
@@ -1687,6 +1694,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               action.onError?.();
             })
             .finally(() => {
+              if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
               if (postingBotSends.current.get(sendId) !== pending) return;
               postingBotSends.current.delete(sendId);
               if (!retainDraft) takeQueuedDraft(sendId);
@@ -1937,10 +1945,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             action.threadId ?? stateRef.current.groups.find((group) => group.id === action.groupId)?.threadId;
           const sendId = action.sendId;
           if (!sendId) break;
+          const actedAt = action.actedAt ?? sendClock(stateRef.current.groups.find((group) => group.id === action.groupId)?.messages);
+          const keep = typeof threadId === "string" ? action.keep : undefined;
+          if (keep) {
+            keepUnconfirmedSend(keep.draftId, {
+              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!,
+              sending: { groupId: action.groupId, actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, waited: action.waited },
+            });
+          }
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const sending = api(`/api/groups/${action.groupId}/messages`, {
             method: "POST",
-            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, cardId: action.cardId, actedAt: action.actedAt ?? sendClock(stateRef.current.groups.find((group) => group.id === action.groupId)?.messages), waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, cardId: action.cardId, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
           })
             .then((body) => {
               if (receiptRejectsAcceptedSend(body)) {
@@ -1986,6 +2002,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               showError(roomFileRefusal(error) ?? error);
               action.onError?.();
+            })
+            .finally(() => {
+              if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
             });
           void holdReload(sending);
           break;
@@ -2180,10 +2199,44 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         threadId,
         actedAt: at,
         waited: true,
+        keep: { draftId, text },
         onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, attachments }),
       });
     }
   }, [dispatch, state.hydrated, state.groups, state.acceptedSends]);
+
+  // A send the last page lost before the PC answered goes again once, with its own sendId:
+  // the server matches a copy that did arrive instead of starting it twice.
+  const unconfirmedResent = useRef(false);
+  useEffect(() => {
+    if (!state.hydrated || unconfirmedResent.current) return;
+    unconfirmedResent.current = true;
+    const fresh = stateRef.current;
+    for (const { draftId, send } of unconfirmedSends()) {
+      const { sending, sendId, text, requestText, replyToId, threadId, after } = send;
+      const owner = sending.groupId
+        ? fresh.groups.find((group) => group.id === sending.groupId)
+        : fresh.bots.find((bot) => bot.id === sending.botId);
+      const shown = owner?.threadId === threadId ? owner.messages : undefined;
+      if (shown?.some((message) => message.sendId === sendId)) {
+        confirmUnconfirmedSend(draftId, sendId);
+        continue;
+      }
+      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after });
+      if (!owner) {
+        confirmUnconfirmedSend(draftId, sendId);
+        putBack();
+        continue;
+      }
+      const keep = { draftId, text };
+      const stamps = { actedAt: sending.actedAt, sendSeq: sending.sendSeq, sentAfterId: sending.sentAfterId };
+      if (sending.groupId) {
+        dispatch({ type: "sendGroup", groupId: sending.groupId, text: requestText, sendId, replyToId, threadId, waited: sending.waited, ...stamps, keep, onError: putBack });
+      } else {
+        dispatch({ type: "send", botId: sending.botId!, text: requestText, sendId, replyToId, threadId, after, ...stamps, keep, onError: putBack });
+      }
+    }
+  }, [dispatch, state.hydrated]);
 
   // ── initial load + SSE fold ──────────────────────────────────────────
   useEffect(() => {

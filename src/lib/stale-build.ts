@@ -27,6 +27,29 @@ export function reloadOnce(store = sessionStore(), reload = () => location.reloa
   return true;
 }
 
+/** reloadOnce after a send or upload in flight settles, as the update reload waits; `refused` runs when it will not reload.
+ * Returns a stop for a caller that no longer wants the reload. */
+export function reloadOnceWhenSettled(
+  refused: () => void,
+  held = reloadHeld,
+  onReleased = onHoldReleased,
+  reload: () => boolean = () => reloadOnce(),
+): () => void {
+  const go = () => {
+    if (!reload()) refused();
+  };
+  if (!held()) {
+    go();
+    return () => {};
+  }
+  const stop = onReleased(() => {
+    if (held()) return;
+    stop();
+    go();
+  });
+  return stop;
+}
+
 export const LazyFallback = createContext<ReactNode>(null);
 
 /** A lazy view whose failed chunk reloads the page once; a second failure reaches the view's boundary. */
@@ -44,12 +67,16 @@ export function lazyView<T extends ComponentType<any>>(load: () => Promise<{ def
     useEffect(() => {
       if (Shown) return;
       let live = true;
+      let stopWaiting = () => {};
       keep().then(
         (module) => live && setShown(() => module.default),
-        (error: Error) => live && !reloadOnce() && setFailed(error),
+        (error: Error) => {
+          if (live) stopWaiting = reloadOnceWhenSettled(() => live && setFailed(error));
+        },
       );
       return () => {
         live = false;
+        stopWaiting();
       };
     }, []);
     if (failed) throw failed;

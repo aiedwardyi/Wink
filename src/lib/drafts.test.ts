@@ -42,6 +42,20 @@ it("drops a row from storage on retry or dismiss", async () => {
   expect((await page()).failedComposerSends("bot:b1:t1")).toEqual([]);
 });
 
+it("keeps a send waiting on the PC out of the failed rows, across their writes, until confirmed", async () => {
+  const before = await page();
+  before.keepUnconfirmedSend("bot:b1:t1", { sendId: "send-9", text: "hi", requestText: "hi", threadId: "t1", sending: { botId: "b1" } });
+  expect(before.failedComposerSends("bot:b1:t1")).toEqual([]);
+  before.recoverFailedComposerSend(sent(before));
+  const [failed] = before.failedComposerSends("bot:b1:t1");
+  before.forgetFailedComposerSend("bot:b1:t1", failed.id);
+  const after = await page();
+  expect(after.failedComposerSends("bot:b1:t1")).toEqual([]);
+  expect(after.unconfirmedSends()).toMatchObject([{ draftId: "bot:b1:t1", send: { sendId: "send-9", sending: { botId: "b1" } } }]);
+  after.confirmUnconfirmedSend("bot:b1:t1", "send-9");
+  expect((await page()).unconfirmedSends()).toEqual([]);
+});
+
 it("keeps sending when storage throws", async () => {
   const boom = () => {
     throw new Error("blocked");

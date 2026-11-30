@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { STALE_RELOAD_KEY, STALE_RELOAD_WINDOW_MS } from "../../shared/stale-reload";
 import { holdReload, reloadHeld } from "./reload-hold";
-import { reloadOnce, uiEntry, watchUiBuild, type UiBuildPage } from "./stale-build";
+import { reloadOnce, reloadOnceWhenSettled, uiEntry, watchUiBuild, type UiBuildPage } from "./stale-build";
 
 const BUILT = (entry: string) =>
   `<!doctype html>\r\n<html><head>\r\n<script>var font = "/fonts/x.woff2";</script>\r\n<script type="module" crossorigin src="/assets/${entry}"></script>\r\n<link rel="stylesheet" crossorigin href="/assets/index-DuTTcLL8.css">\r\n</head><body><div id="root"></div></body></html>`;
@@ -67,6 +67,41 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
+
+describe("reloadOnceWhenSettled", () => {
+  it("waits for a send in flight before a lazy view's reload", async () => {
+    let finish!: () => void;
+    const sending = holdReload(new Promise<void>((resolve) => (finish = resolve)));
+    const reload = vi.fn(() => true);
+    try {
+      reloadOnceWhenSettled(vi.fn(), reloadHeld, undefined, reload);
+      expect(reload).not.toHaveBeenCalled();
+    } finally {
+      finish();
+      await sending;
+    }
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("reloads at once with nothing in flight, and reports a refused reload", () => {
+    const refused = vi.fn();
+    reloadOnceWhenSettled(refused, () => false, undefined, () => false);
+    expect(refused).toHaveBeenCalledOnce();
+  });
+
+  it("never reloads after its stop", async () => {
+    let finish!: () => void;
+    const sending = holdReload(new Promise<void>((resolve) => (finish = resolve)));
+    const reload = vi.fn(() => true);
+    try {
+      reloadOnceWhenSettled(vi.fn(), reloadHeld, undefined, reload)();
+    } finally {
+      finish();
+      await sending;
+    }
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
 
 describe("holdReload", () => {
   it("holds until every piece of work resolves or rejects", async () => {
