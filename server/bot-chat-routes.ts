@@ -52,7 +52,8 @@ type BotChatRouteDeps = {
   threadSyncGate: ReturnType<typeof createThreadSyncV2Gate>;
   registry: ProviderRegistry;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
-  firstTurnLaunch?: (bot: BotRecord, instance: ProviderInstance) => PrepareFocus["fresh"] | null;
+  prepareLaunch?: (bot: BotRecord, instance: ProviderInstance) => Pick<PrepareFocus, "fresh" | "resume"> | null;
+  afterStartup?: () => Promise<void>;
   store: Store;
   clientMessage: (message: Message) => Message;
   sendSequencer: SendSequencer;
@@ -98,6 +99,14 @@ type QuickRouting = { ask: QuickAsk; accountReady: (bot: BotRecord, threadId: st
 
 export function createBotChatRoutes(deps: BotChatRouteDeps) {
   const instanceForBot = deps.instanceForBot ?? ((bot: BotRecord) => deps.registry.get(bot.modelSelection.instanceId));
+  const prewarmBot = (bot: BotRecord, instance: ProviderInstance) => {
+    const { model, effort } = bot.modelSelection;
+    const launch = deps.prepareLaunch?.(bot, instance) ?? undefined;
+    const focus = { threadId: bot.threadId, model, effort, approval: bot.autoApprove ? "auto" as const : "ask" as const, ...launch };
+    const prepare = async () => instance.prepare?.(undefined, focus);
+    // a stored session waits out the after-paint jobs, so its spawn never lands on paint or the first keystroke
+    void (launch?.resume && deps.afterStartup ? deps.afterStartup().then(prepare) : prepare()).catch(() => {});
+  };
   const {
     cfg,
     threadSyncGate,
@@ -596,6 +605,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const outcome = await answerRequest(bot.threadId, instanceForBot(bot)?.instanceId ?? "", String(body.requestId), behavior, body.message, { id: bot.id, name: bot.name });
       return json(res, 200, { ok: true, outcome });
     },
+    prewarmBot,
     prewarm: async (res: ServerResponse, m: RegExpMatchArray) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
@@ -604,9 +614,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (typeof instance.prepare !== "function") {
         return json(res, 200, { ok: true, prepared: false, reason: "driver has no prepare" });
       }
-      const { model, effort } = bot.modelSelection;
-      const fresh = deps.firstTurnLaunch?.(bot, instance) ?? undefined;
-      void instance.prepare(undefined, { threadId: bot.threadId, model, effort, approval: bot.autoApprove ? "auto" : "ask", fresh }).catch(() => {});
+      prewarmBot(bot, instance);
       return json(res, 200, { ok: true, prepared: true });
     },
     interrupt: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
