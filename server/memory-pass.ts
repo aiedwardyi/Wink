@@ -118,6 +118,17 @@ export interface MemoryPass {
 
 type NoteInstance = Pick<ProviderInstance, "driverKind" | "enabled" | "generateText" | "textModel"> & { instanceId?: string };
 export type NoteLimits = { limits: RateLimitsMap; save(): void; signedOut?: Set<string> };
+export type NoteOut = { why: "usage"; until: number | null } | { why: "signed-out" };
+
+/** Why the helper on this instance cannot run now, or null when it can. */
+export function noteOut(id: string | undefined, textModel: string | undefined, usage?: NoteLimits, now = Date.now()): NoteOut | null {
+  const report = id && usage ? usage.limits.get(id) : undefined;
+  // a window spent in one pool while the helper's own pool still has room: the helper's own rejection decides
+  const spent = report?.windows?.filter((w) => (!w.otherPoolLeft || (textModel ?? AGY_TEXT_MODEL) !== AGY_TEXT_MODEL) && exhaustedWindow([w], now)) ?? [];
+  const held = report?.noteLimit?.resetsAt ?? 0;
+  if (spent.length || held > now) return { why: "usage", until: Math.max(...spent.map((w) => w.resetsAt ?? 0), held > now ? held : 0) || null };
+  return id && usage?.signedOut?.has(id) ? { why: "signed-out" } : null;
+}
 
 export function noteGenerator(
   instances: readonly NoteInstance[],
@@ -129,11 +140,7 @@ export function noteGenerator(
     : instances.find((instance) => (!account || instance.instanceId === account.instanceId) && instance.driverKind === "claudeAgent" && instance.enabled && instance.generateText);
   if (!helper?.enabled || !helper.generateText) return null;
   const id = helper.instanceId;
-  const report = id && usage ? usage.limits.get(id) : undefined;
-  const now = Date.now();
-  // a window spent in one pool while the helper's own pool still has room: the helper's own rejection decides
-  if (exhaustedWindow(report?.windows?.filter((w) => !w.otherPoolLeft || (helper.textModel ?? AGY_TEXT_MODEL) !== AGY_TEXT_MODEL), now) || (report?.noteLimit?.resetsAt ?? 0) > now) return null;
-  if (id && usage?.signedOut?.has(id)) return null;
+  if (noteOut(id, helper.textModel, usage)) return null;
   const generate: NoteGenerator = async (prompt, signal, onUsage) => {
     try {
       return await helper.generateText!(prompt, { signal, timeoutMs: PASS_TIMEOUT_MS, ephemeral: true, lean: true, ...(onUsage ? { onUsage } : {}) });
@@ -1025,11 +1032,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         // a locked file must hold the batch, never be rewritten from the header
         const current = existsSync(path) ? readFileSync(path, "utf8") : "";
         const { rows, dates, close } = liveRows(current);
-        // a row in its words noted before its day is an older copy when every row below is older too, or, if it went under an older copy, a row below falls between the two days, so a hand-edited date alone never hides it
+        // a row in its words noted before its day is an older copy when every row below is older too, or, if it went under an older copy, a row below falls between the two days or no more rows in its words are left than it went under, so a hand-edited date alone never hides it
         const older = (index: number, date: string, copy?: number) => {
           const noted = dates[index]!;
           const below = dates.slice(index + 1).filter(Boolean);
-          return Boolean(noted) && noted < date && (below.every((day) => day < date) || (copy !== 0 && below.some((day) => day > noted && day < date)));
+          return Boolean(noted) && noted < date && (below.every((day) => day < date) || (copy !== 0 && (below.some((day) => day > noted && day < date) || rows.filter((row) => row === rows[index]).length <= (copy ?? 0))));
         };
         // recall keeps a label's newest-dated rows, so a row it hides is there only when a copy as new as its write was outdated by a later row
         const modified = current ? day(statSync(path).mtimeMs) : stamp;

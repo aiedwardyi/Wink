@@ -7,7 +7,7 @@ import { useI18n } from "@/lib/i18n";
 import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
 import { NOTE_STATUS_KEY, noteText } from "@/lib/pane-note";
 import { lateReportText } from "@/lib/late-report";
-import { isPhone, PHONE_QUERY } from "@/lib/phone-swipe";
+import { isPhone, PHONE_QUERY, PHONE_SHEET_MAX } from "@/lib/phone-swipe";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
@@ -279,6 +279,7 @@ function WorkerList({ title, runs, livePanes, onClose, onOpenTerminalPane, onOpe
         aria-modal
         aria-labelledby={titleId}
         data-worker-list
+        style={{ maxWidth: PHONE_SHEET_MAX }}
         className="animate-pop-in flex max-h-[80dvh] w-full touch-[pan-up_pinch-zoom] flex-col rounded-t-[24px] border border-hairline/50 bg-panel px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 shadow-2xl shadow-black/50"
       >
         <div aria-hidden className="mx-auto -mt-2 mb-1 h-1 w-9 shrink-0 rounded-full bg-ink-secondary/40" />

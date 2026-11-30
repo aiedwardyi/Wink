@@ -58,6 +58,8 @@ export interface SecretRequestCardData {
   requestKey: string;
   /** Custom keys only: the site the saved key is locked to. */
   service?: import("../../shared/credential-request").CustomService;
+  /** Asks for a new key in place of a saved one. */
+  replace?: boolean;
   provided?: boolean;
   dismissed?: boolean;
   resumed?: boolean;
@@ -392,7 +394,7 @@ export type UsageOrderStatus = { orders: Record<string, string[]>; seed?: "brows
 /** GET /api/config - configured flags only; secrets are never echoed. */
 export interface ConfigStatus {
   xai?: { configured: boolean };
-  gemini?: { configured: boolean; introSeen?: boolean };
+  gemini?: { configured: boolean; introSeen?: boolean; chatAuth?: "login" | "key" };
   liveCall?: { voice: LiveVoice; answer?: CallAnswer };
   openaiCompat?: { configured: boolean };
   composio: { configured: boolean; mode?: "managed" | "self-hosted" | "unavailable" };
@@ -410,7 +412,7 @@ export interface ConfigStatus {
   imageGen?: { configured: boolean };
   anthropic?: { configured: boolean };
   vertex?: { configured: boolean };
-  customKeys?: { host: string; name: string }[];
+  customKeys?: { host: string; name: string; header: string; prefix: string }[];
   /** who's using the app - collected in onboarding, shown in the sidebar */
   profile?: { name: string; email: string; avatarUrl?: string; googlePhoto?: boolean };
   /** Opt-in flags. Absent means off, except memoryNotes. */
@@ -606,6 +608,12 @@ export type BotAnnouncement = Omit<Bot, "messages"> & { messages?: Message[] };
 
 export type MemoryTarget = { line: string } | { cleanup: true };
 
+/** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
+export interface KeptSend {
+  draftId: string;
+  text: string;
+}
+
 export type Action =
   | {
       type: "hydrate";
@@ -647,6 +655,7 @@ export type Action =
       threadId?: string;
       /** The question card this line answers: its asker replies, not the room's default. */
       cardId?: string;
+      keep?: KeptSend;
       onError?: () => void;
     }
   | {
@@ -675,6 +684,7 @@ export type Action =
       actedAt?: number;
       sendSeq?: number;
       sentAfterId?: string | null;
+      keep?: KeptSend;
       onError?: () => void;
       /** The send will never run though nothing threw: Stop took it back (stopped), or its turn could not start. */
       onRejected?: (stopped: boolean) => void;

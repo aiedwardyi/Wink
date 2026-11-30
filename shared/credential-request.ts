@@ -14,7 +14,7 @@ export const CREDENTIAL_TARGETS = {
     label: "Gemini API Key",
     description: "Lets bots call the Gemini API with call_api.",
     placeholder: "Paste your Gemini API key",
-    helpUrl: "https://aistudio.google.com/apikey",
+    helpUrl: "https://aistudio.google.com/api-keys",
   },
   boxToken: {
     label: "Box API Key",

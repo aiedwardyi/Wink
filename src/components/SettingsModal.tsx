@@ -29,7 +29,7 @@ import { isTransientUpdateError } from "../../shared/update-error.mjs";
 import { PhoneLinkSettings } from "./PhoneLinkSettings";
 import { PhoneNotificationSettings } from "./PhoneNotificationSettings";
 import { loadSidebarSide, saveSidebarSide, type SidebarSide } from "@/lib/sidebar-preferences";
-import { isPhone, saveVibration, vibrationEnabled } from "@/lib/phone-swipe";
+import { isPhone, PHONE_SHEET_MAX, saveVibration, vibrationEnabled } from "@/lib/phone-swipe";
 import { saveRainbowBox, useRainbowBox, type RainbowBox } from "@/lib/rainbow-box";
 import { saveTerminalPopups, useTerminalPopups } from "@/lib/terminal-popups";
 import { saveReplyStyle, useReplyStyle, type ReplyStyle } from "@/lib/reply-style";
@@ -548,6 +548,7 @@ export function SettingsModal({
           phone && section === "account" ? "h-auto" : "h-[560px]",
           fill && "h-full rounded-none border-0",
         )}
+        style={phone && !fill ? { maxWidth: PHONE_SHEET_MAX } : undefined}
       >
         {phone && (
           <div data-settings-underlay className={cn("flex min-h-0 min-w-0 flex-1 flex-col", page && "absolute inset-0")}>

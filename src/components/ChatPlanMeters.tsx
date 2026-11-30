@@ -44,7 +44,7 @@ export function meterTarget(board: UsageBoard | null, instances: InstanceInfo[],
 }
 
 // An account the bar names a state for instead of its last reading.
-const offKey = (target: MeterTarget | null | undefined) => target?.account.signIn === "signed-out" ? "usage.chat.signedOut"
+const offKey = (target: MeterTarget | null | undefined, keyMode = false) => target?.account.signIn === "signed-out" ? keyMode ? "usage.chat.needsKey" : "usage.chat.signedOut"
   : target?.account.signIn === "payment-due" ? "usage.chat.paymentDue" : null;
 
 const liveWindows = (windows: UsageBoardWindow[], now: number) => windows.filter((window) => !windowExpired(window.resetsAt, now));
@@ -106,19 +106,20 @@ function BoardMeter({ windows, instanceId, identity = instanceId, hidden, now, o
   const board = useUsageBoard();
   const target = meterTarget(board.board, state.instances, instanceId);
   const at = now ?? Date.now();
+  const keyMode = target?.engine.engine === "gemini" && state.config?.gemini?.chatAuth === "key";
   if (meterWindows(target, windows, at).length === 0 && !offKey(target)) return null;
-  return <MeterLine windows={windows} now={now} onOpen={onOpenUsage} identity={identity} hidden={hidden} target={target} board={board} />;
+  return <MeterLine windows={windows} now={now} onOpen={onOpenUsage} identity={identity} hidden={hidden} target={target} board={board} keyMode={keyMode} />;
 }
 
-function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board }: {
+function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board, keyMode }: {
   windows: RateLimitWindow[] | undefined; now?: number; onOpen: () => void; identity?: string; hidden?: boolean;
-  target?: MeterTarget | null; board?: ReturnType<typeof useUsageBoard>;
+  target?: MeterTarget | null; board?: ReturnType<typeof useUsageBoard>; keyMode?: boolean;
 }) {
   const { t } = useI18n();
   const tick = useVisibleClock();
   const clock = now ?? tick;
   const button = useRef<HTMLButtonElement>(null);
-  const off = offKey(target);
+  const off = offKey(target, keyMode);
   const shown = meterWindows(target ?? null, windows, clock);
   const quick = Boolean(!hidden && target && board?.board && (shown.length > 0 || off));
   const [open, setOpen] = useQuickToggle(quick, identity);

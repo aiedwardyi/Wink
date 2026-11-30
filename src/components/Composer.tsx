@@ -723,6 +723,7 @@ export function Composer({
         threadId: entry.draft.threadId,
         actedAt: entry.at,
         waited: true,
+        keep: { draftId: entry.draft.draftId, text: entry.draft.text },
         onError: () => restoreDraft(entry.draft),
       });
     } : undefined,
@@ -811,6 +812,7 @@ export function Composer({
       replyToId: failed.replyToId,
       threadId: failed.threadId,
       after: failed.after,
+      keep: { draftId, text: failed.text },
       onError: () => {
         rememberFailedComposerSend(draftId, {
           sendId: failed.sendId,
@@ -891,6 +893,7 @@ export function Composer({
         sendId: sentDraft.sendId,
         replyToId: replyTo?.id,
         threadId,
+        keep: { draftId, text: liveText },
         onError: () => restoreDraft(sentDraft),
       });
     } else if (bot) {
@@ -903,6 +906,7 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         after,
+        keep: { draftId, text: liveText },
         onError: () => restoreDraft(sentDraft),
       });
     }
@@ -998,6 +1002,7 @@ export function Composer({
       threadId: next.draft.threadId,
       actedAt: next.at,
       waited: true,
+      keep: { draftId: next.draft.draftId, text: next.draft.text },
       onError: () => {
         restoreDraft(next.draft);
         if (!mountedRef.current) return;

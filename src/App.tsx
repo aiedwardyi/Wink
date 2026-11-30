@@ -246,7 +246,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // A layout effect: a reopened view is still mounted, and its passive effect starts the read.
   const seenFocus = useRef(botPaneFocus);
   useLayoutEffect(() => {
-    if (terminalOpen && !window.ogb?.terminal && !webTerminal) noteTerminalOpened(botPaneFocus === seenFocus.current ? undefined : botPaneFocus?.sessionId);
+    if (terminalOpen && !webTerminal) noteTerminalOpened(botPaneFocus === seenFocus.current ? undefined : botPaneFocus?.sessionId);
   }, [terminalOpen, botId]);
   useEffect(() => {
     seenFocus.current = botPaneFocus;

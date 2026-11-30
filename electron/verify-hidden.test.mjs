@@ -164,6 +164,15 @@ it("reports a short label wrapped onto two lines at its box", async () => {
   expect(result.issues.filter(row => row.rule === "label wraps")).toEqual(expect.arrayContaining([expect.objectContaining({ checker: "FIT", where: "button#out", measured: '"Sign Out" on 2 lines; keep the label on one line', box: [283, 233, 48, 44] })]));
 });
 
+it("counts problems past the 40-row cap with the server's problem rule", async () => {
+  f.values.set("copy", { texts: [{ where: "p#unfinished", text: "undefined NaN", box: [1, 2, 30, 40], scrollY: 0 }] });
+  f.values.set("wraps", { rows: Array.from({ length: 45 }, (_, i) => ({ where: `button#b${i}`, text: "Sign Out", length: 8, words: 2, lines: 2, control: true, split: "", box: [283, 233 + i, 48, 44], scrollY: 0 })) });
+  const result = await runHiddenVerify(input()).done;
+  expect(result.issues).toHaveLength(40);
+  expect(result.issueTotal).toBeGreaterThanOrEqual(47);
+  expect(result.problemTotal).toBe(2);
+});
+
 it("tallies done and planned per checker and tile on the existing progress calls", async () => {
   f.values.set("copy", { texts: [{ where: "p#unfinished", text: "undefined NaN", box: [1, 2, 30, 40], scrollY: 0 }] });
   const i = input(), result = await runHiddenVerify(i).done;

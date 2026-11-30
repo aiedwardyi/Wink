@@ -1,14 +1,16 @@
 // Dreaming's two judges: one prompt that models of two makers both read, the flags they agree on, and the code gates a flag still passes before its line moves.
 import { z } from "zod";
 
-import type { NoteGenerator } from "./memory-pass.ts";
+import type { NoteGenerator, NoteOut } from "./memory-pass.ts";
 import { loadWindow, negates, noteLines, planTidy, replaces, tokens, twinKey, type Move, type NoteLine } from "./memory-sleep.ts";
 import { hiddenFromRecall } from "./recall-row.ts";
 
 export const DREAM_MOVES_MAX = 20;
 export const DREAM_GEMINI = "gemini-4-hydrogen-low";
-/** Claude's helper (Haiku 5.5 low) and Gemini 4 Hydrogen low; null while that engine cannot run here. */
-export type DreamJudges = { claude: NoteGenerator | null; gemini: NoteGenerator | null };
+/** Why a judge cannot run here: not set up on this PC, its account not ready, out of usage or signed out. */
+export type JudgeOut = NoteOut | { why: "off" | "unavailable" };
+/** Claude's helper (Haiku 5.5 low) and Gemini 4 Hydrogen low; why not, or null, while that engine cannot run here. */
+export type DreamJudges = { claude: NoteGenerator | JudgeOut | null; gemini: NoteGenerator | JudgeOut | null };
 const REFS_MAX = 60;
 
 export type Kind = "repeat" | "replaced" | "expired";

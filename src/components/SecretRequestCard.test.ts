@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CREDENTIAL_TARGETS } from "../../shared/credential-request";
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import type { Message } from "@/state/store";
 
@@ -42,6 +43,20 @@ describe("SecretRequestCard", () => {
     expect(html).toContain("This key will only be sent to api.acme.dev");
     expect(html).toContain("text-[17px]");
     expect(html).not.toContain("Get API key");
+  });
+
+  it("puts the Gemini get-key button and its steps above the field", () => {
+    const html = render({ ...CREDENTIAL_TARGETS.geminiApiKey, target: "geminiApiKey" });
+    const button = html.indexOf('href="https://aistudio.google.com/api-keys"');
+    expect(button).toBeGreaterThan(-1);
+    expect(html.slice(html.lastIndexOf("<a", button), html.indexOf("</a>", button))).toContain("Get your free key");
+    expect(button).toBeLessThan(html.indexOf("data-key-steps"));
+    expect(html.indexOf("data-key-steps")).toBeLessThan(html.indexOf("<input"));
+    expect(html).not.toContain("top right");
+  });
+
+  it("labels Box's docs link How to get one", () => {
+    expect(render({ target: "boxToken", label: "Box", helpUrl: "https://docs.ascii.dev/box/api-keys" })).toContain("How to get one");
   });
 
   it("keeps built-in cards unchanged", () => {

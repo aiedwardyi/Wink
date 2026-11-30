@@ -23,6 +23,7 @@ import { Store } from "../store.ts";
 import { summaryInstance } from "../summary-instance.ts";
 import { AGENTS_IDENTITY, expectAgentsBudget, listAgentsTools } from "../testing/agents-tools.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { GEMINI_KEY_REJECTED } from "../gemini-key-mode.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import { ProviderRegistry } from "../harness/registry.ts";
 import {
@@ -3772,5 +3773,84 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await instance.dispose();
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Antigravity on a Gemini API key", () => {
+  const scratch = () => mkdtempSync(join(tmpdir(), "omb-agy-key-"));
+  const create = (instanceId: string, auth?: "key") => AntigravityDriver.create({
+    instanceId,
+    displayName: undefined,
+    environment: { GEMINI_API_KEY: "fake-gemini-key" },
+    enabled: true,
+    config: { cli: FAKE_CLI, fullAuto: false, ...(auth && { auth }) },
+  });
+
+  beforeEach(() => {
+    chmodSync(FAKE_CLI, 0o755);
+    process.env.GEMINI_API_KEY = "host-key-must-not-leak";
+  });
+
+  afterEach(() => {
+    delete process.env.FAKE_AGY_DUMP;
+    delete process.env.GEMINI_API_KEY;
+  });
+
+  it("hands agy the instance's key only in key mode, and is ready with no Google sign-in", async () => {
+    const dir = scratch();
+    const dump = join(dir, "dump.json");
+    process.env.FAKE_AGY_DUMP = dump;
+    vi.mocked(auth.antigravitySignIn).mockImplementation(() => createSignIn(async () => false));
+    const keyed = await create("agy-key", "key");
+    const login = await create("agy-login");
+    try {
+      expect((await keyed.snapshot()).authenticated).toBe(true);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBe("fake-gemini-key");
+      await keyed.generateText?.("summarize safely");
+      const helper = JSON.parse(readFileSync(dump, "utf8"));
+      expect(helper.env.GEMINI_API_KEY).toBe("fake-gemini-key");
+      expect(helper.argv).toEqual(expect.arrayContaining(["--settings", JSON.stringify({ modelProvider: "gemini" })]));
+      expect(keyed.adapter.capabilities.rateLimits).toBe(false);
+      expect(keyed.models.default).toBe("gemini-4-hydrogen-medium");
+      expect(keyed.models.options.filter((option) => /3\.1-pro|^claude-|^gpt-/.test(option.id))).toEqual([]);
+      expect(login.models.options.map((option) => option.id)).toEqual(expect.arrayContaining(["gemini-3.1-pro-high", "claude-opus-4-6-thinking"]));
+
+      expect((await login.snapshot()).authenticated).toBe(false);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBeUndefined();
+      expect(login.adapter.capabilities.rateLimits).toBe(true);
+    } finally {
+      await keyed.dispose();
+      await login.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("asks for a new key once Google refuses the saved one, and reads signed out", async () => {
+    ensureDirs();
+    process.env.FAKE_AGY_RESULT_ERROR = "INVALID_ARGUMENT (code 400): API key not valid. Please pass a valid API key.";
+    const keyed = await create("agy-refused", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      expect((await keyed.snapshot()).authenticated).toBe(true);
+      await keyed.adapter.sendTurn({ threadId: "t-refused", text: "hi" });
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([
+        expect.objectContaining({ message: GEMINI_KEY_REJECTED, signIn: true }),
+      ]);
+      expect((await keyed.snapshot({ refresh: true })).authenticated).toBe(false);
+    } finally {
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await keyed.dispose();
+    }
+  });
+
+  it("adds modelProvider gemini to a key-mode turn and leaves a login turn as it was", () => {
+    const login = buildAntigravityTurnArgv({ fullAuto: false, cwd: "/work" });
+    expect(login).not.toContain("--settings");
+    expect(buildAntigravityTurnArgv({ fullAuto: false, cwd: "/work", keyMode: true })).toEqual([...login, "--settings", JSON.stringify({ modelProvider: "gemini" })]);
+    const readOnly = buildAntigravityTurnArgv({ readOnly: true, fullAuto: false, cwd: "/work", keyMode: true });
+    expect(readOnly.filter((arg) => arg === "--settings")).toHaveLength(1);
+    expect(JSON.parse(readOnly[readOnly.indexOf("--settings") + 1]!)).toMatchObject({ allowNonWorkspaceAccess: false, modelProvider: "gemini" });
   });
 });

@@ -56,6 +56,7 @@ import { systemLedger } from "./system-ledger.ts";
 import { ANTIGRAVITY_KEYRING, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, signedOutMarkFile } from "./antigravity-auth.ts";
 import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
 import { unrestated } from "../turn-reply.ts";
+import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiKeyRuns, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 
@@ -107,6 +108,8 @@ function isCancelledTool(payload: { state?: string; tool_info?: { output?: strin
 export interface AntigravityConfig {
   cli: string;
   fullAuto: boolean;
+  /** "key": runs on the saved Gemini API key, with no Google sign-in. */
+  auth?: "key";
 }
 
 // model catalog from `agy models` (agy 1.3.5)
@@ -148,12 +151,14 @@ export const STATIC_ANTIGRAVITY_MODELS: ModelCatalog = {
   ],
 };
 
-function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}, keyMode = false): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath(), ...overrides };
   // Antigravity uses its own login, so it is granted no credential at all —
   // not the workspace secrets the desktop shell injects, not another
   // provider's key, in any of its turn, snapshot, or helper children.
-  applyCredentialAllowlist(env);
+  // Key mode grants the one Gemini key, and only the instance's own copy of it.
+  applyCredentialAllowlist(env, keyMode ? [GEMINI_KEY_ENV] : []);
+  if (keyMode && !overrides[GEMINI_KEY_ENV]) delete env[GEMINI_KEY_ENV];
   // agy's detached --bg-updater (15+ min after its last check) opens a visible console on Windows.
   if (process.platform === "win32") env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   return env;
@@ -505,6 +510,7 @@ function decodeConfig(raw: unknown): AntigravityConfig {
     throw new Error(`antigravity: invalid fullAuto ${JSON.stringify(o.fullAuto)}`);
   }
   return {
+    ...(o.auth === "key" && { auth: "key" as const }),
     cli: typeof o.cli === "string" ? o.cli : "agy",
     // Default fullAuto to TRUE: agy's headless print harness invokes tools even
     // for trivial prompts and, with no interactive approval channel, auto-denies
@@ -558,6 +564,7 @@ export interface AntigravityTurnArgvInput {
   readOnly?: boolean;
   /** A read-only turn on someone else's words */
   guestText?: boolean;
+  keyMode?: boolean;
 }
 
 /** Print-mode argv with the prompt on stdin — never on --print. */
@@ -575,11 +582,13 @@ export function buildAntigravityTurnArgv(input: AntigravityTurnArgvInput): strin
   // plan, never agy's default mode: the user's own agy settings can make the default edit and run commands
   // plan reads outside the workspace only with Non-Workspace Access, which the owner may have turned on for themselves
   // and reads the workspace, the host's project, unasked: someone else's words read no file at all
-  if (input.readOnly) args.push("--mode", "plan", "--settings", JSON.stringify({ allowNonWorkspaceAccess: false, ...(input.guestText && { permissions: { deny: ["read_file(*)"] } }) }));
+  const keySettings = input.keyMode ? GEMINI_KEY_SETTINGS : undefined;
+  if (input.readOnly) args.push("--mode", "plan", "--settings", JSON.stringify({ allowNonWorkspaceAccess: false, ...(input.guestText && { permissions: { deny: ["read_file(*)"] } }), ...keySettings }));
   else if (input.fullAuto) args.push("--dangerously-skip-permissions");
   else {
     args.push("--mode", "accept-edits");
   }
+  if (keySettings && !input.readOnly) args.push("--settings", JSON.stringify(keySettings));
   if (input.model) args.push("--model", injectedApiModel(input.model) ?? input.model);
   if (input.resumeCursor) args.push("--conversation", input.resumeCursor);
   return args;
@@ -690,7 +699,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
   async create(input: DriverCreateInput<AntigravityConfig>): Promise<ProviderInstance> {
     const { instanceId, config } = input;
     // Per call, so agy installed after Wink started is on PATH without a restart.
-    const env = () => antigravityEnvironment(input.environment);
+    const keyMode = config.auth === "key";
+    // a new key is a new instance, so a refusal holds only for the key it was about
+    let keyRefused = false;
+    const env = () => antigravityEnvironment(input.environment, keyMode);
     sweepAntigravityMcpLeftover(env());
     const credentials = () => credentialStore(env());
     const signIn = antigravitySignIn(() => credentials().has(), () => readAntigravityLogSignIn(env()));
@@ -700,12 +712,13 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       void retireStandbys("signed out");
     });
     keyringSignOut.attach();
-    let models = STATIC_ANTIGRAVITY_MODELS;
+    const catalog = (models: ModelCatalog): ModelCatalog => keyMode ? { ...models, default: GEMINI_KEY_MODEL, options: models.options.filter((option) => geminiKeyRuns(option.id)) } : models;
+    let models = catalog(STATIC_ANTIGRAVITY_MODELS);
     const refreshModels = async () => {
       try {
         const catalogEnv: Record<string, string | undefined> = env();
         const resolved = await mergeLocalInject(readAntigravityModelCatalog(catalogEnv), catalogEnv);
-        if (resolved.options.length) models = resolved;
+        if (resolved.options.length) models = catalog(resolved);
       } catch {
         // Keep the last usable catalog when settings.json is unreadable.
       }
@@ -805,7 +818,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       };
       // a standby started beside a running turn would load the conversation before that turn's messages
       if (disposed || active.has(threadId) || keyringSignOut.pending || mcpExclusiveWanted()) return finalizeMcp();
-      const args = buildAntigravityTurnArgv({ fullAuto: config.fullAuto, cwd, model: turn.model, resumeCursor: conversation, readOnly: turn.readOnly, guestText: guestText(turn) });
+      const args = buildAntigravityTurnArgv({ fullAuto: config.fullAuto, cwd, model: turn.model, resumeCursor: conversation, readOnly: turn.readOnly, guestText: guestText(turn), keyMode });
       const lease = warmPool.reserve(warmKey(threadId), launchFingerprint(config.cli, args, cwd, childEnv, turn), captured(threadId), "speculative", { evict: true });
       if (lease === "denied" && conversation) refusedStandby.set(threadId, { conversation, turn, cwd, childEnv, epoch: warmPool.generation(warmKey(threadId)) });
       if (typeof lease !== "object" || standbys.has(lease)) return finalizeMcp();
@@ -1020,6 +1033,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         resumeCursor,
         readOnly: turn.readOnly,
         guestText: guestText(turn),
+        keyMode,
       });
       // a computer turn's mount carries its box token, so it never runs on or leaves a standby
       const ordinary = computer === null;
@@ -1346,7 +1360,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             }
             if (ordinary && payload.status === "SUCCESS" && realResponse && !interrupted) next = conversation;
             if (agyResultError && !recoveredTransient) {
-              if (isAgyAccountError(agyError)) {
+              if (keyMode && !AGY_MODEL_DENIED.test(agyError) && (isGeminiKeyRefusal(agyError) || isAgyAccountError(agyError))) {
+                keyRefused = true;
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: GEMINI_KEY_REJECTED, signIn: true });
+              } else if (isAgyAccountError(agyError)) {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, signIn: true });
               } else {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError });
@@ -1475,6 +1492,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       });
       // Only a failed lookup is Not Installed; a slow or failing agy is installed but not answering.
       if (!version) return missing ? cliNotFound(config.cli) : { state: "unavailable", reason: `\`${config.cli}\` did not answer --version` };
+      if (keyMode) return { state: "available", version, authenticated: Boolean(env()[GEMINI_KEY_ENV]) && !keyRefused };
       const authenticated = await signIn.check(opts?.rescan || opts?.refresh);
       const account = authenticated ? credentials().account() : undefined;
       // a sign-in made outside Wink changes agy's account under the idle standbys
@@ -1547,7 +1565,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           images: true,
           // Usage refresh polls the local agy quota server, so the engine
           // reports subscription windows instead of sitting unreported.
-          rateLimits: true,
+          rateLimits: !keyMode,
           // Cloud box, Local VM, and VPS computers all mount through the
           // global mcp_config.json above. Only full-auto instances advertise
           // it: print mode has no interactive approval channel, and outside
@@ -1566,7 +1584,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           readOnlyTurns: true,
         },
         sendTurn,
-        access: (turn) => antigravityAccess(buildAntigravityTurnArgv({ fullAuto: config.fullAuto, cwd: "", readOnly: turn.readOnly })),
+        access: (turn) => antigravityAccess(buildAntigravityTurnArgv({ fullAuto: config.fullAuto, cwd: "", readOnly: turn.readOnly, keyMode })),
         interruptTurn: async (threadId) => {
           // a Stop or a bot delete ends the chat's idle standby too
           warmPool.invalidate({ instanceId, threadId }, "stopped");
@@ -1603,7 +1621,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           const run = (model: string) => new Promise<string>((resolve, reject) => {
             const child = spawnCli(
               config.cli,
-              ["--input-format", "stream-json", "--output-format", "stream-json", "--model", model],
+              ["--input-format", "stream-json", "--output-format", "stream-json", "--model", model, ...(keyMode ? ["--settings", JSON.stringify(GEMINI_KEY_SETTINGS)] : [])],
               { cwd: dir, env: helperEnv, stdio: ["pipe", "pipe", "pipe"] },
             );
             let result: { status?: unknown; response?: unknown; error?: unknown; usage?: { input_tokens?: number; cache_read_tokens?: number; output_tokens?: number } } | null = null;
