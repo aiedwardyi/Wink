@@ -287,6 +287,11 @@ export const lastShown = (threadId: string) => last.get(threadId);
 
 const paneOpen = (threadId: string) => showing?.threadId === threadId || media === threadId || mapping === threadId || working === threadId || timeline === threadId || tools === threadId || terminal === threadId;
 
+/** Whether this chat's pane is open on any tab, by the same check togglePane uses. */
+export function usePaneOpen(threadId: string): boolean {
+  return useSyncExternalStore(subscribe, () => paneOpen(threadId), () => false);
+}
+
 /** The header button: shuts this chat's pane, or opens Workers while the chat lists any, else the tab last open in it, else the tool list. Only a bot chat has a `map` and a Workers tab; a room's runs on each person's own PC. */
 export function togglePane(threadId: string, map?: "idle" | "live", workers?: "listed" | "tab") {
   if (paneOpen(threadId)) return closeShow();

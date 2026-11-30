@@ -8,7 +8,7 @@ import { sidebarWorkerStatus } from "@/lib/worker-status";
 import { workerRuns } from "@/lib/worker-runs";
 import type { Message } from "@/state/store";
 import { saveSidebarSide } from "@/lib/sidebar-preferences";
-import { closeShow, showItem, showMedia, showWorkers, useMediaThread, useShowItem, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { closeShow, showItem, showMedia, showTerminal, showWorkers, useMediaThread, useShowItem, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { closeVerifyWatch, openVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { ShowPaneButton } from "./ShowPaneButton";
 import type { WorkerSource } from "./WorkerRows";
@@ -74,6 +74,17 @@ it("opens Show when this chat has shown a file", async () => {
   await act(async () => closeShow());
   await press();
   expect(state).toEqual(["C:\\w\\a.png", null, false]);
+});
+
+it("shows the close state on the Terminal tab, and a click closes the pane", async () => {
+  await render("b10");
+  await act(async () => showTerminal("b10"));
+  const button = host.querySelector("button")!;
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  expect(button.querySelector(".lucide-panel-right-close")).not.toBeNull();
+  await press();
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+  expect(button.querySelector(".lucide-panel-right-open")).not.toBeNull();
 });
 
 it("closes the checker when it holds the pane", async () => {
