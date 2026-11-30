@@ -223,6 +223,7 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   "1.0.309": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
   "1.0.310": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
   "1.0.311": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.312": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */
