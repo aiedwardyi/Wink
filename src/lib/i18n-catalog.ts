@@ -669,7 +669,7 @@ export const en = {
   "onboarding.openOrbit": "Open Wink",
   "onboarding.doneTitle": "You're all set",
   "onboarding.analyticsLabel": "Send anonymous usage stats",
-  "onboarding.analyticsHint": "Speed, crashes, features. Never chats, files or names.",
+  "onboarding.analyticsHint": "Never sends chats, files, or names.",
   "onboarding.starGithub": "Star on GitHub",
   "onboarding.engineReady": "Ready to power a bot.",
 
@@ -2766,7 +2766,7 @@ export const ko = {
   "onboarding.openOrbit": "Wink 열기",
   "onboarding.doneTitle": "모두 준비됐어요",
   "onboarding.analyticsLabel": "익명 사용 통계 보내기",
-  "onboarding.analyticsHint": "속도, 오류, 기능 사용. 대화, 파일, 이름은 보내지 않습니다.",
+  "onboarding.analyticsHint": "대화, 파일, 이름은 보내지 않습니다.",
   "onboarding.starGithub": "GitHub에서 별 주기",
   "onboarding.engineReady": "봇을 바로 실행할 수 있습니다.",
 
