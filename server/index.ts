@@ -5767,7 +5767,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     if (summaryWait) console.info(`[summary-wait] ${JSON.stringify(summaryWait)}`);
     summaryWait = undefined;
   };
-  const summaryWaitMs = codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait });
+  const summaryWaitMs = codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait, contextWindow: modelContextWindow });
   const activeMessages = usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);
   holdNotes?.(activeMessages);
   // Inline replay carries this turn's notes after the reply marker, so they leave history and claim their room first.
@@ -6583,7 +6583,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           if (summarySkipped || replayOverflow) {
             onSummaryWait({ threadId, sendId: latencySendId, mode: "waited", waitedMs: 0, reason: finalGrace && !finalGrace.safe ? finalGrace.reason : replayOverflow ? "headroom" : "session-recycle" });
             const waitedMs = await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), {
-              sendId: latencySendId, grace: finalGraceInputs, onWait: onSummaryWait,
+              sendId: latencySendId, grace: finalGraceInputs, onWait: onSummaryWait, contextWindow: modelContextWindow,
             });
             // the context below reads the whole chat, which Map may still be loading off the server thread
             const load = coldLoading(threadId);

@@ -4,10 +4,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildCompaction, isFallbackSummary, planCompaction, prepareModelContext, summarizesOnEstimate } from "./context-compaction.ts";
+import { applicableCompaction, buildCompaction, isFallbackSummary, planCompaction, prepareModelContext, summarizesOnEstimate } from "./context-compaction.ts";
 import type { Message } from "./store.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer } from "./summary-build.ts";
 import { createSummaryRepair } from "./summary-repair.ts";
+import { resumeSessionUnseeded } from "./turn-context.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
@@ -745,6 +746,59 @@ describe("summary build after settle", () => {
     const { prepared } = await sendPrepares("t", "send");
     expect(prepared).toMatchObject({ status: "ready" });
     expect(calls).toHaveLength(1);
+  });
+
+  it("a fitting Grok send after the early build keeps its session and every earlier reply", async () => {
+    const generateText = vi.fn(async () => "SUMMARY\nshort");
+    const { threads, appended, state, build, store } = setup(generateText);
+    state.window = 500_000;
+    const rows = overBudgetThread("a", 49);
+    rows[7] = message("ab3", "checksum 7f3a9c", { role: "bot" });
+    threads.set("t", rows);
+    build.onSettled("bot", "t");
+    await build.idle();
+    expect(generateText).toHaveBeenCalledOnce();
+    build.onSettled("bot", "t");
+    await build.idle();
+
+    threads.get("t")!.push(message("send", "what was the checksum?"));
+    const plan = planCompaction({ messages: store.activePath("t"), contextWindow: 500_000 });
+    expect(await build.settle("t", claudeSend, 90_000, () => summarizesOnEstimate(plan), { contextWindow: 500_000 })).toBe(0);
+
+    const path = store.activePath("t");
+    const seed = { instanceId: "grok", cursor: "session", compactionId: null };
+    expect(resumeSessionUnseeded({ instanceId: "grok", cursor: "session", seed, latestCompactionId: applicableCompaction(path)?.messageId ?? null })).toBe(false);
+    const prepared = await prepareModelContext({ messages: path, contextWindow: 500_000, taskRecordText: "Goal: build", excludeIds: new Set(["send"]), summarize: async () => "SUMMARY\ninline" });
+    expect(JSON.stringify(prepared)).toContain("checksum 7f3a9c");
+    expect(appended).toEqual([]);
+  });
+
+  it("a send on a narrower model does not wait on the old model's early build", async () => {
+    const signals: AbortSignal[] = [];
+    const generateText = vi.fn((_prompt: string, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal) signals.push(opts.signal);
+      return new Promise<string>((resolve) => setTimeout(() => resolve("SUMMARY\nbuilt"), 61_000));
+    });
+    const { threads, appended, state, build } = setup(generateText);
+    state.window = 500_000;
+    threads.set("t", Array.from({ length: 49 }, (_, index) => nativeTurn(`h${index}`, harbor(3_000))).flat());
+    build.onSettled("bot", "t");
+    await tick();
+    expect(generateText).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    state.window = 100_000;
+    state.busy = true;
+    threads.get("t")!.push(message("send", "next on the smaller model"));
+    const sent = build.settle("t", claudeSend, 90_000, () => true, { contextWindow: 100_000 });
+    await vi.advanceTimersByTimeAsync(61_000);
+
+    const waited = await sent;
+    expect(waited).toBe(0);
+    expect(inlineDeadlineMs(claudeSend, waited)).toBe(90_000);
+    expect(signals[0]!.aborted).toBe(true);
+    await build.idle();
+    expect(appended).toEqual([]);
   });
 
   it("cap aborts the build and the send falls back inline", async () => {
