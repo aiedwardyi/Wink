@@ -4032,9 +4032,12 @@ const usageStats = createUsageStats({
 });
 // Before the handler below, which settles the state a finished turn is read from.
 bus.subscribe(usageStats.runtime);
+// Marks, not measure(): a wrap would move these top-level declarations into closures.
+startupTiming.mark("boot.start");
 watchLoopStalls();
 startupTiming.onDone((spans) => { if (!spans.closed) usageStats.launched(spans); });
 
+startupTiming.mark("boot.events");
 bus.subscribe((event: RuntimeEvent) => {
   peerReplies.observe(event);
   const localVmTarget = localVmThreadTargets.get(event.threadId);
@@ -5003,6 +5006,7 @@ function paneNotesPending(threadId: string): boolean {
   return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), deliveredId ?? undefined, true).length > 0;
 }
 
+startupTiming.mark("boot.panes");
 // A pane note wakes its teacher with a control-plane turn: cardContinuation
 // keeps it from reading as the user's words; destructive/sensitive still card.
 const paneWake = new PaneWakeScheduler({
@@ -5329,6 +5333,7 @@ function threadHasLiveTurn(threadId: string): boolean {
   return registry.instances().some((instance) => instance.adapter.hasSession(threadId));
 }
 
+startupTiming.mark("boot.lanes");
 /** The thread each bot last dispatched on, held until its driver lets go.
  * `bot.activeThreadId` is deleted the moment Stop marks the bot idle, so it
  * cannot answer "is this bot still working" during the cancel grace: a bot
@@ -6813,6 +6818,7 @@ function syncRoutineRunToSource(run: RoutineRun): { threadId: string; messageId:
   return { threadId: sourceThreadId, messageId };
 }
 
+startupTiming.mark("boot.routines");
 routines = new RoutineManager({
   emit: broadcast,
   botState: (botId, threadId) => routineBotState({
@@ -6922,15 +6928,18 @@ class ServerBotTrash extends BotTrash {
     return entry;
   }
 }
+startupTiming.mark("boot.trash");
 botTrash = new ServerBotTrash(store, routines);
 botTrash.start();
 emptyExpiredTrash();
 setInterval(emptyExpiredTrash, 6 * 60 * 60_000).unref?.();
+startupTiming.mark("boot.newestChat");
 // One chat per bot: open each idle bot on its newest user chat, never a routine run or room task.
 const sideThreads = sideThreadIds();
 for (const bot of store.bots) {
   if (!botHasActiveTurn(bot.id)) store.followNewestTask(bot.id, sideThreads);
 }
+startupTiming.mark("boot.routinesStart");
 routines.start();
 
 // Chat tools can prepare routine changes, but the harness applies them only
@@ -7182,6 +7191,7 @@ function enqueueDrainedRoomTurn(
   return groupQueues.get(room.groupId) ?? Promise.resolve();
 }
 
+startupTiming.mark("boot.rooms");
 // comms bus: passed into the visibility helpers in comms-visibility.ts so
 // they can mirror messages + chips without re-deriving SSE plumbing. Same
 // shape every comms entry point uses (ask_bot, delegate_bot).
@@ -7254,6 +7264,7 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
     closeOpenApprovals(threadId);
   },
 });
+startupTiming.mark("boot.guests");
 const guestClient: GuestClient = new GuestClient({
   bases: () => [phoneAccess.base(), teamRelayBase(googleEnv.teamRelay)],
   joiner: () => ({ name: cfg.profile?.name?.trim() || deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), device: profileSyncSettings.deviceId }),
@@ -8007,6 +8018,7 @@ function resolveReplyTarget(threadId: string, value: unknown): Message | undefin
   return target;
 }
 
+startupTiming.mark("boot.resumes");
 const CONNECTOR_SLUG = /^[a-z0-9][a-z0-9_-]{0,80}$/;
 const pendingConnectorResumes = new Map<
   string,
@@ -8396,6 +8408,7 @@ function reloadProviders() {
 let providerConfigBusy = false;
 if (accounts.snapshot.length || Object.keys(accounts.drains).length || codexCreditFor()) startupTiming.afterPaint("accounts", () => restoreStartupAccounts(accounts.snapshot.length || codexCreditFor() ? terminalBridgeAccess : null, () => accountRuntime.restore()));
 
+startupTiming.mark("boot.routes");
 // ── HTTP plumbing ─────────────────────────────────────────────────────
 const teamRoutes = createTeamRoutes({ cfg, store, routines: routines!, defaultSelection, publicBot, publicGroupState, broadcast });
 const groupRoutes = createGroupRoutes({
@@ -8661,6 +8674,7 @@ const threadRoutes = createThreadRoutes({
 });
 const terminalLive = createTerminalLive({ access: () => terminalBridgeAccess, botCaller: (header) => Boolean(commsCallers.resolve(header)) });
 const workerMap = createWorkerMap(store, () => terminalBridgeAccess);
+startupTiming.mark("boot.handler");
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   /** scratch for route matches, shared by every `path.match` below */
   let m: RegExpMatchArray | null = null;
@@ -10173,6 +10187,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   }
 };
 
+startupTiming.mark("boot.sync");
 startupTiming.measure("sync", syncAllThreads);
 limitWaits.reconcile();
 setImmediate(() => void limitWaits.tick().catch((error) => console.error("limit-waits: startup failed", error)));
@@ -10180,12 +10195,14 @@ setImmediate(drainQueuedSends);
 googleSync.resume();
 startupTiming.measure("uploads", () => uploads.sweep());
 startupTiming.measure("side chats", () => sweepSide());
+startupTiming.mark("boot.tail");
 // the boot drain has already run by the time the worker replies; a send before then reads only its own chat
 void recoverQuickAsks(store, bootReads().then((rows) => rows.asks), { read: coldQuickAsks, drain: drainQueuedSends }).catch((error: unknown) => console.warn("[quick] recovery failed", error))
   .then(drainQueuedSends).catch((error: unknown) => console.warn("[quick] drain after recovery failed", error));
 const warmFirst = warmChats(store, () => [...store.bots, ...store.groups], (start) => startupTiming.afterPaint("warm chats", start));
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
+startupTiming.mark("boot.backups");
 const backups = startBackups({ dataDir: DATA_DIR, syncFolders: () => [...(profileSyncSettings.folder ? [profileSyncSettings.folder] : []), ...uploadCloudRoots], idle: () => !store.bots.some((bot) => bot.busy), log: (line) => console.warn(line) });
 startTeamSnagOwner({
   enrolledBase: () => phoneAccess.base(),
@@ -10207,6 +10224,7 @@ startTeamReportOwner({ dir: join(DATA_DIR, "team-report-inbox"), base: () => pho
 void bootReads().then((rows) => {
   for (const { botId, threadId } of rows.paneWakes) paneWake.noteArrived(botId, threadId);
 });
+startupTiming.mark("boot.listen");
 // Saved probes steer automatic picks until the deferred refresh lands.
 rememberAutomaticAvailability(registry.describeSaved());
 const early = currentEarlyListen();
