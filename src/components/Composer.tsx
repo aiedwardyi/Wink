@@ -775,8 +775,8 @@ export function Composer({
     const fit = () => {
       const style = getComputedStyle(el);
       ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const room = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      setClippedHint({ full: fullHint, shown: clipHint(fullHint, room, (s) => ctx.measureText(s).width) });
+      const availableWidth = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      setClippedHint({ full: fullHint, shown: clipHint(fullHint, availableWidth, (s) => ctx.measureText(s).width) });
     };
     fit();
     const watch = new ResizeObserver(fit);
