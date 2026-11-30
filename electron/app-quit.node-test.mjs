@@ -23,7 +23,7 @@ function quitFixture(pendingUpdateInstall = true) {
   const cleanup = source.slice(source.indexOf("const CUA_STOP_TIMEOUT_MS ="));
   assert.ok(cleanup.startsWith("const CUA_STOP_TIMEOUT_MS ="));
   runInNewContext(cleanup, {
-    app, process: { once() {} }, closeGuard: { leave() {} }, keepAwake: { stop() {} }, nativeActions: {},
+    app, process: { once() {} }, closeGuard: { leave() {} }, googleAccount: { cancel() {} }, keepAwake: { stop() {} }, nativeActions: {},
     errorReports: { stop() {} },
     BrowserWindow: { getAllWindows: () => windows }, mainWindow: windows[0], hideWindowsForQuit,
     isUpdateInstallPending: () => pendingUpdateInstall, connectingPageHref: (_background, key) => key,
