@@ -19,6 +19,8 @@
     /Android/.test(navigator.userAgent) &&
     globalThis.matchMedia?.("(max-width: 800px) and (min-aspect-ratio: 4/5) and (max-aspect-ratio: 5/4)").matches === true;
   const EMPTY = "Sign in with Google in Wink on your PC first: Settings, Devices.";
+  // Same words as public/offline.html: only live PCs are listed, so a PC this browser opened before is asleep or closed.
+  const ASLEEP = "Your PC is asleep or Wink is closed.";
   const OFFLINE = "Could not reach your PC. Check your connection and try again.";
   const BAD_LINK = "That PC link is not valid.";
   const NOT_YOURS = "That PC is not signed in to this Google account.";
@@ -255,7 +257,7 @@
 
   function choose(pcs, pick = false) {
     if (pcs.length === 0) {
-      say(EMPTY);
+      say(LABEL_RE.test(remembered()) ? ASLEEP : EMPTY);
       showBoxes(true);
       return;
     }
@@ -264,7 +266,8 @@
       return;
     }
     if (pcs.length === 1) {
-      go(pcs[0].label, "?g=1", pcs[0].name);
+      showList(pcs);
+      void openPc($("list").firstElementChild, pcs[0]);
       return;
     }
     const hit = pcs.find((pc) => pc.label === remembered());

@@ -22,6 +22,7 @@ const NONCE = "B63Cih-MfFXEza9EFx1F5hxPxyw7HsmG35Odfsi7nG0";
 const DIR_TOKEN = "dir-token";
 const PC_TOKEN = "pc-token";
 const EMPTY = "Sign in with Google in Wink on your PC first: Settings, Devices.";
+const ASLEEP = "Your PC is asleep or Wink is closed.";
 const OFFLINE = "Could not reach your PC. Check your connection and try again.";
 const GOOGLE_DOWN = "Could not load Google sign-in. Check your connection and try again.";
 const GIS_BOOM = "gis-initialize-blew-up";
@@ -636,6 +637,24 @@ describe("phone sign-in page", () => {
     inits[0]?.callback({ credential: DIR_TOKEN });
     await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe(EMPTY));
     expect(location.href).not.toContain("/pair");
+  });
+
+  it("says the PC is asleep or Wink is closed when a PC this browser opened before is not listed", async () => {
+    localStorage.setItem(LAST_PC, LABEL_A);
+    open("/signin", [], undefined, "down");
+    await vi.waitFor(() => expect(inits).toHaveLength(1));
+    inits[0]!.callback({ credential: DIR_TOKEN });
+    await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe(ASLEEP));
+    expect(location.href).not.toContain("/pair");
+  });
+
+  it("checks the one listed PC before opening it, and keeps it on the list while it cannot be reached", async () => {
+    open("/signin", [{ label: LABEL_A, name: "Ada" }], undefined, "down");
+    inits[0]!.callback({ credential: DIR_TOKEN });
+    await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe("Ada is offline."));
+    expect(location.href).not.toContain("/pair");
+    expect(new URL(probes[0]!).hostname).toBe(`${LABEL_A}.${BASE}`);
+    expect([...document.querySelectorAll<HTMLButtonElement>("#list button")].map((button) => [button.textContent, button.disabled])).toEqual([["Ada", false]]);
   });
 
   it("loads the empty list again when the person comes back, and opens the PC that turned on", async () => {

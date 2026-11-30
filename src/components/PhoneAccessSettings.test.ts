@@ -676,7 +676,8 @@ describe("This PC", () => {
       await act(async () => root.unmount());
     });
 
-    it("on first open, Turn On waits for the account read and signs in first", async () => {
+    it("on first open, Turn On waits for the account read and signs in first, and the tab waits for this PC to connect", async () => {
+      vi.useFakeTimers();
       let signed = false;
       const signIn = vi.fn(async () => {
         signed = true;
@@ -688,8 +689,9 @@ describe("This PC", () => {
       const first = new Promise<{ state: string }>((resolve) => (answer = resolve));
       let answered = false;
       const enroll = vi.fn(() => status({ host: DOOR_HOST, base: DOOR, state: "reconnecting" }));
+      let relay = joinable();
       serve({
-        "GET /api/phone-relay/status": joinable,
+        "GET /api/phone-relay/status": () => relay,
         "GET /api/google-account": () => (!answered ? first : signed ? { state: "signed-in", email: EMAIL } : { state: "signed-out" }),
         "GET /api/phone/devices": () => ({ phones: [] }),
         "POST /api/phone-relay/google-enroll": enroll,
@@ -705,11 +707,22 @@ describe("This PC", () => {
       expect(signIn).toHaveBeenCalledExactlyOnceWith({ hold: true });
       expect(enroll).toHaveBeenCalledTimes(1);
       expect(enroll.mock.invocationCallOrder[0]).toBeGreaterThan(signIn.mock.invocationCallOrder[0]!);
-      expect(finish).toHaveBeenCalledExactlyOnceWith(DOOR);
       const row = host.querySelector("[data-this-pc]")?.textContent ?? "";
       expect(row).not.toContain("Sign in with Google to turn this on.");
       expect(row).not.toContain("Not available on this PC yet.");
-      await act(async () => root.unmount());
+      try {
+        expect(finish).not.toHaveBeenCalled();
+        relay = status({ host: DOOR_HOST, base: DOOR, state: "certifying" });
+        await act(() => vi.advanceTimersByTimeAsync(3_000));
+        expect(finish).not.toHaveBeenCalled();
+        relay = status({ host: DOOR_HOST, base: DOOR });
+        await act(() => vi.advanceTimersByTimeAsync(3_000));
+        expect(finish).toHaveBeenCalledExactlyOnceWith(DOOR);
+      } finally {
+        await act(async () => root.unmount());
+        vi.useRealTimers();
+      }
+      expect(finish).toHaveBeenCalledTimes(1);
     });
 
     it("on another relay base, points to this PC's own link instead of app.getwink.dev", async () => {
