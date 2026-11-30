@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { renameRetrying, writeFileAtomic } from "./atomic.ts";
 import { anchored, DREAMED_FILE, DREAMED_HEAD, dreamedEntry, dreamedKeys, dreamedPath, markUndone, putBack, type ArchivedMove } from "./dream-archive.ts";
-import { agreed, dreamPrompt, parseDream, planDream, type DreamJudges, type Flag } from "./dream-judge.ts";
+import { agreed, dreamPrompt, parseDream, planDream, type DreamJudges, type Flag, type JudgeOut } from "./dream-judge.ts";
 import { decisionSpan, type NoteGenerator } from "./memory-pass.ts";
 import type { DreamAsks, DryNotes } from "./dream-live.ts";
 import { pickStamp } from "./picks.ts";
@@ -402,9 +402,12 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
     const shownNotes = lines.filter((line) => (used += Buffer.byteLength(line.text, "utf8") + 8) <= PROMPT_NOTES_MAX);
     const judges = deps.judges(botId);
     const logs: Partial<Record<keyof DreamJudges, JudgeLog>> = {};
-    const missing = (Object.keys(judges) as (keyof DreamJudges)[]).filter((name) => !judges[name]);
-    if (missing.length) return { shownNotes, logs, flags: null, reason: `${missing.join(" and ")} judge unavailable` };
+    const missing = (Object.keys(judges) as (keyof DreamJudges)[]).filter((name) => typeof judges[name] !== "function");
     if (shownNotes.length < 2) return { shownNotes, logs, flags: [] as Flag[] };
+    if (missing.length) {
+      const out = judges[missing[0]!] as JudgeOut | null;
+      return { shownNotes, logs, flags: null, reason: `${missing.join(" and ")} judge unavailable`, out: { judge: missing[0]!, ...(out ?? { why: "unavailable" as const }) } };
+    }
     const today = day(now());
     const prompt = dreamPrompt(shownNotes, today);
     const ask = async (name: keyof DreamJudges, generate: NoteGenerator) => {
@@ -420,10 +423,13 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
         spent.ms = now() - started;
       }
     };
-    const [claude, gemini] = await Promise.allSettled([ask("claude", judges.claude!), ask("gemini", judges.gemini!)]);
+    const [claude, gemini] = await Promise.allSettled([ask("claude", judges.claude as NoteGenerator), ask("gemini", judges.gemini as NoteGenerator)]);
     if (signal.aborted) throw signal.reason;
     const failed = ([["claude", claude], ["gemini", gemini]] as const).find(([, result]) => result.status === "rejected" || result.value === null);
-    if (failed) return { shownNotes, logs, flags: null, reason: `${failed[0]} judge ${failed[1].status === "rejected" ? "failed" : "reply unreadable"}` };
+    if (failed) {
+      const rejected = failed[1].status === "rejected";
+      return { shownNotes, logs, flags: null, reason: `${failed[0]} judge ${rejected ? "failed" : "reply unreadable"}`, out: { judge: failed[0], why: rejected ? "failed" as const : "unreadable" as const } };
+    }
     return { shownNotes, logs, flags: agreed((claude as PromiseFulfilledResult<Flag[]>).value, (gemini as PromiseFulfilledResult<Flag[]>).value) };
   };
   const spent = (logs: Partial<Record<keyof DreamJudges, JudgeLog>>) => ({
@@ -452,7 +458,7 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
       return { state: signal.aborted ? "stopped" : "error", moves: [] };
     }
     const fields = { notes: lines.length, sentNotes: asked.shownNotes.length, ...spent(asked.logs), ...(asked.reason ? { reason: asked.reason } : {}) };
-    if (!asked.flags) return { state: "no-model", moves: [], fields };
+    if (!asked.flags) return { state: "no-model", moves: [], ...(asked.out ? { reason: asked.out } : {}), fields };
     if (deps.busy(botId) || readMemoryFile(botId).revision !== memory.revision) return { state: "conflict", moves: [], fields };
     return { state: "checked", moves: planMoves(botId, raw, asked.flags), digest, fields };
   };
@@ -471,7 +477,7 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
     if (!asks) return log({ botId, mode: "dry", ms: now() - started, result: signal.aborted ? stopped(signal) : "error" });
     const notes = await dryNotes(botId, signal, record.digest);
     if (disposed) return;
-    dream.plan(botId, started, { state: notes.state, moves: notes.moves }, asks);
+    dream.plan(botId, started, { state: notes.state, moves: notes.moves, ...(notes.reason ? { reason: notes.reason } : {}) }, asks);
     deps.changed(botId);
     if (notes.digest) {
       bots.set(botId, { ...bots.get(botId), at: started, digest: notes.digest });

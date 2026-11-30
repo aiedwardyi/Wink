@@ -1840,7 +1840,7 @@ async function importProfileChanges(): Promise<void> {
   if (remote.invalidFiles.length && signature !== profileSyncSeen.signature) {
     console.warn(`bot sync: skipped unreadable files [${remote.invalidFiles.slice(0, 5).join(", ")}]`);
   }
-  const state = applySyncOperations(emptyProfileSyncState(), remote.operations);
+  const state = applySyncOperations(emptyProfileSyncState(), remote.operations, Date.now());
   for (const section of Object.values(state.sections)) {
     if (typeof section.name === "string" && section.name) bindSyncId(profileSyncSettings.sectionMap, section.name, section.id);
   }
@@ -1893,7 +1893,8 @@ async function importProfileChanges(): Promise<void> {
     ensureMemorySyncDevice(memorySyncLedger, memoryJobDevice);
     for (const [botId, syncId] of Object.entries(profileSyncSettings.botMap)) {
       const owner = Object.hasOwn(state.botOrigins, syncId) ? state.botOrigins[syncId] : undefined;
-      if (!owner || !pinMemoryJobOwner(memorySyncLedger, syncId, owner)) continue;
+      const fallback = Object.hasOwn(state.botFallbacks, syncId) ? state.botFallbacks[syncId] : undefined;
+      if (!pinMemoryJobOwner(memorySyncLedger, syncId, owner, fallback)) continue;
       if (memoryJobsHere(botId)) memorySleep.onSettled(botId);
     }
     saveMemoryLedger();

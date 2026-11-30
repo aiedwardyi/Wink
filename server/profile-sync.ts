@@ -15,6 +15,7 @@ export const PROFILE_SYNC_WORKSPACE_FILE = "workspace.json";
 const PROFILE_SYNC_MAX_FILES = 100_000;
 // a change log can hold PROFILE_SYNC_MAX_FILES, far past the open-file limit of a Mac or Linux process
 const PROFILE_SYNC_OPEN_READS = 32;
+const BASE_LOST_MS = 14 * 24 * 60 * 60_000;
 
 const ID = z.string().trim().min(1).max(96).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const COLOR = z.enum([
@@ -140,6 +141,7 @@ interface FieldVersion {
 export interface ProfileSyncState {
   bots: Record<string, SyncedBot>;
   botOrigins: Record<string, string>;
+  botFallbacks: Record<string, string>;
   sections: Record<string, SyncedSection>;
   rooms: Record<string, SyncedRoom>;
   order: SyncOrder;
@@ -263,6 +265,7 @@ export function emptyProfileSyncState(): ProfileSyncState {
   return {
     bots: {},
     botOrigins: {},
+    botFallbacks: {},
     sections: {},
     rooms: {},
     order: { sectionOrder: [], itemOrder: {} },
@@ -343,6 +346,7 @@ function setField(
 export function applySyncOperations(
   initial: ProfileSyncState,
   operations: Iterable<ProfileSyncOperation>,
+  now?: number,
 ): ProfileSyncState {
   const state = clone(initial);
   const sorted = [...operations].map(parseSyncOperation).sort((left, right) => stamp(left).localeCompare(stamp(right)));
@@ -383,10 +387,15 @@ export function applySyncOperations(
     markApplied(operation.operationId);
   }
   // A bot's publisher is its first full write that saw no other; a skewed clock or a peer's edit can sort first.
+  // A base still missing after BASE_LOST_MS only names a fallback, so a publisher delivered later still wins on every PC.
   for (const [botId, writes] of fullWrites) {
-    const origin = writes.find((write) => (!write.baseCheckpoint || appliedOrder.has(write.baseCheckpoint)) &&
+    const origin = (lost: boolean) => writes.find((write) => (!write.baseCheckpoint || appliedOrder.has(write.baseCheckpoint) ||
+      (lost && now !== undefined && now - write.recordedAt >= BASE_LOST_MS)) &&
       !writes.some((other) => other !== write && operationSawPrior(write, other, appliedOrder)));
-    if (origin) state.botOrigins[botId] = origin.deviceId;
+    const known = origin(false);
+    const fallback = known ? undefined : origin(true);
+    if (known) state.botOrigins[botId] = known.deviceId;
+    else if (fallback) state.botFallbacks[botId] = fallback.deviceId;
   }
   state.appliedOperationIds = [...appliedOperationIds].slice(-10_000);
   state.checkpoint = state.appliedOperationIds.at(-1) ?? state.checkpoint;
