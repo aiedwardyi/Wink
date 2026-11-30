@@ -101,6 +101,7 @@ What to build or fix, and why. 2-5 lines. Quote the user's latest words verbatim
 - Big files you make (builds, installs, clips, browser profiles, data copies) stay in your worktree or `$ORBIT_SCRATCH`, never elsewhere in temp; delete the ones nobody needs before your final report.
 - Waits over 10 min: start the job hidden, then poll it in the foreground.
 - Delete by absolute path, never `cd` then relative `rm`: no rule skips its approval prompt.
+- Read any web page with: orbit-web read <url>
 
 ## Already built
 - Search built.md, the status board and earlier cards: lines it touches, or

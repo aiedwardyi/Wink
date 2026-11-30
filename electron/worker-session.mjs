@@ -5,6 +5,8 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const canonical = (cwd) => process.platform === "win32" ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
 
 export const WORKER_SESSION_PS1 = String.raw`$ErrorActionPreference = 'Stop'
+# Claude's hook passes "web": its stdout joins the session's context.
+if ($args.Count -ge 1 -and $args[0] -eq 'web' -and $env:ORBIT_WEB_AUTH) { [Console]::Out.WriteLine('__ORBIT_WEB_HINT__') }
 if (-not $env:ORBIT_SESSION_URL -or -not $env:ORBIT_SESSION_AUTH -or -not $env:ORBIT_SESSION_GENERATION) { exit 0 }
 try {
   [Console]::InputEncoding = [Text.Encoding]::UTF8
@@ -31,8 +33,9 @@ export const isWindowsQuote = (mark) => mark?.length === 1 && "'\u2018\u2019\u20
 
 export const quoteWindows = (value) => `'${value.replace(/./gsu, (mark) => isWindowsQuote(mark) ? mark + mark : mark)}'`;
 
+/** Claude's startup and resume hook; Codex builds its own in codexSessionArgs. */
 export function workerSessionHook(dir) {
-  return `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(dir, "orbit-session.ps1").replace(/\\/g, "/")}"`;
+  return `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(dir, "orbit-session.ps1").replace(/\\/g, "/")}" web`;
 }
 
 function claudeSettings(args) {

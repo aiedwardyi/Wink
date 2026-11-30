@@ -10,6 +10,11 @@ export const WEB_READ_OWN_TOOL =
   "Not final. Open this URL with your own web tool now (fetch, browse or search), not a reader or mirror site. If that fails too, call web_read again with own_tool_failed: true.";
 export const WEB_READ_SEARCH_ONLY =
   "Not final. Search the web for this page with your own search tool; never open linkedin.com pages. Use only the snippets and say they are from search results, not the page. If search finds nothing, call web_read again with own_tool_failed: true.";
+/** A worker pane's next step: orbit-web has no step 4, so the pane's own tool is the last try. */
+export const WEB_READ_PANE_OWN_TOOL =
+  "Not final. Open this URL with your own web tool now (fetch, browse or search), not a reader or mirror site. If that fails too, say it could not be read and list what was tried.";
+export const WEB_READ_PANE_SEARCH_ONLY =
+  "Not final. Search the web for this page with your own search tool; never open linkedin.com pages. Use only the snippets and say they are from search results, not the page.";
 export const WEB_READ_STOP =
   "Final. If your own web search shows this page, answer from it and say it is from search results, not the page. Otherwise tell the user it could not be read, list what was tried, and offer to read the text if they paste it.";
 
