@@ -5,11 +5,11 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import { AskHold } from "./ask-hold.ts";
-import { askUserRequestSchema, postAskUser, type AskUserDeps } from "./ask-user.ts";
+import { askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, type AskUserDeps } from "./ask-user.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { Store, type BotRecord } from "./store.ts";
-import { answerPrefix, scanQuestion } from "../shared/open-question.ts";
+import { answerPrefix, askStates, scanQuestion } from "../shared/open-question.ts";
 
 function harness() {
   const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
@@ -63,13 +63,13 @@ describe("close question", () => {
   });
 
   it.each([
-    ["names no words", undefined, /^answer required/],
-    ["names words only a message before the card holds", "Before the card.", /^no message/],
-  ])("refuses a close that %s and keeps the card open", (_name, answer, error) => {
+    ["names no words", undefined, true, /^answer required/],
+    ["comes before the person typed since the card", "Before the card.", false, /^no message/],
+  ])("refuses a close that %s and keeps the card open", (_name, answer, typed, error) => {
     const h = harness();
     h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Before the card." });
     h.ask("Ship it?");
-    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    if (typed) h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
     expect(h.ask("Ship it?", true, h.bot.threadId, answer)).toEqual({ status: 400, body: { error: expect.stringMatching(error) } });
     expect(h.patchMessage).not.toHaveBeenCalled();
     expect(scanQuestion(h.store.activePath(h.bot.threadId))?.card?.subtitle).toBe("Ship it?");
@@ -138,6 +138,69 @@ describe("close question", () => {
     expect(h.ask("Ship it?", true)).toMatchObject({ body: { closed: false } });
     expect(h.patchMessage).not.toHaveBeenCalled();
     expect(h.store.activePath(h.bot.threadId)).toEqual(before);
+  });
+});
+
+describe("typed answer to one open card", () => {
+  it("nudges the bot at one open card with choices, and typing alone keeps it open", () => {
+    const h = harness();
+    h.ask("Ship it?");
+    const typed = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    const [note] = closedAskNotes(h.store.activePath(h.bot.threadId), typed.text!, typed.id);
+    expect(note).toContain('"Ship it?"');
+    expect(note).toContain("ask_user close:true");
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))?.card?.subtitle).toBe("Ship it?");
+  });
+
+  it.each([
+    ["quotes and case", "“ship it?”", "Use staging first."],
+    ["spacing and trailing punctuation", "  Ship   it ", "Use staging first."],
+    ["answer words the person never typed", "Ship it?", "staging, then prod"],
+  ])("closes on %s, recording the person's own message", (_name, question, answer) => {
+    const h = harness();
+    h.ask("Ship it?");
+    const card = h.store.activePath(h.bot.threadId).at(-1)!;
+    const typed = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    expect(h.ask(question, true, h.bot.threadId, answer)).toEqual({ status: 200, body: { closed: true } });
+    expect(h.store.activePath(h.bot.threadId).find((m) => m.id === card.id)?.card).toMatchObject({ answered: "Answered in chat", answeredBy: typed.id });
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))).toBeNull();
+  });
+
+  it("does the same for a room card", () => {
+    const h = harness();
+    const room = h.store.createGroup("Review", [h.bot.id]);
+    h.ask("Ship it?", false, room.threadId);
+    const card = h.store.activePath(room.threadId).find((m) => m.card?.askUser)!;
+    const typed = h.store.appendMessage(room.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    expect(memberClosedAskNotes(h.store.activePath(room.threadId), h.bot.id)).toEqual([expect.stringContaining('"Ship it?"')]);
+    expect(h.ask("ship it", true, room.threadId, "staging")).toMatchObject({ body: { closed: true } });
+    expect(h.store.activePath(room.threadId).find((m) => m.id === card.id)?.card).toMatchObject({ answered: "Answered in chat", answeredBy: typed.id });
+  });
+});
+
+describe("close picks one card", () => {
+  it("closes only the card an exact title names, and none a loose title fits twice", () => {
+    const h = harness();
+    h.ask("Publish Guide.md?");
+    h.ask("Publish guide.md?");
+    const [upper, lower] = h.store.activePath(h.bot.threadId).filter((m) => m.card?.askUser);
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Publish the capitalized file only." });
+    const waiting = () => [...askStates(h.store.activePath(h.bot.threadId))].filter(([, state]) => state.state === "waiting").map(([m]) => m.id);
+    expect(h.ask("publish guide.md", true, h.bot.threadId, "Publish the capitalized file only.")).toMatchObject({ status: 400 });
+    expect(waiting()).toEqual([upper!.id, lower!.id]);
+    expect(h.ask("Publish Guide.md?", true, h.bot.threadId, "Publish the capitalized file only.")).toEqual({ status: 200, body: { closed: true } });
+    expect(waiting()).toEqual([lower!.id]);
+  });
+
+  it.each([
+    ["spacing around punctuation", "Which export format (PDF/CSV)?", "Which export format (PDF / CSV)?"],
+    ["a full-width question mark", "배포를 지금 할까요?", "배포를 지금 할까요？"],
+  ])("closes the only card past %s", (_name, asked, retyped) => {
+    const h = harness();
+    h.ask(asked);
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "PDF please." });
+    expect(h.ask(retyped, true, h.bot.threadId, "PDF please.")).toEqual({ status: 200, body: { closed: true } });
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))).toBeNull();
   });
 });
 

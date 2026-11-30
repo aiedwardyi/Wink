@@ -667,6 +667,7 @@ export const en = {
   "onboarding.moreInSettings": "You can add more later in Settings.",
   "onboarding.back": "Back",
   "onboarding.openOrbit": "Open Wink",
+  "onboarding.skipForNow": "Skip for now",
   "onboarding.doneTitle": "You're all set",
   "onboarding.analyticsLabel": "Send anonymous usage stats",
   "onboarding.analyticsHint": "Never sends chats, files, or names.",
@@ -1276,6 +1277,7 @@ export const en = {
   "chat.backToChat": "Back to chat",
 
   "composer.placeholder": "Message {name}",
+  "composer.placeholderAt": "Message {name}, or @ a bot for help",
   "composer.finishSetup": "Finish group setup to start chatting",
   "composer.listening": "Listening…",
   "composer.messageAria": "Message {name}",
@@ -2765,6 +2767,7 @@ export const ko = {
   "onboarding.moreInSettings": "나중에 설정에서 더 추가할 수 있어요.",
   "onboarding.back": "뒤로",
   "onboarding.openOrbit": "Wink 열기",
+  "onboarding.skipForNow": "지금은 건너뛰기",
   "onboarding.doneTitle": "모두 준비됐어요",
   "onboarding.analyticsLabel": "익명 사용 통계 보내기",
   "onboarding.analyticsHint": "대화, 파일, 이름은 보내지 않습니다.",
@@ -3374,6 +3377,7 @@ export const ko = {
   "chat.backToChat": "대화로 돌아가기",
 
   "composer.placeholder": "{name}에게 메시지 보내기",
+  "composer.placeholderAt": "{name}에게 메시지 보내기, 또는 @로 봇에게 도움 요청",
   "composer.finishSetup": "대화를 시작하려면 그룹 설정을 마치세요",
   "composer.listening": "듣는 중…",
   "composer.messageAria": "{name}에게 메시지 보내기",

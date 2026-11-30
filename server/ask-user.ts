@@ -90,9 +90,15 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     let settled: Exclude<AskState["state"], "waiting"> | undefined;
     const path = deps.activePath(request.fromThreadId);
     const closing: [Message, Message][] = [];
-    for (const [message, state] of askStates(path)) {
-      if (message.card!.subtitle.trim() !== question) continue;
-      if (owner.group ? message.from?.botId !== from.id : Boolean(message.from)) continue;
+    const asked = loose(question);
+    const matches = [...askStates(path)].filter(([message]) =>
+      loose(message.card!.subtitle) === asked && (owner.group ? message.from?.botId === from.id : !message.from));
+    // an exact title picks its own card; a loose one that fits two different questions picks neither
+    const exact = matches.filter(([message]) => message.card!.subtitle.trim() === question);
+    if (!exact.length && new Set(matches.map(([message]) => message.card!.subtitle.trim())).size > 1) {
+      return { status: 400, body: { error: "several open questions match: send the exact question text" } };
+    }
+    for (const [message, state] of exact.length ? exact : matches) {
       if (state.state !== "waiting") {
         settled = state.state;
         continue;
@@ -142,8 +148,11 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
 }
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+// models retype a question with other quote marks, spacing, case, width or end punctuation
+const loose = (text: string) =>
+  flat(text.normalize("NFKC").replace(/["'`“”‘’«»]/g, " ")).replace(/ ?([\p{P}\p{S}]) ?/gu, "$1").replace(/[\s\p{P}]+$/u, "").toLowerCase();
 
-/** The one message from the person since `card` holding `words` as typed, or saying them outside a quotation when several hold them: what a close:true answered. */
+/** The one message from the person since `card` holding `words` as typed, or saying them outside a quotation when several hold them, else their newest: what a close:true answered. */
 function chatAnswer(path: readonly Message[], card: Message, words: string): { by: Message } | { error: string } {
   const said = flat(spoken(words));
   if (!said) return { error: "answer required: the person's exact words from the message that answered it" };
@@ -159,9 +168,9 @@ function chatAnswer(path: readonly Message[], card: Message, words: string): { b
   // the words filing keeps, quote marks and labels aside, so a close never succeeds on words its pick drops
   const holding = replies.filter((row) => flat(spoken(cardAnswer(card, row).answer)).includes(said));
   const saying = holding.length > 1 ? holding.filter((row) => flat(body(row).split("\n").filter((line) => !QUOTED.test(line)).join("\n")).includes(said)) : holding;
-  if (saying.length === 1) return { by: saying[0]! };
-  if (!holding.length) return { error: "no message from the person since this question holds those words; copy them exactly as they typed them" };
-  return { error: `${holding.length} messages since this question hold those words; pass more of the one that answered it` };
+  // a near-miss retype still closes on the person's own message
+  const by = (saying.length ? saying : holding.length ? holding : replies).at(-1);
+  return by ? { by } : { error: "no message from the person since this question" };
 }
 
 /** Per bot and thread, the current turn's last text: where a tap on its ask_user card lands. */
@@ -193,7 +202,7 @@ export function settledAsk(messages: readonly Message[], messageId: string): Mes
   return null;
 }
 
-/** The bot's notes on the person's message: an older ask_user card it closed unanswered, or every card still open when two or more wait. No `closerId`: a steer not yet in `messages`. */
+/** The bot's notes on the person's message: an older ask_user card it closed unanswered, or every card still open. No `closerId`: a steer not yet in `messages`. */
 export function closedAskNotes(messages: readonly Message[], text: string, closerId?: string, botId?: string): string[] {
   // ids are unique, and the closer is the newest line: read from the end
   const end = closerId === undefined ? messages.length : messages.findLastIndex((message) => message.id === closerId);
@@ -222,7 +231,8 @@ function openAsksNote(messages: readonly Message[], end: number, text: string, b
   // `by` is the row itself, so identity marks what the typed message answered
   if (states.some(([, state]) => state.state === "answered" && state.by === typed)) return [];
   const open = states.filter(([card, state]) => state.state === "waiting" && (!botId || card.from?.botId === botId)).map(([card]) => `"${card.card!.subtitle.trim()}"`);
-  if (open.length < 2) return [];
+  if (!open.length) return [];
+  if (open.length === 1) return [`[Your question card is still open: ${open[0]}. If their latest message answers it in their own words, close it with ask_user close:true, its exact question text and their exact words as answer.]`];
   return [`[${open.length} of your question cards are still open: ${open.join("; ")}. If their latest message answers one in their own words, close that card with ask_user close:true, its exact question text and their exact words as answer.]`];
 }
 

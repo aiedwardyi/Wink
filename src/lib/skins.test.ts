@@ -1697,9 +1697,49 @@ describe("skin persistence", () => {
     expect(readSkin()).toBe(DEFAULT_SKIN);
   });
 
-  it("uses Precision when nothing is saved", () => {
+  it("uses Precision when nothing is saved and the system setting is unknown", () => {
     expect(readSkin()).toBe("precision");
     expect(readSkin()).toBe(DEFAULT_SKIN);
+  });
+
+  describe("first run follows the system setting", () => {
+    const scheme = (light: boolean) =>
+      vi.stubGlobal("window", { matchMedia: (query: string) => ({ matches: query === "(prefers-color-scheme: light)" && light }) });
+
+    it("gives Messenger when nothing is saved and the system is light", () => {
+      scheme(true);
+      expect(readSkin()).toBe("messenger");
+    });
+
+    it("gives Precision when nothing is saved and the system is dark", () => {
+      scheme(false);
+      expect(readSkin()).toBe("precision");
+    });
+
+    it("lets a saved skin win in both", () => {
+      store.set("omb-skin", "midnight");
+      scheme(true);
+      expect(readSkin()).toBe("midnight");
+      scheme(false);
+      expect(readSkin()).toBe("midnight");
+      store.set("omb-skin", "precision");
+      scheme(true);
+      expect(readSkin()).toBe("precision");
+    });
+
+    it("keeps a removed skin on Precision rather than the system pick", () => {
+      store.set("omb-skin", "boreal");
+      scheme(true);
+      expect(readSkin()).toBe("precision");
+    });
+
+    it("saves the pick, so picking another skin later still saves as before", () => {
+      scheme(true);
+      applySkin(readSkin());
+      expect(store.get("omb-skin")).toBe("messenger");
+      applySkin("ledger");
+      expect(readSkin()).toBe("ledger");
+    });
   });
 
   it("keeps a stored Midnight skin on upgrade instead of migrating it to Precision", () => {

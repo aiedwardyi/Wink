@@ -187,7 +187,7 @@ describe("phone Back with the workers list", () => {
     await act(async () => root.render(view));
     await until(strip);
     await key({ key: "2", code: "Digit2", ctrlKey: true });
-    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Pilot");
+    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toMatch(/^Message Pilot\b/);
   };
 
   it("closes the list before returning to the previous bot", async () => {
@@ -197,9 +197,9 @@ describe("phone Back with the workers list", () => {
     expect(menu()?.querySelector("[data-worker-terminal]")?.textContent).toBe("Open terminal");
     await back();
     expect(menu()).toBeNull();
-    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Pilot");
+    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toMatch(/^Message Pilot\b/);
     await back();
-    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Scout");
+    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toMatch(/^Message Scout\b/);
     expect(index).toBe(0);
   });
 
@@ -256,7 +256,7 @@ describe("phone Back with the workers list", () => {
       expect(index).toBe(1);
     }
     await back();
-    expect(composer()).toBe("Message Scout");
+    expect(composer()).toMatch(/^Message Scout\b/);
     expect(index).toBe(0);
   });
 
@@ -272,7 +272,7 @@ describe("phone Back with the workers list", () => {
       expect(index).toBe(1);
     }
     await back();
-    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Scout");
+    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toMatch(/^Message Scout\b/);
     expect(index).toBe(0);
   });
 
@@ -348,9 +348,9 @@ describe("phone Back with the workers list", () => {
     expect(index).toBe(2);
     await back();
     expect(document.querySelector(".orbit-terminal-overlay")?.getAttribute("data-open")).toBe("false");
-    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Pilot");
+    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toMatch(/^Message Pilot\b/);
     await back();
-    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Scout");
+    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toMatch(/^Message Scout\b/);
     expect(index).toBe(0);
   });
 
@@ -374,7 +374,7 @@ describe("phone Back with the workers list", () => {
     expect(menu()?.querySelector("h2")?.textContent).toBe("Team's workers");
     await back();
     await back();
-    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Scout");
+    expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toMatch(/^Message Scout\b/);
     expect(index).toBe(0);
   });
 
@@ -387,7 +387,7 @@ describe("phone Back with the workers list", () => {
       expect(index).toBe(0);
       await act(async () => window.dispatchEvent(new PopStateEvent("popstate", { state: null })));
       expect(menu()).not.toBeNull();
-      expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Pilot");
+      expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toMatch(/^Message Pilot\b/);
     } finally {
       window.ogb = undefined;
     }

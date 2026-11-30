@@ -83,6 +83,8 @@ async function closesWithFade() {
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  // A saved dark skin, so Auto reads the same on a light or a dark PC.
+  localStorage.setItem("omb-skin", "precision");
   media();
 });
 
