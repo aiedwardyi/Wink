@@ -55,7 +55,7 @@ async function press(row: Element) {
 
 async function connect() {
   await render();
-  await click("Connect an Engine");
+  await click("Connect an AI");
 }
 
 const nameRow = (row: Element) => row.querySelector("svg")!.closest("div")!;
@@ -205,9 +205,9 @@ describe("first engine connection", () => {
 
   it("leads with Claude and hides the unchanged commands behind Show Commands", async () => {
     await connect();
-    expect(host.textContent).toContain("Your bots run on an engine. Most people start with Claude.");
+    expect(host.textContent).toContain("Your bots need an AI account. Most people start with Claude.");
     expect(host.textContent).toContain("A window opens and installs Claude. Then sign in with a paid Claude account.");
-    expect(host.textContent).toContain("Other Engines");
+    expect(host.textContent).toContain("Other AIs");
     for (const name of ["ChatGPT account", "Google account", "Grok account", "Meta account", "Gemini (Antigravity)"]) {
       expect(host.textContent).toContain(name);
     }
@@ -428,7 +428,7 @@ describe("first engine connection", () => {
     instances[0]!.snapshot = { state: "available", authenticated: false };
     await render();
     await click("Continue");
-    expect(host.textContent).toContain("Wink found the engines on this computer.");
+    expect(host.textContent).toContain("Wink found these on your PC.");
     expect(host.querySelector("[data-engine-connect-panel]")).not.toBeNull();
     expect(host.textContent).toContain("ClaudeSign In");
     expect(host.querySelector("code")).toBeNull();
@@ -445,7 +445,7 @@ describe("first engine connection", () => {
     expect(host.textContent).toContain("Open Wink");
   });
 
-  it("shows a ready Codex above Other Engines using the existing row", async () => {
+  it("shows a ready Codex above Other AIs using the existing row", async () => {
     instances[1]!.snapshot = { state: "available", authenticated: true };
     await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
     const row = host.querySelector('[data-engine-connect="codex"]')!;
@@ -453,8 +453,8 @@ describe("first engine connection", () => {
     expect(row.hasAttribute("data-onboarding-ready")).toBe(true);
     expect(row.querySelector("button")!.disabled).toBe(true);
     const html = host.innerHTML;
-    expect(html.indexOf('data-engine-connect="codex"')).toBeLessThan(html.indexOf("Other Engines"));
-    expect(html.indexOf('data-engine-connect="claude"')).toBeGreaterThan(html.indexOf("Other Engines"));
+    expect(html.indexOf('data-engine-connect="codex"')).toBeLessThan(html.indexOf("Other AIs"));
+    expect(html.indexOf('data-engine-connect="claude"')).toBeGreaterThan(html.indexOf("Other AIs"));
     expect(host.querySelector("code")).toBeNull();
   });
 
@@ -631,7 +631,7 @@ describe("first engine connection", () => {
     await click("Back");
     expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Continue")).toBe(true);
     await click("Continue");
-    expect(host.textContent).toContain("Wink found the engines on this computer.");
+    expect(host.textContent).toContain("Wink found these on your PC.");
   });
 
   it("uses the configured Antigravity display name", async () => {
@@ -663,8 +663,8 @@ describe("first engine connection", () => {
     vi.mocked(window.matchMedia).mockReturnValue({ matches: true } as MediaQueryList);
     await render(createElement(NoEngines));
     expect(host.textContent).toContain(locale === "en"
-      ? "Your bots run on an engine. Install one in Wink on your PC. Most people start with Claude."
-      : "봇은 엔진으로 작동합니다. PC의 Wink에서 엔진을 설치하세요. 대부분 Claude로 시작합니다.");
+      ? "Your bots need an AI account. Set one up in Wink on your PC. Most people start with Claude."
+      : "봇에는 AI 계정이 필요해요. PC의 Wink에서 설정하세요. 대부분 Claude로 시작해요.");
     expect(host.querySelector("code")).toBeNull();
     expect(host.querySelector("button")).toBeNull();
     expect(host.querySelector('svg[aria-label="Wink"]')).not.toBeNull();

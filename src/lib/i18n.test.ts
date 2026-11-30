@@ -629,11 +629,11 @@ describe("team library and team toasts", () => {
 
 describe("empty-engine first launch copy", () => {
   it("keeps the engine connect path as complete EN+KO phrases", () => {
-    expect(en["noEngines.title"]).toBe("Connect an Engine");
-    expect(ko["noEngines.title"]).toBe("엔진을 연결하세요");
-    expect(ko["noEngines.title"]).not.toMatch(/Connect an Engine/i);
-    expect(en["noEngines.body"]).toBe("Your bots run on an engine. Most people start with Claude.");
-    expect(ko["noEngines.body"]).toBe("봇은 엔진으로 작동합니다. 대부분 Claude로 시작합니다.");
+    expect(en["noEngines.title"]).toBe("Connect an AI");
+    expect(ko["noEngines.title"]).toBe("AI를 연결하세요");
+    expect(ko["noEngines.title"]).not.toMatch(/Connect an AI/i);
+    expect(en["noEngines.body"]).toBe("Your bots need an AI account. Most people start with Claude.");
+    expect(ko["noEngines.body"]).toBe("봇에는 AI 계정이 필요해요. 대부분 Claude로 시작해요.");
     expect(ko["noEngines.body"]).not.toMatch(/Your bots need one of these/i);
   });
 

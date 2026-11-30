@@ -117,9 +117,9 @@ describe("empty-engine first launch screen", () => {
   });
   it("offers every shipped engine's connect path instead of the retired zoo", () => {
     const html = markup();
-    expect(html).toContain("Connect an Engine");
+    expect(html).toContain("Connect an AI");
     expect(html).not.toContain("Connect Claude or Grok");
-    expect(html).toContain("Your bots run on an engine. Most people start with Claude.");
+    expect(html).toContain("Your bots need an AI account. Most people start with Claude.");
     const installs = ["Claude", "Codex", "Antigravity", "Grok", "Meta Muse"].map((name) => html.indexOf(`Install ${name}`, html.indexOf("data-engine-connect-commands")));
     expect(installs).not.toContain(-1);
     expect(installs).toEqual([...installs].sort((a, b) => a - b));
