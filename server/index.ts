@@ -517,6 +517,7 @@ import { importRooms, joinTeamRooms, publishRooms, roomEdited, roomRemoved, type
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { syncHold } from "./sync-hold.ts";
 import { callLinesSinceLastUserTurn, createLiveCallRoutes, isCallKeyCard } from "./live-call.ts";
+import { geminiChatAuth } from "./gemini-key-mode.ts";
 import { roomTail } from "./rooms/voice-tail.ts";
 import { isVoiceLine, LIVE_VOICE, type CallTag } from "../shared/live-call.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
@@ -8344,7 +8345,7 @@ function voiceCallsChanged() {
 function configStatus() {
   return {
     xai: { configured: Boolean(cfg.xai?.key) },
-    gemini: { configured: Boolean(cfg.gemini?.apiKey), introSeen: callIntro.seen() },
+    gemini: { configured: Boolean(cfg.gemini?.apiKey), introSeen: callIntro.seen(), chatAuth: geminiChatAuth(cfg) },
     liveCall: { voice: cfg.liveCall?.voice ?? LIVE_VOICE, answer: cfg.liveCall?.answer ?? "gemini" },
     openaiCompat: { configured: Boolean(cfg.openaiCompat?.key) },
     composio: {
@@ -9989,6 +9990,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           key !== "features",
       );
       if (reloadKeys.length > 0) await reloadProviders();
+      // a key has no account quota: the sign-in's last meter would show as the key's
+      if (patch.gemini?.chatAuth === "key") for (const instance of registry.instances()) {
+        if (instance.driverKind === "antigravityAgent" && rateLimitsByInstance.delete(instance.instanceId)) {
+          scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
+          usageBoard.touch();
+        }
+      }
       // after the reply: the sweep reads every stored row, and other saves would get 409 meanwhile
       void resumeSavedCredentialCards(patch).catch((error) => console.error("Credential card settlement failed", error));
       const status = configStatus();

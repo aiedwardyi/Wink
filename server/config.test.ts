@@ -688,3 +688,14 @@ describe("workspace credential env strip", () => {
     expect(WORKSPACE_CREDENTIAL_ENV).toContain("OMB_OPENAI_IMAGE_KEY");
   });
 });
+
+describe("Gemini chat auth", () => {
+  it("keeps a sign-in on its login when a key is saved for voice, and moves chat only once it is set to the key", () => {
+    const voice = instanceConfigs({ gemini: { apiKey: "fake-gemini-key" } }).antigravity!;
+    expect(voice.environment).toEqual({});
+    expect(voice.config).not.toMatchObject({ auth: "key" });
+    const keyed = instanceConfigs({ gemini: { apiKey: "fake-gemini-key", chatAuth: "key" } }).antigravity!;
+    expect(keyed.environment).toEqual({ GEMINI_API_KEY: "fake-gemini-key" });
+    expect(keyed.config).toMatchObject({ auth: "key" });
+  });
+});

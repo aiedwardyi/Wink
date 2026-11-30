@@ -390,7 +390,7 @@ export type UsageOrderStatus = { orders: Record<string, string[]>; seed?: "brows
 /** GET /api/config - configured flags only; secrets are never echoed. */
 export interface ConfigStatus {
   xai?: { configured: boolean };
-  gemini?: { configured: boolean; introSeen?: boolean };
+  gemini?: { configured: boolean; introSeen?: boolean; chatAuth?: "login" | "key" };
   liveCall?: { voice: LiveVoice; answer?: CallAnswer };
   openaiCompat?: { configured: boolean };
   composio: { configured: boolean; mode?: "managed" | "self-hosted" | "unavailable" };

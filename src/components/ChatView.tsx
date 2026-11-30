@@ -35,6 +35,7 @@ import {
 } from "@/state/store";
 import { EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
+import { GeminiKeyCard } from "./GeminiKey";
 import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
 import { TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
@@ -1996,7 +1997,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
         <DockCard open={Boolean(signInEngine && !bot.busy && signInEngine.snapshot.authenticated === false && !(lastMessage?.tool?.setup || lastMessage?.tool?.signIn))}>
-          {signInEngine && <div className="px-5 pb-2"><SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} /></div>}
+          {signInEngine && <div className="px-5 pb-2">{signInEngine.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key"
+            ? <GeminiKeyCard /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}

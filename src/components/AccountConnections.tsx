@@ -58,8 +58,10 @@ export function AccountHead({ name, email, control }: { name: ReactNode; email?:
   );
 }
 
-export function SignInRow({ instance, mark, name, after, head, onUpdated }: {
+export function SignInRow({ instance, mark, name, after, head, onUpdated, extra }: {
   instance: InstanceInfo; mark?: ReactNode; name?: ReactNode; after?: ReactNode;
+  /** Another way to connect, beside Sign In. */
+  extra?: ReactNode;
   /** Draws the line as an account row's head instead: it places the sign-in controls and the status text, and the steps fold under it. */
   head?: (actions: ReactNode, status: ReactNode) => ReactNode;
   onUpdated?: (instance: InstanceInfo) => void;
@@ -73,7 +75,7 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated }: {
   const actions = <>{loading || connected ? null : computerOnly ? <span data-computer-only="">{t("engines.signInFromComputer")}</span> : waiting ? <>
     {capture.url && <a href={capture.url} target="_blank" rel="noreferrer" className={STRONG_BUTTON}>{t(deviceFlow ? "engines.openLink" : "engines.openAgain")}</a>}
     <button type="button" onClick={() => void cancel()} disabled={busy} className={ROW_BUTTON}>{t("engines.cancel")}</button>
-  </> : <button type="button" disabled={busy} onClick={() => void start()} className={STRONG_BUTTON}>{t("engines.signIn")}</button>}</>;
+  </> : <>{extra}<button type="button" disabled={busy} onClick={() => void start()} className={STRONG_BUTTON}>{t("engines.signIn")}</button></>}</>;
   const detail = (name && status || steps) && <>
     {name && status && <span>{status}</span>}
     {waiting && capture.code && <code className="select-all break-all font-mono text-[14px] text-ink">{capture.code}</code>}

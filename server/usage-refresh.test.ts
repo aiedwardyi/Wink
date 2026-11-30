@@ -916,3 +916,14 @@ describe("antigravity /usage: not a plan versus transient failure", () => {
     expect(agyNotAPlan(null, captured)).toBe(false);
   });
 });
+
+describe("antigravity usage on a Gemini API key", () => {
+  it("shows no meter for an instance running on the key, without asking agy", async () => {
+    const antigravity = vi.fn(async () => { throw new Error("must not run"); });
+    const refresh = createUsageRefresh({ platform: "linux", antigravity });
+    const result = await refresh("antigravityAgent", { instanceId: "agy", environment: { GEMINI_API_KEY: "fake-gemini-key" } });
+    expect(result.cleared).toBe(true);
+    expect(result.report).toBeUndefined();
+    expect(antigravity).not.toHaveBeenCalled();
+  });
+});

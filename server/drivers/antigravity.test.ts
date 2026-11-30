@@ -3774,3 +3774,59 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     }
   });
 });
+
+describe("Antigravity on a Gemini API key", () => {
+  const scratch = () => mkdtempSync(join(tmpdir(), "omb-agy-key-"));
+  const create = (instanceId: string, auth?: "key") => AntigravityDriver.create({
+    instanceId,
+    displayName: undefined,
+    environment: { GEMINI_API_KEY: "fake-gemini-key" },
+    enabled: true,
+    config: { cli: FAKE_CLI, fullAuto: false, ...(auth && { auth }) },
+  });
+
+  beforeEach(() => {
+    chmodSync(FAKE_CLI, 0o755);
+    process.env.GEMINI_API_KEY = "host-key-must-not-leak";
+  });
+
+  afterEach(() => {
+    delete process.env.FAKE_AGY_DUMP;
+    delete process.env.GEMINI_API_KEY;
+  });
+
+  it("hands agy the instance's key only in key mode, and is ready with no Google sign-in", async () => {
+    const dir = scratch();
+    const dump = join(dir, "dump.json");
+    process.env.FAKE_AGY_DUMP = dump;
+    vi.mocked(auth.antigravitySignIn).mockImplementation(() => createSignIn(async () => false));
+    const keyed = await create("agy-key", "key");
+    const login = await create("agy-login");
+    try {
+      expect((await keyed.snapshot()).authenticated).toBe(true);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBe("fake-gemini-key");
+      await keyed.generateText?.("summarize safely");
+      const helper = JSON.parse(readFileSync(dump, "utf8"));
+      expect(helper.env.GEMINI_API_KEY).toBe("fake-gemini-key");
+      expect(helper.argv).toEqual(expect.arrayContaining(["--settings", JSON.stringify({ modelProvider: "gemini" })]));
+      expect(keyed.adapter.capabilities.rateLimits).toBe(false);
+
+      expect((await login.snapshot()).authenticated).toBe(false);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBeUndefined();
+      expect(login.adapter.capabilities.rateLimits).toBe(true);
+    } finally {
+      await keyed.dispose();
+      await login.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("adds modelProvider gemini to a key-mode turn and leaves a login turn as it was", () => {
+    const login = buildAntigravityTurnArgv({ fullAuto: false, cwd: "/work" });
+    expect(login).not.toContain("--settings");
+    expect(buildAntigravityTurnArgv({ fullAuto: false, cwd: "/work", keyMode: true })).toEqual([...login, "--settings", JSON.stringify({ modelProvider: "gemini" })]);
+    const readOnly = buildAntigravityTurnArgv({ readOnly: true, fullAuto: false, cwd: "/work", keyMode: true });
+    expect(readOnly.filter((arg) => arg === "--settings")).toHaveLength(1);
+    expect(JSON.parse(readOnly[readOnly.indexOf("--settings") + 1]!)).toMatchObject({ allowNonWorkspaceAccess: false, modelProvider: "gemini" });
+  });
+});
