@@ -93,7 +93,7 @@ export function mountGlobalTooltips() {
     tip.setAttribute("data-global-tip", "");
     tip.setAttribute("role", "tooltip");
     tip.textContent = text;
-    const key = el.getAttribute("data-tip-key");
+    const key = el.closest("[data-tip-key]")?.getAttribute("data-tip-key");
     if (key) {
       const keys = document.createElement("span");
       keys.className = "ml-3 whitespace-nowrap text-ink-secondary";

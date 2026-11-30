@@ -69,6 +69,23 @@ describe("tooltip key", () => {
     }
   });
 
+  it("keeps the control's key on a hint inside it", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const unmount = mountGlobalTooltips();
+    try {
+      const row = document.body.appendChild(document.createElement("div"));
+      row.setAttribute("title", "Juno");
+      row.setAttribute("data-tip-key", "Ctrl+2");
+      const name = row.appendChild(document.createElement("span"));
+      name.setAttribute("title", "Double-click to rename");
+      name.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+      vi.advanceTimersByTime(400);
+      expect(document.querySelector("[data-global-tip]")?.textContent).toBe("Double-click to renameCtrl+2");
+    } finally {
+      unmount();
+    }
+  });
+
   it("leaves a tip with no key as plain text", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const unmount = mountGlobalTooltips();
