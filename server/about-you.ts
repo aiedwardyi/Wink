@@ -229,16 +229,20 @@ export function declineImport(): void {
   writeFileAtomic(declinedFile(), "", { mode: 0o600 });
 }
 
-export type AboutYouSource = { source: string; facts: string[] };
+// date: the newest import from this source
+export type AboutYouSource = { source: string; facts: string[]; date?: string };
 
 /** What every bot reads, grouped by where it came from. */
 export function aboutYouSources(): AboutYouSource[] {
-  const groups = new Map<string, string[]>();
+  const groups = new Map<string, AboutYouSource>();
   for (const line of savedLines(readSaved())) {
-    const source = TAG.exec(line)?.[1] ?? "";
-    groups.set(source, [...(groups.get(source) ?? []), clean(line)]);
+    const [, source = "", date] = TAG.exec(line) ?? [];
+    const group = groups.get(source) ?? { source, facts: [] };
+    group.facts.push(clean(line));
+    if (date && (!group.date || date > group.date)) group.date = date;
+    groups.set(source, group);
   }
-  return [...groups].map(([source, facts]) => ({ source, facts }));
+  return [...groups.values()];
 }
 
 export function removeAboutYouSource(source: string): void {

@@ -469,7 +469,7 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, externalEr
     devicePairing: new WeakMap(),
     deviceLoads: new Map(),
     deviceWindowTitle, deviceLinkPage, deviceUnreachablePage, sameDesktopViewerOrigin,
-    skinChrome: () => ({}), readPersistedSkin: () => "", app: { getPath: () => "" },
+    skinChrome: () => ({}), startSkin: () => "precision", app: { getPath: () => "" },
     BrowserWindow: function () { return win; }, desktopViewerWindowOptions: () => ({}),
     WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key) => key,
     setDevicePermissions: () => {}, deviceOrigin: null, micAllowed: null,
