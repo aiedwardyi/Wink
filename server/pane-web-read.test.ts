@@ -23,7 +23,7 @@ afterEach(async () => {
 function transport(requests: string[]): Transport {
   return async (url) => {
     requests.push(url.href);
-    if (url.pathname === "/robots.txt") return { status: 404, headers: {}, body: Buffer.alloc(0), truncated: false };
+    if (url.pathname === "/robots.txt") return { status: 404, headers: { "content-type": "text/plain" }, body: Buffer.alloc(0), truncated: false };
     if (url.href === ARTICLE) return { status: 200, headers: { "content-type": "text/html; charset=utf-8" }, body: Buffer.from(html), truncated: false };
     if (url.href === WALLED) return { status: 403, headers: { "content-type": "text/html" }, body: Buffer.from("<html><body>Sign in</body></html>"), truncated: false };
     throw Object.assign(new Error("no fixture"), { code: "ENOTFOUND" });
