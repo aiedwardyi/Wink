@@ -225,7 +225,8 @@ describe("Onboarding engine check", () => {
     await act(async () => root.render(createElement(I18nProvider, null, createElement(Onboarding, { onDone: vi.fn() }))));
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
     await act(async () => next.click());
-    expect(host.textContent).toContain("Sign in to Claude");
+    expect(host.textContent).toContain("ClaudeSign In");
+    expect(host.textContent).not.toContain("Sign in to Claude");
     expect(host.textContent).not.toContain("Details");
     expect(host.textContent).not.toContain("Open Sign-in in Terminal");
   });

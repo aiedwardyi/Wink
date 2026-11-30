@@ -109,7 +109,7 @@ describe("empty-engine first launch screen", () => {
     claude.install = { ...claude.install, login: { args: ["auth", "login"] } };
     try {
       const html = markup();
-      expect(html).toContain(">Sign in to Claude<");
+      expect(html).not.toContain(">Sign in to Claude<");
       expect(html).not.toContain(">Details<");
       expect(html).not.toContain("Open Sign-in in Terminal");
       expect(html).toContain("Install Grok");
