@@ -57,7 +57,7 @@ const factsSchema = z
   }));
 const droppedSchema = z.object({ dropped: z.number(), since: z.number() });
 // a row by its words and the day it was noted, so rows coming or going around it never move it; one written here also keeps the rows in its words above it
-const landedSchema = z.object({ line: z.string(), date: z.string(), copy: z.number().optional(), under: z.string().optional() });
+const landedSchema = z.object({ line: z.string(), date: z.string(), copy: z.number().optional() });
 const stateSchema = z.object({
   host: z.string().optional(),
   threads: z.record(z.string(), z.array(z.string())),
@@ -1018,11 +1018,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         // a locked file must hold the batch, never be rewritten from the header
         const current = existsSync(path) ? readFileSync(path, "utf8") : "";
         const { rows, dates, close } = liveRows(current);
-        // a row in its words noted before its day is an older copy when every row below is older too, or, if it went under an older copy, a row below falls between the two days or no more rows in its words are left than it went under and the row it went under is still below, so a hand-edited date alone never hides it
-        const older = (index: number, date: string, copy?: number, under?: string) => {
+        // a row in its words noted before its day is an older copy when every row below is older too, or, if it went under an older copy, a row below falls between the two days or no more rows in its words are left than it went under, so a hand-edited date alone never hides it
+        const older = (index: number, date: string, copy?: number) => {
           const noted = dates[index]!;
           const below = dates.slice(index + 1).filter(Boolean);
-          return Boolean(noted) && noted < date && (below.every((day) => day < date) || (copy !== 0 && (below.some((day) => day > noted && day < date) || (rows.filter((row) => row === rows[index]).length <= (copy ?? 0) && under !== undefined && rows.slice(index + 1).includes(under)))));
+          return Boolean(noted) && noted < date && (below.every((day) => day < date) || (copy !== 0 && (below.some((day) => day > noted && day < date) || rows.filter((row) => row === rows[index]).length <= (copy ?? 0))));
         };
         // recall keeps a label's newest-dated rows, so a row it hides is there only when a copy as new as its write was outdated by a later row
         const modified = current ? day(statSync(path).mtimeMs) : stamp;
@@ -1031,7 +1031,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
           const own = rows.reduce((max, row, index) => (row === line && (dates[index] || modified) > max ? dates[index] || modified : max), "");
           return own >= date || rows.every((row, index) => (dates[index] || modified) <= own || label(row) !== label(line));
         };
-        const stays = (landed: Landed) => shown(landed) && rows.some((row, index) => row === landed.line && !older(index, landed.date, landed.copy, landed.under));
+        const stays = (landed: Landed) => shown(landed) && rows.some((row, index) => row === landed.line && !older(index, landed.date, landed.copy));
         wrote = wrote.filter(stays);
         seen = seen.filter(stays);
         // from its first row gone on, so a later line of the batch still lands after an earlier one written again
@@ -1057,7 +1057,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
           appendLines(path, `${current ? close : OVERFLOW_HEAD}${added}`);
           const prior = overflowed.get(botId);
           overflowed.set(botId, { dropped: (prior?.dropped ?? 0) + fresh.filter(({ line }) => !batch.wrote?.some((row) => row.line === line)).length, since: prior?.since ?? now() });
-          const placed = fresh.map(({ line }) => ({ line, date: first(line), copy: rows.filter((row) => row === line).length, under: rows.at(-1) }));
+          const placed = fresh.map(({ line }) => ({ line, date: first(line), copy: rows.filter((row) => row === line).length }));
           wrote = [...wrote.filter(({ line }) => !fresh.some((note) => note.line === line)), ...placed];
         }
       } catch (error) {
