@@ -10,7 +10,7 @@ import { githubIssueText, githubReleasesText, githubRepoText, githubRoute, type 
 import { hnItemText, hnRoute, hnSearchText, type HnRoute } from "./web-read-hn.ts";
 import { MAX_BODY_BYTES, nodeTransport, refusedTarget, type Hop, type Transport } from "./web-read-net.ts";
 import { parseRobots, robotsAllows, type RobotsRule } from "./web-read-robots.ts";
-import { bodyText, capText, challengeReason, htmlToText, pageView, partAsk, pdfToText, TEXT_CAP } from "./web-read-text.ts";
+import { bodyText, capText, challengeReason, htmlToText, pageView, partAsk, pdfToText, TEXT_CAP, type PartAsk } from "./web-read-text.ts";
 
 export const BROWSER_HEADERS: Readonly<Record<string, string>> = {
   "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
@@ -35,7 +35,7 @@ export const READ_STOP_TOKENS = 64_000;
 const READ_STOP_SHARE = 0.25;
 /** A reply's reads past this get one note to open more only if the answer needs it. */
 export const READ_WARN_TOKENS = 6_000;
-// One part's most estimated tokens: what a read in flight holds of the reply's budget until it lands.
+// One part's most estimated tokens: a read in flight holds this much of what the reply has left until it lands.
 const PART_TOKENS = TEXT_CAP;
 /** The longest first read the tool path sends: its label and the longest capped read a request body can carry (1 MB). */
 const FIRST_READ_MAX = WEB_READ_FIRST_MARK.length + capText("x".repeat(1_000_000)).length;
@@ -518,11 +518,7 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     }
     // A redirect that lands on a never-fetch host makes the read search-only too.
     const searchOnly = linkedIn || step.searchOnly === true;
-    if (step.ok) {
-      const view = pageView(step.text, ask, key);
-      const text = (view.text ? markPage(view.text) : "") + view.line + (ask ? "" : (step.first ?? ""));
-      return { status: "ok", url: key, route: step.route, text, tried: step.tried, ...(view.later ? { later: true as const } : {}) };
-    }
+    if (step.ok) return served(key, step, ask);
     const tried = [...step.tried];
     const text = capText(step.text);
     if (step.final) return { status: "blocked", url: key, route: step.route, text, tried };
@@ -545,17 +541,24 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     if (cache.size > CACHE_ROWS) cache.delete(cache.keys().next().value!);
   }
 
-  /** Step 4's answer, so the same URL is not read twice within the cache window. */
-  function remember(raw: string, route: string, text: string, first?: string): void {
-    let url: URL;
+  /** What a readable page hands the bot: the asked part, marked, and the line to the others. */
+  function served(key: string, step: Step, ask: PartAsk | null): WebReadResult & { later?: true } {
+    const view = pageView(step.text, ask, key);
+    const text = (view.text ? markPage(view.text) : "") + view.line + (ask ? "" : (step.first ?? ""));
+    return { status: "ok", url: key, route: step.route, text, tried: step.tried, ...(view.later ? { later: true as const } : {}) };
+  }
+
+  /** Step 4's answer, so the same URL is not read twice within the cache window; returns what the bot is handed now. */
+  function remember(raw: string, route: string, text: string, first?: string): WebReadResult & { later?: true } {
+    const step: Step = { ok: true, route, text, tried: [`${route}: read earlier`], keep: true, ...(first ? { first: capText(first, FIRST_READ_MAX) } : {}) };
+    let key = raw;
     try {
-      url = new URL(raw);
-    } catch {
-      return;
-    }
-    if (refusedTarget(url) || isLinkedIn(url.hostname) || !text.trim()) return;
-    url.hash = "";
-    store(url.href, { ok: true, route, text, tried: [`${route}: read earlier`], keep: true, ...(first ? { first: capText(first, FIRST_READ_MAX) } : {}) });
+      const url = new URL(raw);
+      url.hash = "";
+      key = url.href;
+      if (!refusedTarget(url) && !isLinkedIn(url.hostname) && text.trim()) store(key, step);
+    } catch {}
+    return served(key, step, null);
   }
 
   return { read, remember, gate };
@@ -579,6 +582,22 @@ export const readStop = (contextWindow?: number): number =>
   contextWindow && contextWindow > 0 ? Math.max(1, Math.min(READ_STOP_TOKENS, Math.floor(contextWindow * READ_STOP_SHARE))) : READ_STOP_TOKENS;
 
 const kTokens = (tokens: number) => `~${tokens < 10_000 ? (tokens / 1000).toFixed(1) : Math.round(tokens / 1000)}k`;
+const meter = (spent: number, warn: boolean) => `\n[Web pages read this reply: ${kTokens(spent)} tokens.${warn ? " Open more parts only if the answer needs them." : ""}]`;
+// Room kept for the meter line: its longest form ("~10.0k").
+const METER_TOKENS = readTokens(meter(9_999, true));
+
+/** `text` cut to `tokens`, ending with where to go on in a later reply; null when not even that line fits. */
+function fitRead(text: string, tokens: number, url: string, asked: string): string | null {
+  if (readTokens(text) <= tokens) return text;
+  const hash = URL.canParse(asked) ? new URL(asked).hash : "";
+  const ask = partAsk(hash);
+  const pointer = `\n[Cut at this reply's read stop. Continue at ${url}${ask && "find" in ask ? hash : `#p${ask?.part ?? 1}`} in a later reply.]`;
+  const bytes = Buffer.from(text, "utf8");
+  let end = tokens * 3 - Buffer.byteLength(pointer, "utf8");
+  if (end <= 0) return null;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8") + pointer;
+}
 
 /**
  * `turn`: the caller's live reply and its bot's context window. A read's text counts against that reply, cached
@@ -592,13 +611,14 @@ export function webReadRoute(
   turn: (botId: string, threadId: string) => { turnId: string; contextWindow?: number } | undefined = () => undefined,
 ) {
   const roomReads = new Map<string, number[]>();
-  const replies = new Map<string, { spent: number; held: number; warned: boolean; at: number }>();
+  // `offered`: what a read that offered a borrowed reader charged, by URL; the reader's answer carries that text again.
+  const replies = new Map<string, { spent: number; held: number; warned: boolean; at: number; offered: Map<string, number> }>();
   const replyOf = (botId: string, threadId: string) => {
     const live = turn(botId, threadId);
     const key = live ? `turn\0${live.turnId}` : `chat\0${botId}\0${threadId}`;
     let reply = replies.get(key);
     if (!reply || (!live && now() - reply.at >= CACHE_MS)) {
-      reply = { spent: 0, held: 0, warned: false, at: now() };
+      reply = { spent: 0, held: 0, warned: false, at: now(), offered: new Map() };
       replies.set(key, reply);
       if (replies.size > CACHE_ROWS) replies.delete(replies.keys().next().value!);
     }
@@ -610,12 +630,8 @@ export function webReadRoute(
     const body = ((await readBody(req)) ?? {}) as { url?: unknown; own_tool_failed?: unknown; no_reader?: unknown; remember?: { route?: unknown; text?: unknown; first?: unknown } };
     const url = typeof body.url === "string" ? body.url : "";
     const guest = guestTurn(source.botId, source.threadId);
-    if (body.remember && typeof body.remember.text === "string") {
-      if (guest) return json(res, 403, { error: "a guest turn can't add pages to the shared cache" });
-      const route = typeof body.remember.route === "string" && REMEMBER_ROUTE.test(body.remember.route) ? body.remember.route : "reader";
-      reader.remember(url, route, body.remember.text, typeof body.remember.first === "string" ? body.remember.first : undefined);
-      return json(res, 200, { ok: true });
-    }
+    const remember = body.remember && typeof body.remember.text === "string" ? body.remember : undefined;
+    if (remember && guest) return json(res, 403, { error: "a guest turn can't add pages to the shared cache" });
     if (guest) {
       const at = now();
       const recent = (roomReads.get(source.threadId) ?? []).filter((t) => at - t < 60_000);
@@ -635,30 +651,46 @@ export function webReadRoute(
       if (roomReads.size > GUEST_ROOMS) roomReads.delete(roomReads.keys().next().value!);
     }
     const { reply, stop } = replyOf(source.botId, source.threadId);
-    if (reply.spent + reply.held >= stop) {
-      const result: WebReadResult = {
-        status: "blocked",
-        url,
-        route: "read-budget",
-        text: `[Stopped reading: this reply has read ${kTokens(reply.spent)} tokens of web pages. Answer from what you have and say how far you got; the user can ask you to keep reading.]`,
-        tried: [`read budget: ${kTokens(stop)} tokens of web text per reply, used up`],
-      };
-      return json(res, 200, result);
+    if (remember) {
+      reply.spent -= reply.offered.get(url) ?? 0;
+      reply.offered.delete(url);
     }
-    reply.held += PART_TOKENS;
+    const stopped = (): WebReadResult => ({
+      status: "blocked",
+      url,
+      route: "read-budget",
+      text: `[Stopped reading: this reply has read ${kTokens(reply.spent)} tokens of web pages. Answer from what you have and say how far you got; the user can ask you to keep reading.]`,
+      tried: [`read budget: ${kTokens(stop)} tokens of web text per reply, used up`],
+    });
+    if (reply.spent + reply.held >= stop) return json(res, 200, stopped());
     let read: Awaited<ReturnType<WebReader["read"]>>;
-    try {
-      read = await reader.read(url, { ownToolFailed: body.own_tool_failed === true, callerBotId: source.botId, guest: guest || body.no_reader === true });
-    } finally {
-      reply.held -= PART_TOKENS;
+    if (remember) {
+      // A borrowed reader's answer reaches the bot from here, counted like any read.
+      const route = typeof remember.route === "string" && REMEMBER_ROUTE.test(remember.route) ? remember.route : "reader";
+      read = reader.remember(url, route, remember.text as string, typeof remember.first === "string" ? remember.first : undefined);
+    } else {
+      const hold = Math.min(stop - reply.spent - reply.held, PART_TOKENS);
+      reply.held += hold;
+      try {
+        read = await reader.read(url, { ownToolFailed: body.own_tool_failed === true, callerBotId: source.botId, guest: guest || body.no_reader === true });
+      } finally {
+        reply.held -= hold;
+      }
     }
     const { later, ...result } = read;
+    const fitted = fitRead(result.text, stop - reply.spent - reply.held - METER_TOKENS, result.url, url);
+    if (fitted === null) return json(res, 200, stopped());
+    result.text = fitted;
     const before = reply.spent;
     reply.spent += readTokens(result.text);
-    if (!reply.warned && before < READ_WARN_TOKENS && reply.spent >= READ_WARN_TOKENS) {
-      reply.warned = true;
-      result.text += `\n[Web pages read this reply: ${kTokens(reply.spent)} tokens. Open more parts only if the answer needs them.]`;
-    } else if (later) result.text += `\n[Web pages read this reply: ${kTokens(reply.spent)} tokens.]`;
+    if (result.reader) reply.offered.set(result.url, reply.spent - before);
+    const warn = !reply.warned && before < READ_WARN_TOKENS && reply.spent >= READ_WARN_TOKENS;
+    if (warn || later) {
+      reply.warned ||= warn;
+      const line = meter(reply.spent, warn);
+      reply.spent += readTokens(line);
+      result.text += line;
+    }
     return json(res, 200, result);
   };
 }

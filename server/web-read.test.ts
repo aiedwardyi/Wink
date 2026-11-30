@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { WEB_READ_OWN_TOOL, WEB_READ_PAGE_MARK, WEB_READ_SEARCH_ONLY, WEB_READ_STOP } from "../shared/web-read.ts";
@@ -804,7 +805,7 @@ describe("web_read gate follow-up (Fable 2123)", () => {
     it("remember bounds a huge first read to what the tool path keeps, so a cache hit stays small", async () => {
       const own = await serve(false);
       const huge = "x".repeat(999_000);
-      expect((await own.call({ url: "https://site.example/big", remember: { route: "reader:codex", text: "Reader answer.", first: huge } })).ok).toBe(true);
+      expect((await own.call({ url: "https://site.example/big", remember: { route: "reader:codex", text: "Reader answer.", first: huge } })).status).toBe("ok");
       const hit = await own.call({ url: "https://site.example/big" });
       await own.close();
       const text = hit.text as string;      // The reader's capped text plus a first read no longer than the tool path sends (its label and a capped read).
@@ -815,8 +816,8 @@ describe("web_read gate follow-up (Fable 2123)", () => {
 
     it("remember keeps only a route the tool path sends, so a huge route can't ride a cache hit", async () => {
       const own = await serve(false);
-      expect((await own.call({ url: "https://site.example/big", remember: { route: "reader:codex".padEnd(900_000, "x"), text: "Reader answer." } })).ok).toBe(true);
-      expect((await own.call({ url: "https://site.example/kept", remember: { route: "search:grokAgent", text: "Search answer." } })).ok).toBe(true);
+      expect((await own.call({ url: "https://site.example/big", remember: { route: "reader:codex".padEnd(900_000, "x"), text: "Reader answer." } })).status).toBe("ok");
+      expect((await own.call({ url: "https://site.example/kept", remember: { route: "search:grokAgent", text: "Search answer." } })).status).toBe("ok");
       const big = await own.call({ url: "https://site.example/big" });
       const kept = await own.call({ url: "https://site.example/kept" });
       await own.close();
@@ -830,7 +831,7 @@ describe("web_read gate follow-up (Fable 2123)", () => {
       expect((await guest.call({ url: "https://site.example/a", remember: { route: "reader", text: "planted" } })).error).toBeTruthy();
       await guest.close();
       const own = await serve(false);
-      expect((await own.call({ url: "https://site.example/a", remember: { route: "reader", text: "x" } })).ok).toBe(true);
+      expect((await own.call({ url: "https://site.example/a", remember: { route: "reader", text: "x" } })).status).toBe("ok");
       for (let n = 0; n <= GUEST_READS_PER_MINUTE + 2; n++) expect((await own.call({ url: "https://site.example/" })).status).toBe("ok");
       await own.close();
     });
@@ -901,7 +902,7 @@ describe("web_read gate follow-up (2123E)", () => {
       const api = async (_path: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
         if (body.remember) remembered.push(body.remember.first);
-        return (body.remember ? {} : await reader.read(body.url, { ownToolFailed: body.own_tool_failed, callerBotId: "me" })) as unknown as Record<string, unknown>;
+        return (body.remember ? reader.remember(body.url, body.remember.route, body.remember.text, body.remember.first) : await reader.read(body.url, { ownToolFailed: body.own_tool_failed, callerBotId: "me" })) as unknown as Record<string, unknown>;
       };
       const askBot = async () => ({ text: reply, replied: true });
       const first = JSON.parse((await webRead({ url: "https://terminal.example/times" }, api, askBot)).text);
@@ -928,8 +929,7 @@ describe("web_read gate follow-up (2123E)", () => {
       const reader = createWebReader({ transport: fake(page).transport, readers: () => [{ botId: "c1", name: "Coder", engine: "codex", busy: false }] });
       const api = async (_path: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
-        if (body.remember) reader.remember(body.url, body.remember.route, body.remember.text, body.remember.first);
-        return (body.remember ? {} : await reader.read(body.url, { ownToolFailed: body.own_tool_failed, callerBotId: "me" })) as unknown as Record<string, unknown>;
+        return (body.remember ? reader.remember(body.url, body.remember.route, body.remember.text, body.remember.first) : await reader.read(body.url, { ownToolFailed: body.own_tool_failed, callerBotId: "me" })) as unknown as Record<string, unknown>;
       };
       const askBot = async () => ({ text: "Ferry timetable. ".repeat(Math.ceil(replyChars / 17)).slice(0, replyChars), replied: true });
       await webRead({ url: "https://terminal.example/long" }, api, askBot);
@@ -1461,6 +1461,34 @@ describe("reading past the first part", () => {
     expect(read.text).toContain(line);
   });
 
+  it("a PDF read never loads pdf.js's native canvas binding: text needs no canvas", async () => {
+    const line = "A purely peer-to-peer version of electronic cash would allow online payments.";
+    // Hooks registered first run last: this one sees a canvas load only if the reader's own hook let it through.
+    const tracer = `import { registerHooks } from "node:module";
+import { parentPort } from "node:worker_threads";
+registerHooks({ resolve(specifier, context, next) { if (specifier === "@napi-rs/canvas") parentPort.postMessage({ canvas: true }); return next(specifier, context); } });
+await import(${JSON.stringify(new URL("./web-read-pdf-worker.ts", import.meta.url).href)});`;
+    const pdf = pdfFixture(`BT /F1 12 Tf 72 712 Td (${line}) Tj ET`, true);
+    const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(tracer)}`), { workerData: pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.length) });
+    const messages: Array<{ canvas?: true; text?: string }> = [];
+    await new Promise<void>((resolve, reject) => {
+      worker.on("message", (message: { canvas?: true; text?: string }) => {
+        messages.push(message);
+        if ("text" in message) resolve();
+      });
+      worker.once("error", reject);
+    });
+    await worker.terminate();
+    expect(messages).toEqual([{ text: expect.stringContaining(line) }]);
+  });
+
+  it("reads ordinary PDFs one after another, each in a worker that ends before the next starts", async () => {
+    for (let n = 1; n <= 6; n++) {
+      const line = `Ordinary PDF number ${n} has one plain sentence of text.`;
+      expect((await pdfToText(pdfFixture(`BT /F1 12 Tf 72 712 Td (${line}) Tj ET`, true), AbortSignal.timeout(READ_DEADLINE_MS))).text).toContain(line);
+    }
+  });
+
   it("counts UTF-8 bytes, so a Korean part costs about 3x the same chars of English", () => {
     expect(readTokens("가".repeat(300))).toBe(300);
     expect(readTokens("a".repeat(300))).toBe(100);
@@ -1506,7 +1534,7 @@ describe("reading past the first part", () => {
       expect(served).toBeGreaterThan(10);
       expect(served).toBeLessThan(40);
       expect(stopped).toBe(250 - served);
-      expect(tokens).toBeLessThanOrEqual(READ_STOP_TOKENS + PART_CHARS + 100);
+      expect(tokens).toBeLessThanOrEqual(READ_STOP_TOKENS);
       expect(warned).toBe(1);
       expect(own.requests).toEqual([BIG]);
       turnId = "reply-2";
@@ -1514,12 +1542,44 @@ describe("reading past the first part", () => {
       await own.close();
     });
 
-    it("a 16k-window bot stops past a quarter of its window (4,096): two English parts, then the stop", async () => {
+    it("a 16k-window bot gets a quarter of its window (4,096), cut where it ran out with a pointer to go on", async () => {
       const own = await serve(() => ({ turnId: "local", contextWindow: 16_384 }));
-      expect((await own.call(BIG)).status).toBe("ok");
-      expect((await own.call(`${BIG}#p2`)).status).toBe("ok");
-      expect((await own.call(`${BIG}#p3`)).route).toBe("read-budget");
+      const reads = [await own.call(BIG), await own.call(`${BIG}#p2`), await own.call(`${BIG}#p3`)];
+      expect(reads.map((r) => r.status)).toEqual(["ok", "ok", "blocked"]);
+      expect(reads[2]!.route).toBe("read-budget");
+      expect(readTokens(reads[0]!.text) + readTokens(reads[1]!.text)).toBeLessThanOrEqual(4_096);
+      expect(reads[1]!.text).toMatch(/\n\[Cut at this reply's read stop\. Continue at https:\/\/big\.example\/dump\.txt#p2 in a later reply\.\]/);
       await own.close();
+    });
+
+    it("parallel reads share one stop: what they deliver together stays within it", async () => {
+      const own = await serve(() => ({ turnId: "fan-out", contextWindow: 16_384 }));
+      const reads = await Promise.all([1, 2, 3, 4].map((part) => own.call(`${BIG}#p${part}`)));
+      expect(reads.some((r) => r.status === "ok")).toBe(true);
+      expect(reads.filter((r) => r.route !== "read-budget").reduce((sum, r) => sum + readTokens(r.text), 0)).toBeLessThanOrEqual(4_096);
+      await own.close();
+    });
+
+    it("a borrowed reader's answer counts against the reply before the bot sees it, and so does a later cache hit", async () => {
+      const PAGE = "https://terminal.example/times";
+      const { transport } = fake({ [BIG]: { type: "text/plain", body: dump }, [PAGE]: { html: `<title>Ferry terminal</title><meta name="description" content="Use the lower south gate."><main>The side entrance opens at 06:40.</main><script defer src="/dashboard.js"></script>` } });
+      const reader = createWebReader({ transport, readers: () => [{ botId: "c1", name: "Coder", engine: "codex", busy: false }] });
+      const route = webReadRoute(reader, (header) => (header === "Bearer bot" ? { botId: "b1", threadId: "t1" } : undefined), () => false, Date.now, () => ({ turnId: "borrow", contextWindow: 16_384 }));
+      const { createServer } = await import("node:http");
+      const server = createServer((req, res) => void route(req, res));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as { port: number }).port;
+      const api = async (_path: string, init?: RequestInit) => (await fetch(`http://127.0.0.1:${port}/`, { ...init, headers: { authorization: "Bearer bot", "content-type": "application/json" } })).json() as Promise<Record<string, unknown>>;
+      const answer = "Public ferry schedules are posted in the main terminal each weekday morning. ".repeat(120);
+      const askBot = async () => ({ text: answer, replied: true });
+      const reads = [];
+      for (const args of [{ url: PAGE, own_tool_failed: true }, { url: PAGE }, { url: BIG }]) reads.push(JSON.parse((await webRead(args, api, askBot)).text) as { status: string; route: string; text: string });
+      await new Promise((resolve) => server.close(resolve));
+      expect(reads[0]).toMatchObject({ status: "ok", route: "reader:codex" });
+      expect(reads[0]!.text).toContain("Public ferry schedules");
+      expect(reads[0]!.text).toContain("The side entrance opens at 06:40.");
+      expect(reads[2]!.route).toBe("read-budget");
+      expect(reads.filter((r) => r.route !== "read-budget").reduce((sum, r) => sum + readTokens(r.text), 0)).toBeLessThanOrEqual(4_096);
     });
 
     it("a 1M-window bot reads a whole 97k-char page in one reply (en.wikipedia.org/wiki/Seoul size)", async () => {

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { WEB_READ_PAGE_MARK, WEB_READ_RULE, WEB_READ_STOP, type WebReadResult } from "../../shared/web-read.ts";
+import { markPage, WEB_READ_PAGE_MARK, WEB_READ_RULE, WEB_READ_STOP, type WebReadResult } from "../../shared/web-read.ts";
 import { readerPrompt, WEB_READ_CALL_MS, WEB_READ_TOOL, webRead } from "./web-read-tool.ts";
 
 const blocked: WebReadResult = { status: "blocked", url: "https://www.g2.com/products/x/reviews", route: "fetch", text: "", tried: ["step 2 fetch: DataDome bot check (HTTP 403)", "step 3 your own web tool: failed"], reader: { botId: "c1", name: "Coder", engine: "codex" } };
@@ -12,7 +12,8 @@ function harness(first: unknown, reply: Record<string, unknown> | Error) {
   const api = async (_path: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
     posts.push(body);
-    return (body.remember ? { ok: true } : first) as Record<string, unknown>;
+    // The server hands back the remembered answer as the bot will see it.
+    return (body.remember ? { status: "ok", url: body.url, route: body.remember.route, text: markPage(body.remember.text) + (body.remember.first ?? ""), tried: ["reader: read earlier"] } : first) as Record<string, unknown>;
   };
   const askBot = async (toBotId: string, message: string) => {
     asks.push({ toBotId, message });
@@ -138,11 +139,23 @@ describe("web_read tool", () => {
     expect(h.asks).toEqual([]);
   });
 
-  it("the same limit covers the cache write after a borrowed reader answers", async () => {
+  it("the same limit covers the cache write after a borrowed reader answers; an answer the server never counted is not shown", async () => {
     const api = async (_path: string, init?: RequestInit) => (JSON.parse(String(init?.body)).remember ? new Promise<Record<string, unknown>>(() => undefined) : blocked as unknown as Record<string, unknown>);
     const started = Date.now();
     const result = await webRead({ url: blocked.url, own_tool_failed: true }, api, async () => ({ text: "The library opens at nine on Saturday and closes at noon.", replied: true }), false, 200);
     expect(Date.now() - started).toBeLessThan(1000);
-    expect(JSON.parse(result.text)).toMatchObject({ status: "ok", route: "reader:codex" });
+    const out = JSON.parse(result.text);
+    expect(out).toMatchObject({ status: "blocked", route: "stop", text: WEB_READ_STOP });
+    expect(out.text).not.toContain("The library opens");
+    expect(out.tried.at(-1)).toMatch(/answer not counted against this reply, so not shown \(no reply within web_read's 0 s limit\)/);
+  });
+
+  it("shows the server's stop when the borrowed answer would pass the reply's read stop", async () => {
+    const stop = { status: "blocked", url: blocked.url, route: "read-budget", text: "[Stopped reading: this reply has read ~4.1k tokens of web pages.]", tried: ["read budget: ~4.1k tokens of web text per reply, used up"] };
+    const api = async (_path: string, init?: RequestInit) => (JSON.parse(String(init?.body)).remember ? stop : blocked) as unknown as Record<string, unknown>;
+    const out = JSON.parse((await webRead({ url: blocked.url, own_tool_failed: true }, api, async () => ({ text: "The library opens at nine on Saturday.", replied: true }))).text);
+    expect(out).toMatchObject({ status: "blocked", route: "read-budget", text: stop.text });
+    expect(out.text).not.toContain("The library opens");
+    expect(out.tried.at(-1)).toBe(stop.tried[0]);
   });
 });

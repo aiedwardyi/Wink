@@ -1,4 +1,5 @@
 // Reads one PDF's text with pdf.js, off the thread that serves the app. The parent ends this worker after each PDF, so pdf.js and its memory go with it.
+import { registerHooks } from "node:module";
 import { parentPort, workerData } from "node:worker_threads";
 import { inflateSync } from "node:zlib";
 
@@ -37,6 +38,13 @@ if (parentPort) {
   const pdf = Buffer.from(workerData as ArrayBuffer);
   if (inflatesPastCap(pdf)) parentPort.postMessage({ text: "", error: `its streams inflate past ${MAX_PDF_INFLATED_BYTES / 1_000_000} MB` });
   else {
+    // Text needs no canvas, but pdf.js loads the native @napi-rs/canvas binding on import; in short-lived workers it took the Windows process down (0xC0000005).
+    registerHooks({
+      resolve: (specifier, context, next) => {
+        if (specifier === "@napi-rs/canvas") throw new Error("not loaded: PDF text needs no canvas");
+        return next(specifier, context);
+      },
+    });
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
     // pdf.js runs its parser here instead of starting a worker of its own.
     // @ts-expect-error pdf.js ships no types for its worker module.
