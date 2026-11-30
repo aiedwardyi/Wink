@@ -149,6 +149,8 @@ export interface Message {
   queueId?: string;
   /** When the person acted; a queue or card persistence can land the row later. */
   actedAt?: number;
+  /** The ask_user card this line answers. */
+  answersCard?: string;
   /** Waited below the turn (after this turn, sync hold, Send now): drawn where it landed, not by actedAt. */
   waited?: boolean;
   /** One past every send the sending window knew: orders two lines the server stamped alike. */

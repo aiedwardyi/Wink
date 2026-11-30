@@ -29,7 +29,7 @@ import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
+import { isAskUserCard, pinnedQuestion, shownAnswer } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
@@ -390,14 +390,15 @@ export const Transcript = memo(function Transcript({
         const key = slot && !slots.has(slot) ? slot : m.id;
         slots.add(key);
         const docked = dock && dock.slot === slot && m.id === dockTargetId ? dock : null;
-        const attachedImages = user && m.text ? splitAttachedImages(m.text) : null;
-        const folded = mine && !unfolded.has(m.id) && userTextFolds(attachedImages?.display ?? m.text ?? "");
+        const said = shownAnswer(m);
+        const attachedImages = user && said ? splitAttachedImages(said) : null;
+        const folded = mine && !unfolded.has(m.id) && userTextFolds(attachedImages?.display ?? said);
         const menuTarget =
           m.kind === "text" && (m.text || m.roomFiles?.length) && !m.placeholder && !readOnly
             ? {
               threadId: group.threadId,
               message: m,
-              copyText: attachedImages?.display ?? m.text ?? "",
+              copyText: attachedImages?.display ?? said,
               user: mine,
               pinned: roomBase ? group.notice?.entryId === m.roomEntryId : group.pinnedMessageId === m.id,
               canPin: (!roomBase || Boolean(m.roomEntryId)) && (user || (!streaming && !docked?.live)),
@@ -414,7 +415,7 @@ export const Transcript = memo(function Transcript({
         const markdownText =
           optionChoices?.messagePrefix != null ? optionChoices.messagePrefix : (m.text ?? "");
         const choicesOnly = Boolean(optionChoices) && !markdownText.trim() && !m.replyToId;
-        const copyText = attachedImages?.display ?? m.text ?? "";
+        const copyText = attachedImages?.display ?? said;
         const translateText = user ? copyText : markdownText;
         const translateId = !roomBase ? undefined : user ? (person ? m.roomEntryId : undefined) : `m-${m.id}`;
         // the room's pinned folder, else its shared desk, else the writer's own
