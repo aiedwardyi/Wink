@@ -23,6 +23,7 @@ import {
   withoutLines,
   noteLines,
   type MemorySleep,
+  type Move,
 } from "./memory-sleep.ts";
 import { markTalked, markTidied, memorySyncDir, pinMemoryJobOwner, syncBotMemory, tidiesHere, type LegacyMemoryLedger, type MemorySyncLedger } from "./memory-sync.ts";
 import { listMemoryTopics, loadMemory, shownMemory, MEMORY_MAX_LINES, memoryFileRaw, readMemoryFile, saveMemoryFile, workspaceDir, writeMemoryFile } from "./workspace.ts";
@@ -230,6 +231,7 @@ describe("memory sleep", () => {
       dataDir,
       bots: () => bots,
       live: () => true,
+      approved: () => true,
       judges: (botId) => {
         const own = perBot.get(botId);
         return own ? { claude: own, codex: own } : { claude: generator && generate, codex: second === null ? null : generator && codex };
@@ -388,28 +390,33 @@ describe("memory sleep", () => {
     expect(vi.mocked(console.info).mock.calls.some(([line]) => String(line).includes(`"reason":"${why}"`) && String(line).includes('"result":"unjudged"'))).toBe(true);
   });
 
-  it("seats Grok while Codex is out, so two makers still judge", async () => {
-    const bot = bots[0]!;
-    const grok = vi.fn<NoteGenerator>(async () => JSON.stringify({ disagree: [["L3", "L4"]] }));
-    sleep.dispose();
-    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, codex: { why: "usage", until: null }, grok }), enabled: () => true, busy: () => false, changed: () => {} });
-    generator = reply({ disagree: [["L3", "L4"]] });
-    writeMemoryFile(bot, memory("- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)"));
-    await quiet();
-    expect(grok).toHaveBeenCalledTimes(1);
-    expect(memoryFileRaw(bot)).toBe(memory("- Prefers dark mode, not light mode (noted 2026-11-12)"));
-  });
-
-  it("calls no judge and names Codex while it and every stand-in are out", async () => {
+  it("calls no judge and names Codex while it is out", async () => {
     const bot = bots[0]!;
     const raw = memory("- Uses  pnpm.", "- Uses pnpm");
     sleep.dispose();
-    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, codex: { why: "usage", until: null }, grok: { why: "off" }, muse: null }), enabled: () => true, busy: () => false, changed: () => {} });
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, approved: () => true, judges: () => ({ claude: generate, codex: { why: "usage", until: null } }), enabled: () => true, busy: () => false, changed: () => {} });
     writeMemoryFile(bot, raw);
     await quiet();
     expect(generate).not.toHaveBeenCalled();
     expect(memoryFileRaw(bot)).toBe(raw);
     expect(vi.mocked(console.info).mock.calls.some(([line]) => String(line).includes('"reason":"codex judge unavailable"'))).toBe(true);
+  });
+
+  it.each([
+    ["no item", () => false, (raw: string) => raw, false],
+    ["one item", (_: string, move: Move) => move.text === "- Prefers light mode (noted 2026-10-01)", () => memory("- Uses  pnpm.", "- Uses pnpm", "- Prefers dark mode, not light mode (noted 2026-11-12)"), true],
+  ] as const)("a live pass with %s OK'd moves only that, however the judges agree", async (_, approved, after, archived) => {
+    const bot = bots[0]!;
+    const raw = memory("- Uses  pnpm.", "- Uses pnpm", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)");
+    sleep.dispose();
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, approved, judges: () => ({ claude: generate, codex }), enabled: () => true, busy: () => false, changed: () => {} });
+    generator = reply({ disagree: [["L5", "L6"]] });
+    writeMemoryFile(bot, raw);
+    await quiet();
+    expect(generate).toHaveBeenCalled();
+    expect(memoryFileRaw(bot)).toBe(after(raw));
+    expect(existsSync(dreamedPath(bot))).toBe(archived);
+    expect(vi.mocked(console.info).mock.calls.some(([line]) => String(line).includes(`"held":${archived ? 1 : 2}`))).toBe(true);
   });
 
   it("moves a line only when both judges flag it for the same kind", async () => {
@@ -433,7 +440,7 @@ describe("memory sleep", () => {
     const bot = bots[0]!;
     const archived: string[] = [];
     sleep.dispose();
-    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, codex }), enabled: () => true, busy: () => false, changed: () => {}, archived: (_, run) => void archived.push(run.runId) });
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, approved: () => true, judges: () => ({ claude: generate, codex }), enabled: () => true, busy: () => false, changed: () => {}, archived: (_, run) => void archived.push(run.runId) });
     const raw = memory("- Uses  pnpm.", "- Uses pnpm", "## Home", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Went to the dentist on 11-02 at 3pm");
     writeMemoryFile(bot, raw);
     generator = reply({ disagree: [["L6", "L7"]], stale: ["L8"] });

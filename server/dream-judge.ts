@@ -6,13 +6,13 @@ import { loadWindow, negates, noteLines, planTidy, replaces, tokens, twinKey, ty
 import { hiddenFromRecall } from "./recall-row.ts";
 
 export const DREAM_MOVES_MAX = 20;
-/** Seat order: Claude and Codex judge; while one cannot run, the next engine that can takes its seat. Each is another maker. */
-export const DREAM_ENGINES = ["claude", "codex", "grok", "muse"] as const;
+/** Claude and Codex judge, two makers; while one cannot run, nothing moves and the row names it. */
+export const DREAM_ENGINES = ["claude", "codex"] as const;
 export const DREAM_CODEX = "gpt-6.2-sol";
 export type JudgeEngine = (typeof DREAM_ENGINES)[number];
 /** Why a judge cannot run here: not set up on this PC, its account not ready, out of usage or signed out. */
 export type JudgeOut = NoteOut | { why: "off" | "unavailable" };
-/** Claude's helper (Haiku 5.5 low), Codex on GPT-6.2 Sol, and the engines that stand in; why not, or null, while one cannot run here. */
+/** Claude's helper (Haiku 5.5 low) and Codex on GPT-6.2 Sol; why not, or null, while one cannot run here. */
 export type DreamJudges = Partial<Record<JudgeEngine, NoteGenerator | JudgeOut | null>>;
 const REFS_MAX = 60;
 
@@ -33,8 +33,8 @@ const FULL_DATE = /(?<![\d/-])(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?!
 // 11-19 or 11/19; a one-digit side like 3-5 or 1/3 is a range or a share far more often than a day
 const SHORT_DATE = /(?<![\d/-])(0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])(?![\d/-])/g;
 const MONTH = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?";
-// Dec 8, December 8th, 8 Dec
-const MONTH_DATE = new RegExp(`\\b${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b|\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH}(?![\\w])`, "gi");
+// Dec 8, December 8th, 8 Dec, Jan 8, 2027
+const MONTH_DATE = new RegExp(`\\b${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(20\\d{2}))?\\b|\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH}(?:,?\\s+(20\\d{2}))?(?![\\w])`, "gi");
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 // a standing rule, however old its date: an ALL CAPS label, or always, never, must, a rule
 const RULE_CAPS = /^[-*+]\s+(?:\*\*)?[A-Z][A-Z0-9&/'+-]{2,}(?:\s+[A-Z0-9&/'+-]+)*(?:\*\*)?\s*[:(]/;
@@ -50,9 +50,15 @@ export function writtenDays(text: string, today: string): string[] {
   const body = withoutStamp(text);
   const days = [...body.matchAll(FULL_DATE)].map(([, y, m, d]) => `${y}-${m}-${d}`);
   const rest = body.replace(FULL_DATE, " ");
-  const named = [...rest.matchAll(MONTH_DATE)].flatMap(([, m1, d1, d2, m2]) => {
+  const named = [...rest.matchAll(MONTH_DATE)].flatMap(([, m1, d1, y1, d2, m2, y2]) => {
     const [month, day] = [MONTHS.indexOf((m1 ?? m2)!.slice(0, 3).toLowerCase()) + 1, Number(d1 ?? d2)];
-    return day >= 1 && day <= 31 ? [`${today.slice(0, 4)}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`] : [];
+    if (day < 1 || day > 31) return [];
+    const date = (year: number) => `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const year = y1 ?? y2;
+    if (year) return [date(Number(year))];
+    // no year: the next such day, so "Jan 8" written in November is a plan, never a past day
+    const thisYear = Number(today.slice(0, 4));
+    return [date(thisYear) < today ? date(thisYear + 1) : date(thisYear)];
   });
   return [...days, ...[...rest.matchAll(SHORT_DATE)].map(([, m, d]) => `${today.slice(0, 4)}-${m}-${d}`), ...named];
 }
@@ -199,7 +205,19 @@ export function covers(drop: string, by: readonly string[]): boolean {
 /** Exact twins as Sleep finds them that both judges flagged as repeats of a twin, then up to DREAM_MOVES_MAX of the agreed flags that pass the code gates. */
 export function planDream(raw: string, flags: readonly Flag[], today: string, movedBefore: ReadonlySet<string> = new Set()): Move[] {
   const all = raw.split("\n").map((line) => line.replace(/\r$/, ""));
-  const under = (line: NoteLine) => (line.section >= 0 ? all[line.section]!.replace(/^#+\s*/, "") : "");
+  // the heading and every heading above it: Mom's Tea and Dad's Tea are two subjects
+  const under = (line: NoteLine) => {
+    if (line.section < 0) return "";
+    const path = [all[line.section]!];
+    let level = /^(#+)\s/.exec(all[line.section]!)?.[1]!.length ?? 7;
+    for (let at = line.section - 1; at >= 0 && level > 1; at--) {
+      const depth = /^(#+)\s/.exec(all[at]!)?.[1]!.length;
+      if (!depth || depth >= level) continue;
+      path.unshift(all[at]!);
+      level = depth;
+    }
+    return path.map((text) => text.replace(/^#+\s*/, "")).join(" ");
+  };
   const lines = new Map(noteLines(raw).map((line) => [line.at, line] as const));
   const twinFlagged = (line: NoteLine) =>
     flags.some((flag) => flag.kind === "repeat" && flag.at === line.at && flag.by.length > 0 && flag.by.every((at) => lines.has(at) && twinKey(lines.get(at)!.text) === twinKey(line.text)));

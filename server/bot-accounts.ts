@@ -144,17 +144,16 @@ export class BotAccounts {
 
   dreamJudges(usage?: NoteLimits): DreamJudges {
     const out = (id: string, textModel?: string): JudgeOut => noteOut(id, textModel, usage) ?? { why: "unavailable" };
-    const helper = (driverKind: string, model?: string): NonNullable<DreamJudges["codex"]> => {
-      const base = this.registry.instances().find((instance) => instance.driverKind === driverKind && !instance.account && instance.enabled && instance.generateText);
+    const codex = (): DreamJudges["codex"] => {
+      const base = this.registry.instances().find((instance) => instance.driverKind === "codex" && !instance.account && instance.enabled && instance.generateText);
       if (!base) return { why: "off" };
       try {
-        const selection = this.resolve({ modelSelection: { instanceId: base.instanceId, model: model ?? base.textModel ?? "" } });
+        const selection = this.resolve({ modelSelection: { instanceId: base.instanceId, model: DREAM_CODEX } });
         const instance = this.registry.accountAvailable(selection.instanceId, true) ? this.registry.get(selection.instanceId) : undefined;
         const generateText = instance?.generateText;
         if (!instance || !generateText) return { why: "unavailable" };
-        const textModel = model ?? instance.textModel;
-        return noteGenerator([], undefined, { driverKind: instance.driverKind, enabled: instance.enabled, instanceId: instance.instanceId, textModel, generateText: model ? (prompt, opts) => generateText(prompt, { ...opts, model }) : generateText }, usage)
-          ?? out(instance.instanceId, textModel);
+        return noteGenerator([], undefined, { driverKind: instance.driverKind, enabled: instance.enabled, instanceId: instance.instanceId, textModel: DREAM_CODEX, generateText: (prompt, opts) => generateText(prompt, { ...opts, model: DREAM_CODEX }) }, usage)
+          ?? out(instance.instanceId, DREAM_CODEX);
       } catch {
         return { why: "unavailable" };
       }
@@ -163,9 +162,7 @@ export class BotAccounts {
     const claude = account?.instanceId ?? this.registry.instances().find((instance) => instance.driverKind === "claudeAgent" && instance.enabled && instance.generateText)?.instanceId;
     return {
       claude: noteGenerator(this.registry.instances(), account, undefined, usage) ?? (claude ? out(claude, this.registry.get(claude)?.textModel) : { why: "off" }),
-      codex: helper("codex", DREAM_CODEX),
-      grok: helper("grokAgent"),
-      muse: helper("museAgent"),
+      codex: codex(),
     };
   }
 

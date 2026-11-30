@@ -26,7 +26,7 @@ export type DreamRun = {
   notes: {
     state: "checked" | "unchanged" | "off-here" | "no-model" | "stopped" | "conflict" | "error";
     /** the first judge that could not run or answer; until is when its usage resets */
-    reason?: { judge: "claude" | "codex" | "grok" | "muse" | "gemini"; why: "off" | "unavailable" | "usage" | "signed-out" | "failed" | "unreadable"; until?: number | null };
+    reason?: { judge: "claude" | "codex" | "gemini"; why: "off" | "unavailable" | "usage" | "signed-out" | "failed" | "unreadable"; until?: number | null };
     items: { op: "move"; target: string; text: string | null; by: string | null; why: "duplicate" | "replaced" | "expired"; history: string }[];
   };
   asks: {

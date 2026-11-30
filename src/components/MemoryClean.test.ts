@@ -53,8 +53,8 @@ describe("cleanup copy", () => {
     const dream = { mode: "dry" as const, notes: { state: "no-model" as const, items: [], reason: { judge: "codex" as const, why: "usage" as const, until: new Date(2026, 11, 3, 16).getTime() } }, asks: { threads: 0, skipped: 0, unchecked: 0, items: [] }, runUntil: run.at, dropUntil: run.at };
     await mount(createElement(MemoryCleanRow, { run: { ...run, dream }, onUndo: vi.fn() }));
     expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Codex is out of usage until Dec 3." : "메모를 확인하지 못했어요: Codex 사용량이 12월 3일까지 소진됐어요.");
-    await act(async () => root.render(createElement(MemoryCleanRow, { run: { ...run, dream: { ...dream, notes: { ...dream.notes, reason: { judge: "grok" as const, why: "signed-out" as const } } } }, onUndo: vi.fn() })));
-    expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Grok is signed out." : "메모를 확인하지 못했어요: Grok에서 로그아웃됐어요.");
+    await act(async () => root.render(createElement(MemoryCleanRow, { run: { ...run, dream: { ...dream, notes: { ...dream.notes, reason: { judge: "codex" as const, why: "signed-out" as const } } } }, onUndo: vi.fn() })));
+    expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Codex is signed out." : "메모를 확인하지 못했어요: Codex에서 로그아웃됐어요.");
     await act(async () => root.render(createElement(MemoryCleanRow, { run: { ...run, dream: { ...dream, notes: { ...dream.notes, reason: { judge: "claude" as const, why: "usage" as const, until: new Date(2026, 11, 1, 9).getTime() } } } }, onUndo: vi.fn() })));
     expect(host.textContent).toContain(locale === "en" ? "Notes not checked: Claude is out of usage until Dec 1." : "메모를 확인하지 못했어요: Claude 사용량이 12월 1일까지 소진됐어요.");
   });

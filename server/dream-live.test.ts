@@ -8,6 +8,7 @@ import type { AccountService } from "./accounts.ts";
 import { createAskPrs } from "./ask-prs.ts";
 import { BotAccounts } from "./bot-accounts.ts";
 import { createDreamLive, landings, type DreamPlan } from "./dream-live.ts";
+import { sha8 } from "./memory-clean.ts";
 import type { DreamJudges } from "./dream-judge.ts";
 import type { NoteGenerator } from "./memory-pass.ts";
 import { createMemorySleep, planTidy, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySleep } from "./memory-sleep.ts";
@@ -138,12 +139,14 @@ describe("dreaming, dry", () => {
   let hold: Promise<void> | undefined;
   let claude: DreamJudges["claude"] | undefined;
   let codex: DreamJudges["codex"] | undefined;
+  // the app's whole judge set, when a test reads it from BotAccounts
+  let judgeSet: DreamJudges | undefined;
   let changed: ReturnType<typeof vi.fn<(botId: string) => void>>;
   let bot: string;
   let seq = 0;
   let sleep: MemorySleep;
 
-  const setMode = (bots: Record<string, string>) => writeFileSync(join(dataDir, "dream-live.json"), JSON.stringify({ bots }));
+  const setMode = (bots: Record<string, string>, ok?: Record<string, string[]>) => writeFileSync(join(dataDir, "dream-live.json"), JSON.stringify({ bots, ok }));
   const start = () => {
     const askPrs = createAskPrs({ repoDir: () => "C:/repo", gh: async (_cwd, args) => {
       const state = gh[args[2]!];
@@ -164,7 +167,7 @@ describe("dreaming, dry", () => {
       },
       reverted: async () => (pr) => reverts.has(pr),
     });
-    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), judges: () => ({ claude: claude !== undefined ? claude : generate, codex: codex !== undefined ? codex : async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
+    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), approved: (botId, move) => dream.approved(botId, move), judges: () => judgeSet ?? ({ claude: claude !== undefined ? claude : generate, codex: codex !== undefined ? codex : async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
   };
   const quiet = async (wait = SLEEP_IDLE_MS) => {
     await vi.advanceTimersByTimeAsync(wait);
@@ -204,6 +207,7 @@ describe("dreaming, dry", () => {
     hold = undefined;
     claude = undefined;
     codex = undefined;
+    judgeSet = undefined;
     changed = vi.fn();
     setMode({ [bot]: "dry" });
     sleep = start().sleep;
@@ -327,18 +331,35 @@ describe("dreaming, dry", () => {
     expect(judge).not.toHaveBeenCalled();
   });
 
-  it("judges with Claude and Codex on GPT-6.2 Sol, never Gemini", async () => {
-    const codexCall = vi.fn(async () => "{}");
-    const instances = [{ instanceId: "claude", driverKind: "claudeAgent", enabled: true, generateText: vi.fn(async () => "{}") },
+  const engines = (codexCall: NoteGenerator | ReturnType<typeof vi.fn>) => {
+    const others = { claude: vi.fn(async () => "{}"), grok: vi.fn(async () => "{}"), muse: vi.fn(async () => "{}"), gemini: vi.fn(async () => "{}") };
+    const instances = [{ instanceId: "claude", driverKind: "claudeAgent", enabled: true, generateText: others.claude },
       { instanceId: "codex", driverKind: "codex", enabled: true, generateText: codexCall, textModel: "gpt-6-luna" },
-      { instanceId: "gemini", driverKind: "antigravityAgent", enabled: true, generateText: vi.fn(async () => "{}") }];
+      { instanceId: "grok", driverKind: "grokAgent", enabled: true, generateText: others.grok },
+      { instanceId: "muse", driverKind: "museAgent", enabled: true, generateText: others.muse },
+      { instanceId: "gemini", driverKind: "antigravityAgent", enabled: true, generateText: others.gemini }];
     const accounts = { defaultFor: () => undefined, get: () => undefined, drains: {} } as unknown as AccountService;
     const registry = { instances: () => instances, get: (id: string) => instances.find((instance) => instance.instanceId === id), accountAvailable: () => true, accountBlocked: () => false } as unknown as ProviderRegistry;
-    const judges = new BotAccounts(accounts, registry, {} as Store, { captured: () => null }).dreamJudges({ limits: new Map(), save: vi.fn() });
-    expect(Object.keys(judges)).toEqual(["claude", "codex", "grok", "muse"]);
-    expect([judges.grok, judges.muse]).toEqual([{ why: "off" }, { why: "off" }]);
+    return { others, helpers: new BotAccounts(accounts, registry, {} as Store, { captured: () => null }) };
+  };
+
+  it("judges with Claude and Codex on GPT-6.2 Sol, never Gemini, Grok or Muse", async () => {
+    const codexCall = vi.fn(async () => "{}");
+    const judges = engines(codexCall).helpers.dreamJudges({ limits: new Map(), save: vi.fn() });
+    expect(Object.keys(judges)).toEqual(["claude", "codex"]);
     await (judges.codex as NoteGenerator)("notes", new AbortController().signal);
     expect(codexCall).toHaveBeenCalledWith("notes", expect.objectContaining({ model: "gpt-6.2-sol" }));
+  });
+
+  it("waits with Codex's reset while it is out, calling no engine, though Grok and Muse could run", async () => {
+    const codexCall = vi.fn(async () => "{}");
+    const { others, helpers } = engines(codexCall);
+    const limits: RateLimitsMap = new Map([["codex", { windows: [{ id: "seven_day", usedPercent: 100, resetsAt: NOW + 4 * DAY }], observedAt: new Date(NOW).toISOString() }]]);
+    judgeSet = helpers.dreamJudges({ limits, save: vi.fn() });
+    writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
+    await quiet();
+    expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "codex", why: "usage", until: NOW + 4 * DAY } });
+    expect([codexCall, ...Object.values(others)].map((call) => call.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
   });
 
   it("reads a bot with no notes as checked, at no tokens, while a judge is out", async () => {
@@ -404,13 +425,28 @@ describe("dreaming, dry", () => {
     expect(plans()[0]!.asks).toMatchObject({ threads: 1, skipped: 1, items: [] });
   });
 
-  it("moves notes for a bot set to live and writes no plan", async () => {
-    setMode({ [bot]: "live" });
+  it("moves the notes OK'd for a bot set to live and writes no plan", async () => {
+    setMode({ [bot]: "live" }, { [bot]: ["note:" + sha8("- Uses pnpm")] });
     writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
     generator = reply({ repeat: [{ drop: "L3", by: ["L4"], lost: "" }] });
     await quiet();
     expect(memoryFileRaw(bot)).toBe(memory("- Uses  pnpm."));
     expect(plans()).toEqual([]);
+  });
+
+  it.each([
+    ["no ok list", () => undefined],
+    ["another bot's OK", () => ({ "another-bot": ["note:" + sha8("- Went to the dentist on 11-02 at 3pm")] })],
+    ["an OK for another line", () => ({ [bot]: ["note:" + sha8("- Keeps tea in the blue tin")] })],
+  ])("writes no note for a bot set to live with %s, though both judges agree", async (_, ok) => {
+    setMode({ [bot]: "live" }, ok());
+    const raw = memory("- Keeps tea in the blue tin", "- Went to the dentist on 11-02 at 3pm");
+    writeMemoryFile(bot, raw);
+    generator = reply({ stale: ["L4"] });
+    await quiet();
+    expect(generate).toHaveBeenCalled();
+    expect(memoryFileRaw(bot)).toBe(raw);
+    expect(history()).toBe("");
   });
 
   it.each([

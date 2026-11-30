@@ -50,6 +50,8 @@ interface SleepLog {
   input?: number;
   output?: number;
   moved?: number;
+  /** Agreed moves a live pass held back for want of the user's OK. */
+  held?: number;
   ms: number;
   judges?: Partial<Record<JudgeEngine, JudgeLog>>;
   /** Why nothing moved: a judge missing, failed or unreadable. */
@@ -71,8 +73,10 @@ export interface MemorySleepDeps {
   bots(): string[];
   /** Dreaming's mode, read again just before a move: only a bot set to live moves lines, every other bot dreams dry. */
   live(botId: string): boolean;
-  /** The first two that can run must both answer for anything to move; never one alone. */
+  /** Both must answer for anything to move; never one alone. */
   judges(botId: string): DreamJudges;
+  /** The user OK'd this move, item by item: a live pass moves no other line, however the judges agree. */
+  approved(botId: string, move: Move): boolean;
   /** The bot's Auto notes switch, read live; false on a PC that does not tidy this bot. */
   enabled(botId: string): boolean;
   /** Any turn of the bot running. */
@@ -402,10 +406,9 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
     const shownNotes = lines.filter((line) => (used += Buffer.byteLength(line.text, "utf8") + 8) <= PROMPT_NOTES_MAX);
     const judges = deps.judges(botId);
     const logs: Partial<Record<JudgeEngine, JudgeLog>> = {};
-    const seated = DREAM_ENGINES.filter((name) => typeof judges[name] === "function").slice(0, 2);
+    const seated = DREAM_ENGINES.filter((name) => typeof judges[name] === "function");
     if (shownNotes.length < 2) return { shownNotes, logs, flags: [] as Flag[] };
-    if (seated.length < 2) {
-      // Claude or Codex, the judge that is out, even when a stand-in is out too
+    if (seated.length < DREAM_ENGINES.length) {
       const missing = DREAM_ENGINES.find((name) => typeof judges[name] !== "function")!;
       const out = judges[missing] as JudgeOut | null | undefined;
       return { shownNotes, logs, flags: null, reason: `${missing} judge unavailable`, out: { judge: missing, ...(out ?? { why: "unavailable" as const }) } };
@@ -524,10 +527,12 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
       return arm(botId);
     }
     if (!deps.live(botId)) return log({ ...base, ms: now() - started, result: "dry" });
-    let moves: Move[];
+    let planned: Move[] = [];
+    let moves: Move[] = [];
     let runId = "";
     try {
-      moves = planMoves(botId, raw, asked.flags);
+      planned = planMoves(botId, raw, asked.flags);
+      moves = planned.filter((move) => deps.approved(botId, move));
       // the same moves on the same day get the same id, so two PCs that make them write the same archive
       runId = createHash("sha256").update(JSON.stringify([day(now()), moves.map(({ text }) => text)])).digest("hex").slice(0, 16);
       if (moves.length && !moveOut(botId, raw, memory.revision, runId, moves, now(), deps.tidied)) {
@@ -549,7 +554,7 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
       deps.changed(botId);
       deps.archived?.(botId, { runId, count: moves.length });
     }
-    log({ ...base, moved: moves.length, ms: now() - started, result: moves.length ? "saved" : "none" });
+    log({ ...base, moved: moves.length, held: planned.length - moves.length, ms: now() - started, result: moves.length ? "saved" : "none" });
   };
 
   const latest = (botId: string): MemoryCleanRun | null => {

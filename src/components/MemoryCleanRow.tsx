@@ -32,7 +32,7 @@ function DreamList({ dream }: { dream: DreamRun }) {
   return <ul className="mt-1 list-disc space-y-1 pl-4">{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>;
 }
 
-const JUDGE_NAMES = { claude: "Claude", codex: "Codex", grok: "Grok", muse: "Muse", gemini: "Gemini" } as const;
+const JUDGE_NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini" } as const;
 const JUDGE_OUT = { off: "bot.dreamJudgeOff", unavailable: "bot.dreamJudgeUnavailable", "signed-out": "bot.dreamJudgeSignedOut", failed: "bot.dreamJudgeFailed", unreadable: "bot.dreamJudgeUnreadable" } as const;
 
 function DreamRow({ run, className }: { run: MemoryCleanRun & { dream: DreamRun }; className?: string }) {

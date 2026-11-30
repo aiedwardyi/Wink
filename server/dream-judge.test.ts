@@ -75,6 +75,9 @@ describe("gates", () => {
     ["a short stamp, not a written date", "- Call the shop (noted 11-07)", false],
     ["a sentence with no date", "- Dentist on 11-02 at 3pm. Bring the forms", false],
     ["a plan under a past date", "- Launch-day checklist for 11-19: post at 09:00, answer comments till noon.", false],
+    ["a plan for a later year by month name", "- Booked the studio Nov 18 for Jan 8, 2027.", false],
+    ["a month name with no year, read as the next such day", "- Booked the studio Nov 18 for Jan 8.", false],
+    ["a past day by month name and year", "- Went to the dentist Nov 2, 2026", true],
   ])("expired: %s", (_, text, past) => {
     expect(expired(text, "2026-11-26")).toBe(past);
   });
@@ -125,6 +128,16 @@ describe("gates", () => {
     ["a replaced line", ["## Home", "- Prefers light mode (noted 2026-10-01)", "## Work", "- Prefers dark mode, not light mode (noted 2026-11-12)"], "replaced"],
   ] as const)("keeps %s under another heading", (_, lines, kind) => {
     expect(planDream(memory(...lines), [{ kind, at: 3, by: [5] }], "2026-11-26")).toEqual([]);
+  });
+
+  it("keeps a repeat whose keeper sits under a heading of the same name in another subject", () => {
+    const raw = memory("## Mom", "### Tea", "- Prefers jasmine tea (noted 2026-11-10)", "## Dad", "### Tea", "- Prefers jasmine tea with lemon (noted 2026-11-20)");
+    expect(planDream(raw, [{ kind: "repeat", at: 4, by: [7] }], "2026-11-30")).toEqual([]);
+  });
+
+  it("moves a repeat whose keeper sits under another heading of the same subject", () => {
+    const raw = memory("## Mom", "### Tea", "- Prefers jasmine tea (noted 2026-11-10)", "### Mornings", "- Prefers jasmine tea with lemon (noted 2026-11-20)");
+    expect(planDream(raw, [{ kind: "repeat", at: 4, by: [6] }], "2026-11-30").map(({ at }) => at)).toEqual([4]);
   });
 
   it("moves a repeat only when the newer line keeps every word and fact", () => {

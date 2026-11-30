@@ -412,8 +412,9 @@ async function main(): Promise<number> {
       const sleep = createMemorySleep({
         dataDir: process.env.OMB_DATA_DIR,
         bots: () => [id],
-        // a disposable copy: its pass moves lines, as a live bot's would
+        // a disposable copy: its pass moves lines, as a live bot's would with every item OK'd
         live: () => true,
+        approved: () => true,
         judges: () => ({ claude: seat("claude"), codex: seat("codex") }),
         enabled: () => true,
         busy: () => false,
