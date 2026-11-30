@@ -478,6 +478,7 @@ const Bubble = memo(function Bubble({
             <MessageBoundary fallbackText={markdownText}>
               {callMark}
               {peerReply ? <FoldClip>{markdown}</FoldClip> : markdown}
+              {message.stopped && <div className="mt-1 text-[11px] text-ink-secondary/70">{t("chat.stoppedReply")}</div>}
             </MessageBoundary>
           ) : null}
         </div>

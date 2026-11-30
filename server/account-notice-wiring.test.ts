@@ -54,7 +54,7 @@ function turnScope(accountNotices: ReturnType<typeof createAccountNotices>, disp
     accountNotices, dispatch, summaryRebuild, store, bot: { id: "atlas" }, instance: { driverKind: "claudeAgent" }, model: "opus", threadId: "t1", threadSyncV2: null,
     paneNotes: ["Pane note: ATLAS-1 finished."], paneNoteIds: [], paneTokens: 0, modelContextWindow: 200_000, newestPaneNoteId: "n1",
     mailForTurn: () => [], routineCards: [], recallNotes: [], currentPrompt: "hello", messages: [], skipTranscript: new Set(), task: {},
-    routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, recycleDeferred: false, seed: {}, systemSeed: null,
+    routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, recycleDeferred: false, seed: {}, systemSeed: null,
     markMailRead: vi.fn(), markPaneMailRead: vi.fn(), askNotes: [], closes: { notes: () => [] },
   };
 }

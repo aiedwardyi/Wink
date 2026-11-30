@@ -88,6 +88,12 @@ const SKIN_CHROME = Object.freeze({
 });
 
 const DEFAULT_SKIN = "ledger";
+/** The skin a first run gets when nothing is saved: the system's own setting,
+ * light -> Messenger, dark -> Precision. Mirrors systemSkin() in src/lib/skins.ts. */
+function systemSkin(dark) {
+  return dark === false ? "messenger" : "precision";
+}
+
 const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow"]);
 const SKIN_PREFERENCE_FILE = "skin-preference.json";
 const LOCAL_STORAGE_DIR = path.join("Local Storage", "leveldb");
@@ -198,6 +204,11 @@ function readPersistedSkin(userDataDir) {
   return readSkinPreferenceFile(userDataDir) ?? readSkinFromChromiumLocalStorage(userDataDir);
 }
 
+/** The skin a window starts on: the saved one, else the system's (see systemSkin). */
+function savedOrSystemSkin(userDataDir, dark) {
+  return readPersistedSkin(userDataDir) ?? systemSkin(dark);
+}
+
 function writePersistedSkin(userDataDir, skin) {
   if (typeof userDataDir !== "string" || !userDataDir || !isKnownSkin(skin)) return;
   fs.mkdirSync(userDataDir, { recursive: true });
@@ -207,11 +218,13 @@ function writePersistedSkin(userDataDir, skin) {
 module.exports = {
   SKIN_CHROME,
   DEFAULT_SKIN,
+  systemSkin,
   skinChrome,
   isKnownSkin,
   skinThemeSource,
   extractOmbSkin,
   readPersistedSkin,
+  savedOrSystemSkin,
   writePersistedSkin,
   preferencePath,
   migrateSkin,

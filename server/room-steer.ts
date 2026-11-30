@@ -1,4 +1,6 @@
 // A busy room's plain send joins the working member's turn, the same steer a 1:1 send makes.
+import { scanQuestion } from "../shared/open-question.ts";
+import { closedAskNotes } from "./ask-user.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { promptWithReply } from "./replies.ts";
 import type { HostedGroup } from "./rooms/asks.ts";
@@ -7,7 +9,7 @@ import { steersSend } from "./send-deliver.ts";
 import { roomResponders, type BotRecord, type GroupRecord, type Message, type Store } from "./store.ts";
 
 export type RoomSteerDeps = {
-  store: Pick<Store, "bot" | "group" | "appendMessage" | "patchMessage">;
+  store: Pick<Store, "bot" | "group" | "appendMessage" | "patchMessage" | "activePath">;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   userName: () => string;
 };
@@ -28,13 +30,18 @@ export async function steerRoomSend(
 ): Promise<Message | null> {
   const busy = group.busyBotId ? store.bot(group.busyBotId) : null;
   if (!busy?.busy) return null;
-  const members = group.memberIds.flatMap((id) => store.bot(id) ?? []);
-  const [only, ...others] = roomResponders(text, members, { kind: "member", botId: busy.id }, replyTo);
-  if (only?.id !== busy.id || others.length) return null;
   const threadId = group.threadId;
+  const path = store.activePath(threadId);
+  const members = group.memberIds.flatMap((id) => store.bot(id) ?? []);
+  // a typed line answers the open question, so its asker takes it; a mention still wins
+  const askerId = scanQuestion(path)?.from?.botId;
+  const asker = members.find((member) => !member.hidden && member.id === askerId) ?? busy;
+  const [only, ...others] = roomResponders(text, members, { kind: "member", botId: asker.id }, replyTo);
+  if (only?.id !== busy.id || others.length) return null;
   const adapter = instanceForBot?.(busy, threadId)?.adapter;
   if (!steersSend(adapter, busy.busy, false)) return null;
-  const steered = await adapter.steer(threadId, promptWithReply(text, replyTo, userName(), true), undefined, { fromUser: true }).catch(() => false);
+  const prompt = [...closedAskNotes(path, text, undefined, busy.id), promptWithReply(text, replyTo, userName(), true)].join("\n\n");
+  const steered = await adapter.steer(threadId, prompt, undefined, { fromUser: true }).catch(() => false);
   if (!steered) return null;
   const current = store.group(group.id);
   if (current?.threadId !== threadId || current.busyBotId !== busy.id) {

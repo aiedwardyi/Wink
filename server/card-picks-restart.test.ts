@@ -327,31 +327,32 @@ describe("every way to answer a card files it under that card", () => {
   });
 
   it.each([
-    { name: "names no words", answer: undefined },
-    { name: "fixes the person's spelling", answer: "Use Staging for the customer demo, then wait for my sign-off" },
-  ])("keeps a card open when its close $name, and files the reply a corrected close names after restart", async ({ answer }) => {
+    { name: "keeps a card open when its close names no words, and", answer: undefined },
+    { name: "closes a card whose close fixes the person's spelling and", answer: "Use Staging for the customer demo, then wait for my sign-off" },
+  ])("$name files the person's own reply after restart", async ({ answer }) => {
     const { ask, send, settle, restarted, close, card: cardOf } = setup();
     const question = "Which environment should the customer demo use?";
     const card = ask(question, ["Production", "Staging"]);
     const reply = send("Use Stagign for the customer demo, then wait for my sign-off");
-    expect(close(question, answer)).toMatchObject({ status: 400, body: { error: expect.any(String) } });
-    expect(cardOf(card.id)?.answered).toBeUndefined();
-    expect(close(question, reply.text!)).toEqual({ status: 200, body: { closed: true } });
+    if (!answer) {
+      expect(close(question, answer)).toMatchObject({ status: 400, body: { error: expect.any(String) } });
+      expect(cardOf(card.id)?.answered).toBeUndefined();
+    }
+    expect(close(question, answer ?? reply.text!)).toEqual({ status: 200, body: { closed: true } });
     expect(cardOf(card.id)?.answeredBy).toBe(reply.id);
     await settle();
     const { picks } = await restarted();
     expect(picks.map(({ picked, questionId, messageId }) => [picked, questionId, messageId])).toEqual([[reply.text, card.id, reply.id]]);
   });
 
-  it("keeps a card open when two messages hold the words its close names, and files the one a fuller close names", async () => {
+  it("files the newer of two messages holding the words its close names", async () => {
     const { ask, send, settle, restarted, close, card: cardOf } = setup();
     const question = "Which environment should the preview use?";
     const card = ask(question, ["Prod", "Staging"]);
     send("Staging looks fine", { actedAt: Date.now() - 2 * MINUTE });
     const reply = send("Use Staging for the preview", { actedAt: Date.now() - MINUTE });
-    expect(close(question, "Staging")).toMatchObject({ status: 400, body: { error: expect.stringContaining("2 messages") } });
-    expect(cardOf(card.id)?.answered).toBeUndefined();
-    expect(close(question, "Use Staging for the preview")).toEqual({ status: 200, body: { closed: true } });
+    expect(close(question, "Staging")).toEqual({ status: 200, body: { closed: true } });
+    expect(cardOf(card.id)?.answeredBy).toBe(reply.id);
     await settle();
     const { picks } = await restarted();
     expect(picks.map(({ picked, questionId, messageId }) => [picked, questionId, messageId])).toEqual([["Use Staging for the preview", card.id, reply.id]]);

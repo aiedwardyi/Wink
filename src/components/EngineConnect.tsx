@@ -6,7 +6,7 @@ import { baseInstances } from "@/lib/cross-model-picker";
 import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, installCommandFor, needsSignIn, openEngineInstallOrCopy } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineChecking, installCommandFor, needsCli, needsSignIn, openEngineInstallOrCopy } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -19,7 +19,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
   instances: InstanceInfo[];
   onRefresh: () => void | Promise<void>;
   recheckOnFocus?: boolean;
-  footer?: { back: () => void; open: () => void; label?: MessageKey };
+  // skip: set while no AI is ready; the main button waits and this opens Wink anyway.
+  footer?: { back: () => void; open: () => void; label?: MessageKey; skip?: () => void };
 }) {
   const { t } = useI18n();
   const canInstall = Boolean(window.ogb?.openEngineInstall);
@@ -35,6 +36,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
   const hasInstalled = engines.some((instance) => instance.snapshot.state === "available");
   const primary = engines.filter((instance) => hasInstalled ? instance.snapshot.state === "available" : instance.driverKind === "claudeAgent");
   const others = engines.filter((instance) => !primary.includes(instance));
+  // Sign-in lives on the rows above, so commands only cover installs.
+  const missing = engines.filter(needsCli);
   // Account copies are hidden here, so a base row signs in its Main account.
   const signInAs = (instance: InstanceInfo) => {
     const main = needsSignIn(instance) ? usageAccount(instances, instance.instanceId) : undefined;
@@ -82,7 +85,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
     const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{installed ? t("engines.signIn") : working || failed ? label : t("engines.install")}</span>;
     const content = featured ? <>{mark}{instance.displayName}{action}</> : <>
       {mark}{label}
-      <span className="ml-auto flex items-center gap-1.5 text-[11.5px] font-normal text-ink-secondary">{accountKey && t(accountKey)}{ready && <Check size={14} />}</span>
+      <span className="ml-auto flex items-center gap-1.5 text-[11.5px] font-normal text-ink-secondary">{accountKey && t(accountKey)}{ready && <Check size={14} strokeWidth={2.5} className="text-success" />}</span>
     </>;
     // Signing in keeps the engine's name on the row, with that state's one action at the end.
     const named = (end: ReactNode) => <div className="flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink">
@@ -110,19 +113,22 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
       <div className="flex flex-col gap-2">{primary.map((instance) => row(instance, instance.driverKind === "claudeAgent"))}</div>
       <h2 className="my-5 flex items-center gap-3 text-[12px] text-ink-secondary before:h-px before:flex-1 before:bg-hairline/50 after:h-px after:flex-1 after:bg-hairline/50">{t("engineConnect.others")}</h2>
       <div className="flex flex-col gap-2">{others.map((instance) => row(instance))}</div>
-      <Fold open={commands} onOpened={() => revealOnOpen(commandList.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
+      {missing.length > 0 && <Fold open={commands} onOpened={() => revealOnOpen(commandList.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
         <div ref={commandList} id={commandsId} data-engine-connect-commands className="mt-4 flex flex-col gap-2.5">
-          {engines.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={signInAs(instance)} intent="cloud" />)}
+          {missing.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={instance} intent="cloud" />)}
         </div>
-      </Fold>
+      </Fold>}
     </div>
-    <div className="mt-4 flex shrink-0 flex-wrap items-center justify-center gap-1">
+    {missing.length > 0 && <div className="mt-4 flex shrink-0 flex-wrap items-center justify-center gap-1">
       <button type="button" aria-expanded={commands} aria-controls={commandsId} onClick={() => setCommands((current) => !current)}
         className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t("engineConnect.commands")}</button>
-    </div>
+    </div>}
     {footer && <div className="mt-4 flex shrink-0 flex-wrap items-center justify-between gap-1">
       <button type="button" onClick={footer.back} className="rounded-xl px-3 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.back")}</button>
-      <button type="button" data-engine-connect-primary onClick={footer.open} className="rounded-xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">{t(footer.label ?? "onboarding.openOrbit")}</button>
+      <button type="button" data-engine-connect-primary disabled={Boolean(footer.skip)} onClick={footer.open} className="rounded-xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">{t(footer.label ?? "onboarding.openOrbit")}</button>
+    </div>}
+    {footer?.skip && <div className="flex shrink-0 justify-end">
+      <button type="button" onClick={footer.skip} className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t("onboarding.skipForNow")}</button>
     </div>}
   </div>;
 }

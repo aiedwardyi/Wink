@@ -55,7 +55,7 @@ async function press(row: Element) {
 
 async function connect() {
   await render();
-  await click("Connect an Engine");
+  await click("Connect an AI");
 }
 
 const nameRow = (row: Element) => row.querySelector("svg")!.closest("div")!;
@@ -104,10 +104,9 @@ describe("first engine connection", () => {
     expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
     expect(host.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
     await click(locale === "en" ? "Show Commands" : "명령어 보기");
-    const setup = host.querySelector("[data-engine-connect-commands]")!.firstElementChild!;
-    expect(setup.textContent).toContain(locale === "en" ? "Sign in to Claude" : "Claude에 로그인");
-    expect(setup.querySelector("code")?.textContent).toBe("claude login");
-    expect(setup.textContent).not.toContain(locale === "en" ? "Install Claude" : "Claude 설치");
+    const commands = host.querySelector("[data-engine-connect-commands]")!;
+    expect(commands.textContent).not.toContain(locale === "en" ? "Sign in to Claude" : "Claude에 로그인");
+    expect(commands.textContent).not.toContain(locale === "en" ? "Install Claude" : "Claude 설치");
     await click(label, row);
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/instances/${main.instanceId}/sign-in`,
       expect.objectContaining({ method: "POST", body: '{"device":false}' }));
@@ -129,9 +128,6 @@ describe("first engine connection", () => {
     expect(host.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
     await click(label, row());
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/instances/${id}/sign-in`, expect.objectContaining({ method: "POST" }));
-    await click(locale === "en" ? "Show Commands" : "명령어 보기");
-    await click(locale === "en" ? "Open Sign-in in Terminal" : "터미널에서 로그인", host.querySelector("[data-engine-connect-commands]")!);
-    expect(window.ogb!.openEngineSignIn).toHaveBeenCalledExactlyOnceWith(id);
 
     instances = [{ ...base, pickerSnapshot: { state: "available", authenticated: true } }, { ...main, snapshot: { ...main.snapshot, authenticated: true } }, ...instances.slice(2)];
     await advance(2000);
@@ -148,8 +144,7 @@ describe("first engine connection", () => {
     const row = host.querySelector('[data-engine-connect="claude"]')!;
     expect(row.querySelector("button")?.textContent).toBe(authenticated ? "ClaudeSign In" : "Claude is ready");
     expect(row.hasAttribute("data-onboarding-ready")).toBe(!authenticated);
-    await click("Show Commands");
-    if (authenticated) expect(host.querySelector("code")?.textContent).toBe("claude login");
+    expect(host.querySelector("[data-engine-connect-commands]")).toBeNull();
     expect(base.snapshot.authenticated).toBe(authenticated);
   });
 
@@ -210,9 +205,9 @@ describe("first engine connection", () => {
 
   it("leads with Claude and hides the unchanged commands behind Show Commands", async () => {
     await connect();
-    expect(host.textContent).toContain("Your bots run on an engine. Most people start with Claude.");
+    expect(host.textContent).toContain("Your bots need an AI account. Most people start with Claude.");
     expect(host.textContent).toContain("A window opens and installs Claude. Then sign in with a paid Claude account.");
-    expect(host.textContent).toContain("Other Engines");
+    expect(host.textContent).toContain("Other AIs");
     for (const name of ["ChatGPT account", "Google account", "Grok account", "Meta account", "Gemini (Antigravity)"]) {
       expect(host.textContent).toContain(name);
     }
@@ -225,6 +220,7 @@ describe("first engine connection", () => {
     await advance(PRESENCE_EXIT_MS);
     expect(host.querySelector("code")).toBeNull();
   });
+
 
   it("brings the first command into view once Show Commands has opened, never while closing", async () => {
     await connect();
@@ -433,12 +429,12 @@ describe("first engine connection", () => {
     instances[0]!.snapshot = { state: "available", authenticated: false };
     await render();
     await click("Continue");
-    expect(host.textContent).toContain("Wink found the engines on this computer.");
+    expect(host.textContent).toContain("Wink found these on your PC.");
     expect(host.querySelector("[data-engine-connect-panel]")).not.toBeNull();
     expect(host.textContent).toContain("ClaudeSign In");
     expect(host.querySelector("code")).toBeNull();
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
-    expect(next.disabled).toBe(false);
+    expect(next.disabled).toBe(true);
     expect(next.className).not.toMatch(/flex-1|w-full/);
     expect(next.parentElement!.textContent).toBe("BackContinue");
     expect(host.textContent).not.toContain("Optional setup");
@@ -450,7 +446,7 @@ describe("first engine connection", () => {
     expect(host.textContent).toContain("Open Wink");
   });
 
-  it("shows a ready Codex above Other Engines using the existing row", async () => {
+  it("shows a ready Codex above Other AIs using the existing row", async () => {
     instances[1]!.snapshot = { state: "available", authenticated: true };
     await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
     const row = host.querySelector('[data-engine-connect="codex"]')!;
@@ -458,8 +454,8 @@ describe("first engine connection", () => {
     expect(row.hasAttribute("data-onboarding-ready")).toBe(true);
     expect(row.querySelector("button")!.disabled).toBe(true);
     const html = host.innerHTML;
-    expect(html.indexOf('data-engine-connect="codex"')).toBeLessThan(html.indexOf("Other Engines"));
-    expect(html.indexOf('data-engine-connect="claude"')).toBeGreaterThan(html.indexOf("Other Engines"));
+    expect(html.indexOf('data-engine-connect="codex"')).toBeLessThan(html.indexOf("Other AIs"));
+    expect(html.indexOf('data-engine-connect="claude"')).toBeGreaterThan(html.indexOf("Other AIs"));
     expect(host.querySelector("code")).toBeNull();
   });
 
@@ -605,6 +601,20 @@ describe("first engine connection", () => {
     }
   });
 
+  it("lists only AIs left to install under Show Commands, with no sign-in boxes", async () => {
+    Object.assign(window, { ogb: { platform: "win32" } });
+    for (const instance of instances.slice(0, 2)) instance.snapshot = { state: "available", authenticated: false };
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    const commands = host.querySelector("[data-engine-connect-commands]")!;
+    expect([...commands.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["install-antigravity", "install-grok", "install-muse"]);
+    expect(commands.textContent).not.toContain("Sign in to");
+    expect(host.querySelector('[data-engine-connect="claude"] button')!.textContent).toBe("ClaudeSign In");
+    for (const instance of instances) instance.snapshot = { state: "available", authenticated: false };
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    expect(host.querySelector("[data-engine-connect-commands]")).toBeNull();
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Show Commands")).toBe(false);
+  });
+
   it("keeps Show Commands as its own small link, out of the Back and Continue row", async () => {
     instances[0]!.snapshot = { state: "available", authenticated: false };
     await render();
@@ -612,7 +622,7 @@ describe("first engine connection", () => {
     const commands = [...host.querySelectorAll("button")].find((button) => button.textContent === "Show Commands")!;
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
     expect(commands.closest("div")!.contains(next)).toBe(false);
-    expect(next.closest("[data-engine-connect-panel] > div:last-child")!.textContent).toContain("Back");
+    expect(next.parentElement!.textContent).toBe("BackContinue");
   });
 
   it("resets the connect session on Back after an engine becomes available", async () => {
@@ -622,7 +632,7 @@ describe("first engine connection", () => {
     await click("Back");
     expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Continue")).toBe(true);
     await click("Continue");
-    expect(host.textContent).toContain("Wink found the engines on this computer.");
+    expect(host.textContent).toContain("Wink found these on your PC.");
   });
 
   it("uses the configured Antigravity display name", async () => {
@@ -654,8 +664,8 @@ describe("first engine connection", () => {
     vi.mocked(window.matchMedia).mockReturnValue({ matches: true } as MediaQueryList);
     await render(createElement(NoEngines));
     expect(host.textContent).toContain(locale === "en"
-      ? "Your bots run on an engine. Install one in Wink on your PC. Most people start with Claude."
-      : "봇은 엔진으로 작동합니다. PC의 Wink에서 엔진을 설치하세요. 대부분 Claude로 시작합니다.");
+      ? "Your bots need an AI account. Set one up in Wink on your PC. Most people start with Claude."
+      : "봇에는 AI 계정이 필요해요. PC의 Wink에서 설정하세요. 대부분 Claude로 시작해요.");
     expect(host.querySelector("code")).toBeNull();
     expect(host.querySelector("button")).toBeNull();
     expect(host.querySelector('svg[aria-label="Wink"]')).not.toBeNull();

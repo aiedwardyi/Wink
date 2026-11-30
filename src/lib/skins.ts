@@ -240,16 +240,28 @@ export function nextSkin(current: SkinId): SkinId {
   return order[(i + 1) % order.length].id;
 }
 
+// No saved choice yet: follow the PC / phone. Light gets Messenger, dark (or an
+// unreadable setting) keeps Precision. Only a first run gets here — applySkin
+// saves whatever this returns, and a saved skin always wins.
+export function systemSkin(): SkinId {
+  try {
+    return globalThis.window?.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "messenger" : DEFAULT_SKIN;
+  } catch {
+    return DEFAULT_SKIN;
+  }
+}
+
 export function readSkin(): SkinId {
   try {
     const stored = getStore()?.getItem(KEY);
+    if (stored === null || stored === undefined) return systemSkin();
     if (stored === "catppuccin-mocha") return "catppuccin-frappe";
     if (stored === "tui-commander") return "tui-slate";
     if (stored === "tui-vga") return "tui-smoke";
     if (stored === "moss") return "merlot";
     return isSkinId(stored) ? stored : DEFAULT_SKIN;
   } catch {
-    return DEFAULT_SKIN;
+    return systemSkin();
   }
 }
 
