@@ -1831,7 +1831,7 @@ export function Sidebar({
         </div>
       ) : (
         <div className="px-3 pt-2 pb-3">
-          <div data-sidebar-search className="flex items-center gap-2 rounded-lg bg-raised/70 px-3 py-2">
+          <div data-sidebar-search className="relative flex items-center gap-2 rounded-lg bg-raised/70 px-3 py-2">
             <Search size={16} className="text-ink-secondary" />
             <input
               ref={searchInputRef}
@@ -1842,7 +1842,8 @@ export function Sidebar({
               aria-label={t("chrome.searchBotsAria")}
               className="w-full bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
             />
-            {!phone && !query && <kbd aria-hidden="true" className={KEY_CHIP}>{shortcutLabel("palette")}</kbd>}
+            {/* Laid over the input: it takes no room, and a click on it lands in the box. */}
+            {!phone && !query && <kbd aria-hidden="true" className={cn(KEY_CHIP, "pointer-events-none absolute inset-y-0 right-3 my-auto h-fit")}>{shortcutLabel("palette")}</kbd>}
           </div>
         </div>
       )}

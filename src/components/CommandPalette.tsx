@@ -246,7 +246,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                   <span className="min-w-0 truncate text-[12.5px] text-ink-secondary">{bot.title}</span>
                 )}
                 {botNumbers.includes(bot.id) && (
-                  <kbd className={cn(KEY_CHIP, "ml-auto")}>{shortcutLabel("jump", botNumbers.indexOf(bot.id) + 1)}</kbd>
+                  <kbd className={cn(KEY_CHIP, "-my-1 ml-auto")}>{shortcutLabel("jump", botNumbers.indexOf(bot.id) + 1)}</kbd>
                 )}
               </>,
             ),

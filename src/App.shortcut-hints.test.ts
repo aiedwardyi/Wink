@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { persistPreference } from "@/lib/i18n";
-import { shortcutCode, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
+import { KEY_CHIP, shortcutCode, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
 const mount = async (platform = "Win32") => {
@@ -89,6 +89,33 @@ describe("shortcut hints", () => {
         search.dispatchEvent(new Event("input", { bubbles: true }));
       });
       expect(f.host.querySelector("[data-sidebar-search] kbd")).toBeNull();
+    } finally { await f.unmount(); }
+  });
+
+  it("keeps the key chips from adding height to the sidebar search and the Ctrl+K rows", async () => {
+    const f = await mount();
+    try {
+      const chip = f.host.querySelector("[data-sidebar-search] kbd")!;
+      expect([...chip.classList]).toContain("absolute");
+      expect([...chip.parentElement!.classList]).toContain("relative");
+      await f.press({ key: "k", code: "KeyK", ctrlKey: true });
+      const rowChips = await vi.waitFor(() => {
+        const found = [...document.querySelectorAll('[role="dialog"] button kbd')];
+        if (!found.length) throw new Error("no palette keys");
+        return found;
+      });
+      for (const rowChip of rowChips) expect([...rowChip.classList]).toContain("-my-1");
+      expect(document.querySelector('[role="dialog"] input + kbd')?.className).toBe(KEY_CHIP);
+    } finally { await f.unmount(); }
+  });
+
+  it.each<["en" | "ko"]>([["en"], ["ko"]])("passes a click on the search key through to the box (%s)", async (locale) => {
+    persistPreference(locale);
+    const f = await mount();
+    try {
+      const chip = f.host.querySelector("[data-sidebar-search] kbd")!;
+      expect([...chip.classList]).toContain("pointer-events-none");
+      expect(chip.previousElementSibling?.tagName).toBe("INPUT");
     } finally { await f.unmount(); }
   });
 
