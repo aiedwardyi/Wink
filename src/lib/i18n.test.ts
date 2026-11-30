@@ -22,6 +22,11 @@ it("writes product names in English in Korean copy", () => {
   expect(hangul, "write product names in English (Claude, Codex, Gemini, Grok, Wink, Quorum), not in Hangul").toEqual([]);
 });
 
+it("keeps paired particles out of spoken Korean lines", () => {
+  const paired = (["approval.spoken", "approval.spokenRoutine"] as const).filter((key) => ko[key].includes("("));
+  expect(paired, "spoken lines are read aloud: write them without paired particles like 이(가) or 을(를)").toEqual([]);
+});
+
 it("keeps English effort chips short and Korean effort explicit", () => {
   expect(translate("en", "model.effortChip", { level: "Medium" })).toBe("Medium");
   expect(translate("ko", "model.effortChip", { level: "중간" })).toBe("추론 중간");
@@ -200,7 +205,7 @@ describe("catalogs", () => {
       ["search.noMatch", "“{query}” 검색 결과에 메시지가 없습니다"],
       ["bot.rememberedFolderNextTask", "다음 작업 폴더: {folder}"],
       ["bot.rememberedFolderNextTaskHome", "다음 작업 폴더: {folder}"],
-      ["approval.spoken", "{name}이(가) {tool}을(를) 실행하려고 해요. {detail}. 허용할까요?"],
+      ["approval.spoken", "{name}의 도구 실행 요청이에요. 도구: {tool}. {detail}. 허용할까요?"],
       ["update.available", "사용 가능한 Wink 버전: {version}"],
       ["update.ready", "업데이트 준비 완료: {version}"],
     ] as const;
