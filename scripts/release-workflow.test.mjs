@@ -1,0 +1,150 @@
+import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const dirs = [];
+afterEach(() => dirs.splice(0).forEach((dir) => {
+  if (dirname(dir) !== tmpdir()) throw new Error("Temporary directory escaped the test root");
+  rmSync(dir, { recursive: true, force: true });
+}));
+
+const workflow = () => parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8"));
+
+// GitHub's expression syntax is close enough to JS for these conditions
+function evaluate(expression, context) {
+  const js = String(expression).replace(/^\$\{\{|\}\}$/g, "").trim()
+    .replace(/\bcancelled\(\)/g, "false")
+    .replace(/([^=!])==([^=])/g, "$1===$2")
+    .replace(/!=([^=])/g, "!==$1");
+  return Boolean(runInNewContext(js, context));
+}
+
+function release(inputs, macResult = "success") {
+  const { jobs } = workflow();
+  // a prepare step that ends in exit 1 refuses the whole run
+  const refused = jobs.prepare.steps.some((step) => step.if && evaluate(step.if, { inputs }) && /exit 1\s*$/.test(step.run ?? ""));
+  if (refused) return { draft: false, published: false };
+  const mac = jobs.mac.if && !evaluate(jobs.mac.if, { inputs }) ? "skipped" : macResult;
+  const needs = { prepare: { result: "success" }, windows: { result: "success" }, mac: { result: mac } };
+  const draft = evaluate(jobs.assemble.if, { inputs, needs });
+  const step = jobs.assemble.steps.find((s) => s.name?.startsWith("Publish"));
+  return { draft, published: draft && evaluate(step.if ?? "true", { inputs, needs }) };
+}
+
+describe("release.yml", () => {
+  it("publishes Windows and Mac together", () => {
+    expect(release({ mac: true, publish: true })).toEqual({ draft: true, published: true });
+  });
+
+  it.each(["failure", "cancelled"])("leaves no draft and publishes nothing when the Mac job ends in %s", (result) => {
+    expect(release({ mac: true, publish: true }, result)).toEqual({ draft: false, published: false });
+    expect(release({ mac: true, publish: false }, result)).toEqual({ draft: false, published: false });
+  });
+
+  it("does not treat a skipped Mac job as done when mac is on", () => {
+    const needs = { prepare: { result: "success" }, windows: { result: "success" }, mac: { result: "skipped" } };
+    expect(evaluate(workflow().jobs.assemble.if, { inputs: { mac: true, publish: true }, needs })).toBe(false);
+  });
+
+  it("refuses a Windows-only publish, which would 404 the README's Mac buttons", () => {
+    expect(release({ mac: false, publish: true }).published).toBe(false);
+  });
+
+  it("still assembles a Windows-only draft", () => {
+    expect(release({ mac: false, publish: false })).toEqual({ draft: true, published: false });
+  });
+
+  it("builds Mac by default", () => {
+    expect(workflow().on.workflow_dispatch.inputs.mac.default).toBe(true);
+  });
+});
+
+const sha512 = (bytes) => createHash("sha512").update(bytes).digest("base64");
+
+function assets(files) {
+  const dir = mkdtempSync(join(tmpdir(), "wink-release-"));
+  dirs.push(dir);
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  return dir;
+}
+
+function feed(entries, stale = false) {
+  const hash = (bytes) => stale ? sha512("old") : sha512(bytes);
+  const size = (bytes) => stale ? 3 : Buffer.byteLength(bytes);
+  const [first] = Object.entries(entries);
+  return [
+    "version: 1.0.400",
+    "files:",
+    ...Object.entries(entries).flatMap(([url, bytes]) => [`  - url: ${url}`, `    sha512: ${hash(bytes)}`, `    size: ${size(bytes)}`]),
+    `path: ${first[0]}`,
+    `sha512: ${hash(first[1])}`,
+    "releaseDate: '2026-11-30T00:00:00.000Z'",
+    "",
+  ].join("\n");
+}
+
+const MAC = {
+  "Wink-1.0.400-arm64.zip": "stapled arm64 zip",
+  "Wink-1.0.400-x64.zip": "stapled x64 zip",
+  "Wink-1.0.400-arm64.dmg": "stapled arm64 dmg",
+  "Wink-1.0.400-x64.dmg": "stapled x64 dmg",
+};
+const WINDOWS = { "Wink-1.0.400-setup.exe": "installer" };
+
+describe("the draft's feed check", () => {
+  const step = () => workflow().jobs.assemble.steps.find((s) => s.name?.startsWith("Verify"));
+  const verify = (dir, mac) => {
+    const script = step().run.match(/<<'EOF'\n([\s\S]*?)\nEOF/)[1];
+    return spawnSync(process.execPath, ["--input-type=module", "-"], { cwd: dir, input: script, encoding: "utf8", env: { ...process.env, MAC: String(mac) } });
+  };
+
+  it("passes when every feed matches its bytes", () => {
+    const dir = assets({ ...WINDOWS, ...MAC, "latest.yml": feed(WINDOWS), "latest-mac.yml": feed(MAC) });
+    const run = verify(dir, true);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("ok Wink-1.0.400-x64.zip");
+  });
+
+  it("fails when mac is on and latest-mac.yml is missing", () => {
+    const dir = assets({ ...WINDOWS, ...MAC, "latest.yml": feed(WINDOWS) });
+    expect(verify(dir, true).status).not.toBe(0);
+  });
+
+  it("fails when latest-mac.yml has a stale hash", () => {
+    const dir = assets({ ...WINDOWS, ...MAC, "latest.yml": feed(WINDOWS), "latest-mac.yml": feed(MAC, true) });
+    const run = verify(dir, true);
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain("MISMATCH Wink-1.0.400-arm64.zip");
+  });
+});
+
+describe("regenerate-mac-feed", () => {
+  const regenerate = (dir) => spawnSync(process.execPath, [join(ROOT, "scripts/regenerate-mac-feed.mjs"), join(dir, "latest-mac.yml")], { encoding: "utf8" });
+
+  it("rewrites every hash and size from the stapled bytes", () => {
+    const dir = assets({ ...MAC, "latest-mac.yml": feed(MAC, true) });
+    const run = regenerate(dir);
+    expect(run.status, run.stderr).toBe(0);
+    const out = parse(readFileSync(join(dir, "latest-mac.yml"), "utf8"));
+    expect(out.files.map((f) => f.url)).toEqual(Object.keys(MAC));
+    for (const file of out.files) {
+      expect(file.sha512).toBe(sha512(MAC[file.url]));
+      expect(file.size).toBe(Buffer.byteLength(MAC[file.url]));
+    }
+    expect(out.path).toBe("Wink-1.0.400-arm64.zip");
+    expect(out.sha512).toBe(sha512(MAC["Wink-1.0.400-arm64.zip"]));
+  });
+
+  it("fails when a listed file is missing", () => {
+    const { "Wink-1.0.400-x64.zip": _, ...rest } = MAC;
+    const dir = assets({ ...rest, "latest-mac.yml": feed(MAC, true) });
+    expect(regenerate(dir).status).not.toBe(0);
+  });
+});

@@ -1,11 +1,12 @@
-# Signed and notarized Mac dmgs (Apple silicon + Intel), uploaded as a
-# workflow artifact for hands-on testing. Never publishes anything. The
-# Release workflow calls this same workflow for its optional Mac job.
+# Signed and notarized Mac dmgs (Apple silicon + Intel), plus the zips and
+# latest-mac.yml that in-app updates read, uploaded as a workflow artifact.
+# Never publishes anything. The Release workflow calls this for its Mac job.
 #
 # Gates carried over from the hand-cut Mac releases:
 #   - clean output dirs        -> stale dist/ broke the seal ("app is damaged")
 #   - codesign gate BEFORE     -> notarization ACCEPTS invalid signatures
-#   - staple, THEN hash        -> stapling rewrites the dmg's bytes
+#   - staple, THEN hash        -> stapling rewrites the dmg's bytes; a zip of
+#                                 the unstapled app fails Gatekeeper offline
 name: Mac signed build
 
 on:
@@ -95,8 +96,8 @@ jobs:
           pnpm package:prepare
           pnpm build:speech
           pnpm build:cua
-          pnpm exec electron-builder --mac dmg --arm64 --x64 --publish never
-          ls -lh release/*.dmg
+          pnpm exec electron-builder --mac dmg zip --arm64 --x64 --publish never
+          ls -lh release/*.dmg release/*.zip
 
       - name: "Gate: the signature must verify BEFORE notarization"
         env:
@@ -122,6 +123,8 @@ jobs:
           # a copy, so nothing the server writes can touch the signed bundle
           ditto release/mac-arm64/Wink.app "$RUNNER_TEMP/smoke-app/Wink.app"
           res="$RUNNER_TEMP/smoke-app/Wink.app/Contents/Resources"
+          grep -q "owner: aiedwardyi" "$res/app-update.yml" && grep -q "repo: orbit-releases" "$res/app-update.yml" \
+            || { echo "::error::app-update.yml does not point at orbit-releases"; exit 1; }
           HOME="$RUNNER_TEMP/smoke" OMB_PORT=21987 node "$res/server/index.js" > "$RUNNER_TEMP/server.log" 2>&1 &
           pid=$!
           for _ in $(seq 1 90); do
@@ -168,6 +171,23 @@ jobs:
             xcrun stapler staple "$f"
           done
 
+      - name: Re-zip the stapled apps, then refresh blockmaps and the update feed
+        run: |
+          v=$(node -p "require('./package.json').version")
+          # no -f: a zip electron-builder named differently must fail here, not ship unstapled
+          rm "release/Wink-$v-arm64.zip" "release/Wink-$v-x64.zip"
+          ditto -c -k --sequesterRsrc --keepParent release/mac-arm64/Wink.app "release/Wink-$v-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent release/mac/Wink.app "release/Wink-$v-x64.zip"
+          node scripts/regenerate-blockmaps.mjs "release/Wink-$v-arm64.zip" "release/Wink-$v-x64.zip"
+          # refreshes every hash from the post-staple bytes and refuses to
+          # finish unless the feed matches the files on disk
+          node scripts/regenerate-mac-feed.mjs
+          # the Mac updater installs only a zip, one per arch
+          for z in "Wink-$v-arm64.zip" "Wink-$v-x64.zip"; do
+            grep -q "url: $z" release/latest-mac.yml || { echo "::error::latest-mac.yml does not list $z"; exit 1; }
+          done
+          cat release/latest-mac.yml
+
       - name: Hash the stapled dmgs
         run: |
           cd release
@@ -181,6 +201,10 @@ jobs:
           path: |
             release/Wink-*-arm64.dmg
             release/Wink-*-x64.dmg
+            release/Wink-*-arm64.zip
+            release/Wink-*-x64.zip
+            release/Wink-*.zip.blockmap
+            release/latest-mac.yml
             release/SHA256SUMS-mac.txt
           if-no-files-found: error
           retention-days: 14
@@ -199,5 +223,11 @@ jobs:
             check codesign --verify --deep --strict --verbose=2 "$app"
             check spctl -a -vvv "$app"
             check xcrun stapler validate "$app"
+          done
+          for zip in release/Wink-*-arm64.zip release/Wink-*-x64.zip; do
+            out="$RUNNER_TEMP/unzipped/$(basename "$zip" .zip)"
+            ditto -x -k "$zip" "$out"
+            check spctl -a -vvv "$out/Wink.app"
+            check xcrun stapler validate "$out/Wink.app"
           done
           [ $fail = 0 ] || { echo "::error::a Gatekeeper check failed (see above)"; exit 1; }
