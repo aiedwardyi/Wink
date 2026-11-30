@@ -7,8 +7,6 @@
 /* A closing docked panel gives its column back on the first frame, like the other side panels, and slides out over the chat. */
 @container verify-watch (min-width: 660px) {
   .verify-watch[data-wide] { --dock: clamp(380px, var(--pane-width, 46cqi), max(380px, 100cqi - 420px)); }
-  /* The Terminal tab keeps the docked terminal's floor so `ls` fits, for the whole pane so tabs never change width. */
-  .verify-watch[data-wide]:has(> [data-pane-terminal]) { --dock: clamp(max(440px, 52cqi), var(--pane-width, max(440px, 52cqi)), max(440px, 52cqi, 100cqi - 420px)); }
   .verify-watch[data-closing] { position: absolute; inset: 0 0 0 auto; transition: none; }
 }
 /* Maximized, the panel grows leftward over the chat without taking its column, so the chat never reflows. */
