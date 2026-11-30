@@ -7,6 +7,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
+import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 
 export const PROFILE_SYNC_FORMAT = "orbit.profile-sync" as const;
 export const PROFILE_SYNC_VERSION = 1 as const;
@@ -23,7 +24,7 @@ const COLOR = z.enum([
 const portableBotChanges = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   title: z.string().trim().max(200).optional(),
-  description: z.string().trim().max(4_000).optional(),
+  description: z.string().trim().max(BOT_PROFILE_LIMITS.description).optional(),
   color: COLOR.optional(),
   mascotExpression: z.string().trim().max(80).nullable().optional(),
   mascotStyle: botAvatarChoiceSchema.nullable().optional(),
@@ -238,10 +239,11 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+const CHANGE_SCHEMAS = { bot: portableBotChanges, section: sectionChanges, order: orderChanges, room: roomChanges };
+
 function validateChanges(operation: ProfileSyncOperation): Record<string, unknown> | undefined {
   if (!operation.changes) return undefined;
-  const schema = { bot: portableBotChanges, section: sectionChanges, order: orderChanges, room: roomChanges }[operation.entity];
-  const parsed = schema.safeParse(operation.changes);
+  const parsed = CHANGE_SCHEMAS[operation.entity].safeParse(operation.changes);
   if (!parsed.success) throw new Error(`Invalid ${operation.entity} sync changes`);
   return parsed.data as Record<string, unknown>;
 }
@@ -372,7 +374,7 @@ export function applySyncOperations(
     }
     const changes = validateChanges(operation) ?? {};
     if (operation.entity === "bot" && !Object.hasOwn(state.botOrigins, operation.entityId) &&
-        ["name", "title", "description", "color"].every((key) => Object.hasOwn(changes, key))) {
+        ["name", "title", "color"].every((key) => Object.hasOwn(changes, key))) {
       fullWrites.set(operation.entityId, [...(fullWrites.get(operation.entityId) ?? []), operation]);
     }
     for (const [field, value] of Object.entries(changes)) {
@@ -408,11 +410,14 @@ export function parseSyncOperationText(text: string): ProfileSyncOperation {
 }
 
 // Bot fields older builds reject travel in their own op, under an extension those builds never read.
-const OWN_OP_EXTENSIONS = { memoryNotes: "notes", projectNotes: "paths", pinnedMessageId: "pin", mascotStyle: "style", trashed: "trash", hidden: "archive" } as const;
+const OWN_OP_EXTENSIONS = { memoryNotes: "notes", projectNotes: "paths", pinnedMessageId: "pin", mascotStyle: "style", trashed: "trash", hidden: "archive", description: "about" } as const;
+// 1.0.312 and older refuse a bot op whose description passes this
+const OLD_BUILD_DESCRIPTION_CHARS = 4_000;
 
 function ownOpFields(changes: Record<string, unknown>) {
   return Object.entries(OWN_OP_EXTENSIONS).filter(([field]) => field in changes &&
-    (field !== "mascotStyle" || EXTENDED_BOT_AVATAR_IDS.has(String(changes[field]))));
+    (field !== "mascotStyle" || EXTENDED_BOT_AVATAR_IDS.has(String(changes[field]))) &&
+    (field !== "description" || String(changes[field]).trim().length > OLD_BUILD_DESCRIPTION_CHARS));
 }
 
 export function syncOperationFileName(operation: ProfileSyncOperation): string {
@@ -423,7 +428,7 @@ export function syncOperationFileName(operation: ProfileSyncOperation): string {
   return `${String(operation.sequence).padStart(12, "0")}-${safe(operation.deviceId)}-${safe(operation.operationId)}.${ext}`;
 }
 
-const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|room)$/.test(name);
+const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|about|room)$/.test(name);
 
 export function writeSyncOperation(folder: string, operation: ProfileSyncOperation): string {
   const parsed = parseSyncOperation(operation);
@@ -739,6 +744,23 @@ export function ownOpSyncChanges(item: SyncEntityValues): SyncEntityValues[] {
   return [rest, ...own.map((field) => ({ [field]: item.changes[field] }))]
     .filter((changes) => Object.keys(changes).length)
     .map((changes) => ({ ...item, changes }));
+}
+
+const refusedWarned = new Set<string>();
+
+/** Fields the sync schema refuses stay on this PC, warned once per value, so the other fields still publish. */
+export function publishableSyncChanges(item: SyncEntityValues): SyncEntityValues {
+  const parsed = CHANGE_SCHEMAS[item.entity].safeParse(item.changes);
+  if (parsed.success) return item;
+  const refused = new Set(parsed.error.issues.flatMap((issue) =>
+    issue.code === "unrecognized_keys" ? issue.keys : issue.path.slice(0, 1).map(String)));
+  for (const field of refused) {
+    const key = `${syncedKey(item.entity, item.entityId, field)}:${syncValueHash(item.changes[field])}`;
+    if (refusedWarned.has(key)) continue;
+    refusedWarned.add(key);
+    console.warn(`bot sync: kept ${item.entity} ${item.entityId} ${field} on this PC, sync refuses its value`);
+  }
+  return { ...item, changes: Object.fromEntries(Object.entries(item.changes).filter(([field]) => !refused.has(field))) };
 }
 
 /** Only the model fields the import plan allows move; the merged selection must still be one the instance offers. */

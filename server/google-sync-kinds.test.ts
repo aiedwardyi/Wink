@@ -170,7 +170,7 @@ describe("Google reader kind recovery", () => {
     const reader = profile.match(/const isSyncOperationFile = .+/)![0].match(/json\|[a-z|]+/)![0];
     const google = source("./google-sync.ts").match(/const OPERATION_FILE = .+/)![0].match(/json\|[a-z|]+/)![0];
     expect({ revision: DRIVE_READER_REVISION, classifier: createHash("sha256").update(classifier).digest("hex"), own, reader, google }).toEqual({
-      revision: 6, classifier: "edfe5ac15ede05240e04ccc1413a230e97dce968c0f44ff57b6240db180f9882", own: ["notes", "paths", "pin", "style", "trash", "archive"], reader: "json|notes|paths|pin|style|trash|archive|room", google: "json|notes|paths|pin|style|trash|archive|room",
+      revision: 7, classifier: "2de4941965a8e2e777615af63fe3a88e8bc972790d3810130793977200e14940", own: ["notes", "paths", "pin", "style", "trash", "archive", "about"], reader: "json|notes|paths|pin|style|trash|archive|about|room", google: "json|notes|paths|pin|style|trash|archive|about|room",
     });
     for (const ext of ["json", ...own, "room"]) {
       expect(drivePathRule(`changes/1-device-writer-op.${ext}`, IDS)).toBe("once");

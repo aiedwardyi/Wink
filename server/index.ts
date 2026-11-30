@@ -419,6 +419,7 @@ import {
   applySyncOperations,
   compatibleSyncChanges,
   ownOpSyncChanges,
+  publishableSyncChanges,
   createSyncOperation,
   emptyProfileSyncState,
   loadOrCreateSyncWorkspace,
@@ -1731,7 +1732,7 @@ function publishProfileChanges(): number {
     input: Omit<ProfileSyncOperation, "format" | "version" | "operationId" | "deviceId" | "sequence" | "recordedAt">,
   ) => nextProfileSyncOperation(baseCheckpoint ? { ...input, baseCheckpoint } : input, now);
   let written = marks + rooms;
-  for (const item of changed.flatMap((unsynced) => ownOpSyncChanges(compatibleSyncChanges(synced, unsynced)))) {
+  for (const item of changed.flatMap((unsynced) => ownOpSyncChanges(publishableSyncChanges(compatibleSyncChanges(synced, unsynced))))) {
     try {
       writeSyncOperation(folder, record(item));
     } catch (error) {

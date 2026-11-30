@@ -23,6 +23,7 @@ import {
   mergeSyncedModelSelection,
   ownOpSyncChanges,
   planProfileImport,
+  publishableSyncChanges,
   profileImportDue,
   syncedDeleteChoice,
   forgetSynced,
@@ -45,6 +46,7 @@ import {
   writeSyncOperation,
   type ProfileSyncOperation,
 } from "./profile-sync.ts";
+import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 vi.mock("node:fs/promises", async (original) => ({ ...await original<typeof import("node:fs/promises")>() }));
@@ -836,6 +838,40 @@ describe("automatic bot sync", () => {
     expect(read.operations.filter((op) => "memoryNotes" in (op.changes ?? {})).map((op) => op.changes)).toEqual([{ memoryNotes }]);
     expect(applySyncOperations(emptyProfileSyncState(), read.operations).bots["g-a-tutor"]).toMatchObject(tutor.changes);
     expect(publish(a)).toEqual([]);
+  });
+
+  it("carries Instructions past 4,000 characters and a rename in the same pass to the other PC", () => {
+    const folder = mkdtempSync(join(tmpdir(), "orbit-profile-sync-long-"));
+    roots.push(folder);
+    const a = device("a");
+    const b = device("b");
+    const tutor = { name: "Tutor", changes: { name: "Tutor", title: "", description: "Teaches Python", color: "blue" } as Record<string, unknown> };
+    a.bots.set("tutor", tutor);
+    for (const op of publish(a)) writeSyncOperation(folder, op);
+    importInto(b);
+    Object.assign(tutor.changes, { name: "Coach", description: "D".repeat(4_001) });
+    a.bots.set("new", { name: "New", changes: { name: "New", title: "", description: "N".repeat(4_001), color: "red" } });
+    for (const op of publish(a)) writeSyncOperation(folder, op);
+    const read = readSyncOperations(folder);
+    expect(read.invalidFiles).toEqual([]);
+    expect(applySyncOperations(emptyProfileSyncState(), read.operations).botOrigins).toEqual({ "g-a-tutor": "a", "g-a-new": "a" });
+    importInto(b);
+    const copies = [...b.bots.values()].map((bot) => bot.changes);
+    expect(copies).toContainEqual(expect.objectContaining({ name: "Coach", description: "D".repeat(4_001) }));
+    expect(copies).toContainEqual(expect.objectContaining({ name: "New", description: "N".repeat(4_001) }));
+    const legacy = readdirSync(join(folder, "changes")).filter((name) => name.endsWith(".json"))
+      .map((name) => parseSyncOperationText(readFileSync(join(folder, "changes", name), "utf8")));
+    expect(applySyncOperations(emptyProfileSyncState(), legacy).bots["g-a-tutor"]).toMatchObject({ name: "Coach", description: "Teaches Python" });
+    expect(publish(a)).toEqual([]);
+  });
+
+  it("publishes the other fields when sync refuses one, and warns once per value", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const item = { entity: "bot" as const, entityId: "g-a-tutor", changes: { name: "Coach", description: "D".repeat(BOT_PROFILE_LIMITS.description + 1) } };
+    expect(publishableSyncChanges(item).changes).toEqual({ name: "Coach" });
+    expect(publishableSyncChanges(item).changes).toEqual({ name: "Coach" });
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 
   it("applies an auto notes op a 1.0.184 scan skipped once this build reads the same file", () => {

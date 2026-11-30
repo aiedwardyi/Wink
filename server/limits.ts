@@ -28,7 +28,7 @@ export const KEPT_LIMITS: Limits = {
   "server/auto-review.ts": { MAX_REVIEW_REASON_CHARS: TOKENS, MAX_REVIEW_FIELD_CHARS: TOKENS },
   "server/avatar-image.ts": { MAX_UPSTREAM_RESPONSE_BYTES: FILE },
   "server/bot-directory.ts": { MAX_DIRECTORY_BYTES: FILE, MAX_DIRECTORY_BOTS: FILE },
-  "server/bot-profile.ts": { "name must be at most": BODY, "title must be at most": BODY, "voice must be at most": BODY },
+  "server/bot-profile.ts": { "name must be at most": BODY, "description must be at most": BODY, "title must be at most": BODY, "voice must be at most": BODY },
   "server/bot-routes.ts": { "section must be at most": BODY, "prompt must be at most": BODY },
   "server/comms-root.ts": { MAX_IDLE: STATE },
   "server/composio.ts": { MAX_AUTH_CONFIG_PAGES: "Runaway loop: paging a provider list that never ends.", MAX_CONNECTED_ACCOUNT_PAGES: "Runaway loop: paging a provider list that never ends." },
