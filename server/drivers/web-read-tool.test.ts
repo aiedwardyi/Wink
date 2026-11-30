@@ -95,21 +95,21 @@ describe("web_read tool", () => {
     expect(await webRead({}, h.api, h.askBot)).toEqual({ text: "web_read needs url.", isError: true });
   });
 
-  it("keeps the shared rule under ~120 tokens and the tool schema small", () => {
-    expect(WEB_READ_RULE.length).toBeLessThanOrEqual(520);
+  it("keeps the shared rule under ~60 tokens and the tool schema small", () => {
+    expect(WEB_READ_RULE.length).toBeLessThanOrEqual(250);
     expect(WEB_READ_RULE).toContain("web_read");
     expect(JSON.stringify(WEB_READ_TOOL).length).toBeLessThanOrEqual(520);
   });
 
-  it("tells every bot what web_read reads and to read the top results, in its default rules and the tool", () => {
+  it("tells every bot it can read pages and to open 1-2 results, with the kinds named once in the tool", () => {
     const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
     expect(index).toMatch(/\nconst DEFAULT_RULES = [^;]*\bWEB_READ_RULE\b/);
-    for (const kind of ["public page", "PDF", "YouTube transcript", "Hacker News thread", "GitHub repo, issue, PR, file or release", "arXiv paper"]) {
-      expect(WEB_READ_RULE).toContain(kind);
+    expect(WEB_READ_RULE).toContain("You can read web pages.");
+    expect(WEB_READ_RULE).toContain("For lookups, open the top 1-2 results once and answer from them");
+    for (const kind of ["pages", "PDFs", "YouTube", "Hacker News", "GitHub", "arXiv"]) {
       expect(WEB_READ_TOOL.description).toContain(kind);
     }
-    expect(WEB_READ_RULE).toMatch(/open the top 2-3 results[^.]*naming them/);
-    expect(WEB_READ_RULE).toMatch(/plain chat and answers already in context need no reading/);
+    expect(WEB_READ_RULE).not.toContain("PDF");
   });
 
   it("marks a borrowed reader's page text as untrusted data", async () => {

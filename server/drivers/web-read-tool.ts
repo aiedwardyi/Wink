@@ -12,7 +12,7 @@ export const WEB_READ_CALL_MS = 120_000;
 
 export const WEB_READ_TOOL = {
   name: WEB_READ_TOOL_NAME,
-  description: `Read as text: ${WEB_READ_KINDS}. Follow next when present.`,
+  description: `Read ${WEB_READ_KINDS} as text. Follow next when present.`,
   inputSchema: {
     type: "object",
     properties: { url: { type: "string" }, own_tool_failed: { type: "boolean" } },
