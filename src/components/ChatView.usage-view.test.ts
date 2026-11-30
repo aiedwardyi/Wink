@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeIdentityCanary, scanForCanary, type IdentityCanary } from "@/lib/identity-canary";
 import { usageBoardFixture, usageBoardNow } from "@/lib/usage-board.fixture";
+import { PHONE_SHEET_MAX } from "@/lib/phone-swipe";
 import type { UsageBoard, UsageBoardAccount } from "@/lib/usage-board";
 import type { Bot, InstanceInfo, Message } from "@/state/store";
 import type { UsageWaitView } from "../../server/limit-wait-store";
@@ -434,6 +435,16 @@ describe("chat usage meter, quick view and wait card", () => {
       expect(meterTop() - max, `${height}: 48 px of the last message`).toBeGreaterThanOrEqual(47.5);
       expect(quick()!.querySelector("[data-all-usage]"), `${height}: All usage`).not.toBeNull();
     }
+  });
+
+  it.each([[390, 358], [430, 398], [733, PHONE_SHEET_MAX], [600, PHONE_SHEET_MAX]])("keeps the phone quick view at most a phone wide and centered in a %i px window", async (width, shown) => {
+    seatMeter(viewport(width, 1027));
+    await mount(makeBot("bot-atlas", "Atlas", "claude"), { phone: true });
+    await click(meter());
+    const view = quick();
+    expect(view, "quick view").not.toBeNull();
+    expect(parseFloat(view!.style.width)).toBe(shown);
+    expect(parseFloat(view!.style.left) * 2 + shown).toBe(width);
   });
 
   it("opens at its full height on a tall phone with a short last message right above the meter", async () => {

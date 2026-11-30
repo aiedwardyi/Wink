@@ -8,7 +8,7 @@ import type { Message } from "@/state/store";
 import { workerRuns, type WorkerShownState } from "@/lib/worker-runs";
 import { ProviderMark } from "./ProviderIcons";
 import { applyLocale } from "@/lib/i18n";
-import { SWIPE_MOTION_MS } from "@/lib/phone-swipe";
+import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
 import { WORKER_STATUS, WorkerChip, WorkerRow, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
 import { MediaViewer } from "./MediaViewer";
 
@@ -237,6 +237,17 @@ describe("WorkerChip", () => {
     }
     await toggle();
     expect(document.body.querySelector("[data-worker-list]:not([data-closing])")).toBeNull();
+  });
+
+  it("keeps the phone worker list at most a phone wide", async () => {
+    stubMedia({ matches: true });
+    const { chip, unmount } = await mount([shown("WORK", "working", "work-1", 1)]);
+    try {
+      await act(async () => chip()!.click());
+      expect(document.body.querySelector<HTMLElement>("[data-worker-list]")!.style.maxWidth).toBe(`${PHONE_SHEET_MAX}px`);
+    } finally {
+      await unmount();
+    }
   });
 
   it("keeps Tab inside the phone worker list", async () => {
