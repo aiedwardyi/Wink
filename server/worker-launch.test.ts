@@ -662,6 +662,7 @@ describe("trusted worker accounts", () => {
     expect(launch).toMatchObject({ kind: "managed", account: { id: f.third.id } });
     if (launch?.kind !== "managed") throw new Error("expected managed launch");
     expect(launch.args.join(" ")).toContain("\u0000ORBIT_MSG_AUTH\u0000");
+    expect(launch.args.join(" ")).toContain("\u0000ORBIT_WEB_AUTH\u0000");
     expect(launch.args).toContain("--no-daemon");
   });
 

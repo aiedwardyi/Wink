@@ -2,6 +2,7 @@
 // the fat harness so first chat paint is not stuck on module evaluation.
 
 import { randomBytes } from "node:crypto";
+import { enableHarnessCompileCache } from "./compile-cache.ts";
 import { startEarlyListen } from "./early-listen.ts";
 import { startupTiming } from "./startup-timing.ts";
 import { waitForFirstPage } from "./renderer-ready.ts";
@@ -35,6 +36,7 @@ const early = startEarlyListen({ port: PORT, staticDir: STATIC_DIR });
 // on the ~1.9MB harness module evaluation. index.js reuses OMB_COMMS_TOKEN.
 postAppToken(issuePackagedCommsToken());
 await startupTiming.track("firstPage", () => waitForFirstPage(early.server));
+if (enableHarnessCompileCache(process.env)) startupTiming.mark("compileCache");
 // Resolved at runtime so the bundled boot stays small and loads the sibling
 // fat harness after /api/health is already listening.
 await startupTiming.track("harness", () => import(new URL("./index.js", import.meta.url).href));

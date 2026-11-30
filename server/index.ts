@@ -321,7 +321,7 @@ import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts"
 import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./turn-reply.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { updateBridgeResponse, updateStateFromMessage } from "./update-proxy.ts";
-import { botClosedPanes, paneLabel, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
+import { botClosedPanes, paneLabel, paneOpen, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
@@ -335,6 +335,7 @@ import { bootReads, skipBootReads, startBootReads } from "./boot-reads.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { isWakeNote, paneWakeChats, paneWakeEnabled, PANE_WAKE_PROMPT, PaneWakeScheduler } from "./pane-wake.ts";
+import { PANE_WEB_READ_ROUTE, paneWebReadRoute } from "./pane-web-read.ts";
 import { KEEP_GOING_USAGE_FRESH_MS, KeepGoing } from "./keep-going.ts";
 import { LimitWaits } from "./limit-wait.ts";
 import {
@@ -5301,7 +5302,7 @@ function turnStartedByUser(opts?: StartTurnOptions): boolean {
 }
 
 const SHOW_IMAGE_GUIDANCE =
-  "When you produce or find an image the user should see (a mockup, chart, or screenshot file), call show_image with its absolute path so it appears in this chat. For a video, audio or other file, link its absolute path in markdown, like [clip.mp4](C:\\path\\clip.mp4) or, when the path contains spaces, in angle brackets like [clip.mp4](<C:\\My Files\\clip.mp4>), so the user can open it with one click. Never end with only a file path. To create a new image, call generate_image.";
+  "When you produce or find an image the user should see (a mockup, chart, or screenshot file), call show_image with its absolute path so it appears in this chat. For a video, audio or other file, link its absolute path in markdown, like [clip.mp4](C:\\path\\clip.mp4) or, when the path contains spaces, in angle brackets like [clip.mp4](<C:\\My Files\\clip.mp4>), so the user can open it with one click. Never end with only a file path. For a schedule, timeline, comparison, table, diagram or demo, also save a self-contained offline HTML page in your folder and link it as a side tab. Start it <html class=\"wink\"> so Wink themes it: use classes card, grid, tag, fill (solid label) and c1-c8 (or var(--c1)); write CSS for layout only, fluid down to a 500 px tab; put schedules on an hour grid drawn to scale. Keep the key point in chat; not for plain answers. To create a new image, call generate_image.";
 
 const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =
   " When reporting after time away, in a summary or wrap-up, or after helpers finish, list every finished deliverable and every item waiting on the user, each with its picture or clickable link. If any part of what the user asked was skipped, cut, left for them to do by hand, or failed, say so in plain words at the top of that reply. Keep it short and drop nothing." +
@@ -5471,12 +5472,13 @@ async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
   }
 }
 
-// The spawn shape startClaimedTurn gives an ordinary chat turn that opens a new session, or null when that
+// The spawn shape startClaimedTurn gives an ordinary chat turn, as a new session or the stored one it resumes, or null when that
 // turn mounts something only a send may set up (a remote or VM computer, connected apps).
-function firstTurnLaunch(bot: BotRecord, instance: ProviderInstance): NonNullable<PrepareFocus["fresh"]> | null {
+function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<PrepareFocus, "fresh" | "resume"> | null {
   const task = store.taskByThread(bot.id, bot.threadId);
-  // Claude starts a session and Gemini an agy ahead of Send; other engines' prepare ignores this shape
-  if (!["claudeAgent", "antigravityAgent"].includes(instance.driverKind) || !task || task.resumeCursors[instance.instanceId]) return null;
+  const cursor = task?.resumeCursors[instance.instanceId];
+  // Claude starts or re-opens a session and Gemini an agy ahead of Send; other engines' prepare ignores this shape
+  if (!task || !(cursor ? ["claudeAgent"] : ["claudeAgent", "antigravityAgent"]).includes(instance.driverKind)) return null;
   if (bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) return null;
   if (bot.computer !== undefined && bot.computer !== "off") return null;
   if (bot.cloudBackend === "vps" || box.boxConfigured(cfg)) return null;
@@ -5505,7 +5507,8 @@ function firstTurnLaunch(bot: BotRecord, instance: ProviderInstance): NonNullabl
         userTexts: store.loaded(bot.threadId) ? userProjectTexts(store.messagesFor(bot.threadId), undefined, { since: bot.projectFolderClearedAt }) : [],
         recentPaths: projectPathsFromRecords({ bots: store.bots, groups: store.groups }),
       }).cwd ?? ensureWorkspace(bot.id);
-  return { integrations, cwd: cwd ?? undefined, leanStartup: bot.leanStartup === true ? true : undefined };
+  const launch = { integrations, cwd: cwd ?? undefined, leanStartup: bot.leanStartup === true ? true : undefined };
+  return cursor ? { resume: { ...launch, resumeCursor: cursor } } : { fresh: launch };
 }
 
 async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOptions) {
@@ -8583,14 +8586,16 @@ const verifyDoc = createVerifyDoc({
   deviceId: () => profileSyncSettings.deviceId,
   log: line => console.log(line),
 });
-const webRead = webReadRoute(createWebReader({
+const webReader = createWebReader({
   readers: () => store.bots.map((bot) => {
     const instance = registry.get(bot.modelSelection.instanceId);
     const snapshot = providerSnapshots.get(bot.modelSelection.instanceId);
     const ready = snapshot?.state === "available" && snapshot.authenticated !== false;
     return { botId: bot.id, name: bot.name, engine: ready ? instance?.driverKind ?? "" : "", busy: Boolean(bot.busy), hidden: Boolean(bot.hidden) };
   }),
-}), (header) => commsCallers.resolve(header), guestRoomTurn, Date.now, readerTurn);
+});
+const webRead = webReadRoute(webReader, (header) => commsCallers.resolve(header), guestRoomTurn, Date.now, readerTurn);
+const paneWebRead = paneWebReadRoute(webReader, MAILBOX_SECRET, (scope) => paneOpen(terminalBridgeAccess, scope.bot, scope.pane));
 const verifySite = createVerifySite({
   store,
   resolveCommsCaller: (header) => commsCallers.resolve(header),
@@ -8653,7 +8658,8 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
-  firstTurnLaunch,
+  prepareLaunch,
+  afterStartup: () => startupTiming.settled(),
   cancelUsageWait: (botId, waitId, preserveTurn) => limitWaits.cancel(botId, waitId, preserveTurn),
   cfg,
   threadSyncGate,
@@ -8778,6 +8784,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       });
       return json(res, result.status, result.body);
     }
+    // Same pane-grant scheme as the mailbox; only panes on this PC call it.
+    if (method === "GET" && path === PANE_WEB_READ_ROUTE && !relay && isLoopbackHost(req.headers.host)) return await paneWebRead(req, res, url);
     if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !credentials.phoneSession &&
         !apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
@@ -9296,7 +9304,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (tail) return { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore };
         return messagePage(chat.threadId, limit === undefined || !offscreen(chat) ? limit : offscreenLimit(store.messagesFor(chat.threadId), limit, chat, store.activeLeaf(chat.threadId)));
       };
-      if (typeof open === "string") warmFirst(open);
+      if (typeof open === "string") {
+        warmFirst(open);
+        openChat = open;
+      }
       // taken before the cold pages are read off this thread: an event meanwhile replays, and the client folds repeats by id
       const cursor = `${STREAM_ID}:${lastSeq}`;
       const [bots, groups] = await Promise.all([
@@ -10256,7 +10267,15 @@ startupTiming.mark("boot.tail");
 // the boot drain has already run by the time the worker replies; a send before then reads only its own chat
 void recoverQuickAsks(store, bootReads().then((rows) => rows.asks), { read: coldQuickAsks, drain: drainQueuedSends }).catch((error: unknown) => console.warn("[quick] recovery failed", error))
   .then(drainQueuedSends).catch((error: unknown) => console.warn("[quick] drain after recovery failed", error));
+// the chat the window shows, by the newest bots read
+let openChat: string | undefined;
 const warmFirst = warmChats(store, () => [...store.bots, ...store.groups], (start) => startupTiming.afterPaint("warm chats", start));
+// the open chat's engine starts once, after the after-paint jobs, so the first send after a restart finds it warm
+void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
+  const bot = openChat ? store.bot(openChat) : undefined;
+  const instance = bot && !bot.busy ? botAccounts.instance(bot, bot.threadId) : null;
+  if (bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
+});
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
 startupTiming.mark("boot.backups");

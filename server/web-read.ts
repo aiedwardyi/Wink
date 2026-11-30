@@ -3,7 +3,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 
-import { markPage, WEB_READ_FIRST_MARK, WEB_READ_OWN_TOOL, WEB_READ_SEARCH_ONLY, WEB_READ_STOP, type WebReadReader, type WebReadResult } from "../shared/web-read.ts";
+import { markPage, WEB_READ_FIRST_MARK, WEB_READ_OWN_TOOL, WEB_READ_PANE_OWN_TOOL, WEB_READ_PANE_SEARCH_ONLY, WEB_READ_SEARCH_ONLY, WEB_READ_STOP, type WebReadReader, type WebReadResult } from "../shared/web-read.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { arxivRoute, type ArxivRoute } from "./web-read-arxiv.ts";
 import { githubIssueText, githubReleasesText, githubRepoText, githubRoute, type GithubRoute } from "./web-read-github.ts";
@@ -92,7 +92,8 @@ export class SiteGate {
   }
 }
 
-type Step = { ok: boolean; route: string; text: string; tried: string[]; final?: boolean; keep?: boolean; searchOnly?: boolean; first?: string };
+/** `borrowed`: another bot's reader or search found it (remember), never Wink's own fetch. */
+type Step = { ok: boolean; route: string; text: string; tried: string[]; final?: boolean; keep?: boolean; searchOnly?: boolean; first?: string; borrowed?: boolean };
 type Got = { hop: Hop; url: URL } | { error: string; final?: boolean; gated?: boolean; searchOnly?: boolean };
 /** `site`: every hop must stay on this site (siteKey). */
 type GetOpts = { admitted?: Set<string>; body?: Buffer; deadline?: AbortSignal; robots?: boolean; site?: string };
@@ -482,8 +483,11 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     return reader ? { botId: reader.botId, name: reader.name, engine: reader.engine } : undefined;
   }
 
-  /** `guest`: another person started this turn, so no step 4 and no cache writes. */
-  async function read(raw: string, opts: { ownToolFailed?: boolean; callerBotId?: string; guest?: boolean } = {}): Promise<WebReadResult & { later?: true }> {
+  /**
+   * `guest`: another person started this turn, so no step 4 and no cache writes.
+   * `pane`: a worker pane's orbit-web: no step 4, and it neither reads nor replaces another bot's borrowed answer.
+   */
+  async function read(raw: string, opts: { ownToolFailed?: boolean; callerBotId?: string; guest?: boolean; pane?: boolean } = {}): Promise<WebReadResult & { later?: true }> {
     const trimmed = raw.trim();
     let url: URL;
     try {
@@ -502,7 +506,9 @@ export function createWebReader(deps: WebReaderDeps = {}) {
       step = { ok: false, route: "search-only", text: "", tried: ["steps 1-2: skipped, Wink never fetches linkedin.com pages (search results only)"] };
     } else {
       const hit = cache.get(key);
-      if (hit && now() - hit.at < CACHE_MS) {
+      const fresh = hit && now() - hit.at < CACHE_MS;
+      const skip = opts.pane && fresh && hit.step.borrowed;
+      if (fresh && !skip) {
         step = { ...hit.step, tried: [`step 0 cache: read ${Math.round((now() - hit.at) / 60_000)} min ago`, ...hit.step.tried] };
       } else {
         const started = now();
@@ -513,7 +519,7 @@ export function createWebReader(deps: WebReaderDeps = {}) {
         }
         step = await pending;
         // A step-4 answer remembered while this read ran is newer: it stays.
-        if (step.keep && !opts.guest && (cache.get(key)?.at ?? -Infinity) < started) store(key, step);
+        if (step.keep && !opts.guest && !skip && (cache.get(key)?.at ?? -Infinity) < started) store(key, step);
       }
     }
     // A redirect that lands on a never-fetch host makes the read search-only too.
@@ -522,9 +528,10 @@ export function createWebReader(deps: WebReaderDeps = {}) {
     const tried = [...step.tried];
     const text = capText(step.text);
     if (step.final) return { status: "blocked", url: key, route: step.route, text, tried };
-    if (!opts.ownToolFailed) {
+    if (opts.pane || !opts.ownToolFailed) {
       tried.push("step 3 your own web tool: not tried yet");
-      return { status: "blocked", url: key, route: step.route, text, tried, next: searchOnly ? WEB_READ_SEARCH_ONLY : WEB_READ_OWN_TOOL, ...(searchOnly ? { searchOnly } : {}) };
+      const next = opts.pane ? (searchOnly ? WEB_READ_PANE_SEARCH_ONLY : WEB_READ_PANE_OWN_TOOL) : searchOnly ? WEB_READ_SEARCH_ONLY : WEB_READ_OWN_TOOL;
+      return { status: "blocked", url: key, route: step.route, text, tried, next, ...(searchOnly ? { searchOnly } : {}) };
     }
     tried.push("step 3 your own web tool: failed");
     // A turn another person started in a room may not spend the host's other bots.
@@ -550,7 +557,7 @@ export function createWebReader(deps: WebReaderDeps = {}) {
 
   /** Step 4's answer, so the same URL is not read twice within the cache window; returns what the bot is handed now. */
   function remember(raw: string, route: string, text: string, first?: string): WebReadResult & { later?: true } {
-    const step: Step = { ok: true, route, text, tried: [`${route}: read earlier`], keep: true, ...(first ? { first: capText(first, FIRST_READ_MAX) } : {}) };
+    const step: Step = { ok: true, route, text, tried: [`${route}: read earlier`], keep: true, borrowed: true, ...(first ? { first: capText(first, FIRST_READ_MAX) } : {}) };
     let key = raw;
     try {
       const url = new URL(raw);

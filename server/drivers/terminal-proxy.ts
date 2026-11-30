@@ -49,7 +49,7 @@ const ORBIT_MSG_PS1 = join(homedir(), ".orbit", "bin", "orbit-msg.ps1").replace(
 // Installed beside orbit-msg; Claude Code refuses to start when --settings names a missing file.
 const CLAUDE_WORKER_SETTINGS = join(homedir(), ".orbit", "bin", "claude-worker.json").replace(/\\/g, "/");
 // shell_environment_policy inherit="core" strips these from Codex's shell; set them back from the pane.
-const ORBIT_PANE_VARS = ["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH"];
+const ORBIT_PANE_VARS = ["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH", "ORBIT_WEB_AUTH"];
 
 // orbit-msg is installed on Windows only, so elsewhere no report arrives on its own.
 export function workerReportText(platform: NodeJS.Platform, claudeSettings = existsSync(CLAUDE_WORKER_SETTINGS)) {

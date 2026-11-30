@@ -204,7 +204,7 @@ This is everything Wink listens on, sends and stores, usage stats included.
 **Workers**
 
 - The built-in playbook tells bots to run each worker in its own git worktree, never your checkout. That is an instruction to the bot, not something Wink enforces.
-- Pane shells don't inherit Wink's tokens or secrets, except `ORBIT_MSG_AUTH`: a token that only lets that one pane post its report to the bot that opened it. Panes close when Wink quits.
+- Pane shells don't inherit Wink's tokens or secrets, except `ORBIT_MSG_AUTH`, a token that only lets that one pane post its report to the bot that opened it, and `ORBIT_WEB_AUTH`, which only lets that pane read public web pages through Wink's reader while it is open. Panes close when Wink quits.
 
 Report vulnerabilities through [SECURITY.md](SECURITY.md).
 

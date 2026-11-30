@@ -67,10 +67,10 @@ const en = {
 };
 
 const ko = {
-  "settings.startFresh.error": "다시 시작하지 못했습니다. 데이터는 그대로예요.",
-  "settings.startFresh.recoveryError": "복구를 마치지 못했습니다. 백업은 안전해요.",
+  "settings.startFresh.error": "처음부터 다시 시작하지 못했어요. 데이터는 그대로예요.",
+  "settings.startFresh.recoveryError": "초기화 복구를 마치지 못했어요. 백업은 안전해요.",
   "packaged.bootTitle": "봇 서버를 시작하지 못했습니다",
-  "packaged.bootPorts": "Wink 포트가 모두 다른 프로세스의 상태 확인에 응답했습니다. 다른 복사본이나 프로그램을 종료한 뒤 Wink를 다시 여세요.",
+  "packaged.bootPorts": "Wink가 쓰는 포트를 모두 다른 프로그램이 쓰고 있어요. 실행 중인 다른 Wink나 그 프로그램을 종료한 뒤 Wink를 다시 여세요.",
   "packaged.bootTimeout": "백그라운드 서버가 제시간에 시작되지 않았습니다. Wink를 종료한 뒤 다시 여세요.",
   "packaged.bootCheckLog": "문제가 계속되면 서버 로그를 확인하세요.",
   "packaged.connecting": "봇 서버에 연결하는 중…",
