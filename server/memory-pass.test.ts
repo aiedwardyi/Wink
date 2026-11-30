@@ -1458,10 +1458,10 @@ describe("memory pass", () => {
   });
 
   it.each([
-    ["the same note", "# Memory\n- note\n- Works at Acme (noted 2026-10-15)\n"],
-    ["the note in other words", "# Memory\n- note\n- User's job: works at Acme\n"],
-    ["the same note, then a newer value", "# Memory\n- note\n- Works at Acme (noted 2026-10-15)\n- Works at Globex (noted 2026-10-15)\n"],
-  ])("checks a held note against MEMORY.md after a restart once room is made with %s in it", async (_kind, room) => {
+    ["the same note", "# Memory\n- note\n- Works at Acme (noted 2026-10-15)\n", ""],
+    ["the note in other words", "# Memory\n- note\n- User's job: works at Acme\n", "- Works at Acme (noted 2026-10-15)\n"],
+    ["the same note, then a newer value", "# Memory\n- note\n- Works at Acme (noted 2026-10-15)\n- Works at Globex (noted 2026-10-15)\n", ""],
+  ])("checks a held note against MEMORY.md after a restart once room is made with %s in it", async (_kind, room, added) => {
     writeMemoryFile("bot-t1", `# Memory\n${"- note\n".repeat(198)}`);
     lockMemoryOnce();
     generate.mockResolvedValue(facts(["Works at Acme", "my job is at acme"]));
@@ -1472,7 +1472,7 @@ describe("memory pass", () => {
     pass.dispose();
     pass = start();
     await settle("t1", 3 * MINUTE);
-    expect(memoryFileRaw("bot-t1")).toBe(room);
+    expect(memoryFileRaw("bot-t1")).toBe(`${room}${added}`);
     expect(stored().held).toBeUndefined();
     expect(generate).toHaveBeenCalledTimes(1);
     expect(chips("t1")).toHaveLength(1);
@@ -1494,7 +1494,7 @@ describe("memory pass", () => {
     });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     generate.mockResolvedValue(JSON.stringify([
-      { fact: "Builds cedar kayaks", quote: "cedar" },
+      { fact: "Kayaks: builds cedar ones", quote: "cedar" },
       { fact: "Builds cedar kayaks", quote: "I build cedar kayaks", replaces: old },
       { fact: "Collects flutes", quote: "I collect flutes" },
     ]));
@@ -1875,6 +1875,23 @@ describe("memory pass", () => {
     expect(generate).toHaveBeenCalledTimes(2);
     expect(generate.mock.calls[1]![0]).toContain("i like tea");
     expect(generate.mock.calls[1]![0]).not.toContain("i'm 38");
+  });
+
+  it("logs a dropped repeat once when its batch waits for a busy turn", async () => {
+    writeMemoryFile("bot-t1", `${MEMORY_SEED}- 38 years old (noted 2026-10-01)\n`);
+    generate.mockImplementationOnce(async () => {
+      busy.add("bot-t1");
+      return facts(["38 years old", "i'm 38"], ["Likes tea", "i like tea"]);
+    });
+    say("t1", "i'm 38");
+    say("t1", "i like tea");
+    await settle("t1", 3 * MINUTE);
+    busy.delete("bot-t1");
+    await settle("t1");
+    expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- 38 years old (noted 2026-10-01)\n- Likes tea (noted 2026-10-15)\n`);
+    expect(vi.mocked(console.info).mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"dropped"'))).toEqual([
+      '[memory-pass] {"result":"dropped","reason":"dup-line"}',
+    ]);
   });
 
   it("revalidates a held batch against the latest notes", async () => {
@@ -2491,14 +2508,14 @@ describe("memory pass filters", () => {
   it("dedupes against MEMORY.md and within the batch", () => {
     const text = "i can't read korean. i'm 38";
     const notes = "# Memory\n- Can't read Korean; translate for a parent\n";
-    expect(acceptFacts([{ fact: "Can't read Korean", quote: "i can't read korean" }], text, notes)).toEqual([]);
+    expect(acceptFacts([{ fact: "Can't read Korean", quote: "i can't read korean" }], text, notes)).toEqual([{ line: "Can't read Korean" }]);
     expect(acceptFacts([{ fact: "38", quote: "i'm 38" }, { fact: "38", quote: "38" }], text, notes)).toEqual([{ line: "38" }]);
   });
 
   it("dedupes on whole words only", () => {
     const notes = "# Memory\n- Runs Wink 1.0.138 (noted 2026-10-01)\n- Lives at 3838 Main St\n";
     expect(acceptFacts([{ fact: "38", quote: "I'm 38" }], "I'm 38", notes)).toEqual([{ line: "38" }]);
-    expect(acceptFacts([{ fact: "Main St", quote: "I'm on Main St" }], "I'm on Main St", notes)).toEqual([]);
+    expect(acceptFacts([{ fact: "Main St", quote: "I'm on Main St" }], "I'm on Main St", notes)).toEqual([{ line: "Main St" }]);
     expect(acceptFacts([{ fact: "38 years old", quote: "I'm 38" }], "I'm 38", "- 38 years old\n")).toEqual([]);
   });
 
@@ -2514,19 +2531,22 @@ describe("memory pass filters", () => {
     ["a quote whose words sit in a plan", "No longer smokes", "i quit smoking", "- Wants to quit smoking by June"],
     ["a negation", "Can't drink coffee", "i can't drink coffee", "- Can drink coffee late"],
     ["a negation of a bare word", "Doesn't smoke", "I don't smoke", "- Smokes"],
+    ["a one-word answer inside another person's line", "Lives in Busan", "Busan", "- Sister lives in Busan"],
+    ["the same words in a plan", "Quit smoking", "i quit smoking", "- Wants to quit smoking by June"],
+    ["the same sentence with can't", "Can drink coffee at night", "i can drink coffee at night", "- Can't drink coffee at night"],
+    ["a date written into the line", "Passport renewal", "passport renewal", "- Passport renewal noted 2026/10/01"],
+    ["a year only in the date it was noted", "Parking pass for 2026", "parking pass for 2026", "- Has a parking pass (noted 2026-10-01)"],
   ])("keeps a new fact against %s", (_case, fact, quote, line) => {
     expect(acceptFacts([{ fact, quote }], quote, `# Memory\n${line}\n`)).toEqual([{ line: fact }]);
   });
 
-  it("logs why a repeat is dropped", () => {
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  it("names why a repeat is dropped", () => {
+    const dropped: string[] = [];
     const moved = "I moved to Busan last month";
-    expect(acceptFacts([{ fact: "Lives in Busan", quote: moved }], moved, "# Memory\n- Lives in Busan (noted 2026-10-01)\n")).toEqual([]);
-    expect(acceptFacts([{ fact: "Quit smoking", quote: "i quit smoking" }], "i quit smoking", "# Memory\n- Quit smoking (noted 2026-10-01)\n")).toEqual([]);
-    expect(info.mock.calls.map(([line]) => String(line))).toEqual([
-      '[memory-pass] {"result":"dropped","reason":"dup-line"}',
-      '[memory-pass] {"result":"dropped","reason":"dup-quote"}',
-    ]);
+    expect(acceptFacts([{ fact: "Lives in Busan", quote: moved }], moved, "# Memory\n- Lives in Busan (noted 2026-10-01)\n", "", dropped)).toEqual([]);
+    expect(acceptFacts([{ fact: "lives in busan.", quote: moved }], moved, "# Memory\n* Lives in  Busan\n", "", dropped)).toEqual([]);
+    expect(acceptFacts([{ fact: "Quit smoking", quote: "i quit smoking" }], "i quit smoking", "# Memory\n- Quit smoking (noted 2026-10-01)\n", "", dropped)).toEqual([]);
+    expect(dropped).toEqual(["dup-line", "dup-line", "dup-line"]);
   });
 
   it.each([
