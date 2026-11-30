@@ -9,6 +9,7 @@ import type { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, replacedModelLine } from "../shared/replaced-models.ts";
+import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns } from "./gemini-key-mode.ts";
 import type { ModelSelection, ProviderInstance } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { BotRecord, Store } from "./store.ts";
@@ -23,13 +24,13 @@ const extracted = source.statements.flatMap((node) => {
 
 function fixture(useDefault = true) {
   const bot = { id: "bot", modelSelection: { instanceId: "claude", model: "picked", mode: "automatic" }, approvePeerComms: false } as BotRecord;
-  const instances = ["claude", "added", "other", "codex"].map((instanceId) => ({
-    instanceId, driverKind: instanceId === "codex" ? "codex" : "claudeAgent", enabled: true,
+  const instances = ["claude", "added", "other", "codex", "antigravity"].map((instanceId) => ({
+    instanceId, driverKind: instanceId === "codex" ? "codex" : instanceId === "antigravity" ? "antigravityAgent" : "claudeAgent", enabled: true,
     models: { default: "picked", options: [{ id: "picked" }, { id: "claude-opus-5-5" }, { id: "old" }] },
     adapter: { capabilities: { agentsMcp: true, effortLevels: ["medium"] } },
     ...(["added", "other"].includes(instanceId) ? { account: { of: "claude" } } : {}),
   })) as unknown as ProviderInstance[];
-  const availability = new Map(instances.map((instance) => [instance.instanceId, true]));
+  const availability = new Map(instances.map((instance) => [instance.instanceId, instance.instanceId !== "antigravity"]));
   const rates = new Map();
   const signedOut = new Set<string>();
   const patch = vi.fn((_id: string, changes: Partial<BotRecord>) => Object.assign(bot, changes));
@@ -43,7 +44,8 @@ function fixture(useDefault = true) {
     instances: () => instances, accountBlocked: () => false,
   } as unknown as ProviderRegistry;
   const botAccounts = new BotAccounts(accounts, registry, {} as Store, { captured: () => null });
-  const globals = { accounts, botAccounts, registry,
+  const cfg: { gemini?: { chatAuth?: "login" | "key" } } = {};
+  const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
     automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
     providerSnapshots: { get: (id: string) => signedOut.has(id) ? { state: "available", authenticated: false } : undefined },
     store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, replacedModelLine, sameModelSelection, rememberAutomaticAvailability: () => {},
@@ -55,7 +57,7 @@ function fixture(useDefault = true) {
     resolvedBotSelection: (record: BotRecord, task?: { lastInstanceId: string; lastModel: string; threadId?: string }) => Promise<ModelSelection>;
     defaultSelection: () => Promise<ModelSelection>;
   };
-  return { ...context, bot, instances, availability, rates, signedOut, patch, append };
+  return { ...context, bot, instances, availability, rates, signedOut, patch, append, cfg };
 }
 
 describe("server account selection paths", () => {
@@ -133,6 +135,24 @@ describe("server account selection paths", () => {
     expect(f.patch).toHaveBeenCalledWith("bot", { modelSelection: { instanceId: "codex", model: current, mode: "pinned", effort: "high" } });
     expect(f.append).toHaveBeenCalledTimes(1);
     expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: line } });
+  });
+
+  it.each(["pinned", "automatic"] as const)("sends a bot saved on 3.1 Pro on a Gemini key as the key-mode default in %s mode", async (mode) => {
+    const f = fixture(false);
+    f.cfg.gemini = { chatAuth: "key" };
+    f.availability.set("antigravity", true);
+    f.bot.modelSelection = { instanceId: "antigravity", model: "gemini-3.1-pro-high", mode };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe(GEMINI_KEY_MODEL);
+    expect(f.bot.modelSelection).toMatchObject({ instanceId: "antigravity", model: GEMINI_KEY_MODEL, mode });
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: GEMINI_KEY_MODEL_MOVED } });
+  });
+
+  it("keeps a Google-login bot on 3.1 Pro", async () => {
+    const f = fixture(false);
+    f.bot.modelSelection = { instanceId: "antigravity", model: "gemini-3.1-pro-high", mode: "pinned" };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe("gemini-3.1-pro-high");
+    expect(f.patch).not.toHaveBeenCalled();
   });
 
   it("says nothing for a model that was never replaced", async () => {

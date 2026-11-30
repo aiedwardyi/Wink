@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { api, useOptionalStoreDispatch, useStore, type InstanceInfo } from "@/state/store";
+import { api, useOptionalStoreDispatch, useStore, type ConfigStatus, type InstanceInfo } from "@/state/store";
 import { EngineMark } from "./EngineMark";
 import { AccountConnections, AccountHead, ConnectionRow, SignInRow } from "./AccountConnections";
 import { ROW_BUTTON } from "./SettingsPrimitives";
@@ -13,13 +13,14 @@ import { useI18n } from "@/lib/i18n";
 import { shownLogin } from "../../shared/usage-identity";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { Fold } from "./Fold";
+import { GeminiKeyEntry } from "./GeminiKey";
 import { ACCOUNT_ROW, AccountGroup } from "./UsageDesk";
 
 export function isEngineConnected(instance: Pick<InstanceInfo, "snapshot">): boolean {
   return instance.snapshot.state === "available" && instance.snapshot.authenticated === true;
 }
 
-export function EngineRow({ instance, onConnected, onUpdated }: { instance: InstanceInfo; onConnected?: () => void; onUpdated?: (instance: InstanceInfo) => void }) {
+export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }: { instance: InstanceInfo; onConnected?: () => void; onUpdated?: (instance: InstanceInfo) => void; keyMode?: boolean }) {
   const { t } = useI18n();
   const dispatch = useOptionalStoreDispatch();
   const terminal = isTerminalSkin(useSkin());
@@ -27,6 +28,8 @@ export function EngineRow({ instance, onConnected, onUpdated }: { instance: Inst
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [installStatus, setInstallStatus] = useState<"running" | "opened" | "copied" | "failed" | null>(null);
+  const [addingKey, setAddingKey] = useState(false);
+  const gemini = current.driverKind === "antigravityAgent";
   useEffect(() => { setCurrent(instance); }, [instance]);
   const signOut = async () => {
     if (busy) return;
@@ -53,7 +56,19 @@ export function EngineRow({ instance, onConnected, onUpdated }: { instance: Inst
     } catch { setError(true); }
     finally { setBusy(false); }
   };
-  const canSignOut = Boolean(current.install?.logout);
+  const canSignOut = Boolean(current.install?.logout) && !keyMode;
+  // Sign In moves Gemini chat off the key and back onto the Google login
+  const toLogin = async () => {
+    setError(false);
+    try {
+      const config: ConfigStatus = await api("/api/config", { method: "PUT", body: JSON.stringify({ gemini: { chatAuth: "login" } }) });
+      dispatch?.({ type: "configStatus", config });
+      return true;
+    } catch {
+      setError(true);
+      return false;
+    }
+  };
   const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install) : null;
   const install = async () => {
     if (!installCommand || busy) return;
@@ -64,6 +79,8 @@ export function EngineRow({ instance, onConnected, onUpdated }: { instance: Inst
     } catch { setInstallStatus("failed"); }
     finally { setBusy(false); }
   };
+  const addKey = (label: "connections.addKey" | "connections.replaceKey") => <button type="button" data-add-key="" aria-expanded={addingKey} onClick={() => setAddingKey(!addingKey)}
+    className={cn(ROW_BUTTON, "text-ink")}>{t(label)}</button>;
   const mark = <EngineMark instance={current} size={16} />;
   const name = <span className="min-w-0 break-words text-[14px] font-semibold text-ink">{current.displayName}</span>;
   return (
@@ -92,15 +109,21 @@ export function EngineRow({ instance, onConnected, onUpdated }: { instance: Inst
           <div data-account-row={current.instanceId} className={ACCOUNT_ROW}>
             <AccountHead name={<span className="min-w-0 truncate">{current.displayName}</span>} email={current.snapshot.account}
               control={canSignOut ? <button type="button" onClick={() => void signOut()} disabled={busy} className={ROW_BUTTON}>{t("engines.signOut")}</button>
+                : keyMode ? <><span>{t("connections.keySaved")}</span>{addKey("connections.replaceKey")}</>
                 : <span>{t("connections.connected")}</span>} />
           </div>
         </AccountGroup>
+        {keyMode && <Fold open={addingKey}><GeminiKeyEntry className="pb-2 pl-6 pt-1" /></Fold>}
         {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
       </> : (
-        <SignInRow instance={current} mark={mark} name={name} onUpdated={(next) => {
-          setCurrent(next);
-          if (next.snapshot.authenticated === true) onConnected?.();
-        }} />
+        <>
+          <SignInRow instance={current} mark={mark} name={name} beforeSignIn={keyMode ? toLogin : undefined} onUpdated={(next) => {
+            setCurrent(next);
+            if (next.snapshot.authenticated === true) onConnected?.();
+          }} extra={gemini && addKey("connections.addKey")} />
+          {gemini && <Fold open={addingKey}><GeminiKeyEntry className="pb-2 pl-6 pt-1" /></Fold>}
+          {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
+        </>
       )}
     </div>
   );
@@ -154,7 +177,7 @@ export function EnginesSettings() {
       {installed.map((instance) => {
         const accounts = groups.find((group) => group[0] === instance)!;
         return ["claudeAgent", "codex", "grokAgent"].includes(instance.driverKind) && !engineChecking(instance) ? <AccountConnections key={instance.instanceId} accounts={accounts} reload={reload} />
-          : <EngineRow key={instance.instanceId} instance={instance} />;
+          : <EngineRow key={instance.instanceId} instance={instance} keyMode={instance.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key"} />;
       })}
       {missing.length > 0 && <>
         <button type="button" onClick={() => setShowAll(!showAll)} aria-expanded={showAll}

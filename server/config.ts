@@ -20,6 +20,7 @@ import {
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import type { InstanceConfigMap } from "./contracts.ts";
 import { resolveDataDir } from "./data-dir.ts";
+import { geminiKeyInstance } from "./gemini-key-mode.ts";
 import type { PhoneRelayConfig } from "./phone-relay/index.ts";
 import { hostMatchesRemote } from "./remote-access.ts";
 import { parseJson, schemaIssue, type JsonObject, type JsonValue } from "./schema.ts";
@@ -114,7 +115,7 @@ const phoneRelayConfigSchema = z.object({
 const OLD_VOICES: Record<string, LiveVoice> = { Kore: "Aoede", Charon: "Alnilam", Achird: "Alnilam" };
 const appConfigSchema = z.object({
   xai: z.object({ key: optionalText, url: optionalText }).optional(),
-  gemini: z.object({ apiKey: optionalText }).optional(),
+  gemini: z.object({ apiKey: optionalText, chatAuth: z.enum(["login", "key"]).optional() }).optional(),
   // A voice dropped from the list later falls back to the default, not a config that fails to load.
   liveCall: z.object({ voice: z.preprocess((voice) => OLD_VOICES[voice as string] ?? voice, z.enum(LIVE_VOICES)).optional().catch(undefined), answer: z.enum(CALL_ANSWERS).optional().catch(undefined) }).optional(),
   /** `model` seeds the default selection; `provider` pins an OpenRouter
@@ -178,7 +179,7 @@ const jsonObjectSchema = z.record(z.string(), z.json());
 
 export interface AppConfig {
   xai?: { key?: string; url?: string };
-  gemini?: { apiKey?: string };
+  gemini?: { apiKey?: string; chatAuth?: "login" | "key" };
   liveCall?: { voice?: LiveVoice; answer?: CallAnswer };
   openaiCompat?: { key?: string; url?: string; model?: string; provider?: string };
   composio?: { apiKey?: string; userId?: string; sessionId?: string };
@@ -592,6 +593,7 @@ export function instanceConfigs(cfg: AppConfig, accounts?: readonly import("./ac
     const environment = { ...entry.environment };
     for (const [key, value] of injectedEnvironment(cfg, entry.driver)) environment[key] = value;
     entry.environment = environment;
+    if (entry.driver === "antigravityAgent") Object.assign(entry, geminiKeyInstance(cfg, entry));
   }
   if (accounts?.length) for (const account of accounts) {
     if (!Object.hasOwn(map, account.of) || Object.hasOwn(map, account.id)) throw new Error("Invalid account instance");

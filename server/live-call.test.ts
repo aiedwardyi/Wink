@@ -636,9 +636,8 @@ describe("call token", () => {
     const h = harness({ key: undefined });
     await h.post("token");
     const card = h.store.activePath(h.bot.threadId).find((row) => row.kind === "secret")!;
-    // Old copy: 11-word description + 8-word lock line.
-    expect(card.secret!.description).toBe("Open Get API key, sign in, click Create API key (top right), paste it here.");
-    expect(card.secret!.description.split(/\s+/).length).toBeLessThanOrEqual(15);
+    // The card draws the steps itself.
+    expect(card.secret!.description).toBe("");
 
     const bridge = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ saved: true }));
     const save = await credentialSaveResponse({ url: "http://127.0.0.1:1", token: "t" }, { target: "geminiApiKey", value: KEY }, bridge as unknown as typeof fetch);
@@ -670,7 +669,7 @@ describe("call token", () => {
     expect(again.data.cardId).toBe(first.data.cardId);
     const cards = h.store.activePath(h.bot.threadId).filter((row) => row.kind === "secret");
     expect(cards).toHaveLength(1);
-    expect(cards[0]!.secret).toMatchObject({ target: "geminiApiKey", helpUrl: "https://aistudio.google.com/apikey" });
+    expect(cards[0]!.secret).toMatchObject({ target: "geminiApiKey", helpUrl: "https://aistudio.google.com/api-keys" });
     expect(isCallKeyCard(cards[0]!.secret!)).toBe(true);
     expect(h.fetch).not.toHaveBeenCalled();
   });

@@ -1,15 +1,79 @@
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { Check, ExternalLink, KeyRound, Loader2, LockKeyhole, RefreshCw, X } from "lucide-react";
 
 import {
   credentialCardTarget,
   credentialResumeOutcome,
   customKeyRecord,
+  type CredentialId,
 } from "../../shared/credential-request";
+import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { credentialErrorMessage } from "@/lib/credentials";
 import { useI18n } from "@/lib/i18n";
 import { api, useStore, type ConfigStatus, type Message } from "@/state/store";
+
+/** A key card's entry: the get-key button first, Gemini's steps, then the field. The Connections Gemini row uses it too. */
+export function KeyForm({ target, label, placeholder, helpUrl, value, onChange, saving, locked = false, submitLabel, onSubmit, className }: {
+  target: CredentialId;
+  label: string;
+  placeholder: string;
+  helpUrl: string;
+  value: string;
+  onChange: (value: string) => void;
+  saving: boolean;
+  /** Saved already: the field stays shut and the button only continues. */
+  locked?: boolean;
+  submitLabel: string;
+  onSubmit: () => void;
+  className?: string;
+}) {
+  const { t } = useI18n();
+  const gemini = target === "geminiApiKey";
+  return (
+    <form onSubmit={(event) => { event.preventDefault(); onSubmit(); }} className={className}>
+      {helpUrl && (
+        <a
+          data-get-key=""
+          href={helpUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(PRIMARY_BUTTON, "flex w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-medium")}
+        >
+          {t(gemini ? "secret.getFreeKey" : target === "boxToken" ? "secret.howToGet" : "secret.whereToGet")} <ExternalLink size={12} />
+        </a>
+      )}
+      {gemini && (
+        <ol data-key-steps="" className="mt-2 list-decimal space-y-0.5 pl-5 text-[12px] leading-relaxed text-ink-secondary">
+          <li><span className="font-semibold text-ink">{t("secret.getFreeKey")}</span> - {t("secret.geminiStep1")}</li>
+          <li>{t("secret.geminiStep2")}</li>
+          <li>{t("secret.geminiStep3")}</li>
+        </ol>
+      )}
+      <div className={cn("flex gap-2", helpUrl && "mt-3")}>
+        <input
+          type="password"
+          autoComplete="new-password"
+          spellCheck={false}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder={gemini ? t("secret.geminiPlaceholder") : placeholder}
+          disabled={saving || locked}
+          aria-label={label}
+          className="min-w-0 flex-1 rounded-lg border border-hairline bg-inset px-3 py-2 text-[13px] text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent disabled:opacity-60 max-md:text-[16px]"
+        />
+        <button
+          type="submit"
+          disabled={saving || (!value.trim() && !locked)}
+          className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50"
+        >
+          {saving ? <Loader2 size={13} className="animate-spin" /> : <LockKeyhole size={13} />}
+          {submitLabel}
+        </button>
+      </div>
+    </form>
+  );
+}
 
 export function SecretRequestCard({
   botId,
@@ -75,8 +139,7 @@ export function SecretRequestCard({
     }
   };
 
-  const save = async (event?: FormEvent) => {
-    event?.preventDefault();
+  const save = async () => {
     if (saving || (!value.trim() && !savedLocally)) return;
     setSaving(true);
     setLocalError(null);
@@ -123,9 +186,11 @@ export function SecretRequestCard({
                 </span>
               )}
             </div>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-secondary">
-              {description}
-            </p>
+            {description && (
+              <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-secondary">
+                {description}
+              </p>
+            )}
             {service && !provided && !declined && (
               <div className="mt-2 rounded-lg border border-hairline/60 bg-panel/60 px-3 py-2">
                 <div className="break-all text-[17px] font-semibold text-ink">{service.name}</div>
@@ -148,39 +213,19 @@ export function SecretRequestCard({
           )}
         </div>
         {!provided && !declined && (
-          <form onSubmit={(event) => void save(event)} className="border-t border-hairline/40 bg-panel/40 px-4 py-3">
-            <div className="flex gap-2">
-              <input
-                type="password"
-                autoComplete="new-password"
-                spellCheck={false}
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-                placeholder={secret.placeholder}
-                disabled={saving || savedLocally}
-                aria-label={secret.label}
-                className="min-w-0 flex-1 rounded-lg border border-hairline bg-inset px-3 py-2 text-[13px] text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent disabled:opacity-60 max-md:text-[16px]"
-              />
-              <button
-                type="submit"
-                disabled={saving || (!value.trim() && !savedLocally)}
-                className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50"
-              >
-                {saving ? <Loader2 size={13} className="animate-spin" /> : <LockKeyhole size={13} />}
-                {savedLocally ? t("secret.continueTask") : t("secret.saveSecurely")}
-              </button>
-            </div>
-            {secret.helpUrl && (
-              <a
-                href={secret.helpUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-2 inline-flex items-center gap-1 text-[11.5px] text-accent hover:underline"
-              >
-                {t("secret.whereToGet")} <ExternalLink size={11} />
-              </a>
-            )}
-          </form>
+          <KeyForm
+            target={secret.target}
+            label={secret.label}
+            placeholder={secret.placeholder}
+            helpUrl={secret.helpUrl}
+            value={value}
+            onChange={setValue}
+            saving={saving}
+            locked={savedLocally}
+            submitLabel={savedLocally ? t("secret.continueTask") : t("secret.saveSecurely")}
+            onSubmit={() => void save()}
+            className="border-t border-hairline/40 bg-panel/40 px-4 py-3"
+          />
         )}
         {(provided || declined) && (
           <div className={cn(

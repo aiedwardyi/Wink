@@ -517,6 +517,8 @@ import { importRooms, joinTeamRooms, publishRooms, roomEdited, roomRemoved, type
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { syncHold } from "./sync-hold.ts";
 import { callLinesSinceLastUserTurn, createLiveCallRoutes, isCallKeyCard } from "./live-call.ts";
+import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns, savedKeyChatAuth } from "./gemini-key-mode.ts";
+import { antigravityCredentialStore, readAntigravityLogSignIn } from "./drivers/antigravity-auth.ts";
 import { roomTail } from "./rooms/voice-tail.ts";
 import { isVoiceLine, LIVE_VOICE, type CallTag } from "../shared/live-call.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
@@ -955,11 +957,14 @@ async function resolvedBotSelection(bot: BotRecord, task?: TaskRecord): Promise<
   const saved = bot.modelSelection;
   const automatic = saved.mode === "automatic";
   const chosen = automatic ? await automaticBotSelection(bot, task) : saved;
-  const selection = botAccounts.resolve({ modelSelection: chosen }, automatic ? undefined : automaticRequirements(bot));
+  const resolved = botAccounts.resolve({ modelSelection: chosen }, automatic ? undefined : automaticRequirements(bot));
+  const kind = registry.get(botAccounts.catalogInstanceId(resolved))?.driverKind;
+  const keyMove = kind === "antigravityAgent" && geminiChatAuth(cfg) === "key" && !geminiKeyRuns(resolved.model);
+  const selection = keyMove ? { ...resolved, model: GEMINI_KEY_MODEL } : resolved;
   const live = store.bot(bot.id);
   if (!live || !sameModelSelection(live.modelSelection, saved)) return selection;
-  const kind = registry.get(botAccounts.catalogInstanceId(selection))?.driverKind;
-  const line = kind && selection.model !== saved.model && currentModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
+  const line = !kind || selection.model === saved.model ? null
+    : keyMove ? GEMINI_KEY_MODEL_MOVED : currentModel(kind, saved.model) === selection.model ? replacedModelLine(kind, saved.model) : null;
   if (line) {
     store.patchBot(bot.id, { modelSelection: { ...chosen, model: selection.model } });
     store.appendMessage(task?.threadId ?? live.activeThreadId ?? live.threadId, { role: "bot", kind: "activity", tool: { name: line, ok: true } });
@@ -8344,7 +8349,7 @@ function voiceCallsChanged() {
 function configStatus() {
   return {
     xai: { configured: Boolean(cfg.xai?.key) },
-    gemini: { configured: Boolean(cfg.gemini?.apiKey), introSeen: callIntro.seen() },
+    gemini: { configured: Boolean(cfg.gemini?.apiKey), introSeen: callIntro.seen(), chatAuth: geminiChatAuth(cfg) },
     liveCall: { voice: cfg.liveCall?.voice ?? LIVE_VOICE, answer: cfg.liveCall?.answer ?? "gemini" },
     openaiCompat: { configured: Boolean(cfg.openaiCompat?.key) },
     composio: {
@@ -8394,6 +8399,33 @@ function reloadProviders() {
 // and reload sequence single-flight so two settings requests cannot drop one
 // another's changes or dispose a fleet while another reload is creating it.
 let providerConfigBusy = false;
+
+const googleSignedIn = async () => (await antigravityCredentialStore().has()) ?? readAntigravityLogSignIn();
+
+// a key has no account quota: the sign-in's last meter would show as the key's
+function dropGeminiLoginMeters() {
+  for (const instance of registry.instances()) {
+    if (instance.driverKind === "antigravityAgent" && rateLimitsByInstance.delete(instance.instanceId)) {
+      scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
+      usageBoard.touch();
+    }
+  }
+}
+
+// A key saved before chat could run on one (voice) moves a signed-out Gemini onto it.
+startupTiming.afterPaint("geminiChatAuth", async () => {
+  if (providerConfigBusy || !await savedKeyChatAuth(cfg.gemini, googleSignedIn) || providerConfigBusy) return;
+  providerConfigBusy = true;
+  try {
+    saveConfig({ gemini: { chatAuth: "key" } });
+    Object.assign(cfg, loadConfig());
+    await reloadProviders();
+    dropGeminiLoginMeters();
+    broadcast({ kind: "config", ...configStatus() });
+  } finally {
+    providerConfigBusy = false;
+  }
+});
 if (accounts.snapshot.length || Object.keys(accounts.drains).length || codexCreditFor()) startupTiming.afterPaint("accounts", () => restoreStartupAccounts(accounts.snapshot.length || codexCreditFor() ? terminalBridgeAccess : null, () => accountRuntime.restore()));
 
 // ── HTTP plumbing ─────────────────────────────────────────────────────
@@ -9938,6 +9970,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       const previousPerson = (cfg.profile?.name ?? "").trim();
       validateAccountSettings(accounts, cfg, patch);
+      const keyAuth = patch.gemini?.apiKey !== undefined && await savedKeyChatAuth({ ...cfg.gemini, ...patch.gemini }, googleSignedIn);
+      if (keyAuth) patch.gemini = { ...patch.gemini, chatAuth: keyAuth };
       if (externalSecretStorage) {
         // The packaged Electron caller commits supplied credentials to the
         // OS-encrypted store before entering this route. Persist every
@@ -9989,6 +10023,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           key !== "features",
       );
       if (reloadKeys.length > 0) await reloadProviders();
+      if (patch.gemini?.chatAuth === "key") dropGeminiLoginMeters();
       // after the reply: the sweep reads every stored row, and other saves would get 409 meanwhile
       void resumeSavedCredentialCards(patch).catch((error) => console.error("Credential card settlement failed", error));
       const status = configStatus();

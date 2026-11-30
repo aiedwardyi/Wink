@@ -23,6 +23,7 @@ import { awaitDyingAppServers, codexHome, retireAppServer } from "./drivers/code
 import { parseCodexAccount } from "./drivers/codex-account.ts";
 import { codexDirect } from "./drivers/codex-direct.ts";
 import { createClaudeUsageProbe, readClaudeUsage } from "./claude-usage-probe.ts";
+import { runsOnGeminiKey } from "./gemini-key-mode.ts";
 
 type Report = RateLimitsReport;
 export type UsageRefreshStatus =
@@ -640,6 +641,7 @@ export function createUsageRefresh(deps: {
     if (deps.accountBlocked?.(options.instanceId)) return { report: previous, error: "This account is stopped", retryAt: 0, status: "no_observation" };
     const name = driver === "claudeAgent" ? "Claude" : driver === "codex" ? "Codex" : driver === "grokAgent" ? "Grok" : driver === "antigravityAgent" ? "Antigravity" : driver === "museAgent" ? "Muse" : undefined;
     if (!name) return { report: previous, error: "Usage refresh is not supported", retryAt: 0 };
+    if (driver === "antigravityAgent" && runsOnGeminiKey(options.environment)) return { cleared: true, retryAt: clock() + (deps.throttleMs ?? 30_000) };
     // Claude reads are cached per login by its probe below.
     const key = options.account ? `${options.instanceId}:${options.account.generation}` : options.instanceId;
     const epoch = epochs.get(options.instanceId);
