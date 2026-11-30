@@ -79,6 +79,16 @@ describe("profile sync operations", () => {
     expect(state.bots["bot-1"]?.name).toBe("Renamed Tutor");
   });
 
+  it("names the publisher of a bot whose first writes point at a base that never arrived", () => {
+    const full = { name: "Tutor", title: "", description: "", color: "blue" } as const;
+    const first = operation({ baseCheckpoint: "lost", changes: full });
+    const second = operation({ operationId: "op-2", sequence: 2, recordedAt: first.recordedAt + 1, baseCheckpoint: "lost", changes: full });
+    const last = operation({ operationId: "op-3", sequence: 3, recordedAt: first.recordedAt + 2, baseCheckpoint: "op-2", changes: full });
+    const day = 24 * 60 * 60_000;
+    expect(applySyncOperations(emptyProfileSyncState(), [first, second, last], first.recordedAt + day).botOrigins).toEqual({});
+    expect(applySyncOperations(emptyProfileSyncState(), [first, second, last], first.recordedAt + 15 * day).botOrigins).toEqual({ "bot-1": "device-a" });
+  });
+
   it("keeps a creator with a slow clock as the bot publisher", () => {
     const other = operation({ operationId: "other", deviceId: "device-b", recordedAt: 1_700_000_000_100, entityId: "bot-2",
       changes: { name: "Coach", title: "", description: "", color: "red" } });

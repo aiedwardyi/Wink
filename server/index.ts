@@ -1835,7 +1835,7 @@ async function importProfileChanges(): Promise<void> {
   if (remote.invalidFiles.length && signature !== profileSyncSeen.signature) {
     console.warn(`bot sync: skipped unreadable files [${remote.invalidFiles.slice(0, 5).join(", ")}]`);
   }
-  const state = applySyncOperations(emptyProfileSyncState(), remote.operations);
+  const state = applySyncOperations(emptyProfileSyncState(), remote.operations, Date.now());
   for (const section of Object.values(state.sections)) {
     if (typeof section.name === "string" && section.name) bindSyncId(profileSyncSettings.sectionMap, section.name, section.id);
   }

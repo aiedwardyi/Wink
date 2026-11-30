@@ -13,6 +13,7 @@ import {
   createMemoryPass,
   eligibleRow,
   noteGenerator,
+  noteOut,
   notePrompt,
   noteSummary,
   parseFacts,
@@ -2715,6 +2716,13 @@ describe("note generator", () => {
       const report = (otherPoolLeft?: boolean) => usage({ windows: [{ ...spent, ...(otherPoolLeft && { otherPoolLeft }) }], observedAt: new Date(now).toISOString() });
       expect(noteGenerator([], undefined, own(), report())).toBeNull();
       expect(noteGenerator([], undefined, own(), report(true))).not.toBeNull();
+    });
+
+    it("says why the helper is off: the later reset of a spent window and a held limit, or a sign-out", () => {
+      const spent = { id: "seven_day", usedPercent: 100, resetsAt: now + 48 * HOUR };
+      expect(noteOut("grok", undefined, usage({ windows: [spent], observedAt: new Date(now).toISOString(), noteLimit: { resetsAt: now + 5 * HOUR } }), now)).toEqual({ why: "usage", until: now + 48 * HOUR });
+      expect(noteOut("grok", undefined, { ...usage(), signedOut: new Set(["grok"]) }, now)).toEqual({ why: "signed-out" });
+      expect(noteOut("grok", undefined, usage(), now)).toBeNull();
     });
 
     it("helper's own Gemini Models pool spent, another pool free: helper stays off, 0 calls until reset", async () => {

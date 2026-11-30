@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 
 import { createAskPrs } from "./ask-prs.ts";
 import { createDreamLive, landings, type DreamPlan } from "./dream-live.ts";
+import type { DreamJudges } from "./dream-judge.ts";
 import type { NoteGenerator } from "./memory-pass.ts";
 import { createMemorySleep, planTidy, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySleep } from "./memory-sleep.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
@@ -130,6 +131,7 @@ describe("dreaming, dry", () => {
   let generator: NoteGenerator;
   let generate: ReturnType<typeof vi.fn<NoteGenerator>>;
   let hold: Promise<void> | undefined;
+  let gemini: DreamJudges["gemini"] | undefined;
   let changed: ReturnType<typeof vi.fn<(botId: string) => void>>;
   let bot: string;
   let seq = 0;
@@ -156,7 +158,7 @@ describe("dreaming, dry", () => {
       },
       reverted: async () => (pr) => reverts.has(pr),
     });
-    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), judges: () => ({ claude: generate, gemini: async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
+    return { dream, sleep: createMemorySleep({ dataDir, bots: () => [bot], live: (botId) => dream.live(botId), judges: () => ({ claude: generate, gemini: gemini !== undefined ? gemini : async () => generate.mock.results.at(-1)!.value as Promise<string> }), enabled: () => enabled, busy: () => false, changed, dream }) };
   };
   const quiet = async (wait = SLEEP_IDLE_MS) => {
     await vi.advanceTimersByTimeAsync(wait);
@@ -194,6 +196,7 @@ describe("dreaming, dry", () => {
     generator = reply({});
     generate = vi.fn<NoteGenerator>((...args) => generator(...args));
     hold = undefined;
+    gemini = undefined;
     changed = vi.fn();
     setMode({ [bot]: "dry" });
     sleep = start().sleep;
@@ -289,6 +292,21 @@ describe("dreaming, dry", () => {
     await quiet(SLEEP_GAP_MS);
     expect(plans()[0]!.notes.state).toBe("unchanged");
     expect(plans()[0]!.notes.items.map(({ text, history: file }) => [text, file])).toEqual([["- Uses pnpm", "memory/dreamed.md"]]);
+  });
+
+  it("saves why notes were not checked while the Gemini judge is out of usage, calling neither judge", async () => {
+    gemini = { why: "usage", until: NOW + 8 * DAY };
+    writeMemoryFile(bot, memory("- Uses pnpm", "- Uses  pnpm."));
+    await quiet();
+    expect(plans()[0]!.notes).toEqual({ state: "no-model", items: [], reason: { judge: "gemini", why: "usage", until: NOW + 8 * DAY } });
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("reads a bot with no notes as checked, at no tokens, while a judge is out", async () => {
+    gemini = null;
+    await quiet();
+    expect(plans()[0]!.notes).toEqual({ state: "checked", items: [] });
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it("tells an open Memory page each time a dry plan is saved", async () => {
