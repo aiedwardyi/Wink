@@ -66,12 +66,19 @@ jobs:
         run: |
           KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
           KEYCHAIN_PASSWORD="$(uuidgen)"
-          printf '%s' "$MAC_CSC_LINK" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          # a secret pasted on Windows can carry CR/LF; neither belongs in base64 or the password
+          printf '%s' "$MAC_CSC_LINK" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          P12_PASSWORD="$(printf '%s' "$MAC_CSC_KEY_PASSWORD" | tr -d '\r\n')"
+          echo "p12 sha256: $(shasum -a 256 "$RUNNER_TEMP/cert.p12" | cut -d' ' -f1)"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/cert.p12" -P "$MAC_CSC_KEY_PASSWORD" -A \
-            -t cert -f pkcs12 -k "$KEYCHAIN"
+          if ! security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A \
+            -t cert -f pkcs12 -k "$KEYCHAIN"; then
+            # tells a wrong MAC_CSC_KEY_PASSWORD apart from an unreadable MAC_CSC_LINK
+            PW="$P12_PASSWORD" openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -info -noout -passin env:PW 2>&1 | grep -v -- "-----" || true
+            exit 1
+          fi
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
           security list-keychains -d user -s "$KEYCHAIN" login.keychain
           rm "$RUNNER_TEMP/cert.p12"
@@ -125,7 +132,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           key="$RUNNER_TEMP/notary.p8"
-          printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key"
+          printf '%s' "$APPLE_API_KEY_P8" | tr -d '\r\n ' | base64 --decode > "$key"
           auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
           fail=0
           for f in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
