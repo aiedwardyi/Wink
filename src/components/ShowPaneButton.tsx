@@ -3,6 +3,7 @@ import { PanelRightClose, PanelRightOpen } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { shortcutLabel } from "@/lib/shortcuts";
 import { showWorkers, togglePane, usePaneOpen, useWorkersThread } from "@/lib/show-pane";
 import { closePane, useVerifyWatch } from "@/lib/verify-watch";
 import { openWorkerCount } from "@/lib/worker-status";
@@ -53,6 +54,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
       aria-pressed={open}
       aria-label={workerTab ? t("workers.stripAria", counts) : t("show.pane")}
       title={t("show.pane")}
+      data-tip-key={workerTab && !inPane ? shortcutLabel("workers") : undefined}
       onClick={() => open ? closePane() : togglePane(threadId, map, paneWorkers(workers))}
       className={cn("relative shrink-0 rounded-md p-1.5 hover:text-ink md:hover:bg-raised text-ink-secondary", !inPane && "md:translate-x-3.5 md:-translate-y-[11px]", open && !inPane && "md:hidden", className)}
     >

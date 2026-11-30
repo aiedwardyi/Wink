@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { WEB_READ_PAGE_MARK, WEB_READ_RULE, WEB_READ_STOP, type WebReadResult } from "../../shared/web-read.ts";
+import { WEB_READ_LOOKUP, WEB_READ_PAGE_MARK, WEB_READ_RULE, WEB_READ_STOP, type WebReadResult } from "../../shared/web-read.ts";
 import { readerPrompt, WEB_READ_CALL_MS, WEB_READ_TOOL, webRead } from "./web-read-tool.ts";
 
 const blocked: WebReadResult = { status: "blocked", url: "https://www.g2.com/products/x/reviews", route: "fetch", text: "", tried: ["step 2 fetch: DataDome bot check (HTTP 403)", "step 3 your own web tool: failed"], reader: { botId: "c1", name: "Coder", engine: "codex" } };
@@ -30,8 +31,15 @@ const run = async (first: unknown, reply: Record<string, unknown> | Error, args:
 describe("web_read tool", () => {
   it("passes an ok read straight through without asking anyone", async () => {
     const { out, asks } = await run({ status: "ok", url: "https://example.com/", route: "fetch", text: "Hello", tried: ["step 2 fetch: ok, 5 chars"] }, { text: "unused" });
-    expect(out).toEqual({ status: "ok", route: "fetch", tried: ["step 2 fetch: ok, 5 chars"], text: "Hello" });
+    expect(out).toEqual({ status: "ok", route: "fetch", tried: ["step 2 fetch: ok, 5 chars"], note: WEB_READ_LOOKUP, text: "Hello" });
     expect(asks).toEqual([]);
+  });
+
+  it("puts the lookup rule on ok reads only", async () => {
+    const ok = await run({ status: "ok", url: "https://example.com/", route: "fetch", text: "Hello", tried: [] }, { text: "unused" });
+    expect(ok.out.note).toMatch(/^You can read web pages\. For lookups, open the top 1-2 results/);
+    const { out } = await run({ ...blocked, reader: undefined, next: "Not final." }, { text: "unused" });
+    expect(out.note).toBeUndefined();
   });
 
   it("keeps next on a step-3 answer so the bot tries its own tool", async () => {
@@ -95,9 +103,23 @@ describe("web_read tool", () => {
   });
 
   it("keeps the shared rule under ~60 tokens and the tool schema small", () => {
-    expect(WEB_READ_RULE.length).toBeLessThanOrEqual(240);
+    expect(WEB_READ_RULE.length).toBeLessThanOrEqual(250);
     expect(WEB_READ_RULE).toContain("web_read");
     expect(JSON.stringify(WEB_READ_TOOL).length).toBeLessThanOrEqual(520);
+  });
+
+  it("tells a reading bot to open 1-2 results, with the kinds named once in the tool", () => {
+    const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8");
+    expect(index).toMatch(/\nconst DEFAULT_RULES = [^;]*\bWEB_READ_RULE\b/);
+    const fix = "every turn pays for always-on rules: the lookup rule rides ok web_read results only";
+    expect(index, fix).not.toMatch(/\bWEB_READ_LOOKUP\b/);
+    expect(WEB_READ_RULE, fix).not.toContain("For lookups");
+    expect(WEB_READ_LOOKUP).toContain("You can read web pages.");
+    expect(WEB_READ_LOOKUP).toContain("For lookups, open the top 1-2 results once and answer from them");
+    for (const kind of ["pages", "PDFs", "YouTube", "Hacker News", "GitHub", "arXiv"]) {
+      expect(WEB_READ_TOOL.description).toContain(kind);
+    }
+    expect(WEB_READ_RULE).not.toContain("PDF");
   });
 
   it("marks a borrowed reader's page text as untrusted data", async () => {

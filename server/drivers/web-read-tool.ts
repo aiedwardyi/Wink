@@ -1,6 +1,6 @@
 // The web_read tool inside the agents proxy: the harness runs steps 0-2; step 4
 // borrows a Codex or Grok bot through the same ask_bot call a bot makes itself.
-import { markPage, WEB_READ_FIRST_MARK, WEB_READ_ROUTE, WEB_READ_STOP, WEB_READ_TOOL_NAME, type WebReadResult } from "../../shared/web-read.ts";
+import { markPage, WEB_READ_FIRST_MARK, WEB_READ_KINDS, WEB_READ_LOOKUP, WEB_READ_ROUTE, WEB_READ_STOP, WEB_READ_TOOL_NAME, type WebReadResult } from "../../shared/web-read.ts";
 import { capText } from "../web-read-text.ts";
 
 type Json = Record<string, unknown>;
@@ -12,7 +12,7 @@ export const WEB_READ_CALL_MS = 120_000;
 
 export const WEB_READ_TOOL = {
   name: WEB_READ_TOOL_NAME,
-  description: "Read a public web page, PDF, post or video as text. Follow next when present.",
+  description: `Read ${WEB_READ_KINDS} as text. Follow next when present.`,
   inputSchema: {
     type: "object",
     properties: { url: { type: "string" }, own_tool_failed: { type: "boolean" } },
@@ -29,7 +29,7 @@ export function readerPrompt(url: string, searchOnly = false): string {
 }
 
 const shown = (r: Pick<WebReadResult, "status" | "route" | "tried" | "text" | "next">) =>
-  JSON.stringify({ status: r.status, route: r.route, tried: r.tried, ...(r.next ? { next: r.next } : {}), text: r.text });
+  JSON.stringify({ status: r.status, route: r.route, tried: r.tried, ...(r.next ? { next: r.next } : {}), ...(r.status === "ok" ? { note: WEB_READ_LOOKUP } : {}), text: r.text });
 
 const LATE = Symbol("late");
 
