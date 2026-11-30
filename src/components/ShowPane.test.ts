@@ -209,6 +209,25 @@ it("loads the page grant resolved by the authenticated app, without giving its f
   expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
 });
 
+it("hands a page the active skin's colors in its frame URL, so the page kit matches the app", async () => {
+  const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
+  const response = new Response(null, { status: 206 });
+  Object.defineProperty(response, "url", { value: granted });
+  vi.mocked(fetch).mockResolvedValue(response);
+  const skin = document.documentElement.style;
+  skin.setProperty("--color-app", "#f8f9fb");
+  skin.setProperty("--color-ink", "#1b1d22");
+  skin.setProperty("color-scheme", "light");
+  try {
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    const frame = new URL(host.querySelector("iframe")!.getAttribute("src")!);
+    expect(frame.origin + frame.pathname).toBe(granted);
+    expect(Object.fromEntries(frame.searchParams)).toMatchObject({ bg: "#f8f9fb", ink: "#1b1d22", scheme: "light" });
+  } finally {
+    skin.cssText = "";
+  }
+});
+
 it("waits for a page grant before navigating the sandboxed frame", async () => {
   vi.mocked(fetch).mockReturnValue(new Promise(() => {}));
   await render({ item: item("C:\\w\\diffmap.html", "page"), hidden: false });

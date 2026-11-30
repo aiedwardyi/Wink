@@ -5,11 +5,13 @@ import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { mediaFile, type MediaSource } from "@/lib/show-media";
+import { pageTheme } from "@/lib/page-theme";
 import { openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
 import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, tabKey, takeFolder, usePanePulse, usePaneTabs, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { useSkin } from "@/lib/skins";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { canWatch, closePane, closeVerifyWatch, openPaneTool } from "@/lib/verify-watch";
 import { edgeFade } from "./Segmented";
@@ -235,6 +237,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const [failed, setFailed] = useState(false);
   const [pageSrc, setPageSrc] = useState<string>();
   const [text, setText] = useState<string>();
+  const skin = useSkin();
 
   useEffect(() => {
     if (item.kind !== "text") return;
@@ -255,18 +258,19 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
     return () => { alive = false; };
   }, [item.kind, src]);
 
-  // Resolve the page's grant in the app; the opaque frame cannot authenticate itself.
+  // Resolve the page's grant in the app; the opaque frame cannot authenticate itself. A page kit takes the skin's colors from the URL, so a new skin reloads it.
   useEffect(() => {
     if (item.kind !== "page") return;
     let alive = true;
     fetch(src, { headers: { Range: "bytes=0-0" } })
       .then((res) => {
         if (!alive) return;
+        const theme = pageTheme(getComputedStyle(document.documentElement));
         if (!res.ok && res.status !== 416) setFailed(true);
-        else setPageSrc(res.url);
+        else setPageSrc(theme ? `${res.url}?${theme}` : res.url);
       }, () => { if (alive) setFailed(true); });
     return () => { alive = false; };
-  }, [item.kind, src, loads]);
+  }, [item.kind, src, loads, skin]);
 
   const open = () => openOutside(src, item.src ? undefined : item.path);
   const reload = () => { setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
