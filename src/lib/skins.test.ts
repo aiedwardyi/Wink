@@ -1697,9 +1697,9 @@ describe("skin persistence", () => {
     const scheme = (light: boolean) =>
       vi.stubGlobal("window", { matchMedia: (query: string) => ({ matches: query === "(prefers-color-scheme: light)" && light }) });
 
-    it("gives Notebook when nothing is saved and the system is light", () => {
+    it("gives Messenger when nothing is saved and the system is light", () => {
       scheme(true);
-      expect(readSkin()).toBe("notebook");
+      expect(readSkin()).toBe("messenger");
     });
 
     it("gives Precision when nothing is saved and the system is dark", () => {
@@ -1727,7 +1727,7 @@ describe("skin persistence", () => {
     it("saves the pick, so picking another skin later still saves as before", () => {
       scheme(true);
       applySkin(readSkin());
-      expect(store.get("omb-skin")).toBe("notebook");
+      expect(store.get("omb-skin")).toBe("messenger");
       applySkin("ledger");
       expect(readSkin()).toBe("ledger");
     });

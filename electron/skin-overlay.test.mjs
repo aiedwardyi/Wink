@@ -109,13 +109,13 @@ describe("skin overlay chrome", () => {
     expect(create).not.toContain("5_000");
   });
 
-  it("starts a first run on Notebook in a light system and Precision in a dark one", () => {
-    expect(systemSkin(false)).toBe("notebook");
+  it("starts a first run on Messenger in a light system and Precision in a dark one", () => {
+    expect(systemSkin(false)).toBe("messenger");
     expect(systemSkin(true)).toBe("precision");
     expect(systemSkin(undefined)).toBe("precision");
     expect(skinThemeSource(systemSkin(false))).toBe("light");
     expect(skinThemeSource(systemSkin(true))).toBe("dark");
-    expect(skinChrome(systemSkin(false)).color).toBe("#ffffff");
+    expect(skinChrome(systemSkin(false)).color).toBe("#f8f9fb");
     expect(skinChrome(systemSkin(true)).color).toBe("#121316");
     const main = readFileSync(join(here, "main.mjs"), "utf8");
     expect(main).toContain("?? systemSkin(nativeTheme.shouldUseDarkColors)");
