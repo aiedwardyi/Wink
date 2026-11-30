@@ -1,11 +1,12 @@
 // Hostile-server cases ported from the earlier read_url reader (PR 1821), run against web_read's own transport.
 import { createServer, type Server } from "node:http";
-import { createGzip, deflateSync, gzipSync } from "node:zlib";
+import { createGzip, gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 
 import { createWebReader } from "./web-read.ts";
 import { guardedLookup, nodeTransport, POST_URLS, privateAddress, refusedTarget, type Hop, type Transport } from "./web-read-net.ts";
 import { bodyText, htmlToText, pdfToText, TEXT_CAP } from "./web-read-text.ts";
+import { pdfFixture } from "./testing/pdf-fixture.ts";
 
 // 1.5 KB of brotli that decodes to 1 GB of zeros.
 const bomb = Buffer.from("y///P/gnAOKxQCD3/o///3/wTwDEYRGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/j//8f/BMAcVgAoHv/x///P/gnAOKwAED3/o///3/wTwDEYQGA7v0f////4J8AiMMCAN37P/7//8E/ARCHBQC693/8//+DfwIgDgsAdO//+P//B/8EQBwWAOje//H//w/+CYA4LADQvf/L/2QN/BMAcVgAoBusAQ==", "base64");
@@ -175,15 +176,19 @@ describe("web_read reader on odd responses", () => {
 describe("hostile PDFs", () => {
   it.each(["stream\n", "BT ", "BT [(", "<<", ">>stream\nBT [( ET endstream "])("reads 2 MB of %j in about a second", async (unit) => {
     const started = Date.now();
-    await pdfToText(Buffer.from(`%PDF-1.4\n${unit.repeat(Math.ceil(2_000_000 / unit.length))}`, "latin1"));
+    await pdfToText(Buffer.from(`%PDF-1.4\n${unit.repeat(Math.ceil(2_000_000 / unit.length))}`, "latin1"), AbortSignal.timeout(30_000));
     expect(Date.now() - started).toBeLessThan(1500);
   });
 
-  it("refuses a content stream that inflates past 8 MB", async () => {
-    const zipped = deflateSync(Buffer.alloc(200_000_000));
+  it("refuses a PDF whose streams inflate past 64 MB before pdf.js holds them (a 1 MB bomb took 1.5 GB)", async () => {
+    const bomb = pdfFixture(Buffer.alloc(200_000_000), true);
+    let peak = 0;
     const before = process.memoryUsage().rss;
-    expect(await pdfToText(Buffer.concat([Buffer.from("%PDF-1.4\n1 0 obj << /Filter /FlateDecode >> stream\n"), zipped, Buffer.from("endstream")]))).toBe("");
-    expect(process.memoryUsage().rss - before).toBeLessThan(100_000_000);
+    const beat = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss - before)), 10);
+    const read = await pdfToText(bomb, AbortSignal.timeout(30_000));
+    clearInterval(beat);
+    expect(read).toEqual({ text: "", error: "its streams inflate past 64 MB" });
+    expect(peak).toBeLessThan(300_000_000);
   });
 });
 

@@ -1,7 +1,7 @@
 // The web_read tool inside the agents proxy: the harness runs steps 0-2; step 4
 // borrows a Codex or Grok bot through the same ask_bot call a bot makes itself.
 import { markPage, WEB_READ_FIRST_MARK, WEB_READ_KINDS, WEB_READ_ROUTE, WEB_READ_STOP, WEB_READ_TOOL_NAME, type WebReadResult } from "../../shared/web-read.ts";
-import { capText } from "../web-read-text.ts";
+import { pageView } from "../web-read-text.ts";
 
 type Json = Record<string, unknown>;
 type Api = (path: string, init?: RequestInit) => Promise<Json>;
@@ -65,7 +65,8 @@ export async function webRead(args: Json, api: Api, askBot: AskBot, guestTurn = 
     if (search) tried.push(`step 4 ${who}: could not open the page`, `step 5 search snippets via ${who}: ok`);
     else tried.push(`step 4 ${who}: ok`);
     await within(api(WEB_READ_ROUTE, { method: "POST", signal: deadline, body: JSON.stringify({ url: r.url, remember: { route, text, ...(first ? { first } : {}) } }) }).catch(() => undefined));
-    return { text: shown({ status: "ok", route, tried, text: capText(markPage(text)) + first }) };
+    const view = pageView(text, null, r.url);
+    return { text: shown({ status: "ok", route, tried, text: markPage(view.text) + view.line + first }) };
   }
   const why = failed ? String(failed) : answer.replace(/^BLOCKED:?\s*/i, "").split("\n")[0] || "no reply";
   tried.push(`step 4-5 ${who}: ${why}`);
