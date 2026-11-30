@@ -1,5 +1,6 @@
 # One-button Windows releases from one pinned commit, with a verified feed
-# assembled on aiedwardyi/orbit-releases.
+# assembled on aiedwardyi/orbit-releases. Ticking "mac" also attaches signed,
+# notarized Mac dmgs (mac-signed.yml) to the draft; publishing stays off then.
 #
 # Every gate below exists because its absence shipped (or nearly shipped) a
 # broken build from a laptop:
@@ -33,6 +34,11 @@ on:
         required: false
         type: boolean
         default: false
+      mac:
+        description: "Also attach signed Mac dmgs to the draft (draft only: publish must stay off)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,6 +60,11 @@ jobs:
         run: |
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Mac files are draft-only for now
+        if: ${{ inputs.mac && inputs.publish }}
+        run: |
+          echo "::error::Mac dmgs are draft-only for now - run with publish off"
+          exit 1
       - name: Refuse a release whose What's New is older
         run: node scripts/check-whats-new.mjs
       - name: Refuse to overwrite a published release
@@ -147,9 +158,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  mac:
+    name: macOS
+    needs: prepare
+    if: ${{ inputs.mac }}
+    uses: ./.github/workflows/mac-signed.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+    secrets: inherit
+
   assemble:
     name: Assemble the Windows draft and verify its feed
-    needs: [prepare, windows]
+    needs: [prepare, windows, mac]
+    # the Mac job is optional: assemble when it passed or was not asked for
+    if: ${{ !cancelled() && needs.windows.result == 'success' && (needs.mac.result == 'success' || needs.mac.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -206,7 +228,7 @@ jobs:
           echo "asset count: $(gh release view "$tag" --repo aiedwardyi/orbit-releases --json assets --jq '.assets | length')"
 
       - name: Publish (only when asked to)
-        if: ${{ inputs.publish }}
+        if: ${{ inputs.publish && !inputs.mac }}
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PAT }}
           VERSION: ${{ needs.prepare.outputs.version }}
