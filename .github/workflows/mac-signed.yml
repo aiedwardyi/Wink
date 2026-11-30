@@ -86,6 +86,9 @@ jobs:
             || { echo "::error::MAC_CSC_LINK holds no Developer ID Application identity"; exit 1; }
 
       - name: Package both architectures
+        env:
+          # tsc -b outgrows Node's default 2 GB heap on the 7 GB macOS runner
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           pnpm package:prepare
           pnpm build:speech
