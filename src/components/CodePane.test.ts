@@ -153,6 +153,6 @@ it("opens a text file with no text ending as a file tab, and still downloads a b
   await click(named(".code-tree-row", "Dockerfile"));
   expect(paneTabs("t1")).toContainEqual({ threadId: "t1", path: "Dockerfile", kind: "text", src: "/api/bots/bot/map/raw?worker=a&path=Dockerfile" });
   await click(named(".code-tree-row", "tool.bin"));
-  expect(paneTabs("t1").map(tab => tab.path)).not.toContain("tool.bin");
+  expect(paneTabs("t1").map(tab => typeof tab === "string" ? tab : tab.path)).not.toContain("tool.bin");
   expect(saved.map(link => link.getAttribute("href"))).toEqual(["/api/bots/bot/map/raw?worker=a&path=tool.bin"]);
 });
