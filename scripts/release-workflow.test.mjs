@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,13 +18,15 @@ afterEach(() => dirs.splice(0).forEach((dir) => {
 const workflow = () => parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8"));
 
 // GitHub's expression syntax is close enough to JS for these conditions
-function evaluate(expression, context) {
+function value(expression, context) {
   const js = String(expression).replace(/^\$\{\{|\}\}$/g, "").trim()
     .replace(/\bcancelled\(\)/g, "false")
     .replace(/([^=!])==([^=])/g, "$1===$2")
     .replace(/!=([^=])/g, "!==$1");
-  return Boolean(runInNewContext(js, context));
+  return runInNewContext(js, context);
 }
+const evaluate = (expression, context) => Boolean(value(expression, context));
+const interpolate = (text, context) => String(text).replace(/\$\{\{([\s\S]*?)\}\}/g, (_, js) => String(value(js, context)));
 
 function release(inputs, macResult = "success") {
   const { jobs } = workflow();
@@ -146,5 +148,75 @@ describe("regenerate-mac-feed", () => {
     const { "Wink-1.0.400-x64.zip": _, ...rest } = MAC;
     const dir = assets({ ...rest, "latest-mac.yml": feed(MAC, true) });
     expect(regenerate(dir).status).not.toBe(0);
+  });
+});
+
+// a stand-in for gh's release commands, state in GH_STATE
+const GH_STUB = `
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { basename } from "node:path";
+const state = existsSync(process.env.GH_STATE) ? JSON.parse(readFileSync(process.env.GH_STATE, "utf8")) : {};
+const [, command, tag, ...rest] = process.argv.slice(2);
+const flag = (name) => rest[rest.indexOf(name) + 1];
+const release = state[tag];
+if (command !== "create" && !release) { console.error("release not found"); process.exit(1); }
+if (command === "create") state[tag] = { isDraft: rest.includes("--draft"), assets: {} };
+if (command === "upload") release.assets[basename(rest[0])] = readFileSync(rest[0], "utf8");
+if (command === "delete-asset") delete release.assets[rest[0]];
+if (command === "edit" && rest.includes("--draft=false")) release.isDraft = false;
+if (command === "view" && rest.includes("--jq")) {
+  const names = Object.keys(release.assets);
+  console.log({ ".isDraft": String(release.isDraft), ".assets[].name": names.join("\\n"), ".assets | length": names.length }[flag("--jq")]);
+}
+writeFileSync(process.env.GH_STATE, JSON.stringify(state));
+`;
+
+const GIT_BASH = "C:/Program Files/Git/bin/bash.exe";
+const bash = process.platform === "win32" && existsSync(GIT_BASH) ? GIT_BASH : "bash";
+
+describe("two release runs for the same version", () => {
+  function run(inputs, files, root) {
+    const job = workflow().jobs.assemble;
+    const context = { inputs, needs: { prepare: { outputs: { version: "1.0.400", sha: "abc" } } }, secrets: { RELEASES_PAT: "token" } };
+    const workspace = mkdtempSync(join(tmpdir(), "wink-release-"));
+    dirs.push(workspace);
+    mkdirSync(join(workspace, "assets"));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(workspace, "assets", name), text);
+    const node = process.execPath.replaceAll("\\", "/");
+    const stub = join(root, "gh.mjs").replaceAll("\\", "/");
+    let failed = false;
+    const steps = job.steps.filter((step) => step.run).map((step) => () => {
+      if (failed || (step.if && !evaluate(step.if, context))) return;
+      const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, interpolate(v, context)]));
+      const script = `gh() { "${node}" "${stub}" "$@"; }\n${step.run}`;
+      const out = spawnSync(bash, ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: workspace, encoding: "utf8", env: { ...process.env, ...env, GH_STATE: join(root, "state.json") } });
+      if (out.status !== 0) failed = true;
+    });
+    const draftStep = job.steps.filter((step) => step.run).findIndex((step) => step.name?.startsWith("Create or update"));
+    return { lock: job.concurrency && interpolate(job.concurrency.group, context), steps, draftStep };
+  }
+
+  it("never publishes a release the other run stripped of its Mac files", () => {
+    const root = mkdtempSync(join(tmpdir(), "wink-release-"));
+    dirs.push(root);
+    writeFileSync(join(root, "gh.mjs"), GH_STUB);
+    const combined = run({ mac: true, publish: true }, { ...WINDOWS, ...MAC, "latest.yml": feed(WINDOWS), "latest-mac.yml": feed(MAC) }, root);
+    const windowsOnly = run({ mac: false, publish: false }, { ...WINDOWS, "latest.yml": feed(WINDOWS) }, root);
+    if (combined.lock && combined.lock === windowsOnly.lock) {
+      expect(workflow().jobs.assemble.concurrency["cancel-in-progress"]).toBe(false);
+      // the combined run holds the lock first, so the Windows-only run starts after it publishes
+      [...combined.steps, ...windowsOnly.steps].forEach((step) => step());
+    } else {
+      // the gate's replay: combined assembles, Windows-only updates the draft, combined publishes
+      combined.steps.slice(0, combined.draftStep + 1).forEach((step) => step());
+      windowsOnly.steps.forEach((step) => step());
+      combined.steps.slice(combined.draftStep + 1).forEach((step) => step());
+    }
+    const release = JSON.parse(readFileSync(join(root, "state.json"), "utf8"))["v1.0.400"];
+    expect(release.isDraft).toBe(false);
+    expect(Object.keys(release.assets).sort()).toEqual([
+      "Orbit-setup.exe", "Wink-1.0.400-arm64.dmg", "Wink-1.0.400-arm64.zip", "Wink-1.0.400-setup.exe", "Wink-1.0.400-x64.dmg",
+      "Wink-1.0.400-x64.zip", "Wink-intel.dmg", "Wink-setup.exe", "Wink.dmg", "latest-mac.yml", "latest.yml",
+    ]);
   });
 });
