@@ -10,7 +10,7 @@ import type { BotRecord, GroupRecord, Message } from "./store.ts";
 
 const bot = (id: string, name: string, busy: boolean) => ({ id, name, busy, threadId: `t-${id}` }) as BotRecord;
 
-function setup(opts: { queueing?: boolean; steered?: boolean; settles?: boolean } = {}) {
+function setup(opts: { queueing?: boolean; steered?: boolean; settles?: boolean; path?: Message[] } = {}) {
   const bots = [bot("scout", "Scout", true), bot("pixel", "Pixel", false)];
   let group = { id: "g", threadId: "room-t", memberIds: ["scout", "pixel"], busyBotId: "scout", defaultResponder: { kind: "everyone" } } as GroupRecord;
   const rows: Message[] = [];
@@ -28,6 +28,7 @@ function setup(opts: { queueing?: boolean; steered?: boolean; settles?: boolean 
         return saved;
       },
       patchMessage: () => null,
+      activePath: () => opts.path ?? [],
     },
     instanceForBot: () => ({ adapter: { capabilities: { queueing: opts.queueing ?? true }, steer } }) as unknown as ProviderInstance,
     userName: () => "Edward",
@@ -102,6 +103,47 @@ describe("steerRoomSend", () => {
     const { deps, group, rows } = setup({ settles: true });
     await expect(steerRoomSend(deps, group, "too late")).rejects.toMatchObject({ status: 409 });
     expect(rows).toEqual([]);
+  });
+});
+
+const card = (botId: string) => ({ id: `c-${botId}`, at: 1, role: "bot", kind: "options", from: { botId, name: botId, color: "" },
+  card: { title: "Q", subtitle: "Publish it?", options: ["Yes", "No"], askUser: true, staysOpen: true } }) as Message;
+
+describe("typed answer in a busy room", () => {
+  it("steers the asker's turn with the close reminder", async () => {
+    const { deps, group, steer } = setup({ path: [card("scout")] });
+    expect(await steerRoomSend(deps, group, "Publish it tomorrow morning.")).toMatchObject({ steered: true });
+    const [, prompt] = steer.mock.calls[0] as unknown as [string, string];
+    expect(prompt).toContain('"Publish it?"');
+    expect(prompt).toContain("ask_user close:true");
+    expect(prompt.endsWith("Publish it tomorrow morning.")).toBe(true);
+  });
+
+  it("leaves a line to another member's open card for that member, and a mention still steers", async () => {
+    const other = setup({ path: [card("pixel")] });
+    expect(await steerRoomSend(other.deps, other.group, "Publish it tomorrow morning.")).toBeNull();
+    expect(other.steer).not.toHaveBeenCalled();
+    const mention = setup({ path: [card("pixel")] });
+    expect(await steerRoomSend(mention.deps, mention.group, "@Scout also the tests")).toMatchObject({ steered: true });
+  });
+
+  it("starts the asker's turn from the route when another member is working", async () => {
+    const { deps, group, steer } = setup({ path: [card("pixel")] });
+    const room = { ...group, dm: true };
+    const startGroupTurn = vi.fn();
+    const routes = createGroupRoutes({
+      ...deps,
+      store: { ...deps.store, group: () => room, messagesFor: () => [card("pixel")], loaded: () => true },
+      sendSequencer: new SendSequencer(),
+      resolveReplyTarget: () => undefined,
+      startGroupTurn,
+      groupIsWorking: () => true,
+    } as unknown as Parameters<typeof createGroupRoutes>[0]);
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    const body = JSON.stringify({ text: "Publish it tomorrow morning.", sendId: "send-0123456789abcdef" });
+    await routes.postMessage(Readable.from([body]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", room.id] as RegExpMatchArray);
+    expect(steer).not.toHaveBeenCalled();
+    expect(startGroupTurn).toHaveBeenCalledWith(room.id, "Publish it tomorrow morning.", undefined, "send-0123456789abcdef", "pixel", undefined, [], undefined, undefined, undefined, undefined);
   });
 });
 

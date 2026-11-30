@@ -91,9 +91,14 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     const path = deps.activePath(request.fromThreadId);
     const closing: [Message, Message][] = [];
     const asked = loose(question);
-    for (const [message, state] of askStates(path)) {
-      if (loose(message.card!.subtitle) !== asked) continue;
-      if (owner.group ? message.from?.botId !== from.id : Boolean(message.from)) continue;
+    const matches = [...askStates(path)].filter(([message]) =>
+      loose(message.card!.subtitle) === asked && (owner.group ? message.from?.botId === from.id : !message.from));
+    // an exact title picks its own card; a loose one that fits two different questions picks neither
+    const exact = matches.filter(([message]) => message.card!.subtitle.trim() === question);
+    if (!exact.length && new Set(matches.map(([message]) => message.card!.subtitle.trim())).size > 1) {
+      return { status: 400, body: { error: "several open questions match: send the exact question text" } };
+    }
+    for (const [message, state] of exact.length ? exact : matches) {
       if (state.state !== "waiting") {
         settled = state.state;
         continue;
@@ -143,8 +148,9 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
 }
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
-// models retype a question with other quote marks, spacing, case or end punctuation
-const loose = (text: string) => flat(text.replace(/["'`“”‘’«»]/g, " ")).replace(/[\s?.!,;:…]+$/, "").toLowerCase();
+// models retype a question with other quote marks, spacing, case, width or end punctuation
+const loose = (text: string) =>
+  flat(text.normalize("NFKC").replace(/["'`“”‘’«»]/g, " ")).replace(/ ?([\p{P}\p{S}]) ?/gu, "$1").replace(/[\s\p{P}]+$/u, "").toLowerCase();
 
 /** The one message from the person since `card` holding `words` as typed, or saying them outside a quotation when several hold them, else their newest: what a close:true answered. */
 function chatAnswer(path: readonly Message[], card: Message, words: string): { by: Message } | { error: string } {
