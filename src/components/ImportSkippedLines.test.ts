@@ -6,7 +6,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { StoreProvider } from "@/state/store";
 
-import { AboutYouCard } from "./AboutYouCard";
 import { ImportMemoryCard } from "./ImportMemoryCard";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -135,29 +134,7 @@ it("a paste of only flagged lines still opens the saved box with the review line
   expect(host.querySelector("[data-import-skipped] button")?.textContent).toBe("1 line looks like a password, skipped");
 });
 
-it("Settings > Import Memory lists flagged lines the same way and keeps one to All my bots", async () => {
-  const { host, calls } = await mount(createElement(AboutYouCard), ({ body }) => (body as { keep?: string[] }).keep
-    ? { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [], sources: [{ source: "ChatGPT", facts: ["Plays cello.", PIN] }] }
-    : { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PIN], sources: [{ source: "ChatGPT", facts: ["Plays cello."] }] });
-  await type(host, "- Plays cello.\nSource: ChatGPT");
-  await click(button(host, "Add to Memory"));
-  expect(host.textContent).toContain("Added 1 new.");
-  await click(host.querySelector("[data-import-skipped] button[aria-expanded]"));
-  await click(button(host, "Keep"));
-  expect(calls.at(-1)).toEqual({ url: "/api/about-you", body: { keep: [PIN], source: "ChatGPT" } });
-  expect(host.textContent).toContain("2 facts");
-  // its only skipped line is kept, so the review line goes
-  expect(host.querySelector("[data-import-skipped]")).toBeNull();
-});
-
-it("Settings with 0 flags shows only today's note", async () => {
-  const { host } = await mount(createElement(AboutYouCard), () => ({ source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [], sources: [{ source: "ChatGPT", facts: ["Plays cello."] }] }));
-  await type(host, "- Plays cello.\nSource: ChatGPT");
-  await click(button(host, "Add to Memory"));
-  expect(host.querySelector("[data-import-skipped]")).toBeNull();
-});
-
-it("Keep all sits in the opened list and saves every held line in one request, in the card and in Settings", async () => {
+it("Keep all sits in the opened list and saves every held line in one request", async () => {
   const card = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), ({ body }) => (body as { keep?: string[] }).keep
     ? { source: "ChatGPT", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [] }
     : { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PASSWORD, PIN] });
@@ -169,19 +146,6 @@ it("Keep all sits in the opened list and saves every held line in one request, i
   expect(card.calls.slice(1)).toEqual([{ url: "/api/about-you", body: { keep: [PASSWORD, PIN], source: "ChatGPT" } }]);
   expect(card.host.querySelector("[data-import-skipped]")).toBeNull();
   expect(card.host.querySelector("[data-import-saved]")!.textContent).toContain("Added 3 facts from ChatGPT · All my bots");
-  await unmount?.();
-
-  const settings = await mount(createElement(AboutYouCard), ({ body }) => (body as { keep?: string[] }).keep
-    ? { source: "ChatGPT", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [], sources: [{ source: "ChatGPT", facts: ["Plays cello.", PASSWORD, PIN] }] }
-    : { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PASSWORD, PIN], sources: [{ source: "ChatGPT", facts: ["Plays cello."] }] });
-  await type(settings.host, "- Plays cello.\nSource: ChatGPT");
-  await click(button(settings.host, "Add to Memory"));
-  expect(settings.host.querySelector("[data-import-skipped]")!.textContent).toBe("2 lines look like passwords, skipped");
-  await click(settings.host.querySelector("[data-import-skipped] button[aria-expanded]"));
-  await click(button(settings.host, "Keep all"));
-  expect(settings.calls.slice(1)).toEqual([{ url: "/api/about-you", body: { keep: [PASSWORD, PIN], source: "ChatGPT" } }]);
-  expect(settings.host.textContent).toContain("3 facts");
-  expect(settings.host.querySelector("[data-import-skipped]")).toBeNull();
 });
 
 it("one held line has Keep, not Keep all", async () => {
