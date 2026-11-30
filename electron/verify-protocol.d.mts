@@ -9,6 +9,7 @@ export declare const VERIFY_POLL_MAX_MS: number;
 export declare const VERIFY_RUN_MS: number;
 export declare const VERIFY_GRANT_MAX_MS: number;
 export declare const VERIFY_RUN_STATES: readonly VerifyRunState["state"][];
+export declare function verifyProblem(row: { rule: string }): boolean;
 export declare const VERIFY_IPC: { ready: string; event: string; mute: string; close: string };
 export declare const VERIFY_BPM: number;
 export declare const VERIFY_BEAT_MS: number;

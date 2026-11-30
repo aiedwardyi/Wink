@@ -1,6 +1,6 @@
 import { attach } from "./verify-cdp.mjs";
 import { startCast } from "./verify-cast.mjs";
-import { VERIFY_GEOMETRY, VERIFY_RUN_MS } from "./verify-protocol.mjs";
+import { VERIFY_GEOMETRY, VERIFY_RUN_MS, verifyProblem } from "./verify-protocol.mjs";
 import { pageTools } from "./verify-rules/dom.mjs";
 import * as errorsRule from "./verify-rules/page-errors.mjs";
 import * as linksRule from "./verify-rules/dead-links.mjs";
@@ -310,7 +310,7 @@ export function runHiddenVerify(input) {
       if (!distinct.has(key)) distinct.set(key, row);
     }
     const unique = [...distinct.values()];
-    const result = { v: 1, runId: input.runId, site: input.site, counts: { ...counts }, issues: unique.slice(0, 40), issueTotal: unique.length, durationMs: Date.now() - started, notChecked: [...notChecked].sort().slice(0, 20), details: [...new Map(details.map(row => [JSON.stringify([row.checker, row.rule, row.where, row.measured]), row])).values()].slice(0, 40) };
+    const result = { v: 1, runId: input.runId, site: input.site, counts: { ...counts }, issues: unique.slice(0, 40), issueTotal: unique.length, problemTotal: unique.filter(verifyProblem).length, durationMs: Date.now() - started, notChecked: [...notChecked].sort().slice(0, 20), details: [...new Map(details.map(row => [JSON.stringify([row.checker, row.rule, row.where, row.measured]), row])).values()].slice(0, 40) };
     if (errorCode) result.errorCode = errorCode;
     try { emit({ kind: "end", result }); } catch {}
     return result;

@@ -821,11 +821,43 @@ describe("verify_site tries", () => {
     expect(card()?.fixed).toBeUndefined();
   });
 
+  it("links a Rerun of an auto card that a tool check reused to the tool's try", async () => {
+    bridge!.states = finalStates(result());
+    expect(await verify.startAuto({ botId, threadId, entry: join(work, "site"), episode: "auto-1" })).toBe(true);
+    bridge!.states = finalStates(result([dead, { ...dead, where: "a#y" }]));
+    await tool({ entry: "site" });
+    expect(store.activePath(threadId).filter(m => m.verify)).toHaveLength(1);
+    const previous = card()!;
+    turnRegistry.settle("turn-1");
+    bridge!.states = finalStates(result());
+    expect((await decide(previous.runId, "rerun", previous.decisionNonce)).status).toBe(200);
+    const [auto, checked, rerun] = await until(() => rows().length === 3 && rows());
+    expect(auto).toMatchObject({ episode: "auto-1", try: 1, got: 0 });
+    expect(checked).toMatchObject({ try: 1, got: 2 });
+    expect(rerun).toMatchObject({ episode: checked.episode, try: 2, got: 0, fixed: true });
+    bridge!.states = finalStates(result());
+    expect(await verify.startAuto({ botId, threadId, entry: join(work, "site"), episode: "auto-1" })).toBe(true);
+    const saved = await until(() => rows().length === 4 && rows());
+    expect(saved[3]).toMatchObject({ episode: "auto-1", try: 2, got: 0, fixed: false });
+  });
+
   it("saves the full problem count when the list is capped", async () => {
-    bridge!.states = finalStates(result(Array.from({ length: 40 }, (_, i) => ({ ...dead, where: `a#${i}` })), { issueTotal: 55 }));
+    bridge!.states = finalStates(result(Array.from({ length: 40 }, (_, i) => ({ ...dead, where: `a#${i}` })), { issueTotal: 55, problemTotal: 55 }));
     await tool({ entry: "site" });
     const [row] = await until(() => rows().length === 1 && rows());
     expect(row).toMatchObject({ got: 55, status: "completed" });
+  });
+
+  it("counts no wrapped labels past the cap, and saves no reading when the runner gives no problem total", async () => {
+    const wraps = Array.from({ length: 40 }, (_, i) => ({ checker: "FIT", tile: "phone", rule: "label wraps", where: `button#${i}`, measured: "on 2 lines" }) as const);
+    bridge!.states = finalStates(result(wraps, { issueTotal: 45, problemTotal: 0 }));
+    await tool({ entry: "site" });
+    bridge!.states = finalStates(result(wraps, { issueTotal: 45 }));
+    await tool({ entry: "site" });
+    const saved = await until(() => rows().length === 2 && rows());
+    expect(saved.map(row => [row.got, row.fixed])).toEqual([[0, false], [null, false]]);
+    expect(card()).toMatchObject({ issueTotal: 0, issues: [] });
+    expect(card()?.details).toHaveLength(40);
   });
 
   it("saves a check that could not finish as no reading, never as zero problems", async () => {

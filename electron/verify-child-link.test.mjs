@@ -16,6 +16,8 @@ it("admits cast and check batches without widening parent frames", () => {
   const result = { v: 1, runId: cast.runId, site: "index.html", counts: { ...counts, passed: 0, failed: 1 }, issues: [issue], issueTotal: 1, durationMs: 1 };
   expect(validResult(result)).toBe(true);
   expect(validResult({ ...result, issues: [{ ...issue, box: [1, 2, -1, 4] }] })).toBe(false);
+  expect(validResult({ ...result, problemTotal: 1 })).toBe(true);
+  expect(validResult({ ...result, problemTotal: 2 })).toBe(false);
 });
 
 it("round trips split frames and bounds logs", () => {
