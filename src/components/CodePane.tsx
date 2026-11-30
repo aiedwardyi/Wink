@@ -1,0 +1,366 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Check, ChevronDown, ChevronRight, Search } from "lucide-react";
+import type { MapFile, MapRepo, MapSnapshot, MapWorker } from "../../shared/map-pane";
+import type { MapFlow } from "../../shared/map-flow";
+import { agoText } from "@/lib/ago";
+import { request } from "@/lib/api-request";
+import { cn } from "@/lib/cn";
+import { useI18n } from "@/lib/i18n";
+import { mapClashes } from "@/lib/map-tree";
+import { mapWorkerColor, mapWorkerSlots } from "@/lib/map-worker-colors";
+import { MENU_ITEM_HOVER } from "@/lib/menu-style";
+import { chipEffortLabel } from "@/lib/model-chip";
+import { fileOpen, openFile } from "@/lib/open-file";
+import { useIsPhone } from "@/lib/use-phone-swipe";
+import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
+import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
+import { Segmented } from "./Segmented";
+import { WORKER_STATUS, useSharedWorkers, type ShownRun } from "./WorkerRows";
+import "./CodePane.css";
+
+type View = "changed" | "all";
+interface Dir { name: string; path: string; dirs: Dir[]; files: string[] }
+type Row = { dir: Dir; depth: number; open: boolean } | { path: string; depth: number };
+
+const RECONNECT = 5_000;
+const FLOW_POLL = 30_000;
+
+const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
+
+function fileTree(paths: readonly string[]): Dir {
+  const top: Dir = { name: "", path: "", dirs: [], files: [] };
+  const dirs = new Map([["", top]]);
+  for (const path of paths) {
+    const parts = path.split("/");
+    let at = top;
+    for (let i = 1; i < parts.length; i++) {
+      const key = parts.slice(0, i).join("/");
+      let next = dirs.get(key);
+      if (!next) { next = { name: parts[i - 1]!, path: key, dirs: [], files: [] }; dirs.set(key, next); at.dirs.push(next); }
+      at = next;
+    }
+    at.files.push(path);
+  }
+  for (const dir of dirs.values()) { dir.dirs.sort((a, b) => byName(a.name, b.name)); dir.files.sort((a, b) => byName(fileName(a), fileName(b))); }
+  return top;
+}
+
+function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, depth = 0, out: Row[] = []): Row[] {
+  for (const sub of dir.dirs) {
+    const at = out.length;
+    const shown = Boolean(query) || open.has(sub.path);
+    out.push({ dir: sub, depth, open: shown });
+    if (shown) treeRows(sub, open, query, depth + 1, out);
+    if (query && out.length === at + 1) out.pop();
+  }
+  for (const path of dir.files) if (!query || path.toLowerCase().includes(query)) out.push({ path, depth });
+  return out;
+}
+
+// A Dockerfile, .gitignore or page has no text ending: its first bytes say whether it shows as text.
+async function readsAsText(src: string) {
+  try {
+    const res = await fetch(src);
+    const reader = res.ok ? res.body?.getReader() : undefined;
+    const first = await reader?.read();
+    void reader?.cancel();
+    return !!first && (first.done || !first.value.includes(0));
+  } catch { return false; }
+}
+
+function useSnapshot(base: string, active: boolean) {
+  const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [live, setLive] = useState(false);
+  const [link, setLink] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    let stream: EventSource;
+    let reopen: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      stream = new EventSource(`${base}/live`);
+      stream.onmessage = event => {
+        try {
+          setSnapshot(JSON.parse(event.data));
+          setFailed(false);
+          setLive(true);
+        } catch { setFailed(true); }
+      };
+      stream.onerror = () => {
+        setFailed(true);
+        setLive(false);
+        // A refused stream stays closed: only a dropped one reconnects by itself.
+        if (stream.readyState === 2) reopen = setTimeout(connect, RECONNECT);
+      };
+    };
+    connect();
+    return () => { clearTimeout(reopen); stream.close(); setLive(false); };
+  }, [base, active, link]);
+  // The server knows a helper only while a stream is open: reads wait for its first snapshot.
+  return { snapshot, failed, live, retry: () => setLink(link + 1) };
+}
+
+function useFlow(base: string, worker: string, active: boolean) {
+  const [flow, setFlow] = useState<{ worker: string; flow: MapFlow | null }>();
+  useEffect(() => {
+    if (!worker || !active) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = (cached?: boolean) => request(`${base}/flow?${new URLSearchParams({ worker, ...cached && { cached: "1" } })}`, { signal: controller.signal }).then((data: MapFlow | null) => {
+      if (controller.signal.aborted) return;
+      if (data || !cached) setFlow({ worker, flow: data });
+      if (!cached && data?.pr?.state !== "merged" && data?.pr?.state !== "closed") timer = setTimeout(read, FLOW_POLL);
+    }, () => { if (!cached && !controller.signal.aborted) timer = setTimeout(read, FLOW_POLL); });
+    void read(true).then(() => read());
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [base, worker, active]);
+  return flow?.worker === worker ? flow.flow : undefined;
+}
+
+function useRead<T>(url: string | null, active: boolean) {
+  const [got, setGot] = useState<{ url: string; data?: T; failed?: boolean }>();
+  const [tries, setTries] = useState(0);
+  useEffect(() => {
+    if (!url || !active) return;
+    const controller = new AbortController();
+    request(url, { signal: controller.signal }).then(
+      (data: T) => { if (!controller.signal.aborted) setGot({ url, data }); },
+      () => { if (!controller.signal.aborted) setGot({ url, failed: true }); },
+    );
+    return () => controller.abort();
+  }, [url, active, tries]);
+  return { got: got?.url === url ? got : undefined, retry: () => setTries(tries + 1) };
+}
+
+export function CodePane({ botId, threadId, maximized, active = true, kept }: { botId: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean }) {
+  const { t } = useI18n();
+  const phone = useIsPhone();
+  const base = `/api/bots/${encodeURIComponent(botId)}/map`;
+  const { snapshot, failed, live, retry } = useSnapshot(base, active);
+  const reading = active && live;
+  const workers = useMemo(() => snapshot?.workers ?? [], [snapshot]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const helper = workers.find(worker => worker.id === picked) ?? workers.reduce<MapWorker | undefined>((last, worker) => !last || worker.editedAt > last.editedAt ? worker : last, undefined);
+  if (helper && helper.id !== picked) setPicked(helper.id);
+  const [commitPick, setCommitPick] = useState<{ worker: string; sha: string } | null>(null);
+  const sha = helper && commitPick?.worker === helper.id ? commitPick.sha : null;
+  const [view, setView] = useState<View>("changed");
+  const [files, setFiles] = useState(true);
+  const [current, setCurrent] = useState<string | null>(null);
+  const [slots, setSlots] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const stream = useRef<HTMLDivElement>(null);
+  const jump = useRef<string | null>(null);
+  const pinned = useRef(false);
+  const flow = useFlow(base, helper?.git ? helper.id : "", reading);
+  const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, reading);
+  const runs = new Map((useSharedWorkers(threadId)?.runs ?? []).flatMap(shown => shown.run.sessionId ? [[shown.run.sessionId, shown] as const] : []));
+  const clashes = useMemo(() => mapClashes(workers), [workers]);
+  const next = mapWorkerSlots(slots, workers.map(worker => worker.id));
+  if (next !== slots) setSlots(next);
+  const color = (id: string) => mapWorkerColor(next.get(id) ?? -1);
+  const nick = new Map(workers.map(worker => [worker.id, worker.nick]));
+
+  useLayoutEffect(() => {
+    const path = jump.current;
+    const box = stream.current;
+    if (!path || !box) return;
+    jump.current = null;
+    const at = box.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
+    if (at) box.scrollTop = at.offsetTop;
+  });
+
+  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined}>{body}</section>;
+  if (!helper) {
+    return frame(
+      <p className="code-empty">
+        {snapshot ? t("code.noHelpers") : failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></> : t("code.loading")}
+      </p>,
+    );
+  }
+
+  const shown = sha ? commit?.data?.files ?? [] : helper.files;
+  const listed: StreamFile[] = shown.map(file => ({
+    file,
+    url: `${base}/file?${new URLSearchParams({ worker: helper.id, path: file.path, ...sha && { sha } })}`,
+    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, helper.editedAt]].join("\0"),
+    also: clashes.find(clash => clash.path === file.path)?.ids.filter(id => id !== helper.id).map(id => nick.get(id)).join(", "),
+  }));
+  const note = !helper.git ? t("code.notGit")
+    : helper.error || commit?.failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={helper.error ? retry : retryCommit}>{t("code.retry")}</button></>
+      : sha && !commit ? t("code.loading")
+        : !shown.length ? t("code.noChanges") : null;
+  const follow = () => {
+    const box = stream.current;
+    if (!box) return;
+    // A file picked near the end can't scroll to the top, so the jump's own scroll keeps the pick.
+    if (pinned.current) { pinned.current = false; return; }
+    let at: string | null = null;
+    for (const section of box.querySelectorAll<HTMLElement>("[data-path]")) {
+      if (section.offsetTop > box.scrollTop + 1) break;
+      at = section.dataset.path ?? null;
+    }
+    setCurrent(at);
+  };
+  const toTop = () => {
+    setCurrent(null);
+    if (stream.current) stream.current.scrollTop = 0;
+    if (phone) setFiles(false);
+  };
+  const pickFile = (path: string) => {
+    setCurrent(path);
+    jump.current = path;
+    pinned.current = true;
+    if (phone) setFiles(false);
+  };
+  const tap = (path: string) => {
+    const src = `${base}/raw?${new URLSearchParams({ worker: helper.id, path })}`;
+    const open = fileOpen(path);
+    if (open !== "download" && open !== "page") return openFile({ threadId, path, src });
+    void readsAsText(src).then(text => openFile({ threadId, path, src, text }));
+  };
+  const marks = new Map<string, string[]>();
+  for (const worker of workers) for (const file of worker.files) marks.set(file.path, [...marks.get(file.path) ?? [], worker.id]);
+  const on = current ?? shown[0]?.path ?? null;
+  return frame(
+    <>
+      <header className="code-bar">
+        <Picker workers={workers} helper={helper} color={color} runs={runs} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(); }} />
+        <Pr flow={flow} />
+        <span className="verify-watch-grow" />
+        <FilesToggle on={files} onChange={setFiles} />
+      </header>
+      <div className="code-body">
+        {!(phone && files) && (
+          <div ref={stream} className="code-stream" onScroll={follow}>
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={tap} />}
+          </div>
+        )}
+        {files && (
+          <nav className="code-rail" aria-label={t("code.files")}>
+            <div className="code-switch">
+              <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
+            </div>
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+              <>
+                <div className="code-rail-files">
+                  {listed.map(({ file, also }) => (
+                    <button key={file.path} type="button" className="code-rail-file hover:bg-raised/50" aria-current={on === file.path || undefined} title={file.path} onClick={() => pickFile(file.path)}>
+                      <span className="code-name">{fileName(file.path)}</span>
+                      <span className="code-counts">
+                        {also && <i className="code-rail-clash" title={t("code.clashTitle", { nick: also })} />}
+                        <Counts file={file} />
+                      </span>
+                      <span className="code-dir">{folder(file.path)}</span>
+                    </button>
+                  ))}
+                </div>
+                {flow?.commits.length ? <Commits flow={flow} sha={sha} onCommit={pick => { setCommitPick(pick ? { worker: helper.id, sha: pick } : null); toTop(); }} /> : null}
+              </>
+            )}
+          </nav>
+        )}
+      </div>
+    </>,
+  );
+}
+
+function Commits({ flow, sha, onCommit }: { flow: MapFlow; sha: string | null; onCommit: (sha: string | null) => void }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(true);
+  const now = Date.now();
+  return (
+    <div className="code-commits">
+      <button type="button" className="code-commits-head hover:bg-raised/50" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+        <span>{t("code.commits")}</span>
+        <span className="code-commits-count">{flow.commits.length}</span>
+      </button>
+      {open && (
+        <>
+          <button type="button" className="code-commit hover:bg-raised/50" aria-current={!sha || undefined} onClick={() => onCommit(null)}>
+            <span className="code-commit-subject">{t("code.allChanges")}</span>
+          </button>
+          {flow.commits.map(commit => (
+            <button key={commit.sha} type="button" className="code-commit hover:bg-raised/50" aria-current={sha === commit.sha || undefined} title={commit.subject} onClick={() => onCommit(commit.sha)}>
+              <span className="code-commit-subject">{commit.subject}</span>
+              <span className="code-commit-meta">{commit.sha.slice(0, 7)}{commit.at ? ` · ${agoText(commit.at, now, t)}` : ""}</span>
+            </button>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+function AllFiles({ url, active, marks, color, nick, onOpen }: { url: string; active: boolean; marks: ReadonlyMap<string, string[]>; color: (id: string) => string; nick: ReadonlyMap<string, string>; onOpen: (path: string) => void }) {
+  const { t } = useI18n();
+  const { got, retry } = useRead<MapRepo>(url, active);
+  const [filter, setFilter] = useState("");
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const query = filter.trim().toLowerCase();
+  const paths = got?.data?.paths;
+  const tree = useMemo(() => fileTree(Array.isArray(paths) ? paths : []), [paths]);
+  const rows = useMemo(() => treeRows(tree, open, query), [tree, open, query]);
+  const toggle = (path: string) => setOpen(current => {
+    const next = new Set(current);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    return next;
+  });
+  return (
+    <>
+      <label className="code-filter">
+        <Search size={14} aria-hidden />
+        <input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder={t("code.filter")} aria-label={t("code.filter")} spellCheck={false} />
+      </label>
+      <div className="code-scroll code-tree">
+        {rows.map(row => "dir" in row ? (
+          <button key={row.dir.path} type="button" className="code-tree-row hover:bg-raised/50" aria-expanded={row.open} style={{ paddingLeft: 10 + row.depth * 14 }} onClick={() => !query && toggle(row.dir.path)}>
+            {row.open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+            <span>{row.dir.name}</span>
+          </button>
+        ) : (
+          <button key={row.path} type="button" className="code-tree-row hover:bg-raised/50" style={{ paddingLeft: 30 + row.depth * 14 }} title={row.path} onClick={() => onOpen(row.path)}>
+            <span>{fileName(row.path)}</span>
+            {marks.get(row.path)?.map(id => <i key={id} style={{ background: color(id) }} title={nick.get(id)} />)}
+          </button>
+        ))}
+        {got?.failed ? <p className="code-empty">{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></p>
+          : query && !rows.length && <p className="code-empty">{t("code.noMatch")}</p>}
+      </div>
+    </>
+  );
+}
+
+function Picker({ workers, helper, color, runs, onPick }: { workers: readonly MapWorker[]; helper: MapWorker; color: (id: string) => string; runs: ReadonlyMap<string, ShownRun>; onPick: (worker: MapWorker) => void }) {
+  const { t } = useI18n();
+  const pop = usePop();
+  return (
+    <>
+      <button ref={pop.opener} type="button" className="code-pick hover:bg-raised/50" aria-haspopup="menu" aria-expanded={pop.at ? true : undefined} title={t("code.worker")} onClick={pop.toggle}>
+        <i style={{ background: color(helper.id) }} />
+        <b>{helper.nick}</b>
+        <ChevronDown size={14} aria-hidden />
+      </button>
+      {pop.at && createPortal(
+        <div ref={pop.menu} role="menu" aria-label={t("code.worker")} className={cn(MENU_CLASS, "code-pop z-[60] w-80 animate-none")} style={{ left: pop.at.left, top: pop.at.top }} onKeyDown={event => menuKeyDown(pop.menu, event)}>
+          {workers.map(worker => {
+            const shown = runs.get(worker.id);
+            const run = shown?.run;
+            return (
+              <button key={worker.id} type="button" role="menuitemradio" aria-checked={worker.id === helper.id} className={cn("code-pick-row", MENU_ITEM_HOVER)} onClick={() => { pop.close(); onPick(worker); }}>
+                <i style={{ background: color(worker.id) }} />
+                <b>{worker.nick}</b>
+                <span className="code-model">{run?.model && [run.model, run.effort && chipEffortLabel(run.effort, t)].filter(Boolean).join(" · ")}</span>
+                {shown && <span className={cn("code-state", WORKER_STATUS[shown.state].text)}>{t(WORKER_STATUS[shown.state].key)}</span>}
+                {worker.id === helper.id ? <Check size={14} aria-hidden /> : <span className="code-pick-none" />}
+              </button>
+            );
+          })}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}

@@ -31,7 +31,7 @@ const reviewsSchema = z.object({
 const threadsSchema = z.object({ data: z.object({ repository: z.object({ pullRequest: z.object({ reviewThreads: z.object({ nodes: z.array(z.object({ isResolved: z.boolean() })) }), reviews: reviewsSchema.nullish() }) }) }) });
 const lastSchema = z.record(z.string(), z.object({
   at: z.number(),
-  flow: z.object({ branch: z.string(), commits: z.array(z.object({ sha: z.string(), subject: z.string() })), total: z.number(), pushed: z.number(), web: z.string().optional(), pr: z.object({ number: z.number(), url: z.string(), state: z.enum(["open", "draft", "merged", "closed"]) }).passthrough().nullable() }),
+  flow: z.object({ branch: z.string(), commits: z.array(z.object({ sha: z.string(), subject: z.string(), at: z.number().optional() })), total: z.number(), pushed: z.number(), web: z.string().optional(), pr: z.object({ number: z.number(), url: z.string(), state: z.enum(["open", "draft", "merged", "closed"]) }).passthrough().nullable() }),
 }));
 const moreReviewsSchema = z.object({ data: z.object({ repository: z.object({ pullRequest: z.object({ reviews: reviewsSchema }) }) }) });
 
@@ -89,7 +89,7 @@ async function gitFlow(root: string, base: string) {
   const [branch, head, log, total, ahead] = await Promise.all([
     mapGit(root, ["rev-parse", "--abbrev-ref", "HEAD"]),
     mapGit(root, ["rev-parse", "HEAD"]),
-    mapGit(root, ["log", "--no-color", "-n", "30", "--format=%H%x1f%s", range, "--"]),
+    mapGit(root, ["log", "--no-color", "-n", "30", "--format=%H%x1f%ct%x1f%s", range, "--"]),
     mapGit(root, ["rev-list", "--count", range, "--"]),
     mapGit(root, ["rev-list", "--count", "HEAD", "--not", base, "--remotes", "--"]),
   ]).catch(async error => {
@@ -106,7 +106,7 @@ async function gitFlow(root: string, base: string) {
   const count = Number(total.trim()) || 0;
   return {
     branch: name, total: count, pushed: Math.max(0, count - (Number(ahead.trim()) || 0)), ...web && { web },
-    commits: log.split("\n").filter(Boolean).map(line => { const [sha, subject] = line.split("\x1f"); return { sha, subject: subject ?? "" }; }),
+    commits: log.split("\n").filter(Boolean).map(line => { const [sha, at, subject] = line.split("\x1f"); return { sha, subject: subject ?? "", at: Number(at) * 1000 }; }),
     key: `${name}\0${head.trim()}\0${remote?.[1] ?? ""}`, remote: Boolean(remote),
   };
 }

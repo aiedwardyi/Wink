@@ -290,13 +290,13 @@ it("lists a room's files from the room, and shows its PDFs", async () => {
   expect(shown).toEqual({ threadId: "r-thread", path: "plan.pdf", kind: "pdf", src: `/api/rooms/r1/files/${id(2)}` });
 });
 
-it("a room's pane has no Map tab, a bot chat's does", async () => {
+it("a room's pane has no Code tab, a bot chat's does", async () => {
   const room: MediaSource = { threadId: "r-thread", roomId: "r1", messages: [] };
   await act(async () => { showMap("r-thread"); showMap("t1"); closeShow(); });
   await act(async () => root.render(createElement(ShowPane, { media: true, source: room, hidden: false })));
-  expect(tab("Map")).toBeUndefined();
+  expect(tab("Code")).toBeUndefined();
   await act(async () => root.render(createElement(ShowPane, { media: true, source: chat, botId: "b1", hidden: false })));
-  expect(tab("Map")).toBeDefined();
+  expect(tab("Code")).toBeDefined();
 });
 
 it("says so when there are no files yet, in English and Korean", async () => {
