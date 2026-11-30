@@ -104,10 +104,9 @@ describe("first engine connection", () => {
     expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
     expect(host.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
     await click(locale === "en" ? "Show Commands" : "명령어 보기");
-    const setup = host.querySelector("[data-engine-connect-commands]")!.firstElementChild!;
-    expect(setup.textContent).toContain(locale === "en" ? "Sign in to Claude" : "Claude에 로그인");
-    expect(setup.querySelector("code")?.textContent).toBe("claude login");
-    expect(setup.textContent).not.toContain(locale === "en" ? "Install Claude" : "Claude 설치");
+    const commands = host.querySelector("[data-engine-connect-commands]")!;
+    expect(commands.textContent).not.toContain(locale === "en" ? "Sign in to Claude" : "Claude에 로그인");
+    expect(commands.textContent).not.toContain(locale === "en" ? "Install Claude" : "Claude 설치");
     await click(label, row);
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/instances/${main.instanceId}/sign-in`,
       expect.objectContaining({ method: "POST", body: '{"device":false}' }));
@@ -129,9 +128,6 @@ describe("first engine connection", () => {
     expect(host.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
     await click(label, row());
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/api/instances/${id}/sign-in`, expect.objectContaining({ method: "POST" }));
-    await click(locale === "en" ? "Show Commands" : "명령어 보기");
-    await click(locale === "en" ? "Open Sign-in in Terminal" : "터미널에서 로그인", host.querySelector("[data-engine-connect-commands]")!);
-    expect(window.ogb!.openEngineSignIn).toHaveBeenCalledExactlyOnceWith(id);
 
     instances = [{ ...base, pickerSnapshot: { state: "available", authenticated: true } }, { ...main, snapshot: { ...main.snapshot, authenticated: true } }, ...instances.slice(2)];
     await advance(2000);
@@ -148,8 +144,7 @@ describe("first engine connection", () => {
     const row = host.querySelector('[data-engine-connect="claude"]')!;
     expect(row.querySelector("button")?.textContent).toBe(authenticated ? "ClaudeSign In" : "Claude is ready");
     expect(row.hasAttribute("data-onboarding-ready")).toBe(!authenticated);
-    await click("Show Commands");
-    if (authenticated) expect(host.querySelector("code")?.textContent).toBe("claude login");
+    expect(host.querySelector("[data-engine-connect-commands]")).toBeNull();
     expect(base.snapshot.authenticated).toBe(authenticated);
   });
 
@@ -603,6 +598,20 @@ describe("first engine connection", () => {
     for (const [id, name] of [["claude", "Claude"], ["antigravity", "Gemini (Antigravity)"]]) {
       expect(nameRow(host.querySelector(`[data-engine-connect="${id}"]`)!).textContent).toBe(`${name}${computer}`);
     }
+  });
+
+  it("lists only AIs left to install under Show Commands, with no sign-in boxes", async () => {
+    Object.assign(window, { ogb: { platform: "win32" } });
+    for (const instance of instances.slice(0, 2)) instance.snapshot = { state: "available", authenticated: false };
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    const commands = host.querySelector("[data-engine-connect-commands]")!;
+    expect([...commands.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["install-antigravity", "install-grok", "install-muse"]);
+    expect(commands.textContent).not.toContain("Sign in to");
+    expect(host.querySelector('[data-engine-connect="claude"] button')!.textContent).toBe("ClaudeSign In");
+    for (const instance of instances) instance.snapshot = { state: "available", authenticated: false };
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    expect(host.querySelector("[data-engine-connect-commands]")).toBeNull();
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Show Commands")).toBe(false);
   });
 
   it("keeps Show Commands as its own small link, out of the Back and Continue row", async () => {
