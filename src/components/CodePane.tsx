@@ -11,7 +11,7 @@ import { mapClashes } from "@/lib/map-tree";
 import { mapWorkerColor, mapWorkerSlots } from "@/lib/map-worker-colors";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { chipEffortLabel } from "@/lib/model-chip";
-import { openFile } from "@/lib/open-file";
+import { fileOpen, openFile } from "@/lib/open-file";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
@@ -58,9 +58,21 @@ function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, depth = 0,
   return out;
 }
 
+// A Dockerfile, .gitignore or page has no text ending: its first bytes say whether it shows as text.
+async function readsAsText(src: string) {
+  try {
+    const res = await fetch(src);
+    const reader = res.ok ? res.body?.getReader() : undefined;
+    const first = await reader?.read();
+    void reader?.cancel();
+    return !!first && (first.done || !first.value.includes(0));
+  } catch { return false; }
+}
+
 function useSnapshot(base: string, active: boolean) {
   const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
+  const [live, setLive] = useState(false);
   const [link, setLink] = useState(0);
   useEffect(() => {
     if (!active) return;
@@ -72,18 +84,21 @@ function useSnapshot(base: string, active: boolean) {
         try {
           setSnapshot(JSON.parse(event.data));
           setFailed(false);
+          setLive(true);
         } catch { setFailed(true); }
       };
       stream.onerror = () => {
         setFailed(true);
+        setLive(false);
         // A refused stream stays closed: only a dropped one reconnects by itself.
         if (stream.readyState === 2) reopen = setTimeout(connect, RECONNECT);
       };
     };
     connect();
-    return () => { clearTimeout(reopen); stream.close(); };
+    return () => { clearTimeout(reopen); stream.close(); setLive(false); };
   }, [base, active, link]);
-  return { snapshot, failed, retry: () => setLink(link + 1) };
+  // The server knows a helper only while a stream is open: reads wait for its first snapshot.
+  return { snapshot, failed, live, retry: () => setLink(link + 1) };
 }
 
 function useFlow(base: string, worker: string, active: boolean) {
@@ -122,7 +137,8 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const { t } = useI18n();
   const phone = useIsPhone();
   const base = `/api/bots/${encodeURIComponent(botId)}/map`;
-  const { snapshot, failed, retry } = useSnapshot(base, active);
+  const { snapshot, failed, live, retry } = useSnapshot(base, active);
+  const reading = active && live;
   const workers = useMemo(() => snapshot?.workers ?? [], [snapshot]);
   const [picked, setPicked] = useState<string | null>(null);
   const helper = workers.find(worker => worker.id === picked) ?? workers.reduce<MapWorker | undefined>((last, worker) => !last || worker.editedAt > last.editedAt ? worker : last, undefined);
@@ -136,8 +152,8 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const stream = useRef<HTMLDivElement>(null);
   const jump = useRef<string | null>(null);
   const pinned = useRef(false);
-  const flow = useFlow(base, helper?.git ? helper.id : "", active);
-  const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, active);
+  const flow = useFlow(base, helper?.git ? helper.id : "", reading);
+  const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, reading);
   const runs = new Map((useSharedWorkers(threadId)?.runs ?? []).flatMap(shown => shown.run.sessionId ? [[shown.run.sessionId, shown] as const] : []));
   const clashes = useMemo(() => mapClashes(workers), [workers]);
   const next = mapWorkerSlots(slots, workers.map(worker => worker.id));
@@ -197,7 +213,12 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     pinned.current = true;
     if (phone) setFiles(false);
   };
-  const tap = (path: string) => openFile({ threadId, path, src: `${base}/raw?${new URLSearchParams({ worker: helper.id, path })}` });
+  const tap = (path: string) => {
+    const src = `${base}/raw?${new URLSearchParams({ worker: helper.id, path })}`;
+    const open = fileOpen(path);
+    if (open !== "download" && open !== "page") return openFile({ threadId, path, src });
+    void readsAsText(src).then(text => openFile({ threadId, path, src, text }));
+  };
   const marks = new Map<string, string[]>();
   for (const worker of workers) for (const file of worker.files) marks.set(file.path, [...marks.get(file.path) ?? [], worker.id]);
   const on = current ?? shown[0]?.path ?? null;
@@ -220,7 +241,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={active} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
                   {listed.map(({ file, also }) => (

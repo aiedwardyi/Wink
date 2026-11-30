@@ -118,12 +118,15 @@ export function Stream({ files, onOpen }: { files: readonly StreamFile[]; onOpen
                 {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
                 <span className="code-name">{fileName(file.path)}</span>
                 <span className="code-dir">{folder(file.path)}</span>
+                {file.deleted && <span className="code-state text-ink-secondary">{t("code.deleted")}</span>}
                 {also && <span className="code-clash" title={t("code.clashTitle", { nick: also })}>{t("code.clash", { nick: also })}</span>}
                 <Counts file={file} />
               </button>
-              <button type="button" className="verify-watch-icon" aria-label={t("code.openFile")} title={t("code.openFile")} onClick={() => onOpen(file.path)}>
-                <ArrowUpRight size={14} />
-              </button>
+              {!file.deleted && (
+                <button type="button" className="verify-watch-icon" aria-label={t("code.openFile")} title={t("code.openFile")} onClick={() => onOpen(file.path)}>
+                  <ArrowUpRight size={14} />
+                </button>
+              )}
             </header>
             {open && <Diff file={file} url={url} cacheKey={cacheKey} />}
           </section>

@@ -325,7 +325,7 @@ import { botClosedPanes, paneLabel, raisePaneAttention, terminalPaneCountsRespon
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
-import { createWorkerMap } from "./map-pane.ts";
+import { createWorkerMap, MAP_ROUTES } from "./map-pane.ts";
 import { terminalResumeResponse } from "./terminal-resume.ts";
 import { traceTerminalRead } from "./terminal-read-log.ts";
 import { deferMailboxAuto, mailboxSecretFor } from "./mailbox.ts";
@@ -8707,6 +8707,7 @@ const threadRoutes = createThreadRoutes({
 });
 const terminalLive = createTerminalLive({ access: () => terminalBridgeAccess, botCaller: (header) => Boolean(commsCallers.resolve(header)) });
 const workerMap = createWorkerMap(store, () => terminalBridgeAccess);
+const MAP_ROUTE = new RegExp(`^/api/bots/([\\w-]+)/map/(${MAP_ROUTES.join("|")})$`);
 startupTiming.mark("boot.handler");
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   /** scratch for route matches, shared by every `path.match` below */
@@ -9550,7 +9551,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const counts = await terminalPaneCountsResponse(terminalBridgeAccess);
       return json(res, counts.status, counts.body);
     }
-    m = path.match(/^\/api\/bots\/([\w-]+)\/map\/(live|file|repo|flow)$/);
+    m = path.match(MAP_ROUTE);
     if (m) {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
       return await workerMap.handle(req, res, m[1], m[2], url);

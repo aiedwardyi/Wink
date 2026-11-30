@@ -17,6 +17,9 @@ import { coldLoad, coldPaneReason, coldSendIds, coldWriteRows } from "./cold-thr
 import { storedHead } from "./message-db.ts";
 import { mediaType } from "./linked-files.ts";
 
+/** Every read Code makes under /api/bots/:id/map/, so the router reaches each one. */
+export const MAP_ROUTES = ["live", "file", "repo", "flow", "commit", "raw"] as const;
+
 const paneSchema = z.object({ sessionId: z.string(), cwd: z.string(), label: z.string().nullable().optional(), baseHead: z.string().nullable().optional(), host: z.string().nullable().optional(), main: z.boolean().optional(), exited: z.boolean().optional() });
 
 export interface MapPaneRecord {

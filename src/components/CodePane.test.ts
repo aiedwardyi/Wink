@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { MapWorker } from "../../shared/map-pane";
 import { CodePane } from "./CodePane";
 import { applyLocale } from "@/lib/i18n";
@@ -10,7 +10,9 @@ import { closeShow, closeTab, paneTabs, tabKey } from "@/lib/show-pane";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let host: HTMLDivElement;
-class Live { onmessage?: (event: MessageEvent<string>) => void; close() {} }
+// The server knows a helper only while a stream that has sent a snapshot is open.
+let streamed = false;
+class Live { onmessage?: (event: MessageEvent<string>) => void; close() { streamed = false; } }
 let stream = new Live();
 const workers: MapWorker[] = [
   { id: "a", nick: "ALPHA", git: true, editedAt: 2, path: "src/a.ts", files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "b.ts", added: 1, removed: 0 }] },
@@ -21,7 +23,7 @@ const flow = { branch: "feat", total: 1, pushed: 1, commits: [{ sha: "abc1234def
   pr: { number: 7, url: "https://github.com/o/r/pull/7", title: "Add the code view", into: "main", state: "open", checks: [{ name: "ci", state: "pass" }], reviews: [], decision: null, threads: 0 } };
 const asked = () => vi.mocked(fetch).mock.calls.map(([url]) => decodeURIComponent(String(url)));
 const settle = () => act(async () => { await new Promise(done => setTimeout(done, 0)); });
-const emit = async (items: MapWorker[] = workers) => { await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: items }) })); }); await settle(); };
+const emit = async (items: MapWorker[] = workers) => { streamed = true; await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: items }) })); }); await settle(); };
 const click = async (el: HTMLElement | null | undefined) => { expect(el).toBeTruthy(); await act(async () => { el?.click(); }); await settle(); };
 const named = (selector: string, text: string) => [...host.querySelectorAll<HTMLElement>(selector)].find(el => el.textContent === text);
 const rows = () => [...host.querySelectorAll(".code-tree-row")].map(row => row.textContent);
@@ -36,12 +38,13 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  vi.stubGlobal("EventSource", vi.fn(function () { stream = new Live(); return stream; }));
+  vi.stubGlobal("EventSource", vi.fn(function () { stream = new Live(); streamed = false; return stream; }));
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.stubGlobal("Worker", class { postMessage() {} terminate() {} });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
-    if (path.includes("/repo?")) return Response.json(repo);
+    if (path.includes("/repo?")) return streamed ? Response.json(repo) : Response.json({ error: "No such worker" }, { status: 404 });
+    if (path.includes("/raw?")) return new Response(path.includes(".bin") ? new Uint8Array([0x7f, 0x45, 0, 1]) : "FROM node:24\n");
     if (path.includes("/flow?")) return Response.json(path.includes("cached=1") ? null : flow);
     if (path.includes("/commit?")) return Response.json({ files: [{ path: "src/a.ts", added: 1, removed: 0 }] });
     return Response.json({ lines: [{ kind: "add", text: "const edited = true;", line: 1 }] });
@@ -111,4 +114,45 @@ it("switches the rail to All files, filters the tree and opens a tapped file as 
   await click(named('[role="radio"]', "Changed"));
   expect(host.querySelector(".code-filter")).toBeNull();
   expect(host.querySelectorAll(".code-rail-file")).toHaveLength(2);
+});
+
+it("keeps the All files tree when Code comes back, reading it again only once the stream is open", async () => {
+  await show();
+  await click(named('[role="radio"]', "All files"));
+  expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
+  for (const away of [false, true]) {
+    await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1", active: away })));
+  }
+  await settle();
+  expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
+  expect(host.querySelector(".code-tree")?.textContent).not.toContain("Could not load changes");
+  const reads = asked().filter(url => url.includes("/repo?")).length;
+  await emit();
+  await settle();
+  expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
+  expect(host.querySelector(".code-tree")?.textContent).not.toContain("Could not load changes");
+  expect(asked().filter(url => url.includes("/repo?"))).toHaveLength(reads + 1);
+});
+
+it("labels a deleted file, with nothing to open", async () => {
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);
+  const head = (path: string) => host.querySelector(`.code-stream-file[data-path="${path}"] .code-stream-head`);
+  expect(head("db.ts")?.textContent).toBe("db.tsdeleted-4");
+  expect(head("db.ts")?.querySelector('[aria-label="Open the whole file"]')).toBeNull();
+  expect(head("src/a.ts")?.querySelector('[aria-label="Open the whole file"]')).toBeTruthy();
+});
+
+it("opens a text file with no text ending as a file tab, and still downloads a binary one", async () => {
+  const saved: HTMLAnchorElement[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push(this); });
+  await show();
+  repo.paths.push("Dockerfile", "tool.bin");
+  onTestFinished(() => void repo.paths.splice(-2));
+  await click(named('[role="radio"]', "All files"));
+  await click(named(".code-tree-row", "Dockerfile"));
+  expect(paneTabs("t1")).toContainEqual({ threadId: "t1", path: "Dockerfile", kind: "text", src: "/api/bots/bot/map/raw?worker=a&path=Dockerfile" });
+  await click(named(".code-tree-row", "tool.bin"));
+  expect(paneTabs("t1").map(tab => tab.path)).not.toContain("tool.bin");
+  expect(saved.map(link => link.getAttribute("href"))).toEqual(["/api/bots/bot/map/raw?worker=a&path=tool.bin"]);
 });

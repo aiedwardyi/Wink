@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { open, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
@@ -126,6 +126,7 @@ export async function mapFiles(cwd: string, base: string, common?: string): Prom
     if (match) {
       const file: MapFile = { path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0 };
       if (match[1] === "-") file.binary = true;
+      if (!file.added && await lstat(resolve(cwd, file.path)).then(() => false, () => true)) file.deleted = true;
       const lines = ranges.get(file.path)?.map(launch);
       const moved = shift?.ranges.get(file.path);
       // A failed or cut-off move would publish launch lines as common ones.
@@ -251,10 +252,14 @@ export function mapDiffLines(patch: string, totalLines?: number, limit = MAP_LIN
 }
 
 export async function mapCommitFiles(cwd: string, sha: string): Promise<MapFile[]> {
-  const numstat = await mapGit(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--numstat", "-z", sha, "--"]);
+  const [numstat, gone] = await Promise.all([
+    mapGit(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--numstat", "-z", sha, "--"]),
+    mapGit(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--diff-filter=D", "--name-only", "-z", sha, "--"]),
+  ]);
+  const deleted = new Set(gone.split("\0"));
   return numstat.split("\0").filter(Boolean).flatMap(line => {
     const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
-    return match ? [{ path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0, ...match[1] === "-" && { binary: true } }] : [];
+    return match ? [{ path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0, ...match[1] === "-" && { binary: true }, ...deleted.has(match[3]) && { deleted: true } }] : [];
   });
 }
 

@@ -22,6 +22,8 @@ import { spawnHarness as spawn, harnessFetch as fetch, harnessToken } from "./te
 import { agentsHeaders } from "./testing/agents-caller.ts";
 import { roomResponders } from "./store.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+import { MAP_ROUTES } from "./map-pane.ts";
+import { unknownRoute } from "./request-error.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
@@ -5296,6 +5298,21 @@ describe("startTurn presence boundary", () => {
       await api("POST", `/api/bots/${target.id}/interrupt`, {}).catch(() => undefined);
       await api("DELETE", `/api/bots/${source.id}`).catch(() => undefined);
       await api("DELETE", `/api/bots/${target.id}`).catch(() => undefined);
+    }
+  });
+
+  it("routes every Code read to the worker map", async () => {
+    const bot = (await api("POST", "/api/bots", {})).body.bot;
+    try {
+      for (const route of MAP_ROUTES) {
+        const ask = new AbortController();
+        const res = await fetch(`${BASE}/api/bots/${bot.id}/map/${route}?worker=none`, { signal: ask.signal });
+        const body = res.headers.get("content-type")?.startsWith("application/json") ? await res.json() : null;
+        ask.abort();
+        expect(body, route).not.toEqual(unknownRoute);
+      }
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
     }
   });
 
