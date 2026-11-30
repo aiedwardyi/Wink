@@ -204,6 +204,11 @@ function readPersistedSkin(userDataDir) {
   return readSkinPreferenceFile(userDataDir) ?? readSkinFromChromiumLocalStorage(userDataDir);
 }
 
+/** The skin a window starts on: the saved one, else the system's (see systemSkin). */
+function savedOrSystemSkin(userDataDir, dark) {
+  return readPersistedSkin(userDataDir) ?? systemSkin(dark);
+}
+
 function writePersistedSkin(userDataDir, skin) {
   if (typeof userDataDir !== "string" || !userDataDir || !isKnownSkin(skin)) return;
   fs.mkdirSync(userDataDir, { recursive: true });
@@ -219,6 +224,7 @@ module.exports = {
   skinThemeSource,
   extractOmbSkin,
   readPersistedSkin,
+  savedOrSystemSkin,
   writePersistedSkin,
   preferencePath,
   migrateSkin,

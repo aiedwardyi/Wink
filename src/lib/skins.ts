@@ -245,8 +245,7 @@ export function nextSkin(current: SkinId): SkinId {
 // saves whatever this returns, and a saved skin always wins.
 export function systemSkin(): SkinId {
   try {
-    const match = (typeof window !== "undefined" && window.matchMedia) || globalThis.matchMedia;
-    return match?.call(typeof window !== "undefined" ? window : globalThis, "(prefers-color-scheme: light)")?.matches ? "messenger" : DEFAULT_SKIN;
+    return globalThis.window?.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "messenger" : DEFAULT_SKIN;
   } catch {
     return DEFAULT_SKIN;
   }

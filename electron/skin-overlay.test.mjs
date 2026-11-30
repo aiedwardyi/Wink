@@ -15,6 +15,7 @@ const {
   skinThemeSource,
   extractOmbSkin,
   readPersistedSkin,
+  savedOrSystemSkin,
   writePersistedSkin,
 } = require("./skin-overlay.cjs");
 
@@ -96,7 +97,7 @@ describe("skin overlay chrome", () => {
     // 5s desktop:skin fallback. createWindow must read the stored skin,
     // paint nativeTheme + backgroundColor, then show() without waiting.
     const main = readFileSync(join(here, "main.mjs"), "utf8");
-    expect(main).toContain("readPersistedSkin(app.getPath(\"userData\"))");
+    expect(main).toContain("savedOrSystemSkin(app.getPath(\"userData\"), nativeTheme.shouldUseDarkColors)");
     expect(main).toContain("skinThemeSource");
     expect(main).not.toContain("waitsForSkinSync");
     expect(main).not.toContain("skinSyncFallback");
@@ -117,10 +118,15 @@ describe("skin overlay chrome", () => {
     expect(skinThemeSource(systemSkin(true))).toBe("dark");
     expect(skinChrome(systemSkin(false)).color).toBe("#f8f9fb");
     expect(skinChrome(systemSkin(true)).color).toBe("#121316");
-    const main = readFileSync(join(here, "main.mjs"), "utf8");
-    expect(main).toContain("?? systemSkin(nativeTheme.shouldUseDarkColors)");
-    const create = main.slice(main.indexOf("function createWindow()"), main.indexOf("ipcMain.handle(\"engine:open-terminal\""));
-    expect(create).toContain("const persistedSkin = startSkin()");
+  });
+
+  it("lets a saved skin win over the system setting at start", () => {
+    const dir = scratch();
+    expect(savedOrSystemSkin(dir, false)).toBe("messenger");
+    expect(savedOrSystemSkin(dir, true)).toBe("precision");
+    writePersistedSkin(dir, "ledger");
+    expect(savedOrSystemSkin(dir, false)).toBe("ledger");
+    expect(savedOrSystemSkin(dir, true)).toBe("ledger");
   });
 
   it("falls back to the default skin for anything unknown, never throwing", () => {

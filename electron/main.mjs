@@ -93,12 +93,7 @@ import {
   withoutManagedCompanionTunnelAccess,
 } from "./managed-companion-tunnel.mjs";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
-import { isKnownSkin, readPersistedSkin, skinChrome, skinThemeSource, systemSkin, writePersistedSkin } from "./skin-overlay.cjs";
-
-// The saved skin, or on a first run the one that follows the system setting.
-function startSkin() {
-  return readPersistedSkin(app.getPath("userData")) ?? systemSkin(nativeTheme.shouldUseDarkColors);
-}
+import { isKnownSkin, savedOrSystemSkin, skinChrome, skinThemeSource, writePersistedSkin } from "./skin-overlay.cjs";
 import { setModelPickerBackground } from "./picker-background.mjs";
 import {
   readPreference as readLocalePreference,
@@ -155,6 +150,11 @@ let pendingNotificationTarget = parseNotificationTargetFromCommandLine(process.a
 // Queued before any second-instance, so a later jump list click wins.
 const launchUpdateChannel = channelFromCommandLine(process.argv);
 if (launchUpdateChannel) void switchUpdateChannel(launchUpdateChannel);
+
+// The saved skin, or on a first run the one that follows the system setting.
+function startSkin() {
+  return savedOrSystemSkin(app.getPath("userData"), nativeTheme.shouldUseDarkColors);
+}
 
 function deliverNotificationTarget(win, target = pendingNotificationTarget) {
   if (!target || !win || win.isDestroyed()) return;
