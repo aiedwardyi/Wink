@@ -216,8 +216,11 @@ describe("skins", () => {
     expect(SKIN_IDS).not.toContain("letelier");
   });
 
-  it("sets Precision in Geist with bubbles on both sides, wide, and no side line", () => {
-    expect(css.match(/\[data-skin="precision"\]\s*\{([^}]*)\}/)![1]).toMatch(/--font-sans:\s*var\(--font-geist\) "Inter"/);
+  it("sets Precision in Geist, apart from its Space Grotesk twin, with bubbles on both sides, wide, and no side line", () => {
+    const blocks = [...css.matchAll(/(?:^|\n)\[data-skin="precision"\]\s*\{([^}]*)\}/g)].map((m) => m[1]!);
+    // The override after the shared block changes the font and nothing else.
+    expect(blocks.at(-1)).toMatch(/^\s*--font-sans:\s*var\(--font-geist\) "Inter"[^;]*;\s*$/);
+    expect(css.match(/\[data-skin="snow-night"\],\s*\[data-skin="precision"\]\s*\{([^}]*)\}/)![1]).toMatch(/--font-sans:\s*"Space Grotesk"/);
     expect(css).toMatch(/\[data-skin="precision"\]:lang\(ko\) \{\s*--font-sans: "Inter"/);
     const own = css.match(/@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{([\s\S]*?)\n\}/)![1];
     expect(own).toContain("max-width: min(54rem, 94%);");
@@ -226,29 +229,10 @@ describe("skins", () => {
     expect(css).toMatch(/@media \(max-width: 767px\) \{\s*@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{\s*\[data-orbit-message-body\] \{\s*max-width: 96%;/);
   });
 
-  it("calms Precision's signal to a neutral gray on the same charcoal, with links that stay readable", () => {
-    const signal = ["--color-accent", "--color-accent-border", "--color-accent-text", "--color-focus"];
-    for (const name of signal) expect(spread(cssToken("precision", name)!), name).toBeLessThanOrEqual(12);
-    // Links are text-accent and underlined; they clear 4.5:1 on every ground a message sits on.
-    for (const ground of ["--color-app", "--color-panel", "--color-card", "--color-raised", "--color-bubble-user"]) {
-      expect(contrast(cssToken("precision", "--color-accent")!, cssToken("precision", ground)!), ground).toBeGreaterThanOrEqual(4.5);
-    }
-    // Snow Night keeps the periwinkle and Space Grotesk; every other token still matches, so Precision's grounds did not move.
-    const tokens = (id: string): Record<string, string> =>
-      Object.fromEntries([...css.match(new RegExp(`\\[data-skin="${id}"\\]\\s*\\{([^}]*)\\}`))![1].matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.replace(/\s+/g, " ")]));
-    const [calm, night] = [tokens("precision"), tokens("snow-night")];
-    expect(night["--color-accent"]).toBe("#929fff");
-    expect(night["--font-sans"]).toMatch(/^"Space Grotesk"/);
-    for (const name of [...signal, "--font-sans"]) {
-      delete calm[name];
-      delete night[name];
-    }
-    expect(calm).toEqual(night);
-  });
-
-  it("fills Precision's limit bars in flat secondary gray, not the bright accent", () => {
-    const own = css.match(/@scope \(\[data-skin="precision"\]\) to \(\[data-skin\]\) \{([\s\S]*?)\n\}/)![1];
-    expect(own).toMatch(/\.usage-cells\.text-accent \{\s*color: var\(--color-ink-secondary\);\s*\}/);
+  it("keeps Precision's periwinkle signal and its accent-filled limit bars", () => {
+    const signal = { "--color-accent": "#929fff", "--color-accent-border": "#a9b3ff", "--color-accent-text": "#b5bdff", "--color-focus": "#a9b3ff" };
+    for (const [name, value] of Object.entries(signal)) expect(cssToken("precision", name), name).toBe(value);
+    expect(css).not.toMatch(/\.usage-cells\.text-accent \{\s*color: var\(--color-ink-secondary\)/);
   });
 
   it("lets no skin undo the phone bot bubble width", () => {
@@ -1818,11 +1802,10 @@ describe("Lagoon and Snow scene themes", () => {
   });
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {
-    // Precision alone took the calm gray signal, Geist and gray limit bars; Snow Night keeps the periwinkle and Space Grotesk.
-    const own = ['[data-skin="precision"] {', '@scope ([data-skin="precision"]) to ([data-skin]) {'];
-    const bare = (selector: string) => selector.replace(/\/\*[\s\S]*?\*\//g, "").trim();
+    // Precision alone reads in Geist; Snow Night keeps Space Grotesk.
+    const own = '[data-skin="precision"] {';
     for (const [twin, base] of [["snow", "wink-day"], ["snow-night", "precision"]] as const) {
-      const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && !own.includes(bare(selector)));
+      const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && selector.replace(/\/\*[\s\S]*?\*\//g, "").trim() !== own);
       expect(lists.length).toBeGreaterThan(2);
       for (const selector of lists) expect(selector, selector.trim()).toContain(`[data-skin="${twin}"]`);
       expect(tokensOf(twin)).toEqual(tokensOf(base));

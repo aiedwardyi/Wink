@@ -27,8 +27,6 @@ const OFFLINE = "Could not reach your PC. Check your connection and try again.";
 const GOOGLE_DOWN = "Could not load Google sign-in. Check your connection and try again.";
 const GIS_BOOM = "gis-initialize-blew-up";
 const LAST_PC = "wink-signin-pc";
-// Wink's periwinkle. Precision's signal in the app is a calm gray; this page keeps the periwinkle accent and last-used arcs.
-const PERIWINKLE = "#929fff";
 
 interface Pc {
   label: string;
@@ -204,7 +202,7 @@ describe("phone sign-in page", () => {
     const page = match![1]!;
     expect(page).toContain(`color-scheme: ${scheme};`);
     for (const name of ["app", "inset", "hairline", "ink", "ink-secondary", "accent", "danger"]) {
-      const color = scheme === "dark" && name === "accent" ? PERIWINKLE : tokens.match(new RegExp(`--color-${name}: ([^;]+);`))![1]!;
+      const color = tokens.match(new RegExp(`--color-${name}: ([^;]+);`))![1]!;
       expect(page).toContain(`--${name}: ${color};`);
     }
     const app = tokens.match(/--color-app: ([^;]+);/)![1]!;
@@ -319,7 +317,8 @@ describe("phone sign-in page", () => {
   });
 
   it("draws the last-used arcs in Wink's blue accent, not pink, in light and dark", () => {
-    const accent = PERIWINKLE;
+    const precision = readFileSync(join(ROOT, "src/styles.css"), "utf8").match(/\[data-skin="precision"\] \{([^}]+)\}/)![1]!;
+    const accent = precision.match(/--color-accent: ([^;]+);/)![1]!;
     expect(CSS.match(/:root \{([^}]+)\}/)![1]).toContain(`--edge: ${accent};`);
     expect([...CSS.matchAll(/--edge(-glow)?: ([^;]+);/g)].map((each) => each[2]!.slice(0, 7))).toEqual([accent, accent, accent]);
     expect(CSS.toLowerCase()).not.toContain("#ff4d9d");
