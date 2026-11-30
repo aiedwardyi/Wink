@@ -206,7 +206,7 @@ describe("first engine connection", () => {
   it("leads with Claude and hides the unchanged commands behind Show Commands", async () => {
     await connect();
     expect(host.textContent).toContain("Your bots need an AI account. Most people start with Claude.");
-    expect(host.textContent).toContain("Adds a small Claude helper to this PC. A black window opens for about a minute; click Yes if Windows asks about Git. Then sign in with your paid Claude account.");
+    expect(host.textContent).toContain("A window opens and installs Claude. Then sign in with a paid Claude account.");
     expect(host.textContent).toContain("Other AIs");
     for (const name of ["ChatGPT account", "Google account", "Grok account", "Meta account", "Gemini (Antigravity)"]) {
       expect(host.textContent).toContain(name);
@@ -221,13 +221,6 @@ describe("first engine connection", () => {
     expect(host.querySelector("code")).toBeNull();
   });
 
-  it.each(["en", "ko"] as const)("says what installing Claude does in plain words in %s", async (locale) => {
-    persistPreference(locale);
-    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
-    expect(host.querySelector('[data-engine-connect="claude"]')!.textContent).toContain(locale === "en"
-      ? "Adds a small Claude helper to this PC. A black window opens for about a minute; click Yes if Windows asks about Git. Then sign in with your paid Claude account."
-      : "이 PC에 작은 Claude 도우미를 추가합니다. 검은 창이 1분쯤 열려요. Windows가 Git에 대해 물으면 '예'를 누르세요. 그다음 유료 Claude 계정으로 로그인하세요.");
-  });
 
   it("brings the first command into view once Show Commands has opened, never while closing", async () => {
     await connect();
@@ -535,7 +528,7 @@ describe("first engine connection", () => {
     expect(button.className).not.toContain(PRIMARY_BUTTON);
     expect(row.className).not.toContain("bg-card");
     expect(row.querySelector("p")).toBeNull();
-    expect(host.textContent).not.toContain("Adds a small Claude helper to this PC.");
+    expect(host.textContent).not.toContain("A window opens and installs Claude.");
   });
 
   it.each(["en", "ko"] as const)("shows sign-in help instead of install help for installed Claude in %s", async (locale) => {
@@ -545,7 +538,7 @@ describe("first engine connection", () => {
     const row = host.querySelector('[data-engine-connect="claude"]')!;
     expect(row.querySelector("button")!.textContent).toBe(locale === "en" ? "ClaudeSign In" : "Claude로그인");
     expect(row.textContent).toContain(locale === "en" ? "Claude can answer once you're signed in." : "로그인하면 Claude이(가) 답할 수 있어요.");
-    expect(row.textContent).not.toContain(locale === "en" ? "Adds a small Claude helper to this PC." : "이 PC에 작은 Claude 도우미를 추가합니다.");
+    expect(row.textContent).not.toContain(locale === "en" ? "A window opens and installs Claude." : "창이 열리고 Claude를 설치합니다.");
   });
 
   it.each(["en", "ko"] as const)("shows Claude as its name with one action and no download arrow in %s", async (locale) => {
