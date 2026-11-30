@@ -5,7 +5,7 @@ import { LIGHT_SKIN_IDS, useSkin, type SkinId } from "@/lib/skins";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { FORUM_SELECTION } from "@/lib/board";
 import { showMap, showPane, showTimeline, showWorkers } from "@/lib/show-pane";
-import { WHATS_NEW, releaseNotesUrl, type WhatsNewTarget, type WhatsNewTile } from "@/lib/whats-new";
+import { WHATS_NEW, macDownloadUrl, releaseNotesUrl, type WhatsNewTarget, type WhatsNewTile } from "@/lib/whats-new";
 import { useStore } from "@/state/store";
 import { SCENE_NAME, sceneOf, type SceneId } from "./ChatScene";
 import { Miniature } from "./SkinPicker";
@@ -178,6 +178,7 @@ export default function WhatsNewCard({ release, theme, closing, onClose }: { rel
                     } else if (target === "forum") dispatch({ type: "select", id: FORUM_SELECTION, reveal: true });
                     else if (target === "models") window.dispatchEvent(new Event("orbit:open-model-picker"));
                     else if (target === "quick") window.dispatchEvent(new CustomEvent("orbit:open-model-picker", { detail: { view: "quick" } }));
+                    else if (target === "mac") window.open(macDownloadUrl, "_blank", "noopener,noreferrer");
                     else dispatch({ type: "toggleAppSettings", open: true, section: "themes", skins: target.skins });
                   }}
                 />
