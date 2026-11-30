@@ -47,6 +47,28 @@ const bot: Bot = {
 
 const SIGN_IN = "NBS can answer once you're signed in.";
 
+const agy: InstanceInfo = {
+  instanceId: "antigravity",
+  driverKind: "antigravityAgent",
+  displayName: "Gemini",
+  snapshot: { state: "available", authenticated: false, authChecked: true },
+  models: { default: "gemini-4-hydrogen-medium", options: [{ id: "gemini-4-hydrogen-medium", label: "Hydrogen" }] },
+};
+
+const keyBot = (dismissed: boolean): Bot => ({
+  ...bot,
+  modelSelection: { instanceId: "antigravity", model: "gemini-4-hydrogen-medium", effort: "high" },
+  messages: [...bot.messages, { id: "key", at: Date.UTC(2026, 10, 17, 7), role: "bot", kind: "secret", secret: {
+    target: "geminiApiKey", label: "Gemini API Key", description: "", placeholder: "", helpUrl: "https://aistudio.google.com/api-keys", requestKey: "call-key-1", ...(dismissed && { dismissed }),
+  } }],
+});
+
+async function renderKeyMode(dismissed: boolean) {
+  const view = await render(keyBot(dismissed), [agy]);
+  await act(async () => view.dispatch({ type: "configStatus", config: { gemini: { configured: false, chatAuth: "key" } } as never }));
+  return view.host;
+}
+
 let unmount: (() => Promise<void>) | null = null;
 
 afterEach(async () => {
@@ -113,5 +135,19 @@ describe("ChatView sign-in card follows the account the bot runs on", () => {
   it("shows the card for a signed-out engine with no accounts", async () => {
     const { host } = await render(bot, [base]);
     expect(host.textContent).toContain(SIGN_IN);
+  });
+});
+
+describe("ChatView Gemini key card", () => {
+  it("shows one key card when the chat already asks for the key", async () => {
+    const host = await renderKeyMode(false);
+    expect(host.querySelectorAll("[data-get-key]")).toHaveLength(1);
+    expect(host.querySelector("[data-gemini-key]")).toBeNull();
+  });
+
+  it("docks the key card once the chat's own card is closed", async () => {
+    const host = await renderKeyMode(true);
+    expect(host.querySelectorAll("[data-get-key]")).toHaveLength(1);
+    expect(host.querySelector("[data-gemini-key] [data-get-key]")).not.toBeNull();
   });
 });

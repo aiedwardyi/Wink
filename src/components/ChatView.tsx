@@ -1072,6 +1072,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const accepted = state.acceptedSends[bot.threadId];
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
+  const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
+  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => row.secret?.target === "geminiApiKey" && !row.secret.provided && !row.secret.dismissed);
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
     () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
@@ -1996,8 +1998,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && signInEngine.snapshot.authenticated === false && !(lastMessage?.tool?.setup || lastMessage?.tool?.signIn))}>
-          {signInEngine && <div className="px-5 pb-2">{signInEngine.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key"
+        <DockCard open={Boolean(signInEngine && !bot.busy && signInEngine.snapshot.authenticated === false && !(lastMessage?.tool?.setup || lastMessage?.tool?.signIn || keyCardInChat))}>
+          {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
             ? <GeminiKeyCard /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>
         <TaskRecoveryCard
