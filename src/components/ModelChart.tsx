@@ -10,7 +10,7 @@ import { useI18n } from "@/lib/i18n";
 import { ProviderMark } from "./ProviderIcons";
 import { engineChecking, needsCli, needsSignIn } from "./EngineSetup";
 import type { ModelDialHandle } from "./ModelDial";
-import { altKeyLabel } from "./PickerStyleStrip";
+import { shortcutKeys } from "@/lib/shortcuts";
 import "./ModelChart.css";
 
 const XMIN = 0.003;
@@ -338,7 +338,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
             <span><kbd>←</kbd><kbd>→</kbd>{t("model.modelAxis")}</span>
             <span><kbd>1-{Math.min(rows.length, 5)}</kbd>{t("model.chart.lab")}</span>
             <span><kbd>↵</kbd>{t("model.chart.pick")}</span>
-            <span><kbd>{altKeyLabel()}</kbd><kbd>T</kbd>{t("model.style")}</span>
+            <span>{shortcutKeys("pickerStyle").map((key) => <kbd key={key}>{key}</kbd>)}{t("model.style")}</span>
           </p>
         </div>
       </section>

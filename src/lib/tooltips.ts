@@ -93,6 +93,13 @@ export function mountGlobalTooltips() {
     tip.setAttribute("data-global-tip", "");
     tip.setAttribute("role", "tooltip");
     tip.textContent = text;
+    const key = el.getAttribute("data-tip-key");
+    if (key) {
+      const keys = document.createElement("span");
+      keys.className = "ml-3 whitespace-nowrap text-ink-secondary";
+      keys.textContent = key;
+      tip.append(keys);
+    }
     tip.style.maxHeight = `${window.innerHeight * 0.4}px`;
     tip.style.overflow = "hidden";
     tip.style.overflowWrap = "anywhere";

@@ -959,7 +959,7 @@ describe("Usage desk", () => {
     }
     const button = q("[data-usage-refresh]");
     expect(button?.getAttribute("aria-keyshortcuts")).toBe("Alt+R");
-    expect(button?.getAttribute("title")).toBe(locale === "en" ? "Refresh (Alt R)" : "새로고침 (Alt R)");
+    expect(button?.getAttribute("title")).toBe(locale === "en" ? "Refresh" : "새로고침");
     const gate = deferred<unknown>();
     const api = h.api;
     h.api = async (path, init) => {

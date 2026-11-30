@@ -9,6 +9,7 @@ import { hapticTick, reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/
 import { moveTab, PANE_KEY, type PaneEntry, type PaneTool } from "@/lib/show-pane";
 import { LIFT_SCALE, LONG_PRESS_MS, LONG_PRESS_SLOP, soften } from "@/lib/use-touch-drag";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
+import { shortcutLabel } from "@/lib/shortcuts";
 
 export const FILE_ICON = { image: ImageIcon, pdf: FileText, page: Globe, text: FileText, folder: Folder };
 export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: MapIcon, timeline: History, terminal: TerminalSquare };
@@ -276,7 +277,7 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
         const on = tab.key === active;
         return (
           <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className="show-pane-tab" onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
-            <button type="button" role="tab" aria-selected={on} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
+            <button type="button" role="tab" aria-selected={on} title={typeof tab.entry === "string" ? tab.name : undefined} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={13} aria-hidden className="shrink-0" />
               <span>{tab.name}</span>
             </button>

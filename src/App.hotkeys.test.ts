@@ -148,24 +148,24 @@ describe("phone drawer menu button", () => {
 describe("settings section shortcuts", () => {
   it("opens Themes and Usage with Alt+T and Alt+U by physical key", () => {
     expect(app).toContain("e.altKey && !mod && !e.shiftKey");
-    expect(app).toContain('e.code === "KeyT"');
-    expect(app).toContain('e.code === "KeyU"');
+    expect(app).toContain('e.code === shortcutCode("themes")');
+    expect(app).toContain('e.code === shortcutCode("usage")');
     expect(app).toContain('section: "themes"');
     expect(app).toContain('section: "usage"');
     expect(app).toContain("toggleAppSettings");
   });
 
   it("opens Model index with Alt+I only", () => {
-    expect(app).toContain('e.altKey && !mod && !e.shiftKey && e.code === "KeyI"');
+    expect(app).toContain('e.altKey && !mod && !e.shiftKey && e.code === shortcutCode("modelsIndex")');
     expect(app).not.toContain('e.code === "KeyM"');
     expect(app).toContain('section: "models-index"');
-    const block = app.slice(app.indexOf('e.code === "KeyI"'), app.indexOf('section: "models-index"'));
+    const block = app.slice(app.indexOf('e.code === shortcutCode("modelsIndex")'), app.indexOf('section: "models-index"'));
     expect(block).toContain("e.stopPropagation()");
   });
 
   it("does not bind those jumps to Ctrl/Cmd", () => {
     const handler = app.slice(app.indexOf("const onKey = (e: KeyboardEvent)"), app.indexOf("window.addEventListener(\"keydown\", onKey)"));
-    expect(handler).toMatch(/e\.code === "KeyT"/);
+    expect(handler).toMatch(/e\.code === shortcutCode\("themes"\)/);
     expect(handler).toMatch(/e\.altKey && !mod/);
     expect(handler).not.toMatch(/mod && e\.key === "t"/);
   });
@@ -478,7 +478,7 @@ describe("theme cycle shortcut", () => {
   });
 
   it("binds Alt+Shift+T to cycling the skin and ignores repeat or IME composition", () => {
-    expect(handler()).toContain('e.altKey && !mod && e.shiftKey && e.code === "KeyT"');
+    expect(handler()).toContain('e.altKey && !mod && e.shiftKey && e.code === shortcutCode("themeCycle")');
     expect(handler()).toContain("if (e.repeat || e.isComposing) return;");
     expect(handler()).toContain("nextSkin(current)");
     expect(handler()).toContain('applySkin(next, "hotkey")');
@@ -513,8 +513,7 @@ describe("bot number shortcuts", () => {
 
   it("jumps to the Nth visible bot with Ctrl+1..Ctrl+9 in sidebar display order", () => {
     expect(handler()).toContain('e.altKey && !mod && !e.shiftKey');
-    expect(handler()).toContain('data-sidebar-row-kind');
-    expect(handler()).toContain('data-sidebar-row-id');
+    expect(handler()).toContain("sidebarBotIds()[n - 1]");
     expect(handler()).toContain('type: "select"');
     expect(handler()).toContain("Digit1");
     expect(handler()).toContain("Digit9");
@@ -750,7 +749,7 @@ describe("terminal pane shortcuts", () => {
     app.slice(app.indexOf("const onKey = (e: KeyboardEvent)"), app.indexOf("window.addEventListener(\"keydown\", onKey)"));
 
   it("routes Alt+digit to a worker roster lookup before bot selection", () => {
-    const pane = handler().slice(handler().indexOf("if (n !== null && e.altKey)"), handler().indexOf('data-sidebar-row-kind'));
+    const pane = handler().slice(handler().indexOf("if (n !== null && e.altKey)"), handler().indexOf("sidebarBotIds()"));
     expect(pane).toContain("e.preventDefault()");
     expect(pane).toContain("e.stopPropagation()");
     expect(pane).toContain("workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot)))[n - 1]");

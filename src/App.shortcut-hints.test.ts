@@ -1,0 +1,101 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import App from "./App";
+import { persistPreference } from "@/lib/i18n";
+import { shortcutCode, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
+import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
+
+const mount = async (platform = "Win32") => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  localStorage.setItem("omb-onboarding-done", "true");
+  localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
+    bots: ["Scout", "Map"].map((name, index) => ({ id: `b${index + 1}`, threadId: `t${index + 1}`, name, messages: [], modelSelection: { instanceId: "inst", model: "m" } })),
+    groups: [],
+    selectedId: "b1",
+  }));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(App)));
+  return {
+    host,
+    press: async (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      await act(async () => { window.dispatchEvent(event); });
+      return event;
+    },
+    unmount: async () => {
+      await act(async () => root.unmount());
+      host.remove();
+      document.body.innerHTML = "";
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      localStorage.clear();
+      persistPreference("en");
+    },
+  };
+};
+
+afterEach(() => persistPreference("en"));
+
+describe("shortcut hints", () => {
+  it.each<["en" | "ko", string]>([["en", "Win32"], ["ko", "Win32"], ["en", "MacIntel"]])("hovers each Settings tab with the key that opens it (%s, %s)", async (locale, platform) => {
+    persistPreference(locale);
+    const f = await mount(platform);
+    try {
+      for (const id of ["themes", "usage", "modelsIndex"] satisfies ShortcutId[]) {
+        expect((await f.press({ code: shortcutCode(id), altKey: true })).defaultPrevented).toBe(true);
+        const tab = await vi.waitFor(() => {
+          const found = document.querySelector<HTMLElement>("nav button[aria-current=page]");
+          if (!found) throw new Error("no open Settings tab");
+          return found;
+        });
+        expect(tab.dataset.tipKey).toBe(shortcutLabel(id));
+        expect(tab.title).toBe(tab.getAttribute("aria-label"));
+      }
+      expect(document.querySelector("nav button[aria-current=page]")?.textContent).not.toContain("Alt");
+    } finally { await f.unmount(); }
+  });
+
+  it("hovers each sidebar bot with the Ctrl+number that opens it", async () => {
+    const f = await mount();
+    try {
+      const rows = [...f.host.querySelectorAll<HTMLElement>('[data-sidebar-row-kind="bot"]')];
+      expect(rows.map((row) => [row.title, row.dataset.tipKey])).toEqual([["Scout", "Ctrl+1"], ["Map", "Ctrl+2"]]);
+      expect((await f.press({ code: "Digit2", ctrlKey: true })).defaultPrevented).toBe(true);
+      expect(f.host.querySelector('button[aria-label="Open Map\'s profile"]')).not.toBeNull();
+    } finally { await f.unmount(); }
+  });
+
+  it("lists each bot's Ctrl+number in the Ctrl+K list and the key in the sidebar search", async () => {
+    const f = await mount();
+    try {
+      const search = f.host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
+      expect(f.host.querySelector("[data-sidebar-search] kbd")?.textContent).toBe(shortcutLabel("palette"));
+      await f.press({ key: "k", code: "KeyK", ctrlKey: true });
+      const dialog = await vi.waitFor(() => {
+        const found = document.querySelector('[role="dialog"][aria-label="Switch to…"], [role="dialog"] input[placeholder]')?.closest('[role="dialog"]');
+        if (!found?.querySelectorAll("button kbd").length) throw new Error("no palette keys");
+        return found;
+      });
+      expect([...dialog.querySelectorAll("button")].filter((row) => row.querySelector("kbd")).map((row) => [row.textContent?.replace(/Ctrl\+\d$/, ""), row.querySelector("kbd")?.textContent])).toEqual([["Scout", "Ctrl+1"], ["Map", "Ctrl+2"]]);
+      await f.press({ key: "Escape", code: "Escape" });
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "Sc");
+        search.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(f.host.querySelector("[data-sidebar-search] kbd")).toBeNull();
+    } finally { await f.unmount(); }
+  });
+
+  it("names the Mac keys in the sidebar search", async () => {
+    const f = await mount("MacIntel");
+    try {
+      expect(f.host.querySelector("[data-sidebar-search] kbd")?.textContent).toBe("Cmd+K");
+    } finally { await f.unmount(); }
+  });
+});

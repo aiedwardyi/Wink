@@ -120,6 +120,7 @@ import { t, useI18n } from "@/lib/i18n";
 import { collapsedUnreadCount, formatCollapsedUnreadBadge, unreadConversationCount } from "@/lib/unread";
 import { useJoinedRooms } from "@/lib/joined-rooms";
 import { trackFeature, trackScreen } from "@/lib/usage-stats";
+import { KEY_CHIP, shortcutLabel } from "@/lib/shortcuts";
 
 // Effect-level easing: getComputedTiming().progress is then the eased edge position.
 const SIDEBAR_MOTION = { duration: MOTION_LARGE_MS, easing: EASE_STANDARD };
@@ -1580,6 +1581,8 @@ export function Sidebar({
   });
   const pendingTeamUndo = toast.value?.undo;
   const pendingRestore = toast.value?.restoreBotId;
+  // Rows render in sidebar order, so this count is the Ctrl+number App's handler reads off the same rows.
+  let botNumber = 0;
   const renderItem = (item: SidebarItem) => item.kind === "group" ? (
     <GroupListItem
       key={item.key}
@@ -1598,6 +1601,7 @@ export function Sidebar({
       drag={rowsReorderable ? rowDrag(item) : undefined}
       onTerminalAttention={onTerminalAttention}
       onReselect={open ? onClose : undefined}
+      hotkey={!phone && ++botNumber <= 9 ? botNumber : undefined}
     />
   );
 
@@ -1819,6 +1823,7 @@ export function Sidebar({
             }}
             aria-label={t("chrome.searchBotsAria")}
             title={t("chrome.search")}
+            data-tip-key={phone ? undefined : shortcutLabel("palette")}
             className="flex size-10 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink"
           >
             <Search size={16} />
@@ -1837,6 +1842,7 @@ export function Sidebar({
               aria-label={t("chrome.searchBotsAria")}
               className="w-full bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
             />
+            {!phone && !query && <kbd aria-hidden="true" className={KEY_CHIP}>{shortcutLabel("palette")}</kbd>}
           </div>
         </div>
       )}

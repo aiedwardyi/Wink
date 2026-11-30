@@ -34,6 +34,7 @@ import { useCappedAccounts } from "./usage-cap";
 import { UsageChart, UsageSpark, type ChartTone } from "./UsageChart";
 import "./UsageDesk.css";
 import { trackFeature } from "@/lib/usage-stats";
+import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -571,7 +572,7 @@ export function UsageDesk({ closing = false }: { closing?: boolean }) {
           for (const each of board.engines) fold(each.base, !allFolded);
         }}>{t(allFolded ? "usage.desk.expandAll" : "usage.desk.collapseAll")}</button>
         <button type="button" data-usage-refresh="" disabled={pending.size > 0} aria-busy={pending.size > 0}
-          aria-label={t("usage.desk.refresh")} title={t("usage.desk.refreshKey")} aria-keyshortcuts="Alt+R" onClick={() => void refresh(board)}>
+          aria-label={t("usage.desk.refresh")} title={t("usage.desk.refresh")} data-tip-key={shortcutLabel("usageRefresh")} aria-keyshortcuts={SHORTCUTS.usageRefresh.join("+")} onClick={() => void refresh(board)}>
           <RefreshCw size={14} aria-hidden="true" className={cn(spin.spinning && "motion-safe:animate-spin")} onAnimationIteration={spin.onAnimationIteration} />
         </button>
       </div>
