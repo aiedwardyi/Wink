@@ -129,7 +129,7 @@ The exact shape of its final message, plus one line: what it reused.
   Any look detail the user did not specify, tell them in one plain line (or a quick mock) before the card launches, not in the after pictures.
 - Reuse first: a card for a new surface (like group rooms next to 1:1 chats) names the existing component or
   code path it extends; never a parallel copy. Shared UI parts: docs/ui-kit.md, enforced by `pnpm check:ui-kit`.
-- A repeat mistake gets a failing check, not a rule line, in code you were asked to change. Your own process slips: fix your notes or scripts. Automate a job (routine, fan-out) only after one run passes Verify before push.
+- A repeat mistake gets a failing check, not a rule line, in code you were asked to change. Automate a job (routine, fan-out) only after one run passes Verify before push.
 - Parallel cards: split shared ids, routes and names between them up front.
 - If their branches must work together, end with one INTEGRATE card: merge the
   named branches in a scratch worktree, run the checks, report like a worker.

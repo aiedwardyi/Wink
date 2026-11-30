@@ -15,6 +15,7 @@ const SCOPE = { pane: "pane-1", bot: "bot-1", teacher: "chief-1" };
 // cmd reads & as a command break, % as a variable and ! under delayed expansion.
 const ODD_URL = "https://news.example/story?a=1&b=%20x!y&c=100%";
 const PAGE = "status: ok\n\nThe tide turns. 조수 ✓\n";
+const WIDE_URL = "https://ko.example/위키/대한민국?q=값&n=café";
 
 function run(file, args, env, options = {}) {
   return new Promise((resolve) => {
@@ -23,7 +24,7 @@ function run(file, args, env, options = {}) {
   });
 }
 
-const gitBash = () => path.resolve(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "..", "..", "..", "bin", "bash.exe");
+const gitBash = () => path.resolve(execFileSync("git", ["--exec-path"], { encoding: "utf8", windowsHide: true }).trim(), "..", "..", "..", "bin", "bash.exe");
 
 describe.runIf(process.platform === "win32")("orbit-web", () => {
   let dir, bin, server, url;
@@ -65,6 +66,13 @@ describe.runIf(process.platform === "win32")("orbit-web", () => {
     expect(result.stdout + result.stderr).not.toContain(env().ORBIT_WEB_AUTH);
   }, 30_000);
 
+  it.each(Object.keys(launchers))("%s keeps a non-ASCII URL", async (name) => {
+    hits.length = 0;
+    const result = await launchers[name](["read", WIDE_URL], env());
+    expect(result, result.stderr).toMatchObject({ code: 0, stdout: PAGE });
+    expect(hits[0].url.searchParams.get("url")).toBe(WIDE_URL);
+  }, 30_000);
+
   it.each(Object.keys(launchers))("%s fails with the server's reason on a refused grant", async (name) => {
     const result = await launchers[name](["read", "https://news.example/"], env("d".repeat(64)));
     expect(result.code).not.toBe(0);
@@ -89,7 +97,7 @@ describe("orbit-web hint", () => {
   });
 
   it("is in the worker card template", () => {
-    const playbook = readFileSync(new URL("../docs/harness-playbook.md", import.meta.url), "utf8");
+    const playbook = readFileSync(new URL("../docs/harness-playbook.md", import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const template = /## Cards[\s\S]*?\n```\n([\s\S]*?)\n```/.exec(playbook)?.[1] ?? "";
     expect(template).toContain(`- ${ORBIT_WEB_HINT}\n`);
   });

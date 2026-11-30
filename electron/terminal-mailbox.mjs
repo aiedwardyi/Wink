@@ -348,7 +348,7 @@ const ORBIT_WEB_CMD = [
   "  echo orbit-web: not inside a Wink terminal pane 1>&2",
   "  exit /b 1",
   ")",
-  `curl.exe ${ORBIT_WEB_CURL.map((arg) => (/[\s:]/.test(arg) ? `"${arg}"` : arg).replaceAll("%", "%%")).join(" ")} --data-urlencode "url=%~2" --expand-url "${ORBIT_WEB_ROUTE}"`,
+  `"%SystemRoot%\\System32\\curl.exe" ${ORBIT_WEB_CURL.map((arg) => (/[\s:]/.test(arg) ? `"${arg}"` : arg).replaceAll("%", "%%")).join(" ")} --data-urlencode "url=%~2" --expand-url "${ORBIT_WEB_ROUTE}"`,
   "exit /b %errorlevel%",
   ":orbit_web_usage",
   ...ORBIT_WEB_HELP.map((line) => `echo ${line.replace(/[<>&|^]/g, "^$&")}`),
@@ -373,13 +373,14 @@ const ORBIT_WEB_PS1 = [
   "$encoding = [Console]::OutputEncoding",
   "try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}",
   "try {",
-  `  & curl.exe ${ORBIT_WEB_CURL.map((arg) => `'${arg}'`).join(" ")} --data-urlencode ('url=' + $args[1]) --expand-url '${ORBIT_WEB_ROUTE}'`,
+  `  & "$env:SystemRoot\\System32\\curl.exe" ${ORBIT_WEB_CURL.map((arg) => `'${arg}'`).join(" ")} --data-urlencode ('url=' + $args[1]) --expand-url '${ORBIT_WEB_ROUTE}'`,
   "  $code = $LASTEXITCODE",
   "} finally { try { [Console]::OutputEncoding = $encoding } catch {} }",
   "exit $code",
   "",
 ].join("\n");
 
+// Git's curl turns non-ASCII arguments into "?": sh sends the URL on stdin, cmd and ps1 skip Git's curl.
 const ORBIT_WEB_SH = [
   "#!/bin/sh",
   'if [ "$#" -ne 2 ] || [ "$1" != read ] || [ -z "$2" ]; then',
@@ -391,7 +392,7 @@ const ORBIT_WEB_SH = [
   "  echo 'orbit-web: not inside a Wink terminal pane' >&2",
   "  exit 1",
   "fi",
-  `exec curl ${ORBIT_WEB_CURL.map((arg) => `'${arg}'`).join(" ")} --data-urlencode "url=$2" --expand-url '${ORBIT_WEB_ROUTE}'`,
+  `printf '%s' "$2" | curl ${ORBIT_WEB_CURL.map((arg) => `'${arg}'`).join(" ")} --data-urlencode url@- --expand-url '${ORBIT_WEB_ROUTE}'`,
   "",
 ].join("\n");
 
