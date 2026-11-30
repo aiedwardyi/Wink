@@ -1094,6 +1094,14 @@ describe("relative file links", () => {
       expect(cards()[2]!.getAttribute("aria-pressed")).toBe("true");
     });
 
+    it("opens an angle-bracketed page path with spaces as a web page tab", async () => {
+      const file = "C:\\My Files\\week plan.html";
+      await act(async () => root.render(createElement(ChatMarkdown, { key: "spaced", text: `[week plan.html](<${file}>)`, threadId: "t1" })));
+      expect(cards().map((card) => card.textContent)).toEqual(["week plan.htmlWeb page"]);
+      await act(async () => cards()[0]!.click());
+      expect(lastShown("t1")).toMatchObject({ path: file, kind: "page" });
+    });
+
     it("names the kinds in Korean", async () => {
       applyLocale("ko");
       await act(async () => root.render(createElement(ChatMarkdown, { key: "ko", text, threadId: "t1" })));

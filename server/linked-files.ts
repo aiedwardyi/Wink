@@ -1,6 +1,6 @@
 // Linked media and pages may leave the bot's output roots, excluding private and system folders; in the owner's own chat any linked file may.
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { createReadStream, existsSync, readdirSync, realpathSync, statSync, type Dirent } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, parse, relative } from "node:path";
 import { pipeline } from "node:stream";
@@ -11,6 +11,7 @@ import { gfm } from "micromark-extension-gfm";
 import { cardFile } from "../shared/file-cards.ts";
 import { windowsPathLinks } from "../shared/windows-path-links.ts";
 import { byteRange } from "./byte-range.ts";
+import { PAGE_KIT_MAX, withPageKit } from "./page-kit.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
 import { roomTaskThreads } from "./rooms/joined.ts";
 
@@ -299,7 +300,7 @@ function linkingMessages(options: ServeLinkedFileOptions, target: string, folder
   return hits;
 }
 
-function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, size: number, mime: string, attachment = false, scope?: string): void {
+function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, size: number, mime: string, attachment = false, scope?: string, body?: Buffer): void {
   const range = byteRange(header(req.headers.range), size);
   if (range === "bad") {
     res.writeHead(416, { "content-range": `bytes */${size}`, "accept-ranges": "bytes" });
@@ -324,8 +325,8 @@ function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string, s
     shared["access-control-allow-origin"] = "*";
   }
   res.writeHead(status, status === 206 ? { ...shared, "content-range": `bytes ${start}-${end}/${size}` } : shared);
-  if (size === 0) {
-    res.end();
+  if (size === 0 || body) {
+    res.end(body?.subarray(start, end + 1));
     return;
   }
   // An unread 'error' from the file stream is uncaught and kills the utility process.
@@ -474,7 +475,12 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
   }
   const filePath = asset || requested;
   const mime = (inRoot ? mediaType(filePath) : mediaType(real)) ?? (html || asset ? assetType(filePath) : null);
-  sendFile(req, res, real, size, mime ?? "application/octet-stream", mime === null, scoped ? `${prefix}${encodeURIComponent(requested)}/${key}/` : undefined);
+  let kit: Buffer | null = null;
+  // The linked page itself, never a file beside it, may ask for the page kit.
+  if (scoped && !asset && size <= PAGE_KIT_MAX) {
+    try { kit = withPageKit(readFileSync(real), url.searchParams); } catch { /* file disappeared */ }
+  }
+  sendFile(req, res, real, kit?.length ?? size, mime ?? "application/octet-stream", mime === null, scoped ? `${prefix}${encodeURIComponent(requested)}/${key}/` : undefined, kit ?? undefined);
 }
 
 export function serveLinkedFolder(req: IncomingMessage, res: ServerResponse, options: ServeLinkedFileOptions): void {
