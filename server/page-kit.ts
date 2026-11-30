@@ -2,15 +2,35 @@
 // Everything sits in one cascade layer, so any rule the page writes wins over it.
 import { PAGE_THEME } from "../src/lib/page-theme.ts";
 
+const INK = "#111318";
+const channel = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+const luminance = (hex: string) => {
+  const h = hex.length < 6 ? hex.slice(1, 4).replace(/./g, "$&$&") : hex.slice(1, 7);
+  return 0.2126 * channel(parseInt(h.slice(0, 2), 16) / 255) + 0.7152 * channel(parseInt(h.slice(2, 4), 16) / 255) + 0.0722 * channel(parseInt(h.slice(4, 6), 16) / 255);
+};
+/** White or near-black, whichever has more contrast on a solid fill of this color. */
+export const onFill = (hex: string) => (1.05 / (luminance(hex) + 0.05) >= (luminance(hex) + 0.05) / (luminance(INK) + 0.05) ? "#fff" : INK);
 // Categorical hues stepped per scheme and checked for color-blind separation; c1-c8 in this order.
-const DARK = "--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--c5:#e24d8b;--c6:#0aac23;--c7:#9887ef;--c8:#eb6263;--shadow:0 0 0 transparent";
-const LIGHT = "--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c5:#ee7fac;--c6:#008a17;--c7:#6a4ce2;--c8:#ec4647;--shadow:0 1px 2px rgb(16 24 40 / .05), 0 2px 8px -2px rgb(16 24 40 / .06)";
+export const HUES = {
+  dark: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
+  light: ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"],
+};
+const hues = (list: string[]) => list.map((hex, i) => `--c${i + 1}:${hex};--on-c${i + 1}:${onFill(hex)}`).join(";");
+export const STATUS = { dark: ["#7bd8a6", "#e7c56e", "#ff8c98"], light: ["#287a45", "#8a5a00", "#b42318"] };
+const status = ([good, warn, bad]: string[]) => `--good:${good};--warn:${warn};--bad:${bad};--on-good:${onFill(good)};--on-warn:${onFill(warn)};--on-bad:${onFill(bad)}`;
+const DARK = `${hues(HUES.dark)};--shadow:0 0 0 transparent`;
+const LIGHT = `${hues(HUES.light)};--shadow:0 1px 2px rgb(16 24 40 / .05), 0 2px 8px -2px rgb(16 24 40 / .06)`;
 const TONED = ".c1,.c2,.c3,.c4,.c5,.c6,.c7,.c8,.good,.warn,.bad";
+// A fill holding text blocks is a solid panel and wraps; any other fill is a label that stays on one line.
+const PANEL = ".fill:has(p, ul, ol, table, h1, h2, h3, h4)";
+// Sibling spacing only under plain flow parents: a classed parent may be the bot's grid or flex row.
+const FLOW = ":where(body, main, article, section:not([class]), div:not([class]))";
+const LABEL = ".fill:not(:has(p, ul, ol, table, h1, h2, h3, h4))";
 
 const KIT = `
-:root { color-scheme: dark; --bg: #121316; --surface: #23252c; --line: #353944; --ink: #eeeff3; --muted: #a3a7b3; --accent: #929fff; --accent-ink: #121316; --good: #7bd8a6; --warn: #e7c56e; --bad: #ff8c98; ${DARK}; --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; --radius: 8px; }
-@media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #f8f9fb; --surface: #ffffff; --line: #c7cbd4; --ink: #1b1d22; --muted: #606671; --accent: #0866d9; --accent-ink: #ffffff; --good: #287a45; --warn: #8a5a00; --bad: #b42318; ${LIGHT}; } }
-:root { --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace; --tone: var(--accent); --card: color-mix(in srgb, var(--surface) 72%, var(--bg)); --soft: color-mix(in srgb, var(--ink) 5%, transparent); --hair: color-mix(in srgb, var(--line) 72%, transparent); }
+:root { color-scheme: dark; --bg: #121316; --surface: #23252c; --line: #353944; --ink: #eeeff3; --muted: #a3a7b3; --accent: #929fff; --accent-ink: #121316; ${status(STATUS.dark)}; ${DARK}; --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; --radius: 8px; }
+@media (prefers-color-scheme: light) { :root { color-scheme: light; --bg: #f8f9fb; --surface: #ffffff; --line: #c7cbd4; --ink: #1b1d22; --muted: #606671; --accent: #0866d9; --accent-ink: #ffffff; ${status(STATUS.light)}; ${LIGHT}; } }
+:root { --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace; --tone: var(--accent); --on-tone: var(--accent-ink); --card: color-mix(in srgb, var(--surface) 72%, var(--bg)); --soft: color-mix(in srgb, var(--ink) 5%, transparent); --hair: color-mix(in srgb, var(--line) 72%, transparent); }
 *, ::before, ::after { box-sizing: border-box; }
 html { background: radial-gradient(1000px 360px at 50% -220px, color-mix(in srgb, var(--accent) 11%, transparent), transparent) no-repeat, var(--bg); color: var(--ink); font: 15px/1.6 var(--font); -webkit-font-smoothing: antialiased; text-size-adjust: 100%; -webkit-text-size-adjust: 100%; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 22%, transparent) transparent; }
 body { max-width: 1120px; margin: 0 auto; padding: clamp(20px, 5vw, 44px) clamp(18px, 5vw, 44px) 56px; }
@@ -37,17 +57,16 @@ kbd { background: var(--card); border: 1px solid var(--line); border-bottom-widt
 hr { border: 0; height: 1px; background: var(--hair); margin: 2em 0; }
 blockquote { margin: 1.2em 0; padding: .1em 0 .1em 1em; border-left: 3px solid var(--tone); color: var(--muted); }
 ul, ol { margin: 0 0 1em; padding-left: 1.3em; }
-li + li { margin-top: .3em; }
+:where(ul:not([class]), ol:not([class])) > li + li { margin-top: .3em; }
 li::marker { color: var(--muted); }
 :is(ul, ol):is(.grid, .row) { list-style: none; padding: 0; }
-:is(.grid, .row) > li + li { margin-top: 0; }
 dl { display: grid; grid-template-columns: minmax(0, max-content) 1fr; gap: .45em 1.25em; margin: 0 0 1em; }
 dd { margin: 0; }
 img, svg, video, canvas { max-width: 100%; }
 img, video { height: auto; border-radius: var(--radius); }
 figure { margin: 1.5em 0; }
 figcaption { font-size: .85em; margin-top: .5em; }
-section + section { margin-top: 2.25em; }
+${FLOW} > section + section { margin-top: 2.25em; }
 table { width: 100%; border-collapse: separate; border-spacing: 0; margin: 0 0 1.25em; font-size: .93rem; font-variant-numeric: tabular-nums; background: var(--card); border: 1px solid var(--hair); border-radius: calc(var(--radius) + 2px); box-shadow: var(--shadow); overflow: hidden; }
 caption { caption-side: top; text-align: left; font-weight: 650; padding-bottom: .6em; }
 th, td { padding: .65em .9em; text-align: left; vertical-align: top; border-bottom: 1px solid var(--hair); }
@@ -56,7 +75,7 @@ tbody th { font-weight: 600; }
 :is(tbody, tfoot):last-child > tr:last-child > * { border-bottom: 0; }
 tbody tr { transition: background-color .12s; }
 tbody tr:hover { background: var(--soft); }
-:is(td, th):is(${TONED}) { background: color-mix(in srgb, var(--tone) 14%, transparent); }
+:is(td, th):is(${TONED}):not(.fill) { background: color-mix(in srgb, var(--tone) 14%, transparent); }
 details { background: var(--card); border: 1px solid var(--hair); border-radius: var(--radius); margin: 0 0 .6em; }
 summary { display: flex; align-items: center; gap: .6em; padding: .7em 1em; font-weight: 600; cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }
@@ -70,7 +89,7 @@ button:active { transform: translateY(1px); }
 button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 button.primary { color: var(--accent-ink); background: var(--accent); border-color: transparent; }
 button.primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--ink)); }
-button:is(${TONED}) { background: color-mix(in srgb, var(--tone) 15%, var(--card)); border-color: color-mix(in srgb, var(--tone) 45%, transparent); }
+button:is(${TONED}):not(.fill) { background: color-mix(in srgb, var(--tone) 15%, var(--card)); border-color: color-mix(in srgb, var(--tone) 45%, transparent); }
 :is(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file]), select, textarea) { min-height: 36px; padding: 6px 10px; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 :is(input, select, textarea):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -83,21 +102,31 @@ meter::-webkit-meter-bar { height: 8px; background: var(--soft); border: 0; bord
 meter::-webkit-meter-optimum-value, meter::-webkit-meter-suboptimum-value, meter::-webkit-meter-even-less-good-value { background: var(--tone); border-radius: 99px; }
 meter::-moz-meter-bar { background: var(--tone); }
 ::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
-.c1 { --tone: var(--c1); } .c2 { --tone: var(--c2); } .c3 { --tone: var(--c3); } .c4 { --tone: var(--c4); } .c5 { --tone: var(--c5); } .c6 { --tone: var(--c6); } .c7 { --tone: var(--c7); } .c8 { --tone: var(--c8); }
-.good { --tone: var(--good); } .warn { --tone: var(--warn); } .bad { --tone: var(--bad); }
+.c1 { --tone: var(--c1); --on-tone: var(--on-c1); } .c2 { --tone: var(--c2); --on-tone: var(--on-c2); } .c3 { --tone: var(--c3); --on-tone: var(--on-c3); } .c4 { --tone: var(--c4); --on-tone: var(--on-c4); }
+.c5 { --tone: var(--c5); --on-tone: var(--on-c5); } .c6 { --tone: var(--c6); --on-tone: var(--on-c6); } .c7 { --tone: var(--c7); --on-tone: var(--on-c7); } .c8 { --tone: var(--c8); --on-tone: var(--on-c8); }
+.good { --tone: var(--good); --on-tone: var(--on-good); } .warn { --tone: var(--warn); --on-tone: var(--on-warn); } .bad { --tone: var(--bad); --on-tone: var(--on-bad); }
 .card { background: var(--card); border: 1px solid var(--hair); border-radius: calc(var(--radius) + 4px); padding: 16px 18px; box-shadow: var(--shadow); }
 .card > :first-child { margin-top: 0; }
 .card > :last-child { margin-bottom: 0; }
-.card:is(${TONED}) { background: color-mix(in srgb, var(--tone) 10%, var(--card)); border-color: color-mix(in srgb, var(--tone) 30%, transparent); border-left: 3px solid var(--tone); }
+.card:is(${TONED}):not(.fill) { background: color-mix(in srgb, var(--tone) 10%, var(--card)); border-color: color-mix(in srgb, var(--tone) 30%, transparent); border-left: 3px solid var(--tone); }
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--min, 220px)), 1fr)); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-:where(body, main, article, section:not([class]), div:not([class])) > :is(.card, .grid, .row):not(:last-child) { margin-bottom: 14px; }
+${FLOW} > :is(.card, .grid, .row):not(:last-child) { margin-bottom: 14px; }
 .tag { display: inline-flex; align-items: center; gap: .45em; padding: .1em .65em; font-size: .8rem; font-weight: 550; line-height: 1.6; white-space: nowrap; color: var(--ink); background: color-mix(in srgb, var(--tone) 13%, transparent); border: 1px solid color-mix(in srgb, var(--tone) 26%, transparent); border-radius: 99px; }
 .tag::before { content: ""; flex: none; width: .5em; height: .5em; border-radius: 50%; background: var(--tone); }
+.fill { padding: 3px 8px; border-radius: min(var(--radius), 8px); background: var(--tone); color: var(--on-tone); font-size: .8125rem; font-weight: 550; line-height: 1.4; }
+.fill :is(a, small, .muted) { color: inherit; }
+.fill :is(small, .muted) { opacity: .8; }
+.fill li::marker { color: inherit; }
+${LABEL} { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+${LABEL} > * { overflow: hidden; text-overflow: ellipsis; }
+${LABEL}:hover { position: relative; z-index: 2; overflow: visible; width: max-content; min-width: 100%; box-shadow: 0 4px 14px rgb(0 0 0 / .22); }
+${PANEL} { padding: 14px 16px; border-radius: calc(var(--radius) + 4px); font-size: inherit; font-weight: inherit; line-height: inherit; }
+@media (max-width: 600px) { body { padding-inline: 14px; } .card { padding: 12px 14px; } }
 @media (max-width: 560px) { table { display: block; overflow-x: auto; } }
 `;
 
-const COLOR = /^#[\da-f]{3,8}$/i;
+const COLOR = /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i;
 const FONT = /^[\w\s",'-]{1,240}$/;
 const RADIUS = /^\d{1,2}(\.\d{1,3})?(px|rem)$/;
 const OPT_IN = /<(?:html|body)\b[^>]*?\sclass\s*=\s*(?:"[^"]*\bwink\b|'[^']*\bwink\b|wink\b)/i;
@@ -109,7 +138,9 @@ function theme(search: URLSearchParams): string {
   const vars: string[] = [];
   for (const name of Object.keys(PAGE_THEME)) {
     const value = search.get(name);
-    if (value && COLOR.test(value)) vars.push(`--${name}:${value}`);
+    if (!value || !COLOR.test(value)) continue;
+    vars.push(`--${name}:${value}`);
+    if (name === "good" || name === "warn" || name === "bad") vars.push(`--on-${name}:${onFill(value)}`);
   }
   const scheme = search.get("scheme");
   if (scheme === "light" || scheme === "dark") vars.push(`color-scheme:${scheme}`, scheme === "light" ? LIGHT : DARK);
