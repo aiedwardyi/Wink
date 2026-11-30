@@ -295,7 +295,8 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
       remember(budgets, budget, fx, KEPT);
       remember(fixes, threadId, fx, KEPT);
     }
-    void tries({ bot: botId, chat: threadId, runId, episode, status, errorCode: status === "blocked" ? timedOut ? "timeout" : "internal" : undefined, problems: whole ? shown.length : undefined, files: [file], repo: dirname(file) });
+    // A document cut at the cap was never checked past it: no reading, so a rerun can't count it fixed.
+    void tries({ bot: botId, chat: threadId, runId, episode, status, errorCode: status === "blocked" ? timedOut ? "timeout" : "internal" : undefined, problems: whole && !cut ? shown.length : undefined, files: [file], repo: dirname(file) });
     // A clean check stays quiet; a card already in the chat still takes the result.
     if (!run.messageId && whole && !cut && !shown.length && !fixed) {
       runs.delete(runId);

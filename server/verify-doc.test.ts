@@ -224,6 +224,15 @@ it("saves a recheck that could not read every part as no reading, never as fixed
   expect(second).toMatchObject({ episode: first.episode, try: 2, got: null, fixed: false, status: "completed" });
 });
 
+it("saves a check of a document cut at the cap as no reading, never as fixed", async () => {
+  const huge = Array.from({ length: 9_000 }, (_, i) => `${i + 1}번째 문단입니다. 오늘 회의에서 정한 내용을 차례로 적어 둡니다.`);
+  await writeFile(join(root, "script.md"), huge.join("\n"));
+  doc.schedule(start(["script.md"]));
+  await vi.waitFor(() => expect(tries()).toHaveLength(1), { timeout: 5_000 });
+  expect(cards().at(-1)?.doc?.cut).toBeGreaterThan(0);
+  expect(tries()[0]).toMatchObject({ try: 1, got: null, fixed: false, status: "completed" });
+});
+
 it("saves a quiet clean document check as a try, with no card", async () => {
   doc.schedule(start(["script.md"]));
   await vi.waitFor(() => expect(tries()).toHaveLength(1));
