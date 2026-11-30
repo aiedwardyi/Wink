@@ -427,7 +427,7 @@ it("deepens pale squares on a light skin instead of washing them out", async () 
 
 it.each([
   ["en", "Since Jun 2025", ["Most workers at once", "Best Day", "Total Replies"]],
-  ["ko", "2025년 6월부터", ["최대 동시 작업자", "최고의 날", "총 답변"]],
+  ["ko", "2025년 6월부터", ["최대 동시 작업자", "가장 활발한 날", "총 답변"]],
 ] as const)("keeps the first day on the total's hover in %s", async (locale, title, labels) => {
   persistPreference(locale);
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...activityOf(weeks(() => 2)), since: "2025-06-03", total: 24317, engines: [{ engine: "claudeAgent", count: 24317 }] }))));
