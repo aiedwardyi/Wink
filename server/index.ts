@@ -8508,6 +8508,15 @@ function guestRoomTurn(botId: string, threadId: string) {
   const hosted = store.groupByThread(threadId)?.hosted;
   return readOnlyRoomTurn(botId, threadId) || joinedGuestThreads.has(threadId) || Boolean(hosted && teammateAskTurn(hosted.roomId, threadId, botId));
 }
+/** The caller's live reply and its model's context window: web_read's read stop counts per reply. */
+function readerTurn(botId: string, threadId: string) {
+  const live = turnRegistry.current(threadId);
+  if (!live || live.botId !== botId) return undefined;
+  const selection = store.bot(botId)?.modelSelection;
+  const instance = selection ? registry.get(selection.instanceId) : undefined;
+  if (!selection || !instance) return { turnId: live.turnId };
+  return { turnId: live.turnId, contextWindow: contextWindowFor(instance.models, selection.model, instance.driverKind === "claudeAgent" ? reportedWindow(store.taskByThread(botId, threadId) ?? {}, selection.model) : null) };
+}
 const boardRoutes = createBoardRoutes({
   board,
   caller: (header) => commsCallers.resolve(header),
@@ -8585,7 +8594,7 @@ const webReader = createWebReader({
     return { botId: bot.id, name: bot.name, engine: ready ? instance?.driverKind ?? "" : "", busy: Boolean(bot.busy), hidden: Boolean(bot.hidden) };
   }),
 });
-const webRead = webReadRoute(webReader, (header) => commsCallers.resolve(header), guestRoomTurn);
+const webRead = webReadRoute(webReader, (header) => commsCallers.resolve(header), guestRoomTurn, Date.now, readerTurn);
 const paneWebRead = paneWebReadRoute(webReader, MAILBOX_SECRET, (scope) => paneOpen(terminalBridgeAccess, scope.bot, scope.pane));
 const verifySite = createVerifySite({
   store,
