@@ -163,9 +163,9 @@ export function visibleNotificationThread(
   );
 }
 
-/** A reply pulled from another PC is history, not a fresh answer. */
-export function autoSpeaks(frame: { imported?: boolean; message?: { role?: string; text?: string; summarized?: boolean } }): boolean {
-  return !frame.imported && Boolean(frame.message?.text?.trim() && isShownMessage(frame.message));
+/** A reply pulled from another PC is history, not a fresh answer; a stopped one was cut off on purpose. */
+export function autoSpeaks(frame: { imported?: boolean; message?: { role?: string; text?: string; summarized?: boolean; stopped?: boolean } }): boolean {
+  return !frame.imported && !frame.message?.stopped && Boolean(frame.message?.text?.trim() && isShownMessage(frame.message));
 }
 
 /** A conversation on an unfocused or hidden window is not being read, even
