@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Bot, FileText, Folder, Globe, History, Image as ImageIcon, Images, Map as MapIcon, MonitorCheck, Plus, TerminalSquare, X, type LucideIcon } from "lucide-react";
+import { Bot, CodeXml, FileText, Folder, Globe, History, Image as ImageIcon, Images, MonitorCheck, Plus, TerminalSquare, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
@@ -9,9 +9,10 @@ import { hapticTick, reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/
 import { moveTab, PANE_KEY, type PaneEntry, type PaneTool } from "@/lib/show-pane";
 import { LIFT_SCALE, LONG_PRESS_MS, LONG_PRESS_SLOP, soften } from "@/lib/use-touch-drag";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
+import { shortcutLabel } from "@/lib/shortcuts";
 
 export const FILE_ICON = { image: ImageIcon, pdf: FileText, page: Globe, text: FileText, folder: Folder };
-export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: MapIcon, timeline: History, terminal: TerminalSquare };
+export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: CodeXml, timeline: History, terminal: TerminalSquare };
 export const TOOL_LABEL = { workers: "show.workers", media: "show.media", check: "show.check", map: "show.map", timeline: "show.timeline", terminal: "terminal.title" } as const;
 const ROW = "flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink";
 const LIFT_SHADOW = "0 8px 24px rgb(0 0 0 / .35)";
@@ -276,7 +277,7 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
         const on = tab.key === active;
         return (
           <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className="show-pane-tab" onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
-            <button type="button" role="tab" aria-selected={on} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
+            <button type="button" role="tab" aria-selected={on} title={typeof tab.entry === "string" ? tab.name : undefined} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={13} aria-hidden className="shrink-0" />
               <span>{tab.name}</span>
             </button>

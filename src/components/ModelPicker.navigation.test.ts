@@ -371,7 +371,8 @@ describe("ModelPicker cross navigation", () => {
     mock.instances = [engine("grok", "grokAgent", ["grok-4.7"])];
     await mount({ instanceId: "grok", model: "grok-4.7", mode: "pinned" }, false, contained, selectedId);
     const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
-    expect(trigger.title.includes(" (Alt+M)")).toBe(enabled);
+    expect(trigger.dataset.tipKey).toBe(enabled ? "Alt+M" : undefined);
+    expect(trigger.title).not.toContain("Alt");
     expect(trigger.getAttribute("aria-keyshortcuts")).toBe(enabled ? "Alt+M" : null);
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM", altKey: true, bubbles: true })));
     expect(document.querySelector('[role="dialog"]') !== null).toBe(enabled);

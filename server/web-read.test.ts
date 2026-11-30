@@ -9,7 +9,7 @@ import { guardedLookup, POST_URLS, privateAddress, refusedTarget, type Hop, type
 import { challengeReason, htmlToText, pdfToText, TEXT_CAP } from "./web-read-text.ts";
 import { webRead } from "./drivers/web-read-tool.ts";
 
-type Fixture = { status?: number; type?: string; html?: string; body?: string | Buffer; location?: string; error?: Error; truncated?: boolean };
+type Fixture = { status?: number; type?: string; html?: string; body?: string | Buffer; location?: string; error?: Error; truncated?: boolean; headers?: Record<string, string> };
 type Routes = Record<string, Fixture>;
 
 const seen: Array<{ url: string; headers: Record<string, string>; body?: Buffer }> = [];
@@ -38,7 +38,7 @@ function fake(routes: Routes) {
     if (fixture.error) throw fixture.error;
     const hop: Hop = {
       status: fixture.status ?? 200,
-      headers: { "content-type": fixture.type ?? "text/html; charset=utf-8", ...(fixture.location ? { location: fixture.location } : {}) },
+      headers: { "content-type": fixture.type ?? "text/html; charset=utf-8", ...(fixture.location ? { location: fixture.location } : {}), ...fixture.headers },
       body: Buffer.isBuffer(fixture.body) ? fixture.body : Buffer.from(fixture.html ?? fixture.body ?? ""),
       truncated: fixture.truncated ?? false,
     };
@@ -68,7 +68,7 @@ type Case = { name: string; url: string; routes: Routes; status: "ok" | "blocked
 const CASES: Case[] = [
   { name: "news article", url: "https://news.example.com/2026/11/story", routes: { "https://news.example.com/2026/11/story": { html: page("Council votes", `${chrome}<article><h1>Council votes</h1>${paras(8, "News")}</article><footer>(c) paper</footer>`) } }, status: "ok", route: "fetch", text: /News paragraph 7/ },
   { name: "docs page", url: "https://docs.example.dev/guide/start", routes: { "https://docs.example.dev/guide/start": { html: page("Getting started", `${chrome}<main><h2>Install</h2>${paras(6, "Docs")}<pre>npm i thing</pre></main>`) } }, status: "ok", route: "fetch", text: /## Install/ },
-  { name: "GitHub repo", url: "https://github.com/acme/widget", routes: { "https://github.com/acme/widget": { html: page("acme/widget", `${chrome}<article class="markdown-body"><h1>widget</h1>${paras(5, "Readme")}</article>`) } }, status: "ok", route: "fetch", text: /Readme paragraph 4/ },
+  { name: "GitHub wiki page", url: "https://github.com/acme/widget/wiki", routes: { "https://github.com/acme/widget/wiki": { html: page("acme/widget", `${chrome}<article class="markdown-body"><h1>widget</h1>${paras(5, "Readme")}</article>`) } }, status: "ok", route: "fetch", text: /Readme paragraph 4/ },
   { name: "blog without article tag", url: "https://someblog.net/post/1", routes: { "https://someblog.net/post/1": { html: page("A post", `<div class="post">${paras(5, "Blog")}</div>`) } }, status: "ok", route: "fetch", text: /Blog paragraph 0/ },
   { name: "Wikipedia", url: "https://en.wikipedia.org/wiki/Tide", routes: { "https://en.wikipedia.org/wiki/Tide": { html: page("Tide - Wikipedia", `${chrome}<main id="content"><h1>Tide</h1>${paras(10, "Wiki")}<table><tr><td>a</td><td>b</td></tr></table></main>`) } }, status: "ok", route: "fetch", text: /Wiki paragraph 9/ },
   { name: "PDF link", url: "https://example.org/report.pdf", routes: { "https://example.org/report.pdf": { type: "application/pdf", body: pdf("Quarterly report: revenue grew twelve percent across all regions this year, led by exports.") } }, status: "ok", route: "fetch:pdf", text: /revenue grew twelve percent/ },
@@ -1219,5 +1219,197 @@ describe("web_read Hacker News", () => {
     expect(result).toMatchObject({ status: "ok", route: "fetch" });
     expect(result.tried[0]).toBe("step 1 HN API: HTTP 500");
     expect(requests).toEqual([...earlier, SEARCH_API, SEARCH_PAGE]);
+  });
+});
+
+describe("web_read GitHub", () => {
+  const API = "https://api.github.com/repos/acme/widget";
+  const json = (data: unknown, extra: Fixture = {}): Fixture => ({ type: "application/json; charset=utf-8", body: JSON.stringify(data), ...extra });
+  const notFound = json({ message: "Not Found" }, { status: 404 });
+  const REPO = { full_name: "acme/widget", description: "Tiny widgets for tidy apps", stargazers_count: 1234, language: "TypeScript", pushed_at: "2026-11-28T10:00:00Z", html_url: "https://github.com/acme/widget" };
+  const README = { encoding: "base64", content: Buffer.from("# widget\n\nInstall with npm i widget.\n").toString("base64") };
+  const RELEASE = { tag_name: "v2.1.0", name: "Widget 2.1", published_at: "2026-11-27T09:00:00Z", prerelease: false, body: "- Faster sprockets\r\n- Fix: gears no longer slip" };
+  const ISSUE = { number: 42, title: "Gears slip under load", state: "closed", user: { login: "sam" }, created_at: "2026-11-20T00:00:00Z", comments: 2, labels: [{ name: "bug" }], html_url: "https://github.com/acme/widget/pull/42", body: "Steps:\r\n1. Spin fast", pull_request: { merged_at: "2026-11-22T00:00:00Z" } };
+  const COMMENTS = [{ user: { login: "kim" }, created_at: "2026-11-21T00:00:00Z", body: "Repro on v2.0.\nNot on v1." }, { user: { login: "sam" }, created_at: "2026-11-22T00:00:00Z", body: "Fixed by tightening the gear." }];
+  const ghPage = { html: page("acme/widget", paras(4, "Repo")) };
+  const HEAD = "# acme/widget\nTiny widgets for tidy apps\n1,234 stars · TypeScript · last push 2026-11-28\nhttps://github.com/acme/widget";
+
+  it("reads a repo root as its facts, latest release and README from the public API", async () => {
+    const { transport, requests, robots } = fake({ [API]: json(REPO), [`${API}/readme`]: json(README), [`${API}/releases/latest`]: json(RELEASE) });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget");
+    expect(result).toMatchObject({ status: "ok", route: "github:repo" });
+    expect(requests).toEqual([API, `${API}/readme`, `${API}/releases/latest`]);
+    expect(robots).toEqual(["https://api.github.com/robots.txt"]);
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n${HEAD}\n\nLatest release:\n## Widget 2.1 (v2.1.0) · 2026-11-27\n- Faster sprockets\n- Fix: gears no longer slip\n\nREADME:\n# widget\n\nInstall with npm i widget.`);
+  });
+
+  it("a repo with no README or release still reads", async () => {
+    const { transport } = fake({ [API]: json(REPO), [`${API}/readme`]: notFound, [`${API}/releases/latest`]: notFound });
+    const result = await createWebReader({ transport }).read("https://www.github.com/acme/widget/");
+    expect(result).toMatchObject({ status: "ok", route: "github:repo" });
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n${HEAD}`);
+  });
+
+  it("reads a PR or issue as its title, state, body and comments", async () => {
+    const { transport, requests } = fake({ [`${API}/issues/42`]: json(ISSUE), [`${API}/issues/42/comments?per_page=100`]: json(COMMENTS) });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget/pull/42");
+    expect(result).toMatchObject({ status: "ok", route: "github:issue" });
+    expect(requests).toEqual([`${API}/issues/42`, `${API}/issues/42/comments?per_page=100`]);
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n# Gears slip under load (#42)\npull request · merged · by sam · 2026-11-20 · 2 comments\nLabels: bug\nhttps://github.com/acme/widget/pull/42\nSteps:\n1. Spin fast\n\nComments:\n- kim (2026-11-21): Repro on v2.0.\n  Not on v1.\n- sam (2026-11-22): Fixed by tightening the gear.`);
+  });
+
+  it("an issue with no comments costs one API read", async () => {
+    const issue = { ...ISSUE, comments: 0, state: "open", pull_request: undefined, html_url: "https://github.com/acme/widget/issues/42" };
+    const { transport, requests } = fake({ [`${API}/issues/42`]: json(issue) });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget/issues/42");
+    expect(result.text).toMatch(/\nissue · open · by sam · 2026-11-20 · 0 comments\n/);
+    expect(requests).toEqual([`${API}/issues/42`]);
+  });
+
+  it("reads a file page as the raw file", async () => {
+    const RAW = "https://raw.githubusercontent.com/acme/widget/main/src/gear.ts";
+    const { transport, requests, robots } = fake({ [RAW]: { type: "text/plain; charset=utf-8", body: "export const teeth = 12;\n" } });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget/blob/main/src/gear.ts");
+    expect(result).toMatchObject({ status: "ok", route: "github:file" });
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n# acme/widget: main/src/gear.ts\n\nexport const teeth = 12;\n`);
+    expect(requests).toEqual([RAW]);
+    expect(robots).toEqual(["https://raw.githubusercontent.com/robots.txt"]);
+  });
+
+  it("reads the releases page as the newest release notes", async () => {
+    const older = { tag_name: "v2.0.0", name: "", published_at: "2026-10-01T00:00:00Z", prerelease: true, body: "" };
+    const { transport, requests } = fake({ [`${API}/releases?per_page=5`]: json([RELEASE, older]) });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget/releases");
+    expect(result).toMatchObject({ status: "ok", route: "github:releases" });
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n# acme/widget releases\n\n## Widget 2.1 (v2.1.0) · 2026-11-27\n- Faster sprockets\n- Fix: gears no longer slip\n\n## v2.0.0 (v2.0.0) · 2026-10-01 · pre-release`);
+    expect(requests).toEqual([`${API}/releases?per_page=5`]);
+  });
+
+  it.each([
+    ["HTTP 404", notFound, /step 1 GitHub API: HTTP 404/],
+    ["HTTP 500", json({}, { status: 500 }), /step 1 GitHub API: HTTP 500/],
+    ["bad JSON", { type: "application/json", body: "{not json" }, /step 1 GitHub API: not JSON/],
+    ["wrong shape", json({ message: "Moved" }), /step 1 GitHub API: not a GitHub repo/],
+  ] as Array<[string, Fixture, RegExp]>)("an API %s falls back to the plain fetch of the GitHub page", async (_name, fixture, why) => {
+    const { transport, requests } = fake({ [API]: fixture, "https://github.com/acme/widget": ghPage });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget");
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toMatch(why);
+    expect(requests).toEqual([API, "https://github.com/acme/widget"]);
+  });
+
+  it("a binary or missing raw file falls back to the plain fetch", async () => {
+    const RAW = "https://raw.githubusercontent.com/acme/widget/main/logo.png";
+    const FILE = "https://github.com/acme/widget/blob/main/logo.png";
+    const { transport, requests } = fake({ [RAW]: { type: "image/png", body: Buffer.from([137, 80, 78, 71, 0, 0, 0, 13]) }, [FILE]: ghPage });
+    const result = await createWebReader({ transport }).read(FILE);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toBe("step 1 GitHub raw file: not a text file");
+    expect(requests).toEqual([RAW, FILE]);
+  });
+
+  it("once GitHub's hourly limit is used up, reads skip the API until it resets and the plain fetch still runs", async () => {
+    let at = Date.UTC(2026, 10, 30, 12);
+    const reset = String(Math.floor(at / 1000) + 30 * 60);
+    const GADGET = "https://api.github.com/repos/acme/gadget";
+    const { transport, requests } = fake({
+      [API]: json({ message: "API rate limit exceeded" }, { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset } }),
+      "https://github.com/acme/widget": ghPage,
+      "https://github.com/acme/gadget": ghPage,
+      [GADGET]: json({ ...REPO, full_name: "acme/gadget" }),
+      [`${GADGET}/readme`]: notFound,
+      [`${GADGET}/releases/latest`]: notFound,
+    });
+    const reader = createWebReader({ transport, now: () => at });
+    const first = await reader.read("https://github.com/acme/widget");
+    expect(first).toMatchObject({ status: "ok", route: "fetch" });
+    expect(first.tried[0]).toMatch(/GitHub's limit for reads without sign-in is used up, so Wink skips its API for 30 more min/);
+    expect(reader.gate.held("github.com")).toBeNull();
+    const second = await reader.read("https://github.com/acme/gadget");
+    expect(second).toMatchObject({ status: "ok", route: "fetch" });
+    expect(requests).toEqual([API, "https://github.com/acme/widget", "https://github.com/acme/gadget"]);
+    at += 31 * 60_000;
+    const third = await reader.read("https://github.com/acme/gadget?tab=readme-ov-file");
+    expect(third).toMatchObject({ status: "ok", route: "github:repo" });
+  });
+
+  it.each([
+    "https://github.com/acme/widget/wiki",
+    "https://github.com/acme/widget/tree/main/src",
+    "https://github.com/acme/widget/pull/42/files",
+    "https://github.com/orgs/acme",
+    "https://github.com/settings/profile",
+    "https://gist.github.com/acme/abc123",
+  ])("a GitHub page the API reads don't cover gets the plain fetch: %s", async (url) => {
+    const { transport, requests } = fake({ [url]: ghPage });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(requests).toEqual([url]);
+  });
+});
+
+describe("web_read arXiv", () => {
+  const HTML = "https://arxiv.org/html/2401.04088";
+  const ABS = "https://arxiv.org/abs/2401.04088";
+  const PDF = "https://arxiv.org/pdf/2401.04088";
+  const paper = { html: page("Mixtral of Experts", `<article><h1>Mixtral of Experts</h1><h6>Abstract</h6><p>We introduce Mixtral.</p><section><h2>2 Architectural details</h2>${paras(4, "Router")}</section></article>`) };
+  const absPage = { html: page("[2401.04088] Mixtral of Experts", `<blockquote>Abstract: ${paras(3, "Abstract")}</blockquote>`) };
+  const pdfFile = { type: "application/pdf", body: pdf("Mixtral of Experts. Each layer routes every token to two of eight experts chosen by a router network.") };
+  const missing = { status: 404, html: page("Not found", "<p>No HTML for this paper.</p>") };
+
+  it.each([
+    [ABS, HTML],
+    [PDF, HTML],
+    ["https://www.arxiv.org/pdf/2401.04088v2.pdf", "https://arxiv.org/html/2401.04088v2"],
+    ["https://arxiv.org/abs/hep-th/9901001v1", "https://arxiv.org/html/hep-th/9901001v1"],
+  ])("reads %s as the paper's HTML full text", async (url, html) => {
+    const { transport, requests } = fake({ [html]: paper });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result).toMatchObject({ status: "ok", route: "arxiv:html" });
+    expect(result.text).toMatch(/# Mixtral of Experts[\s\S]*We introduce Mixtral\.[\s\S]*## 2 Architectural details[\s\S]*Router paragraph 3/);
+    expect(result.tried).toEqual([expect.stringMatching(/^step 1 arXiv HTML: ok/)]);
+    expect(requests).toEqual([html]);
+  });
+
+  it("with no HTML version, an abstract link reads the abstract page and points to the PDF", async () => {
+    const { transport, requests } = fake({ [HTML]: missing, [ABS]: absPage });
+    const result = await createWebReader({ transport }).read(ABS);
+    expect(result).toMatchObject({ status: "ok", route: "arxiv:abstract" });
+    expect(result.text).toMatch(/Abstract paragraph 2[\s\S]*\[No HTML full text found\. The PDF: https:\/\/arxiv\.org\/pdf\/2401\.04088\]$/);
+    expect(result.tried[0]).toMatch(/^step 1 arXiv HTML: HTTP 404/);
+    expect(requests).toEqual([HTML, ABS]);
+  });
+
+  it("with no HTML version, a PDF link reads the PDF", async () => {
+    const { transport, requests } = fake({ [HTML]: missing, [PDF]: pdfFile });
+    const result = await createWebReader({ transport }).read(PDF);
+    expect(result).toMatchObject({ status: "ok", route: "arxiv:pdf" });
+    expect(result.text).toMatch(/two of eight experts chosen by a router/);
+    expect(requests).toEqual([HTML, PDF]);
+  });
+
+  it("with no HTML version and the abstract page down, an abstract link reads the PDF", async () => {
+    const { transport, requests } = fake({ [HTML]: missing, [ABS]: { status: 503, html: "<html><body>Busy</body></html>" }, [PDF]: pdfFile });
+    const result = await createWebReader({ transport }).read(ABS);
+    expect(result).toMatchObject({ status: "ok", route: "arxiv:pdf" });
+    expect(result.tried).toHaveLength(3);
+    expect(requests).toEqual([HTML, ABS, PDF]);
+  });
+
+  it("a paper that does not exist is a final answer after the three reads", async () => {
+    const { transport, requests } = fake({ [HTML]: missing, [ABS]: missing, [PDF]: missing });
+    const result = await createWebReader({ transport }).read(ABS);
+    expect(result).toMatchObject({ status: "blocked", text: "The page does not exist (HTTP 404)." });
+    expect(result.next).toBeUndefined();
+    expect(requests).toEqual([HTML, ABS, PDF]);
+  });
+
+  it("one paper read spends one unit of arxiv.org's budget, however many reads it takes", async () => {
+    const earlier = Array.from({ length: SITE_BUDGET - 1 }, (_, i) => `https://arxiv.org/list/cs.CL/page-${i}`);
+    const { transport, requests } = fake({ ...Object.fromEntries(earlier.map((url) => [url, absPage])), [HTML]: missing, [ABS]: { status: 503, html: "" }, [PDF]: pdfFile });
+    const reader = createWebReader({ transport });
+    for (const url of earlier) expect(await reader.read(url)).toMatchObject({ status: "ok", route: "fetch" });
+    expect(await reader.read(ABS)).toMatchObject({ status: "ok", route: "arxiv:pdf" });
+    expect(requests).toEqual([...earlier, HTML, ABS, PDF]);
   });
 });

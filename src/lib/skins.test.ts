@@ -216,14 +216,22 @@ describe("skins", () => {
     expect(SKIN_IDS).not.toContain("letelier");
   });
 
-  it("sets Precision in Space Grotesk with bubbles on both sides, wide, and no side line", () => {
-    expect(css.match(/\[data-skin="precision"\]\s*\{([^}]*)\}/)![1]).toMatch(/--font-sans:\s*"Space Grotesk"/);
+  it("sets Precision in Geist, apart from its Space Grotesk twin, with bubbles on both sides, wide, and no side line", () => {
+    // The override after the shared block changes the font and nothing else.
+    expect(css.match(/\[data-skin="precision"\]:not\(:lang\(ko\)\)\s*\{([^}]*)\}/)![1]).toMatch(/^\s*--font-sans:\s*var\(--font-geist\) "Inter"[^;]*;\s*$/);
+    expect(css.match(/\[data-skin="snow-night"\],\s*\[data-skin="precision"\]\s*\{([^}]*)\}/)![1]).toMatch(/--font-sans:\s*"Space Grotesk"/);
     expect(css).toMatch(/\[data-skin="precision"\]:lang\(ko\) \{\s*--font-sans: "Inter"/);
     const own = css.match(/@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{([\s\S]*?)\n\}/)![1];
     expect(own).toContain("max-width: min(54rem, 94%);");
     expect(own).toMatch(/\[data-orbit-message="bot"\] \[data-orbit-message-content\] \{\s*background: var\(--color-card\);/);
     expect(own).toMatch(/\[data-orbit-message="user"\] \[data-orbit-message-content\] \{\s*box-shadow: none;/);
     expect(css).toMatch(/@media \(max-width: 767px\) \{\s*@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{\s*\[data-orbit-message-body\] \{\s*max-width: 96%;/);
+  });
+
+  it("keeps Precision's periwinkle signal and its accent-filled limit bars", () => {
+    const signal = { "--color-accent": "#929fff", "--color-accent-border": "#a9b3ff", "--color-accent-text": "#b5bdff", "--color-focus": "#a9b3ff" };
+    for (const [name, value] of Object.entries(signal)) expect(cssToken("precision", name), name).toBe(value);
+    expect(css).not.toMatch(/\.usage-cells\.text-accent \{\s*color: var\(--color-ink-secondary\)/);
   });
 
   it("lets no skin undo the phone bot bubble width", () => {
@@ -1833,8 +1841,10 @@ describe("Lagoon and Snow scene themes", () => {
   });
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {
+    // Precision alone reads in Geist; Snow Night keeps Space Grotesk.
+    const own = '[data-skin="precision"]:not(:lang(ko)) {';
     for (const [twin, base] of [["snow", "wink-day"], ["snow-night", "precision"]] as const) {
-      const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`));
+      const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && selector.replace(/\/\*[\s\S]*?\*\//g, "").trim() !== own);
       expect(lists.length).toBeGreaterThan(2);
       for (const selector of lists) expect(selector, selector.trim()).toContain(`[data-skin="${twin}"]`);
       expect(tokensOf(twin)).toEqual(tokensOf(base));

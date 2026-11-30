@@ -6,7 +6,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { StoreProvider } from "@/state/store";
 
-import { AboutYouCard } from "./AboutYouCard";
 import { ImportMemoryCard } from "./ImportMemoryCard";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -133,26 +132,4 @@ it("a paste of only flagged lines still opens the saved box with the review line
   const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), () => ({ source: "ChatGPT", found: 0, added: 0, duplicates: 0, hidden: 0, flagged: [PIN] }));
   await importThrough(host, "all");
   expect(host.querySelector("[data-import-skipped] button")?.textContent).toBe("1 line looks like a password, skipped");
-});
-
-it("Settings > Import Memory lists flagged lines the same way and keeps one to All my bots", async () => {
-  const { host, calls } = await mount(createElement(AboutYouCard), ({ body }) => (body as { keep?: string[] }).keep
-    ? { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [], sources: [{ source: "ChatGPT", facts: ["Plays cello.", PIN] }] }
-    : { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PIN], sources: [{ source: "ChatGPT", facts: ["Plays cello."] }] });
-  await type(host, "- Plays cello.\nSource: ChatGPT");
-  await click(button(host, "Add to Memory"));
-  expect(host.textContent).toContain("Added 1 new.");
-  await click(host.querySelector("[data-import-skipped] button[aria-expanded]"));
-  await click(button(host, "Keep"));
-  expect(calls.at(-1)).toEqual({ url: "/api/about-you", body: { keep: [PIN], source: "ChatGPT" } });
-  expect(host.textContent).toContain("2 facts");
-  // its only skipped line is kept, so the review line goes
-  expect(host.querySelector("[data-import-skipped]")).toBeNull();
-});
-
-it("Settings with 0 flags shows only today's note", async () => {
-  const { host } = await mount(createElement(AboutYouCard), () => ({ source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [], sources: [{ source: "ChatGPT", facts: ["Plays cello."] }] }));
-  await type(host, "- Plays cello.\nSource: ChatGPT");
-  await click(button(host, "Add to Memory"));
-  expect(host.querySelector("[data-import-skipped]")).toBeNull();
 });

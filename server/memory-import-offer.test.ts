@@ -217,7 +217,7 @@ describe("import_memory saves through the Settings path", () => {
   it("saves the user's pasted message and reports what Settings reports", async () => {
     const result = await call({}, [typed("hi"), reply("offer"), typed(paste)]);
     expect(result).toEqual({ status: 200, text: expect.stringMatching(/^Import Memory says: Added 2 new\.\nTell the user this result\.\n/) });
-    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."] }]);
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."], date: "2026-11-19" }]);
     expect((await call({}, [typed(paste)])).text).toContain("Settings > Import Memory still works");
   });
 
@@ -245,7 +245,7 @@ describe("import_memory saves through the Settings path", () => {
     const steered = { ...typed("thanks, take your time"), steered: true } as Message;
     const quickAsk = { ...typed("what time is it?"), quick: { state: "asked" } } as Message;
     expect((await call({}, [typed("hi"), reply("offer"), typed(paste), steered, quickAsk])).text).toContain("Added 2 new.");
-    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."] }]);
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."], date: "2026-11-19" }]);
   });
 
   it("refuses a paste over 4 MB with the Settings message", async () => {

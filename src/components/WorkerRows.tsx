@@ -17,6 +17,7 @@ import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
 import { MENU_CLASS } from "./MessageMenu";
 import { trackScreen } from "@/lib/usage-stats";
+import { shortcutLabel } from "@/lib/shortcuts";
 
 // `ink` is the number on a count badge filled with `dot`. "" only where a .bg-x rule in styles.css already sets the color (it beats a text-x utility): bg-accent and bg-danger.
 export const WORKER_STATUS = {
@@ -179,7 +180,8 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
           <li key={shown.run.id}>
             <button
               type="button"
-              title={hotkey ? `${shown.run.nick} (Alt+${hotkey})` : undefined}
+              title={hotkey ? shown.run.nick : undefined}
+              data-tip-key={hotkey ? shortcutLabel("workerPane", hotkey) : undefined}
               onClick={() => {
                 onOpenTerminalPane(sessionId);
                 onClose();
@@ -202,7 +204,8 @@ function TerminalEntry({ onOpenTerminal, onClose, inset, hotkey }: { onOpenTermi
     <button
       type="button"
       data-worker-terminal=""
-      title={hotkey ? `${t("terminal.open")} (Alt+${hotkey})` : undefined}
+      title={hotkey ? t("terminal.open") : undefined}
+      data-tip-key={hotkey ? shortcutLabel("workerPane", hotkey) : undefined}
       onClick={() => {
         onOpenTerminal();
         onClose();
@@ -467,6 +470,7 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
         aria-haspopup="dialog"
         aria-label={t("workers.stripAria", counts)}
         title={t("workers.tooltip")}
+        data-tip-key={shortcutLabel("workers")}
         className={cn("relative flex shrink-0 items-center whitespace-nowrap", className)}
       >
         <span data-worker-chip-desktop className={cn("hidden items-center gap-1.5 rounded-md px-1.5 py-1 md:flex @max-4xl/chathead:!hidden", !className && "hover:bg-raised")}>

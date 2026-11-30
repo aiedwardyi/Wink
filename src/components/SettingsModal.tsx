@@ -50,21 +50,22 @@ import { ActivityCard } from "./ActivityCard";
 import { AboutYouCard } from "./AboutYouCard";
 import { RoomFilesFolderRow } from "./RoomFilesFolderRow";
 import { trackSetting } from "@/lib/usage-stats";
+import { SHORTCUTS, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
 
 const SECTIONS: Array<{
   id: AppSettingsSection;
   icon: typeof User;
-  shortcut?: string;
+  shortcut?: ShortcutId;
 }> = [
   { id: "account", icon: User },
   { id: "about-you", icon: Import },
   { id: "general", icon: Settings },
   { id: "connections", icon: KeyRound },
-  { id: "usage", icon: Coins, shortcut: "Alt+U" },
+  { id: "usage", icon: Coins, shortcut: "usage" },
   { id: "companion", icon: MonitorSmartphone },
-  { id: "themes", icon: Palette, shortcut: "Alt+T" },
+  { id: "themes", icon: Palette, shortcut: "themes" },
   { id: "team", icon: Users },
-  { id: "models-index", icon: ChartScatter, shortcut: "Alt+I" },
+  { id: "models-index", icon: ChartScatter, shortcut: "modelsIndex" },
   { id: "shortcuts", icon: Keyboard },
 ];
 
@@ -585,8 +586,10 @@ export function SettingsModal({
                 key={id}
                 onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: id })}
                 aria-current={section === id ? "page" : undefined}
-                aria-keyshortcuts={shortcut}
+                aria-keyshortcuts={shortcut && SHORTCUTS[shortcut].join("+")}
                 aria-label={t(SECTION_KEY[id])}
+                title={shortcut && t(SECTION_KEY[id])}
+                data-tip-key={shortcut && shortcutLabel(shortcut)}
                 className={cn(
                   "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] max-md:shrink-0",
                   section === id ? "bg-control text-ink" : "text-ink-secondary hover:bg-control/50 hover:text-ink",

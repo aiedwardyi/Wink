@@ -27,7 +27,7 @@ import "./VerifyWatch.css";
 import "./ShowPane.css";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
-const MapPane = lazy(() => import("./MapPane").then(module => ({ default: module.MapPane })));
+const CodePane = lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
 // Matches Segmented's fade: the open tab keeps clear of it.
 const TAB_FADE = 24;
 // Past this a text file is a log to open in an editor, not something to read in the pane.
@@ -199,7 +199,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {tab === "tools" && <PaneToolList rows={rows} onPick={open} />}
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
-      {keep.includes("map") && botId && <Suspense fallback={null}><MapPane key={botId} botId={botId} maximized={expanded} active={tab === "map" && !hidden && !closing} kept={hides("map")} /></Suspense>}
+      {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !hidden && !closing} kept={hides("map")} /></Suspense>}
       {keep.includes("timeline") && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
     </aside>

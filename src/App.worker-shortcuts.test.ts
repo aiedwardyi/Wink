@@ -87,11 +87,11 @@ it.each(["STALLED: no screen change for 2 min and no report.", "WAITING: this wo
     await f.press("Backquote", { ctrlKey: true });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     const rows = await f.list();
-    expect(rows.map((row) => row.title)).toEqual(["WORK-1 (Alt+1)", "WORK-2 (Alt+2)"]);
+    expect(rows.map((row) => [row.title, row.dataset.tipKey])).toEqual([["WORK-1", "Alt+1"], ["WORK-2", "Alt+2"]]);
     await act(async () => f.terminal()!.querySelector<HTMLButtonElement>("header [data-worker-strip]")!.click());
     for (const [index, row] of rows.entries()) {
       await f.press(`Digit${index + 1}`, { altKey: true });
-      await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain(row.title.split(" (")[0]));
+      await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain(row.title));
     }
   } finally { await f.unmount(); }
 });
@@ -119,7 +119,7 @@ it.each([[true, false], [false, false], [false, true]])("matches the mounted men
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     const rows = await f.list();
     expect(rows.map((row) => row.querySelector("span.truncate.font-medium")?.textContent)).toEqual(["WORK-2", "WORK-1"]);
-    if (!phone) expect(rows.map((row) => row.title)).toEqual(["WORK-2 (Alt+1)", "WORK-1 (Alt+2)"]);
+    if (!phone) expect(rows.map((row) => [row.title, row.dataset.tipKey])).toEqual([["WORK-2", "Alt+1"], ["WORK-1", "Alt+2"]]);
     await act(async () => {
       f.panes[1].changedAt = 41_000;
       window.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit1", altKey: true, bubbles: true, cancelable: true }));
@@ -134,7 +134,7 @@ it("keeps the remembered worker after opening Main and switching away and back",
     await f.press("Backquote", { ctrlKey: true });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     const rows = await f.list();
-    await act(async () => rows.find((row) => row.title.startsWith("WORK-2 "))!.click());
+    await act(async () => rows.find((row) => row.title === "WORK-2")!.click());
     expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2");
     await f.press("Digit2", { ctrlKey: true });
     await f.press("Digit1", { ctrlKey: true });

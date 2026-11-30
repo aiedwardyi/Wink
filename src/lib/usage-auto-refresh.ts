@@ -4,6 +4,7 @@ import { usageIdentity } from "../../shared/usage-identity";
 import type { UsageBoard } from "@/lib/usage-board";
 import { api, useStore, type InstanceInfo } from "@/state/store";
 import { localUsageObservation } from "@/state/usage-instances";
+import { shortcutCode } from "@/lib/shortcuts";
 
 const MANUAL_DRIVERS = ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"];
 
@@ -106,7 +107,7 @@ export function useRefreshKey(refresh: (() => void) | null) {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-        || event.code !== "KeyR" || !latest.current) return;
+        || event.code !== shortcutCode("usageRefresh") || !latest.current) return;
       event.preventDefault();
       latest.current();
     };

@@ -402,14 +402,25 @@ const probe = async (read: () => void) => {
 it("has no Check tab without a check", async () => {
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
 });
 
-it("renders the Map tab in Korean with the surrounding labels", async () => {
+it("opens the Code pane in Map's old slot", async () => {
+  const live = vi.fn(function () { return { close() {} }; });
+  vi.stubGlobal("EventSource", live);
+  await act(async () => showMap("t1"));
+  await render({ map: true, source, botId: "b1", hidden: false });
+  await until(() => host.querySelector(".code-pane") !== null);
+  expect(host.querySelector(".code-pane")?.textContent).toBe("Loading changes");
+  expect(selected()).toBe("Code");
+  expect(live).toHaveBeenCalledWith("/api/bots/b1/map/live");
+});
+
+it("renders the Code tab in Korean with the surrounding labels", async () => {
   await act(async () => applyLocale("ko"));
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "미디어", "맵", "타임라인"]);
+  expect(tabs()).toEqual(["a.png", "미디어", "코드", "타임라인"]);
 });
 
 it("the checker opens on Check, and Show keeps its file", async () => {
@@ -422,7 +433,7 @@ it("the checker opens on Check, and Show keeps its file", async () => {
   await probe(() => { check = useCheckThread(); });
   expect(check).toBe("t1");
   await render({ item: shown, watch: { card, threadId: "t1", live: false }, check: true, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
   expect(selected()).toBe("Check");
   const aside = host.querySelector("aside")!;
   expect(aside.dataset.tab).toBe("check");
@@ -460,7 +471,7 @@ it("the Check tab opens the chat's finished check", async () => {
   const done = { ...card, live: undefined, replay: ["run-0"] };
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), card: done, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
   await act(async () => tab("Check").click());
   let watching: unknown = null;
   await probe(() => { watching = useVerifyWatch(); });
@@ -546,9 +557,9 @@ it("a phone gets the Check tab for a running doc check, not a running site check
   const running = { ...card, status: "running" as const, live: true as const, replay: [] };
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), card: running, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
   await render({ item: item("C:\\w\\a.png", "image"), card: { ...running, doc: { pages: 2, lines: 40, chunks: [0, 2] } }, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
 });
 
 it.each([["en", "Save a copy"], ["ko", "사본 저장"]] as const)("saves the shown file through the desktop dialog in %s", async (locale, label) => {

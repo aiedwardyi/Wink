@@ -98,7 +98,7 @@ function header(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function mediaType(filePath: string): (typeof MEDIA)[MediaExt] | null {
+export function mediaType(filePath: string): (typeof MEDIA)[MediaExt] | null {
   const name = basename(filePath);
   const dot = name.lastIndexOf(".");
   if (dot <= 0) return null;
