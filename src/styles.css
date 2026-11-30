@@ -2530,7 +2530,7 @@ html:lang(ko) {
 }
 
 /* Precision reads in the roomier Geist; Snow Night keeps Space Grotesk. */
-[data-skin="precision"] {
+[data-skin="precision"]:not(:lang(ko)) {
   --font-sans: var(--font-geist) "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
     "Malgun Gothic", system-ui, sans-serif;
 }

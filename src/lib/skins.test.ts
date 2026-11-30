@@ -217,9 +217,8 @@ describe("skins", () => {
   });
 
   it("sets Precision in Geist, apart from its Space Grotesk twin, with bubbles on both sides, wide, and no side line", () => {
-    const blocks = [...css.matchAll(/(?:^|\n)\[data-skin="precision"\]\s*\{([^}]*)\}/g)].map((m) => m[1]!);
     // The override after the shared block changes the font and nothing else.
-    expect(blocks.at(-1)).toMatch(/^\s*--font-sans:\s*var\(--font-geist\) "Inter"[^;]*;\s*$/);
+    expect(css.match(/\[data-skin="precision"\]:not\(:lang\(ko\)\)\s*\{([^}]*)\}/)![1]).toMatch(/^\s*--font-sans:\s*var\(--font-geist\) "Inter"[^;]*;\s*$/);
     expect(css.match(/\[data-skin="snow-night"\],\s*\[data-skin="precision"\]\s*\{([^}]*)\}/)![1]).toMatch(/--font-sans:\s*"Space Grotesk"/);
     expect(css).toMatch(/\[data-skin="precision"\]:lang\(ko\) \{\s*--font-sans: "Inter"/);
     const own = css.match(/@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{([\s\S]*?)\n\}/)![1];
@@ -1843,7 +1842,7 @@ describe("Lagoon and Snow scene themes", () => {
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {
     // Precision alone reads in Geist; Snow Night keeps Space Grotesk.
-    const own = '[data-skin="precision"] {';
+    const own = '[data-skin="precision"]:not(:lang(ko)) {';
     for (const [twin, base] of [["snow", "wink-day"], ["snow-night", "precision"]] as const) {
       const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && selector.replace(/\/\*[\s\S]*?\*\//g, "").trim() !== own);
       expect(lists.length).toBeGreaterThan(2);
