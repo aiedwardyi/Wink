@@ -571,10 +571,13 @@ describe("linked files", () => {
       expect(text).toContain("table { width: 100%;");
       expect(text.endsWith(body.slice("<!doctype html>".length))).toBe(true);
       expect(res.headers.get("content-length")).toBe(String(Buffer.byteLength(text)));
+      expect(res.headers.get("x-page-kit")).toBe("1");
       expect(res.headers.get("content-security-policy")).toMatch(/^sandbox allow-scripts;/);
       const probe = await fetch(page.url, { headers: { Range: "bytes=0-0" } });
       expect([probe.status, await probe.text()]).toEqual([206, "<"]);
-      expect(await (await open("plain.html")).text()).toBe("<!doctype html><html><body><p>plain</p></body></html>");
+      const plain = await open("plain.html");
+      expect(plain.headers.get("x-page-kit")).toBeNull();
+      expect(await plain.text()).toBe("<!doctype html><html><body><p>plain</p></body></html>");
     } finally {
       await server.close();
     }

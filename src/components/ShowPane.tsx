@@ -236,6 +236,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
   const [pageSrc, setPageSrc] = useState<string>();
+  const [kit, setKit] = useState(false);
   const [text, setText] = useState<string>();
   const skin = useSkin();
 
@@ -267,12 +268,17 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         if (!alive) return;
         const theme = pageTheme(getComputedStyle(document.documentElement));
         if (!res.ok && res.status !== 416) setFailed(true);
-        else setPageSrc(theme ? `${res.url}?${theme}` : res.url);
+        else {
+          setKit(res.headers.has("x-page-kit"));
+          setPageSrc(theme ? `${res.url}?${theme}` : res.url);
+        }
       }, () => { if (alive) setFailed(true); });
     return () => { alive = false; };
   }, [item.kind, src, loads, skin]);
 
-  const open = () => openOutside(src, item.src ? undefined : item.path);
+  // Only a kit page differs from its file, so only it needs the fresh grant.
+  const kitSrc = kit ? pageSrc : undefined;
+  const open = () => openOutside(src, item.src ? undefined : item.path, kitSrc);
   const reload = () => { setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
 
   return (
@@ -281,7 +287,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         <Icon size={14} aria-hidden="true" className="show-frame-icon" />
         <span className="show-frame-name" title={item.path}>{name}</span>
         {item.kind === "page" && <button type="button" className="verify-watch-icon" onClick={reload} aria-label={t("show.reload")} title={t("show.reload")}><RefreshCw size={14} /></button>}
-        <button type="button" className="verify-watch-icon" onClick={() => saveFile(src, name, item.src ? undefined : item.path)} aria-label={t("show.save")} title={t("show.save")}><Download size={14} /></button>
+        <button type="button" className="verify-watch-icon" onClick={() => saveFile(src, name, item.src ? undefined : item.path, kitSrc)} aria-label={t("show.save")} title={t("show.save")}><Download size={14} /></button>
         <button type="button" className="verify-watch-icon" onClick={open} aria-label={t("show.open")} title={t("show.open")}><ExternalLink size={14} /></button>
       </div>
       <div className="show-stage" data-ready={ready || undefined}>
