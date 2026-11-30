@@ -332,9 +332,11 @@ export function secretValue(text: string): boolean {
 
 const STOP_WORDS = new Set(["the", "and", "but", "for", "with", "are", "was", "that", "this", "you", "your", "can", "can't", "cant", "don't", "dont", "just", "have", "has", "not", "i'm", "it's", "its", "really"]);
 
+const NEGATIONS = new Set(["not", "can't", "cant", "don't", "dont"]);
+
 function quoteWords(quote: string): string[] {
   return (quote.toLowerCase().match(/[a-z0-9']+/g) ?? []).filter(
-    (word) => (word.length >= 3 || /\d/.test(word)) && !STOP_WORDS.has(word),
+    (word) => NEGATIONS.has(word) || ((word.length >= 3 || /\d/.test(word)) && !STOP_WORDS.has(word)),
   );
 }
 
@@ -639,10 +641,15 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
     if (decided.has(squash(said))) return null;
     const target = replaceable(replaces, lines, claims) && !inSection(replaces) ? replaces : undefined;
     const noted = (target ? lines.filter((note) => !sameLine(note, target)) : [...lines, ...archived.split("\n")]).map(words);
-    const quoted = quoteWords(said);
-    if (quoted.length && noted.some((note) => quoted.every((word) => note.includes(word)))) return null;
+    const quoted = [...quoteWords(said), ...quoteWords(line)];
     const known = words(line).join(" ") || squash(line);
-    if (seen.has(known) || noted.some((note) => ` ${note.join(" ")} `.includes(` ${known} `))) return null;
+    if (seen.has(known)) return null;
+    const dropped = quoted.length && noted.some((note) => quoted.every((word) => note.includes(word))) ? "dup-quote"
+      : noted.some((note) => ` ${note.join(" ")} `.replace(/ noted \d{4} \d{2} \d{2} $/, " ") === ` ${known} `) ? "dup-line" : undefined;
+    if (dropped) {
+      console.info(`[memory-pass] ${JSON.stringify({ result: "dropped", reason: dropped })}`);
+      return null;
+    }
     seen.add(known);
     const note: HeldNote = { line, quote: said };
     if (target) note.replaces = target;

@@ -1432,7 +1432,7 @@ describe("memory pass", () => {
 
   it.each([
     ["the same note", "# Memory\n- note\n- Works at Acme (noted 2026-10-15)\n"],
-    ["the note in other words", "# Memory\n- note\n- User's job is at Acme\n"],
+    ["the note in other words", "# Memory\n- note\n- User's job: works at Acme\n"],
     ["the same note, then a newer value", "# Memory\n- note\n- Works at Acme (noted 2026-10-15)\n- Works at Globex (noted 2026-10-15)\n"],
   ])("checks a held note against MEMORY.md after a restart once room is made with %s in it", async (_kind, room) => {
     writeMemoryFile("bot-t1", `# Memory\n${"- note\n".repeat(198)}`);
@@ -1454,7 +1454,7 @@ describe("memory pass", () => {
 
   it.each(["retry", "restart"])("lands a held correction on the quote it was accepted on, never one turned away, after a %s", async (how) => {
     const old = "- Builds oak kayaks (noted 2026-10-01)";
-    writeMemoryFile("bot-t1", `# Memory\n- Plans cedar shelves\n${old}\n${"- note\n".repeat(196)}`);
+    writeMemoryFile("bot-t1", `# Memory\n- Kayaks: builds cedar ones\n${old}\n${"- note\n".repeat(196)}`);
     const path = join(workspaceDir("bot-t1"), "MEMORY.md");
     const write = atomic.writeFileAtomic;
     let failed = false;
@@ -2464,7 +2464,7 @@ describe("memory pass filters", () => {
   it("dedupes against MEMORY.md and within the batch", () => {
     const text = "i can't read korean. i'm 38";
     const notes = "# Memory\n- Can't read Korean; translate for a parent\n";
-    expect(acceptFacts([{ fact: "Unable to read Korean", quote: "i can't read korean" }], text, notes)).toEqual([]);
+    expect(acceptFacts([{ fact: "Can't read Korean", quote: "i can't read korean" }], text, notes)).toEqual([]);
     expect(acceptFacts([{ fact: "38", quote: "i'm 38" }, { fact: "38", quote: "38" }], text, notes)).toEqual([{ line: "38" }]);
   });
 
@@ -2479,7 +2479,27 @@ describe("memory pass filters", () => {
     const old = "- Turns 38 next week (noted 2026-10-01)";
     const fact = { fact: "38 years old", quote: "I'm 38", replaces: old };
     expect(acceptFacts([fact], "I'm 38", `# Memory\n${old}\n`)).toEqual([{ line: "38 years old", replaces: old }]);
-    expect(acceptFacts([fact], "I'm 38", `# Memory\n${old}\n- Has 38 plants (noted 2026-10-02)\n`)).toEqual([]);
+    expect(acceptFacts([fact], "I'm 38", `# Memory\n${old}\n- Has 38 plants (noted 2026-10-02)\n`)).toEqual([{ line: "38 years old", replaces: old }]);
+  });
+
+  it.each([
+    ["a run inside another person's line", "Lives in Busan", "I moved to Busan last month", "- Sister lives in Busan"],
+    ["a quote whose words sit in a plan", "No longer smokes", "i quit smoking", "- Wants to quit smoking by June"],
+    ["a negation", "Can't drink coffee", "i can't drink coffee", "- Can drink coffee late"],
+    ["a negation of a bare word", "Doesn't smoke", "I don't smoke", "- Smokes"],
+  ])("keeps a new fact against %s", (_case, fact, quote, line) => {
+    expect(acceptFacts([{ fact, quote }], quote, `# Memory\n${line}\n`)).toEqual([{ line: fact }]);
+  });
+
+  it("logs why a repeat is dropped", () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const moved = "I moved to Busan last month";
+    expect(acceptFacts([{ fact: "Lives in Busan", quote: moved }], moved, "# Memory\n- Lives in Busan (noted 2026-10-01)\n")).toEqual([]);
+    expect(acceptFacts([{ fact: "Quit smoking", quote: "i quit smoking" }], "i quit smoking", "# Memory\n- Quit smoking (noted 2026-10-01)\n")).toEqual([]);
+    expect(info.mock.calls.map(([line]) => String(line))).toEqual([
+      '[memory-pass] {"result":"dropped","reason":"dup-line"}',
+      '[memory-pass] {"result":"dropped","reason":"dup-quote"}',
+    ]);
   });
 
   it.each([
