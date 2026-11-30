@@ -72,7 +72,7 @@ function Diff({ file, url, cacheKey }: { file: MapFile; url: string; cacheKey: s
   const { t } = useI18n();
   const [got, setGot] = useState<{ key: string; diff?: MapDiff; failed?: boolean }>(() => ({ key: cacheKey, diff: diffs.get(cacheKey) }));
   const [tries, setTries] = useState(0);
-  const now = got.key === cacheKey ? got : { key: cacheKey, diff: diffs.get(cacheKey) };
+  const now = got.key === cacheKey ? got : { key: cacheKey, diff: diffs.get(cacheKey) ?? got.diff };
   const source = useMapTokens(file.path, now.diff);
   useEffect(() => {
     if (file.binary || diffs.has(cacheKey)) return;

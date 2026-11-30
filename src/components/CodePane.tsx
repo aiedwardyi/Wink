@@ -183,7 +183,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const listed: StreamFile[] = shown.map(file => ({
     file,
     url: `${base}/file?${new URLSearchParams({ worker: helper.id, path: file.path, ...sha && { sha } })}`,
-    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, helper.path === file.path ? helper.editedAt : ""]].join("\0"),
+    cacheKey: [base, helper.id, file.path, ...sha ? [sha] : [file.added, file.removed, helper.editedAt]].join("\0"),
     also: clashes.find(clash => clash.path === file.path)?.ids.filter(id => id !== helper.id).map(id => nick.get(id)).join(", "),
   }));
   const note = !helper.git ? t("code.notGit")

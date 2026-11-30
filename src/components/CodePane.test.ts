@@ -156,3 +156,33 @@ it("opens a text file with no text ending as a file tab, and still downloads a b
   expect(paneTabs("t1").map(tab => typeof tab === "string" ? tab : tab.path)).not.toContain("tool.bin");
   expect(saved.map(link => link.getAttribute("href"))).toEqual(["/api/bots/bot/map/raw?worker=a&path=tool.bin"]);
 });
+
+it("re-reads every file after a helper edit and keeps the last diff up while it loads", async () => {
+  const disk: Record<string, string> = { "a.ts": "A-v1", "b.ts": "B-v1" };
+  const gate: Array<() => void> = [];
+  let hold = false;
+  vi.mocked(fetch).mockImplementation((async (url: string) => {
+    const u = new URL(String(url), "http://x");
+    if (u.pathname.endsWith("/flow")) return Response.json(null);
+    if (!u.pathname.endsWith("/file")) return Response.json({});
+    const text = disk[u.searchParams.get("path")!];
+    if (hold) await new Promise<void>(go => gate.push(go));
+    return Response.json({ lines: [{ kind: "add", text, line: 1 }] });
+  }) as typeof fetch);
+  const at = (path: string, editedAt: number): MapWorker[] => [{ id: "a", nick: "ALPHA", git: true, editedAt, path, files: [{ path: "a.ts", added: 1, removed: 0 }, { path: "b.ts", added: 1, removed: 0 }] }];
+  const text = (path: string) => host.querySelector(`.code-stream-file[data-path="${path}"] .code-diff`)?.textContent;
+  await act(async () => root.render(createElement(CodePane, { botId: "edits", threadId: "t1" })));
+  await emit(at("b.ts", 1));
+  expect(text("a.ts")).toContain("A-v1");
+  disk["a.ts"] = "A-v2";
+  await emit(at("a.ts", 2));
+  expect(text("a.ts")).toContain("A-v2");
+  disk["b.ts"] = "B-v2";
+  hold = true;
+  await emit(at("b.ts", 3));
+  expect(text("a.ts")).toContain("A-v2");
+  hold = false;
+  while (gate.length) { gate.shift()!(); await settle(); }
+  expect(text("a.ts")).toContain("A-v2");
+  expect(text("b.ts")).toContain("B-v2");
+});
