@@ -307,7 +307,7 @@ it.each(["grokAgent", "museAgent", "antigravityAgent"])("signs %s out on one cli
     await act(async () => button.click());
     expect(fetch).toHaveBeenCalledTimes(1);
     await act(async () => finish());
-    expect(host.querySelector("button")?.textContent).toBe("Sign In");
+    expect([...host.querySelectorAll("button")].at(-1)?.textContent).toBe("Sign In");
     expect(onUpdated).toHaveBeenCalledExactlyOnceWith(signedOut);
     expect(host.querySelector('[role="alert"]')).toBeNull();
   } finally {
@@ -328,7 +328,7 @@ it.each(["grokAgent", "museAgent", "antigravityAgent"])("flips %s to Sign In onc
   try {
     await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { instance: connected }))));
     await act(async () => host.querySelector("button")!.click());
-    const button = host.querySelector("button")!;
+    const button = [...host.querySelectorAll("button")].at(-1)!;
     expect(button.textContent).toBe("Sign In");
     expect(button.disabled).toBe(false);
     expect(host.textContent).not.toContain("ed@example.com");
@@ -370,7 +370,10 @@ it("shows the Gemini account once its browser sign-in finishes, with no reopen",
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { instance: signedOut }))));
-    await act(async () => host.querySelector("button")!.click());
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Add key", "Sign In"]);
+    await act(async () => buttons[1]!.click());
+    expect(fetch.mock.calls.some(([url]) => String(url).includes("/api/config"))).toBe(false);
     expect(host.textContent).toContain("Sign in with your browser");
     row = { ...signedOut, snapshot: { state: "available", authenticated: true, account: "ed@example.com" } };
     await act(async () => vi.advanceTimersByTime(2000));
@@ -380,6 +383,30 @@ it("shows the Gemini account once its browser sign-in finishes, with no reopen",
     await act(async () => root.unmount());
     fetch.mockRestore();
     vi.useRealTimers();
+  }
+});
+
+it("moves a Gemini key user back to the Google login before Sign In starts", async () => {
+  const signedOut = instance({ instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", install: { login: { args: ["login"] }, logout: ["logout"] },
+    snapshot: { state: "available", authenticated: false } });
+  const calls: string[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    calls.push(`${init?.method ?? "GET"} ${String(url)} ${init?.body ?? ""}`);
+    return init?.method === "PUT" ? Response.json({ gemini: { configured: false, chatAuth: "login" } })
+      : init?.method === "POST" ? Response.json({ url: "https://accounts.google.com/o/oauth2/auth" }) : Response.json({ instances: [signedOut] });
+  });
+  dispatch.mockClear();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { instance: signedOut, keyMode: true }))));
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Sign In")!.click());
+    expect(calls[0]).toBe(`PUT /api/config ${JSON.stringify({ gemini: { chatAuth: "login" } })}`);
+    expect(calls[1]).toMatch(/^POST \/api\/instances\/antigravity\/sign-in/);
+    expect(dispatch).toHaveBeenCalledWith({ type: "configStatus", config: { gemini: { configured: false, chatAuth: "login" } } });
+  } finally {
+    await act(async () => root.unmount());
+    fetch.mockRestore();
   }
 });
 

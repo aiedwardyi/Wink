@@ -23,6 +23,7 @@ import { Store } from "../store.ts";
 import { summaryInstance } from "../summary-instance.ts";
 import { AGENTS_IDENTITY, expectAgentsBudget, listAgentsTools } from "../testing/agents-tools.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { GEMINI_KEY_REJECTED } from "../gemini-key-mode.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import { ProviderRegistry } from "../harness/registry.ts";
 import {
@@ -3818,6 +3819,26 @@ describe("Antigravity on a Gemini API key", () => {
       await keyed.dispose();
       await login.dispose();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("asks for a new key once Google refuses the saved one, and reads signed out", async () => {
+    ensureDirs();
+    process.env.FAKE_AGY_RESULT_ERROR = "INVALID_ARGUMENT (code 400): API key not valid. Please pass a valid API key.";
+    const keyed = await create("agy-refused", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      expect((await keyed.snapshot()).authenticated).toBe(true);
+      await keyed.adapter.sendTurn({ threadId: "t-refused", text: "hi" });
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([
+        expect.objectContaining({ message: GEMINI_KEY_REJECTED, signIn: true }),
+      ]);
+      expect((await keyed.snapshot({ refresh: true })).authenticated).toBe(false);
+    } finally {
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await keyed.dispose();
     }
   });
 

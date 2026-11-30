@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { api, useOptionalStoreDispatch, useStore, type InstanceInfo } from "@/state/store";
+import { api, useOptionalStoreDispatch, useStore, type ConfigStatus, type InstanceInfo } from "@/state/store";
 import { EngineMark } from "./EngineMark";
 import { AccountConnections, AccountHead, ConnectionRow, SignInRow } from "./AccountConnections";
 import { ROW_BUTTON } from "./SettingsPrimitives";
@@ -57,6 +57,18 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }:
     finally { setBusy(false); }
   };
   const canSignOut = Boolean(current.install?.logout) && !keyMode;
+  // Sign In moves Gemini chat off the key and back onto the Google login
+  const toLogin = async () => {
+    setError(false);
+    try {
+      const config: ConfigStatus = await api("/api/config", { method: "PUT", body: JSON.stringify({ gemini: { chatAuth: "login" } }) });
+      dispatch?.({ type: "configStatus", config });
+      return true;
+    } catch {
+      setError(true);
+      return false;
+    }
+  };
   const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install) : null;
   const install = async () => {
     if (!installCommand || busy) return;
@@ -101,12 +113,13 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }:
         {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
       </> : (
         <>
-          <SignInRow instance={current} mark={mark} name={name} onUpdated={(next) => {
+          <SignInRow instance={current} mark={mark} name={name} beforeSignIn={keyMode ? toLogin : undefined} onUpdated={(next) => {
             setCurrent(next);
             if (next.snapshot.authenticated === true) onConnected?.();
           }} extra={gemini && <button type="button" data-add-key="" aria-expanded={addingKey} onClick={() => setAddingKey(!addingKey)}
             className={cn(ROW_BUTTON, "text-ink")}>{t("connections.addKey")}</button>} />
           {gemini && <Fold open={addingKey}><GeminiKeyEntry className="pb-2 pl-6 pt-1" /></Fold>}
+          {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
         </>
       )}
     </div>

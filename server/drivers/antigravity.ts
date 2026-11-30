@@ -56,7 +56,7 @@ import { systemLedger } from "./system-ledger.ts";
 import { ANTIGRAVITY_KEYRING, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, signedOutMarkFile } from "./antigravity-auth.ts";
 import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
 import { unrestated } from "../turn-reply.ts";
-import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_SETTINGS } from "../gemini-key-mode.ts";
+import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 
@@ -700,6 +700,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const { instanceId, config } = input;
     // Per call, so agy installed after Wink started is on PATH without a restart.
     const keyMode = config.auth === "key";
+    // a new key is a new instance, so a refusal holds only for the key it was about
+    let keyRefused = false;
     const env = () => antigravityEnvironment(input.environment, keyMode);
     sweepAntigravityMcpLeftover(env());
     const credentials = () => credentialStore(env());
@@ -1358,7 +1360,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             }
             if (ordinary && payload.status === "SUCCESS" && realResponse && !interrupted) next = conversation;
             if (agyResultError && !recoveredTransient) {
-              if (isAgyAccountError(agyError)) {
+              if (keyMode && !AGY_MODEL_DENIED.test(agyError) && (isGeminiKeyRefusal(agyError) || isAgyAccountError(agyError))) {
+                keyRefused = true;
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: GEMINI_KEY_REJECTED, signIn: true });
+              } else if (isAgyAccountError(agyError)) {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, signIn: true });
               } else {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError });
@@ -1487,7 +1492,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       });
       // Only a failed lookup is Not Installed; a slow or failing agy is installed but not answering.
       if (!version) return missing ? cliNotFound(config.cli) : { state: "unavailable", reason: `\`${config.cli}\` did not answer --version` };
-      if (keyMode) return { state: "available", version, authenticated: Boolean(env()[GEMINI_KEY_ENV]) };
+      if (keyMode) return { state: "available", version, authenticated: Boolean(env()[GEMINI_KEY_ENV]) && !keyRefused };
       const authenticated = await signIn.check(opts?.rescan || opts?.refresh);
       const account = authenticated ? credentials().account() : undefined;
       // a sign-in made outside Wink changes agy's account under the idle standbys

@@ -145,6 +145,20 @@ describe("ChatView Gemini key card", () => {
     expect(host.querySelector("[data-gemini-key]")).toBeNull();
   });
 
+  it("answers a refused key with a plain line and the one key card, not a Google sign-in", async () => {
+    const refused: Bot = { ...keyBot(true), messages: [...keyBot(true).messages, {
+      id: "refused", at: Date.UTC(2026, 10, 17, 8), role: "bot", kind: "activity",
+      tool: { name: "error: Google did not accept the saved Gemini API key.", ok: false, signIn: true },
+    }] };
+    const view = await render(refused, [agy]);
+    await act(async () => view.dispatch({ type: "configStatus", config: { gemini: { configured: true, chatAuth: "key" } } as never }));
+    expect(view.host.textContent).toContain("Google didn't accept the saved Gemini API key. Paste a new one.");
+    expect(view.host.querySelector("[data-sign-in-card]")).toBeNull();
+    expect(view.host.querySelectorAll("[data-get-key]")).toHaveLength(1);
+    expect(view.host.querySelector("[data-gemini-key] [data-get-key]")).not.toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/api/instances?refresh=1"))).toBe(true);
+  });
+
   it("docks the key card once the chat's own card is closed", async () => {
     const host = await renderKeyMode(true);
     expect(host.querySelectorAll("[data-get-key]")).toHaveLength(1);

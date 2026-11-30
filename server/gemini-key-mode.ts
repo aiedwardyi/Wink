@@ -16,6 +16,24 @@ export const GEMINI_KEY_SETTINGS = { modelProvider: "gemini" } as const;
 
 export const GEMINI_KEY_ENV = "GEMINI_API_KEY";
 
+/** The chat line when Google refuses the saved key; the chat then asks for a new one. */
+export const GEMINI_KEY_REJECTED = "Google did not accept the saved Gemini API key.";
+
+const KEY_REFUSED = /\bAPI[_ ]key[_ ](?:not[_ ]valid|invalid|expired)\b|\bAPI_KEY_(?:INVALID|EXPIRED)\b|\breported as leaked\b/i;
+
+export function isGeminiKeyRefusal(text: string): boolean {
+  return KEY_REFUSED.test(text);
+}
+
+/** A key saved with no Google sign-in on this PC runs chat on the key; a sign-in, or one that can't be confirmed, keeps its login. */
+export async function savedKeyChatAuth(
+  gemini: { apiKey?: string; chatAuth?: GeminiChatAuth } | undefined,
+  signedIn: () => Promise<boolean | undefined>,
+): Promise<"key" | undefined> {
+  if (!gemini?.apiKey?.trim() || gemini.chatAuth) return undefined;
+  return await signedIn() === false ? "key" : undefined;
+}
+
 /** The agy instance's driver config and env in key mode; login mode is left exactly as configured. */
 export function geminiKeyInstance(
   cfg: { gemini?: { apiKey?: string; chatAuth?: GeminiChatAuth } },

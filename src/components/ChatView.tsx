@@ -648,6 +648,8 @@ const MessagesList = memo(function MessagesList({
   const skin = useSkin();
   const terminal = isTerminalToolSkin(skin);
   const showToolCalls = showToolCallsEnabled(state.config);
+  // a refused key's error is a plain line: the docked key card is its way back
+  const geminiKeyMode = engine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
   const showActivities = showToolCalls || terminal;
   const shownRows = useChatPeekRows();
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, bot.threadId);
@@ -865,7 +867,7 @@ const MessagesList = memo(function MessagesList({
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
                     onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRegenerate : undefined}
-                    setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || m.tool.signIn ? engine : undefined}
+                    setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
                     bound={Boolean(accountId)}
                     usageLimit={m.tool.usageLimit}
                     usageWait={m.tool.usageWait}
@@ -995,7 +997,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const phone = useIsPhone();
   const compactWindow = preview || phone;
   const { t } = useI18n();
-  const { state, dispatch, turnOrigin } = useStore();
+  const { state, dispatch, turnOrigin, refreshInstances } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1306,6 +1308,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
   // Stream buffers belong to the canonical tail, never an optimistic send.
   const lastMessage = canonicalMessages.at(-1);
+  // the refused key's instance reads signed out only once probed again, and the key card docks on that
+  const keyRefusedRow = geminiKeyMode && lastMessage?.tool?.signIn ? lastMessage.id : undefined;
+  useEffect(() => { if (keyRefusedRow) void refreshInstances("passive"); }, [keyRefusedRow, refreshInstances]);
   const whatsNewAnchor = useWhatsNewAnchor();
   const turn = useThreadTurn(bot.threadId, lastMessage?.id);
   // Stage transitions (Preparing -> Waiting -> Reconnecting) swap presence
@@ -1998,7 +2003,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && signInEngine.snapshot.authenticated === false && !(lastMessage?.tool?.setup || lastMessage?.tool?.signIn || keyCardInChat))}>
+        <DockCard open={Boolean(signInEngine && !bot.busy && signInEngine.snapshot.authenticated === false && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
           {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
             ? <GeminiKeyCard /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>
