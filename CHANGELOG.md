@@ -2,6 +2,18 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.312] - 2026-11-30
+
+### Changed
+- The terminal opens as a side-pane tab, and keeps the same shell when you switch tabs or chats.
+- Checks on documents show a card only when they find or fix something. Watch stays.
+- Bots save what you tell them as your word, separate from what they checked.
+
+### Fixed
+- Closing Bot Details brings back the side tab you had open.
+- The quick picker hides under its Style menu, and looks switch with no flash.
+- Taps and keys under the Style menu do nothing.
+
 ## [1.0.311] - 2026-11-30
 
 ### Changed
