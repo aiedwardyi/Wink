@@ -1431,6 +1431,32 @@ describe("memory pass", () => {
     expect(chips("t1")).toHaveLength(1);
   });
 
+  it.each(["retry", "restart"])("writes a held note again when an older copy of the file keeps only its day-old row in its words, another row and a later message, then a %s", async (how) => {
+    writeMemoryFile("bot-t1", `# Memory\n${"- note\n".repeat(198)}`);
+    mkdirSync(dirname(overflowPath()), { recursive: true });
+    const older = "# Auto notes overflow\n\n- Works at Acme (noted 2026-10-15)\n- Likes tea (noted 2026-10-16)\n";
+    writeFileSync(overflowPath(), older);
+    vi.setSystemTime(NOW + 24 * 60 * MINUTE);
+    lockMemoryOnce();
+    generate.mockResolvedValueOnce(facts(["Works at Acme", "my job is at acme again"]));
+    say("t1", "my job is at acme again");
+    await settle("t1", 3 * MINUTE);
+    expect(overflow()).toBe(`${older}- Works at Acme (noted 2026-10-16)\n`);
+    writeFileSync(overflowPath(), `${older}- Has a cat (noted 2026-10-15)\n`);
+    generate.mockResolvedValueOnce(facts(["Likes coffee", "i like coffee now"]));
+    say("t1", "i like coffee now");
+    if (how === "restart") {
+      pass.dispose();
+      pass = start();
+    }
+    await settle("t1", 3 * MINUTE);
+    await settle("t1", 3 * MINUTE);
+    expect(overflow()).toBe(`${older}- Has a cat (noted 2026-10-15)\n- Works at Acme (noted 2026-10-16)\n- Likes coffee (noted 2026-10-16)\n`);
+    expect(chips("t1")).toHaveLength(2);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(stored().held).toBeUndefined();
+  });
+
   it.each([
     ["the same note", "# Memory\n- note\n- Works at Acme (noted 2026-10-15)\n"],
     ["the note in other words", "# Memory\n- note\n- User's job is at Acme\n"],

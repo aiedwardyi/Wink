@@ -1025,11 +1025,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         // a locked file must hold the batch, never be rewritten from the header
         const current = existsSync(path) ? readFileSync(path, "utf8") : "";
         const { rows, dates, close } = liveRows(current);
-        // a row in its words noted before its day is an older copy when every row below is older too, or, if it went under an older copy, a row below falls between the two days, so a hand-edited date alone never hides it
+        // a row in its words noted before its day is an older copy when every row below is older too, or, if it went under an older copy, a row below falls between the two days or no more rows in its words are left than it went under, so a hand-edited date alone never hides it
         const older = (index: number, date: string, copy?: number) => {
           const noted = dates[index]!;
           const below = dates.slice(index + 1).filter(Boolean);
-          return Boolean(noted) && noted < date && (below.every((day) => day < date) || (copy !== 0 && below.some((day) => day > noted && day < date)));
+          return Boolean(noted) && noted < date && (below.every((day) => day < date) || (copy !== 0 && (below.some((day) => day > noted && day < date) || rows.filter((row) => row === rows[index]).length <= (copy ?? 0))));
         };
         // recall keeps a label's newest-dated rows, so a row it hides is there only when a copy as new as its write was outdated by a later row
         const modified = current ? day(statSync(path).mtimeMs) : stamp;
