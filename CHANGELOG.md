@@ -25,6 +25,7 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - The desktop Workers list no longer has an Open terminal row.
 
 ### Fixed
+- Pages a bot makes open when you click them, not by themselves.
 - The side pane drags narrower again.
 - A stopped reply keeps the text written so far.
 - Terminals no longer crash when several open at once.
