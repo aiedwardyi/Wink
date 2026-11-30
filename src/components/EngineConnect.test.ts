@@ -55,7 +55,7 @@ async function press(row: Element) {
 
 async function connect() {
   await render();
-  await click("Connect an Engine");
+  await click("Connect an AI");
 }
 
 const nameRow = (row: Element) => row.querySelector("svg")!.closest("div")!;
@@ -210,7 +210,7 @@ describe("first engine connection", () => {
 
   it("leads with Claude and hides the unchanged commands behind Show Commands", async () => {
     await connect();
-    expect(host.textContent).toContain("Your bots run on an engine. Most people start with Claude.");
+    expect(host.textContent).toContain("Your bots need an AI account. Most people start with Claude.");
     expect(host.textContent).toContain("A window opens and installs Claude. Then sign in with a paid Claude account.");
     expect(host.textContent).toContain("Other AIs");
     for (const name of ["ChatGPT account", "Google account", "Grok account", "Meta account", "Gemini (Antigravity)"]) {
@@ -654,8 +654,8 @@ describe("first engine connection", () => {
     vi.mocked(window.matchMedia).mockReturnValue({ matches: true } as MediaQueryList);
     await render(createElement(NoEngines));
     expect(host.textContent).toContain(locale === "en"
-      ? "Your bots run on an engine. Install one in Wink on your PC. Most people start with Claude."
-      : "봇은 엔진으로 작동합니다. PC의 Wink에서 엔진을 설치하세요. 대부분 Claude로 시작합니다.");
+      ? "Your bots need an AI account. Set one up in Wink on your PC. Most people start with Claude."
+      : "봇에는 AI 계정이 필요해요. PC의 Wink에서 설정하세요. 대부분 Claude로 시작해요.");
     expect(host.querySelector("code")).toBeNull();
     expect(host.querySelector("button")).toBeNull();
     expect(host.querySelector('svg[aria-label="Wink"]')).not.toBeNull();
