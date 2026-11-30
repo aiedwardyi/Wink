@@ -3,6 +3,8 @@ import { CHAT_MIN_WIDTH } from "./sidebar-preferences";
 
 export const PANE_WIDTH_KEY = "omb-pane-width";
 export const PANE_MIN = 380;
+/** The narrowest a side pane goes while the window leaves room: 58 terminal columns, where PowerShell `ls` still prints names. */
+export const PANE_FLOOR = 500;
 
 /** The widest a side pane or the docked terminal may grow in a dock this wide. */
 export const paneRoom = (dock: number) => Math.max(PANE_MIN, dock - CHAT_MIN_WIDTH);
