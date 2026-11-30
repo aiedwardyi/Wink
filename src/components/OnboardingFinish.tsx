@@ -43,12 +43,12 @@ export function OnboardingFinish({ onDone }: { onDone: () => void }) {
         </a>
       </div>
       <div className="flex justify-center border-t border-hairline/50 px-6 py-1.5">
-        <label className="flex cursor-pointer items-start gap-2 rounded-lg p-2 text-[12.5px] text-ink-secondary hover:text-ink has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus">
-          <input type="checkbox" checked={share} onChange={() => setShare(!share)} className="mt-[3px] size-3.5 shrink-0 accent-accent" />
-          <span className="flex flex-col gap-0.5">
-            <span>{t("onboarding.analyticsLabel")}</span>
-            <span className="text-[11.5px]">{t("onboarding.analyticsHint")}</span>
+        <label className="flex cursor-pointer flex-col items-center gap-0.5 rounded-lg p-2 text-center text-[12.5px] text-ink-secondary hover:text-ink has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus">
+          <span className="flex items-center gap-2">
+            <input type="checkbox" checked={share} onChange={() => setShare(!share)} className="size-3.5 shrink-0 accent-accent" />
+            {t("onboarding.analyticsLabel")}
           </span>
+          <span className="text-[11.5px]">{t("onboarding.analyticsHint")}</span>
         </label>
       </div>
     </div>
