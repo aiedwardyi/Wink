@@ -49,7 +49,7 @@ describe("About You save", () => {
     expect(readFileSync(file, "utf8")).not.toContain("hunter2");
     expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: [
       "The user is Dana Park; call her Dana.", "Speaks Korean and English.", "Lives in Seoul (UTC+9).", "Moved to Seoul (from Busan) in 2024.",
-    ] }]);
+    ], date: "2026-11-16" }]);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -135,7 +135,7 @@ describe("About You save", () => {
     expect(JSON.parse(raw)).toMatchObject({ source: "ChatGPT", added: 4, sources: [{ source: "ChatGPT" }] });
     addToAboutYou("- Likes short answers.\nSource: Claude", "2026-11-16");
     removeAboutYouSource("ChatGPT");
-    expect(aboutYouSources()).toEqual([{ source: "Claude", facts: ["Likes short answers."] }]);
+    expect(aboutYouSources()).toEqual([{ source: "Claude", facts: ["Likes short answers."], date: "2026-11-16" }]);
   });
 });
 
@@ -233,7 +233,7 @@ describe("Import Memory scope", () => {
     expect(addToBotMemory(bot.id, "- Plays cello on Sundays.\nSource: Claude", "2026-11-22")).toMatchObject({ added: 0, duplicates: 1 });
 
     expect(addToAboutYou("- Grows tomatoes.\nSource: ChatGPT", "2026-11-22")).toMatchObject({ added: 1 });
-    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["Grows tomatoes."] }]);
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["Grows tomatoes."], date: "2026-11-22" }]);
     expect(memoryFileRaw(bot.id)).not.toContain("tomatoes");
   });
 
@@ -396,14 +396,13 @@ describe("Import Memory's own budget", () => {
     expect(aboutYouPastTheCut().split("\n")).toHaveLength(big.length - kept);
   });
 
-  it("the Settings count equals the prompt", () => {
-    addToAboutYou(pasteOf(lines(700, "ash"), "ChatGPT"), "2026-11-29");
-    addToAboutYou(pasteOf(lines(80, "yew"), "Claude"), "2026-11-30");
+  it("Settings gets each source's newest import date", () => {
+    addToAboutYou(pasteOf(lines(2, "ash"), "ChatGPT"), "2026-11-28");
+    addToAboutYou(pasteOf(lines(1, "yew"), "Claude"), "2026-11-29");
+    addToAboutYou({ keep: ["The user keeps bees."], source: "ChatGPT" }, "2026-11-30");
     let raw = "";
     aboutYouRoutes.get({ writeHead: () => {}, setHeader: () => {}, end: (text: string) => { raw = text; } } as unknown as ServerResponse);
-    const body = JSON.parse(raw) as { riding: number; sources: { facts: string[] }[] };
-    expect(body.riding).toBe(aboutYouFacts().split("\n").length);
-    expect(body.riding).toBeLessThan(body.sources.reduce((sum, { facts }) => sum + facts.length, 0));
+    expect((JSON.parse(raw) as { sources: { source: string; date: string }[] }).sources.map(({ source, date }) => [source, date])).toEqual([["ChatGPT", "2026-11-30"], ["Claude", "2026-11-29"]]);
   });
 
   it("a saved line with an everyday word past the cut is found by lookup", async () => {

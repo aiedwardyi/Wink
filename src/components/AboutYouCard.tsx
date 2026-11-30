@@ -1,16 +1,14 @@
 import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { aboutYouNote } from "../../shared/about-you-note";
-import { useI18n } from "@/lib/i18n";
+import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { api } from "@/state/store";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { Fold } from "./Fold";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 
-type Source = { source: string; facts: string[] };
-// riding: how many facts ride in every prompt; the rest are looked up
-type Listed = { sources: Source[]; riding?: number };
+type Source = { source: string; facts: string[]; date?: string };
 type Added = { source: string; added: number; found: number; hidden: number; flagged?: string[] };
 
 const STEP = "flex items-center justify-between gap-4";
@@ -72,8 +70,6 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
       setKept((before) => new Set([...before, ...ats]));
     } catch {
       setFailed(true);
-      // the failure note sits in the list
-      setOpen(true);
     } finally {
       setBusy(false);
     }
@@ -85,17 +81,10 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
 
   return (
     <div data-import-skipped className={className}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-fit items-center gap-1.5 text-left text-[12.5px] leading-5 text-ink-secondary hover:text-ink focus-visible:text-ink focus-visible:outline-none">
-          {open ? <ChevronDown size={14} aria-hidden className="shrink-0" /> : <ChevronRight size={14} aria-hidden className="shrink-0" />}
-          {left.length === 1 ? t("importCard.skippedOne") : t("importCard.skipped", { count: left.length })}
-        </button>
-        {left.length > 1 && (
-          <button type="button" onClick={() => void save(left.map(({ at }) => at))} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
-            {t("importCard.keepAll")}
-          </button>
-        )}
-      </div>
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-fit items-center gap-1.5 text-left text-[12.5px] leading-5 text-ink-secondary hover:text-ink focus-visible:text-ink focus-visible:outline-none">
+        {open ? <ChevronDown size={14} aria-hidden className="shrink-0" /> : <ChevronRight size={14} aria-hidden className="shrink-0" />}
+        {left.length === 1 ? t("importCard.skippedOne") : t("importCard.skipped", { count: left.length })}
+      </button>
       <Fold open={open}>
         <ul className="mt-1.5 flex flex-col gap-1.5">
           {left.map(({ line, at }) => (
@@ -107,6 +96,13 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
             </li>
           ))}
         </ul>
+        {left.length > 1 && (
+          <div className="mt-1.5 flex justify-end">
+            <button type="button" onClick={() => void save(left.map(({ at }) => at))} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
+              {t("importCard.keepAll")}
+            </button>
+          </div>
+        )}
         {failed && <div role="status" className="mt-1.5 text-[12.5px] text-ink">{t("aboutYou.failed")}</div>}
       </Fold>
     </div>
@@ -115,9 +111,8 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
 
 /** Settings > About You: what the user's other AI knew about them, read by every bot. */
 export function AboutYouCard() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [sources, setSources] = useState<Source[] | null>(null);
-  const [riding, setRiding] = useState<number | undefined>();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [more, setMore] = useState(false);
@@ -127,16 +122,12 @@ export function AboutYouCard() {
   const [skipped, setSkipped] = useState<{ id: number; lines: string[]; source: string } | null>(null);
   // only the newest request's list lands: an older answer would undo a newer change
   const listSeq = useRef(0);
-  const list = (body: Listed) => {
-    setSources(body.sources);
-    setRiding(body.riding);
-  };
 
   useEffect(() => {
     let gone = false;
     const seq = ++listSeq.current;
     void api("/api/about-you").then((body) => {
-      if (!gone && seq === listSeq.current && Array.isArray(body?.sources)) list(body);
+      if (!gone && seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
     }).catch(() => {});
     return () => {
       gone = true;
@@ -148,8 +139,8 @@ export function AboutYouCard() {
     setBusy(true);
     const seq = ++listSeq.current;
     try {
-      const body: Added & Listed = await api("/api/about-you", { method: "POST", body: JSON.stringify({ text }) });
-      if (seq === listSeq.current) list(body);
+      const body: Added & { sources: Source[] } = await api("/api/about-you", { method: "POST", body: JSON.stringify({ text }) });
+      if (seq === listSeq.current) setSources(body.sources);
       setText("");
       setMore(false);
       setNote(aboutYouNote(body, t));
@@ -165,7 +156,7 @@ export function AboutYouCard() {
     const seq = ++listSeq.current;
     try {
       const body = await api(`/api/about-you/sources/${encodeURIComponent(source)}`, { method: "DELETE" });
-      if (seq === listSeq.current && Array.isArray(body?.sources)) list(body);
+      if (seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
       setNote("");
     } catch {
       setNote(t("aboutYou.failed"));
@@ -174,12 +165,12 @@ export function AboutYouCard() {
 
   const keep = async (lines: string[]) => {
     const seq = ++listSeq.current;
-    const body: Added & Listed = await api("/api/about-you", { method: "POST", body: JSON.stringify({ keep: lines, source: skipped!.source }) });
-    if (seq === listSeq.current) list(body);
+    const body: Added & { sources: Source[] } = await api("/api/about-you", { method: "POST", body: JSON.stringify({ keep: lines, source: skipped!.source }) });
+    if (seq === listSeq.current) setSources(body.sources);
   };
 
   const known = Boolean(sources?.length);
-  const count = sources?.reduce((sum, { facts }) => sum + facts.length, 0) ?? 0;
+  const day = new Intl.DateTimeFormat(localeTag(locale), { month: "short", day: "numeric" });
   const steps = (
     <div className="flex flex-col gap-6">
       <div>
@@ -206,18 +197,20 @@ export function AboutYouCard() {
   );
 
   return (
-    <Card subtitle={!known ? t("aboutYou.empty") : riding !== undefined && riding < count ? t("aboutYou.riding", { shown: riding, count }) : t("aboutYou.known")}>
+    <Card subtitle={known ? undefined : t("aboutYou.empty")}>
       {note && <div role="status" className="mb-3 text-[13px] text-ink">{note}</div>}
       {skipped && <SkippedLines key={skipped.id} lines={skipped.lines} keep={keep} className="mb-3" />}
       {known ? (
         <>
           <div className="divide-y divide-hairline/40">
-            {sources!.map(({ source, facts }) => (
+            {sources!.map(({ source, facts, date }) => (
               <div key={source} data-about-you-source={source} className="py-2.5 first:pt-0">
                 <div className={STEP}>
                   <div className="min-w-0">
                     <div className="truncate text-[13px] font-medium text-ink">{source ? t("aboutYou.from", { source }) : t("aboutYou.byHand")}</div>
-                    <div className="text-[12px] text-ink-secondary">{facts.length === 1 ? t("aboutYou.factOne") : t("aboutYou.facts", { count: facts.length })}</div>
+                    <div className="text-[12px] text-ink-secondary">
+                      {date ? t("aboutYou.imported", { date: day.format(new Date(`${date}T00:00`)) }) : facts.length === 1 ? t("aboutYou.factOne") : t("aboutYou.facts", { count: facts.length })}
+                    </div>
                   </div>
                   <div className="flex shrink-0 gap-2">
                     <button onClick={() => setOpen(open === source ? null : source)} aria-expanded={open === source} className={cn(ROW_BUTTON, "text-ink")}>

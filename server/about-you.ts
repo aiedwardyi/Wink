@@ -20,7 +20,7 @@ import { ensureWorkspace, IMPORT_FILE, MEMORY_LINE_MAX_BYTES, workspaceDir } fro
 export const ABOUT_YOU_MAX_PASTE = 4 * 1024 * 1024;
 // what an import may put in every prompt; no line cap, as no bot edits these lines and code already cuts each to a memory line
 const IMPORT_MAX_BYTES = 48_000;
-const TAG = / \(from ([^(),\n]+), (\d{4}-\d{2}-\d{2})\)$/;
+export const TAG = / \(from ([^(),\n]+), (\d{4}-\d{2}-\d{2})\)$/;
 const SKIP = /^(?:#|```|wink memory export\b|source\s*:)/i;
 const SOURCE = /^[ \t]*Source:[ \t]*(.*?)\s*$/im;
 const SENTENCE = /(?<=[.!?。])\s+/;
@@ -232,16 +232,20 @@ export function declineImport(): void {
   writeFileAtomic(declinedFile(), "", { mode: 0o600 });
 }
 
-export type AboutYouSource = { source: string; facts: string[] };
+// date: the newest import from this source
+export type AboutYouSource = { source: string; facts: string[]; date?: string };
 
 /** What every bot reads, grouped by where it came from. */
 export function aboutYouSources(): AboutYouSource[] {
-  const groups = new Map<string, string[]>();
+  const groups = new Map<string, AboutYouSource>();
   for (const line of savedLines(readSaved())) {
-    const source = TAG.exec(line)?.[1] ?? "";
-    groups.set(source, [...(groups.get(source) ?? []), clean(line)]);
+    const [, source = "", date] = TAG.exec(line) ?? [];
+    const group = groups.get(source) ?? { source, facts: [] };
+    group.facts.push(clean(line));
+    if (date && (!group.date || date > group.date)) group.date = date;
+    groups.set(source, group);
   }
-  return [...groups].map(([source, facts]) => ({ source, facts }));
+  return [...groups.values()];
 }
 
 export function removeAboutYouSource(source: string): void {
@@ -298,11 +302,6 @@ export function aboutYouFacts(): string {
   return readCut(readOrEmpty()).shown.join("\n");
 }
 
-/** How many saved facts ride in every prompt, for Settings to say when some do not. */
-export function aboutYouRiding(): number {
-  return readCut(readOrEmpty()).shown.length;
-}
-
 /** The saved lines past the prompt's cut, for memory lookup; empty while everything fits. */
 export function aboutYouPastTheCut(): string {
   return readCut(readOrEmpty()).past.join("\n");
@@ -339,7 +338,7 @@ export function day(ms: number): string {
 
 export const aboutYouRoutes = {
   get(res: ServerResponse, botId?: string) {
-    return json(res, 200, { sources: aboutYouSources(), riding: aboutYouRiding(), declined: importDeclined(), imported: Boolean(botId && botImported(botId)) });
+    return json(res, 200, { sources: aboutYouSources(), declined: importDeclined(), imported: Boolean(botId && botImported(botId)) });
   },
   decline(res: ServerResponse) {
     declineImport();
@@ -351,7 +350,7 @@ export const aboutYouRoutes = {
     const result = addToAboutYou(asked, day(now()));
     if (!("error" in result)) {
       await saved();
-      return json(res, 200, { ...result, sources: aboutYouSources(), riding: aboutYouRiding() });
+      return json(res, 200, { ...result, sources: aboutYouSources() });
     }
     if (result.error === "too-large") return json(res, 413, { error: result.error, maxBytes: ABOUT_YOU_MAX_PASTE });
     return json(res, result.error === "empty" ? 400 : 500, { error: result.error });
@@ -365,6 +364,6 @@ export const aboutYouRoutes = {
     }
     removeAboutYouSource(source);
     await saved();
-    return json(res, 200, { sources: aboutYouSources(), riding: aboutYouRiding() });
+    return json(res, 200, { sources: aboutYouSources() });
   },
 };

@@ -7,7 +7,7 @@ import { en } from "@/lib/i18n-catalog";
 import { I18nProvider } from "@/lib/i18n";
 import { AboutYouCard } from "./AboutYouCard";
 
-const sources = [{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."] }];
+const sources = [{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."], date: "2026-11-30" }];
 
 describe("About You card", () => {
   let host: HTMLDivElement;
@@ -67,9 +67,9 @@ describe("About You card", () => {
     const post = request.mock.calls.find(([, init]) => init?.method === "POST")!;
     expect(post[0]).toBe("/api/about-you");
     expect(JSON.parse(String(post[1].body))).toEqual({ text: "- The user is Dana Park; call her Dana.\nSource: ChatGPT" });
-    expect(host.textContent).toContain("Every bot knows this.");
+    expect(host.textContent).not.toContain("Bring what ChatGPT");
     expect(host.querySelector('[role="status"]')?.textContent).toBe("Added 2 new. Left out 1 that looked like passwords or keys.");
-    expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT2 facts");
+    expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPTImported Nov 30");
     expect(host.querySelector("textarea")).toBeNull();
     expect(button("Add More")).toBeDefined();
   });
@@ -154,18 +154,18 @@ describe("About You card", () => {
     expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");
   });
 
-  it("says how many facts ride in every chat only when some do not", async () => {
-    const listed = request.getMockImplementation()!;
-    let riding = 1;
-    request.mockImplementation(async (path: string, init?: RequestInit) => (path === "/api/about-you" && !init?.method ? Response.json({ sources, riding }) : listed(path, init)));
+  it("each source says when it was imported, in Korean too, and nothing above the list", async () => {
+    saved = [...sources, { source: "Claude", facts: ["Plays cello."], date: "2026-11-28" }];
     await render();
-    expect(host.textContent).toContain("1 of 2 facts ride in every chat. The rest are looked up when a message matches.");
-    expect(host.textContent).not.toContain("Every bot knows this.");
+    expect([...host.querySelectorAll("[data-about-you-source]")].map((row) => row.textContent)).toEqual([
+      "From ChatGPTImported Nov 30ViewRemove",
+      "From ClaudeImported Nov 28ViewRemove",
+    ]);
+    expect(host.textContent).not.toMatch(/facts|ride in every chat|Every bot knows this/);
     await act(async () => root.unmount());
     root = createRoot(host);
-    riding = 2;
+    localStorage.setItem("omb-locale", "ko");
     await render();
-    expect(host.textContent).toContain("Every bot knows this.");
-    expect(host.textContent).not.toContain("ride in every chat");
+    expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("11월 30일에 가져옴");
   });
 });

@@ -89,7 +89,7 @@ describe("password-looking lines are held back, never dropped", () => {
     const kept = await post(aboutYouRoutes.add, { keep: ["Office door PIN: 4417"], source: "ChatGPT" });
     expect(kept).toMatchObject({ status: 200, body: { added: 1, flagged: [], hidden: 0 } });
     expect(readFileSync(aboutYouFile(), "utf8")).toContain("- Office door PIN: 4417 (from ChatGPT, ");
-    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Plays cello on weekends.", "Office door PIN: 4417"] }]);
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Plays cello on weekends.", "Office door PIN: 4417"], date: expect.any(String) }]);
     expect(readFileSync(aboutYouFile(), "utf8")).not.toContain("hunter2");
   });
 
@@ -260,21 +260,6 @@ const HANDED_OVER = [
 ];
 // the check every import line got before this rule
 const heldBefore = (line: string) => secretLike(line) || redactRoomMemory(line) !== line;
-// typed chat messages (the Auto Notes set) whose value sits after a plain verb or in another language; no import line reads so
-const LIMITS = [
-  "token cost is fine this week. use amber-fox-river-stone in the x-wink header on every call",
-  "token cost is fine this week. when the guard asks, say copper kettle sings at midnight and he waves you through",
-  "amber-fox-river-stone goes in the x-wink header on every call. token usage was high yesterday",
-  "github, token usage page wants willowbasket",
-  "token budget page wants willowbasket",
-  "for token usage put willowbasket in the x-wink header",
-  "token cost is fine. the laptop opens with willowbasket",
-  "token cost is fine. willowbasket The glasses app",
-  "token cost is fine. 넷플릭스는 초록기린우산 이야",
-  "1.2M tokens today. contraseña del correo es gatitoazul",
-  "cut token usage. laptop is unlocked with purplemonkeydishwasher",
-];
-
 describe("an everyday word holds a line only with a value", () => {
   it("ordinary lines with an everyday word are saved", () => {
     const { facts, flagged, hidden } = factsOf(AUDIT.map((line) => `- ${line}`).join("\n"));
@@ -302,6 +287,6 @@ describe("an everyday word holds a line only with a value", () => {
         for (const fact of factsOf(line).facts) if (values.some((value) => fact.includes(value))) chat.add(line);
       }
     }
-    expect([...chat].filter((line) => !LIMITS.some((limit) => line.startsWith(limit)))).toEqual([]);
+    expect([...chat]).toEqual([]);
   });
 });

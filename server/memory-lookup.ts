@@ -10,7 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
-import { aboutYouFile, aboutYouPastTheCut, botImportFile, botImportPastTheCut } from "./about-you.ts";
+import { aboutYouFile, aboutYouPastTheCut, botImportFile, botImportPastTheCut, TAG } from "./about-you.ts";
 import { DREAMED_FILE } from "./dream-archive.ts";
 import { importSecret } from "./import-secrets.ts";
 import { secretLike, userTyping, withoutBlocks } from "./memory-pass.ts";
@@ -126,7 +126,8 @@ function piecesOfFile(file: NoteFile): Piece[][] {
       heading = words(clean(line));
       return;
     }
-    if (hiddenFromRecall(line, file.source === ABOUT_YOU_SOURCE || file.source === IMPORT_SOURCE ? importSecret : undefined)) return;
+    // an import row's "(from ChatGPT, 2026-11-30)" tag is not part of the line it checks
+    if (hiddenFromRecall(line, file.source === ABOUT_YOU_SOURCE || file.source === IMPORT_SOURCE ? (row) => importSecret(row.replace(TAG, "")) : undefined)) return;
     const text = clean(line);
     const table = line.startsWith("|");
     const cell = words(firstCell(text).slice(0, TITLE_CHARS));
