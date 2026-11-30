@@ -105,6 +105,8 @@
 //                      process exits only once that save is done
 //   FAKE_CLAUDE_EAGER_INIT  path; a session process prints `init` before any
 //                      stdin, then creates this file
+//   FAKE_CLAUDE_SPAWN_LOG  path; a session process appends {pid, argv} as a
+//                      JSON line when it starts, before any stdin
 //   FAKE_CLAUDE_HOLD_DIR  path; a prompt whose last hold:<name> is that name
 //                      answers only once <dir>/<name> exists; a partial:<words>
 //                      after it streams first as one text delta, dashes as spaces
@@ -283,6 +285,7 @@ let stdinEnded = false;
 let steerGateArmed = false;
 let onSteer: (() => void) | null = null;
 let lateSteerAnswered = false;
+if (process.env.FAKE_CLAUDE_SPAWN_LOG) appendFileSync(process.env.FAKE_CLAUDE_SPAWN_LOG, JSON.stringify({ pid: process.pid, argv }) + "\n");
 if (process.env.FAKE_CLAUDE_EAGER_INIT) {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
   writeFileSync(process.env.FAKE_CLAUDE_EAGER_INIT, "");

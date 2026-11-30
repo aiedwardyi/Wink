@@ -283,9 +283,11 @@ export type PrepareTurn = Pick<SendTurnInput, "threadId" | "model" | "effort" | 
 };
 
 /** The focused bot's thread and settings; Claude re-opens that thread's closed session on them.
- *  `fresh` is the spawn shape of a thread whose next turn starts a new session; Claude starts it ahead of Send. */
+ *  `fresh` is the spawn shape of a thread whose next turn starts a new session; Claude starts it ahead of Send.
+ *  `resume` is the stored session's shape, for a driver that kept no plan of it (after a restart). */
 export type PrepareFocus = Pick<SendTurnInput, "threadId" | "model" | "effort" | "approval"> & {
   fresh?: Pick<SendTurnInput, "integrations" | "cwd" | "leanStartup">;
+  resume?: Pick<SendTurnInput, "integrations" | "cwd" | "leanStartup" | "resumeCursor">;
 };
 
 export interface TurnStartResult {

@@ -5471,12 +5471,13 @@ async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
   }
 }
 
-// The spawn shape startClaimedTurn gives an ordinary chat turn that opens a new session, or null when that
+// The spawn shape startClaimedTurn gives an ordinary chat turn, as a new session or the stored one it resumes, or null when that
 // turn mounts something only a send may set up (a remote or VM computer, connected apps).
-function firstTurnLaunch(bot: BotRecord, instance: ProviderInstance): NonNullable<PrepareFocus["fresh"]> | null {
+function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<PrepareFocus, "fresh" | "resume"> | null {
   const task = store.taskByThread(bot.id, bot.threadId);
-  // Claude starts a session and Gemini an agy ahead of Send; other engines' prepare ignores this shape
-  if (!["claudeAgent", "antigravityAgent"].includes(instance.driverKind) || !task || task.resumeCursors[instance.instanceId]) return null;
+  const cursor = task?.resumeCursors[instance.instanceId];
+  // Claude starts or re-opens a session and Gemini an agy ahead of Send; other engines' prepare ignores this shape
+  if (!task || !(cursor ? ["claudeAgent"] : ["claudeAgent", "antigravityAgent"]).includes(instance.driverKind)) return null;
   if (bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) return null;
   if (bot.computer !== undefined && bot.computer !== "off") return null;
   if (bot.cloudBackend === "vps" || box.boxConfigured(cfg)) return null;
@@ -5505,7 +5506,8 @@ function firstTurnLaunch(bot: BotRecord, instance: ProviderInstance): NonNullabl
         userTexts: store.loaded(bot.threadId) ? userProjectTexts(store.messagesFor(bot.threadId), undefined, { since: bot.projectFolderClearedAt }) : [],
         recentPaths: projectPathsFromRecords({ bots: store.bots, groups: store.groups }),
       }).cwd ?? ensureWorkspace(bot.id);
-  return { integrations, cwd: cwd ?? undefined, leanStartup: bot.leanStartup === true ? true : undefined };
+  const launch = { integrations, cwd: cwd ?? undefined, leanStartup: bot.leanStartup === true ? true : undefined };
+  return cursor ? { resume: { ...launch, resumeCursor: cursor } } : { fresh: launch };
 }
 
 async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOptions) {
@@ -8644,7 +8646,8 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
-  firstTurnLaunch,
+  prepareLaunch,
+  afterStartup: () => startupTiming.settled(),
   cancelUsageWait: (botId, waitId, preserveTurn) => limitWaits.cancel(botId, waitId, preserveTurn),
   cfg,
   threadSyncGate,
@@ -9286,7 +9289,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (tail) return { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore };
         return messagePage(chat.threadId, limit === undefined || !offscreen(chat) ? limit : offscreenLimit(store.messagesFor(chat.threadId), limit, chat, store.activeLeaf(chat.threadId)));
       };
-      if (typeof open === "string") warmFirst(open);
+      if (typeof open === "string") {
+        warmFirst(open);
+        openChat = open;
+      }
       // taken before the cold pages are read off this thread: an event meanwhile replays, and the client folds repeats by id
       const cursor = `${STREAM_ID}:${lastSeq}`;
       const [bots, groups] = await Promise.all([
@@ -10246,7 +10252,15 @@ startupTiming.mark("boot.tail");
 // the boot drain has already run by the time the worker replies; a send before then reads only its own chat
 void recoverQuickAsks(store, bootReads().then((rows) => rows.asks), { read: coldQuickAsks, drain: drainQueuedSends }).catch((error: unknown) => console.warn("[quick] recovery failed", error))
   .then(drainQueuedSends).catch((error: unknown) => console.warn("[quick] drain after recovery failed", error));
+// the chat the window shows, by the newest bots read
+let openChat: string | undefined;
 const warmFirst = warmChats(store, () => [...store.bots, ...store.groups], (start) => startupTiming.afterPaint("warm chats", start));
+// the open chat's engine starts once, after the after-paint jobs, so the first send after a restart finds it warm
+void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
+  const bot = openChat ? store.bot(openChat) : undefined;
+  const instance = bot && !bot.busy ? botAccounts.instance(bot, bot.threadId) : null;
+  if (bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
+});
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
 startupTiming.mark("boot.backups");
