@@ -613,3 +613,22 @@ it("lists every file of a repo whose file list runs past the usual git output ca
   expect(paths).toHaveLength(4501);
   expect(paths.join("").length).toBeGreaterThan(512 * 1024);
 }, 60_000);
+
+it("reads one commit's files and diff, and serves a worker's own file to a file tab after the stream closes", async () => {
+  const { root, git, base } = repo();
+  writeFileSync(join(root, "file.ts"), "const after = 2;\n");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", "edit");
+  const sha = git("rev-parse", "HEAD");
+  const map = await open([{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }]);
+  await map.until(data => data.workers.length > 0);
+  expect(await fetch(`${map.url}/commit?worker=pane-a&sha=${sha}`).then(res => res.json())).toEqual({ files: [{ path: "file.ts", added: 1, removed: 1 }] });
+  expect(await fetch(`${map.url}/commit?worker=pane-a&sha=${base}`).then(res => res.json())).toEqual({ files: [{ path: "file.ts", added: 1, removed: 0 }] });
+  const diff = await fetch(`${map.url}/file?worker=pane-a&path=file.ts&sha=${sha}`).then(res => res.json());
+  expect(diff).toMatchObject({ lines: [{ kind: "remove", text: "const before = 1;" }, { kind: "add", text: "const after = 2;" }] });
+  expect((await fetch(`${map.url}/commit?worker=pane-a&sha=--output=x`)).status).toBe(404);
+  map.close();
+  const raw = await fetch(`${map.url}/raw?worker=pane-a&path=file.ts`);
+  expect([raw.status, raw.headers.get("content-type"), raw.headers.get("content-security-policy"), await raw.text()]).toEqual([200, "text/plain; charset=utf-8", "sandbox", "const after = 2;\n"]);
+  for (const path of ["../outside.ts", ".git/config", "missing.ts"]) expect((await fetch(`${map.url}/raw?worker=pane-a&path=${encodeURIComponent(path)}`)).status).toBe(404);
+  expect((await fetch(`${map.url}/raw?worker=pane-z&path=file.ts`)).status).toBe(404);
+});

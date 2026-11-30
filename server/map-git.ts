@@ -250,6 +250,19 @@ export function mapDiffLines(patch: string, totalLines?: number, limit = MAP_LIN
   return { lines, capped, binary: /^(?:Binary files |GIT binary patch)/m.test(patch) };
 }
 
+export async function mapCommitFiles(cwd: string, sha: string): Promise<MapFile[]> {
+  const numstat = await mapGit(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--numstat", "-z", sha, "--"]);
+  return numstat.split("\0").filter(Boolean).flatMap(line => {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
+    return match ? [{ path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0, ...match[1] === "-" && { binary: true } }] : [];
+  });
+}
+
+export async function mapCommitDiff(cwd: string, sha: string, path: string): Promise<MapDiff> {
+  const patch = await mapGit(cwd, ["diff-tree", "-p", "--root", "--no-commit-id", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", sha, "--", path]);
+  return mapDiffLines(patch.split("\ndiff --git ", 1)[0]);
+}
+
 export async function mapFileDiff(cwd: string, base: string, file: MapFile, whole = false): Promise<MapDiff> {
   const limit = whole ? WHOLE_LIMIT : MAP_LINE_LIMIT;
   if (file.binary) return { lines: [], binary: true };
