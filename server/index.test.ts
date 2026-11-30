@@ -3837,7 +3837,11 @@ describe("harness HTTP API", () => {
       });
       expect(replacing.status).toBe(201);
       const replaced = (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id);
-      expect(replaced.messages.find((row: { kind: string }) => row.kind === "secret")?.secret).toMatchObject({ target: `custom:${host}`, replace: true });
+      expect(replaced.messages.find((row: { kind: string }) => row.kind === "secret")?.secret).toMatchObject({
+        target: `custom:${host}`,
+        replace: true,
+        service: { name: "Saved Key", host, header: "x-api-key", prefix: "" },
+      });
     } finally {
       await api("PUT", settings, { customKeys: { [host]: null } });
       await api("DELETE", `/api/bots/${bot.id}`);
@@ -3876,17 +3880,12 @@ describe("harness HTTP API", () => {
       rmSync(fakeClaudeDump, { force: true });
       expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "start the lead" })).status).toBe(202);
       await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
-      const firstDump = JSON.parse(readFileSync(fakeClaudeDump, "utf8")) as {
-        pid: number;
-        mcpConfig: { mcpServers: { agents: { env: { OMB_COMMS_TOKEN: string } } } };
-      };
-      const token = firstDump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
-      expect(token).toMatch(/^[a-f0-9]{48}$/);
+      const firstDump = JSON.parse(readFileSync(fakeClaudeDump, "utf8")) as { pid: number };
 
       const requested = await fetch(`${BASE}/api/internal/request-credential`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${token}`,
+          authorization: `Bearer ${await harnessToken(BASE)}`,
           "content-type": "application/json",
         },
         body: JSON.stringify({

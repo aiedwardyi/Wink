@@ -200,6 +200,40 @@ describe("SavedKeys", () => {
     }
   });
 
+  it("keeps Cancel off while a replacement is being written", async () => {
+    mockState.config = { imageGen: { configured: true } };
+    let finish = (_value: unknown) => {};
+    mockApi.mockImplementation((...args: unknown[]) => (args[0] === "/api/key-uses"
+      ? Promise.resolve({ uses: {} })
+      : new Promise((resolve) => { finish = resolve; })));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(SavedKeys))));
+      const button = host.querySelector<HTMLButtonElement>("button[data-replace-key]")!;
+      await act(async () => button.click());
+      const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "test-only-new-key");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => input.form!.requestSubmit());
+      expect(button.disabled).toBe(true);
+      await act(async () => button.click());
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      await act(async () => finish({ saved: true, config: mockState.config }));
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(button.textContent).toBe("Replace");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.unstubAllGlobals();
+      mockApi.mockReset().mockImplementation(() => new Promise(() => {}));
+    }
+  });
+
   it("lists only saved brokerable keys, never a value", () => {
     mockState.config = { imageGen: { configured: true }, xai: { configured: false }, box: { configured: true }, anthropic: { configured: true } };
     const html = render();

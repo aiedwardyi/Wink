@@ -558,7 +558,7 @@ const TOOLS = [
   {
     name: "request_credential",
     description:
-      "Ask the user for a supported API key through Wink's secure credential card. Use this instead of asking them to paste a secret into chat. The secret is saved by the desktop app and is never returned to you. After calling this tool, end the turn; Wink resumes the task after the user saves or declines. For any other site, use credential_id custom with service { name, host } (header defaults to Authorization: Bearer). If a saved key stopped working (401/403), call again with replace: true.",
+      "Ask the user for a supported API key through Wink's secure credential card. Use this instead of asking them to paste a secret into chat. The secret is saved by the desktop app and is never returned to you. After calling this tool, end the turn; Wink resumes the task after the user saves or declines. For any other site, use credential_id custom with service { name, host }.",
     inputSchema: {
       type: "object",
       properties: {
@@ -583,10 +583,7 @@ const TOOLS = [
           type: "string",
           description: "Optional short, non-sensitive explanation of why the task needs it.",
         },
-        replace: {
-          type: "boolean",
-          description: "True to ask for a new key in place of a saved one that stopped working.",
-        },
+        replace: { type: "boolean" },
       },
       required: ["credential_id"],
     },

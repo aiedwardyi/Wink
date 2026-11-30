@@ -156,7 +156,7 @@ export function SavedKeys() {
                         : t("keys.notUsed")}
                     </div>
                   </div>
-                  <button type="button" data-replace-key="" aria-expanded={replacing === id} onClick={() => toggleReplace(id)}
+                  <button type="button" data-replace-key="" aria-expanded={replacing === id} disabled={saving} onClick={() => toggleReplace(id)}
                     className={cn(ROW_BUTTON, "text-ink")}>{t(replacing === id ? "keys.cancel" : "keys.replace")}</button>
                   <button
                     type="button"
