@@ -7,7 +7,7 @@ import { en } from "@/lib/i18n-catalog";
 import { I18nProvider } from "@/lib/i18n";
 import { AboutYouCard } from "./AboutYouCard";
 
-const sources = [{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."] }];
+const sources = [{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."], date: "2026-11-30" }];
 
 describe("About You card", () => {
   let host: HTMLDivElement;
@@ -67,9 +67,13 @@ describe("About You card", () => {
     const post = request.mock.calls.find(([, init]) => init?.method === "POST")!;
     expect(post[0]).toBe("/api/about-you");
     expect(JSON.parse(String(post[1].body))).toEqual({ text: "- The user is Dana Park; call her Dana.\nSource: ChatGPT" });
-    expect(host.textContent).toContain("Every bot knows this.");
-    expect(host.querySelector('[role="status"]')?.textContent).toBe("Added 2 new. Left out 1 that looked like passwords or keys.");
-    expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT2 facts");
+    expect(host.textContent).not.toContain("Bring what ChatGPT");
+    const done = host.querySelector('[role="status"]')!;
+    expect(done.textContent).toBe("Successfully added memory from ChatGPT!");
+    expect(done.classList.contains("text-success")).toBe(true);
+    expect(host.textContent).not.toMatch(/Added \d+ new|Nothing new|look like passwords|Keep/);
+    expect(host.querySelector("[data-import-skipped]")).toBeNull();
+    expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPTImported Nov 30");
     expect(host.querySelector("textarea")).toBeNull();
     expect(button("Add More")).toBeDefined();
   });
@@ -152,5 +156,54 @@ describe("About You card", () => {
     await click("Remove");
     expect(request.mock.calls.some(([path, init]) => path === "/api/about-you/sources/ChatGPT" && init?.method === "DELETE")).toBe(true);
     expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");
+  });
+
+  it("a paste with nothing to import is not called a success, and skipped lines are not listed", async () => {
+    request.mockImplementation(async (_path: string, init?: RequestInit) => init?.method === "POST"
+      ? Response.json({ source: "ChatGPT", found: 0, added: 0, duplicates: 0, hidden: 1, flagged: ["Office door PIN: 4417"], sources: [] })
+      : Response.json({ sources: [] }));
+    await render();
+    await type("- Office door PIN: 4417\nSource: ChatGPT");
+    await click("Add to Memory");
+    const note = host.querySelector('[role="status"]')!;
+    expect(note.textContent).toBe("No facts found in that reply.");
+    expect(note.classList.contains("text-success")).toBe(false);
+    expect(host.textContent).not.toContain("4417");
+  });
+
+  it("the success line and the Imported Memories heading read in Korean too", async () => {
+    localStorage.setItem("omb-locale", "ko");
+    await render();
+    await type("- The user is Dana Park; call her Dana.\nSource: ChatGPT");
+    await click("메모리에 추가");
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("ChatGPT에서 메모리를 가져왔어요!");
+    expect(host.textContent).toContain("가져온 메모리");
+  });
+
+  it("the sources sit under a small Imported Memories heading, above the first row, only once there is one", async () => {
+    await render();
+    expect(host.textContent).not.toContain("Imported Memories");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    saved = sources;
+    await render();
+    const heading = [...host.querySelectorAll("div")].find((node) => node.textContent === "Imported Memories")!;
+    expect(heading.className).toContain("text-[13px] font-medium text-ink");
+    expect(heading.compareDocumentPosition(host.querySelector("[data-about-you-source]")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("each source says when it was imported, in Korean too, and nothing above the list", async () => {
+    saved = [...sources, { source: "Claude", facts: ["Plays cello."], date: "2026-11-28" }];
+    await render();
+    expect([...host.querySelectorAll("[data-about-you-source]")].map((row) => row.textContent)).toEqual([
+      "From ChatGPTImported Nov 30ViewRemove",
+      "From ClaudeImported Nov 28ViewRemove",
+    ]);
+    expect(host.textContent).not.toMatch(/facts|ride in every chat|Every bot knows this/);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    localStorage.setItem("omb-locale", "ko");
+    await render();
+    expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("11월 30일에 가져옴");
   });
 });

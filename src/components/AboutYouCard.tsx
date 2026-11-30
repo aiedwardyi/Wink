@@ -1,15 +1,14 @@
 import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { aboutYouNote } from "../../shared/about-you-note";
-import { useI18n } from "@/lib/i18n";
+import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { api } from "@/state/store";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { Fold } from "./Fold";
-import { Card, ROW_BUTTON } from "./SettingsPrimitives";
+import { Card, ROW_BUTTON, Section } from "./SettingsPrimitives";
 
-type Source = { source: string; facts: string[] };
-type Added = { source: string; added: number; found: number; hidden: number; flagged?: string[] };
+type Source = { source: string; facts: string[]; date?: string };
+type Added = { source: string; found: number };
 
 const STEP = "flex items-center justify-between gap-4";
 const STEP_TITLE = "text-[13px] font-medium text-ink";
@@ -103,15 +102,14 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
 
 /** Settings > About You: what the user's other AI knew about them, read by every bot. */
 export function AboutYouCard() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [sources, setSources] = useState<Source[] | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [more, setMore] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
-  const [note, setNote] = useState("");
-  // the last paste's password-looking lines, held here only; a new paste starts a new list
-  const [skipped, setSkipped] = useState<{ id: number; lines: string[]; source: string } | null>(null);
+  // the line under the card after a paste: green when it was added, plain when it was not
+  const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   // only the newest request's list lands: an older answer would undo a newer change
   const listSeq = useRef(0);
 
@@ -135,10 +133,9 @@ export function AboutYouCard() {
       if (seq === listSeq.current) setSources(body.sources);
       setText("");
       setMore(false);
-      setNote(aboutYouNote(body, t));
-      setSkipped(body.flagged?.length ? { id: seq, lines: body.flagged, source: body.source } : null);
+      setNote(body.found ? { text: t("aboutYou.success", { source: body.source || t("importCard.anotherAi") }), ok: true } : { text: t("aboutYou.noFacts"), ok: false });
     } catch (error) {
-      setNote((error as { status?: number }).status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"));
+      setNote({ text: (error as { status?: number }).status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"), ok: false });
     } finally {
       setBusy(false);
     }
@@ -149,19 +146,14 @@ export function AboutYouCard() {
     try {
       const body = await api(`/api/about-you/sources/${encodeURIComponent(source)}`, { method: "DELETE" });
       if (seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
-      setNote("");
+      setNote(null);
     } catch {
-      setNote(t("aboutYou.failed"));
+      setNote({ text: t("aboutYou.failed"), ok: false });
     }
   };
 
-  const keep = async (line: string) => {
-    const seq = ++listSeq.current;
-    const body: Added & { sources: Source[] } = await api("/api/about-you", { method: "POST", body: JSON.stringify({ keep: [line], source: skipped!.source }) });
-    if (seq === listSeq.current) setSources(body.sources);
-  };
-
   const known = Boolean(sources?.length);
+  const day = new Intl.DateTimeFormat(localeTag(locale), { month: "short", day: "numeric" });
   const steps = (
     <div className="flex flex-col gap-6">
       <div>
@@ -188,34 +180,37 @@ export function AboutYouCard() {
   );
 
   return (
-    <Card subtitle={known ? t("aboutYou.known") : t("aboutYou.empty")}>
-      {note && <div role="status" className="mb-3 text-[13px] text-ink">{note}</div>}
-      {skipped && <SkippedLines key={skipped.id} lines={skipped.lines} keep={keep} className="mb-3" />}
+    <Card subtitle={known ? undefined : t("aboutYou.empty")}>
+      {note && <div role="status" className={cn("text-[13px]", note.ok ? "mb-5 text-success" : "mb-3 text-ink")}>{note.text}</div>}
       {known ? (
         <>
-          <div className="divide-y divide-hairline/40">
-            {sources!.map(({ source, facts }) => (
-              <div key={source} data-about-you-source={source} className="py-2.5 first:pt-0">
-                <div className={STEP}>
-                  <div className="min-w-0">
-                    <div className="truncate text-[13px] font-medium text-ink">{source ? t("aboutYou.from", { source }) : t("aboutYou.byHand")}</div>
-                    <div className="text-[12px] text-ink-secondary">{facts.length === 1 ? t("aboutYou.factOne") : t("aboutYou.facts", { count: facts.length })}</div>
+          <Section title={t("aboutYou.importedHeading")}>
+            <div className="divide-y divide-hairline/40">
+              {sources!.map(({ source, facts, date }) => (
+                <div key={source} data-about-you-source={source} className="py-2.5 first:pt-0">
+                  <div className={STEP}>
+                    <div className="min-w-0">
+                      <div className="truncate text-[13px] font-medium text-ink">{source ? t("aboutYou.from", { source }) : t("aboutYou.byHand")}</div>
+                      <div className="text-[12px] text-ink-secondary">
+                        {date ? t("aboutYou.imported", { date: day.format(new Date(`${date}T00:00`)) }) : facts.length === 1 ? t("aboutYou.factOne") : t("aboutYou.facts", { count: facts.length })}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 gap-2">
+                      <button onClick={() => setOpen(open === source ? null : source)} aria-expanded={open === source} className={cn(ROW_BUTTON, "text-ink")}>
+                        {open === source ? t("aboutYou.hide") : t("aboutYou.view")}
+                      </button>
+                      <button onClick={() => void remove(source)} className={cn(ROW_BUTTON, "text-ink")}>{t("aboutYou.remove")}</button>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 gap-2">
-                    <button onClick={() => setOpen(open === source ? null : source)} aria-expanded={open === source} className={cn(ROW_BUTTON, "text-ink")}>
-                      {open === source ? t("aboutYou.hide") : t("aboutYou.view")}
-                    </button>
-                    <button onClick={() => void remove(source)} className={cn(ROW_BUTTON, "text-ink")}>{t("aboutYou.remove")}</button>
-                  </div>
+                  <Fold open={open === source}>
+                    <ul className="mt-2 flex flex-col gap-1 text-[13px] leading-relaxed text-ink">
+                      {facts.map((fact, index) => <li key={index}>{fact}</li>)}
+                    </ul>
+                  </Fold>
                 </div>
-                <Fold open={open === source}>
-                  <ul className="mt-2 flex flex-col gap-1 text-[13px] leading-relaxed text-ink">
-                    {facts.map((fact, index) => <li key={index}>{fact}</li>)}
-                  </ul>
-                </Fold>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          </Section>
           <div className="mt-3 border-t border-hairline/40 pt-3">
             <button onClick={() => setMore(!more)} aria-expanded={more} className={cn(ROW_BUTTON, "text-ink")}>{t("aboutYou.addMore")}</button>
             <Fold open={more}>
