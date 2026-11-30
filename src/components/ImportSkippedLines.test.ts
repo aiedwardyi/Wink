@@ -156,3 +156,32 @@ it("Settings with 0 flags shows only today's note", async () => {
   await click(button(host, "Add to Memory"));
   expect(host.querySelector("[data-import-skipped]")).toBeNull();
 });
+
+it("Keep all saves every held line in one request, in the card and in Settings", async () => {
+  const card = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), ({ body }) => (body as { keep?: string[] }).keep
+    ? { source: "ChatGPT", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [] }
+    : { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PASSWORD, PIN] });
+  await importThrough(card.host, "all");
+  expect(card.host.querySelector("[data-import-skipped]")!.textContent).toBe("2 lines look like passwords, skippedKeep all");
+  await click(button(card.host, "Keep all"));
+  expect(card.calls.slice(1)).toEqual([{ url: "/api/about-you", body: { keep: [PASSWORD, PIN], source: "ChatGPT" } }]);
+  expect(card.host.querySelector("[data-import-skipped]")).toBeNull();
+  expect(card.host.querySelector("[data-import-saved]")!.textContent).toContain("Added 3 facts from ChatGPT · All my bots");
+  await unmount?.();
+
+  const settings = await mount(createElement(AboutYouCard), ({ body }) => (body as { keep?: string[] }).keep
+    ? { source: "ChatGPT", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [], sources: [{ source: "ChatGPT", facts: ["Plays cello.", PASSWORD, PIN] }] }
+    : { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PASSWORD, PIN], sources: [{ source: "ChatGPT", facts: ["Plays cello."] }] });
+  await type(settings.host, "- Plays cello.\nSource: ChatGPT");
+  await click(button(settings.host, "Add to Memory"));
+  await click(button(settings.host, "Keep all"));
+  expect(settings.calls.slice(1)).toEqual([{ url: "/api/about-you", body: { keep: [PASSWORD, PIN], source: "ChatGPT" } }]);
+  expect(settings.host.textContent).toContain("3 facts");
+  expect(settings.host.querySelector("[data-import-skipped]")).toBeNull();
+});
+
+it("one held line has Keep, not Keep all", async () => {
+  const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), () => ({ source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PIN] }));
+  await importThrough(host, "all");
+  expect(button(host, "Keep all")).toBeUndefined();
+});

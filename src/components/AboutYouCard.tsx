@@ -9,6 +9,8 @@ import { Fold } from "./Fold";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 
 type Source = { source: string; facts: string[] };
+// riding: how many facts ride in every prompt; the rest are looked up
+type Listed = { sources: Source[]; riding?: number };
 type Added = { source: string; added: number; found: number; hidden: number; flagged?: string[] };
 
 const STEP = "flex items-center justify-between gap-4";
@@ -52,23 +54,26 @@ export function ImportPromptBox({ className }: { className?: string }) {
 }
 
 /** Lines of a paste that looked like passwords, left out of memory. They live only in this component:
- * Keep saves one as written, to wherever the paste went, and it leaves the list; leaving keeps the rest out. */
-export function SkippedLines({ lines, keep, className }: { lines: string[]; keep: (line: string) => Promise<void>; className?: string }) {
+ * Keep saves one as written, to wherever the paste went, and it leaves the list; Keep all saves the rest in one request;
+ * leaving keeps the rest out. */
+export function SkippedLines({ lines, keep, className }: { lines: string[]; keep: (lines: string[]) => Promise<void>; className?: string }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [kept, setKept] = useState<ReadonlySet<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
-  const save = async (at: number) => {
+  const save = async (ats: number[]) => {
     if (busy) return;
     setBusy(true);
     setFailed(false);
     try {
-      await keep(lines[at]!);
-      setKept((before) => new Set(before).add(at));
+      await keep(ats.map((at) => lines[at]!));
+      setKept((before) => new Set([...before, ...ats]));
     } catch {
       setFailed(true);
+      // the failure note sits in the list
+      setOpen(true);
     } finally {
       setBusy(false);
     }
@@ -80,16 +85,23 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
 
   return (
     <div data-import-skipped className={className}>
-      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-fit items-center gap-1.5 text-left text-[12.5px] leading-5 text-ink-secondary hover:text-ink focus-visible:text-ink focus-visible:outline-none">
-        {open ? <ChevronDown size={14} aria-hidden className="shrink-0" /> : <ChevronRight size={14} aria-hidden className="shrink-0" />}
-        {left.length === 1 ? t("importCard.skippedOne") : t("importCard.skipped", { count: left.length })}
-      </button>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-fit items-center gap-1.5 text-left text-[12.5px] leading-5 text-ink-secondary hover:text-ink focus-visible:text-ink focus-visible:outline-none">
+          {open ? <ChevronDown size={14} aria-hidden className="shrink-0" /> : <ChevronRight size={14} aria-hidden className="shrink-0" />}
+          {left.length === 1 ? t("importCard.skippedOne") : t("importCard.skipped", { count: left.length })}
+        </button>
+        {left.length > 1 && (
+          <button type="button" onClick={() => void save(left.map(({ at }) => at))} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
+            {t("importCard.keepAll")}
+          </button>
+        )}
+      </div>
       <Fold open={open}>
         <ul className="mt-1.5 flex flex-col gap-1.5">
           {left.map(({ line, at }) => (
             <li key={at} className="flex items-center gap-2">
               <span className="min-w-0 flex-1 text-[13px] leading-5 text-ink [overflow-wrap:anywhere]">{line}</span>
-              <button type="button" onClick={() => void save(at)} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
+              <button type="button" onClick={() => void save([at])} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
                 {t("importCard.keep")}
               </button>
             </li>
@@ -105,6 +117,7 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
 export function AboutYouCard() {
   const { t } = useI18n();
   const [sources, setSources] = useState<Source[] | null>(null);
+  const [riding, setRiding] = useState<number | undefined>();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [more, setMore] = useState(false);
@@ -114,12 +127,16 @@ export function AboutYouCard() {
   const [skipped, setSkipped] = useState<{ id: number; lines: string[]; source: string } | null>(null);
   // only the newest request's list lands: an older answer would undo a newer change
   const listSeq = useRef(0);
+  const list = (body: Listed) => {
+    setSources(body.sources);
+    setRiding(body.riding);
+  };
 
   useEffect(() => {
     let gone = false;
     const seq = ++listSeq.current;
     void api("/api/about-you").then((body) => {
-      if (!gone && seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
+      if (!gone && seq === listSeq.current && Array.isArray(body?.sources)) list(body);
     }).catch(() => {});
     return () => {
       gone = true;
@@ -131,8 +148,8 @@ export function AboutYouCard() {
     setBusy(true);
     const seq = ++listSeq.current;
     try {
-      const body: Added & { sources: Source[] } = await api("/api/about-you", { method: "POST", body: JSON.stringify({ text }) });
-      if (seq === listSeq.current) setSources(body.sources);
+      const body: Added & Listed = await api("/api/about-you", { method: "POST", body: JSON.stringify({ text }) });
+      if (seq === listSeq.current) list(body);
       setText("");
       setMore(false);
       setNote(aboutYouNote(body, t));
@@ -148,20 +165,21 @@ export function AboutYouCard() {
     const seq = ++listSeq.current;
     try {
       const body = await api(`/api/about-you/sources/${encodeURIComponent(source)}`, { method: "DELETE" });
-      if (seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
+      if (seq === listSeq.current && Array.isArray(body?.sources)) list(body);
       setNote("");
     } catch {
       setNote(t("aboutYou.failed"));
     }
   };
 
-  const keep = async (line: string) => {
+  const keep = async (lines: string[]) => {
     const seq = ++listSeq.current;
-    const body: Added & { sources: Source[] } = await api("/api/about-you", { method: "POST", body: JSON.stringify({ keep: [line], source: skipped!.source }) });
-    if (seq === listSeq.current) setSources(body.sources);
+    const body: Added & Listed = await api("/api/about-you", { method: "POST", body: JSON.stringify({ keep: lines, source: skipped!.source }) });
+    if (seq === listSeq.current) list(body);
   };
 
   const known = Boolean(sources?.length);
+  const count = sources?.reduce((sum, { facts }) => sum + facts.length, 0) ?? 0;
   const steps = (
     <div className="flex flex-col gap-6">
       <div>
@@ -188,7 +206,7 @@ export function AboutYouCard() {
   );
 
   return (
-    <Card subtitle={known ? t("aboutYou.known") : t("aboutYou.empty")}>
+    <Card subtitle={!known ? t("aboutYou.empty") : riding !== undefined && riding < count ? t("aboutYou.riding", { shown: riding, count }) : t("aboutYou.known")}>
       {note && <div role="status" className="mb-3 text-[13px] text-ink">{note}</div>}
       {skipped && <SkippedLines key={skipped.id} lines={skipped.lines} keep={keep} className="mb-3" />}
       {known ? (

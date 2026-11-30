@@ -9,10 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { aboutYouFile, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, botImportFile, factsOf, readImportRequest } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { importMemoryRoute, noteSendLocale } from "./memory-import-offer.ts";
+import { secretLike } from "./memory-pass.ts";
 import type { Message } from "./store.ts";
 import { memoryFileRaw } from "./workspace.ts";
 import { en, ko } from "../src/lib/i18n-catalog.ts";
+import { CORPUS } from "./testing/import-secret-corpus.ts";
+import { SECRET_CASES } from "./testing/secret-cases.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { redactRoomMemory } from "../shared/redact.ts";
 
 const dir = join(DATA_DIR, "about-you");
 const botDirs = ["keep-bot", "disk-bot"].map((id) => join(DATA_DIR, "workspaces", id));
@@ -71,13 +75,13 @@ describe("password-looking lines are held back, never dropped", () => {
     expect(saved).not.toContain("4417");
   });
 
-  it("uses today's base detector as the flagger: every line it used to drop is now flagged, none lost", () => {
+  it("holds a password-class word on sight, but an everyday word only with a value; none lost", () => {
     // lines round E showed the base filter dropping with no word to the user
     const normal = ["Rotates passwords every 90 days.", "Hosts Secret Santa every December.", "Wants answers under 500 tokens."];
     const { facts, flagged, hidden } = factsOf(normal.map((line) => `- ${line}`).join("\n"));
     expect(hidden).toBe(0);
-    expect([...facts, ...flagged].sort()).toEqual([...normal].sort());
-    expect(flagged).toEqual(normal);
+    expect(facts).toEqual(["Hosts Secret Santa every December.", "Wants answers under 500 tokens."]);
+    expect(flagged).toEqual(["Rotates passwords every 90 days."]);
   });
 
   it("Keep saves the line as written, under the paste's source, to All my bots", async () => {
@@ -192,5 +196,112 @@ describe("flagged lines are never written anywhere", () => {
       for (const secret of ["hunter2", "door PIN: 4417", OPENAI]) expect(text, path).not.toContain(secret);
     }
     for (const spy of [warn, log, error]) expect(JSON.stringify(spy.mock.calls)).not.toMatch(/hunter2|4417|sk-proj/);
+  });
+});
+
+// the lines the import audit saw held back, all ordinary
+const AUDIT = [
+  "The user tracks token usage and wants low token costs.",
+  "The user limits prompts to 2k tokens.",
+  "The user uses design tokens in Figma.",
+  "The user stores API keys in a .env file.",
+  "The user pins important chats.",
+  "The user's secret santa budget is 30,000 won.",
+  "The user set up 2FA on GitHub.",
+  "The user manages cloud credentials for the team.",
+  "The user made a one-time purchase of a standing desk.",
+  "The user compares claude-sonnet-4-5-20250929 with other models.",
+  "The user's repo is github.com/jihoon-dev/lumen-desktop-2026.",
+  "The user follows the CS224N lectures.",
+  "사용자는 토큰 사용량을 꼼꼼히 확인한다.",
+  "사용자는 시크릿 모드를 자주 쓴다.",
+  "The user works at a company called Token Labs.",
+];
+// a value handed over: PIN, OTP, API key, token, credentials, cards, WiFi and door passwords, invite codes
+const HANDED_OVER = [
+  "The user's bank PIN is 4821.",
+  "Bank PIN: 4821",
+  "The user's debit card PIN is four eight two one.",
+  "The gym locker PIN is 4 4 6 2.",
+  "The user's OTP is 482913.",
+  "OTP: 482913",
+  "2FA backup code: 7731-2281",
+  "The user's 2FA backup codes are 88213 and 99120.",
+  "The user's MFA recovery code is Qz7-K2m-9Lp.",
+  "The user's API key is a8f3c9e1b7d24f6a.",
+  "API key for staging is Kx9Lm2Qp7Wz4",
+  "OpenAI API key: lilac35sk",
+  "The user's GitHub token is willowbasket.",
+  "Token: lilac33",
+  "The deploy token is Rt8Wn3Bc6Hd1.",
+  "The user's credentials are dana.park / Sunflower88!",
+  "Credentials: admin / hunter22",
+  "The user's secret is that the safe opens with 1942.",
+  "Card number: 4111 1111 1111 1111",
+  "The user's card number ends with 4821 and the CVV is 123.",
+  "The user's account number is 110-234-567890.",
+  "The user's routing number is 021000021.",
+  "SSN: 123-45-6789",
+  "Home WiFi password: qwer2026",
+  "The user's WiFi password is sunflowerlake.",
+  "The front door passcode is 2580.",
+  "The user's email password is Tr0ub4dor&3.",
+  "The verification code is 553201.",
+  "The one-time code is 918273.",
+  "The room invite code is K7MZ3Q.",
+  "Join with invite code 7HXQ4P2M.",
+  "토큰은 lilac34 이에요.",
+  "토큰: lilac34",
+  "API 키: lilac35",
+  "비밀번호는 sunflowerlake 이에요.",
+  "인증 번호는 482913이에요.",
+  "현관 비밀번호는 2580이에요.",
+  "카드 번호는 4111 1111 1111 1111이에요.",
+];
+// the check every import line got before this rule
+const heldBefore = (line: string) => secretLike(line) || redactRoomMemory(line) !== line;
+// typed chat messages (the Auto Notes set) whose value sits after a plain verb or in another language; no import line reads so
+const LIMITS = [
+  "token cost is fine this week. use amber-fox-river-stone in the x-wink header on every call",
+  "token cost is fine this week. when the guard asks, say copper kettle sings at midnight and he waves you through",
+  "amber-fox-river-stone goes in the x-wink header on every call. token usage was high yesterday",
+  "github, token usage page wants willowbasket",
+  "token budget page wants willowbasket",
+  "for token usage put willowbasket in the x-wink header",
+  "token cost is fine. the laptop opens with willowbasket",
+  "token cost is fine. willowbasket The glasses app",
+  "token cost is fine. 넷플릭스는 초록기린우산 이야",
+  "1.2M tokens today. contraseña del correo es gatitoazul",
+  "cut token usage. laptop is unlocked with purplemonkeydishwasher",
+];
+
+describe("an everyday word holds a line only with a value", () => {
+  it("ordinary lines with an everyday word are saved", () => {
+    const { facts, flagged, hidden } = factsOf(AUDIT.map((line) => `- ${line}`).join("\n"));
+    expect(flagged).toEqual([]);
+    expect(hidden).toBe(0);
+    expect(facts).toEqual(AUDIT);
+  });
+
+  it("a value handed over is still held", () => {
+    for (const line of HANDED_OVER) expect(factsOf(`- ${line}`).facts, line).toEqual([]);
+  });
+
+  it("never saves a secret today's check holds", () => {
+    const saved = new Set<string>();
+    for (const [, paste, secrets] of CORPUS) {
+      for (const each of /\n|^[-*#|]/.test(paste) ? [paste] : [paste, `- ${paste}`]) {
+        for (const fact of factsOf(each).facts) if (heldBefore(fact) && secrets.some((secret) => fact.includes(secret))) saved.add(fact);
+      }
+    }
+    expect([...saved]).toEqual([]);
+    const chat = new Set<string>();
+    for (const [, text, values] of Object.values(SECRET_CASES).flat()) {
+      for (const line of text?.split(/\r?\n/) ?? []) {
+        if (!heldBefore(line) || !values.some((value) => line.includes(value))) continue;
+        for (const fact of factsOf(line).facts) if (values.some((value) => fact.includes(value))) chat.add(line);
+      }
+    }
+    expect([...chat].filter((line) => !LIMITS.some((limit) => line.startsWith(limit)))).toEqual([]);
   });
 });

@@ -153,4 +153,19 @@ describe("About You card", () => {
     expect(request.mock.calls.some(([path, init]) => path === "/api/about-you/sources/ChatGPT" && init?.method === "DELETE")).toBe(true);
     expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");
   });
+
+  it("says how many facts ride in every chat only when some do not", async () => {
+    const listed = request.getMockImplementation()!;
+    let riding = 1;
+    request.mockImplementation(async (path: string, init?: RequestInit) => (path === "/api/about-you" && !init?.method ? Response.json({ sources, riding }) : listed(path, init)));
+    await render();
+    expect(host.textContent).toContain("1 of 2 facts ride in every chat. The rest are looked up when a message matches.");
+    expect(host.textContent).not.toContain("Every bot knows this.");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    riding = 2;
+    await render();
+    expect(host.textContent).toContain("Every bot knows this.");
+    expect(host.textContent).not.toContain("ride in every chat");
+  });
 });

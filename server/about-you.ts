@@ -12,11 +12,14 @@ import { hasMachineKey, redactRoomMemory } from "../shared/redact.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { json, readBody } from "./http-helpers.ts";
+import { importSecret } from "./import-secrets.ts";
 import { secretLike } from "./memory-pass.ts";
-import { ensureWorkspace, IMPORT_FILE, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, workspaceDir } from "./workspace.ts";
+import { ensureWorkspace, IMPORT_FILE, MEMORY_LINE_MAX_BYTES, workspaceDir } from "./workspace.ts";
 
 /** A bigger paste is refused whole, never trimmed. */
 export const ABOUT_YOU_MAX_PASTE = 4 * 1024 * 1024;
+// what an import may put in every prompt; no line cap, as no bot edits these lines and code already cuts each to a memory line
+const IMPORT_MAX_BYTES = 48_000;
 const TAG = / \(from ([^(),\n]+), (\d{4}-\d{2}-\d{2})\)$/;
 const SKIP = /^(?:#|```|wink memory export\b|source\s*:)/i;
 const SOURCE = /^[ \t]*Source:[ \t]*(.*?)\s*$/im;
@@ -115,7 +118,7 @@ export function factsOf(paste: string): { facts: string[]; hidden: number; flagg
     const line = clean(raw);
     if (!line || SKIP.test(raw.trim()) || /[:：]$/.test(line)) continue;
     // a split could part a label from its value, so the whole line is checked; every machine key is caught here too
-    if (secretLike(line) || redactRoomMemory(line) !== line) {
+    if (importSecret(line)) {
       if (hasMachineKey(line)) hidden++;
       else flagged.push(line);
     } else facts.push(...pieces(line));
@@ -247,22 +250,37 @@ export function removeAboutYouSource(source: string): void {
   else rmSync(aboutYouFile(), { force: true });
 }
 
-// what rides in every prompt (the first lines under the memory budget) and the saved lines past it
+// what rides in every prompt and the saved lines past it. Over the budget each source gets an equal share and keeps
+// its first lines; what a small source leaves of its share goes to the others, and file order is kept
 function readCut(raw: string) {
-  const saved = savedLines(raw);
-  const shown: string[] = [];
-  let size = 0;
-  let at = 0;
-  for (; at < Math.min(saved.length, MEMORY_MAX_LINES); at++) {
-    const line = saved[at]!;
+  const rows = savedLines(raw).map((line) => {
     const fact = clean(line);
-    if (!fact) continue;
     const date = TAG.exec(line)?.[2];
-    const text = `- ${fact}${date ? ` (noted ${date})` : ""}`;
-    if ((size += bytes(text) + 1) > MEMORY_MAX_BYTES) break;
-    shown.push(text);
+    const text = fact ? `- ${fact}${date ? ` (noted ${date})` : ""}` : "";
+    return { line, text, size: bytes(text) + 1, source: TAG.exec(line)?.[1] ?? "" };
+  }).filter(({ text }) => text);
+  const sizes = new Map<string, number>();
+  for (const { source, size } of rows) sizes.set(source, (sizes.get(source) ?? 0) + size);
+  const share = new Map<string, number>();
+  let left = IMPORT_MAX_BYTES;
+  [...sizes].sort(([, a], [, b]) => a - b).forEach(([source, size], at, all) => {
+    share.set(source, Math.min(size, Math.floor(left / (all.length - at))));
+    left -= share.get(source)!;
+  });
+  const shown: string[] = [];
+  const past: string[] = [];
+  for (const { line, text, size, source } of rows) {
+    const room = share.get(source)!;
+    if (size <= room) {
+      shown.push(text);
+      share.set(source, room - size);
+    } else {
+      past.push(line);
+      // once one line of a source is past the cut, so are the rest of it
+      share.set(source, -1);
+    }
   }
-  return { shown, past: saved.slice(at) };
+  return { shown, past };
 }
 
 function readOrEmpty(path = aboutYouFile()): string {
@@ -278,6 +296,11 @@ function readOrEmpty(path = aboutYouFile()): string {
 /** The saved facts as every bot reads them, one per line; empty until something is added. */
 export function aboutYouFacts(): string {
   return readCut(readOrEmpty()).shown.join("\n");
+}
+
+/** How many saved facts ride in every prompt, for Settings to say when some do not. */
+export function aboutYouRiding(): number {
+  return readCut(readOrEmpty()).shown.length;
 }
 
 /** The saved lines past the prompt's cut, for memory lookup; empty while everything fits. */
@@ -316,7 +339,7 @@ export function day(ms: number): string {
 
 export const aboutYouRoutes = {
   get(res: ServerResponse, botId?: string) {
-    return json(res, 200, { sources: aboutYouSources(), declined: importDeclined(), imported: Boolean(botId && botImported(botId)) });
+    return json(res, 200, { sources: aboutYouSources(), riding: aboutYouRiding(), declined: importDeclined(), imported: Boolean(botId && botImported(botId)) });
   },
   decline(res: ServerResponse) {
     declineImport();
@@ -328,7 +351,7 @@ export const aboutYouRoutes = {
     const result = addToAboutYou(asked, day(now()));
     if (!("error" in result)) {
       await saved();
-      return json(res, 200, { ...result, sources: aboutYouSources() });
+      return json(res, 200, { ...result, sources: aboutYouSources(), riding: aboutYouRiding() });
     }
     if (result.error === "too-large") return json(res, 413, { error: result.error, maxBytes: ABOUT_YOU_MAX_PASTE });
     return json(res, result.error === "empty" ? 400 : 500, { error: result.error });
@@ -342,6 +365,6 @@ export const aboutYouRoutes = {
     }
     removeAboutYouSource(source);
     await saved();
-    return json(res, 200, { sources: aboutYouSources() });
+    return json(res, 200, { sources: aboutYouSources(), riding: aboutYouRiding() });
   },
 };
