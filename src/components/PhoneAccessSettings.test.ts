@@ -657,6 +657,31 @@ describe("This PC", () => {
       await act(async () => root.unmount());
     });
 
+    it.each(["signing in", "joining"])("closing Devices while %s still lets the tab go", async (step) => {
+      let signed: (result: { ok: true; email: string }) => void = () => {};
+      const signIn = vi.fn(() => new Promise<{ ok: true; email: string }>((resolve) => (signed = resolve)));
+      const finish = vi.fn(async () => {});
+      vi.stubGlobal("ogb", { googleAccount: { signIn, finish, cancel: vi.fn(), signOut: vi.fn() } });
+      let joined: (body: RelayStatus) => void = () => {};
+      const enroll = vi.fn(() => new Promise<RelayStatus>((resolve) => (joined = resolve)));
+      serve({
+        "GET /api/phone-relay/status": joinable,
+        "GET /api/google-account": () => (signIn.mock.calls.length ? { state: "signed-in", email: EMAIL } : { state: "signed-out" }),
+        "GET /api/phone/devices": () => ({ phones: [] }),
+        "POST /api/phone-relay/google-enroll": enroll,
+      });
+      const { host, root } = await renderView();
+      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(document.body, "Turn On")));
+      if (step === "joining") await act(async () => signed({ ok: true, email: EMAIL }));
+      await act(async () => root.unmount());
+      if (step === "signing in") await act(async () => signed({ ok: true, email: EMAIL }));
+      expect(finish).not.toHaveBeenCalled();
+      await act(async () => joined(status({ host: DOOR_HOST, base: DOOR, state: "reconnecting" })));
+      expect(enroll).toHaveBeenCalledTimes(1);
+      expect(finish).toHaveBeenCalledExactlyOnceWith(null);
+    });
+
     it("on a private relay, sends the tab to that relay's own dashboard", async () => {
       const { signIn, finish, put } = setUp({ ok: true, email: EMAIL });
       put.mockImplementation(() => status({ base: "wink.test" }));

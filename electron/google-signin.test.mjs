@@ -320,6 +320,14 @@ describe("google sign-in", () => {
     expect(forged.seen.pages[1].text).not.toMatch(/refresh|app\.getwink\.dev/);
   });
 
+  it("a held tab nobody sends on still gets the signed-in page by the sign-in deadline", async () => {
+    const waits = browser();
+    await runGoogleSignIn({ client: CLIENT, openExternal: waits.openExternal, fetch: tokenEndpoint().fetch, hold: true, timeoutMs: 1_000 });
+    await waits.openExternal.mock.results[0].value;
+    expect(waits.seen.pages[1].text).toContain("signed in");
+    expect(waits.seen.pages[1].text).not.toContain("refresh");
+  });
+
   it("shows success only after the exchange and the save worked", async () => {
     const exchangeFails = browser();
     await expect(runGoogleSignIn({ client: CLIENT, openExternal: exchangeFails.openExternal, fetch: tokenEndpoint({ error: "invalid_grant" }).fetch, hold: true })).rejects.toMatchObject({ code: "exchange-failed" });
@@ -557,6 +565,11 @@ describe("Google session delivery", () => {
     expect(main.includes("OMB_GOOGLE_ACCOUNT_TOKEN")).toBe(false);
     expect(main.includes("googleServerEnv(GOOGLE_CLIENT,")).toBe(false);
     expect(main.includes("pushGoogleSession(secureCredentials.googleAccount ?? null)")).toBe(true);
+  });
+
+  it("lets a held tab go when the app quits", () => {
+    const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+    expect(main).toContain('app.on("before-quit", () => googleAccount.cancel());');
   });
 });
 

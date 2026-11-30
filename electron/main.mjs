@@ -2334,6 +2334,7 @@ process.once("SIGTERM", requestSignalQuit);
 
 // app.quit() emits this before any window close, so every in-app quit skips the prompt.
 app.on("before-quit", () => closeGuard.leave());
+app.on("before-quit", () => googleAccount.cancel());
 
 app.on("before-quit", (e) => {
   quitting = true;

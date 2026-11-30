@@ -122,6 +122,11 @@ function open(url: string, body: Pc[] | "fail", gisError?: string, probe = "up")
   installGoogle(gisError);
   installFetch(body);
   probes.length = 0;
+  installProbe(probe);
+  runInThisContext(SCRIPT);
+}
+
+function installProbe(probe: string): void {
   vi.stubGlobal("Image", class {
     onload: (() => void) | null = null;
     onerror: (() => void) | null = null;
@@ -134,7 +139,6 @@ function open(url: string, body: Pc[] | "fail", gisError?: string, probe = "up")
       });
     }
   });
-  runInThisContext(SCRIPT);
 }
 
 function hiddenMoment(): GisMoment {
@@ -157,6 +161,8 @@ function paintGoogle(): void {
 const googleReady = () => document.getElementById("google")!.classList.contains("ready");
 
 afterEach(() => {
+  // Leaving the page drops its return listeners, so one test's page does not answer the next one's focus.
+  dispatchEvent(new Event("pagehide"));
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -655,6 +661,20 @@ describe("phone sign-in page", () => {
     expect(location.href).not.toContain("/pair");
     expect(new URL(probes[0]!).hostname).toBe(`${LABEL_A}.${BASE}`);
     expect([...document.querySelectorAll<HTMLButtonElement>("#list button")].map((button) => [button.textContent, button.disabled])).toEqual([["Ada", false]]);
+  });
+
+  it("checks the one listed PC again when the person comes back, and opens it once it answers", async () => {
+    open("/signin", [{ label: LABEL_A, name: "Ada" }], undefined, "down");
+    inits[0]!.callback({ credential: DIR_TOKEN });
+    await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe("Ada is offline."));
+    dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(probes).toHaveLength(2));
+    await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe("Ada is offline."));
+    expect(location.href).not.toContain("/pair");
+    installProbe("up");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(location.href).toBe(pair(LABEL_A, "?g=1&n=Ada")));
+    expect(calls.every((call) => call.authorization === `Bearer ${DIR_TOKEN}`)).toBe(true);
   });
 
   it("loads the empty list again when the person comes back, and opens the PC that turned on", async () => {

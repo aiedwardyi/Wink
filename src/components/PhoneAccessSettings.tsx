@@ -135,6 +135,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
   const [signingIn, setSigningIn] = useState(false);
   const signInAttempt = useRef(0);
   const opening = useRef<((relay: RelayStatus | null) => void) | null>(null);
+  const mounted = useRef(true);
 
   const loadGoogle = useCallback(
     () => request("/api/google-account").then((body: Google) => {
@@ -173,7 +174,13 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
   useEffect(() => {
     if (status) opening.current?.(status);
   }, [status]);
-  useEffect(() => () => opening.current?.(null), []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      opening.current?.(null);
+    };
+  }, []);
 
   const enabled = status?.enabled === true;
   useEffect(() => onEnabled?.(enabled), [enabled, onEnabled]);
@@ -301,7 +308,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
     };
     const on = await turnOn();
     opening.current = send;
-    send(on ?? null);
+    // Devices may have closed while this PC signed in or joined.
+    send(mounted.current ? on ?? null : null);
   };
   const link = status?.host ? `https://${status.host}/` : null;
   const door = status?.host?.endsWith(`.${FRONT_DOOR}`) === true;
