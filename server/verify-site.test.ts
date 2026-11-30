@@ -860,6 +860,15 @@ describe("verify_site tries", () => {
     expect(card()?.details).toHaveLength(40);
   });
 
+  it("saves a clean check with a blocked link as no reading, never as fixed", async () => {
+    bridge!.states = finalStates(result([{ ...dead, rule: "local 404", measured: "HTTP 404" }]));
+    await tool({ entry: "site" });
+    bridge!.states = finalStates(result([], { counts: { ...counts(10), passed: 9, blocked: 1 } }));
+    await tool({ entry: "site" });
+    const saved = await until(() => rows().length === 2 && rows());
+    expect(saved.map(row => [row.try, row.got, row.fixed])).toEqual([[1, 1, false], [2, null, false]]);
+  });
+
   it("saves a check that could not finish as no reading, never as zero problems", async () => {
     bridge!.startReply = "busy";
     await tool({ entry: "site" });

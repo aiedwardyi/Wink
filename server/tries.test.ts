@@ -36,6 +36,13 @@ it("numbers tries within an episode and marks a clean re-run after problems fixe
   ]);
 });
 
+it("continues an episode's tries and fixed state from the saved rows after a restart", async () => {
+  await createTries()(end("run-1", { problems: 2 }));
+  await createTries()(end("run-2", { episode: "episode-2", problems: 1 }));
+  await createTries()(end("run-3"));
+  expect(rows().map(row => [row.episode, row.try, row.got, row.fixed])).toEqual([["episode-1", 1, 2, false], ["episode-2", 1, 1, false], ["episode-1", 2, 0, true]]);
+});
+
 it("saves no reading for a check that did not finish, whatever it counted", async () => {
   const record = createTries();
   await record(end("run-1", { status: "blocked", errorCode: "timeout", problems: 4 }));
