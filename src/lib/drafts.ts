@@ -30,6 +30,17 @@ export interface FailedComposerSend {
   replyToId?: string;
   threadId: string;
   after?: boolean;
+  /** Set while the POST waits on the PC: kept, never shown, so a page lost mid-send sends it again on load. */
+  sending?: UnconfirmedSend;
+}
+/** Where an unanswered send goes and the stamps it went with, so sending it again draws it where it was. */
+export interface UnconfirmedSend {
+  botId?: string;
+  groupId?: string;
+  actedAt?: number;
+  sendSeq?: number;
+  sentAfterId?: string | null;
+  waited?: boolean;
 }
 type FailedComposerSendInput = Omit<FailedComposerSend, "id">;
 export interface ComposerSendSnapshot extends FailedComposerSendInput {
@@ -391,13 +402,23 @@ function isFailedSend(value: unknown): value is FailedComposerSend {
     typeof send.requestText === "string" &&
     typeof send.threadId === "string" &&
     (send.replyToId === undefined || typeof send.replyToId === "string") &&
-    (send.after === undefined || typeof send.after === "boolean")
+    (send.after === undefined || typeof send.after === "boolean") &&
+    (send.sending === undefined || isUnconfirmedSend(send.sending))
   );
 }
 
-function storeFailedSends(id: string, sends: FailedComposerSend[]): void {
-  const store = getStore();
-  const all = read(store, FAILED_SENDS_KEY);
+function isUnconfirmedSend(value: unknown): value is UnconfirmedSend {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const send = value as Record<string, unknown>;
+  return typeof send.botId === "string" || typeof send.groupId === "string";
+}
+
+function storedSends(all: Values, id: string): FailedComposerSend[] {
+  const stored = all[id];
+  return Array.isArray(stored) ? stored.filter(isFailedSend) : [];
+}
+
+function writeSends(store: Store, all: Values, id: string, sends: FailedComposerSend[]): void {
   if (sends.length > 0) all[id] = sends;
   else delete all[id];
   try {
@@ -407,13 +428,45 @@ function storeFailedSends(id: string, sends: FailedComposerSend[]): void {
   }
 }
 
+function storeFailedSends(id: string, sends: FailedComposerSend[]): void {
+  const store = getStore();
+  const all = read(store, FAILED_SENDS_KEY);
+  // a send still waiting on the PC shares the slot and must outlive this write
+  writeSends(store, all, id, [...sends, ...storedSends(all, id).filter((send) => send.sending)]);
+}
+
 export function failedComposerSends(id: string): FailedComposerSend[] {
   const live = failedSends.get(id);
   if (live) return live;
-  const stored = read(getStore(), FAILED_SENDS_KEY)[id];
-  const sends = Array.isArray(stored) ? stored.filter(isFailedSend) : [];
+  const sends = storedSends(read(getStore(), FAILED_SENDS_KEY), id).filter((send) => !send.sending);
   if (sends.length > 0) failedSends.set(id, sends);
   return sends;
+}
+
+/** Holds a send from its POST until the PC answers. The page's own error handling covers a live page;
+ * this copy is for a page the phone throws away first. */
+export function keepUnconfirmedSend(id: string, input: FailedComposerSendInput & { sending: UnconfirmedSend }): void {
+  const store = getStore();
+  const all = read(store, FAILED_SENDS_KEY);
+  const others = storedSends(all, id).filter((send) => !(send.sending && send.sendId === input.sendId));
+  writeSends(store, all, id, [...others, { ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` }]);
+}
+
+/** The PC answered, or the live page put the send back itself. */
+export function confirmUnconfirmedSend(id: string, sendId: string): void {
+  const store = getStore();
+  const all = read(store, FAILED_SENDS_KEY);
+  const sends = storedSends(all, id);
+  const rest = sends.filter((send) => !(send.sending && send.sendId === sendId));
+  if (rest.length !== sends.length) writeSends(store, all, id, rest);
+}
+
+/** Every send a gone page left unanswered, with its draft. */
+export function unconfirmedSends(): { draftId: string; send: FailedComposerSend & { sending: UnconfirmedSend } }[] {
+  const all = read(getStore(), FAILED_SENDS_KEY);
+  return Object.keys(all).flatMap((draftId) =>
+    storedSends(all, draftId).flatMap((send) => (send.sending ? [{ draftId, send: { ...send, sending: send.sending } }] : [])),
+  );
 }
 
 export function rememberFailedComposerSend(

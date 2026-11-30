@@ -608,6 +608,12 @@ export type BotAnnouncement = Omit<Bot, "messages"> & { messages?: Message[] };
 
 export type MemoryTarget = { line: string } | { cleanup: true };
 
+/** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
+export interface KeptSend {
+  draftId: string;
+  text: string;
+}
+
 export type Action =
   | {
       type: "hydrate";
@@ -649,6 +655,7 @@ export type Action =
       threadId?: string;
       /** The question card this line answers: its asker replies, not the room's default. */
       cardId?: string;
+      keep?: KeptSend;
       onError?: () => void;
     }
   | {
@@ -677,6 +684,7 @@ export type Action =
       actedAt?: number;
       sendSeq?: number;
       sentAfterId?: string | null;
+      keep?: KeptSend;
       onError?: () => void;
       /** The send will never run though nothing threw: Stop took it back (stopped), or its turn could not start. */
       onRejected?: (stopped: boolean) => void;
