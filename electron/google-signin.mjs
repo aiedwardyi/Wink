@@ -197,13 +197,19 @@ export async function runGoogleSignIn({ client, openExternal, fetch = globalThis
     const session = await exchangeCode({ client, code, verifier, redirectUri, fetch, signal });
     await persist?.(session);
     let open = true;
+    let timer;
     const finish = (url) => {
       if (!open) return;
       open = false;
+      clearTimeout(timer);
       if (url) page(held, 200, locale, "google.signedIn", "google.openingDashboard", { url, label: translate(locale, "google.openDashboard") });
       else page(held, 200, locale, "google.signedIn", "google.signedInHint");
     };
-    if (hold) return { ...session, finish };
+    if (hold) {
+      // The OAuth deadline ended at Google's callback, so the held tab gets one of its own.
+      timer = setTimeout(finish, timeoutMs);
+      return { ...session, finish };
+    }
     finish();
     return session;
   } catch (error) {

@@ -134,6 +134,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
   const copiedTimer = useRef<number | undefined>(undefined);
   const [signingIn, setSigningIn] = useState(false);
   const signInAttempt = useRef(0);
+  const opening = useRef<((relay: RelayStatus | null) => void) | null>(null);
+  const mounted = useRef(true);
 
   const loadGoogle = useCallback(
     () => request("/api/google-account").then((body: Google) => {
@@ -167,6 +169,18 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
       window.clearTimeout(copiedTimer.current);
     };
   }, [request, loadGoogle]);
+
+  // The held Google tab hears each status until it is sent on, and is let go with this view.
+  useEffect(() => {
+    if (status) opening.current?.(status);
+  }, [status]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      opening.current?.(null);
+    };
+  }, []);
 
   const enabled = status?.enabled === true;
   useEffect(() => onEnabled?.(enabled), [enabled, onEnabled]);
@@ -286,8 +300,16 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
     if (!account || !needsSignIn(google ?? (await loadGoogle()))) return void turnOn();
     if (!(await signIn())) return;
     // The Google tab waits here: it opens this PC's relay dashboard only once the PC is on it.
+    const send = (on: RelayStatus | null) => {
+      // Until connected, this PC's certificate may not be issued yet.
+      if (on && live(on) && on.state !== "connected") return;
+      opening.current = null;
+      void account.finish(on && live(on) && on.base ? on.base : null);
+    };
     const on = await turnOn();
-    void account.finish(on && live(on) && on.base ? on.base : null);
+    opening.current = send;
+    // Devices may have closed while this PC signed in or joined.
+    send(mounted.current ? on ?? null : null);
   };
   const link = status?.host ? `https://${status.host}/` : null;
   const door = status?.host?.endsWith(`.${FRONT_DOOR}`) === true;
