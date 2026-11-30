@@ -1,4 +1,4 @@
-import { FolderOpen, Settings, X } from "lucide-react";
+import { FolderOpen, Import, Settings, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, useStore, type Bot } from "@/state/store";
 import { stateForBot } from "@/lib/mascot";
@@ -7,6 +7,7 @@ import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { memoryNotesEnabled } from "@/lib/feature-flags";
+import { importOffer } from "@/lib/import-offer";
 import { showBotVoiceAndStartupSettings, showDisabledShareTerminal } from "@/lib/friends-chrome";
 import {
   dropMemory,
@@ -512,6 +513,21 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
           <MapView bot={bot} text={text} topics={topics} target={target} active={up} loading={blank} failed={loadFailed} onRetry={() => void load()} editor={file} saveState={<SaveState status={status} />} fileAction={done && <MemoryDoneButton onDone={done} />} editing={expanded && inMap} onEditing={editFile} onStack={(stacked) => setWide(!stacked)} />
         </LazyView>
       )}
+      <MemoryGroup>
+        {/* the chat's import card, back in this chat */}
+        <button
+          type="button"
+          data-import-memory-item
+          onClick={() => {
+            dispatch({ type: "toggleSettings", open: false });
+            importOffer.open(bot.threadId);
+          }}
+          className={cn(DETAILS_ROW, "flex w-full items-center gap-3 text-left text-[14px] font-medium text-ink hover:bg-raised/50")}
+        >
+          <Import size={16} aria-hidden="true" className="shrink-0 text-ink-secondary" />
+          {t("importCard.menu")}
+        </button>
+      </MemoryGroup>
       <MemoryGroup>
         <SwitchRow
           label={t("settings.memoryNotes.toggle")}

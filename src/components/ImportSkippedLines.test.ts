@@ -66,7 +66,7 @@ async function importThrough(card: HTMLElement, scope: "all" | "bot") {
 }
 
 it("0 flags: the saved box is today's, with no review line", async () => {
-  const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), () => ({ source: "ChatGPT", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [] }));
+  const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", threadId: "thread-helper" }), () => ({ source: "ChatGPT", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [] }));
   await importThrough(host, "all");
   const saved = host.querySelector("[data-import-saved]")!;
   expect(saved.textContent).toBe("Added 2 facts from ChatGPT · All my botsView in SettingsAdd another AI");
@@ -74,7 +74,7 @@ it("0 flags: the saved box is today's, with no review line", async () => {
 });
 
 it("flags: one compact line, folded, that lists each line with Keep; Keep saves it to the scope picked and takes it off the skipped list", async () => {
-  const { host, calls } = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), ({ body }) => (body as { keep?: string[] }).keep
+  const { host, calls } = await mount(createElement(ImportMemoryCard, { botId: "helper", threadId: "thread-helper" }), ({ body }) => (body as { keep?: string[] }).keep
     ? { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [] }
     : { source: "ChatGPT", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [PASSWORD, PIN] });
   await importThrough(host, "bot");
@@ -104,7 +104,7 @@ it("a Keep that finishes after another import was saved does not change the new 
   const late = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), async ({ body }) => {
+  const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", threadId: "thread-helper" }), async ({ body }) => {
     // SAFETY: the card posts { text } or { keep }, nothing else.
     const sent = body as { keep?: string[]; text?: string };
     if (sent.keep) {
@@ -130,7 +130,7 @@ it("a Keep that finishes after another import was saved does not change the new 
 });
 
 it("a paste of only flagged lines still opens the saved box with the review line", async () => {
-  const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), () => ({ source: "ChatGPT", found: 0, added: 0, duplicates: 0, hidden: 0, flagged: [PIN] }));
+  const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", threadId: "thread-helper" }), () => ({ source: "ChatGPT", found: 0, added: 0, duplicates: 0, hidden: 0, flagged: [PIN] }));
   await importThrough(host, "all");
   expect(host.querySelector("[data-import-skipped] button")?.textContent).toBe("1 line looks like a password, skipped");
 });

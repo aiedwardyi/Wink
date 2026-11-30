@@ -57,7 +57,8 @@ import { useNoReplySwitch } from "@/lib/no-reply-switch";
 import { hydrationTurnThread, turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import { useLiveReply, useThreadTurn } from "@/lib/thread-stream";
 import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
-import { ImportMemoryCard, useImportOffer } from "./ImportMemoryCard";
+import { ImportOfferMessage, ImportSlimRow } from "./ImportMemoryCard";
+import { importOffer as importOfferState, useImportOffer } from "@/lib/import-offer";
 import { OptionCard, shouldHideOnboardingCard } from "./OptionCard";
 import { AskUserRecord } from "./AskUserRecord";
 import { FolderFix } from "./FolderFix";
@@ -617,6 +618,9 @@ const MessagesList = memo(function MessagesList({
   onCall,
   hidden,
   queuedActions,
+  fresh,
+  importCard,
+  importOpened,
 }: {
   bot: Bot;
   messages: Message[];
@@ -642,6 +646,11 @@ const MessagesList = memo(function MessagesList({
   onCall: boolean;
   hidden: boolean;
   queuedActions: (queueId: string) => MessageMenuTarget["queued"];
+  /** Nothing in the chat yet, so the import offer leads it. */
+  fresh: boolean;
+  /** The bot's import offer; null until known. */
+  importCard: boolean | null;
+  importOpened: boolean;
 }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
@@ -726,9 +735,6 @@ const MessagesList = memo(function MessagesList({
     return answers;
   }, [transcript]);
   const importOffer = useMemo(() => importOfferId(transcript), [transcript]);
-  // the import row is for a chat with nothing in it yet; a quiz older builds seeded never shows, so it does not count
-  const empty = useMemo(() => transcript.every(shouldHideOnboardingCard), [transcript]);
-  const importRow = useImportOffer(bot.id, empty);
   const bubble = bubbleBot(bot);
   const calls = useMemo(() => callRows(transcript, onCall), [transcript, onCall]);
   // A live call holds its first row; an ended one moves to its last spoken line, after what was sent during it.
@@ -751,13 +757,13 @@ const MessagesList = memo(function MessagesList({
   const slots = new Set<string>();
   return (
     <>
-      {importRow.offer && (
+      {importCard && fresh && (
         <div data-import-row className="contents">
           <DaySeparator at={bot.tasks?.find((task) => task.threadId === bot.threadId)?.createdAt ?? bot.createdAt ?? Date.now()} />
-          <ImportMemoryCard key={bot.threadId} botId={bot.id} onClose={importRow.close} />
+          <ImportOfferMessage bot={bot} opened={importOpened} />
         </div>
       )}
-      {idleAfterOnboarding && !bot.busy && importRow.offer === false && (
+      {idleAfterOnboarding && !bot.busy && importCard === false && (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
           <BotAvatar bot={bot} state="idle" size={64} motion="none" motionKey={0} />
           <RenameTitle
@@ -934,6 +940,7 @@ const MessagesList = memo(function MessagesList({
           </div>
         );
       }).toSpliced(whatsNewAfter + 1, 0, whatsNewAfter < 0 ? null : <WhatsNewSlot key="whats-new" hidden={hidden} />)}
+      {importCard && !fresh && <ImportOfferMessage bot={bot} opened={importOpened} />}
     </>
   );
 });
@@ -1091,6 +1098,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // an old jump shows its own window; the live pages below keep taking arrivals
   const jump = useJumpWindow(dispatch, transcriptKey, bot.threadId, bot.messages, bot.activeLeafId, state.olderPatches[bot.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages ? inSendOrder(jump.messages) : messages), [jump.messages, messages]);
+  // the import offer leads a chat with nothing in it yet; a quiz older builds seeded never shows, so it does not count
+  const fresh = useMemo(() => shown.every(shouldHideOnboardingCard), [shown]);
+  const importRow = useImportOffer(bot.id, bot.threadId, fresh);
   const runs = useMemo(() => workerRuns(messages), [messages]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
@@ -1907,6 +1917,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onCall={onLiveCall}
             queuedActions={queuedActions}
             hidden={hidden}
+            fresh={fresh}
+            importCard={importRow.card}
+            importOpened={importRow.opened}
           />
           {!whatsNewAnchor && <WhatsNewSlot hidden={hidden} last={lastMessage?.id} thread={bot.threadId} />}
           {jump.forwardFailed && (
@@ -2025,11 +2038,13 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
           />
         )}
+        {importRow.slim && <ImportSlimRow threadId={bot.threadId} />}
         <Composer
           key={bot.threadId}
           bot={bot}
           composerRef={composerInputRef}
           onSend={() => {
+            importOfferState.sent(bot.threadId);
             jumpToLatest();
             sceneSend.current?.();
           }}
