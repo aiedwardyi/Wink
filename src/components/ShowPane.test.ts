@@ -579,7 +579,7 @@ const kitPage = (headers: HeadersInit) => {
   const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
   vi.mocked(fetch).mockImplementation(async (url, init) => {
     const probe = new Headers(init?.headers).has("range");
-    const response = new Response(probe ? null : "<style data-wink-kit></style>", { status: probe ? 206 : 200, headers: probe ? {} : headers });
+    const response = new Response(probe ? null : "<style data-wink-kit></style>", { status: probe ? 206 : 200, headers });
     Object.defineProperty(response, "url", { value: String(url).startsWith(granted) ? String(url) : granted });
     return response;
   });
@@ -599,8 +599,10 @@ it("saves a kit page with its kit styles through the desktop dialog, and a plain
     saveFile.mockClear();
     kitPage({});
     await render({ item: item("C:\\w\\plain.html", "page"), hidden: false });
+    const before = vi.mocked(fetch).mock.calls.length;
     await act(async () => button("Save a copy")!.click());
     expect(saveFile).toHaveBeenCalledWith("C:\\w\\plain.html");
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
@@ -628,6 +630,27 @@ it("opens a kit page's styled copy on the desktop, and its themed address in a b
   } finally {
     skin.cssText = "";
   }
+});
+
+it("opens a plain page with no extra request, on the desktop and in a browser", async () => {
+  const openFile = vi.fn().mockResolvedValue(undefined);
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  kitPage({});
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile } });
+  try {
+    await render({ item: item("C:\\w\\plain.html", "page"), hidden: false });
+    const before = vi.mocked(fetch).mock.calls.length;
+    await act(async () => button("Open")!.click());
+    expect(openFile).toHaveBeenCalledWith("C:\\w\\plain.html");
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+  await render({ item: item("C:\\w\\plain2.html", "page"), hidden: false });
+  const before = vi.mocked(fetch).mock.calls.length;
+  await act(async () => button("Open")!.click());
+  expect(open).toHaveBeenCalledWith(src("C:\\w\\plain2.html"), "_blank", "noopener,noreferrer");
+  expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
 });
 
 it("downloads the shown file in a browser", async () => {

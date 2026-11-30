@@ -110,7 +110,12 @@ export const openOnPc = (host: string, threadId: string, path: string): Promise<
 export function openOutside(src: string, path?: string, page?: string) {
   const open = window.ogb?.openFile;
   if (open && path) void kitCopy(src, page).then((copy) => (copy ? open(path, undefined, copy) : open(path))).catch(() => {});
-  else if (page) void freshPage(src, page).then((href) => window.open(href, "_blank", "noopener,noreferrer"));
+  else if (page) {
+    // The tab opens inside the tap: a popup opened after the grant's round trip is no longer a tap's and gets blocked.
+    const tab = window.open("", "_blank");
+    if (tab) tab.opener = null;
+    void freshPage(src, page).then((href) => (tab ? void (tab.location.href = href) : window.open(href, "_blank", "noopener,noreferrer")));
+  }
   else window.open(src, "_blank", "noopener,noreferrer");
 }
 

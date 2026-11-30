@@ -95,11 +95,34 @@ describe("a themed page in a browser", () => {
     expect(saved[0].getAttribute("download")).toBe("week.html");
   });
 
-  it("opens a fresh grant with the theme", async () => {
+  it("opens a fresh grant with the theme when the tab was refused", async () => {
     grant(FRESH);
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     openOutside(SRC, undefined, EXPIRED);
     await vi.waitFor(() => expect(open).toHaveBeenCalledWith(`${FRESH}?bg=%23f8f9fb&scheme=light`, "_blank", "noopener,noreferrer"));
+  });
+
+  it("opens the tab inside the tap, then points it at the fresh grant", async () => {
+    let answer!: (res: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+    const tab = { opener: window, location: { href: "" } };
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    openOutside(SRC, undefined, EXPIRED);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith("", "_blank");
+    expect(tab.opener).toBeNull();
+    expect(tab.location.href).toBe("");
+    answer(Object.defineProperty(new Response(null, { status: 206 }), "url", { value: FRESH }));
+    await vi.waitFor(() => expect(tab.location.href).toBe(`${FRESH}?bg=%23f8f9fb&scheme=light`));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("points the reserved tab at the themed address when no grant comes back", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
+    const tab = { opener: window, location: { href: "" } };
+    vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    openOutside(SRC, undefined, EXPIRED);
+    await vi.waitFor(() => expect(tab.location.href).toBe(EXPIRED));
   });
 
   it("falls back to the themed address when no grant comes back", async () => {
