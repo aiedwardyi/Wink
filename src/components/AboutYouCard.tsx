@@ -189,7 +189,7 @@ export function AboutYouCard() {
 
   return (
     <Card subtitle={known ? undefined : t("aboutYou.empty")}>
-      {note && <div role="status" className={cn("mb-3 text-[13px]", note.ok ? "text-success" : "text-ink")}>{note.text}</div>}
+      {note && <div role="status" className={cn("text-[13px]", note.ok ? "mb-5 text-success" : "mb-3 text-ink")}>{note.text}</div>}
       {known ? (
         <>
           <Section title={t("aboutYou.importedHeading")}>

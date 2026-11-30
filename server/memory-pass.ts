@@ -281,7 +281,7 @@ const SECRET_WORDS =
 // No \b here: it never fires between Hangul syllables.
 const SECRET_WORDS_KO =
   /비밀\s*(?:번호|키)|비번|암호(?!화|학)|패스워드|패스코드|인증\s*(?:번호|코드)|보안\s*코드|일회용\s*(?:코드|번호)|(?:api|에이피아이)\s*키|토큰|개인\s*키(?!보드)|계좌\s*번호|카드\s*번호|주민\s*(?:등록\s*)?번호|핀\s*번호|시크릿/i;
-export const VALUE_PATTERNS = [
+const VALUE_PATTERNS = [
   /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}/,
   /\b(?:ghp|gho|ghu|ghs|ghr|github_pat|xox[abposr])[_-][A-Za-z0-9_-]{8,}/,
   /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*/,
@@ -294,7 +294,7 @@ const PLAIN_RUN = /^[/_-]*(?:[a-z0-9]+|[A-Z][a-z]+|[A-Z]+)(?:[/_-]+(?:[a-z0-9]+|
 const KEY_WORD_BEFORE = /(?:\b(?:keys?|tokens?|secrets?|passwords?|passcodes?|credentials?)|키|토큰|비밀\s*번호|비번|암호)\W{0,3}$/i;
 
 // A sha or uuid is plain; the same lowercase shape is a key after a key word, behind a short prefix (key-, dop_v1_), when not hex, or alone.
-export function plainValue(value: string, before: string, all: string): boolean {
+function plainValue(value: string, before: string, all: string): boolean {
   if (!PLAIN_RUN.test(value) || KEY_WORD_BEFORE.test(before)) return false;
   const parts = value.split(/[/_-]+/).filter(Boolean);
   const last = parts.at(-1) ?? "";

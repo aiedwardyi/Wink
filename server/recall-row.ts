@@ -21,9 +21,9 @@ export function clean(line: string, placeholders = false): string {
   return redactSecretsInText(text);
 }
 
-/** A line recall never returns as a row; Dreaming keeps such a note in MEMORY.md. Import Memory's lines pass their own secret check. */
-export function hiddenFromRecall(raw: string, secret: (line: string) => boolean = secretLike): boolean {
+/** A line recall never returns as a row; Dreaming keeps such a note in MEMORY.md. */
+export function hiddenFromRecall(raw: string): boolean {
   const line = raw.trim();
   // a split could part a label from its value, so the whole row is withheld, as Auto Notes does
-  return !line || SEPARATOR.test(line) || line.startsWith("#") || STRUCK.test(line) || secret(line) || !words(clean(line)).length;
+  return !line || SEPARATOR.test(line) || line.startsWith("#") || STRUCK.test(line) || secretLike(line) || !words(clean(line)).length;
 }

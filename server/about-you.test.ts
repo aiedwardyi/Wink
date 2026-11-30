@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { aboutYouFacts, aboutYouPastTheCut, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, factsOf, removeAboutYouSource } from "./about-you.ts";
+import { aboutYouFacts, aboutYouPastTheCut, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, botImportFacts, botImportPastTheCut, factsOf, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { buildBrief } from "./live-call.ts";
 import { createMemoryLookup } from "./memory-lookup.ts";
@@ -405,13 +405,29 @@ describe("Import Memory's own budget", () => {
     expect((JSON.parse(raw) as { sources: { source: string; date: string }[] }).sources.map(({ source, date }) => [source, date])).toEqual([["ChatGPT", "2026-11-30"], ["Claude", "2026-11-29"]]);
   });
 
-  it("a saved line with an everyday word past the cut is found by lookup", async () => {
-    const facts = lines(1_000, "fern");
-    facts[899] = "The user tracks token usage on the Kestrel dashboard every Monday.";
-    expect(addToAboutYou(pasteOf(facts, "ChatGPT"), "2026-11-30")).toMatchObject({ added: 1_000, flagged: [] });
-    expect(aboutYouPastTheCut()).toContain("Kestrel dashboard");
-    const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => undefined });
-    await lookup.refresh("unflagged-bot");
-    expect(lookup.take("unflagged-bot", "t1", "s1", "which dashboard shows my kestrel usage?").join("\n")).toContain("Kestrel dashboard");
+  it("a kept line past the 200-line cut rides only when lookup would return it", () => {
+    const filler = lines(300, "fern");
+    const kept = ["Office door PIN: 4417", "The user tracks token usage on the Kestrel dashboard every Monday.", "The user keeps bees on the roof."];
+    for (const [save, facts, past] of [
+      [(request: string | { keep: string[]; source: string }) => addToAboutYou(request, "2026-11-30"), () => aboutYouFacts(), () => aboutYouPastTheCut()],
+      [(request: string | { keep: string[]; source: string }) => addToBotMemory("budget-bot", request, "2026-11-30"), () => botImportFacts("budget-bot"), () => botImportPastTheCut("budget-bot")],
+    ] as const) {
+      save(pasteOf(filler, "ChatGPT"));
+      expect(save({ keep: kept, source: "ChatGPT" })).toMatchObject({ added: 3 });
+      expect(facts()).not.toContain("4417");
+      expect(facts()).not.toContain("Kestrel");
+      expect(facts()).toContain("- The user keeps bees on the roof. (noted 2026-11-30)");
+      for (const fact of filler) expect(facts()).toContain(`- ${fact} (noted 2026-11-30)`);
+      expect(past()).toContain("Office door PIN: 4417");
+      expect(past()).toContain("Kestrel dashboard");
+    }
+  });
+
+  it("a kept line inside the 200-line cut rides as it always did", () => {
+    addToAboutYou({ keep: ["Office door PIN: 4417", "The user tracks token usage on the Kestrel dashboard every Monday."], source: "ChatGPT" }, "2026-11-30");
+    addToAboutYou(pasteOf(lines(300, "fern"), "ChatGPT"), "2026-11-30");
+    expect(aboutYouFacts()).toContain("- Office door PIN: 4417 (noted 2026-11-30)");
+    expect(aboutYouFacts()).toContain("- The user tracks token usage on the Kestrel dashboard every Monday. (noted 2026-11-30)");
+    expect(aboutYouPastTheCut()).toBe("");
   });
 });
