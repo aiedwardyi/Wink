@@ -237,6 +237,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       nativeCycleBuilt: nativeCycleBuilt(threadId, nativePrompt, inputs.nativeAt),
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
+      ahead: true,
     });
     return plan.needed ? { instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last } : null;
   };
@@ -352,9 +353,15 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       const reason = grace && !grace.safe ? grace.reason : "ordinary-compaction";
       if (queued >= 0) queue.splice(queued, 1);
       graceThreads.delete(threadId);
-      if (!instance.generateText || instance.textTimeoutMs === undefined || !summarizes()) {
+      if (!instance.generateText || instance.textTimeoutMs === undefined) {
         current?.controller.abort();
         held.delete(threadId);
+        logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: 0, reason });
+        return 0;
+      }
+      if (!summarizes()) {
+        // A build ahead of the trigger keeps running and lands past this send's leaf.
+        if (current || held.has(threadId)) graceThreads.add(threadId);
         logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: 0, reason });
         return 0;
       }

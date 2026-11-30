@@ -38,6 +38,8 @@ const MAX_CONTEXT_MESSAGES = 60;
 const MAX_TAIL_MESSAGES = 24;
 // The token trigger's gap, as 24 of 60 is the turn trigger's: a full tail put the next summary one long turn away.
 const TAIL_FILL_SHARE = 0.4;
+// A background build starts halfway through that gap, 48 of 60 turns, so it lands before a send needs it.
+const BUILD_AHEAD_SHARE = 1 - TAIL_FILL_SHARE / 2;
 const MAX_SUMMARY_TOKENS = 8_192;
 // Haiku overshoots a token ask by 6-18%, so the prompt asks for words well under the budget.
 const SUMMARY_ASK_SHARE = 0.7;
@@ -185,14 +187,20 @@ export interface NativePromptSize {
 
 const nextPromptSize = ({ last, growth }: NativePromptSize) => last + Math.max(0, growth ?? 0);
 
-/** The turn after this one would pass Wink's summary point. */
-export function nearNativeCompact(input: NativePromptSize & { nativeAt: number | null }): boolean {
-  return input.nativeAt !== null && nextPromptSize(input) >= Math.floor(input.nativeAt * NATIVE_SUMMARY_SHARE);
+/** The turn after this one would pass Wink's summary point, or the build's earlier one when ahead. */
+export function nearNativeCompact(input: NativePromptSize & { nativeAt: number | null; ahead?: boolean }): boolean {
+  if (input.nativeAt === null) return false;
+  const at = Math.floor(input.nativeAt * NATIVE_SUMMARY_SHARE);
+  return nextPromptSize(input) >= (input.ahead ? Math.floor(at * BUILD_AHEAD_SHARE) : at);
 }
 
 /** The prompt moved past the gap to the engine's point: it compacted or really grew. */
 export function nativeCycleMoved(input: { last: number; builtAt: number; nativeAt: number }): boolean {
-  return Math.abs(input.last - input.builtAt) >= input.nativeAt - Math.floor(input.nativeAt * NATIVE_SUMMARY_SHARE);
+  const at = Math.floor(input.nativeAt * NATIVE_SUMMARY_SHARE);
+  const gap = input.nativeAt - at;
+  // A build ahead of the summary point covers this cycle up to the engine's own point.
+  const from = input.builtAt >= Math.floor(at * BUILD_AHEAD_SHARE) ? Math.max(input.builtAt, at) : input.builtAt;
+  return input.builtAt - input.last >= gap || input.last - from >= gap;
 }
 
 function textTokens(text: string): number {
@@ -1103,6 +1111,8 @@ export function planCompaction(input: {
   /** this native cycle already has its summary */
   nativeCycleBuilt?: boolean;
   resumeNativeReplay?: { compactionId: string | null; budgetTokens: number };
+  /** a background build plans ahead of the send's trigger; the boundary rules are the send's */
+  ahead?: boolean;
 }): CompactionPlan {
   const window = Number.isSafeInteger(input.contextWindow) && input.contextWindow > 0
     ? input.contextWindow
@@ -1143,9 +1153,10 @@ export function planCompaction(input: {
   // ack-first doubled it overnight.
   const currentTurns = units.filter((unit) => unit.turn).length;
   const real = input.nativeAt ? input.nativePrompt : undefined;
-  const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null }) ? real : undefined;
+  const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null, ahead: input.ahead }) ? real : undefined;
   const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens };
-  if ((real ? !near : currentTokens <= budgetTokens) && currentTurns <= MAX_CONTEXT_MESSAGES) return fits;
+  const share = input.ahead ? BUILD_AHEAD_SHARE : 1;
+  if ((real ? !near : currentTokens <= Math.floor(budgetTokens * share)) && currentTurns <= Math.floor(MAX_CONTEXT_MESSAGES * share)) return fits;
   const typedLines = typedValueLines(input.messages, input.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {
