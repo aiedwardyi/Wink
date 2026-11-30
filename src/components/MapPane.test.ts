@@ -35,6 +35,8 @@ const offLine = (points: Spot[], a: Spot, b: Spot) => Math.max(...points.map(p =
 }));
 
 beforeEach(() => {
+  // A dark skin, so the code colors read the same on a light or a dark PC.
+  document.documentElement.dataset.skin = "precision";
   close.mockReset();
   host = document.createElement("div");
   document.body.append(host);
@@ -44,7 +46,7 @@ beforeEach(() => {
   vi.stubGlobal("Worker", Tokenizer);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url).includes("/repo?") ? Response.json(repo) : Response.json({ lines: [{ kind: "add", text: "const edited = true;", line: 1 }] })));
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); applyLocale("en"); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); delete document.documentElement.dataset.skin; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); applyLocale("en"); });
 
 it("labels root and folder counts in both languages", async () => {
   const paths = [...Array.from({ length: 1100 }, (_, i) => `src/${i}.ts`), "src/a.ts", "src/manual.ts", "server/x.ts"];
