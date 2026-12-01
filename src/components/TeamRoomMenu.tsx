@@ -273,6 +273,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
           disabled={joining}
           label={t("teamRoom.shortCodeLabel")}
           onChange={(value) => {
+            waiting.current = null;
             setCode(value);
             setProblem(null);
           }}
