@@ -180,7 +180,8 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   if (!helper) {
     return frame(
       <p className="code-empty">
-        {failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></> : snapshot ? t("code.noHelpers") : t("code.loading")}
+        {failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></>
+          : snapshot ? <>{t("code.noHelpers")}<br />{t("code.noHelpersHint")}{snapshot.folder && <><br /><span title={snapshot.folder}>{t("chat.launchFolder", { folder: snapshot.folder })}</span></>}</> : t("code.loading")}
       </p>,
     );
   }

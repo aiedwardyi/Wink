@@ -22,6 +22,7 @@ export interface MapWorker {
 export interface MapSnapshot {
   workers: MapWorker[];
   error?: boolean;
+  folder?: string;
 }
 
 export interface MapDiffLine {

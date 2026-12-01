@@ -367,9 +367,9 @@ it("opens with every live worker in its first snapshot instead of adding them on
   expect(first.workers.map(worker => [worker.nick, worker.files.length])).toEqual([["PANE-A", 1], ["PANE-B", 1], ["PANE-C", 1]]);
 });
 
-async function open(workers: MapPaneRecord[], flows?: string) {
+async function open(workers: MapPaneRecord[], flows?: string, folder?: string) {
   let listener = () => {};
-  const feature = createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows });
+  const feature = createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows, folder: folder ? () => folder : undefined });
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
     if (url.pathname === "/live") streams.push(res);
@@ -540,6 +540,12 @@ it("never walks a remote pane's local folder", async () => {
   const listed = await fetch(`${map.url}/repo?worker=pane-r`).then(res => res.json());
   map.close();
   expect(listed).toEqual({ name: "", paths: [] });
+});
+
+it("names the bot's project folder while it has no helpers", async () => {
+  const map = await open([], undefined, "D:/work/app");
+  expect(await map.until(() => true)).toEqual({ workers: [], folder: "D:/work/app" });
+  map.close();
 });
 
 it("recognizes non-git folders", async () => {

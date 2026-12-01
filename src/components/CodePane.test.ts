@@ -64,7 +64,7 @@ it("says in one plain line when there are no helpers, no changes or no git", asy
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   expect(host.textContent).toBe("Loading changes");
   await emit([]);
-  expect(host.textContent).toBe("No helpers yet");
+  expect(host.textContent).toBe("No helpers yet" + "Files show here once a helper starts or the bot edits a file");
   await emit([{ ...workers[0], files: [] }]);
   expect(host.querySelector(".code-stream")?.textContent).toBe("No changes yet");
   await emit([{ ...workers[0], git: false, files: [] }]);
@@ -73,7 +73,7 @@ it("says in one plain line when there are no helpers, no changes or no git", asy
   root = createRoot(host);
   await act(async () => { applyLocale("ko"); root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })); });
   await emit([]);
-  expect(host.textContent).toBe("아직 작업자가 없어요");
+  expect(host.textContent).toBe("아직 작업자가 없어요" + "작업자가 시작되거나 봇이 파일을 고치면 여기에 보여요");
   await emit([{ ...workers[0], files: [] }]);
   expect(host.querySelector(".code-stream")?.textContent).toBe("아직 바뀐 내용이 없어요");
   await emit([{ ...workers[0], git: false, files: [] }]);
@@ -233,6 +233,13 @@ it("says a long diff was cut off and reads the next lines on Show more", async (
   expect(asked()).toContain("/api/bots/bot/map/file?worker=a&path=long.ts&lines=1000");
   expect(host.querySelector(".code-diff")?.textContent).toContain("row 500");
   expect(host.querySelector(".code-diff")?.textContent).not.toContain("Diff cut off here");
+});
+
+it("says when Code fills in and names the project folder while there are no helpers", async () => {
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  streamed = true;
+  await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: [], folder: "D:\\work\\app" }) })); });
+  expect(host.querySelector(".code-empty")?.textContent).toBe("No helpers yet" + "Files show here once a helper starts or the bot edits a file" + "Folder: D:\\work\\app");
 });
 
 it("labels a deleted file, with nothing to open", async () => {

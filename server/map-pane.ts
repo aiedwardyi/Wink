@@ -55,6 +55,7 @@ export interface MapPaneDeps {
   gh?: MapGh;
   /** Where the last Git rows per checkout are kept across restarts. */
   flows?: string;
+  folder?(botId: string): string | null | undefined;
 }
 
 // The bot's own row lasts while a file it wrote is still unshipped there: uncommitted, unpushed or on an unmerged branch.
@@ -86,7 +87,8 @@ export function createMapPane(deps: MapPaneDeps) {
     const send = (error = false) => {
       if (closed) return;
       resend = error;
-      const snapshot: MapSnapshot = { workers: [...panes.values()].filter(shown).map(value => value.worker) };
+      const folder = deps.folder?.(botId);
+      const snapshot: MapSnapshot = { workers: [...panes.values()].filter(shown).map(value => value.worker), ...folder && { folder } };
       if (error) snapshot.error = true;
       else {
         known.set(botId, panes);
@@ -311,15 +313,20 @@ const botWrites = async (store: Pick<Store, "adopt" | "loaded" | "messagesFor">,
 };
 
 export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess | null) {
+  // The engine runs in the task's pinned folder: a new bot folder applies from its next task.
+  const folder = (botId: string) => {
+    const bot = store.bot(botId);
+    const task = bot && store.taskByThread(bot.id, bot.threadId);
+    return task && task.cwd !== undefined ? task.cwd : bot?.cwd ?? bot?.lastProjectCwd;
+  };
   return createMapPane({
     flows: join(DATA_DIR, "map-flows.json"),
+    folder,
     panes: async botId => {
       const bot = store.bot(botId);
-      const task = bot && store.taskByThread(bot.id, bot.threadId);
       const bridge = access();
       const [self, snapshot] = await Promise.all([
-        // The engine runs in the task's pinned folder: a new bot folder applies from its next task.
-        bot ? botWrites(store, bot.threadId).then(rows => mapBotSelf(rows, bot.name, task && task.cwd !== undefined ? task.cwd : bot.cwd ?? bot.lastProjectCwd)) : [],
+        bot ? botWrites(store, bot.threadId).then(rows => mapBotSelf(rows, bot.name, folder(botId))) : [],
         bridge && terminalSnapshotResponse(bridge, botId, null, undefined, { panesOnly: true }),
       ]);
       if (!snapshot || snapshot.status === 404) return self;
