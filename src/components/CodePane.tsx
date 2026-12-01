@@ -254,6 +254,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
                       <span className="code-dir">{folder(file.path)}</span>
                     </button>
                   ))}
+                  {!sha && helper.more ? <p className="code-empty">{t(helper.more === 1 ? "chat.folder.moreOne" : "chat.folder.more", { count: helper.more })} <button type="button" className="underline" onClick={() => setView("all")}>{t("code.allFiles")}</button></p> : null}
                 </div>
                 {flow?.commits.length ? <Commits flow={flow} sha={sha} onCommit={pick => { setCommitPick(pick ? { worker: helper.id, sha: pick } : null); toTop(); }} /> : null}
               </>

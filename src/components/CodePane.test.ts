@@ -141,6 +141,15 @@ it("opens a file from a picked commit at that commit", async () => {
   expect(paneTabs("t1")).toContainEqual(expect.objectContaining({ path: "src/a.ts", src: "/api/bots/bot/map/raw?worker=a&path=src%2Fa.ts&sha=abc1234def" }));
 });
 
+it("says how many new files Changed left out, with a way to All files", async () => {
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...workers[0], more: 3 }]);
+  const more = host.querySelector(".code-rail-files .code-empty");
+  expect(more?.textContent).toBe("3 more files All files");
+  await click(named(".code-rail-files .code-empty button", "All files"));
+  expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
+});
+
 it("labels a deleted file, with nothing to open", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);
