@@ -299,13 +299,11 @@ describe("terminal tab", () => {
     expect(shell()).toBe(first);
   });
 
-  it("lists no terminal row in the Workers tab, since the Terminal tab is there", async () => {
+  it("opens the Workers tab's terminal row in the Terminal tab and keeps the pane", async () => {
     await mount();
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true })); });
     expect(await onTab("workers")).toBeTruthy();
-    expect(watchPanel()!.querySelector("[data-worker-list]")).not.toBeNull();
-    expect(watchPanel()!.querySelector("[data-worker-terminal]")).toBeNull();
-    await backquote();
+    await click("[data-worker-terminal]");
     expect(await onTab("terminal")).toBeTruthy();
     expect(await until(shell)).toBeTruthy();
   });
