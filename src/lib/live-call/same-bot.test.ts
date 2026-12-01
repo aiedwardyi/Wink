@@ -659,6 +659,58 @@ it("its own voice transcribed after the read ended is still its own, and what he
       expect(s.engines[0]!.closed).toBe(false);
       expect(s.call.state().status).toBe("listening");
     });
+
+    it("keeps a voice switch pending when speech begins before the swap token returns", async () => {
+      const engines: FakeEngine[] = [];
+      const sessions: Array<{ voice?: string }> = [];
+      const posts: Array<{ path: string; body: any }> = [];
+      let swapCalls = 0;
+      let finishFirstSwap!: (value: Posted) => void;
+      const call = new SameBotCall({
+        botId: "b1",
+        engine: () => {
+          const engine = new FakeEngine();
+          const connect = engine.connect.bind(engine);
+          engine.connect = (session, events) => {
+            sessions.push(session);
+            connect(session, events);
+          };
+          engines.push(engine);
+          return engine;
+        },
+        audio: fakeAudio(),
+        post: (path, body: any) => {
+          posts.push({ path, body });
+          if (path.endsWith("/call/token") && body.swap) {
+            swapCalls++;
+            if (swapCalls === 1) return new Promise<Posted>((resolve) => { finishFirstSwap = resolve; });
+            return Promise.resolve({ status: 200, data: { ...aoede.data, voice: "Puck" } });
+          }
+          return Promise.resolve(aoede);
+        },
+        send: () => {},
+      });
+
+      await call.start();
+      engines[0]!.events.ready();
+      call.retune({ voice: "Puck" });
+      await vi.waitFor(() => expect(swapCalls).toBe(1));
+
+      // User starts speaking before the swap token returns
+      engines[0]!.events.heard("wait a second");
+      engines[0]!.events.answering();
+      finishFirstSwap({ status: 200, data: { ...aoede.data, voice: "Puck" } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(engines).toHaveLength(1);
+      expect(engines[0]!.closed).toBe(false);
+
+      // Once the user's turn finishes, the call must still switch to Puck
+      engines[0]!.events.turnDone();
+      await vi.waitFor(() => expect(engines).toHaveLength(2));
+      expect(engines[0]!.closed).toBe(true);
+      expect(sessions[1]?.voice).toBe("Puck");
+    });
   });
 
   it("leaves Working and says the line was not sent when the send never reached the bot", async () => {
