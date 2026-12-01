@@ -55,3 +55,53 @@ it("keeps another tab's stored draft when this tab's save lands", async () => {
   expect(a.memoryDraft("two-tabs")).toBeNull();
   expect((await tab()).memoryDraft("two-tabs")).toBe("tab B text");
 });
+
+it("does not clear a draft or stall the next edit on a 200 save with an empty body", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const drafts = await tab();
+  const saved = vi.fn();
+  const failed = vi.fn();
+  const conflict = vi.fn();
+  drafts.watchMemory("empty-receipt", { saved, failed, conflict });
+  drafts.openMemory("empty-receipt", { text: "v0", revision: "r0" });
+
+  // 1) Empty 200 body + failed reconcile read: keep draft & revision so next edit still flushes
+  const requests: { method: string; body?: string }[] = [];
+  let mode: "drop-fail" | "drop-saved" | "drop-conflict" | "ok" = "drop-fail";
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    requests.push({ method, body: init?.body ? String(init.body) : undefined });
+    if (method === "PUT") {
+      if (mode === "ok") return new Response(JSON.stringify({ ok: true, truncated: false, revision: "r2" }));
+      return new Response("", { status: 200 });
+    }
+    if (mode === "drop-fail") throw new TypeError("Load failed");
+    if (mode === "drop-saved") return new Response(JSON.stringify({ text: "v1\nv2", truncated: false, revision: "r1" }));
+    return new Response(JSON.stringify({ text: "from pc", truncated: false, revision: "r9" }));
+  }));
+
+  drafts.editMemory("empty-receipt", "v1");
+  await drafts.flushMemory("empty-receipt");
+  expect(saved).not.toHaveBeenCalled();
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(drafts.memoryDraft("empty-receipt")).toBe("v1");
+
+  // Second edit without refocusing: must send a PUT with baseRevision "r0" and reconcile when GET confirms it landed
+  mode = "drop-saved";
+  drafts.editMemory("empty-receipt", "v1\nv2");
+  await drafts.flushMemory("empty-receipt");
+  const secondPut = requests.filter((r) => r.method === "PUT")[1];
+  expect(secondPut).toBeTruthy();
+  expect(JSON.parse(secondPut!.body!)).toEqual({ text: "v1\nv2", baseRevision: "r0" });
+  expect(saved).toHaveBeenCalledWith(false, false);
+  expect(drafts.memoryDraft("empty-receipt")).toBeNull();
+
+  // Third edit uses reconciled revision "r1", hits empty 200 body + conflict on GET
+  mode = "drop-conflict";
+  drafts.editMemory("empty-receipt", "v3");
+  await drafts.flushMemory("empty-receipt");
+  const thirdPut = requests.filter((r) => r.method === "PUT")[2];
+  expect(JSON.parse(thirdPut!.body!)).toEqual({ text: "v3", baseRevision: "r1" });
+  expect(conflict).toHaveBeenCalledWith({ text: "from pc", revision: "r9" });
+  expect(drafts.memoryDraft("empty-receipt")).toBe("v3");
+});

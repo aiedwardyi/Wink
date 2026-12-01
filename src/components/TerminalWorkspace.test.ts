@@ -1643,6 +1643,27 @@ it("closes the watched pane from the header Close pane button while ignoring lat
   expect(f.open.mock.calls.at(-1)?.[0].sessionId).toBeUndefined();
 });
 
+it("keeps a worker pane selected and listed and shows the error when Close pane fails", async () => {
+  const f = paneFixture();
+  let rejectClose!: (cause: Error) => void;
+  f.close.mockImplementation(() => new Promise<void>((_resolve, reject) => { rejectClose = reject; }));
+  await f.render();
+  await f.select("one");
+  await act(async () => { closePaneButton()!.click(); });
+  await act(async () => {
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Close pane")!.click();
+  });
+  expect(f.close).toHaveBeenCalledWith("pane-one");
+  // While close is still pending, keep the pane in the picker and active
+  expect(shownPane()).toBe("one");
+  expect(await f.names()).toEqual(["one", "two"]);
+  // When close rejects, keep the pane and show the error
+  await act(async () => { rejectClose(new Error("Host busy")); });
+  expect(shownPane()).toBe("one");
+  expect(await f.names()).toEqual(["one", "two"]);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Host busy");
+});
+
 it("keeps an exited pane listed as an ended row that still opens until the host closes it", async () => {
   const f = paneFixture();
   f.snapshot.panes[0].exited = true;

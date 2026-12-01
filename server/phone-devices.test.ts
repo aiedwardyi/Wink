@@ -56,18 +56,6 @@ describe("phone devices", () => {
     expect(phones.redeem(window.code, "again", undefined)).toEqual({ ok: false, error: "no-pairing" });
   });
 
-  it("knows which phone used the open code, not one admitted another way", () => {
-    const { phones } = registry();
-    const window = phones.openPairing();
-    expect(phones.pairedWithCode()).toBeNull();
-    expect(phones.admit("Google phone", "google").ok).toBe(true);
-    expect(phones.pairedWithCode()).toBeNull();
-    const result = phones.redeem(window.code, "iPhone", undefined);
-    expect(result.ok && phones.pairedWithCode()).toEqual(result.ok && result.phone);
-    phones.openPairing();
-    expect(phones.pairedWithCode()).toBeNull();
-  });
-
   it("pairs with the 6 digit code", () => {
     const { phones } = registry();
     const window = phones.openPairing();

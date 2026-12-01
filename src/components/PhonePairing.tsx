@@ -6,9 +6,15 @@ import { api } from "@/state/store";
 import { trackFeature } from "@/lib/usage-stats";
 
 interface Pairing {
+  id: string;
   url: string;
   code: string;
   expiresAt: number;
+}
+
+interface DevicesBody {
+  phones: { id: string; name: string }[];
+  paired?: { id: string; phone: { id: string; name: string } } | null;
 }
 
 const PAIRING_POLL_MS = 2_000;
@@ -29,10 +35,14 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   const [error, setError] = useState(false);
   const qrRef = useRef<HTMLDivElement>(null);
   const live = useRef(true);
+  const knownRef = useRef<Set<string>>(new Set());
+  const loadDevices = useCallback((): Promise<DevicesBody> => request("/api/phone/devices"), [request]);
+
   const make = useCallback(async () => {
     setBusy(true);
     setError(false);
     try {
+      knownRef.current = new Set((await loadDevices()).phones.map((phone) => phone.id));
       const body: Pairing = await request("/api/phone/pairing", { method: "POST" });
       if (!live.current) return;
       setPaired(null);
@@ -43,7 +53,7 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
     } finally {
       if (live.current) setBusy(false);
     }
-  }, [request]);
+  }, [loadDevices, request]);
 
   useEffect(() => {
     live.current = true;
@@ -53,18 +63,24 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
     };
   }, [make]);
 
-  // While a code is up: tick its countdown and notice the phone that used it.
+  // While a code is up: tick its countdown and notice the phone that used this code.
   useEffect(() => {
     if (!pairing) return;
     const tick = window.setInterval(() => setNow(Date.now()), 1_000);
     const poll = window.setInterval(() => {
-      void request("/api/phone/pairing")
-        .then(({ phone: added }: { phone: { id: string; name: string } | null }) => {
-          if (!added || !live.current) return;
-          setPairing(null);
-          trackFeature("phone.pair");
-          setPaired(added.name);
-          onPaired();
+      void loadDevices()
+        .then(({ phones, paired: receipt }) => {
+          if (!live.current) return;
+          const added = phones.some((phone) => !knownRef.current.has(phone.id));
+          if (added) knownRef.current = new Set(phones.map((phone) => phone.id));
+          if (receipt && receipt.id === pairing.id) {
+            setPairing(null);
+            trackFeature("phone.pair");
+            setPaired(receipt.phone.name);
+            onPaired();
+          } else if (added) {
+            onPaired();
+          }
         })
         .catch(() => {});
     }, PAIRING_POLL_MS);
@@ -72,7 +88,7 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
       window.clearInterval(tick);
       window.clearInterval(poll);
     };
-  }, [pairing, request, onPaired]);
+  }, [pairing, loadDevices, onPaired]);
 
   useEffect(() => {
     if (pairing) qrRef.current?.scrollIntoView({ block: "nearest" });

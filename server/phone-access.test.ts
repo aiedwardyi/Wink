@@ -394,6 +394,26 @@ describe("phone Google sign-in through the relay", () => {
     expect(JSON.parse(readFileSync(join(w.r.dataDir, PHONES_FILE), "utf8")).phones[0].via).toBe("google");
   });
 
+  it("ties the pairing receipt to the open code, never to a concurrent Google sign-in", async () => {
+    const w = await world({ google: {} });
+    const pairingRes = await w.local("/api/phone/pairing", { method: "POST" });
+    expect(pairingRes.status).toBe(200);
+    const pairing = JSON.parse(pairingRes.body) as { id: string; code: string };
+    expect(pairing.id).toBeTruthy();
+
+    // Another phone signs in through Google while the numeric code is still open
+    expect((await googleSignIn(w)).res.status).toBe(200);
+    const afterGoogle = JSON.parse((await w.local("/api/phone/devices")).body) as { phones: { name: string }[]; paired: unknown };
+    expect(afterGoogle.phones.map((phone) => phone.name)).toEqual(["Galaxy S25"]);
+    expect(afterGoogle.paired).toBeNull();
+
+    // Phone A then redeems the open pairing code
+    expect((await redeem(w, pairing.code, { name: "iPhone" })).status).toBe(200);
+    const afterCode = JSON.parse((await w.local("/api/phone/devices")).body) as { phones: { name: string }[]; paired: { id: string; phone: { name: string } } | null };
+    expect(afterCode.phones.map((phone) => phone.name)).toEqual(["Galaxy S25", "iPhone"]);
+    expect(afterCode.paired).toMatchObject({ id: pairing.id, phone: { name: "iPhone" } });
+  });
+
   it("signs a phone in at the front door of a PC enrolled on an older base, and keeps its old name", async () => {
     const w = await world({ google: {}, teamBase: "front.test" });
     const door = hostFor(w.r.identity.label, "front.test");
@@ -693,14 +713,6 @@ describe("phone pairing through the relay", () => {
     expect(res.headers["set-cookie"]?.[0]).toMatch(/^__Host-wink_phone=wkd_/);
   });
 
-  it("tells Settings which phone used the open code", async () => {
-    const w = await world();
-    const { code } = await mint(w);
-    expect(JSON.parse((await w.local("/api/phone/pairing")).body)).toEqual({ phone: null });
-    expect((await redeem(w, code, { name: "iPhone" })).status).toBe(200);
-    expect(JSON.parse((await w.local("/api/phone/pairing")).body)).toMatchObject({ phone: { name: "iPhone" } });
-  });
-
   it("refuses an expired QR at exactly two minutes", async () => {
     const w = await world();
     const { token } = await mint(w);
@@ -804,7 +816,6 @@ describe("relay request gate", () => {
       ["GET", `/remote?key=${REMOTE_KEY}`],
       ["GET", "/api/remote-link"],
       ["POST", "/api/phone/pairing"],
-      ["GET", "/api/phone/pairing"],
       ["DELETE", "/api/phone/pairing"],
       ["GET", "/api/phone/devices"],
       ["DELETE", "/api/phone/devices/x"],

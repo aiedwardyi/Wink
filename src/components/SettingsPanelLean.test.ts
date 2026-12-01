@@ -1494,7 +1494,7 @@ describe("SettingsPanel memory autosave", () => {
     ]);
   });
 
-  it("Load latest reads the file again, or uses the conflict's copy when that read fails", async () => {
+  it("Load latest reads the file again, and keeps the typed text with the error when that read fails", async () => {
     const { writeMemoryFile } = await files();
     writeMemoryFile("bot-moving", "base memory");
     await render("bot-moving");
@@ -1513,7 +1513,8 @@ describe("SettingsPanel memory autosave", () => {
       return serve(url, init);
     });
     await act(async () => button("Load Latest").click());
-    expect(box().value).toBe("remote again");
-    expect(notice()).toBe("");
+    expect(box().value).toBe("my second edit");
+    expect(host.querySelector("div.text-danger")?.textContent).toBe("offline");
+    expect(button("Load Latest")).toBeTruthy();
   });
 });

@@ -48,6 +48,8 @@ function clean(text: string): string {
 const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
   .map((word) => word.replace(/^[.,;:!?…"'“”‘’()[\]{}。、，！？]+|[.,;:!?…"'“”‘’()[\]{}。、，！？]+$/gu, "")).filter(Boolean).join(" ");
 
+const sourceKey = (source: string, fact: string) => `${source}\n${keyOf(fact)}`;
+
 // room for " (from <source>, YYYY-MM-DD)" on a line no longer than a memory line
 const FACT_MAX_BYTES = MEMORY_LINE_MAX_BYTES - 64;
 
@@ -177,17 +179,18 @@ function addFacts(request: ImportRequest | string, date: string, read: () => str
   const { facts, hidden, flagged } = "text" in asked ? factsOf(text) : keptFactsOf(asked.keep);
   try {
     const raw = read();
-    const seen = new Set(savedLines(raw).map((line) => keyOf(clean(line))));
+    // each source keeps its own line, so removing one source leaves a fact another still gave
+    const seen = new Set(savedLines(raw).map((line) => sourceKey(TAG.exec(line)?.[1] ?? "", clean(line))));
     const added: string[] = [];
     const result: AboutYouAdd = { source, found: facts.length, added: 0, duplicates: 0, hidden, flagged };
     for (const fact of facts) {
       const key = keyOf(fact);
-      if (!key || seen.has(key)) {
+      if (!key || seen.has(sourceKey(source, fact))) {
         result.duplicates++;
         continue;
       }
       added.push(`- ${fact} (from ${source}, ${date})`);
-      seen.add(key);
+      seen.add(sourceKey(source, fact));
       if (accepted && accepted.length < 8) accepted.push(fact);
     }
     result.added = added.length;
@@ -279,24 +282,45 @@ function readOrEmpty(path = aboutYouFile()): string {
   }
 }
 
+// a fact two sources gave is saved once per source, so the prompt and lookup take its first line,
+// dated by its newest copy so lookup's newest-wins still sees it; headings and hand-added rows pass as written
+const onceEach = (raw: string) => {
+  const lines = savedLines(raw);
+  const keyed = (line: string) => (TAG.test(line) && !line.trimStart().startsWith("#") ? keyOf(clean(line)) : "");
+  const newest = new Map<string, string>();
+  for (const line of lines) {
+    const key = keyed(line);
+    const date = TAG.exec(line)?.[2] ?? "";
+    if (key && date > (newest.get(key) ?? "")) newest.set(key, date);
+  }
+  const seen = new Set<string>();
+  return lines.flatMap((line) => {
+    const key = keyed(line);
+    if (!key) return [line];
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [line.replace(TAG, (_, source: string) => ` (from ${source}, ${newest.get(key)})`)];
+  }).join("\n");
+};
+
 /** The saved facts as every bot reads them, one per line; empty until something is added. */
 export function aboutYouFacts(): string {
-  return readCut(readOrEmpty()).shown.join("\n");
+  return readCut(onceEach(readOrEmpty())).shown.join("\n");
 }
 
 /** The saved lines past the prompt's cut, for memory lookup; empty while everything fits. */
 export function aboutYouPastTheCut(): string {
-  return readCut(readOrEmpty()).past.join("\n");
+  return readCut(onceEach(readOrEmpty())).past.join("\n");
 }
 
 /** This bot's own import as it reads it, cut like About You; empty without one. */
 export function botImportFacts(botId: string): string {
-  return readCut(readOrEmpty(botImportFile(botId))).shown.join("\n");
+  return readCut(onceEach(readOrEmpty(botImportFile(botId)))).shown.join("\n");
 }
 
 /** This bot's imported lines past the prompt's cut, for its memory lookup. */
 export function botImportPastTheCut(botId: string): string {
-  return readCut(readOrEmpty(botImportFile(botId))).past.join("\n");
+  return readCut(onceEach(readOrEmpty(botImportFile(botId)))).past.join("\n");
 }
 
 const FACTS_RULE =
