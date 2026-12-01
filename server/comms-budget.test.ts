@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommsCallers } from "./comms-caller.ts";
 import * as roots from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
-import { _resetPending, discardDelegations, drainDelegations, drainWaitingOn, finishDelegatedTurn, recordDelegationReceipt } from "./delegations.ts";
+import { _resetPending, discardDelegations, drainDelegations, drainWaitingOn, finishDelegatedTurn, pendingDelegationInfo, recordDelegationReceipt } from "./delegations.ts";
 import { resolvePeerComms } from "./peer-approval.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { admitPaneWake, markMailRead, mailForTurn, registerReplyWake, unreadMail } from "./mail.ts";
@@ -498,5 +498,53 @@ describe("scheduled fires", () => {
     const rootId = human("send-after");
     expect(rootId).not.toBe(fired);
     expect(left(rootId)).toBe(24);
+  });
+});
+
+describe("bot ids through the ask routes", () => {
+  const routes = ["askBot", "delegateBot"] as const;
+  const UNKNOWN = "unknown bot id; use the full id from list_bots";
+
+  it.each(routes)("%s reaches a bot by a unique 8 character id prefix", async (method) => {
+    human();
+    target.id = "abcd1234-1111";
+    const askBotAndWait = completingAsk();
+    const result = await call(method, askBotAndWait, { toBotId: "abcd1234" });
+    expect(result.error).toBeUndefined();
+    if (method === "askBot") expect(askBotAndWait.mock.calls[0]?.[0]).toBe(target.id);
+    else expect(pendingDelegationInfo(result.taskId!)?.toBotId).toBe(target.id);
+  });
+
+  it.each(routes)("%s names the matches of an ambiguous prefix", async (method) => {
+    human();
+    target.id = "abcd1234-1111";
+    store.patchBot(target.id, { name: "Scout" });
+    const other = store.createBot();
+    other.id = "abcd1234-2222";
+    store.patchBot(other.id, { name: "Writer" });
+    const hidden = store.createBot();
+    hidden.id = "abcd1234-3333";
+    store.patchBot(hidden.id, { name: "Ghost", hidden: true });
+    const askBotAndWait = completingAsk();
+    const { error } = await call(method, askBotAndWait, { toBotId: "abcd1234" });
+    expect(error).toContain("@Scout");
+    expect(error).toContain("@Writer");
+    expect(error).not.toContain("Ghost");
+    expect(error).toContain("use the full id from list_bots");
+    expect(askBotAndWait).not.toHaveBeenCalled();
+  });
+
+  it.each(routes)("%s points a short, unmatched or hidden prefix at list_bots", async (method) => {
+    human();
+    target.id = "abcd1234-1111";
+    for (const toBotId of ["035e37b", "ffffffff"]) expect((await call(method, completingAsk(), { toBotId })).error).toBe(UNKNOWN);
+    store.patchBot(target.id, { hidden: true });
+    expect((await call(method, completingAsk(), { toBotId: "abcd1234" })).error).toBe(UNKNOWN);
+  });
+
+  it.each(routes)("%s does not reach the sender by its own id prefix", async (method) => {
+    from.id = "feedc0de-1111";
+    human();
+    expect((await call(method, completingAsk(), { toBotId: "feedc0de" })).error).toBe(UNKNOWN);
   });
 });

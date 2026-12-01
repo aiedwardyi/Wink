@@ -482,7 +482,7 @@ describe("SettingsPanel Agentic Mode card", () => {
         const mark = head.querySelector("svg")!;
         expect(head.firstElementChild?.firstElementChild).toBe(mark);
         expect(mark.getAttribute("data-kgm-state")).toBe(state.name);
-        expect(mark.querySelector("path[mask]") !== null).toBe(state.name !== "paused");
+        expect(mark.querySelectorAll('path[stroke="currentColor"]')).toHaveLength(state.name === "on" ? 0 : state.name === "off" ? 1 : 2);
         expect(line.textContent).toBe(state.name === "paused" ? text.paused : text.help);
         expect(host.querySelectorAll(`[role="switch"][aria-label="${text.title}"]`)).toHaveLength(1);
       });

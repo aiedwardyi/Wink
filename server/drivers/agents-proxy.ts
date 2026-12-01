@@ -369,7 +369,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        bot_id: { type: "string", description: "The target bot's id (from list_bots)." },
+        bot_id: { type: "string", description: "list_bots id or unique 8+ char prefix." },
         message: { type: "string", description: "What to say / ask the bot." },
       },
       required: ["bot_id", "message"],
@@ -382,7 +382,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        bot_id: { type: "string", description: "The target bot's id (from list_bots)." },
+        bot_id: { type: "string", description: "list_bots id or unique 8+ char prefix." },
         message: { type: "string", description: "What the peer should do / answer." },
         reason: { type: "string", description: "Optional one-line reason for the delegation (shown to the user as a chip)." },
       },

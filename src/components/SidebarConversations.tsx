@@ -381,7 +381,7 @@ function BotListItem({
             role="img"
             aria-label={keepGoingLabel}
             className={cn(
-              "pointer-events-none absolute bottom-0 right-0 rounded-[3px]",
+              "pointer-events-none absolute bottom-0 right-0 rounded-full",
               selected ? "bg-raised ring-2 ring-raised" : "bg-panel ring-2 ring-panel",
             )}
           >

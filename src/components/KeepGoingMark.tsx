@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { cn } from "@/lib/cn";
-import { QUICK_FLOURISH_EASE, QUICK_FLOURISH_MS, QUICK_FLOURISH_SHEEN_MS, QUICK_POP_MS, QUICK_SPRING } from "@/lib/motion-character";
+import {
+  QUICK_MAX_RING_A_MS,
+  QUICK_MAX_RING_B_DELAY_MS,
+  QUICK_MAX_RING_B_MS,
+  QUICK_MAX_SPARK_MS,
+  QUICK_MAX_SPARK_STAGGER_MS,
+  QUICK_OUT_EASE,
+  QUICK_POP_MS,
+  QUICK_SPRING,
+} from "@/lib/motion-character";
 import { modelFamilyAccent } from "@/lib/model-chip";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
@@ -42,21 +51,25 @@ export function useKeepGoingIgnite(botId: string, state: KeepGoingMarkState | nu
 type CssVars = CSSProperties & Record<`--${string}`, string | number | undefined>;
 const cssVars = (style: CssVars): CSSProperties => style;
 
-const BEVEL_OUTER = "M3.2 0.6 H8.8 L11.4 3.2 V8.8 L8.8 11.4 H3.2 L0.6 8.8 V3.2 Z";
-const BEVEL_HOLLOW = "M3.5 1.15 H8.5 L10.85 3.5 V8.5 L8.5 10.85 H3.5 L1.15 8.5 V3.5 Z";
-const BOLT_CUT = "M6.75 2.0 L3.4 6.55 H5.85 L5.2 10.0 L8.6 5.45 H6.15 Z";
-const BOLT_PAUSED = "M6.65 2.75 L4.0 6.35 H5.85 L5.35 9.25 L8.0 5.65 H6.15 Z";
+const TURBINE_LOOP = "M6 6 C5.0 4.35 4.25 3.75 3.25 3.75 a2.05 2.25 0 0 0 0 4.5 c1.0 0 1.75-0.6 2.75-2.25 s1.75-2.25 2.75-2.25 a2.05 2.25 0 0 1 0 4.5 c-1.0 0-1.75-0.6-2.75-2.25 Z";
+const TURBINE_PAUSED_LEFT = "M4.75 4.4 C4.3 3.95 3.8 3.75 3.25 3.75 a2.05 2.25 0 0 0 0 4.5 c0.55 0 1.05-0.2 1.5-0.65";
+const TURBINE_PAUSED_RIGHT = "M7.25 4.4 C7.7 3.95 8.2 3.75 8.75 3.75 a2.05 2.25 0 0 1 0 4.5 c-0.55 0-1.05-0.2-1.5-0.65";
 
-export function KeepGoingApexFlourish({
-  onDone,
-  compact = false,
-}: {
-  onDone: () => void;
-  compact?: boolean;
-}) {
-  const rimRef = useRef<HTMLSpanElement>(null);
-  const spinRef = useRef<HTMLSpanElement>(null);
-  const sheenRef = useRef<HTMLSpanElement>(null);
+const SURGE_SPARKS = [
+  { dx: -19, dy: -16, bright: true },
+  { dx: 0, dy: -24, bright: false },
+  { dx: 20, dy: -15, bright: true },
+  { dx: 24, dy: 2, bright: false },
+  { dx: 17, dy: 18, bright: true },
+  { dx: -2, dy: 23, bright: false },
+  { dx: -18, dy: 17, bright: true },
+  { dx: -24, dy: -2, bright: false },
+] as const;
+
+function KeepGoingSurgeBurst({ onDone }: { onDone: () => void }) {
+  const ringARef = useRef<HTMLSpanElement>(null);
+  const ringBRef = useRef<HTMLSpanElement>(null);
+  const sparksRef = useRef<Array<HTMLSpanElement | null>>([]);
   const doneRef = useRef(onDone);
   doneRef.current = onDone;
 
@@ -65,32 +78,37 @@ export function KeepGoingApexFlourish({
       doneRef.current();
       return;
     }
-    const rim = rimRef.current;
-    const spin = spinRef.current;
-    const sheen = sheenRef.current;
-    if (!rim?.animate || !spin?.animate || !sheen?.animate) {
+    const ringA = ringARef.current;
+    const ringB = ringBRef.current;
+    if (!ringA?.animate || !ringB?.animate) {
       doneRef.current();
       return;
     }
     let alive = true;
-    const anims = [
-      rim.animate(
-        [{ opacity: 0 }, { opacity: 1, offset: 0.16 }, { opacity: 0.92, offset: 0.72 }, { opacity: 0 }],
-        { duration: QUICK_FLOURISH_MS, easing: QUICK_FLOURISH_EASE, fill: "forwards" },
+    const anims: Animation[] = [
+      ringA.animate(
+        [{ transform: "scale(0.22)", opacity: 0 }, { opacity: 0.95, offset: 0.14 }, { transform: "scale(1.85)", opacity: 0 }],
+        { duration: QUICK_MAX_RING_A_MS, easing: QUICK_OUT_EASE, fill: "forwards" },
       ),
-      spin.animate(
-        [{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }],
-        { duration: QUICK_FLOURISH_MS, easing: QUICK_FLOURISH_EASE, fill: "forwards" },
-      ),
-      sheen.animate(
-        [
-          { transform: "translateX(-140%) skewX(-18deg)", opacity: 0 },
-          { opacity: 0.75, offset: 0.4 },
-          { transform: "translateX(240%) skewX(-18deg)", opacity: 0 },
-        ],
-        { duration: QUICK_FLOURISH_SHEEN_MS, easing: QUICK_FLOURISH_EASE, fill: "forwards" },
+      ringB.animate(
+        [{ transform: "scale(0.2)", opacity: 0 }, { opacity: 0.72, offset: 0.18 }, { transform: "scale(2.15)", opacity: 0 }],
+        { duration: QUICK_MAX_RING_B_MS, delay: QUICK_MAX_RING_B_DELAY_MS, easing: QUICK_OUT_EASE, fill: "forwards" },
       ),
     ];
+    sparksRef.current.forEach((dot, idx) => {
+      const spec = SURGE_SPARKS[idx];
+      if (!dot?.animate || !spec) return;
+      anims.push(
+        dot.animate(
+          [
+            { transform: "translate(0, 0) scale(0.3)", opacity: 0 },
+            { transform: `translate(${Math.round(spec.dx * 0.65)}px, ${Math.round(spec.dy * 0.65)}px) scale(1.25)`, opacity: 1, offset: 0.34 },
+            { transform: `translate(${spec.dx}px, ${spec.dy}px) scale(0)`, opacity: 0 },
+          ],
+          { duration: QUICK_MAX_SPARK_MS, delay: idx * QUICK_MAX_SPARK_STAGGER_MS, easing: QUICK_OUT_EASE, fill: "forwards" },
+        ),
+      );
+    });
     void Promise.all(anims.map((anim) => anim.finished.catch(() => undefined))).then(() => {
       if (alive) doneRef.current();
     });
@@ -101,22 +119,24 @@ export function KeepGoingApexFlourish({
   }, []);
 
   return (
-    <span
-      aria-hidden="true"
-      data-kgm-burst=""
-      data-compact={compact || undefined}
-      className="kgm-flourish"
-      style={cssVars({ "--kg-accent": KEEP_GOING_ON_ACCENT })}
-    >
-      <span ref={rimRef} className="kgm-flourish-rim">
-        <span ref={spinRef} className="kgm-flourish-spin" />
+    <span aria-hidden="true" data-kgm-burst="" className="kgm-surge-layer">
+      <span ref={ringARef} className="kgm-surge-ring" />
+      <span ref={ringBRef} className="kgm-surge-ring" />
+      <span className="kgm-surge-sparks">
+        {SURGE_SPARKS.map((spec, idx) => (
+          <span
+            key={idx}
+            ref={(el) => { sparksRef.current[idx] = el; }}
+            data-bright={spec.bright || undefined}
+            className="kgm-surge-spark"
+          />
+        ))}
       </span>
-      <span ref={sheenRef} className="kgm-flourish-sheen" />
     </span>
   );
 }
 
-// Solid badge when on (gray when off), hollow when paused; the bolt is cut out, so it shows the ground behind it.
+// Full-bleed loop: glowing when on, gray when off, split into two open arcs when paused.
 export function KeepGoingMark({
   state,
   size = 12,
@@ -136,9 +156,7 @@ export function KeepGoingMark({
   onBurstDone?: () => void;
 }) {
   const light = LIGHT_SKIN_IDS.has(useSkin());
-  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const mask = `kgm${uid}`;
-  const grad = `kgmg${uid}`;
+  const grad = `kgmg${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const svgRef = useRef<SVGSVGElement>(null);
 
   const shouldPop = burstKey > 0 && state === "on";
@@ -179,34 +197,48 @@ export function KeepGoingMark({
         <>
           {state === "on" && (
             <defs>
-              <linearGradient id={grad} x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={grad} x1="0" y1="0" x2="1" y2="1">
                 <stop offset="0%" stopColor="var(--kg-ink)" />
-                <stop offset="100%" stopColor="var(--kg-core)" />
+                <stop offset="50%" stopColor="var(--kg-core)" />
+                <stop offset="100%" stopColor="var(--kg-ink)" />
               </linearGradient>
             </defs>
           )}
-          <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="12" height="12">
-            <path d={BEVEL_OUTER} fill="#fff" />
-            <path d={BOLT_CUT} fill="#000" />
-          </mask>
-          <path d={BEVEL_OUTER} fill={state === "on" ? `url(#${grad})` : "currentColor"} mask={`url(#${mask})`} />
+          <path
+            d={TURBINE_LOOP}
+            fill="none"
+            stroke={state === "on" ? `url(#${grad})` : "currentColor"}
+            strokeWidth={state === "on" ? "2" : "1.55"}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          {state === "on" && (
+            <path
+              d={TURBINE_LOOP}
+              fill="none"
+              stroke="#fff"
+              strokeWidth="0.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={light ? 0.25 : 0.55}
+            />
+          )}
         </>
       ) : (
         <>
-          <path d={BEVEL_HOLLOW} fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" />
-          <path d={BOLT_PAUSED} fill="currentColor" />
+          <path d={TURBINE_PAUSED_LEFT} fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
+          <path d={TURBINE_PAUSED_RIGHT} fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" />
         </>
       )}
     </svg>
   );
 
-  // the header button wears its own full-size flourish
-  if (surface === "header" || !shouldPop) return svg;
+  if (!shouldPop) return svg;
 
   return (
     <span className="kgm-wrap" data-light={light || undefined} style={varStyle}>
       {svg}
-      <KeepGoingApexFlourish key={burstKey} compact onDone={() => onBurstDone?.()} />
+      <KeepGoingSurgeBurst key={burstKey} onDone={() => onBurstDone?.()} />
     </span>
   );
 }
