@@ -700,8 +700,7 @@ describe("pinned ask_user question", () => {
     expect(row()).not.toBeNull();
     expect(row()!.querySelector("button[aria-expanded]")!.getAttribute("aria-label")).toContain("Ship to prod or staging?");
     expect(pin()!.closest("[data-dock-card]")!.hasAttribute("data-closing")).toBe(false);
-    await settle();
-    expect(card()).toBeNull();
+    await vi.waitFor(() => expect(card()).toBeNull());
     expect(dot()).toBeNull();
     expect(calls).toEqual([]);
   });
@@ -711,9 +710,8 @@ describe("pinned ask_user question", () => {
     await mount({ bot: bot([question]) });
     await shrink();
     await pull(row()!, -200);
-    await settle();
+    await vi.waitFor(() => expect(row()).toBeNull());
     expect(card()).not.toBeNull();
-    expect(row()).toBeNull();
     expect(calls).toEqual([]);
   });
 

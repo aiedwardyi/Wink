@@ -21,7 +21,7 @@
 // `~/.gemini/config/mcp_config.json` around each child - see
 // ensureAntigravityComputerMcp below. Computer use is full-auto instances
 // only; the host desktop stays off (no approval channel in print mode, ever).
-import { describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { cliRevision, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -48,9 +48,11 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../contracts.ts";
+type ModelOption = ModelCatalog["options"][number];
 import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { currentModel } from "../../shared/replaced-models.ts";
 import { appendNative, finishNative } from "./native.ts";
-import { AGY_TEXT_MODEL, textUsageError } from "./rate-limits.ts";
+import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, textUsageError } from "./rate-limits.ts";
 import { BUSY_RESUME_DELAYS_MS, busyResumeReason, interruptibleDelay, isResumeCursorRejected } from "./retry.ts";
 import { systemLedger } from "./system-ledger.ts";
 import { ANTIGRAVITY_KEYRING, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, signedOutMarkFile } from "./antigravity-auth.ts";
@@ -112,36 +114,25 @@ export interface AntigravityConfig {
   auth?: "key";
 }
 
-// model catalog from `agy models` (agy 1.3.5)
+// model catalog from `agy models` (agy 1.5.20)
 export const STATIC_ANTIGRAVITY_MODELS: ModelCatalog = {
-  default: "gemini-3.1-pro-high",
+  default: "gemini-4-carbon-high",
   options: [
-    // Carbon ids confirmed against `agy models` on agy 1.5.8
+    // Carbon, Neon and Hydrogen ids confirmed against `agy models` on agy 1.5.20
     { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", contextWindow: 1_048_576 },
     { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)", contextWindow: 1_048_576 },
-    // Neon ids confirmed against `agy models` on agy 1.5.11
     { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", contextWindow: 1_048_576 },
     { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", contextWindow: 1_048_576 },
     { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", contextWindow: 1_048_576 },
-    // Hydrogen ids confirmed against `agy models` on agy 1.5.5
     { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", contextWindow: 1_048_576 },
-    { id: "gemini-4-argon-high", label: "Gemini 4 Argon (High)", contextWindow: 1_048_576 },
-    { id: "gemini-4-argon-medium", label: "Gemini 4 Argon (Medium)", contextWindow: 1_048_576 },
-    { id: "gemini-4-argon-low", label: "Gemini 4 Argon (Low)", contextWindow: 1_048_576 },
-    { id: "gemini-3.1-pro-high", label: "Gemini 3.1 Pro (High)", contextWindow: 1_048_576 },
-    { id: "gemini-3.1-pro-low", label: "Gemini 3.1 Pro (Low)", contextWindow: 1_048_576 },
-    // 3.8 ids confirmed against the agy 1.1.26 binary's own model table;
-    // there is no bare gemini-3.8-flash, only the three throttle tiers
-    { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)", contextWindow: 1_048_576 },
-    { id: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium)", contextWindow: 1_048_576 },
-    { id: "gemini-3.8-flash-low", label: "Gemini 3.8 Flash (Low)", contextWindow: 1_048_576 },
+    { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", contextWindow: 1_048_576 },
     // claude-sonnet-4-6, claude-opus-4-6-thinking, and gpt-oss-120b-medium
     // below predate the ground-truth rule and do not appear
-    // in a current `agy models` run — see MODEL-AG-STALE. Left in place
+    // in a current `agy models` run - see MODEL-AG-STALE. Left in place
     // pending a follow-up to confirm or remove them; see
     // ANTIGRAVITY_UNVERIFIED_LEGACY_IDS in antigravity.test.ts.
     // gpt-oss 128k is the published figure, not confirmed against agy.
@@ -165,6 +156,124 @@ function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}, keyMode = fal
 }
 
 const AGY_MODEL_ID = /^[a-z0-9][a-z0-9._:/-]*$/i;
+const AGY_ORCHESTRATOR_ID = /^gemini-pro-orchestrator\b/;
+const AGY_FAMILY_ORDER = ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"];
+const AGY_TIER_ORDER = ["high", "medium", "low", "xhigh"];
+const AGY_DEFAULT_ORDER = ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-high"];
+const LIVE_MODELS_CACHE_MAX = 32;
+const liveModelsCache = new Map<string, ModelCatalog>();
+const liveModelsInFlight = new Map<string, Promise<ModelCatalog | null>>();
+
+export function clearAntigravityModelsCache(): void {
+  liveModelsCache.clear();
+  liveModelsInFlight.clear();
+}
+
+function agyOptionRank(id: string): [number, number] {
+  const match = id.match(/^(.+)-(xhigh|high|medium|low)$/);
+  const family = match?.[1] ?? id;
+  const tier = match?.[2] ?? "";
+  const known = AGY_FAMILY_ORDER.indexOf(family);
+  const familyRank = known !== -1 ? known : id.startsWith("gemini-") ? AGY_FAMILY_ORDER.length : AGY_FAMILY_ORDER.length + 1;
+  const tierRank = AGY_TIER_ORDER.indexOf(tier);
+  return [familyRank, tierRank === -1 ? AGY_TIER_ORDER.length : tierRank];
+}
+
+/** Parse tab-separated `agy models` stdout into a ModelCatalog, dropping internal orchestrator aliases. */
+export function parseAgyModelsOutput(stdout: string): ModelCatalog | null {
+  const seen = new Set<string>();
+  const parsed: Array<{ option: ModelOption; index: number }> = [];
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    const tab = line.indexOf("\t");
+    if (tab === -1) continue;
+    const id = line.slice(0, tab).trim();
+    if (!AGY_MODEL_ID.test(id) || AGY_ORCHESTRATOR_ID.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const label = line.slice(tab + 1).trim() || id;
+    const contextWindow = id.startsWith("gemini-") ? 1_048_576 : id.startsWith("claude-") ? 1_000_000 : undefined;
+    parsed.push({ option: contextWindow ? { id, label, contextWindow } : { id, label }, index: parsed.length });
+  }
+  if (!parsed.length) return null;
+  parsed.sort((a, b) => {
+    const [af, at] = agyOptionRank(a.option.id);
+    const [bf, bt] = agyOptionRank(b.option.id);
+    return af - bf || (af < AGY_FAMILY_ORDER.length ? at - bt : 0) || a.index - b.index;
+  });
+  const options = parsed.map(({ option }) => option);
+  const ids = new Set(options.map((option) => option.id));
+  const preferred = AGY_DEFAULT_ORDER.find((id) => ids.has(id))
+    ?? options.find((option) => option.id.startsWith("gemini-"))?.id
+    ?? options[0]!.id;
+  return { default: preferred, options };
+}
+
+/** Pick the fast low-effort Gemini model the current catalog actually offers, falling back across known ids then any live Gemini tier. */
+export function selectAntigravityTextModel(options: readonly ModelOption[]): string {
+  const live = options
+    .filter((option) => !option.custom && option.id.startsWith("gemini-") && !AGY_ORCHESTRATOR_ID.test(option.id))
+    .map((option) => option.id);
+  const liveSet = new Set(live);
+  for (const candidate of [...AGY_TEXT_MODEL_FALLBACKS, "gemini-4-carbon-low"]) {
+    if (liveSet.has(candidate)) return candidate;
+  }
+  return live.find((id) => id.endsWith("-low"))
+    ?? live.find((id) => id.endsWith("-medium"))
+    ?? live[0]
+    ?? AGY_TEXT_MODEL;
+}
+
+/** Read `agy models` once per binary/account and cache the live catalog; returns null when agy is missing or fails. */
+export function readAntigravityLiveModels(
+  cli: string,
+  env: NodeJS.ProcessEnv = process.env,
+  opts?: { force?: boolean; timeoutMs?: number },
+): Promise<ModelCatalog | null> {
+  const key = JSON.stringify([cliRevision(cli) ?? cli, readAntigravityAccount(env) ?? "", Boolean(env[GEMINI_KEY_ENV]), env.FAKE_AGY_MODELS_FILE ?? ""]);
+  if (!opts?.force) {
+    const cached = liveModelsCache.get(key);
+    if (cached) return Promise.resolve(cached);
+    const pending = liveModelsInFlight.get(key);
+    if (pending) return pending;
+  }
+  const probe = new Promise<ModelCatalog | null>((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawnCli(cli, ["models"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    } catch {
+      return resolve(null);
+    }
+    let settled = false;
+    let stdout = "";
+    const done = (catalog: ModelCatalog | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (catalog) {
+        if (liveModelsCache.size >= LIVE_MODELS_CACHE_MAX) liveModelsCache.clear();
+        liveModelsCache.set(key, catalog);
+      }
+      resolve(catalog);
+    };
+    const timer = setTimeout(() => {
+      killCliTree(child);
+      done(null);
+    }, opts?.timeoutMs ?? 8_000);
+    timer.unref?.();
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      if (stdout.length < 131_072) stdout += chunk;
+    });
+    child.stderr?.resume();
+    child.on("error", () => done(null));
+    child.on("close", (code) => done(code === 0 ? parseAgyModelsOutput(stdout) : null));
+    child.stdin?.end();
+  }).finally(() => {
+    if (liveModelsInFlight.get(key) === probe) liveModelsInFlight.delete(key);
+  });
+  liveModelsInFlight.set(key, probe);
+  return probe;
+}
 
 function extrasFromUnknown(value: unknown): Array<{ id: string; label: string }> {
   if (!Array.isArray(value)) return [];
@@ -180,7 +289,10 @@ function extrasFromUnknown(value: unknown): Array<{ id: string; label: string }>
 }
 
 /** Extra ids from ~/.gemini/antigravity-cli/settings.json, if the user added any. */
-export function readAntigravityModelCatalog(env: Record<string, string | undefined> = process.env) {
+export function readAntigravityModelCatalog(
+  env: Record<string, string | undefined> = process.env,
+  base: ModelCatalog = STATIC_ANTIGRAVITY_MODELS,
+) {
   const home = env.HOME || env.USERPROFILE || homedir();
   let settings: Record<string, unknown> = {};
   try {
@@ -188,7 +300,7 @@ export function readAntigravityModelCatalog(env: Record<string, string | undefin
       readFileSync(join(home, ".gemini", "antigravity-cli", "settings.json"), "utf8"),
     ) as Record<string, unknown>;
   } catch {
-    return STATIC_ANTIGRAVITY_MODELS;
+    return base;
   }
   const extras = [
     ...extrasFromUnknown(settings.availableModels),
@@ -196,14 +308,14 @@ export function readAntigravityModelCatalog(env: Record<string, string | undefin
     ...extrasFromUnknown(settings.extraModels),
   ];
   if (typeof settings.model === "string") extras.push(...extrasFromUnknown([settings.model]));
-  const options = STATIC_ANTIGRAVITY_MODELS.options.map((option) => ({ ...option }));
+  const options = base.options.map((option) => ({ ...option }));
   const seen = new Set(options.map((option) => option.id));
   for (const extra of extras) {
     if (seen.has(extra.id)) continue;
     seen.add(extra.id);
     options.push({ id: extra.id, label: extra.label, custom: true });
   }
-  return { default: STATIC_ANTIGRAVITY_MODELS.default, options };
+  return { default: base.default, options };
 }
 
 // ── computer MCP mount ──────────────────────────────────────────────────
@@ -589,7 +701,10 @@ export function buildAntigravityTurnArgv(input: AntigravityTurnArgvInput): strin
     args.push("--mode", "accept-edits");
   }
   if (keySettings && !input.readOnly) args.push("--settings", JSON.stringify(keySettings));
-  if (input.model) args.push("--model", injectedApiModel(input.model) ?? input.model);
+  if (input.model) {
+    const model = currentModel(DRIVER_KIND, input.model);
+    args.push("--model", injectedApiModel(model) ?? model);
+  }
   if (input.resumeCursor) args.push("--conversation", input.resumeCursor);
   return args;
 }
@@ -712,22 +827,43 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       void retireStandbys("signed out");
     });
     keyringSignOut.attach();
+    let disposed = false;
     const catalog = (models: ModelCatalog): ModelCatalog => keyMode ? { ...models, default: GEMINI_KEY_MODEL, options: models.options.filter((option) => geminiKeyRuns(option.id)) } : models;
     let models = catalog(STATIC_ANTIGRAVITY_MODELS);
-    const refreshModels = async () => {
-      try {
-        const catalogEnv: Record<string, string | undefined> = env();
-        const resolved = await mergeLocalInject(readAntigravityModelCatalog(catalogEnv), catalogEnv);
-        if (resolved.options.length) models = catalog(resolved);
-      } catch {
-        // Keep the last usable catalog when settings.json is unreadable.
-      }
+    const applyCatalog = async (base: ModelCatalog) => {
+      const catalogEnv: Record<string, string | undefined> = env();
+      const resolved = await mergeLocalInject(readAntigravityModelCatalog(catalogEnv, base), catalogEnv);
+      if (!disposed && resolved.options.length) models = catalog(resolved);
     };
-    await refreshModels();
+    try {
+      await applyCatalog(STATIC_ANTIGRAVITY_MODELS);
+    } catch {
+      // Keep the static catalog when settings.json is unreadable.
+    }
+    let liveChecked = false;
+    let liveInFlight: Promise<void> | null = null;
+    const refreshLive = (force: boolean) => {
+      if (!force && liveChecked) return Promise.resolve();
+      if (!force && liveInFlight) return liveInFlight;
+      let run!: Promise<void>;
+      run = (async () => {
+        try {
+          const live = await readAntigravityLiveModels(config.cli, env(), { force });
+          await applyCatalog(live ?? STATIC_ANTIGRAVITY_MODELS);
+        } catch {
+          // Keep the last usable catalog when agy models or settings.json fails.
+        } finally {
+          liveChecked = true;
+          if (liveInFlight === run) liveInFlight = null;
+        }
+      })();
+      liveInFlight = run;
+      return run;
+    };
+    const refreshModels = () => refreshLive(true);
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per thread; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; interrupt: () => void; turnId: string }>();
-    let disposed = false;
     const systemHeld = systemLedger(true, instanceId);
     // every live agy child, tracked independently of `active`: a child can
     // hang AFTER emitting `result` (so it's already removed from `active`), and
@@ -1512,7 +1648,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       },
       // undefined once agy denies this account the text model: notes then run on the bot's own model
       get textModel() {
-        return textModelDenied.size && textModelDenied.has(readAntigravityAccount(env()) ?? "") ? undefined : AGY_TEXT_MODEL;
+        return textModelDenied.size && textModelDenied.has(readAntigravityAccount(env()) ?? "") ? undefined : selectAntigravityTextModel(models.options);
       },
       refreshModels,
       snapshot,
@@ -1676,12 +1812,24 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           });
           // a caller that names its model gets that model or an error, never a stand-in
           if (opts?.model) return await run(opts.model);
+          await new Promise<void>((resolve) => {
+            if (stopped.aborted) return resolve();
+            const onAbort = () => resolve();
+            stopped.addEventListener("abort", onAbort, { once: true });
+            void refreshLive(false).finally(() => {
+              stopped.removeEventListener("abort", onAbort);
+              resolve();
+            });
+          });
+          stopped.throwIfAborted();
+          const textModel = selectAntigravityTextModel(models.options);
           // an account denied the text model writes notes on the bot's own chat model
-          const fallback = opts?.fallbackModel && opts.fallbackModel !== AGY_TEXT_MODEL ? opts.fallbackModel : undefined;
+          const fallbackModel = opts?.fallbackModel ? currentModel(DRIVER_KIND, opts.fallbackModel) : undefined;
+          const fallback = fallbackModel && fallbackModel !== textModel ? fallbackModel : undefined;
           const account = fallback ? readAntigravityAccount(env()) ?? "" : "";
           if (fallback && textModelDenied.has(account)) return await run(fallback);
           try {
-            return await run(AGY_TEXT_MODEL);
+            return await run(textModel);
           } catch (error) {
             if (!fallback || !denied || stopped.aborted) throw error;
             textModelDenied.add(account);

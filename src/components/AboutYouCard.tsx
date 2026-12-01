@@ -2,7 +2,9 @@ import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { Fold } from "./Fold";
 import { Card, ROW_BUTTON, Section } from "./SettingsPrimitives";
@@ -108,6 +110,9 @@ export function AboutYouCard() {
   const [busy, setBusy] = useState(false);
   const [more, setMore] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  // kept through the dialog's exit, so its title doesn't blank while it fades
+  const [removing, setRemoving] = useState<Source | null>(null);
+  const [asking, setAsking] = useState(false);
   // the line under the card after a paste: green when it was added, plain when it was not
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   // only the newest request's list lands: an older answer would undo a newer change
@@ -152,6 +157,12 @@ export function AboutYouCard() {
     }
   };
 
+  const removeTitle = (each: Source) => {
+    const count = each.facts.length;
+    if (!each.source) return t(count === 1 ? "aboutYou.removeHandOne" : "aboutYou.removeHand", { count });
+    return t(count === 1 ? "aboutYou.removeOne" : "aboutYou.removeAll", { count, source: each.source });
+  };
+
   const known = Boolean(sources?.length);
   const day = new Intl.DateTimeFormat(localeTag(locale), { month: "short", day: "numeric" });
   const steps = (
@@ -186,7 +197,7 @@ export function AboutYouCard() {
         <>
           <Section title={t("aboutYou.importedHeading")}>
             <div className="divide-y divide-hairline/40">
-              {sources!.map(({ source, facts, date }) => (
+              {sources!.map((each) => { const { source, facts, date } = each; return (
                 <div key={source} data-about-you-source={source} className="py-2.5 first:pt-0">
                   <div className={STEP}>
                     <div className="min-w-0">
@@ -199,7 +210,7 @@ export function AboutYouCard() {
                       <button onClick={() => setOpen(open === source ? null : source)} aria-expanded={open === source} className={cn(ROW_BUTTON, "text-ink")}>
                         {open === source ? t("aboutYou.hide") : t("aboutYou.view")}
                       </button>
-                      <button onClick={() => void remove(source)} className={cn(ROW_BUTTON, "text-ink")}>{t("aboutYou.remove")}</button>
+                      <button onClick={() => { setRemoving(each); setAsking(true); }} className={cn(ROW_BUTTON, "text-ink")}>{t("aboutYou.remove")}</button>
                     </div>
                   </div>
                   <Fold open={open === source}>
@@ -208,7 +219,7 @@ export function AboutYouCard() {
                     </ul>
                   </Fold>
                 </div>
-              ))}
+              ); })}
             </div>
           </Section>
           <div className="mt-3 border-t border-hairline/40 pt-3">
@@ -221,6 +232,11 @@ export function AboutYouCard() {
       ) : (
         <div className="pt-2">{steps}</div>
       )}
+      <Presence open={asking}>
+        {(closing) => <ConfirmDialog closing={closing} title={removing ? removeTitle(removing) : ""} body={t("aboutYou.removeBody")}
+          confirmLabel={t("aboutYou.remove")} onCancel={() => setAsking(false)}
+          onConfirm={() => { setAsking(false); if (removing) void remove(removing.source); }} />}
+      </Presence>
     </Card>
   );
 }

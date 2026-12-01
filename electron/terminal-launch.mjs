@@ -92,6 +92,15 @@ const INSTALL_NAMES = { claudeAgent: "Claude Code", codex: "Codex", antigravityA
 const NEEDS_GIT = new Set(["claudeAgent", "codex"]);
 const installingLine = (driverKind) => `Installing ${INSTALL_NAMES[driverKind] ?? "the engine"}. This can take 1-2 minutes...`;
 
+// Wink's own PATH predates any install, so each sign-in looks again: the registry PATH on Windows, and on macOS the native installers' dirs.
+const REFRESH_PATH = "$env:Path=$env:Path+';'+[Environment]::GetEnvironmentVariable('Path', 'Machine')+';'+[Environment]::GetEnvironmentVariable('Path', 'User')";
+const POSIX_PATH = 'export PATH="$HOME/.local/bin:$HOME/.grok/bin:$PATH"';
+
+function signInEnv(driverKind, platform) {
+  if (driverKind === "antigravityAgent") return platform === "win32" ? "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; " : "AGY_CLI_DISABLE_AUTO_UPDATE=true ";
+  return platform === "win32" && driverKind === "claudeAgent" ? "$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; " : "";
+}
+
 /** Terminal opens at 80x24, which hides agy's sign-in code box below the fold. */
 function openMacTerminal(script, run) {
   return launch("osascript", [
@@ -105,54 +114,47 @@ function openMacTerminal(script, run) {
 }
 
 export async function openSignInTerminal({ command, driverKind }, platform = process.platform, run = execFile) {
-  const agy = driverKind === "antigravityAgent";
   if (platform === "win32") {
-    const script = `${agy ? "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; " : ""}${command}`;
+    const script = `${REFRESH_PATH}\n${signInEnv(driverKind, platform)}${command}`;
     return launch("cmd.exe", ["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true }, run);
   }
   if (platform === "darwin") {
-    return openMacTerminal(`${agy ? "AGY_CLI_DISABLE_AUTO_UPDATE=true " : ""}${command}`, run);
+    return openMacTerminal(`${POSIX_PATH} && ${signInEnv(driverKind, platform)}${command}`, run);
   }
   return false;
 }
 
 export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind }, platform) {
   const signIn = signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(signInCommand) ? signInCommand : null;
-  const agy = driverKind === "antigravityAgent";
   if (platform === "win32") {
-    const refreshPath = "$env:Path=$env:Path+';'+[Environment]::GetEnvironmentVariable('Path', 'Machine')+';'+[Environment]::GetEnvironmentVariable('Path', 'User')";
-    const signInEnv = agy ? "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; "
-      : driverKind === "claudeAgent" ? "$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; " : "";
     // The Codex installer otherwise ends on a "Start Codex now?" prompt the sign-in step would wait behind.
     const installEnv = driverKind === "codex" ? "$env:CODEX_NON_INTERACTIVE='1'; " : "";
     return [
       "$ErrorActionPreference='Stop'",
       `Write-Host '${installingLine(driverKind)}'`,
       ...(needsGit ? [
-        refreshPath,
+        REFRESH_PATH,
         "if (-not (Get-Command git -ErrorAction SilentlyContinue)) {",
         "$git = $false; try { winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements; $git = $LASTEXITCODE -eq 0 } catch {}",
         `if (-not $git) { Write-Host "Git didn't install. Install Git from https://git-scm.com/download/win, then try again in Wink." }`,
-        refreshPath,
+        REFRESH_PATH,
         "}",
       ] : []),
       ...(needsNode && /^\s*npm(?:\s|$)/.test(command) ? [
-        refreshPath,
+        REFRESH_PATH,
         "if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {",
         "$node = $false; try { winget install -e --id OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements; $node = $LASTEXITCODE -eq 0 } catch {}",
         `if (-not $node) { Write-Host "Node.js didn't install. Install Node.js LTS from https://nodejs.org, then try the install again in Wink."; return }`,
-        refreshPath,
+        REFRESH_PATH,
         "}",
       ] : []),
       `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`$ErrorActionPreference='Stop'\n${installEnv}${command}`, "utf16le").toString("base64")}`,
       `if ($LASTEXITCODE -ne 0) { Write-Host "The install didn't finish. See the error above, then try the install again in Wink."; return }`,
-      refreshPath,
-      ...(signIn ? [`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv}${signIn}`, "utf16le").toString("base64")}`] : []),
+      REFRESH_PATH,
+      ...(signIn ? [`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`] : []),
     ].join("\n");
   }
-  // Native installers only edit rc files, which this already-open shell has read.
-  const path = 'export PATH="$HOME/.local/bin:$HOME/.grok/bin:$PATH"';
-  return `echo '${installingLine(driverKind)}'\n${signIn ? `{\n${command}\n} && ${path} && ${agy ? "AGY_CLI_DISABLE_AUTO_UPDATE=true " : ""}${signIn}` : command}`;
+  return `echo '${installingLine(driverKind)}'\n${signIn ? `{\n${command}\n} && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : command}`;
 }
 
 export async function openInstallTerminal(install, platform = process.platform, run = execFile, deps = {}) {

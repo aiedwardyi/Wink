@@ -233,15 +233,16 @@ describe("model filter", () => {
     }
   });
 
-  it("charts Argon on every tab and both coding benchmarks", () => {
+  it("hides retired models on every tab and both coding benchmarks", () => {
+    const retired = /Gemini 4 Argon|Gemini 3\.8 Flash|Gemini 3\.1 Pro|Claude Fable 5(?!\.)|GPT-6\.1 Sol|GPT-6 Astra|GPT-5\.6 Terra/;
     const named = () => [...host.querySelectorAll('[tabindex="0"]')].map((el) => el.getAttribute("aria-label") ?? el.textContent ?? "").join("|");
     for (const benchmark of ["Intelligence", "Coding", "Design", "Security", "General Work", "Legal", "Cost"]) {
       pick("Benchmark", benchmark);
-      expect(named(), benchmark).toMatch(/Gemini 4 Argon/);
+      expect(named(), benchmark).not.toMatch(retired);
     }
     pick("Benchmark", "Coding");
     pick("Coding Benchmark", "FrontierCode");
-    expect(named(), "FrontierCode").toMatch(/Gemini 4 Argon/);
+    expect(named(), "FrontierCode").not.toMatch(retired);
   });
 });
 
@@ -257,7 +258,21 @@ describe("cost tab", () => {
 });
 
 describe("promo price on the cost tab", () => {
+  let savedHydrogenPrice: typeof MODEL_INDEX_ENTRIES[number]["price"];
+  let savedHydrogenLabel: string;
+
+  beforeEach(() => {
+    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "cost" && entry.model === "gemini-4-hydrogen")!;
+    savedHydrogenPrice = row.price;
+    savedHydrogenLabel = row.sourceLabel;
+    row.price = { input: 2, cachedInput: 0.1, output: 10, until: "2026-11-30", next: { from: "2026-12-01", input: 4, cachedInput: 0.2, output: 20 } };
+    row.sourceLabel = "Gemini API pricing, promo price through 2026-11-30 (USD per 1M tokens)";
+  });
+
   afterEach(() => {
+    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "cost" && entry.model === "gemini-4-hydrogen")!;
+    row.price = savedHydrogenPrice;
+    row.sourceLabel = savedHydrogenLabel;
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -272,15 +287,13 @@ describe("promo price on the cost tab", () => {
   };
 
   it("shows both prices with the start date before it, in English and Korean", async () => {
-    expect(await costRow([2026, 10, 30], "Gemini 4 Argon")).toBe("Gemini 4 Argon$2\u00a0/\u00a0$10, $4\u00a0/\u00a0$20 from Dec\u00a01");
-    expect(await costRow([2026, 11, 30], "Gemini 3.8 Flash")).toBe("Gemini 3.8 Flash$0.75\u00a0/\u00a0$3.75, $1.50\u00a0/\u00a0$7.50 from Jan\u00a01");
-    expect(await costRow([2026, 10, 30], "Gemini 4 Argon", "ko")).toBe("Gemini 4 Argon$2\u00a0/\u00a0$10, 12월\u00a01일부터 $4\u00a0/\u00a0$20");
+    expect(await costRow([2026, 10, 30], "Gemini 4 Hydrogen")).toBe("Gemini 4 Hydrogen$2\u00a0/\u00a0$10, $4\u00a0/\u00a0$20 from Dec\u00a01");
+    expect(await costRow([2026, 10, 30], "Gemini 4 Hydrogen", "ko")).toBe("Gemini 4 Hydrogen$2\u00a0/\u00a0$10, 12월\u00a01일부터 $4\u00a0/\u00a0$20");
   });
 
   it("shows only the new price, with no promo wording, once it starts", async () => {
-    expect(await costRow([2026, 11, 1], "Gemini 4 Argon")).toBe("Gemini 4 Argon$4 / $20");
-    expect(await costRow([2026, 11, 1], "Gemini 4 Argon", "ko")).toBe("Gemini 4 Argon$4 / $20");
-    expect(await costRow([2027, 0, 1], "Gemini 3.8 Flash")).toBe("Gemini 3.8 Flash$1.50 / $7.50");
+    expect(await costRow([2026, 11, 1], "Gemini 4 Hydrogen")).toBe("Gemini 4 Hydrogen$4 / $20");
+    expect(await costRow([2026, 11, 1], "Gemini 4 Hydrogen", "ko")).toBe("Gemini 4 Hydrogen$4 / $20");
     expect(host.textContent).not.toMatch(/ from |promo/);
   });
 
@@ -289,17 +302,17 @@ describe("promo price on the cost tab", () => {
   });
 
   it("keeps Korean dates whole on the Cost bars and on the Cost and Legal tooltips", async () => {
-    const date = "12월 1일부터";
+    const date = "12월\u00a01일부터";
     const kept = () =>
       [...host.querySelectorAll("span")].filter((el) => !el.children.length && el.textContent?.includes(date)).map((el) => el.className.includes("break-keep"));
-    const argon = () => [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => (el.getAttribute("aria-label") ?? el.textContent)?.includes("Gemini 4 Argon"))!;
-    await costRow([2026, 10, 30], "Gemini 4 Argon", "ko");
+    const hydrogen = () => [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => (el.getAttribute("aria-label") ?? el.textContent)?.includes("Gemini 4 Hydrogen"))!;
+    await costRow([2026, 10, 30], "Gemini 4 Hydrogen", "ko");
     expect(kept()).toEqual([true, true]);
-    act(() => argon().focus());
+    act(() => hydrogen().focus());
     expect(kept()).toEqual([true, true, true]);
     await mount();
     for (let i = 0; i < 5; i++) press(window);
-    act(() => argon().focus());
+    act(() => hydrogen().focus());
     expect(kept()).toEqual([true]);
   });
 });
@@ -316,15 +329,15 @@ describe("score vs cost", () => {
         expect(chosen(chart)).toBe(locale === "en" ? "Score vs Cost" : "점수 대비 비용");
         expect(host.textContent).toContain("Rams Index");
         expect(host.textContent).toContain(locale === "en" ? "Cost per page" : "페이지당 비용");
-        const sol = host.querySelector<SVGElement>('[aria-label="GPT-6.1 Sol default"]')!;
-        act(() => sol.focus());
+        const grok = host.querySelector<SVGElement>('[aria-label="Grok 4.7 default"]')!;
+        act(() => grok.focus());
         const tip = host.querySelector('[role="tooltip"]')?.textContent;
-        expect(tip).toContain("87.8");
-        expect(tip).toContain("84.6-89.9");
-        expect(tip).toContain("$0.15");
-        expect(tip).not.toContain("87.8%");
+        expect(tip).toContain("87.4");
+        expect(tip).toContain("84.5-91.5");
+        expect(tip).toContain("$0.13");
+        expect(tip).not.toContain("87.4%");
         pick(chart, locale === "en" ? "Ranked" : "순위");
-        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(12);
+        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(7);
       } finally {
         vi.unstubAllGlobals();
       }
@@ -411,7 +424,7 @@ describe("score hover card", () => {
   };
 
   it.each(["en", "ko"] as const)("shows a filled checked date on hover and focus in %s", async (locale) => {
-    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "legal" && entry.model === "claude-fable-5")! as typeof MODEL_INDEX_ENTRIES[number] & { scoreDate?: { date: string; kind: "checked" | "published" } };
+    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "legal" && entry.model === "claude-fable-5-1")! as typeof MODEL_INDEX_ENTRIES[number] & { scoreDate?: { date: string; kind: "checked" | "published" } };
     row.scoreDate = { date: "2026-08-03", kind: "checked" };
     try {
       vi.stubGlobal("localStorage", { getItem: () => locale });
@@ -419,10 +432,10 @@ describe("score hover card", () => {
       await mount();
       for (let i = 0; i < 5; i++) press(window);
       const text = locale === "en" ? "as of Aug 2026" : "2026년 8월 기준";
-      expect(hoverTip("Claude Fable 5 all")).toContain(text);
+      expect(hoverTip("Claude Fable 5.1 all")).toContain(text);
       const radios = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"]')].at(-1)!;
       act(() => radios.querySelectorAll<HTMLButtonElement>("button")[1]!.click());
-      const bar = [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent?.startsWith("Claude Fable 5"))!;
+      const bar = [...host.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((el) => el.textContent?.startsWith("Claude Fable 5.1"))!;
       act(() => bar.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
       expect(host.querySelector('[role="tooltip"]')?.textContent).toContain(text);
     } finally {
@@ -432,11 +445,11 @@ describe("score hover card", () => {
   });
 
   it("shows a published score month without calling it a checked date", () => {
-    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "legal" && entry.model === "claude-fable-5")!;
+    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "legal" && entry.model === "claude-fable-5-1")!;
     row.scoreDate = { date: "2026-08-03", kind: "published" };
     try {
       pick("Benchmark", "Legal");
-      const tip = hoverTip("Claude Fable 5 all");
+      const tip = hoverTip("Claude Fable 5.1 all");
       expect(tip).toContain("Legal, Aug 2026");
       expect(tip).not.toContain("as of");
     } finally {
@@ -468,13 +481,13 @@ describe("score hover card", () => {
   });
 
   it("names the harness when the benchmark row has one", () => {
-    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "design" && entry.model === "gpt-6-astra")!;
+    const row = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "design" && entry.model === "grok-4.7")!;
     const harness = row.harness;
-    row.harness = "Codex";
+    row.harness = "Grok";
     try {
       pick("Benchmark", "Design");
       pick("Chart", "Ranked");
-      expect(rowTip("GPT-6 Astradefault")).toContain("HarnessCodex");
+      expect(rowTip("Grok 4.7default")).toContain("HarnessGrok");
     } finally {
       row.harness = harness;
     }
@@ -1054,16 +1067,25 @@ describe("phone model index", () => {
     for (const entry of efforts) expect(row.textContent).toContain(entry.effort === "all" ? entry.score.toFixed(1) : `${entry.effort} ${entry.score.toFixed(1)}`);
   });
 
-  it("filters by lab and keeps every lab's chip", async () => {
+  it("filters by lab and keeps every lab's chip, with no retired models in list or chart", async () => {
     await rebuild();
+    const retired = new Set(["gemini-3.8-flash", "gemini-4-argon", "gemini-3.1-pro", "claude-fable-5", "gpt-6.1-sol", "gpt-6-astra", "gpt-5.6-terra"]);
+    expect(rows().some((row) => retired.has(row.dataset.miRow!))).toBe(false);
     const chip = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")].find((el) => el.textContent === name)!;
     for (const name of ["All", "Anthropic", "OpenAI", "Google"]) expect(chip(name)).toBeTruthy();
+    act(() => chip("Google").click());
+    expect(rows().length).toBeGreaterThan(0);
+    expect(rows().every((row) => !retired.has(row.dataset.miRow!))).toBe(true);
     act(() => chip("Anthropic").click());
     const anthropic = new Set(MODEL_INDEX_ENTRIES.filter((entry) => entry.provider === "anthropic").map((entry) => entry.model));
     expect(rows().length).toBeGreaterThan(0);
-    expect(rows().every((row) => anthropic.has(row.dataset.miRow!))).toBe(true);
+    expect(rows().every((row) => anthropic.has(row.dataset.miRow!) && !retired.has(row.dataset.miRow!))).toBe(true);
     act(() => chip("All").click());
     expect(rows().some((row) => !anthropic.has(row.dataset.miRow!))).toBe(true);
+    pick("Chart", "Chart");
+    const dots = [...host.querySelectorAll<SVGElement>("[data-mi-dot]")].map((el) => el.getAttribute("data-mi-dot")!);
+    expect(dots.length).toBeGreaterThan(0);
+    expect(dots.some((id) => retired.has(id))).toBe(false);
   });
 
   it("names more than the top 3, draws no effort line until a dot is tapped, then shows its callout and efforts", async () => {

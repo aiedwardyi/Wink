@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { EASE_STANDARD, MOTION_LARGE_MS } from "./motion";
 import type { SidebarSide } from "./sidebar-preferences";
 import {
   PHONE_QUERY,
@@ -409,7 +410,7 @@ function sheetOffset(sheet: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(sheet).translate?.split(" ")[1] ?? "") || 0;
 }
 
-/** Swipe down on the open bottom sheet in `sheetRef` (up with `up`) to close it through `close`. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. With `stays`, `close` runs at once and the sheet springs home instead, for a card that only changes shape. While it is off its rest place it carries data-sheet-moving. */
+/** Swipe down on the open bottom sheet in `sheetRef` (up with `up`) to close it through `close`. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. With `stays`, `close` runs at once and the sheet lands from where the finger let go on the large fold motion, for a card that only changes shape. While it is off its rest place it carries data-sheet-moving. */
 export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boolean, close: () => void, up = false, stays = false): void {
   const latest = useRef(close);
   // read live, so a card the swipe turned around keeps springing home instead of snapping there
@@ -433,10 +434,10 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       sheet.style.willChange = "translate";
       sheet.style.translate = `0 ${offset}px`;
     };
-    const spring = (to: number, done: () => void) => {
-      sheet.style.transition = `translate ${SWIPE_MOTION_MS}ms ${SWIPE_SPRING}`;
+    const spring = (to: number, done: () => void, ms = SWIPE_MOTION_MS, easing = SWIPE_SPRING) => {
+      sheet.style.transition = `translate ${ms}ms ${easing}`;
       sheet.style.translate = to ? `0 ${to}px` : "0 0";
-      springTimer = setTimeout(done, SWIPE_MOTION_MS);
+      springTimer = setTimeout(done, ms);
     };
     const letGo = () => {
       if (sheet.style.translate) spring(0, clear);
@@ -506,9 +507,14 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
         if (closes) latest.current();
         return;
       }
-      if (!closes || stays) {
-        if (closes) latest.current();
+      if (!closes) {
         spring(0, clear);
+        return;
+      }
+      if (stays) {
+        // the new shape lays out this frame and the card lands on its folds' clock, so it never springs back first
+        flushSync(() => latest.current());
+        spring(0, clear, MOTION_LARGE_MS, EASE_STANDARD);
         return;
       }
       // like a chat page a swipe commits, the sheet keeps going off the screen before it closes;
