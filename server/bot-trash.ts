@@ -9,7 +9,7 @@ import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR, EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { RoutineManager } from "./routines.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
-import { sectionKey, type BotRecord, type Store } from "./store.ts";
+import { normalizeGroupDefaultResponder, sectionKey, type BotRecord, type GroupDefaultResponder, type Store } from "./store.ts";
 import { removeWorkspaceDir, workspaceDir } from "./workspace.ts";
 
 export const TRASH_FILE = join(DATA_DIR, "bot-trash.json");
@@ -28,6 +28,8 @@ export interface TrashEntry {
   arrivedAt: number;
   /** Rooms the trash took it out of. */
   rooms: string[];
+  /** Each room's members and Who answers before the trash, put back if the room is unchanged. */
+  seats?: Array<{ groupId: string; memberIds: string[]; defaultResponder: GroupDefaultResponder }>;
   /** Routines the trash switched off. */
   routines: string[];
   step: "trashed" | "restoring" | "emptying";
@@ -53,6 +55,7 @@ const validEntry = (entry: Partial<TrashEntry> | null) =>
   Number.isFinite(entry.deletedAt) &&
   Number.isFinite(entry.arrivedAt) &&
   Array.isArray(entry.rooms) &&
+  (entry.seats === undefined || Array.isArray(entry.seats)) &&
   Array.isArray(entry.routines);
 
 const threadsOf = (bot: BotRecord) => [...new Set([bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId)])];
@@ -168,13 +171,13 @@ export class BotTrash {
     if (!bot) throw new Error("no such bot");
     if (this.list.entry(botId)) throw new Error("that bot is already in the trash");
     const now = this.now();
+    const rooms = this.store.groups.filter((group) => !group.dm && group.memberIds.length > 1 && group.memberIds.includes(botId));
     const entry: TrashEntry = {
       record: structuredClone(bot),
       deletedAt: opts.deletedAt ?? now,
       arrivedAt: now,
-      rooms: this.store.groups
-        .filter((group) => !group.dm && group.memberIds.length > 1 && group.memberIds.includes(botId))
-        .map((group) => group.id),
+      rooms: rooms.map((group) => group.id),
+      seats: rooms.map((group) => ({ groupId: group.id, memberIds: [...group.memberIds], defaultResponder: structuredClone(group.defaultResponder) })),
       routines: this.routines.listRoutines().filter((routine) => routine.botId === botId && routine.enabled).map((routine) => routine.id),
       step: "trashed",
       told: false,
@@ -279,7 +282,14 @@ export class BotTrash {
     }
     for (const groupId of entry.rooms) {
       const group = this.store.group(groupId);
-      if (group && !group.memberIds.includes(bot.id)) this.store.patchGroup(groupId, { memberIds: [...group.memberIds, bot.id] });
+      if (!group || group.memberIds.includes(bot.id)) continue;
+      const seat = entry.seats?.find((each) => each.groupId === groupId);
+      const left = seat?.memberIds.filter((id) => id !== bot.id) ?? [];
+      const unchanged =
+        seat !== undefined &&
+        JSON.stringify(left) === JSON.stringify(group.memberIds) &&
+        JSON.stringify(normalizeGroupDefaultResponder(seat.defaultResponder, left)) === JSON.stringify(group.defaultResponder);
+      this.store.patchGroup(groupId, unchanged ? { memberIds: seat.memberIds, defaultResponder: seat.defaultResponder } : { memberIds: [...group.memberIds, bot.id] });
     }
     for (const routine of this.routines.listRoutines()) {
       if (entry.routines.includes(routine.id) && routine.botId === bot.id && !routine.enabled) {
