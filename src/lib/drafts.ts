@@ -70,6 +70,29 @@ export function setMentionPicks(id: string, ids: readonly string[] | undefined):
   else mentionPickIds.delete(id);
 }
 
+/** Keeps a pick only while its @Name tag is still in the text, the newest picks first, so an erased or replaced tag drops its pick. */
+export function keepMentionPicks(id: string, text: string, members: readonly { id: string; name: string }[]): void {
+  const picks = mentionPickIds.get(id);
+  if (!picks) return;
+  const names = [...new Set(members.map((member) => member.name.trim().toLowerCase()).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const tags = new Map<string, number>();
+  const lower = text.toLowerCase();
+  let at = -1;
+  while ((at = lower.indexOf("@", at + 1)) !== -1) {
+    if (at > 0 && !/\s/.test(text[at - 1]!)) continue;
+    const rest = lower.slice(at + 1);
+    const name = names.find((each) => rest.startsWith(each) && !/[a-z0-9]/i.test(rest[each.length] ?? ""));
+    if (name) tags.set(name, (tags.get(name) ?? 0) + 1);
+  }
+  const kept = [...picks].reverse().filter((pick) => {
+    const name = members.find((member) => member.id === pick)?.name.trim().toLowerCase() ?? "";
+    const left = tags.get(name) ?? 0;
+    if (left) tags.set(name, left - 1);
+    return left > 0;
+  });
+  setMentionPicks(id, kept.reverse());
+}
+
 const isIdList = (value: unknown) => value === undefined || (Array.isArray(value) && value.every((each) => typeof each === "string"));
 
 type Values = Record<string, unknown>;

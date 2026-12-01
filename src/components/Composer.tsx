@@ -9,6 +9,7 @@ import {
   draftRevision,
   forgetFailedComposerSend,
   getRoomHolds,
+  keepMentionPicks,
   markDraftEdited,
   mentionPicks,
   noteMentionPick,
@@ -331,9 +332,10 @@ export function Composer({
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
+      if (group) keepMentionPicks(draftId, next, members ?? []);
       setText(next);
     },
-    [draftId, setText],
+    [draftId, setText, group, members],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {

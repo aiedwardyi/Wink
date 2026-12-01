@@ -115,6 +115,26 @@ describe("two bots with one name", () => {
     expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mira hi", mentionIds: [codex.id] })]);
   });
 
+  it("drops a pick whose tag is erased", async () => {
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    await ui.pick("Mira");
+    await ui.type("");
+    await ui.send("@Mira hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mira hi" })]);
+    expect(ui.sent()[0]!.mentionIds).toBeUndefined();
+  });
+
+  it("sends only the new pick after the tag is erased and the other Mira picked", async () => {
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    await ui.pick("Mira");
+    await ui.type("");
+    await ui.type("@Mi");
+    const rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    await ui.send("@Mira hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mira hi", mentionIds: [muse.id] })]);
+  });
+
   it("picks the second Mira by its row, and a held line keeps that pick", async () => {
     const ui = await mount([codex, muse], room(codex.id, [codex.id, muse.id]));
     await ui.type("@Mi");
