@@ -15,7 +15,7 @@ export const AGY_TEXT_MODEL = AGY_TEXT_MODEL_FALLBACKS[0];
 export const AGY_TEXT_POOL = "Gemini Models";
 
 export function isAgyTextModel(model: string | undefined): boolean {
-  return model === undefined || AGY_TEXT_MODEL_FALLBACKS.some((id) => id === model);
+  return model === undefined || /^gemini-.+-low$/.test(model);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;

@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,7 @@ import {
   selectAntigravityTextModel,
   STATIC_ANTIGRAVITY_MODELS,
 } from "./antigravity.ts";
-import { AGY_TEXT_MODEL } from "./rate-limits.ts";
+import { AGY_TEXT_MODEL, isAgyTextModel } from "./rate-limits.ts";
 import { WORKER_GEMINI_FAMILIES, workerModelsText } from "./terminal-proxy.ts";
 import { currentModel, replacedModelLine, replacedModelMoves } from "../../shared/replaced-models.ts";
 import * as procs from "../procs.ts";
@@ -69,7 +69,7 @@ describe("Gemini models against agy 1.5.20 live list", () => {
     }
   });
 
-  it("matches the live agy 1.5.20 Gemini chat catalog and default", () => {
+  it("static catalog matches the live agy 1.5.20 Gemini chat catalog and default", () => {
     expect(LIVE_AGY_IDS.has(STATIC_ANTIGRAVITY_MODELS.default), `default=${STATIC_ANTIGRAVITY_MODELS.default}`).toBe(true);
     const catalogGemini = STATIC_ANTIGRAVITY_MODELS.options
       .map((option) => option.id)
@@ -149,6 +149,89 @@ describe("Gemini models against agy 1.5.20 live list", () => {
 
       expect(selectAntigravityTextModel([{ id: "gemini-5-spark-low", label: "Gemini 5 Spark (Low)" }])).toBe("gemini-5-spark-low");
       expect(parseAgyModelsOutput(MODELS_FIXTURE.reply.stdout)?.options.map((o) => o.id)).toContain("gemini-4-hydrogen-xhigh");
+    } finally {
+      await instance.dispose();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the last live catalog when a later agy models refresh fails", async () => {
+    chmodSync(FAKE_CLI, 0o755);
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-live-keep-"));
+    const modelsFile = join(home, "models.txt");
+    writeFileSync(modelsFile, ["gemini-4-neon-high\tGemini 4 Neon (High)", "gemini-4-neon-low\tGemini 4 Neon (Low)"].join("\n"));
+    const instance = await AntigravityDriver.create({
+      instanceId: "antigravity",
+      displayName: undefined,
+      enabled: true,
+      environment: { HOME: home, USERPROFILE: home, FAKE_AGY_MODELS_FILE: modelsFile },
+      config: { cli: FAKE_CLI, fullAuto: false },
+    });
+    try {
+      await instance.refreshModels!();
+      const live = ["gemini-4-neon-high", "gemini-4-neon-low"];
+      expect(instance.models.options.map((option) => option.id)).toEqual(live);
+      rmSync(modelsFile);
+      await instance.refreshModels!();
+      expect(instance.models.options.map((option) => option.id)).toEqual(live);
+    } finally {
+      await instance.dispose();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("shows a new settings.json custom model on the kept live ids when agy models fails", async () => {
+    chmodSync(FAKE_CLI, 0o755);
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-live-custom-"));
+    const modelsFile = join(home, "models.txt");
+    writeFileSync(modelsFile, ["gemini-4-neon-high\tGemini 4 Neon (High)", "gemini-4-neon-low\tGemini 4 Neon (Low)"].join("\n"));
+    const instance = await AntigravityDriver.create({
+      instanceId: "antigravity",
+      displayName: undefined,
+      enabled: true,
+      environment: { HOME: home, USERPROFILE: home, FAKE_AGY_MODELS_FILE: modelsFile },
+      config: { cli: FAKE_CLI, fullAuto: false },
+    });
+    try {
+      await instance.refreshModels!();
+      rmSync(modelsFile);
+      mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+      writeFileSync(join(home, ".gemini", "antigravity-cli", "settings.json"), JSON.stringify({ customModels: [{ id: "local-gemini", displayName: "Local Gemini" }] }));
+      await instance.refreshModels!();
+      const ids = instance.models.options.map((option) => option.id);
+      expect(ids).toContain("local-gemini");
+      expect(ids).toEqual(expect.arrayContaining(["gemini-4-neon-high", "gemini-4-neon-low"]));
+      expect(ids).not.toContain("gemini-4-hydrogen-xhigh");
+    } finally {
+      await instance.dispose();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("recognises a quota limit on whichever live text model was picked", () => {
+    const picked = selectAntigravityTextModel([{ id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)" }, { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" }]);
+    expect(picked).toBe("gemini-4-carbon-low");
+    expect(isAgyTextModel(picked)).toBe(true);
+    expect(isAgyTextModel("haiku")).toBe(false);
+  });
+
+  it("defaults an API-key instance to a model the live catalog still offers", async () => {
+    chmodSync(FAKE_CLI, 0o755);
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-live-key-"));
+    const modelsFile = join(home, "models.txt");
+    writeFileSync(modelsFile, ["gemini-4-neon-high\tGemini 4 Neon (High)", "gemini-4-neon-low\tGemini 4 Neon (Low)"].join("\n"));
+    const instance = await AntigravityDriver.create({
+      instanceId: "antigravity",
+      displayName: undefined,
+      enabled: true,
+      environment: { HOME: home, USERPROFILE: home, FAKE_AGY_MODELS_FILE: modelsFile, GEMINI_API_KEY: "test-key" },
+      config: { cli: FAKE_CLI, fullAuto: false, auth: "key" },
+    });
+    try {
+      await instance.refreshModels!();
+      const ids = instance.models.options.map((option) => option.id);
+      expect(ids).toEqual(["gemini-4-neon-high", "gemini-4-neon-low"]);
+      expect(ids).toContain(instance.models.default);
     } finally {
       await instance.dispose();
       rmSync(home, { recursive: true, force: true });
