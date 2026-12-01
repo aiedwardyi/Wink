@@ -149,12 +149,23 @@ describe("About You card", () => {
     expect(host.querySelector("textarea")).toBeNull();
   });
 
-  it("removes a source", async () => {
+  it("removes a source only after a confirm that names its facts, and Cancel keeps them", async () => {
     saved = sources;
     await render();
     expect(host.textContent).toContain("From ChatGPT");
+    const deleted = () => request.mock.calls.some(([path, init]) => path === "/api/about-you/sources/ChatGPT" && init?.method === "DELETE");
+    const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
+    const inDialog = (label: string) => [...dialog()!.querySelectorAll("button")].find((node) => node.textContent === label)!;
     await click("Remove");
-    expect(request.mock.calls.some(([path, init]) => path === "/api/about-you/sources/ChatGPT" && init?.method === "DELETE")).toBe(true);
+    expect(deleted()).toBe(false);
+    expect(dialog()?.textContent).toContain("Remove all 2 facts from ChatGPT?");
+    await act(async () => inDialog("Cancel").click());
+    await vi.waitFor(() => expect(dialog()).toBeNull());
+    expect(deleted()).toBe(false);
+    expect(host.textContent).toContain("From ChatGPT");
+    await click("Remove");
+    await act(async () => inDialog("Remove").click());
+    expect(deleted()).toBe(true);
     expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");
   });
 
