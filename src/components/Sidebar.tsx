@@ -1999,8 +1999,8 @@ export function Sidebar({
           confirmLabel={t("chrome.delete")}
           onConfirm={() => {
             if (deleteTarget) {
-              dispatch({ type: "deleteBot", botId: deleteTarget.id });
-              setTeamFeedback({ error: false, text: t("chrome.botTrashed", { name: deleteTarget.name }), restoreBotId: deleteTarget.id });
+              const { id, name } = deleteTarget;
+              dispatch({ type: "deleteBot", botId: id, onDeleted: () => setTeamFeedback({ error: false, text: t("chrome.botTrashed", { name }), restoreBotId: id }) });
             }
             setDeleteTarget(null);
           }}

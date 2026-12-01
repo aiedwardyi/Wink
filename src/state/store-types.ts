@@ -736,7 +736,7 @@ export type Action =
   | { type: "closeCreateBot" }
   | { type: "botAdded"; bot: Bot; focusComposer?: boolean; activate?: boolean }
   | { type: "composerFocused"; botId: string }
-  | { type: "deleteBot"; botId: string }
+  | { type: "deleteBot"; botId: string; onDeleted?: () => void }
   | { type: "reorderBots"; botIds: string[] }
   | { type: "reorderGroups"; groupIds: string[] }
   | { type: "duplicateBot"; botId: string }

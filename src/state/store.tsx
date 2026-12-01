@@ -1512,10 +1512,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
         return bot && !bot.busy ? (action.threadId ?? bot.threadId) : undefined;
       })();
-      if (action.type === "deleteBot") {
-        botPatchQueue.cancel(action.botId);
-        forgetMemory(action.botId);
-      }
       if (action.type === "interrupt" && stateRef.current.stoppingBots[action.botId]) {
         action.onSettled?.();
         action.onFailure?.();
@@ -1527,10 +1523,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (entry.kind === "thinking") cancelledSendsRef.current.add(entry.sendId);
         }
       }
-      // A queued message is still real until the server confirms deletion.
+      // A queued message or a bot is still real until the server confirms deletion.
       // All other actions keep their existing optimistic behavior.
       trackAction(action, stateRef.current);
-      if (action.type !== "cancelQueued") rawDispatch(action);
+      if (action.type !== "cancelQueued" && action.type !== "deleteBot") rawDispatch(action);
       switch (action.type) {
         case "olderMessages": {
           const next = reducer(stateRef.current, action);
@@ -1835,7 +1831,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "deleteBot":
-          api(`/api/bots/${action.botId}`, { method: "DELETE" }).catch(showError);
+          api(`/api/bots/${action.botId}`, { method: "DELETE" }).then(() => {
+            botPatchQueue.cancel(action.botId);
+            forgetMemory(action.botId);
+            rawDispatch({ type: "deleteBot", botId: action.botId });
+            action.onDeleted?.();
+          }, showError);
           break;
         case "reorderBots": {
           // Only the newest reorder reacts to a failure, and it takes the server's order: the PUT may have saved.
