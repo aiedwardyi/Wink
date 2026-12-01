@@ -13,7 +13,9 @@ const dirs = [];
 const tempDir = () => { const dir = mkdtempSync(path.join(tmpdir(), "model-watch-")); dirs.push(dir); return dir; };
 after(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
 
-const wink = winkModels();
+const snapshot = JSON.parse(readFileSync(path.join(root, "test/fixtures/recorded/antigravity/wink-models-snapshot.json"), "utf8"));
+// Pinned so these tests exercise the differ, not whatever Wink lists today.
+const wink = winkModels((file) => snapshot[file] ?? assert.fail(`${file} not in the snapshot`));
 const unlisted = (name) => Promise.reject(new Error(`${name} not in this fixture`));
 const replay = (lists) => ({
   run: (name) => name in lists ? Promise.resolve(lists[name]) : unlisted(name),
