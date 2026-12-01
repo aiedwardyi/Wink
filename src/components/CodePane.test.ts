@@ -197,6 +197,18 @@ it("says the All files list stops short in a large folder", async () => {
   expect(host.querySelector(".code-tree")?.textContent).toBe("No files match" + "Only the first 5,000 files are listed");
 });
 
+it("folds and unfolds a folder while filtering", async () => {
+  await show();
+  await click(named('[role="radio"]', "All files"));
+  await type(".ts");
+  expect(rows()).toEqual(["server", "x.ts", "src", "lib", "c.ts", "a.ts", "b.ts"]);
+  await click(named(".code-tree-row", "src"));
+  expect(rows()).toEqual(["server", "x.ts", "src", "b.ts"]);
+  expect(named(".code-tree-row", "src")?.getAttribute("aria-expanded")).toBe("false");
+  await click(named(".code-tree-row", "src"));
+  expect(rows()).toEqual(["server", "x.ts", "src", "lib", "c.ts", "a.ts", "b.ts"]);
+});
+
 it("labels a deleted file, with nothing to open", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);

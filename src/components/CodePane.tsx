@@ -46,13 +46,15 @@ function fileTree(paths: readonly string[]): Dir {
   return top;
 }
 
-function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, depth = 0, out: Row[] = []): Row[] {
+// While filtering, every folder with a match is open unless it is in `shut`.
+function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, shut: ReadonlySet<string>, depth = 0, out: Row[] = []): Row[] {
   for (const sub of dir.dirs) {
     const at = out.length;
-    const shown = Boolean(query) || open.has(sub.path);
+    const shown = query ? !shut.has(sub.path) : open.has(sub.path);
     out.push({ dir: sub, depth, open: shown });
-    if (shown) treeRows(sub, open, query, depth + 1, out);
+    if (shown || query) treeRows(sub, open, query, shut, depth + 1, out);
     if (query && out.length === at + 1) out.pop();
+    else if (!shown) out.length = at + 1;
   }
   for (const path of dir.files) if (!query || path.toLowerCase().includes(query)) out.push({ path, depth });
   return out;
@@ -303,6 +305,8 @@ function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: s
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const query = filter.trim().toLowerCase();
+  const [shut, setShut] = useState<{ query: string; paths: ReadonlySet<string> }>(() => ({ query, paths: new Set() }));
+  if (shut.query !== query) setShut({ query, paths: new Set() });
   const listed = got?.data?.paths;
   // The list is read once per open; the live changes keep it current after that.
   const paths = useMemo(() => {
@@ -311,13 +315,14 @@ function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: s
     return [...all];
   }, [listed, changed]);
   const tree = useMemo(() => fileTree(paths), [paths]);
-  const rows = useMemo(() => treeRows(tree, open, query), [tree, open, query]);
-  const toggle = (path: string) => setOpen(current => {
-    const next = new Set(current);
+  const rows = useMemo(() => treeRows(tree, open, query, shut.paths), [tree, open, query, shut.paths]);
+  const flip = (paths: ReadonlySet<string>, path: string) => {
+    const next = new Set(paths);
     if (next.has(path)) next.delete(path);
     else next.add(path);
     return next;
-  });
+  };
+  const toggle = (path: string) => query ? setShut(at => ({ ...at, paths: flip(at.paths, path) })) : setOpen(current => flip(current, path));
   return (
     <>
       <label className="code-filter">
@@ -326,7 +331,7 @@ function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: s
       </label>
       <div className="code-scroll code-tree">
         {rows.map(row => "dir" in row ? (
-          <button key={row.dir.path} type="button" className="code-tree-row hover:bg-raised/50" aria-expanded={row.open} style={{ paddingLeft: 10 + row.depth * 14 }} onClick={() => !query && toggle(row.dir.path)}>
+          <button key={row.dir.path} type="button" className="code-tree-row hover:bg-raised/50" aria-expanded={row.open} style={{ paddingLeft: 10 + row.depth * 14 }} onClick={() => toggle(row.dir.path)}>
             {row.open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
             <span>{row.dir.name}</span>
           </button>
