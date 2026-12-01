@@ -732,7 +732,9 @@ export function mentionedBots<T extends { name: string; hidden?: boolean; id?: s
       const after = rest[name.length]; // must not run into a longer word
       return after === undefined || !/[a-z0-9]/i.test(after);
     });
-    const hit = named.find((p) => p.name.length === named[0]!.name.length && p.id !== undefined && picked.includes(p.id) && !found.includes(p)) ?? named[0];
+    const chosen = named.filter((p) => p.name.length === named[0]!.name.length && p.id !== undefined && picked.includes(p.id));
+    // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake
+    const hit = chosen.find((p) => !found.includes(p)) ?? chosen[0] ?? named[0];
     if (hit && !found.includes(hit)) found.push(hit);
   }
   return found;

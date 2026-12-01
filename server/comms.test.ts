@@ -47,6 +47,11 @@ describe("mentionedBots", () => {
     expect(mentionedBots("mail maintainer@sam.example.com please", peers)).toEqual([]);
     expect(mentionedBots("@Ghost around?", peers)).toEqual([]);
   });
+  it("keeps a repeated tag on the picked one of two same-name bots", () => {
+    const twins = [{ id: "first-id", name: "Mira" }, { id: "second-id", name: "Mira" }];
+    expect(mentionedBots("@Mira check and @Mira report", twins, ["second-id"]).map((b) => b.id)).toEqual(["second-id"]);
+    expect(mentionedBots("@Mira check and @Mira report", twins, ["first-id", "second-id"]).map((b) => b.id)).toEqual(["first-id", "second-id"]);
+  });
   it("requires a word boundary at the end of the name", () => {
     expect(mentionedBots("ask @New Bottle about it", peers)).toEqual([]);
     expect(mentionedBots("@Samo is someone else", peers)).toEqual([]);
