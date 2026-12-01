@@ -49,6 +49,8 @@ type Entry = {
   cursor?: { value: unknown };
   /** Evicted: its slot is free while it closes. */
   freed?: boolean;
+  /** Closed after serving a turn: its own chat's next warm may take its slot while it closes. */
+  served?: boolean;
   close(reason: string): void;
 };
 
@@ -159,7 +161,7 @@ export class WarmPool {
       return existing.lease;
     }
     if (existing) this.drop(existing, "replaced");
-    const among = [...this.entries].filter((entry) => !(entry.state === "closing" && keyOf(entry.lease.key) === keyOf(key)));
+    const among = [...this.entries].filter((entry) => entry !== existing && !(entry.served && keyOf(entry.lease.key) === keyOf(key)));
     if (kind === "speculative" && this.freemem() < this.floor()) return "denied";
     if (kind !== "handshake" && !this.admits(key.engine, among) && !(opts.evict && this.evict(key, among))) return "denied";
     return this.add(key, fingerprint, captured, kind, opts.pendingMs ?? PENDING_TTL_MS);
@@ -279,6 +281,7 @@ export class WarmPool {
     let entry!: Entry;
     const close = (reason: string) => {
       if (entry.state === "closing") return;
+      entry.served = entry.state === "taken" && entry.ready;
       entry.state = "closing";
       controller.abort(reason);
       if (this.byKey.get(keyOf(key)) === entry) this.byKey.delete(keyOf(key));

@@ -12,11 +12,19 @@ import type { ProviderInstance } from "../contracts.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { recordEvents } from "../testing/events.ts";
 import { AntigravityDriver } from "./antigravity.ts";
+import { IDLE_TTL_MS, warmPool } from "./warm-pool.ts";
 
-// the same roomy pool the driver suite runs on, so the engine cap of two is the only limit
+// the same roomy pool the driver suite runs on, so the engine cap of two is the only limit; the test runs its idle sweep
+const clock = vi.hoisted(() => ({ skew: 0, sweep: undefined as (() => void) | undefined }));
 vi.mock("./warm-pool.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./warm-pool.ts")>();
-  const warmPool = actual.createWarmPool({ totalmem: () => 32 * 1024 ** 3, freemem: () => 16 * 1024 ** 3, cpus: () => 16 });
+  const warmPool = actual.createWarmPool({
+    totalmem: () => 32 * 1024 ** 3,
+    freemem: () => 16 * 1024 ** 3,
+    cpus: () => 16,
+    now: () => Date.now() + clock.skew,
+    timers: { setInterval: (fn) => { clock.sweep = fn; return 1; }, clearInterval: () => { clock.sweep = undefined; } },
+  });
   return { ...actual, warmPool };
 });
 
@@ -131,5 +139,35 @@ require(${JSON.stringify(fake)});
     // a retired agy is gone within a beat of the pool closing it
     await vi.waitFor(() => expect(alive(standbyC!.pid)).toBe(false), { timeout: 1_500 }).catch(() => {});
     expect(alive(standbyC!.pid), "chat C's standby is still running after chat A's turn ended").toBe(true);
+  });
+
+  it("starts no third agy when a chat is reopened while idle cleanup closes both standbys", async () => {
+    const instance = await AntigravityDriver.create({
+      instanceId: "agy-probe-idle",
+      displayName: undefined,
+      environment: { HOME: dir },
+      enabled: true,
+      config: { cli: `"${process.execPath}" "${cli}"`, fullAuto: true },
+    });
+    instances.push(instance);
+    const integrations = botIntegrations("python");
+    const open = (threadId: string) => instance.prepare?.(undefined, { threadId, fresh: { integrations } });
+    // an agy retired by the test before may still hold its slot until its exit lands
+    await expect.poll(() => warmPool.stats().reserved, { timeout: 5_000 }).toBe(0);
+
+    await open("t-idle-c");
+    await open("t-idle-a");
+    await expect.poll(() => spawns().length, { timeout: 5_000 }).toBe(2);
+
+    // both standbys pass their idle time and the sweep starts closing them; chat A is opened again before they exit
+    clock.skew += IDLE_TTL_MS;
+    clock.sweep!();
+    await open("t-idle-a");
+    let most = 0;
+    for (const end = Date.now() + 2_000; Date.now() < end; await new Promise((done) => setTimeout(done, 5))) {
+      most = Math.max(most, spawns().filter(({ pid }) => alive(pid)).length);
+    }
+    expect(most, "live agy children at once").toBeLessThanOrEqual(2);
+    expect(spawns()).toHaveLength(2);
   });
 });
