@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { Brain, Check, ChevronDown } from "lucide-react";
+import { Brain, Check, ChevronDown, Pencil } from "lucide-react";
 import type { AppState, Bot, Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n } from "@/lib/i18n";
@@ -78,11 +78,12 @@ export function MemoryFold({ title, hint, status, open, onToggle, ref, children 
   );
 }
 
-export function MemoryFile({ text, loading, save, open, onDone, onToggle, ref, children }: {
+export function MemoryFile({ text, loading, save, open, onEdit, onDone, onToggle, ref, children }: {
   text: string;
   save?: MemorySaveStatus;
   loading: boolean;
   open: boolean;
+  onEdit?: () => void;
   onDone?: () => void;
   onToggle: () => void;
   ref?: Ref<HTMLButtonElement>;
@@ -94,9 +95,10 @@ export function MemoryFile({ text, loading, save, open, onDone, onToggle, ref, c
       ref={ref}
       title={<>{t("bot.memoryFile")}{!loading && <MemoryFileLines text={text} />}</>}
       hint={t("bot.memoryThisBotHelp")}
-      status={(save || onDone) && (
+      status={(save || onEdit || onDone) && (
         <>
           {save && <SaveState status={save} />}
+          {onEdit && <button type="button" className="mm-action" onClick={onEdit}><Pencil size={13} aria-hidden="true" />{t("bot.memoryEdit")}</button>}
           {onDone && <MemoryDoneButton onDone={onDone} />}
         </>
       )}

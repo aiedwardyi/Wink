@@ -503,6 +503,8 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
     </>
   );
   const done = editing && !loading && !loadFailed && !conflict ? () => startEdit(false) : undefined;
+  // the empty layout drops the map, and with it Long-Term Memory's Edit
+  const startFile = empty && !loading && !editing ? () => editFile(true) : undefined;
 
   return (
     <div ref={card} className="mm-wrap relative flex flex-col gap-3">
@@ -520,7 +522,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
           onToggle={() => dispatch({ type: "updateBot", botId: bot.id, patch: { memoryNotes: !autoNotes } })}
         />
       </MemoryGroup>
-      <MemoryFile ref={fileRow} text={text} loading={blank} save={inFold ? status : undefined} open={expanded} onDone={inFold ? done : undefined} onToggle={() => openFile(!expanded)}>
+      <MemoryFile ref={fileRow} text={text} loading={blank} save={inFold ? status : undefined} open={expanded} onEdit={startFile} onDone={inFold ? done : undefined} onToggle={() => openFile(!expanded)}>
         {run && <MemoryCleanRow run={run} onUndo={undo} nonce={target && "cleanup" in target.target ? target.nonce : undefined} className={expanded ? "mb-0 border-t-0" : undefined} />}
         <Fold open={inFold}>
           <div className="px-4 pb-4 pt-3">

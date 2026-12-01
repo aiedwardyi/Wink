@@ -123,7 +123,7 @@ async function until(found: () => Element | null | undefined) {
   return found();
 }
 const knowledgeRow = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button.mm-panel[data-kind="knowledge"]')!;
-// the Memory File has no Edit of its own; Long-Term Memory's opens the editor
+// the Memory File has no Edit of its own unless memory is empty; Long-Term Memory's opens the editor
 async function startEditing(host: HTMLElement) {
   await import("./MemoryMap");
   await act(async () => tab(host, "Memory").click());
@@ -700,9 +700,13 @@ describe("SettingsPanel memory groups", () => {
     expect(shown(empty)).toBe(true);
     expect(empty?.querySelector("svg.lucide-brain")).not.toBeNull();
     expect(memoryRow(host).textContent).toBe("Memory FileLoads at the start of every chat.");
+    expect(editFile(host)?.textContent).toBe("Edit");
     expect(shown(host.querySelector('button[aria-label="Auto Notes"]'))).toBe(true);
-    await act(async () => memoryRow(host).click());
-    expect(editFile(host)).toBeNull();
+    await act(async () => editFile(host)!.click());
+    const box = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Memory"]');
+    expect(box?.readOnly).toBe(false);
+    expect(document.activeElement).toBe(box);
+    expect(editFile(host)!.textContent).toBe("Done");
   });
 
   it("skips the empty state when a task or a topic file exists", async () => {
