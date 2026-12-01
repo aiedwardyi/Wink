@@ -49,7 +49,7 @@ export function wizardModelOptions(instance: InstanceInfo): WizardModelOption[] 
 
 /** Resolve the row model against the offered options so the select never
  * goes blank: a requested model outside the offered set falls back to
- * Hydrogen High for a Gemini engine, else the first offered option. */
+ * Hydrogen High, then Medium, for a Gemini engine, else the first offered option. */
 export function resolveWizardModel(instance: InstanceInfo, model: string | null): string {
   const offered = wizardModelOptions(instance);
   const requested = model ?? instance.models.default;
