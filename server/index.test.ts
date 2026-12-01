@@ -4552,6 +4552,15 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("saves a pasted Gemini key without its surrounding spaces", async () => {
+    try {
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "  gemini-secret \n" } })).status).toBe(200);
+      expect(JSON.parse(readFileSync(join(home, ".orbit", "config.json"), "utf8")).gemini.apiKey).toBe("gemini-secret");
+    } finally {
+      await api("PUT", "/api/config", { gemini: { apiKey: "" } });
+    }
+  });
+
   it("stores the avatar image key as configured-only status", async () => {
     try {
       const put = await api("PUT", "/api/config", { imageGen: { key: "sk-image-secret" } });

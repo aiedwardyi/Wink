@@ -10026,6 +10026,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!check.ok) return json(res, 400, { error: check.message });
       }
       const newGeminiKey = patch.gemini?.apiKey?.trim();
+      if (patch.gemini && newGeminiKey !== undefined) patch.gemini = { ...patch.gemini, apiKey: newGeminiKey };
       if (newGeminiKey && !await geminiKeyAccepted(newGeminiKey)) return json(res, 400, { error: "credential-rejected" });
       const previousPerson = (cfg.profile?.name ?? "").trim();
       validateAccountSettings(accounts, cfg, patch);
