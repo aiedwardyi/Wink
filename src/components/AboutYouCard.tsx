@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { Presence } from "@/lib/use-presence";
@@ -10,7 +10,19 @@ import { Fold } from "./Fold";
 import { Card, ROW_BUTTON, Section } from "./SettingsPrimitives";
 
 type Source = { source: string; facts: string[]; date?: string };
-type Added = { source: string; found: number; added: number };
+type Added = { source: string; found: number; added: number; sources: Source[] };
+
+let importDraft: { text: string; pending: Promise<Added> | null } = { text: "", pending: null };
+const draftWatchers = new Set<() => void>();
+const watchImportDraft = (watcher: () => void) => {
+  draftWatchers.add(watcher);
+  return () => void draftWatchers.delete(watcher);
+};
+const readImportDraft = () => importDraft;
+function setImportDraft(next: typeof importDraft) {
+  importDraft = next;
+  for (const watcher of draftWatchers) watcher();
+}
 
 const STEP = "flex items-center justify-between gap-4";
 const STEP_TITLE = "text-[13px] font-medium text-ink";
@@ -106,9 +118,9 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
 export function AboutYouCard() {
   const { t, locale } = useI18n();
   const [sources, setSources] = useState<Source[] | null>(null);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [more, setMore] = useState(false);
+  const { text, pending } = useSyncExternalStore(watchImportDraft, readImportDraft);
+  const busy = pending !== null;
+  const [more, setMore] = useState(() => Boolean(text));
   const [open, setOpen] = useState<string | null>(null);
   // kept through the dialog's exit, so its title doesn't blank while it fades
   const [removing, setRemoving] = useState<Source | null>(null);
@@ -121,7 +133,9 @@ export function AboutYouCard() {
   useEffect(() => {
     let gone = false;
     const seq = ++listSeq.current;
-    void api("/api/about-you").then((body) => {
+    const pending = readImportDraft().pending;
+    const list = () => api("/api/about-you");
+    void (pending ? pending.then(list, list) : list()).then((body) => {
       if (!gone && seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
     }).catch(() => {});
     return () => {
@@ -130,19 +144,20 @@ export function AboutYouCard() {
   }, []);
 
   const add = async () => {
-    if (busy || !text.trim()) return;
-    setBusy(true);
+    const { text, pending } = readImportDraft();
+    if (pending || !text.trim()) return;
     const seq = ++listSeq.current;
+    const adding: Promise<Added> = api("/api/about-you", { method: "POST", body: JSON.stringify({ text }) });
+    setImportDraft({ text, pending: adding });
     try {
-      const body: Added & { sources: Source[] } = await api("/api/about-you", { method: "POST", body: JSON.stringify({ text }) });
+      const body = await adding;
       if (seq === listSeq.current) setSources(body.sources);
-      setText("");
+      setImportDraft({ text: "", pending: null });
       setMore(false);
       setNote(body.added ? { text: t("aboutYou.success", { source: body.source || t("importCard.anotherAi") }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
     } catch (error) {
+      setImportDraft({ text, pending: null });
       setNote({ text: (error as { status?: number }).status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"), ok: false });
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -179,7 +194,7 @@ export function AboutYouCard() {
           placeholder={t("aboutYou.placeholder")}
           aria-label={t("aboutYou.step2")}
           disabled={busy}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => setImportDraft({ text: event.target.value, pending: null })}
         />
         <div className="mt-6 flex justify-end">
           <button onClick={() => void add()} disabled={busy || !text.trim()} className={cn(ROW_BUTTON, "text-ink")}>

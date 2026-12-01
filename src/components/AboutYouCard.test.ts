@@ -105,6 +105,7 @@ describe("About You card", () => {
     const box = host.querySelector("textarea")!;
     expect(box.classList.contains("max-h-[240px]")).toBe(true);
     expect(box.classList.contains("overflow-y-auto")).toBe(true);
+    await type("");
   });
 
   const type = (value: string) => act(async () => {
@@ -134,7 +135,7 @@ describe("About You card", () => {
     expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT");
   });
 
-  it("locks the paste while it imports", async () => {
+  it("locks the paste while it imports across a remount", async () => {
     const post = later();
     const served = request.getMockImplementation()!;
     request.mockImplementation(async (path: string, init?: RequestInit) => {
@@ -145,8 +146,14 @@ describe("About You card", () => {
     await type("- The user is Dana Park; call her Dana.");
     await click("Add to Memory");
     expect(host.querySelector("textarea")!.disabled).toBe(true);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render();
+    expect(host.querySelector("textarea")!.disabled).toBe(true);
+    expect(button("Add to Memory").disabled).toBe(true);
     await post.release();
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT");
+    expect(host.querySelector("textarea")?.value).toBe("");
   });
 
   it("removes a source only after a confirm that names its facts, and Cancel keeps them", async () => {
