@@ -57,6 +57,7 @@ import { holdReload } from "@/lib/reload-hold";
 import { usageBoardFrame, usageBoardReconnected } from "@/lib/usage-board-client";
 import { botDraftId, confirmUnconfirmedSend, keepUnconfirmedSend, recoverFailedComposerSend, rememberFailedComposerSend, returnSendsToComposer, takeClosedRoomHold, takeQueuedDraft, unconfirmedSends } from "@/lib/drafts";
 import { hapticTick } from "@/lib/phone-swipe";
+import { bulletinSaved } from "@/lib/room-bulletin";
 import { isShownMessage } from "@/lib/shown-message";
 import { arrivalChatForFrame, arrivalChatForRoutinePatch, noteArrival } from "@/lib/arrival-glow";
 import {
@@ -2027,6 +2028,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               body: JSON.stringify(action.patch),
             })
               .then((body: { group?: Group }) => {
+                if (action.patch.bulletin !== undefined) bulletinSaved(action.groupId, action.patch.bulletin);
                 if (generation <= (groupPatchSettledGeneration.current.get(action.groupId) ?? 0)) return;
                 if (body.group) groupPatchLatestSuccess.current.set(action.groupId, body.group);
                 if (generation !== groupPatchGeneration.current.get(action.groupId)) return;

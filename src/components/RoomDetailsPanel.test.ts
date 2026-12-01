@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { JoinedView } from "@/lib/team-rooms";
+import { bulletinSaved } from "@/lib/room-bulletin";
 import { setSaveStatus } from "@/state/description-save-status";
 import type { Action, Bot, Group, InstanceInfo } from "@/state/store";
 
@@ -154,7 +155,7 @@ describe("Room details", () => {
     expect(bulletins()).toEqual(["New plan"]);
     await open({ group: refused });
     expect(section("room").querySelector("textarea")!.value).toBe("New plan");
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(RoomDetailsPanel, { group: { ...refused, bulletin: "New plan" } }))));
+    await act(async () => bulletinSaved(refused.id, "New plan"));
     await act(async () => root.unmount());
     root = createRoot(host);
     await open({ group: { ...refused, bulletin: "Newer from elsewhere" } });

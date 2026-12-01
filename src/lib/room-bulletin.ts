@@ -7,18 +7,25 @@ export function nextBulletin(current: string, draft: string): string | null {
   return draft === current ? null : draft;
 }
 
-// A sent draft stays here until the group shows it saved, so a refusal after Details closed keeps the text.
+// A sent draft stays here until the PC confirms it saved, so a refusal after Details closed keeps the text.
 const heldKey = (groupId: string) => `omb-room-bulletin-draft:${groupId}`;
 
 export function heldBulletin(groupId: string, saved: string): string | null {
   try {
     const held = localStorage.getItem(heldKey(groupId));
-    if (held !== saved) return held;
-    localStorage.removeItem(heldKey(groupId));
+    return held === saved ? null : held;
+  } catch {
+    return null; // private mode - nothing held
+  }
+}
+
+/** The PC saved `draft`: a hold of that same text is done; a newer one stays. */
+export function bulletinSaved(groupId: string, draft: string): void {
+  try {
+    if (localStorage.getItem(heldKey(groupId)) === draft) localStorage.removeItem(heldKey(groupId));
   } catch {
     /* private mode - nothing held */
   }
-  return null;
 }
 
 export function holdBulletin(groupId: string, draft: string | null): void {
