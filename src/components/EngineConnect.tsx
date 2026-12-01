@@ -29,6 +29,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
   const [commands, setCommands] = useState(!canInstall);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [opened, setOpened] = useState<Record<string, boolean>>({});
+  // Wink signs in an engine it can sign in itself, so the install window stops after installing.
+  const [signInNext, setSignInNext] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
   const engines = firstLaunchConnectInstances(baseInstances(instances)).map((instance) => instance.pickerSnapshot
     ? { ...instance, snapshot: { ...instance.snapshot, authenticated: instance.pickerSnapshot.state === "available" && instance.pickerSnapshot.authenticated !== false } }
@@ -52,10 +54,12 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
     if (!canInstall || !command) { trackOnboard("commands"); setCommands(true); return; }
     trackOnboard("installing", instance.driverKind);
     begin(id);
+    const handOff = Boolean(instance.install?.login);
+    setSignInNext((current) => ({ ...current, [id]: handOff }));
     setOpened((current) => ({ ...current, [id]: false }));
     setBusy((current) => ({ ...current, [id]: true }));
     try {
-      const result = await openEngineInstallOrCopy(id, command);
+      const result = await openEngineInstallOrCopy(id, command, handOff);
       if (result === "copied") fail(id);
       if (result === "opened") {
         setOpened((current) => ({ ...current, [id]: true }));
@@ -95,7 +99,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
     const help = featured && t(installed ? "chat.signInHelp" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
     const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
-      note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
+      note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>} autoStart={signInNext[instance.instanceId]}
       onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
       // Launchers report spawn, not the window's end, so an open window never locks the button.
       : <button type="button" disabled={Boolean(ready || checking || busy[instance.instanceId])}

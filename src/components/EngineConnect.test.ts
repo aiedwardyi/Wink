@@ -352,6 +352,56 @@ describe("first engine connection", () => {
     expect(host.querySelector("code")).not.toBeNull();
   });
 
+  it("runs one Claude sign-in per install: the window only installs and the row waits on Wink's sign-in with its code box", async () => {
+    const handlers = new Map<string, InstallHandler>();
+    const scripts: string[] = [];
+    const install = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login" };
+    registerEngineInstall({ handle: (channel, fn) => { handlers.set(channel, fn); } }, {
+      trusted: () => true, server: () => ({ port: 1 }), copy: vi.fn(), blank: vi.fn(async () => false),
+      fetch: async () => ({ ok: true, json: async () => install }),
+      open: (spec) => openInstallTerminal(spec, "win32", (_file, args) => {
+        scripts.push(args.at(-1)!);
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      }),
+    });
+    Object.assign(window.ogb!, { openEngineInstall: (id: string, installOnly?: true) => handlers.get("engine:install")!({}, id, installOnly) });
+    instances[0] = { ...instances[0]!, install: { ...instances[0]!.install, signInCommand: "claude auth login", login: { args: ["auth", "login"], deviceArgs: ["auth", "login", "--claudeai"] } } };
+    let installed = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => Response.json(
+      (url === "/api/instances/claude/sign-in" && init?.method === "POST") || url === "/api/accounts/claude/sign-in" ? { url: "https://claude.com/cai/oauth/authorize?code=true", inputGeneration: 3 }
+        : url.startsWith("/api/accounts/") ? {}
+          : { instances: instances.map((row) => row.instanceId === "claude" && installed ? { ...row, snapshot: { state: "available", authenticated: false }, loginState: "pending" } : row) }));
+    const decode = (script: string): string => {
+      const text = Buffer.from(script, "base64").toString("utf16le");
+      return [text, ...[...text.matchAll(/-EncodedCommand (\S+)/g)].map((match) => decode(match[1]!))].join("\n");
+    };
+    const logins = () => scripts.map(decode).join("\n").split("claude auth login").length - 1
+      + fetchMock.mock.calls.filter(([url, init]) => url === "/api/instances/claude/sign-in" && init?.method === "POST").length;
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    const row = () => host.querySelector('[data-engine-connect="claude"]')!;
+    await press(row());
+    expect(scripts).toHaveLength(1);
+    installed = true;
+    instances = instances.map((item) => item.instanceId === "claude" ? { ...item, snapshot: { state: "available", authenticated: false } } : item);
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    await advance(5000);
+    for (const button of [...row().querySelectorAll("button")].filter((node) => node.textContent?.includes("Sign In"))) await act(async () => button.click());
+    expect(logins()).toBe(1);
+    expect(row().textContent).not.toContain("Sign In");
+    expect(row().textContent).toContain("Cancel");
+    const box = row().querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(box).not.toBeNull();
+    await act(async () => {
+      box.value = "pasted-code";
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => row().querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    expect(fetchMock).toHaveBeenCalledWith("/api/accounts/claude/sign-in/code", expect.objectContaining({ method: "POST", body: '{"code":"pasted-code","generation":3}' }));
+    expect(logins()).toBe(1);
+  });
+
   it.each(["codex", "antigravity", "grok", "muse"])("installs %s through the existing path and uses the same row states", async (id) => {
     await connect();
     const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
