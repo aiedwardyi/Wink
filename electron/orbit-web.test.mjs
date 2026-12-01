@@ -125,6 +125,7 @@ describe.runIf(process.platform === "win32")("orbit-web", () => {
     for (const name of ["ORBIT_URL", "ORBIT_WEB_AUTH", "ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER"]) delete job[name];
     const result = await run("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `orbit-web read '${ODD_URL}'`], job);
     expect(result, result.stderr).toMatchObject({ code: 0, stdout: PAGE });
+    expect(hits).toHaveLength(1);
     expect(hits[0].headers).toMatchObject({ authorization: `Bearer ${JOB}` });
     expect(result.stdout + result.stderr).not.toContain(JOB);
   }, 30_000);
