@@ -14,6 +14,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { isPhone, lockAxis, reducedMotion, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
 import { markCut } from "@/lib/scroll-cut";
+import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useDockFold } from "./DockCard";
 import { Fold } from "./Fold";
 import { QUOTE_LABEL, QUOTE_TEXT } from "./ReplyQuote";
@@ -127,6 +128,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   }, []);
   // a question that leaves mid-glow must not pulse again when it comes back;
   // focus follows only a key press, as a scripted move after a click inherits the ring of any earlier key press
+  const phone = useIsPhone();
   const fold = (value: boolean, keyboard = false) => {
     setGlowing(false);
     moveFocus.current = keyboard;
@@ -183,7 +185,8 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   return (
     <>
       {/* the gap sits inside each fold, as two folds crossing would hold two gaps at once */}
-      <Fold open={folded}>
+      {/* on a phone a swipe lands the card on the soft folds' clock (useDockFold) */}
+      <Fold open={folded} soft={phone}>
         <div
           data-pending-question={message.id}
           data-question-row=""
@@ -233,7 +236,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
           </div>
         </div>
       </Fold>
-      <Fold open={!folded}>
+      <Fold open={!folded} soft={phone}>
         <div
           ref={fitChoices}
           role="region"
@@ -297,7 +300,8 @@ function fitChoices(card: HTMLDivElement | null) {
   const choices = card?.querySelector<HTMLElement>("[data-term-choices]");
   if (!card || !body || typeof ResizeObserver === "undefined") return;
   let pane = card.parentElement;
-  while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  // a dragged card's tray shows its overflow (motion.css), so the tray counts by name too
+  while (pane && !pane.matches("[data-composer-tray]") && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
   const fit = () => {
     const line = parseFloat(getComputedStyle(body).lineHeight) || LINE;
     const phone = isPhone();
@@ -313,7 +317,7 @@ function fitChoices(card: HTMLDivElement | null) {
       choices.style.maxHeight = choices.style.overflowY = "";
       const tall = choices.offsetHeight;
       card.style.maxHeight = `max(30dvh, ${tall + CARD_REST + kept}px)`;
-      const over = pane ? pane.scrollHeight - pane.clientHeight : 0;
+      const over = pane ? overflowAtRest(card, pane) : 0;
       if (over > 0) {
         // other content in the pane can overflow it too: the card keeps its heading, a line of the question and a line of choices
         const room = Math.max(CARD_REST + 2 * line, card.offsetHeight - over);
@@ -339,12 +343,37 @@ function fitChoices(card: HTMLDivElement | null) {
   const fold = card.closest("[data-fold]");
   window.addEventListener("resize", fit);
   fold?.addEventListener("animationend", fit);
+  // a fit while the card moved skipped the squeeze, so it fits again once the card is at rest
+  const dock = card.closest("[data-dock-card]");
+  const rest = new MutationObserver(() => {
+    if (!dock?.hasAttribute("data-sheet-moving")) fit();
+  });
+  if (dock) rest.observe(dock, { attributes: true, attributeFilter: ["data-sheet-moving"] });
   return () => {
     watch.disconnect();
+    rest.disconnect();
     window.removeEventListener("resize", fit);
     fold?.removeEventListener("animationend", fit);
     if (choices && pane) pane.style.maxHeight = "";
   };
+}
+
+/** How far the pane overflows once the card is at rest: the folds landed, the finger's offset gone, the tray at the room the composer's column gives it. Read off the live layout, a swipe's landing would open the card unsqueezed and squeeze it at rest. */
+function overflowAtRest(card: HTMLElement, pane: HTMLElement): number {
+  const style = getComputedStyle(card);
+  const block = card.offsetHeight + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+  let landing = 0;
+  for (const fold of card.closest("[data-fold]")?.parentElement?.querySelectorAll<HTMLElement>(":scope > [data-fold]") ?? []) {
+    const state = fold.getAttribute("data-fold");
+    if (state === "opening" && fold.contains(card)) landing += block - fold.offsetHeight;
+    else if (state === "closing") landing -= fold.offsetHeight;
+  }
+  // a dock dragged down overflows the tray by its own offset, which is no lack of room
+  const dock = card.closest<HTMLElement>("[data-dock-card]");
+  const dragged = dock ? Math.max(0, parseFloat(getComputedStyle(dock).translate?.split(" ")[1] ?? "") || 0) : 0;
+  const column = pane.parentElement;
+  const room = Math.min(parseFloat(getComputedStyle(pane).maxHeight) || Infinity, column ? (parseFloat(getComputedStyle(column).maxHeight) || Infinity) - (column.offsetHeight - pane.offsetHeight) : Infinity);
+  return pane.scrollHeight - dragged + landing - (Number.isFinite(room) ? room : pane.clientHeight);
 }
 
 /** The row's choices on one line, all or none: when any has no room, none show and the question takes the line. */
