@@ -766,6 +766,9 @@ describe("install tiles", () => {
     expect(dialog.contains(section)).toBe(false);
     expect(section.parentElement?.classList.contains("install-tiles-aside")).toBe(true);
     expect(section.parentElement?.previousElementSibling).toBe(dialog);
+    // The card and the panel move as one group, so the pair is centered, not just the card.
+    expect(dialog.parentElement?.classList.contains("install-tiles-group")).toBe(true);
+    expect(section.parentElement?.classList.contains("w-full")).toBe(true);
     expect(dialog.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
     expect(blocks()).toBe(before);
   });

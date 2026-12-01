@@ -34,7 +34,11 @@
 @keyframes install-tiles-out {
   to { opacity: 0; }
 }
-.install-tiles-aside .install-tiles { margin-top: 0; }
+/* Wide windows: the panel matches the connect card, and the pair glides to center as one group. */
+.install-tiles-group { transition: translate var(--motion-large) var(--ease-standard); }
+.install-tiles-group:has(> .install-tiles-aside > .install-tiles:not([data-closing])) { translate: calc(-50% - 0.75rem) 0; }
+.install-tiles-aside .install-tiles { display: flex; flex-direction: column; height: 100%; margin-top: 0; }
+.install-tiles-aside .install-tiles-frame { margin-block: auto; }
 .install-tiles-frame { position: relative; }
 .install-tiles-layer { position: absolute; inset: 0; opacity: 0; transition: opacity var(--motion-large) var(--ease-standard); }
 .install-tiles-layer[data-shown] { opacity: 1; }

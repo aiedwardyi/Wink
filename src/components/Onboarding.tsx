@@ -139,15 +139,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   return (
     // The connect step hangs from the top so the tiles that appear below its rows never move them.
     <div className={`fixed inset-0 z-50 flex justify-center bg-app/95 p-6 backdrop-blur-xl ${step === 1 ? "items-start pt-[8vh]" : "items-center"}`}>
+      <div className={`install-tiles-group relative flex max-h-full w-full flex-col ${step === 1 ? "max-w-[460px]" : "max-w-[560px]"}`}>
       <div
         ref={dialogRef}
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
         aria-labelledby="onboarding-title"
-        className={`flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/60 ${
-          step === 1 ? "max-w-[460px]" : "max-w-[560px]"
-        }`}
+        className="flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/60"
       >
         {signedOut ? (
           <div className="flex flex-col items-center px-8 py-9">
@@ -232,7 +231,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           </div>
         )}
       </div>
-      {step === 1 && <div ref={setTilesHost} className="install-tiles-aside absolute top-[8vh] left-[calc(50%+230px+1.5rem)] w-[340px]" />}
+      {step === 1 && <div ref={setTilesHost} className="install-tiles-aside absolute inset-y-0 left-[calc(100%+1.5rem)] w-full" />}
+      </div>
     </div>
   );
 }
