@@ -255,6 +255,29 @@ describe("setModel", () => {
     expect(store.state.error).toBeNull();
   });
 
+  it.each([
+    { name: "idle", busy: false },
+    { name: "busy", busy: true },
+  ])("puts back the saved model when a pick on a $name bot fails to save", async ({ busy }) => {
+    const patch = await mount(botOf(busy));
+    patch.mockImplementationOnce(async () => { throw new TypeError("Failed to fetch"); });
+    await act(async () => store.dispatch({ type: "setModel", botId: "b1", selection: next }));
+    await vi.waitFor(() => expect(store.state.error).not.toBeNull());
+    expect(store.state.bots[0]).toMatchObject({ modelSelection: running, pendingModelSelection: null });
+  });
+
+  it("keeps a newer pick when an older pick's save fails", async () => {
+    const patch = await mount(botOf(false));
+    let fail!: () => void;
+    patch.mockImplementationOnce(() => new Promise<Response>((_resolve, reject) => { fail = () => reject(new TypeError("Failed to fetch")); }));
+    const newer: ModelSelection = { instanceId: "codex", model: "gpt-6-astra", mode: "pinned" };
+    await act(async () => store.dispatch({ type: "setModel", botId: "b1", selection: next }));
+    await act(async () => store.dispatch({ type: "setModel", botId: "b1", selection: newer }));
+    await act(async () => fail());
+    await vi.waitFor(() => expect(store.state.error).not.toBeNull());
+    expect(store.state.bots[0].modelSelection).toEqual(newer);
+  });
+
   it("applies a pick on an idle bot at once and drops a held one", async () => {
     await mount(botOf(false, next));
     await act(async () => store.dispatch({ type: "setModel", botId: "b1", selection: running }));

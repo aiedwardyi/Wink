@@ -1247,6 +1247,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const groupPatchSettledGeneration = useRef(new Map<string, number>());
   const groupPatchFallback = useRef(new Map<string, Group>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
+  const modelPickGeneration = useRef(new Map<string, number>());
   const refreshGeneration = useRef(0);
   const instancesVersion = useRef(0);
   const taskSwitchGeneration = useRef(0);
@@ -2056,15 +2057,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             body: JSON.stringify({ emoji: action.emoji, by: "user" }),
           }).catch(showError);
           break;
-        case "setModel":
+        case "setModel": {
+          const saved = stateRef.current.bots.find((bot) => bot.id === action.botId);
+          const generation = (modelPickGeneration.current.get(action.botId) ?? 0) + 1;
+          modelPickGeneration.current.set(action.botId, generation);
           api(`/api/bots/${action.botId}`, {
             method: "PATCH",
             body: JSON.stringify({ modelSelection: action.selection, ...(action.holdForSwitch ? { holdForSwitch: true } : {}) }),
           }).then((body) => action.onApplied?.(body.bot)).catch((error) => {
+            // a newer pick owns the chip now
+            if (saved && modelPickGeneration.current.get(action.botId) === generation) {
+              rawDispatch({ type: "setModel", botId: action.botId, selection: saved.pendingModelSelection ?? saved.modelSelection });
+            }
             if (action.onFailure) action.onFailure();
             else showError(error);
           });
           break;
+        }
         case "interrupt": {
           // Like the server's Stop: the bot's chat, the thread it is working on and a room it is busy in.
           const stopped = stateRef.current.bots.find((bot) => bot.id === action.botId);
