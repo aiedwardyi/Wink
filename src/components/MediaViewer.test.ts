@@ -225,13 +225,15 @@ describe("media reader regressions", () => {
     expect(stage().querySelector("img")!.getAttribute("src")).toBe("/api/attachments/last.png");
   });
 
-  it("uses 2x for the native button and double tap when fit is already native", async () => {
+  it("keeps a small picture at its real size from the 100% button, and double tap still zooms it 2x", async () => {
     await render(createElement(MediaViewer, { image, onClose: vi.fn() }));
     await load(96, 64);
     const buttons = [...document.querySelectorAll<HTMLButtonElement>(".media-viewer-zoom button")];
-    await act(async () => buttons[1].click());
-    await frame();
-    expect(Number(stage().dataset.zoom)).toBe(2);
+    for (let tap = 0; tap < 2; tap++) {
+      await act(async () => buttons[1].click());
+      await frame();
+      expect(Number(stage().dataset.zoom)).toBe(1);
+    }
     await act(async () => buttons[0].click());
     await act(async () => {
       pointer("pointerdown", 195, 394); pointer("pointerup", 195, 394);
