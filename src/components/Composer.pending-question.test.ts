@@ -857,6 +857,23 @@ describe("one tray over the message box", () => {
   });
 });
 
+describe("the approval card over the message box", () => {
+  it("keeps its buttons on screen and lets only the detail box scroll", async () => {
+    await mount({ bot: bot([approval]) });
+    const tray = host!.querySelector("[data-composer-tray]")!;
+    const panel = tray.querySelector("[data-pending-approval]")!;
+    const detail = panel.querySelector("pre")!;
+    // the tray's own cap is shorter than the card, so with it on the buttons sit below the fold
+    expect(tray.classList).toContain("has-[[data-pending-approval]]:max-h-none");
+    expect(tray.classList).toContain("has-[[data-pending-approval]]:flex-col");
+    for (let box = detail.parentElement!; box !== tray; box = box.parentElement!) {
+      expect([...box.classList]).toEqual(expect.arrayContaining(["flex", "flex-col"]));
+      expect(box.className).toMatch(/\bmin-h-(0|32)\b/);
+    }
+    expect([...detail.classList]).toEqual(expect.arrayContaining(["min-h-[1lh]", "overflow-auto", "overscroll-contain"]));
+  });
+});
+
 describe("jumping from the question card", () => {
   const reply = (id: string, from?: Message["from"]): Message => ({ id, role: "bot", kind: "text", at: 1, text: "Here is why I am asking.", from });
   const tool = (id: string): Message => ({ id, role: "bot", kind: "activity", at: 1, tool: { name: "Read", ok: true } });
