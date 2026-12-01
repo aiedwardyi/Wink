@@ -28,7 +28,7 @@ import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
 import { peerReplyText } from "./peer-user-reply.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { hasQueuedSends } from "./steer-queue.ts";
-import type { BotRecord, GroupRecord, Message } from "./store.ts";
+import { agentRoster, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 
 export interface DelegationItem {
   toBotId: string;
@@ -115,7 +115,27 @@ function dropReservation(item: PendingDelegationItem): void {
   if (reservation) release(reservation);
 }
 
-export const DELEGATION_PREFIX_MIN = 8;
+const ID_PREFIX_MIN = 8;
+
+/** The exact id, else every id starting with an 8+ character prefix; null when too short to be one. */
+function idMatches(input: string, ids: string[]): string[] | null {
+  if (ids.includes(input)) return [input];
+  if (input.length < ID_PREFIX_MIN) return null;
+  return ids.filter((id) => id.startsWith(input));
+}
+
+export type BotIdMatch = { bot: BotRecord } | { status: 404 | 409; error: string };
+
+/** A full id reaches any bot; a prefix only matches the bots list_bots shows the caller. */
+export function resolveBotId(input: string, bots: BotRecord[], self: BotRecord): BotIdMatch {
+  const exact = bots.find((bot) => bot.id === input);
+  if (exact) return { bot: exact };
+  const roster = agentRoster(bots, self);
+  const ids = idMatches(input, roster.map((bot) => bot.id)) ?? [];
+  const matches = roster.filter((bot) => ids.includes(bot.id));
+  if (matches.length > 1) return { status: 409, error: `that bot id prefix matches ${matches.map((bot) => `@${bot.name}`).join(", ")}; use the full id from list_bots` };
+  return matches[0] ? { bot: matches[0] } : { status: 404, error: "unknown bot id; use the full id from list_bots" };
+}
 
 export type DelegationIdMatch = { id: string } | { error: "too_short" | "ambiguous" };
 
@@ -126,9 +146,8 @@ export function resolveDelegationId(input: string, sourceThreadId: string, runni
     ...(pendingDelegations.get(sourceThreadId) ?? []).map((item) => item.id),
     ...runningIds,
   ]);
-  if (own.has(input)) return { id: input };
-  if (input.length < DELEGATION_PREFIX_MIN) return { error: "too_short" };
-  const matches = [...own].filter((id) => id.startsWith(input));
+  const matches = idMatches(input, [...own]);
+  if (!matches) return { error: "too_short" };
   if (matches.length > 1) return { error: "ambiguous" };
   return { id: matches[0] ?? input };
 }
