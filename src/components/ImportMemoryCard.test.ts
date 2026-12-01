@@ -138,14 +138,14 @@ it("a dismissed row stays gone when its slow lookup answers afterwards", async (
   expect(host.querySelector("[data-import-card]")).toBeNull();
 });
 
-it.each(["en", "ko"] as const)("pasting Wink's own %s prompt saves nothing and asks for the AI's reply", async (locale) => {
+it.each([["en", "\n"], ["ko", "\n"], ["en", "\r\n"], ["ko", "\r\n"]] as const)("pasting Wink's own %s prompt (line end %j) saves nothing and asks for the AI's reply", async (locale, eol) => {
   const post = vi.fn(() => Response.json({ source: "another AI", found: 1, added: 1, duplicates: 0, hidden: 0 }));
   const host = await mount({ ...bot([]), id: `paster-${locale}`, threadId: `thread-paster-${locale}` }, { sources: [], declined: false }, post);
   const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
   await click(host.querySelector("[data-import-card] button[aria-expanded]"));
   const box = host.querySelector("textarea")!;
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, catalogs[locale]["aboutYou.prompt"]);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, catalogs[locale]["aboutYou.prompt"].replaceAll("\n", eol));
     box.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await click([...host.querySelectorAll("button")].find((button) => button.textContent === "Add to memory"));
