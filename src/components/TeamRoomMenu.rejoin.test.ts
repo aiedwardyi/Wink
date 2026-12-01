@@ -25,7 +25,49 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+async function openRejoin() {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const posts: Array<{ path: string; body: unknown }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    posts.push({ path, body });
+    return Response.json({ error: "bad-code" }, { status: 400 });
+  }));
+  // SAFETY: the rail actions read only id and name of a joined room.
+  const group = { id: "joined:r1", name: "Launch" } as Group;
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(TeamRoomSidebarActions, { group, onClose: () => {} }), createElement(TeamRoomDialogs))));
+  await act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent === "Rejoin")!.click());
+  const box = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+  const type = async (text: string) => {
+    for (let i = 1; i <= text.length; i++) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, text.slice(0, i));
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+  };
+  const rejoins = () => posts.filter((post) => post.path === "/api/joined/rooms/r1/rejoin" && post.body).map((post) => post.body);
+  return { box, type, rejoins, unmount: () => act(async () => root.unmount()) };
+}
+
 describe("Rejoin", () => {
+  it("waits for all eight typed characters before it sends", async () => {
+    const ui = await openRejoin();
+    await ui.type("ABCD2345");
+    expect(ui.rejoins()).toEqual([{ code: "ABCD2345" }]);
+    await ui.unmount();
+  });
+
+  it("sends a typed 6-character code on Enter", async () => {
+    const ui = await openRejoin();
+    await ui.type("ABCD23");
+    expect(ui.rejoins()).toEqual([]);
+    await act(async () => ui.box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(ui.rejoins()).toEqual([{ code: "ABCD23" }]);
+    await ui.unmount();
+  });
+
   it("takes the host's fresh short code", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const posts: Array<{ path: string; body: unknown }> = [];
