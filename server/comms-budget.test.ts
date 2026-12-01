@@ -9,7 +9,7 @@ import { _resetPending, discardDelegations, drainDelegations, drainWaitingOn, fi
 import { resolvePeerComms } from "./peer-approval.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { admitPaneWake, markMailRead, mailForTurn, registerReplyWake, unreadMail } from "./mail.ts";
-import { PaneWakeScheduler } from "./pane-wake.ts";
+import { PaneWakeScheduler, paneWakeStart } from "./pane-wake.ts";
 import { Store } from "./store.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -79,13 +79,13 @@ describe("root budget through the ask route", () => {
     roots.rootForStart(from.threadId, { kind: "human", messageKey: "send-1" });
     const askBotAndWait = completingAsk();
     for (let turn = 0; turn < 6; turn++) {
-      startTurn(`turn-${turn}`, roots.rootForStart(from.threadId, { kind: "automatic" }));
+      startTurn(`turn-${turn}`, roots.rootForStart(from.threadId, { kind: "inherit-thread" }));
       for (let i = 0; i < 4; i++) expect((await ask(askBotAndWait)).limit).toBeUndefined();
       turnRegistry.settle(`turn-${turn}`);
     }
     expect(askBotAndWait).toHaveBeenCalledTimes(24);
     for (const turnId of ["wake", "keep-going"]) {
-      startTurn(turnId, roots.rootForStart(from.threadId, { kind: "automatic" }));
+      startTurn(turnId, roots.rootForStart(from.threadId, { kind: "inherit-thread" }));
       expect((await ask(askBotAndWait)).limit).toBe(EXHAUSTED);
       expect(turnRegistry.get(turnId)).toBeDefined();
       turnRegistry.settle(turnId);
@@ -341,7 +341,7 @@ describe("wake admission", () => {
     replyRow("task-spent", rootId);
     store.appendMessage(from.threadId, { role: "bot", kind: "note", text: "Worker finished", origin: "local-device" });
     expect(admitPaneWake(store, from.id, from.threadId)).toEqual({ rootId: null, reservation: null });
-    expect(roots.rootForStart(from.threadId, { kind: "automatic" })).toBe(rootId);
+    expect(roots.rootForStart(from.threadId, { kind: "inherit-thread" })).toBe(rootId);
     expect(left(rootId)).toBe(0);
   });
 
@@ -377,5 +377,80 @@ describe("wake admission", () => {
     expect(unwoken).toHaveBeenCalledWith(from.id, "wake budget spent");
     expect(lines(from.threadId, UNAVAILABLE)).toHaveLength(1);
     expect(unreadMail(store, from.threadId)).toHaveLength(1);
+  });
+});
+
+describe("scheduled fires", () => {
+  function fire(turnId: string, fireKey: string) {
+    const rootId = roots.rootForStart(from.threadId, { kind: "scheduled", fireKey });
+    startTurn(turnId, rootId);
+    return rootId;
+  }
+
+  it("lets a routine fire delegate and ask after the thread's human root is spent", async () => {
+    spend(human(), 24);
+    turnRegistry.settle("turn");
+    const rootId = fire("wake", "run-routine");
+    const askBotAndWait = completingAsk();
+    expect((await call("delegateBot")).error).toBeUndefined();
+    expect((await ask(askBotAndWait)).limit).toBeUndefined();
+    expect(askBotAndWait.mock.calls[0]![4]?.reservation?.rootId).toBe(rootId);
+  });
+
+  it("lets a wake_me timer delegate after a restart with no human message since", async () => {
+    human();
+    turnRegistry.settle("turn");
+    roots._resetCommsRoots();
+    expect(roots.rootForStart(from.threadId, { kind: "inherit-thread" })).toBeNull();
+    fire("wake", "run-wake-me");
+    expect((await call("delegateBot")).error).toBeUndefined();
+  });
+
+  it("gives a pane-note wake its own budget, reused when the same burst retries", async () => {
+    vi.useFakeTimers();
+    spend(human(), 24);
+    turnRegistry.settle("turn");
+    const wakes: Array<string | null> = [];
+    const scheduler = new PaneWakeScheduler({ enabled: () => true, busy: () => false, hasNotes: () => true,
+      admit: (botId, threadId) => admitPaneWake(store, botId, threadId),
+      wake: (_bot, threadId, admission) => {
+        expect(admission.reservation).toBeNull();
+        wakes.push(roots.rootForStart(threadId, paneWakeStart(store.activePath(threadId))));
+      } });
+    const note = async (text?: string) => {
+      if (text) store.appendMessage(from.threadId, { role: "bot", kind: "note", text });
+      scheduler.noteArrived(from.id, from.threadId);
+      await vi.advanceTimersByTimeAsync(3000);
+    };
+    await note("[pane worker01] DONE: built");
+    await note();
+    await note("[pane worker01] DONE: tested");
+    vi.useRealTimers();
+    expect(wakes).toHaveLength(3);
+    expect(wakes[1]).toBe(wakes[0]);
+    expect(wakes[2]).not.toBe(wakes[0]);
+    startTurn("wake", wakes[2]!);
+    expect(left(wakes[2]!)).toBe(24);
+    expect((await call("delegateBot")).error).toBeUndefined();
+  });
+
+  it("still refuses the 25th bot turn inside one scheduled fire", async () => {
+    const rootId = fire("wake", "run-cap")!;
+    spend(rootId, 23);
+    const askBotAndWait = completingAsk();
+    expect((await ask(askBotAndWait)).limit).toBeUndefined();
+    expect((await ask(askBotAndWait)).limit).toBe(EXHAUSTED);
+    expect((await call("delegateBot")).error).toBe(EXHAUSTED);
+    expect(roots.rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-cap" })).toBe(rootId);
+    expect(left(rootId)).toBe(0);
+  });
+
+  it("gives the next human message a fresh 24 after a spent scheduled fire", () => {
+    const fired = fire("wake", "run-before")!;
+    spend(fired, 24);
+    turnRegistry.settle("wake");
+    const rootId = human("send-after");
+    expect(rootId).not.toBe(fired);
+    expect(left(rootId)).toBe(24);
   });
 });

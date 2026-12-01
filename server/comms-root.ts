@@ -3,8 +3,10 @@ import { turnRegistry } from "./turn-registry.ts";
 
 export type RootStart =
   | { kind: "human"; messageKey: string }
+  // a routine, wake_me or pane-note fire: its own root, which a retry of the same fire reuses
+  | { kind: "scheduled"; fireKey: string }
   | { kind: "inherit"; rootId: string | null | undefined }
-  | { kind: "automatic" };
+  | { kind: "inherit-thread" };
 
 export interface CallerSnapshot {
   botId: string;
@@ -43,7 +45,7 @@ function liveRoot(rootId: string | null | undefined): string | null {
 
 export function rootForStart(threadId: string, start: RootStart): string | null {
   let rootId: string | null;
-  if (start.kind === "human") {
+  if (start.kind === "human" || start.kind === "scheduled") {
     const now = Date.now();
     for (const [id, touched] of roots) {
       if (now - touched < MAX_IDLE) continue;
@@ -53,8 +55,9 @@ export function rootForStart(threadId: string, start: RootStart): string | null 
     }
     for (const [key, id] of messages) if (!roots.has(id)) messages.delete(key);
     for (const [thread, id] of threads) if (!id || !roots.has(id)) threads.delete(thread);
-    rootId = messages.get(start.messageKey) ?? randomUUID();
-    messages.set(start.messageKey, rootId);
+    const key = start.kind === "human" ? start.messageKey : `fire:${start.fireKey}`;
+    rootId = messages.get(key) ?? randomUUID();
+    messages.set(key, rootId);
     roots.set(rootId, now);
     if (!homes.has(rootId)) homes.set(rootId, threadId);
   } else {
