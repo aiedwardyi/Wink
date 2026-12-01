@@ -844,6 +844,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     } catch {
       // Keep the static catalog when settings.json is unreadable.
     }
+    let lastLive: ModelCatalog | null = null;
     let liveChecked = false;
     let liveInFlight: Promise<void> | null = null;
     const refreshLive = (force: boolean) => {
@@ -853,7 +854,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       run = (async () => {
         try {
           const live = await readAntigravityLiveModels(config.cli, env(), { force });
-          if (live) await applyCatalog(live);
+          if (live) lastLive = live;
+          await applyCatalog(lastLive ?? STATIC_ANTIGRAVITY_MODELS);
         } catch {
           // Keep the last usable catalog when agy models or settings.json fails.
         } finally {

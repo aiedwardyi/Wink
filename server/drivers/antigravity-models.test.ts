@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -174,6 +174,34 @@ describe("Gemini models against agy 1.5.20 live list", () => {
       rmSync(modelsFile);
       await instance.refreshModels!();
       expect(instance.models.options.map((option) => option.id)).toEqual(live);
+    } finally {
+      await instance.dispose();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("shows a new settings.json custom model on the kept live ids when agy models fails", async () => {
+    chmodSync(FAKE_CLI, 0o755);
+    const home = mkdtempSync(join(tmpdir(), "omb-agy-live-custom-"));
+    const modelsFile = join(home, "models.txt");
+    writeFileSync(modelsFile, ["gemini-4-neon-high\tGemini 4 Neon (High)", "gemini-4-neon-low\tGemini 4 Neon (Low)"].join("\n"));
+    const instance = await AntigravityDriver.create({
+      instanceId: "antigravity",
+      displayName: undefined,
+      enabled: true,
+      environment: { HOME: home, USERPROFILE: home, FAKE_AGY_MODELS_FILE: modelsFile },
+      config: { cli: FAKE_CLI, fullAuto: false },
+    });
+    try {
+      await instance.refreshModels!();
+      rmSync(modelsFile);
+      mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+      writeFileSync(join(home, ".gemini", "antigravity-cli", "settings.json"), JSON.stringify({ customModels: [{ id: "local-gemini", displayName: "Local Gemini" }] }));
+      await instance.refreshModels!();
+      const ids = instance.models.options.map((option) => option.id);
+      expect(ids).toContain("local-gemini");
+      expect(ids).toEqual(expect.arrayContaining(["gemini-4-neon-high", "gemini-4-neon-low"]));
+      expect(ids).not.toContain("gemini-4-hydrogen-xhigh");
     } finally {
       await instance.dispose();
       rmSync(home, { recursive: true, force: true });

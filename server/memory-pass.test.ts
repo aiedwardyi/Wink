@@ -2808,7 +2808,7 @@ describe("notes on the bot's own engine", () => {
     expect(limits.get("codex")?.noteLimit?.resetsAt).toBeGreaterThan(Date.now());
   });
 
-  it("agy denies the text model, fallback model's pool spent, Gemini Models free: helper stays off, 0 calls until reset", async () => {
+  it("agy denies the text model, helper on a model outside the notes pool, that pool spent: helper stays off, 0 calls until reset", async () => {
     vi.spyOn(console, "info").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const FAKE_AGY = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-agy-cli.ts");
