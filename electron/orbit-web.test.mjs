@@ -103,6 +103,31 @@ describe.runIf(process.platform === "win32")("orbit-web", () => {
     expect(hits[0].headers).toMatchObject({ authorization: `Bearer ${JOB}`, "x-orbit-pane": "job-scan" });
     expect(result.stdout + result.stderr).not.toContain(JOB);
   }, 30_000);
+
+  it("powershell in a pane reads under StrictMode and ErrorAction Stop without touching the job file", async () => {
+    hits.length = 0;
+    const home = path.join(dir, "strict-home");
+    mkdirSync(path.join(home, ".orbit"), { recursive: true });
+    writeFileSync(path.join(home, ".orbit", "web-job.json"), JSON.stringify({ url, token: JOB }));
+    const strict = "Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'";
+    const result = await run("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `${strict}; orbit-web read '${ODD_URL}'`], { ...env(), USERPROFILE: home });
+    expect(result, result.stderr).toMatchObject({ code: 0, stdout: PAGE });
+    expect(hits).toHaveLength(1);
+    expect(hits[0].headers).toMatchObject({ authorization: `Bearer ${env().ORBIT_WEB_AUTH}`, "x-orbit-pane": SCOPE.pane });
+  }, 30_000);
+
+  it("powershell outside a pane reads the job file in OMB_DATA_DIR when it is set", async () => {
+    hits.length = 0;
+    const data = path.join(dir, "data");
+    mkdirSync(data, { recursive: true });
+    writeFileSync(path.join(data, "web-job.json"), JSON.stringify({ url, token: JOB }));
+    const job = { ...env(), USERPROFILE: path.join(dir, "no-home"), OMB_DATA_DIR: data };
+    for (const name of ["ORBIT_URL", "ORBIT_WEB_AUTH", "ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER"]) delete job[name];
+    const result = await run("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `orbit-web read '${ODD_URL}'`], job);
+    expect(result, result.stderr).toMatchObject({ code: 0, stdout: PAGE });
+    expect(hits[0].headers).toMatchObject({ authorization: `Bearer ${JOB}` });
+    expect(result.stdout + result.stderr).not.toContain(JOB);
+  }, 30_000);
 });
 
 describe("orbit-web hint", () => {
