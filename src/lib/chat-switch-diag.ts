@@ -57,16 +57,30 @@ const TAP_SETTLE_MS = 600;
 // a tap that stops a glide gets no click
 const GLIDE_STOP_MS = 150;
 
-type Tap = { x: number; y: number; target: EventTarget | null; events: Event[]; live: boolean; switches: number; timer: ReturnType<typeof setTimeout> };
+// BACK-UNFREEZE: taps that click but change nothing, until Back brings the app back. Two such taps in 10 s, then Back, post one line.
+const BACK_TAPS = 2;
+const BACK_WINDOW_MS = 10_000;
+const BACK_TAPS_KEPT = 3;
+const LAYERS = '[role="dialog"], [role="menu"], dialog[open], [data-side-panel], [data-media-viewer], [data-usage-quick], [data-phone-drawer-scrim], [data-closing], [data-sheet-moving], [inert]';
+const TOGGLES = '[aria-expanded="true"], [aria-pressed="true"], details[open]';
+
+type Shot = { route: string; back: number; view: string; layers: string[]; active: string; toggles: number };
+type QuietTap = { at: number; hit: string; path: string[] };
+type Tap = {
+  x: number; y: number; target: EventTarget | null; events: Event[]; live: boolean; switches: number; timer: ReturnType<typeof setTimeout>;
+  viewer: boolean; shown: string; moved: boolean; at: number; hit: Element | null;
+};
 
 /** Phone only and log only: watches touches that start over `zone`'s box and changes nothing they do. */
-export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch, phone = isPhone): () => void {
-  let start: { x: number; y: number; at: number; event: Event; switches: number } | null = null;
+export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch, phone = isPhone, view: () => string = () => ""): () => void {
+  let start: { x: number; y: number; at: number; event: Event; switches: number; viewer: boolean; shown: string } | null = null;
   let tap: Tap | null = null;
   let dead = 0;
   let sent = false;
   let armed = switches;
   let scrolled = -Infinity;
+  let quiet: QuietTap[] = [];
+  let after: ReturnType<typeof setTimeout> | undefined;
   // a layer over the chat, the bare column or stage box, or an inert page still gets the click
   const onPage = (node: EventTarget | null) => {
     const page = node instanceof Element ? node.closest("[data-phone-chat-page]") : null;
@@ -83,7 +97,11 @@ export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch,
     }
     if (!done) return;
     clearTimeout(done.timer);
+    if (done.moved || done.switches !== switches || done.shown !== shotKey(shot(view))) quiet = [];
+    else quiet = [...quiet, { at: done.at, hit: describeNode(done.hit), path: describePath(done.hit).slice(0, 6) }].slice(-BACK_TAPS_KEPT);
     if (done.switches !== switches) return;
+    // the viewer opens over the chat, so its tile's click never reaches the chat page
+    if (!done.viewer && document.querySelector("[data-media-viewer]:not([data-closing])")) done.live = true;
     if (done.live) {
       dead = 0;
       sent = false;
@@ -100,7 +118,7 @@ export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch,
     const box = zone()?.getBoundingClientRect();
     const over = touch && box && touch.clientX >= box.left && touch.clientX <= box.right && touch.clientY >= box.top && touch.clientY <= box.bottom;
     start = event.touches?.length === 1 && touch && over && phone()
-      ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, event, switches }
+      ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, event, switches, viewer: Boolean(document.querySelector("[data-media-viewer]")), shown: shotKey(shot(view)) }
       : null;
   };
   const onEnd = (event: TouchEvent) => {
@@ -108,15 +126,28 @@ export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch,
     start = null;
     const touch = event.changedTouches?.[0];
     if (!began || !touch || scrolled > began.at - GLIDE_STOP_MS || event.timeStamp - began.at > TAP_MAX_MS || Math.hypot(touch.clientX - began.x, touch.clientY - began.y) > TAP_SLOP) return;
-    tap = { x: touch.clientX, y: touch.clientY, target: began.event.target, events: [began.event, event], live: false, switches: began.switches, timer: setTimeout(settle, TAP_SETTLE_MS) };
+    tap = {
+      x: touch.clientX, y: touch.clientY, target: began.event.target, events: [began.event, event], live: false, switches: began.switches, timer: setTimeout(settle, TAP_SETTLE_MS),
+      viewer: began.viewer, shown: began.shown, moved: false, at: event.timeStamp, hit: document.elementFromPoint(touch.clientX, touch.clientY),
+    };
   };
   const onLive = (event: Event) => {
+    if (tap && event.type !== "click") tap.moved = true;
     if (tap && onPage(event.target)) tap.live = true;
   };
   const onScroll = (event: Event) => {
     if (isBottomFollowScroll(event)) return;
     scrolled = event.timeStamp;
     onLive(event);
+  };
+  const onBack = (event: Event) => {
+    settle();
+    const taps = quiet.filter((each) => event.timeStamp - each.at <= BACK_WINDOW_MS);
+    quiet = [];
+    if (taps.length < BACK_TAPS || !phone()) return;
+    const before = shot(view);
+    clearTimeout(after);
+    after = setTimeout(() => send(backUnfreezeLine(taps, event.timeStamp, before, shot(view))), TAP_SETTLE_MS);
   };
   const onCancel = () => {
     start = null;
@@ -126,8 +157,11 @@ export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch,
   document.addEventListener("touchcancel", onCancel, { capture: true, passive: true });
   for (const name of ["click", "focusin"]) document.addEventListener(name, onLive, { capture: true, passive: true });
   document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  window.addEventListener("popstate", onBack);
   return () => {
     if (tap) clearTimeout(tap.timer);
+    clearTimeout(after);
+    window.removeEventListener("popstate", onBack);
     document.removeEventListener("touchstart", onStart, true);
     document.removeEventListener("touchend", onEnd, true);
     document.removeEventListener("touchcancel", onCancel, true);
@@ -142,14 +176,45 @@ function describeNode(node: Element | null | undefined): string {
   return `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ""}${data}`.slice(0, 120);
 }
 
+function describeFlagged(node: Element): string {
+  const style = getComputedStyle(node);
+  const flags = [node.hasAttribute("data-closing") && "closing", node.hasAttribute("inert") && "inert", style.pointerEvents === "none" && "no-pointer", style.zIndex !== "auto" && `z${style.zIndex}`].filter(Boolean).join(",");
+  return `${describeNode(node)}${flags ? ` {${flags}}` : ""}`.slice(0, 120);
+}
+
 function describePath(node: Element | null): string[] {
   const path: string[] = [];
-  for (let at = node; at && path.length < 10; at = at.parentElement) {
-    const style = getComputedStyle(at);
-    const flags = [at.hasAttribute("inert") && "inert", style.pointerEvents === "none" && "no-pointer", style.zIndex !== "auto" && `z${style.zIndex}`].filter(Boolean).join(",");
-    path.push(`${describeNode(at)}${flags ? ` {${flags}}` : ""}`.slice(0, 120));
-  }
+  for (let at = node; at && path.length < 10; at = at.parentElement) path.push(describeFlagged(at));
   return path;
+}
+
+function shot(view: () => string): Shot {
+  return {
+    route: `${location.pathname}${location.hash}`.slice(0, 120),
+    back: Math.min(backDepth(history.state), 1000),
+    view: view().slice(0, 120),
+    layers: [...document.querySelectorAll(LAYERS)].slice(0, 8).map(describeFlagged),
+    active: describeNode(document.activeElement),
+    toggles: document.querySelectorAll(TOGGLES).length,
+  };
+}
+
+const shotKey = (shot: Shot) => `${JSON.stringify(shot)} ${switches}`;
+
+function backUnfreezeLine(taps: QuietTap[], at: number, before: Shot, after: Shot) {
+  const viewport = window.visualViewport;
+  return {
+    kind: "back-unfreeze",
+    taps: taps.map((each) => ({ ago: Math.round(at - each.at), hit: each.hit, path: each.path })),
+    before,
+    after,
+    viewport: `${Math.round(viewport?.width ?? 0)}x${Math.round(viewport?.height ?? 0)}+${Math.round(viewport?.offsetTop ?? 0)} ${window.innerWidth}x${window.innerHeight}`,
+    build: document.querySelector<HTMLScriptElement>('script[src*="/assets/index-"]')?.getAttribute("src")?.slice(0, 80) ?? "",
+    sinceSwitch: lastSwitch ? Math.round(performance.now() - lastSwitch) : -1,
+    focused: document.hasFocus(),
+    visibility: document.visibilityState,
+    userAgent: navigator.userAgent.slice(0, 512),
+  };
 }
 
 function describeMotion(node: Element | null | undefined): string {

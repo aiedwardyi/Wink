@@ -236,6 +236,18 @@ describe("receiveChatSwitch", () => {
     expect(log).toHaveBeenCalledWith(`[dead-taps] ${JSON.stringify(dead)}`);
   });
 
+  it("logs a back-unfreeze line as [dead-taps]", async () => {
+    const log = vi.fn();
+    const shot = (view: string, layers: string[]) => ({ route: "/", back: layers.length, view, layers, active: "body", toggles: 0 });
+    const unfreeze = {
+      kind: "back-unfreeze", taps: [{ ago: 900, hit: "button", path: ["button", "div[phoneChatPage]"] }, { ago: 400, hit: "button", path: ["button"] }],
+      before: shot("settings:usage", ["div[usageQuick][closing] {closing,inert,z50}"]), after: shot("", []),
+      viewport: "390x844+0 390x844", build: "/assets/index-x.js", sinceSwitch: 1200, focused: true, visibility: "visible", userAgent: "Mozilla/5.0 SamsungBrowser/27.0",
+    };
+    expect(await receiveChatSwitch(post(JSON.stringify(unfreeze)), log)).toEqual({ status: 200 });
+    expect(log).toHaveBeenCalledWith(`[dead-taps] ${JSON.stringify(unfreeze)}`);
+  });
+
   it.each([
     ["broken JSON", "{", 400],
     ["an unknown field", JSON.stringify({ ...line, stack: "x" }), 400],

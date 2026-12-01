@@ -176,6 +176,32 @@ const deadTapsSchema = z
   })
   .strict();
 
+// Back after taps that changed nothing (watchDeadTaps in src/lib/chat-switch-diag.ts); logged under [dead-taps].
+const shotSchema = z
+  .object({
+    route: z.string().max(120),
+    back: z.number().int().min(0).max(1000),
+    view: z.string().max(120),
+    layers: z.array(z.string().max(120)).max(8),
+    active: z.string().max(120),
+    toggles: z.number().int().min(0),
+  })
+  .strict();
+const backUnfreezeSchema = z
+  .object({
+    kind: z.literal("back-unfreeze"),
+    taps: z.array(z.object({ ago: z.number().int(), hit: z.string().max(120), path: z.array(z.string().max(120)).max(6) }).strict()).min(1).max(3),
+    before: shotSchema,
+    after: shotSchema,
+    viewport: z.string().max(60),
+    build: z.string().max(80),
+    sinceSwitch: z.number().int(),
+    focused: z.boolean(),
+    visibility: z.string().max(16),
+    userAgent: z.string().max(512),
+  })
+  .strict();
+
 async function readJson(req: AsyncIterable<Buffer>): Promise<{ body: unknown } | Exclude<Received, { status: 200 }>> {
   const text = await readCapped(req);
   if (text === null) return { status: 413, error: "body too large" };
@@ -195,8 +221,9 @@ export async function receiveChatSwitch(req: AsyncIterable<Buffer>, log: (line: 
     return { status: 200 };
   }
   const dead = deadTapsSchema.safeParse(read.body);
-  if (!dead.success) return { status: 400, error: "invalid chat switch" };
-  log(`[dead-taps] ${JSON.stringify(dead.data)}`);
+  const unfreeze = dead.success ? dead : backUnfreezeSchema.safeParse(read.body);
+  if (!unfreeze.success) return { status: 400, error: "invalid chat switch" };
+  log(`[dead-taps] ${JSON.stringify(unfreeze.data)}`);
   return { status: 200 };
 }
 
