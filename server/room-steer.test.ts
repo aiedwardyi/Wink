@@ -143,7 +143,7 @@ describe("typed answer in a busy room", () => {
     const body = JSON.stringify({ text: "Publish it tomorrow morning.", sendId: "send-0123456789abcdef" });
     await routes.postMessage(Readable.from([body]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", room.id] as RegExpMatchArray);
     expect(steer).not.toHaveBeenCalled();
-    expect(startGroupTurn).toHaveBeenCalledWith(room.id, "Publish it tomorrow morning.", undefined, "send-0123456789abcdef", "pixel", undefined, [], undefined, undefined, undefined, undefined);
+    expect(startGroupTurn).toHaveBeenCalledWith(room.id, "Publish it tomorrow morning.", undefined, "send-0123456789abcdef", "pixel", undefined, [], undefined, undefined, undefined, undefined, undefined);
   });
 });
 
