@@ -477,7 +477,6 @@ describe("room settings", () => {
   });
 
   it.each([
-    ["in the app", true, {}],
     ["in a browser", false, {}],
     ["once its folder is fixed", true, { pinnedCwd: null }],
   ] as const)("has no folder row without a shared folder %s", async (_, picker, patch) => {
@@ -636,5 +635,20 @@ it("keeps Leave open with an error when this PC can't leave", async () => {
     await pickBot("Ada");
     await settle();
     expect(section("bots").querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+describe("a new bot group's folder", () => {
+  afterEach(() => void Reflect.deleteProperty(window, "ogb"));
+
+  it("offers Choose before the first turn when no folder is set", async () => {
+    Object.defineProperty(window, "ogb", { configurable: true, writable: true, value: { pickFolder: vi.fn(async () => "D:\\work") } });
+    mock.state.bots = [bot("b1", "Wink")];
+    await open({ group: { ...group, memberIds: ["b1"] } });
+    const row = section("room").querySelector("[data-room-folder]");
+    expect(row?.textContent).toBe("Folder Choose…");
+    await act(async () => row!.querySelector("button")!.click());
+    await settle();
+    expect(calls).toContainEqual({ method: "PATCH", path: "/api/groups/group-1" });
   });
 });
