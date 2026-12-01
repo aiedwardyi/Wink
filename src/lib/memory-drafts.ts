@@ -32,6 +32,7 @@ interface Slot {
   draft: Draft | null;
   sending: boolean;
   saves: number;
+  edits: number;
   // a refused save waits for Load latest or Keep mine
   held: boolean;
   pause: ReturnType<typeof setTimeout> | null;
@@ -53,7 +54,7 @@ function readStored(botId: string): Draft | null {
 function slot(botId: string): Slot {
   let found = slots.get(botId);
   if (!found) {
-    found = { draft: readStored(botId), sending: false, saves: 0, held: false, pause: null, view: null };
+    found = { draft: readStored(botId), sending: false, saves: 0, edits: 0, held: false, pause: null, view: null };
     slots.set(botId, found);
   }
   return found;
@@ -76,6 +77,11 @@ export function memoryDraft(botId: string): string | null {
 /** Counts saves started, so a read sent before one can be told apart. */
 export function memorySaves(botId: string): number {
   return slot(botId).saves;
+}
+
+/** Counts draft changes, so an in-flight Load Latest never drops newer edits. */
+export function memoryEdits(botId: string): number {
+  return slot(botId).edits;
 }
 
 export function watchMemory(botId: string, view: MemoryView | null): void {
@@ -101,6 +107,7 @@ export function openMemory(botId: string, latest: MemoryLatest): { text: string;
 
 export function editMemory(botId: string, text: string): void {
   const s = slot(botId);
+  s.edits++;
   setDraft(botId, { text, base: s.draft ? s.draft.base : s.revision });
   if (s.held) return;
   if (s.pause !== null) clearTimeout(s.pause);
@@ -110,18 +117,22 @@ export function editMemory(botId: string, text: string): void {
 /** Keep mine: the draft goes over the newer file. */
 export function keepMemory(botId: string, latest: MemoryLatest): void {
   const s = slot(botId);
+  s.edits++;
   s.held = false;
   s.revision = latest.revision;
   if (s.draft) setDraft(botId, { text: s.draft.text, base: latest.revision });
   void flushMemory(botId);
 }
 
-/** Load latest: the draft is dropped. */
-export function dropMemory(botId: string, latest: MemoryLatest): void {
+/** Load latest: the draft is dropped unless a newer edit arrived first. */
+export function dropMemory(botId: string, latest: MemoryLatest, expectedEdits?: number): boolean {
   const s = slot(botId);
+  if (expectedEdits !== undefined && s.edits !== expectedEdits) return false;
+  s.edits++;
   s.held = false;
   s.revision = latest.revision;
   setDraft(botId, null);
+  return true;
 }
 
 export async function flushMemory(botId: string): Promise<void> {
