@@ -20,6 +20,10 @@ const atlas = {
   id: "atlas", threadId: "thread-atlas", name: "Atlas", title: "", description: "", notifications: false,
   color: "iris", unread: false, modelSelection: { instanceId: "inst", model: "m" }, messages: [], hasMore: false,
 } as unknown as Bot;
+const beta = {
+  id: "beta", threadId: "thread-beta", name: "Beta", title: "", description: "", notifications: false,
+  color: "mint", unread: false, modelSelection: { instanceId: "inst", model: "m" }, messages: [], hasMore: false,
+} as unknown as Bot;
 
 afterEach(() => {
   posts.length = 0;
@@ -101,4 +105,61 @@ it("hangs up a live call when the PC stops being a team member", async () => {
   await act(async () => root.render(createElement(Probe, { voiceCalls: false })));
   expect(live).toBeNull();
   await act(async () => root.unmount());
+});
+
+it("confirms before another chat's Call button replaces a live call", async () => {
+  vi.stubGlobal("EventSource", class { onmessage = null; constructor() { sse = this; } close() {} });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const path = String(input);
+    posts.push(path);
+    if (path === "/api/config") return Response.json({ gemini: { configured: true }, features: { voiceCalls: true } });
+    if (path.startsWith("/api/bots?")) return Response.json({ bots: [atlas, beta], groups: [], computerControl: {} });
+    return new Response("{}", { status: 404 });
+  }));
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("AudioContext", class { state = "running"; resume() { return Promise.resolve(); } close() { return Promise.resolve(); } });
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => ({}) } });
+
+  let live: ReturnType<typeof useActiveCall> = null;
+  function ActiveSpy() {
+    live = useActiveCall();
+    return null;
+  }
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const first = placeCall(atlas, callAudio());
+  try {
+    await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot: beta }), createElement(ActiveSpy))));
+    await act(async () => sse!.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "qa:0" }), lastEventId: "qa:0" }));
+    await vi.waitFor(() => expect(posts.some((path) => path.startsWith("/api/bots?"))).toBe(true));
+    await act(async () => sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:1", gemini: { configured: true }, features: { voiceCalls: true } }), lastEventId: "qa:1" }));
+
+    const callButton = await vi.waitFor(() => {
+      const btn = host.querySelector<HTMLButtonElement>('button[aria-label="Call Beta"]');
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+
+    await act(async () => { callButton.click(); });
+    expect(live?.botId).toBe("atlas");
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("Atlas");
+    expect(dialog!.textContent).toContain("Beta");
+
+    const cancel = [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "Cancel")!;
+    await act(async () => { cancel.click(); });
+    expect(live?.botId).toBe("atlas");
+
+    await act(async () => { callButton.click(); });
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((btn) => btn.textContent === "Switch call")!;
+    await act(async () => { confirm.click(); });
+    expect(live?.botId).toBe("beta");
+  } finally {
+    if (live) dropCall(live);
+    dropCall(first);
+    await act(async () => root.unmount());
+  }
 });

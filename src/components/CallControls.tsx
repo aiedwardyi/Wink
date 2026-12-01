@@ -1,11 +1,14 @@
-import { Suspense, useCallback, useEffect } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 
 import { useStore, type Bot } from "@/state/store";
 import { useChatPreview } from "@/lib/chat-preview";
+import { useI18n } from "@/lib/i18n";
 import { callsSupported, placeCall, showCallChat, useActiveCall, useCallNote, type ActiveCall } from "@/lib/live-call/active";
 import { callAudio } from "@/lib/live-call/warm-audio";
 import { lazyView } from "@/lib/stale-build";
+import { usePresence } from "@/lib/use-presence";
 import { CallButton } from "./CallView";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 
 const LiveCallBar = lazyView(() => import("./LiveCallBar").then((m) => ({ default: m.LiveCallBar })));
@@ -18,6 +21,7 @@ export const roomCallBot = (bots: readonly Bot[]): Bot | undefined => bots.find(
 /** The one way a screen mounts a call: a room call is the bot's own call with the room attached. */
 export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: ActiveCall["room"]) {
   const { state } = useStore();
+  const { t } = useI18n();
   const voiceCalls = state.config?.features?.voiceCalls === true;
   const preview = useChatPreview();
   const { capabilities, ready } = useDesktopCapabilities();
@@ -30,18 +34,50 @@ export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: Ac
   const roomName = room?.name ?? "";
   // Rooms keep the Gemini voice: only a 1:1 call can be answered by the bot itself.
   const answer = roomId ? undefined : state.config?.liveCall?.answer;
+  const [switching, setSwitching] = useState(false);
+  useEffect(() => {
+    if (!active || on || hidden) setSwitching(false);
+  }, [active, hidden, on]);
+  const currentBot = active ? (state.bots.find((candidate) => candidate.id === active.botId) ?? active.bot) : null;
+  const switchConfirm = usePresence(
+    switching && active && !on && bot
+      ? { current: active.room?.name || currentBot?.name || "", next: roomName || bot.name }
+      : null,
+  );
   // A phone's context is born in the tap, the only place it may play from; a desktop hover may have made one already.
-  const start = useCallback(() => {
+  const place = useCallback(() => {
     if (!bot) return;
     placeCall(bot, callAudio(), undefined, roomId && roomKind ? { id: roomId, kind: roomKind, name: roomName } : undefined, answer);
   }, [answer, bot, roomId, roomKind, roomName]);
+  const start = useCallback(() => {
+    if (!bot) return;
+    if (active && !on) {
+      setSwitching(true);
+      return;
+    }
+    place();
+  }, [active, bot, on, place]);
   if (!bot || !voiceCalls) return { on: false, bar: null, composer: {} };
   const available = ready && capabilities.dictation.available && Boolean(window.ogb?.speechStart);
+  const statusBar = on
+    ? <Suspense fallback={null}><LiveCallBar bot={bot} /></Suspense>
+    : note?.botId === bot.id && <p role="alert" className="px-6 pb-2 text-xs text-ink-secondary max-md:px-4">{note.text}</p>;
+  const switchDialog = switchConfirm.value && (
+    <ConfirmDialog
+      closing={switchConfirm.closing}
+      title={t("composer.callSwitchTitle", { current: switchConfirm.value.current })}
+      body={t("composer.callSwitchBody", { current: switchConfirm.value.current, next: switchConfirm.value.next })}
+      confirmLabel={t("composer.callSwitchConfirm")}
+      onCancel={() => setSwitching(false)}
+      onConfirm={() => {
+        setSwitching(false);
+        place();
+      }}
+    />
+  );
   return {
     on,
-    bar: on
-      ? <Suspense fallback={null}><LiveCallBar bot={bot} /></Suspense>
-      : note?.botId === bot.id && <p role="alert" className="px-6 pb-2 text-xs text-ink-secondary max-md:px-4">{note.text}</p>,
+    bar: switchDialog ? <>{statusBar}{switchDialog}</> : statusBar,
     composer: {
       callBot: bot,
       call: on ? (box: { closing: boolean }) => <Suspense fallback={null}><LiveCallBox bot={bot} {...box} /></Suspense> : undefined,
