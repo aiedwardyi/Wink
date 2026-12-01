@@ -449,24 +449,29 @@ describe("scheduled fires", () => {
 
   it("caps a thread at six fresh fire roots an hour, so pane notes cannot refill without end", async () => {
     const askBotAndWait = completingAsk();
-    const spendTurn = async () => {
-      while (!(await ask(askBotAndWait)).limit);
+    const spendTurn = async (rootId: string) => {
+      spend(rootId, left(rootId));
+      expect((await ask(askBotAndWait)).limit).toBeDefined();
       turnRegistry.settle(turnRegistry.current(from.threadId)!.turnId);
     };
     const asked = human();
-    await spendTurn();
+    expect(left(asked)).toBe(24);
+    await spendTurn(asked);
     const fired: string[] = [];
+    const fresh: number[] = [];
     for (let index = 0; index < 10; index++) {
       replyRow(`task-${index}`, asked);
       store.appendMessage(from.threadId, { role: "bot", kind: "note", text: `[pane worker01] DONE: ${index}` });
       expect(admitPaneWake(store, from.id, from.threadId)).toEqual({ rootId: null, reservation: null });
       fired.push(roots.rootForStart(from.threadId, paneWakeStart(store.activePath(from.threadId)))!);
       startTurn(`note-${index}`, fired[index]!);
-      await spendTurn();
+      fresh.push(left(fired[index]!));
+      await spendTurn(fired[index]!);
     }
     expect(new Set(fired.slice(0, 6)).size).toBe(6);
     expect(fired.slice(6)).toEqual(Array(4).fill(fired[5]));
-    expect(askBotAndWait).toHaveBeenCalledTimes(24 + 24 * 6);
+    expect(fresh).toEqual([...Array(6).fill(24), ...Array(4).fill(0)]);
+    expect(askBotAndWait).not.toHaveBeenCalled();
     expect(lines(from.threadId)).toHaveLength(1);
   });
 
