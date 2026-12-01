@@ -1,0 +1,125 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { StoreProvider, type Bot } from "@/state/store";
+
+import { Composer } from "./Composer";
+
+const shrink = vi.hoisted(() => ({ done: (_path: string) => {} }));
+vi.mock("@/lib/shrink-image", () => ({
+  shrunkPicture: () => new Promise<string>((resolve) => (shrink.done = resolve)),
+}));
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+class FakeEventSource {
+  static last: FakeEventSource | null = null;
+  onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
+  close = vi.fn();
+  constructor() {
+    FakeEventSource.last = this;
+  }
+}
+
+const bot: Bot = {
+  id: "bot-1", threadId: "thread-1", name: "Scout", title: "", description: "",
+  notifications: false, color: "blue", unread: false, messages: [], busy: false, activity: "idle",
+  modelSelection: { instanceId: "inst", model: "m" },
+};
+
+let unmount: (() => Promise<void>) | null = null;
+
+afterEach(async () => {
+  await unmount?.();
+  unmount = null;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+async function mount() {
+  const sent: string[] = [];
+  const uploads: string[] = [];
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const path = String(url);
+    if (path === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [], computerControl: {} });
+    if (path === "/api/attachments") {
+      const name = decodeURIComponent(new Headers(init?.headers).get("x-attachment-name") ?? "");
+      uploads.push(name);
+      return Response.json({ path: `C:\\att\\${name}`, name, mime: "text/plain", bytes: 1 });
+    }
+    if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", capabilities: { images: true } }] });
+    if (init?.method === "POST" && path.endsWith("/messages")) {
+      sent.push(JSON.parse(String(init.body)).text);
+      return Response.json({ ok: true, threadId: bot.threadId }, { status: 202 });
+    }
+    return Response.json({ error: "not in this test" }, { status: 404 });
+  }));
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(StoreProvider, null, createElement(Composer, { bot }))));
+  unmount = async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  };
+  await act(async () => {
+    FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
+  });
+  const box = host.querySelector("textarea")!;
+  return {
+    pick: (picked: File) =>
+      act(async () => {
+        const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+        Object.defineProperty(input, "files", { value: [picked], configurable: true });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      }),
+    drop: (picked: File) =>
+      act(async () => {
+        const event = new Event("drop", { cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [picked] } });
+        window.dispatchEvent(event);
+      }),
+    sent,
+    uploads,
+    host,
+    box,
+    type: (value: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      }),
+    paste: (text: string, selection: [number, number]) =>
+      act(async () => {
+        box.setSelectionRange(selection[0], selection[1]);
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { files: [], getData: () => text } });
+        box.dispatchEvent(event);
+      }),
+    display: () =>
+      act(async () => host.querySelector('[aria-label="Display pasted text in chat box"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }))),
+    send: () =>
+      act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }))),
+  };
+}
+
+describe("a picture still being prepared", () => {
+  it.each(["pick", "drop"] as const)("holds Send until its chip is in the box: %s", async (intake) => {
+    vi.stubGlobal("ogb", { getPathForFile: () => "C:\\pics\\big.png" });
+    const ui = await mount();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/instances", expect.anything()));
+    await ui.type("describe this");
+    await ui[intake](new File([new Uint8Array(6 * 1024 * 1024)], "big.png", { type: "image/png" }));
+    await ui.send();
+    expect(ui.sent).toEqual([]);
+    expect(ui.box.value).toBe("describe this");
+    await act(async () => shrink.done("C:\\att\\small.png"));
+    await ui.send();
+    await vi.waitFor(() => expect(ui.sent).toEqual([expect.stringContaining('describe this\n\n<attached-image path="C:\\att\\small.png" />')]));
+    expect(ui.sent[0]).toContain('name="big.png"');
+  });
+});
