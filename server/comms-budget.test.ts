@@ -507,9 +507,9 @@ describe("bot ids through the ask routes", () => {
 
   it.each(routes)("%s reaches a bot by a unique 8 character id prefix", async (method) => {
     human();
-    target.id = "035e37b1-1111";
+    target.id = "abcd1234-1111";
     const askBotAndWait = completingAsk();
-    const result = await call(method, askBotAndWait, { toBotId: "035e37b1" });
+    const result = await call(method, askBotAndWait, { toBotId: "abcd1234" });
     expect(result.error).toBeUndefined();
     if (method === "askBot") expect(askBotAndWait.mock.calls[0]?.[0]).toBe(target.id);
     else expect(pendingDelegationInfo(result.taskId!)?.toBotId).toBe(target.id);
@@ -517,24 +517,34 @@ describe("bot ids through the ask routes", () => {
 
   it.each(routes)("%s names the matches of an ambiguous prefix", async (method) => {
     human();
-    target.id = "035e37b1-1111";
+    target.id = "abcd1234-1111";
     store.patchBot(target.id, { name: "Scout" });
     const other = store.createBot();
-    other.id = "035e37b1-2222";
+    other.id = "abcd1234-2222";
     store.patchBot(other.id, { name: "Writer" });
+    const hidden = store.createBot();
+    hidden.id = "abcd1234-3333";
+    store.patchBot(hidden.id, { name: "Ghost", hidden: true });
     const askBotAndWait = completingAsk();
-    const { error } = await call(method, askBotAndWait, { toBotId: "035e37b1" });
+    const { error } = await call(method, askBotAndWait, { toBotId: "abcd1234" });
     expect(error).toContain("@Scout");
     expect(error).toContain("@Writer");
+    expect(error).not.toContain("Ghost");
     expect(error).toContain("use the full id from list_bots");
     expect(askBotAndWait).not.toHaveBeenCalled();
   });
 
   it.each(routes)("%s points a short, unmatched or hidden prefix at list_bots", async (method) => {
     human();
-    target.id = "035e37b1-1111";
+    target.id = "abcd1234-1111";
     for (const toBotId of ["035e37b", "ffffffff"]) expect((await call(method, completingAsk(), { toBotId })).error).toBe(UNKNOWN);
     store.patchBot(target.id, { hidden: true });
-    expect((await call(method, completingAsk(), { toBotId: "035e37b1" })).error).toBe(UNKNOWN);
+    expect((await call(method, completingAsk(), { toBotId: "abcd1234" })).error).toBe(UNKNOWN);
+  });
+
+  it.each(routes)("%s does not reach the sender by its own id prefix", async (method) => {
+    from.id = "feedc0de-1111";
+    human();
+    expect((await call(method, completingAsk(), { toBotId: "feedc0de" })).error).toBe(UNKNOWN);
   });
 });
