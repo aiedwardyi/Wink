@@ -282,16 +282,24 @@ function readOrEmpty(path = aboutYouFile()): string {
   }
 }
 
-// a fact two sources gave is saved once per source, so the prompt and lookup take its first line only;
-// headings and hand-added rows pass as written and never claim a fact's key
+// a fact two sources gave is saved once per source, so the prompt and lookup take its first line,
+// dated by its newest copy so lookup's newest-wins still sees it; headings and hand-added rows pass as written
 const onceEach = (raw: string) => {
+  const lines = savedLines(raw);
+  const keyed = (line: string) => (TAG.test(line) && !line.trimStart().startsWith("#") ? keyOf(clean(line)) : "");
+  const newest = new Map<string, string>();
+  for (const line of lines) {
+    const key = keyed(line);
+    const date = TAG.exec(line)?.[2] ?? "";
+    if (key && date > (newest.get(key) ?? "")) newest.set(key, date);
+  }
   const seen = new Set<string>();
-  return savedLines(raw).filter((line) => {
-    if (!TAG.test(line) || line.trimStart().startsWith("#")) return true;
-    const key = keyOf(clean(line));
-    if (seen.has(key)) return false;
+  return lines.flatMap((line) => {
+    const key = keyed(line);
+    if (!key) return [line];
+    if (seen.has(key)) return [];
     seen.add(key);
-    return true;
+    return [line.replace(TAG, (_, source: string) => ` (from ${source}, ${newest.get(key)})`)];
   }).join("\n");
 };
 

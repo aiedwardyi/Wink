@@ -212,6 +212,21 @@ describe("About You dedupe", () => {
     await lookup.refresh("unflagged-bot");
     expect(lookup.take("unflagged-bot", "t1", "s1", "Moonbrew Daejeon").join("\n")).toContain(`${tea} (from Claude`);
   });
+
+  it("dates a fact two sources gave by its newest copy, so an older value never wins recall", async () => {
+    addToAboutYou(`${Array.from({ length: 200 }, (_, i) => `- Filler row ${i + 1}`).join("\n")}\nSource: Gemini`, "2026-11-22");
+    addToAboutYou("- Favorite tea shop: Moonbrew in Daejeon\nSource: Claude", "2026-11-30");
+    addToAboutYou("- Favorite tea shop: Pinecup in Busan\nSource: Claude", "2026-12-01");
+    addToAboutYou("- Favorite tea shop: Moonbrew in Daejeon\nSource: ChatGPT", "2026-12-02");
+    expect(aboutYouPastTheCut().split("\n")).toEqual([
+      "- Favorite tea shop: Moonbrew in Daejeon (from Claude, 2026-12-02)",
+      "- Favorite tea shop: Pinecup in Busan (from Claude, 2026-12-01)",
+    ]);
+    const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => undefined });
+    await lookup.refresh("unflagged-bot");
+    expect(lookup.take("unflagged-bot", "t1", "s1", "Moonbrew Daejeon").join("\n")).toContain("Moonbrew in Daejeon");
+    expect(lookup.take("unflagged-bot", "t2", "s1", "Pinecup Busan").join("\n")).not.toContain("Pinecup");
+  });
 });
 
 describe("every bot reads About You", () => {
