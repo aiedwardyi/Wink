@@ -282,10 +282,12 @@ function readOrEmpty(path = aboutYouFile()): string {
   }
 }
 
-// a fact two sources gave is saved once per source, so the prompt and lookup take its first line only
+// a fact two sources gave is saved once per source, so the prompt and lookup take its first line only;
+// headings and hand-added rows pass as written and never claim a fact's key
 const onceEach = (raw: string) => {
   const seen = new Set<string>();
   return savedLines(raw).filter((line) => {
+    if (!TAG.test(line) || line.trimStart().startsWith("#")) return true;
     const key = keyOf(clean(line));
     if (seen.has(key)) return false;
     seen.add(key);

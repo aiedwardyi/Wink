@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { aboutYouFacts, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, factsOf, removeAboutYouSource } from "./about-you.ts";
+import { aboutYouFacts, aboutYouPastTheCut, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, factsOf, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { buildBrief } from "./live-call.ts";
 import { createMemoryLookup } from "./memory-lookup.ts";
@@ -178,7 +178,7 @@ describe("About You dedupe", () => {
     mkdirSync(join(DATA_DIR, "about-you"), { recursive: true });
     writeFileSync(file, "- I live in Seoul\n");
     expect(addToAboutYou("- I live in Seoul\n- I cycle to work\nSource: ChatGPT", "2026-12-02")).toMatchObject({ added: 2 });
-    expect(aboutYouFacts()).toBe("- I live in Seoul\n- I cycle to work (noted 2026-12-02)");
+    expect(aboutYouFacts()).toBe("- I live in Seoul\n- I live in Seoul (noted 2026-12-02)\n- I cycle to work (noted 2026-12-02)");
     removeAboutYouSource("ChatGPT");
     expect(aboutYouSources()).toEqual([{ source: "", facts: ["I live in Seoul"] }]);
   });
@@ -198,6 +198,19 @@ describe("About You dedupe", () => {
     expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ['My exact sample label is "CO".'], date: "2026-12-02" }]);
     expect(aboutYouPrompt()).toContain('"CO"');
     expect(aboutYouPrompt()).not.toContain('"Co"');
+  });
+
+  it("never lets a heading or hand-added row hide a fact or move the cut", async () => {
+    const filler = Array.from({ length: 196 }, (_, i) => `- Filler row ${i + 1} (from Gemini, 2026-11-22)`);
+    const tea = "The user's favorite tea shop is Moonbrew in Daejeon.";
+    const lines = ["## Notes", "## Notes", "- Co", "- CO", ...filler, `# ${tea}`, `- ${tea} (from Claude, 2026-11-22)`];
+    mkdirSync(join(DATA_DIR, "about-you"), { recursive: true });
+    writeFileSync(file, `${lines.join("\n")}\n`);
+    expect(aboutYouFacts().split("\n")).toEqual(["- Notes", "- Notes", "- Co", "- CO", ...filler.map((line) => line.replace("(from Gemini,", "(noted"))]);
+    expect(aboutYouPastTheCut()).toBe(lines.slice(200).join("\n"));
+    const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => undefined });
+    await lookup.refresh("unflagged-bot");
+    expect(lookup.take("unflagged-bot", "t1", "s1", "Moonbrew Daejeon").join("\n")).toContain(`${tea} (from Claude`);
   });
 });
 
