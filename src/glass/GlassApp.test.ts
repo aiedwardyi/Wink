@@ -333,7 +333,7 @@ describe("glasses question card", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
       calls.push({ url: String(url), method: init.method ?? "GET" });
       if (init.method === "POST" || init.method === "PATCH") sent.push({ url: String(url), body: String(init.body) });
-      return new Response("{}", { status: 404 });
+      return init.method === "POST" ? new Response("{}", { status: 202 }) : new Response("{}", { status: 404 });
     }));
   };
   const card = () => ({
@@ -372,9 +372,9 @@ describe("glasses question card", () => {
     await press("Enter");
     expect(document.querySelector(".glass-ask")).toBeNull();
     expect(focused()).toBe("speak");
-    await vi.waitFor(() => expect(sent.map((call) => call.url)).toEqual(["/api/bots/atlas/cards/ask", "/api/bots/atlas/messages"]));
-    expect(JSON.parse(sent[0]!.body)).toEqual({ answered: "Staging" });
-    expect(JSON.parse(sent[1]!.body)).toMatchObject({ text: "Staging", threadId: "thread-atlas", cardId: "ask" });
+    await vi.waitFor(() => expect(sent.map((call) => call.url)).toEqual(["/api/bots/atlas/messages"]));
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]!.body)).toMatchObject({ text: "Staging", threadId: "thread-atlas", cardId: "ask", answered: "Staging" });
   });
 
   it("a long question scrolls before its choices", async () => {
