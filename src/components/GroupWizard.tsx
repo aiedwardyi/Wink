@@ -106,11 +106,16 @@ export function GroupWizard({
   const saving = rows.some((row) => row.saving);
   const createGroup = async () => {
     if (creating || saving) return;
+    const picks = rows.map((row, rowIndex) => (row.name.trim() ? rowPick(row, state.instances, preferKindsAt(addedNew + rowIndex)) : undefined));
+    if (picks.includes(null)) {
+      setCreateError(t("groupWizard.noEngine"));
+      return;
+    }
     setCreating(true);
     setCreateError(null);
     // A typed bot that was never confirmed joins as if Add bot was pressed.
     const added = await Promise.all(rows.map((row, rowIndex) => {
-      const pick = row.name.trim() ? rowPick(row, state.instances, preferKindsAt(addedNew + rowIndex)) : null;
+      const pick = picks[rowIndex];
       return pick ? addBot(row, pick) : undefined;
     }));
     if (closed.current) return;
