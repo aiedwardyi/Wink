@@ -3,6 +3,7 @@ import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { persistPreference, I18nProvider } from "@/lib/i18n";
+import { MOTION_LARGE_MS } from "@/lib/motion";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { InstanceInfo } from "@/state/store";
 import { Onboarding } from "./Onboarding";
@@ -677,7 +678,7 @@ describe("first engine connection", () => {
 describe("install tiles", () => {
   const tiles = () => host.querySelector("[data-install-tiles]");
   const loaded = () => act(async () => { await vi.dynamicImportSettled(); });
-  const fadeOut = () => act(() => { tiles()?.dispatchEvent(new Event("animationend", { bubbles: true })); });
+  const fadeOut = () => advance(MOTION_LARGE_MS);
 
   it("shows the tiles on first run while Claude installs and drops them once it is installed", async () => {
     await connect();
@@ -698,7 +699,7 @@ describe("install tiles", () => {
     await loaded();
     instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
     await advance(5000);
-    expect(tiles()?.hasAttribute("data-closing")).toBe(true);
+    expect(tiles()?.closest("[data-fold]")?.getAttribute("data-fold")).toBe("closing");
     await fadeOut();
     expect(tiles()).toBeNull();
   });
@@ -738,39 +739,18 @@ describe("install tiles", () => {
     expect(tiles()).toBeNull();
   });
 
-  it("keeps the engine rows above the tiles, so installing one from the others list moves nothing it sits on", async () => {
+  it.each(["claude", "codex"])("opens the tiles right under the installing %s row, inside the card", async (id) => {
     await connect();
-    await press(host.querySelector('[data-engine-connect="codex"]')!);
+    await press(host.querySelector(`[data-engine-connect="${id}"]`)!);
     await loaded();
     const section = tiles()!;
+    const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
     expect(section).not.toBeNull();
-    const follows = (node: Element) => Boolean(node.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING);
-    const rows = [...host.querySelectorAll("[data-engine-connect]")];
-    expect(rows).toHaveLength(5);
-    expect(rows.every(follows)).toBe(true);
-    expect(follows(host.querySelector("[data-engine-connect-commands]") ?? rows[4])).toBe(true);
-  });
-
-  it("puts the tiles in a card beside the connect card on a wide window, leaving the card as it was", async () => {
-    vi.spyOn(window, "matchMedia").mockImplementation(
-      (query: string) => ({ matches: query.includes("min-width: 1240px"), media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
-    );
-    await connect();
-    const dialog = host.querySelector("[role=dialog]")!;
-    const blocks = () => dialog.querySelector("[data-engine-connect-panel] > div")!.children.length;
-    const before = blocks();
-    await press(host.querySelector('[data-engine-connect="codex"]')!);
-    await loaded();
-    const section = tiles()!;
-    expect(section).not.toBeNull();
-    expect(dialog.contains(section)).toBe(false);
-    expect(section.parentElement?.classList.contains("install-tiles-aside")).toBe(true);
-    expect(section.parentElement?.previousElementSibling).toBe(dialog);
-    // The card and the panel move as one group, so the pair is centered, not just the card.
-    expect(dialog.parentElement?.classList.contains("install-tiles-group")).toBe(true);
-    expect(section.parentElement?.classList.contains("w-full")).toBe(true);
-    expect(dialog.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
-    expect(blocks()).toBe(before);
+    expect(row.contains(section)).toBe(true);
+    expect(row.querySelector("[role=status]")!.nextElementSibling).toBe(section.closest("[data-fold]"));
+    expect(host.querySelector("[role=dialog]")!.contains(section)).toBe(true);
+    expect(host.querySelectorAll("[data-install-tiles]")).toHaveLength(1);
+    expect(section.closest("[data-fold]")?.getAttribute("data-fold-soft")).toBe("true");
   });
 
   it("never shows the tiles on the no-engines screen", async () => {

@@ -19,7 +19,6 @@ function engineReady(instance: InstanceInfo): boolean {
 export function Onboarding({ onDone }: { onDone: () => void }) {
   const { t } = useI18n();
   const [step, setStep] = useState(0);
-  const [tilesHost, setTilesHost] = useState<HTMLElement | null>(null);
   const [connectSession, setConnectSession] = useState(false);
   const [instances, setInstances] = useState<InstanceInfo[] | null>(null);
   const [instancesError, setInstancesError] = useState<string | null>(null);
@@ -139,14 +138,15 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   return (
     // The connect step hangs from the top so the tiles that appear below its rows never move them.
     <div className={`fixed inset-0 z-50 flex justify-center bg-app/95 p-6 backdrop-blur-xl ${step === 1 ? "items-start pt-[8vh]" : "items-center"}`}>
-      <div className={`install-tiles-group relative flex max-h-full w-full flex-col ${step === 1 ? "max-w-[460px]" : "max-w-[560px]"}`}>
       <div
         ref={dialogRef}
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
         aria-labelledby="onboarding-title"
-        className="flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/60"
+        className={`flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/60 ${
+          step === 1 ? "max-w-[460px]" : "max-w-[560px]"
+        }`}
       >
         {signedOut ? (
           <div className="flex flex-col items-center px-8 py-9">
@@ -204,7 +204,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">{emptyConnect ? t("noEngines.body") : t("onboarding.enginesFound")}</p>
             </div>
             {emptyConnect && instances ? <div className="mt-5 flex min-h-0 flex-col">
-              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles tilesHost={tilesHost} footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />
+              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />
             </div> : <>
             <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 [scrollbar-width:thin]">
               {instancesError ? (
@@ -217,7 +217,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
                 </div>
               ) : (
                 <>
-                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles tilesHost={tilesHost}
+                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles
                     footer={{ back: () => setStep(0), open: finish, label: "onboarding.continue", skip: hasReadyEngine ? undefined : onDone }} />
                   <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>
                 </>
@@ -230,8 +230,6 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             </>}
           </div>
         )}
-      </div>
-      {step === 1 && <div ref={setTilesHost} className="install-tiles-aside absolute inset-y-0 left-[calc(100%+1.5rem)] w-full" />}
       </div>
     </div>
   );

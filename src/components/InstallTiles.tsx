@@ -17,7 +17,7 @@ export const INSTALL_TILES: { title: MessageKey; clip: string; lightClip: string
   { title: "engineConnect.tileCode", clip: codeClip, lightClip: codeLightClip },
 ];
 
-export default function InstallTiles({ closing = false, onShown, onClosed }: { closing?: boolean; onShown?: () => void; onClosed?: () => void }) {
+export default function InstallTiles() {
   const { t } = useI18n();
   const light = LIGHT_SKIN_IDS.has(useSkin());
   const frame = useRef<HTMLDivElement>(null);
@@ -25,7 +25,7 @@ export default function InstallTiles({ closing = false, onShown, onClosed }: { c
   const still = reducedMotion();
   const [shown, setShown] = useState(0);
   const videos = useRef<(HTMLVideoElement | null)[]>([]);
-  useEffect(() => { onShown?.(); }, []);  useEffect(() => {
+  useEffect(() => {
     videos.current.forEach((video, index) => {
       if (!video) return;
       if (index !== shown) {
@@ -37,8 +37,7 @@ export default function InstallTiles({ closing = false, onShown, onClosed }: { c
     });
   }, [shown, seen, light]);
   return (
-    <section data-install-tiles className="whats-new install-tiles animate-fade-in" data-closing={closing || undefined}
-      onAnimationEnd={(event) => { if (closing && event.target === event.currentTarget) onClosed?.(); }}>
+    <section data-install-tiles className="whats-new install-tiles">
       <div className="whats-new-head">
         <h2>{t("engineConnect.tilesLabel")}</h2>
       </div>
