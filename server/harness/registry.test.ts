@@ -547,9 +547,9 @@ describe("ProviderRegistry", () => {
   });
 
   it.each([
-    ["claudeAgent", ["auth", "login"], ["auth", "login", "--claudeai"], "BROWSER", "true"],
-    ["antigravityAgent", ["login"], ["login", "--paste"], "SSH_CONNECTION", "127.0.0.1 50000 127.0.0.1 22"],
-  ])("signs %s in from a phone with a paste prompt and no PC browser, desktop unchanged", async (kind, args, deviceArgs, key, value) => {
+    ["claudeAgent", ["auth", "login"], ["auth", "login", "--claudeai"], "BROWSER", "true", true],
+    ["antigravityAgent", ["login"], ["login", "--paste"], "SSH_CONNECTION", "127.0.0.1 50000 127.0.0.1 22", false],
+  ])("signs %s in from a phone with a paste prompt and no PC browser, and on the PC as its CLI allows", async (kind, args, deviceArgs, key, value, desktopPaste) => {
     const driver = BUILT_IN_DRIVERS.find((entry) => entry.driverKind === kind)!;
     const registry = new ProviderRegistry([{ ...makeFakeDriver({ kind }).driver, install: driver.install, defaultConfig: () => ({ cli: "fake-cli" }) }]);
     await registry.load({ engine: { driver: kind } });
@@ -557,7 +557,7 @@ describe("ProviderRegistry", () => {
     await registry.startSignIn("engine", false, "pc:");
     await registry.startSignIn("engine", true, "pc:");
     const [desktop, phone] = start.mock.calls;
-    expect([desktop[2], desktop[3]?.[key] === value, desktop[5]?.paste]).toEqual([args, false, false]);
+    expect([desktop[2], desktop[3]?.[key] === value, desktop[5]?.paste]).toEqual([args, false, desktopPaste]);
     expect([phone[2], phone[3]?.[key], phone[5]?.paste]).toEqual([deviceArgs, value, true]);
     await registry.disposeAll();
   });

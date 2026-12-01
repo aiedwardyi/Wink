@@ -6,7 +6,7 @@ import { baseInstances } from "@/lib/cross-model-picker";
 import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, installCommandFor, needsCli, needsSignIn, openEngineInstallOrCopy } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -35,7 +35,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
   const engines = firstLaunchConnectInstances(baseInstances(instances)).map((instance) => instance.pickerSnapshot
-    ? { ...instance, snapshot: { ...instance.snapshot, authenticated: instance.pickerSnapshot.state === "available" && instance.pickerSnapshot.authenticated !== false } }
+    ? { ...instance, snapshot: { ...instance.snapshot, authenticated: engineReady({ ...instance, snapshot: instance.pickerSnapshot }) } }
     : instance).sort((a, b) => ORDER.indexOf(a.driverKind) - ORDER.indexOf(b.driverKind));
   const hasInstalled = engines.some((instance) => instance.snapshot.state === "available");
   const primary = engines.filter((instance) => hasInstalled ? instance.snapshot.state === "available" : instance.driverKind === "claudeAgent");
@@ -44,7 +44,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const missing = engines.filter(needsCli);
   // Account copies are hidden here, so a base row signs in its Main account.
   const signInAs = (instance: InstanceInfo) => {
-    const main = needsSignIn(instance) ? usageAccount(instances, instance.instanceId) : undefined;
+    const main = !engineReady(instance) ? usageAccount(instances, instance.instanceId) : undefined;
     return main && main.instanceId !== instance.instanceId
       ? { ...instance, instanceId: main.instanceId, loginState: main.loginState, loginOpensBrowser: main.loginOpensBrowser, loginError: main.loginError } : instance;
   };
@@ -78,7 +78,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
 
   const row = (instance: InstanceInfo, recommended = false) => {
     const installed = instance.snapshot.state === "available";
-    const ready = installed && instance.snapshot.authenticated !== false;
+    const ready = engineReady(instance);
     const checking = engineChecking(instance);
     const featured = recommended && !ready && !checking;
     const attempt = attempts[instance.instanceId];
