@@ -6,7 +6,7 @@ import { Fold } from "./Fold";
 import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch } from "react";
 import {
   AlertTriangle,
   Check,
@@ -40,7 +40,7 @@ import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
 import { TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
-import { isTerminalSkin, isTerminalToolSkin, LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
+import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { usePhoneHeaderNameFloor } from "@/lib/use-phone-header-name";
@@ -74,7 +74,7 @@ import { SecretRequestCard } from "./SecretRequestCard";
 import { paneWorkers, ShowPaneButton } from "./ShowPaneButton";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
-import { KEEP_GOING_ON_ACCENT, KeepGoingApexFlourish, KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
+import { KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
 import { useBotModel } from "./BotModelLine";
 import { ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
@@ -1623,9 +1623,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
   const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
   const keepGoingAccent = useBotModel(bot)?.accent;
-  const keepGoingOn = keepGoing === "on";
-  const keepGoingStyle: (CSSProperties & { "--kg-accent": string }) | undefined =
-    keepGoingOn ? { "--kg-accent": KEEP_GOING_ON_ACCENT } : undefined;
 
   return (
     <MediaViewerProvider threadId={bot.threadId} messages={shown}>
@@ -1698,22 +1695,18 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             <button
               type="button"
               data-chat-keep-going={keepGoing}
-              data-light={(keepGoingOn && LIGHT_SKIN_IDS.has(skin)) || undefined}
               onClick={() => dispatch({ type: "toggleSettings", open: true, keepGoing: true })}
               aria-label={keepGoingLabel}
               title={keepGoingLabel}
-              className={cn("relative shrink-0 p-2", keepGoingOn ? "kgm-header-apex" : "rounded-md hover:bg-control")}
-              style={keepGoingStyle}
+              className="shrink-0 rounded-md p-2 hover:bg-control"
             >
-              {keepGoingOn && keepGoingIgnite.burstKey > 0 && (
-                <KeepGoingApexFlourish key={keepGoingIgnite.burstKey} onDone={keepGoingIgnite.clearBurst} />
-              )}
               <KeepGoingMark
                 state={keepGoing}
                 size={14}
                 accent={keepGoingAccent}
                 surface="header"
                 burstKey={keepGoingIgnite.burstKey}
+                onBurstDone={keepGoingIgnite.clearBurst}
               />
             </button>
           )}
