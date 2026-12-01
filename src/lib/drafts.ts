@@ -9,12 +9,13 @@ const ATTACHMENTS_KEY = "omb-draft-attachments";
 const SEND_IDS_KEY = "omb-draft-send-ids";
 const ROOM_HOLDS_KEY = "omb-room-holds";
 const FAILED_SENDS_KEY = "omb-failed-sends";
+const REPLY_DRAFTS_KEY = "omb-reply-drafts";
 // A task can be unmounted and mounted again while its POST is still in
 // flight. Keep the edit generation outside React so a late failure from the
 // old component cannot overwrite a newer draft created by the new one.
 const draftRevisions = new Map<string, number>();
-// Reply targets already live in each transcript. Keep only their id in memory
-// so task navigation and a rejected send can resolve the original message
+// Reply targets already live in each transcript. Keep only their id, so
+// navigation, a rejected send and a restart resolve the original message
 // without duplicating message contents in storage.
 const replyDrafts = new Map<string, string>();
 // A failed send's restore can come from a view that unmounted; the open one hears it here.
@@ -189,16 +190,35 @@ export function setRoomHolds(store: Store, id: string, holds: readonly Persisted
   }
 }
 
+function storeReplyDraft(threadId: string, messageId: string | undefined): void {
+  const store = getStore();
+  const ids = read(store, REPLY_DRAFTS_KEY);
+  if (messageId) ids[threadId] = messageId;
+  else delete ids[threadId];
+  try {
+    store?.setItem(REPLY_DRAFTS_KEY, JSON.stringify(ids));
+  } catch {
+    /* best-effort persistence; the in-memory target still holds this session */
+  }
+}
+
 export function rememberReplyDraft(threadId: string, messageId: string): void {
   replyDrafts.set(threadId, messageId);
+  storeReplyDraft(threadId, messageId);
 }
 
 export function replyDraft(threadId: string): string | undefined {
-  return replyDrafts.get(threadId);
+  const memory = replyDrafts.get(threadId);
+  if (memory) return memory;
+  const stored = read(getStore(), REPLY_DRAFTS_KEY)[threadId];
+  if (typeof stored !== "string") return undefined;
+  replyDrafts.set(threadId, stored);
+  return stored;
 }
 
 export function clearReplyDraft(threadId: string): void {
   replyDrafts.delete(threadId);
+  storeReplyDraft(threadId, undefined);
 }
 
 /** Puts a sent reply's target back unless another one was picked since. */

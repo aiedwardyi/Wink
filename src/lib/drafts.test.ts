@@ -24,6 +24,15 @@ const sent = (drafts: Awaited<ReturnType<typeof page>>, over = {}) => ({
   ...over,
 });
 
+it("keeps a reply target across a reload until it is sent or cleared", async () => {
+  const before = await page();
+  before.selectReplyDraft("bot:b1:t1", "t1", "m7");
+  const after = await page();
+  expect(after.replyDraft("t1")).toBe("m7");
+  after.clearReplyDraft("t1");
+  expect((await page()).replyDraft("t1")).toBeUndefined();
+});
+
 it("brings a failed send back after a reload with its sendId", async () => {
   const before = await page();
   expect(before.recoverFailedComposerSend(sent(before))).toBe("outbox");
