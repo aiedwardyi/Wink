@@ -8,7 +8,7 @@ import { useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { hapticTick } from "@/lib/phone-swipe";
 import { nextRename } from "@/lib/rename";
-import { nextBulletin } from "@/lib/room-bulletin";
+import { BULLETIN_LIMIT, heldBulletin, holdBulletin, nextBulletin } from "@/lib/room-bulletin";
 import { useRoomDetailsTarget, type RoomDetailsSection } from "@/lib/room-details";
 import { isTeamRoom, joinedRoomBase, joinedSelection, roomPeople, roomPictureUrl, roomTeamBots, type TeamRoom } from "@/lib/team-rooms";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -116,12 +116,13 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
   const { t } = useI18n();
   const { dispatch } = useStore();
   const [name, setName] = useState<string | null>(null);
-  const [bulletin, setBulletin] = useState(group.bulletin);
+  const shownBulletin = () => heldBulletin(group.id, group.bulletin) ?? group.bulletin;
+  const [bulletin, setBulletin] = useState(shownBulletin);
   const editing = useRef(false);
   const unsaved = useRef<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // an open draft outranks an incoming patch: resyncing under the cursor loses the edit
-  useEffect(() => void (!editing.current && setBulletin(group.bulletin)), [group.bulletin]);
+  useEffect(() => void (!editing.current && setBulletin(shownBulletin())), [group.bulletin]);
   // a close can unmount without a blur, so the last keystrokes go out here
   useEffect(() => () => saveBulletin(), []);
   const saveName = () => {
@@ -131,19 +132,23 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
   };
   const saveBulletin = () => {
     clearTimeout(timer.current);
-    if (unsaved.current !== null) dispatch({ type: "patchGroup", groupId: group.id, patch: { bulletin: unsaved.current } });
+    const draft = unsaved.current;
     unsaved.current = null;
+    if (draft === null) return;
+    holdBulletin(group.id, draft);
+    if (draft.length <= BULLETIN_LIMIT) dispatch({ type: "patchGroup", groupId: group.id, patch: { bulletin: draft } });
   };
   const editBulletin = (text: string) => {
     setBulletin(text);
     unsaved.current = nextBulletin(group.bulletin, text);
+    if (unsaved.current === null) holdBulletin(group.id, null);
     clearTimeout(timer.current);
     if (unsaved.current !== null) timer.current = setTimeout(saveBulletin, 400);
   };
   const leaveBulletin = () => {
     editing.current = false;
     if (unsaved.current !== null) saveBulletin();
-    else setBulletin(group.bulletin);
+    else setBulletin(shownBulletin());
   };
   return (
     <>
@@ -194,6 +199,7 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
             onChange={(event) => editBulletin(event.target.value)}
             onBlur={leaveBulletin}
           />
+          {bulletin.length > BULLETIN_LIMIT && <div className="mt-1.5 text-[12px] text-danger">{t("room.bulletinTooLong")}</div>}
         </div>
         {!group.dm && group.memberIds.length > 0 && <RoomFolderRow group={group} />}
         <AlertsRow chat={group.id} />
