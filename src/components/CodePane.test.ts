@@ -222,6 +222,19 @@ it("mounts only the rows in view when a filter matches a huge tree", async () =>
   expect(rows()).not.toContain("src");
 });
 
+it("says a long diff was cut off and reads the next lines on Show more", async () => {
+  const long = { lines: Array.from({ length: 500 }, (_, i) => ({ kind: "add", text: `row ${i}`, line: i + 1 })), capped: true };
+  vi.mocked(fetch).mockImplementation(async (url: string | URL | Request) => String(url).includes("/file?") ? Response.json(String(url).includes("lines=1000") ? { ...long, lines: [...long.lines, { kind: "add", text: "row 500", line: 501 }], capped: false } : long) : Response.json(null));
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...workers[0], files: [{ path: "long.ts", added: 600, removed: 0 }] }]);
+  const gap = () => host.querySelector(".code-diff > .map-gap:last-child");
+  expect(gap()?.textContent).toBe("Diff cut off here" + "Show more");
+  await click(named(".code-diff button", "Show more"));
+  expect(asked()).toContain("/api/bots/bot/map/file?worker=a&path=long.ts&lines=1000");
+  expect(host.querySelector(".code-diff")?.textContent).toContain("row 500");
+  expect(host.querySelector(".code-diff")?.textContent).not.toContain("Diff cut off here");
+});
+
 it("labels a deleted file, with nothing to open", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MapSnapshot } from "../shared/map-pane.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
-import { mapFileDiff, mapFiles as mapChanges, mapFork, mapGit, mapHead, mapDiffLines, mapRepoFiles, mapWalkFiles, MAP_LINE_LIMIT } from "./map-git.ts";
+import { mapCommitDiff, mapFileDiff, mapFiles as mapChanges, mapFork, mapGit, mapHead, mapDiffLines, mapRepoFiles, mapWalkFiles, MAP_LINE_LIMIT } from "./map-git.ts";
 import { createMapPane, type MapPaneRecord } from "./map-pane.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { watchMapPanes } from "./map-events.ts";
@@ -233,6 +233,21 @@ it("says a folder without Git was listed only in part", async () => {
   expect(listed.paths).toHaveLength(5_000);
   expect(listed.partial).toBe(true);
 }, 60_000);
+
+it("reads further into a cut-off diff when asked for more lines", async () => {
+  const { root, git, base } = repo();
+  writeFileSync(join(root, "long.ts"), "line\n".repeat(1200));
+  const file = (await mapFiles(root, base)).find(each => each.path === "long.ts")!;
+  expect((await mapFileDiff(root, base, file)).lines).toHaveLength(MAP_LINE_LIMIT);
+  const more = await mapFileDiff(root, base, file, false, 1000);
+  expect([more.lines.length, more.capped]).toEqual([1000, true]);
+  expect((await mapFileDiff(root, base, file, false, 5000)).capped).toBe(false);
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "long");
+  const sha = git("rev-parse", "HEAD");
+  expect((await mapCommitDiff(root, sha, "long.ts")).lines).toHaveLength(MAP_LINE_LIMIT);
+  expect((await mapCommitDiff(root, sha, "long.ts", 1000)).lines).toHaveLength(1000);
+});
 
 it("shows the whole file when only its mode changed", async () => {
   const { root, git, base } = repo();

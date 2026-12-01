@@ -281,18 +281,19 @@ export function createMapPane(deps: MapPaneDeps) {
       catch { return json(res, 503, { error: "Could not read git" }); }
     }
     const sha = url.searchParams.get("sha");
+    const lines = Number(url.searchParams.get("lines")) || undefined;
     if (route === "commit" || sha !== null) {
       if (!record?.base || !/^[0-9a-f]{7,40}$/i.test(sha ?? "")) return json(res, 404, { error: "No such commit" });
       const inside = relative(record.root, resolve(record.root, path));
       if (route !== "commit" && (!path || inside.startsWith("..") || isAbsolute(inside))) return json(res, 403, { error: "File is outside the working folder" });
-      try { return json(res, 200, route === "commit" ? { files: await mapCommitFiles(record.root, sha!) } : await mapCommitDiff(record.root, sha!, path)); }
+      try { return json(res, 200, route === "commit" ? { files: await mapCommitFiles(record.root, sha!) } : await mapCommitDiff(record.root, sha!, path, lines)); }
       catch { return json(res, 503, { error: "Could not read git" }); }
     }
     const file = record?.worker.files.find(file => file.path === path);
     if (!record?.base || !file) return json(res, 404, { error: "No such changed file" });
     const inside = relative(record.root, resolve(record.root, path));
     if (inside.startsWith("..") || isAbsolute(inside)) return json(res, 403, { error: "File is outside the working folder" });
-    try { return json(res, 200, await mapFileDiff(record.root, record.fork ?? record.base, file, url.searchParams.get("whole") === "1")); }
+    try { return json(res, 200, await mapFileDiff(record.root, record.fork ?? record.base, file, url.searchParams.get("whole") === "1", lines)); }
     catch { return json(res, 503, { error: "Could not read the diff" }); }
   }
 

@@ -272,13 +272,15 @@ export async function mapCommitBlob(cwd: string, sha: string, path: string): Pro
   });
 }
 
-export async function mapCommitDiff(cwd: string, sha: string, path: string): Promise<MapDiff> {
+const lineLimit = (lines = MAP_LINE_LIMIT) => Math.min(WHOLE_LIMIT, Math.max(MAP_LINE_LIMIT, lines));
+
+export async function mapCommitDiff(cwd: string, sha: string, path: string, upTo?: number): Promise<MapDiff> {
   const patch = await mapGit(cwd, ["diff-tree", "-p", "--root", "--no-commit-id", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", sha, "--", path]);
-  return mapDiffLines(patch.split("\ndiff --git ", 1)[0]);
+  return mapDiffLines(patch.split("\ndiff --git ", 1)[0], undefined, lineLimit(upTo));
 }
 
-export async function mapFileDiff(cwd: string, base: string, file: MapFile, whole = false): Promise<MapDiff> {
-  const limit = whole ? WHOLE_LIMIT : MAP_LINE_LIMIT;
+export async function mapFileDiff(cwd: string, base: string, file: MapFile, whole = false, upTo?: number): Promise<MapDiff> {
+  const limit = whole ? WHOLE_LIMIT : lineLimit(upTo);
   if (file.binary) return { lines: [], binary: true };
   const tracked = (await mapGit(cwd, ["ls-files", "--error-unmatch", "--", file.path]).catch(() => "")).length > 0;
   // A removed tracked file is absent from the index after git rm.
