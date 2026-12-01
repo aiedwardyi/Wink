@@ -18,6 +18,8 @@ let newest: UsageOrderStatus | undefined;
 let legacyDone = false;
 /** The last save Wink did not take; the shown order went back to Wink's copy. */
 let failed: { key: string; order: string[] } | null = null;
+/** Each key's newest save: a failed one a newer save replaced has nothing to retry. */
+const latest = new Map<string, object>();
 /** Saves go one at a time, so Wink applies them in the order they were made. */
 let queue: Promise<unknown> = Promise.resolve();
 const watchers = new Set<() => void>();
@@ -106,9 +108,11 @@ export function receiveUsageOrder(status: UsageOrderStatus | undefined) {
 export function saveUsageOrder(key: string, order: string[]) {
   setFailed(null);
   show({ ...orders, [key]: order });
+  const attempt = {};
+  latest.set(key, attempt);
   void put({ key, order }).then((result) => {
     if (result.ok) { land(result.status); return; }
-    setFailed({ key, order });
+    if (latest.get(key) === attempt) setFailed({ key, order });
     if (!writes) show(newest?.orders ?? {});
   });
 }
@@ -125,6 +129,7 @@ export function resetUsageOrder() {
   newest = undefined;
   legacyDone = false;
   failed = null;
+  latest.clear();
   queue = Promise.resolve();
 }
 

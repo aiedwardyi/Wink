@@ -116,6 +116,20 @@ it("puts the rows back and offers Retry when a drag can't be saved", async () =>
   expect(desktop.host.textContent).not.toContain("Couldn't save the order.");
 });
 
+it("drops a failed save once a newer save for that order lands", async () => {
+  const desktop = await open({ desktop: true });
+  let reject!: (error: Error) => void;
+  h.api.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await desktop.move(ids[0]!, "ArrowDown");
+  await desktop.move(ids[0]!, "ArrowDown");
+  const moved = [ids[1], ids[2], ids[0]];
+  reject(new Error("offline"));
+  await desktop.settle();
+  expect(desktop.rows()).toEqual(moved);
+  expect(saved?.orders.claude).toEqual(moved);
+  expect(desktop.host.textContent).not.toContain("Couldn't save the order.");
+});
+
 it("moves an open client's rows when another client drags", async () => {
   const desktop = await open({ desktop: true });
   const phone = await open();
