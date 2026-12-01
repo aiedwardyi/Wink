@@ -10,9 +10,9 @@ import type { BotRecord, GroupRecord, Message } from "./store.ts";
 
 const bot = (id: string, name: string, busy: boolean) => ({ id, name, busy, threadId: `t-${id}` }) as BotRecord;
 
-function setup(opts: { queueing?: boolean; steered?: boolean; settles?: boolean; path?: Message[] } = {}) {
-  const bots = [bot("scout", "Scout", true), bot("pixel", "Pixel", false)];
-  let group = { id: "g", threadId: "room-t", memberIds: ["scout", "pixel"], busyBotId: "scout", defaultResponder: { kind: "everyone" } } as GroupRecord;
+function setup(opts: { queueing?: boolean; steered?: boolean; settles?: boolean; path?: Message[]; twin?: boolean } = {}) {
+  const bots = [bot("scout", "Scout", true), bot("pixel", "Pixel", false), ...(opts.twin ? [bot("twin", "Scout", false)] : [])];
+  let group = { id: "g", threadId: "room-t", memberIds: bots.map((each) => each.id), busyBotId: "scout", defaultResponder: { kind: "everyone" } } as GroupRecord;
   const rows: Message[] = [];
   const steer = vi.fn(async () => {
     if (opts.settles) group = { ...group, busyBotId: null };
@@ -99,6 +99,17 @@ describe("steerRoomSend", () => {
     expect(team.steer).not.toHaveBeenCalled();
   });
 
+  it("leaves a line picked for the busy member's namesake to that member's turn", async () => {
+    const { deps, group, steer } = setup({ twin: true });
+    expect(await steerRoomSend(deps, group, "@Scout look", undefined, "send-5", undefined, [], undefined, undefined, undefined, undefined, ["twin"])).toBeNull();
+    expect(steer).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pick on the row it steers", async () => {
+    const { deps, group } = setup({ twin: true });
+    expect(await steerRoomSend(deps, group, "@Scout look", undefined, "send-6", undefined, [], undefined, undefined, undefined, undefined, ["scout"])).toMatchObject({ steered: true, mentionIds: ["scout"] });
+  });
+
   it("refuses to record a steer the turn settled under", async () => {
     const { deps, group, rows } = setup({ settles: true });
     await expect(steerRoomSend(deps, group, "too late")).rejects.toMatchObject({ status: 409 });
@@ -148,6 +159,25 @@ describe("typed answer in a busy room", () => {
 });
 
 describe("room send route", () => {
+  it("sends a line picked for the busy member's namesake to that member", async () => {
+    const { deps, group, steer } = setup({ twin: true });
+    const room = { ...group, dm: true };
+    const startGroupTurn = vi.fn();
+    const routes = createGroupRoutes({
+      ...deps,
+      store: { ...deps.store, group: () => room, messagesFor: () => [], loaded: () => true },
+      sendSequencer: new SendSequencer(),
+      resolveReplyTarget: () => undefined,
+      startGroupTurn,
+      groupIsWorking: () => true,
+    } as unknown as Parameters<typeof createGroupRoutes>[0]);
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    const body = JSON.stringify({ text: "@Scout look", sendId: "send-0123456789abcdef", mentionIds: ["twin"] });
+    await routes.postMessage(Readable.from([body]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", room.id] as RegExpMatchArray);
+    expect(steer).not.toHaveBeenCalled();
+    expect(startGroupTurn).toHaveBeenCalledWith(room.id, "@Scout look", undefined, "send-0123456789abcdef", undefined, undefined, [], undefined, undefined, undefined, undefined, ["twin"]);
+  });
+
   it("hands the line back when a Stop lands during the steer", async () => {
     const { deps, group } = setup();
     const room = { ...group, dm: true };

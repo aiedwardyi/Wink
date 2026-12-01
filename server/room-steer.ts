@@ -27,6 +27,7 @@ export async function steerRoomSend(
   waited?: boolean,
   sendSeq?: number,
   sentAfterId?: string | null,
+  mentionIds?: string[],
 ): Promise<Message | null> {
   const busy = group.busyBotId ? store.bot(group.busyBotId) : null;
   if (!busy?.busy) return null;
@@ -36,7 +37,7 @@ export async function steerRoomSend(
   // a typed line answers the open question, so its asker takes it; a mention still wins
   const askerId = scanQuestion(path)?.from?.botId;
   const asker = members.find((member) => !member.hidden && member.id === askerId) ?? busy;
-  const [only, ...others] = roomResponders(text, members, { kind: "member", botId: asker.id }, replyTo);
+  const [only, ...others] = roomResponders(text, members, { kind: "member", botId: asker.id }, replyTo, mentionIds);
   if (only?.id !== busy.id || others.length) return null;
   const adapter = instanceForBot?.(busy, threadId)?.adapter;
   if (!steersSend(adapter, busy.busy, false)) return null;
@@ -47,7 +48,7 @@ export async function steerRoomSend(
   if (current?.threadId !== threadId || current.busyBotId !== busy.id) {
     throw Object.assign(new Error("the running turn ended before the steered message could be recorded"), { status: 409 });
   }
-  if (!current.hosted) return store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, steered: true, answersCard, actedAt, waited, sendSeq, sentAfterId });
+  if (!current.hosted) return store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, steered: true, answersCard, actedAt, waited, sendSeq, sentAfterId, ...(mentionIds ? { mentionIds } : {}) });
   const { message } = hostSend(current as HostedGroup, text, replyTo, sendId, roomFileIds);
-  return store.patchMessage(threadId, message.id, { steered: true, answersCard, actedAt, waited }) ?? message;
+  return store.patchMessage(threadId, message.id, { steered: true, answersCard, actedAt, waited, mentionIds }) ?? message;
 }
