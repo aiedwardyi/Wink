@@ -650,6 +650,44 @@ describe("paged transcripts", () => {
     expect(calls).toContain("/api/bots/a/messages/m0/edit");
   });
 
+  it("regenerates the request its answer belongs to, not a later send with no answer", async () => {
+    const thread: Message[] = [
+      { id: "m0", at: 1, role: "user", kind: "text", text: "use this one", parentId: null },
+      { id: "m1", at: 2, role: "bot", kind: "text", text: "on it;", parentId: "m0" },
+      { id: "m2", at: 3, role: "user", kind: "text", text: "and the other one", parentId: "m1" },
+    ];
+    const calls = pagedServer("thread-a", thread, { bots: [{ ...bot(thread, false), activeLeafId: "m2" }], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Regenerate response"]')).not.toBeNull());
+    await act(async () => (host.querySelector('[aria-label="Regenerate response"]') as HTMLElement).click());
+    expect(calls).toContain("/api/bots/a/messages/m0/edit");
+    expect(calls).not.toContain("/api/bots/a/messages/m2/edit");
+  });
+
+  it("pages in the prompt its answer belongs to when a later send with no answer is already loaded", async () => {
+    const thread: Message[] = [
+      { id: "m0", at: 1, role: "user", kind: "text", text: "the prompt;", parentId: null },
+      ...Array.from({ length: 250 }, (_, i): Message => ({ id: `m${i + 1}`, at: 1, role: "bot", kind: "text", text: `step ${i + 1};`, parentId: `m${i}` })),
+      { id: "m251", at: 2, role: "user", kind: "text", text: "and the other one", parentId: "m250" },
+    ];
+    const calls = pagedServer("thread-a", thread, { bots: [{ ...bot(thread.slice(-200), true), activeLeafId: "m251" }], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(store.state.bots[0]!.messages[0]!.id).toBe("m0"));
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Regenerate response"]')).not.toBeNull());
+    await act(async () => (host.querySelector('[aria-label="Regenerate response"]') as HTMLElement).click());
+    expect(calls).toContain("/api/bots/a/messages/m0/edit");
+    expect(calls).not.toContain("/api/bots/a/messages/m251/edit");
+  });
+
+  it("offers no Regenerate while its answer's prompt is out of reach", async () => {
+    const thread = Array.from({ length: 2000 }, (_, i): Message => ({ id: `m${i}`, at: 1, role: "bot", kind: "text", text: `step ${i};`, parentId: i ? `m${i - 1}` : null }));
+    pagedServer("thread-a", thread, { bots: [{ ...bot(thread.slice(-200), true), activeLeafId: "m1999" }], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(store.state.bots[0]!.messages).toHaveLength(800));
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(host.querySelector('[aria-label="Regenerate response"]')).toBeNull();
+  });
+
   it("jumps within one bot while another bot's older page is still loading", async () => {
     const thread = (p: string) =>
       Array.from({ length: 600 }, (_, i): Message => ({ id: `${p}${i}`, at: 1, role: "user", kind: "text", text: `${p} row ${i};` }));
@@ -1526,7 +1564,7 @@ describe("open window and jump pill", () => {
 
   it.each(["chat", "room"] as const)("pages older rows into a %s too short to fill the view", async (view) => {
     const notes = Array.from({ length: 18 }, (_, k) => [20 + 45 * k, ["bot", `note ${20 + 45 * k};`]] as const);
-    const thread = toolThread(1000, Object.fromEntries([[820, ["user", "keep going;"]] as const, ...notes]));
+    const thread = toolThread(1000, Object.fromEntries([[780, ["user", "start;"]] as const, [820, ["user", "keep going;"]] as const, ...notes]));
     const restore = stubTranscriptLayout(400, 100);
     try {
       const snapshot = view === "chat"

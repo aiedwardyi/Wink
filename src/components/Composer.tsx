@@ -81,7 +81,7 @@ import {
 } from "@/lib/composer-busy";
 import { composerIsBusy } from "@/lib/send-accept";
 import { composerEnterIntent, isComposerEnterKey } from "@/lib/composer-enter";
-import { holdToSendAfter, markSent, stopTooSoon } from "@/lib/send-hold";
+import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
@@ -703,7 +703,7 @@ export function Composer({
   }, [commitQueued]);
   const stopRoom = (groupId: string) => {
     // held lines would otherwise flush the moment the room settles
-    returnSendsToComposer(draftId, queuedRef.current.map((entry) => entry.draft));
+    returnSendsToComposer(draftId, threadId, queuedRef.current.map((entry) => entry.draft));
     commitQueued([]);
     dispatch({ type: "interruptGroup", groupId });
   };
@@ -856,7 +856,6 @@ export function Composer({
     }
     const t = composeMessage(liveText, attachments);
     if (!t) return;
-    markSent();
     hapticTick();
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
@@ -897,7 +896,7 @@ export function Composer({
         onError: () => restoreDraft(sentDraft),
       });
     } else if (bot) {
-      rememberQueuedDraft(sentDraft.sendId, { text: liveText, attachments: sentDraft.attachments });
+      rememberQueuedDraft(sentDraft.sendId, { text: liveText, attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
       dispatch({
         type: "send",
         botId: bot.id,
@@ -1062,8 +1061,9 @@ export function Composer({
   const callStop = stoppable && !locked && callSlot.mounted;
   const stopButton = (
     <button
-      onClick={() => {
-        if (stopTooSoon()) return;
+      onClick={(e) => {
+        // Stop mounts where Send was: the second click of a double tap on Send lands here.
+        if (e.detail > 1) return;
         if (room?.onStop) room.onStop();
         else if (group) stopRoom(group.id);
         else if (bot && !stopping) {

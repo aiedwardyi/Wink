@@ -599,6 +599,7 @@ const MessagesList = memo(function MessagesList({
   onCancelEdit,
   onSubmitEdit,
   onRegenerate,
+  onRetryLast,
   onReply,
   onMessageMenu,
   onOpenTerminalPane,
@@ -623,7 +624,8 @@ const MessagesList = memo(function MessagesList({
   onStartEdit: (id: string) => void;
   onCancelEdit: () => void;
   onSubmitEdit: (id: string, text: string) => void;
-  onRegenerate: () => void;
+  onRegenerate: (() => void) | undefined;
+  onRetryLast: () => void;
   onReply: (message: Message) => void;
   onMessageMenu: (menu: MessageMenuRequest) => void;
   onOpenTerminalPane?: (sessionId: string) => void;
@@ -856,7 +858,7 @@ const MessagesList = memo(function MessagesList({
                     botName={bot.name}
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
-                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRegenerate : undefined}
+                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined}
                     setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
                     bound={Boolean(accountId)}
                     usageLimit={m.tool.usageLimit}
@@ -1278,7 +1280,16 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // The selected leaf, or the prompt behind a long tool run, can sit on an
   // older page. Page back until the leaf lands; the prompt gets a few pages.
   const leafPaging = !preview && Boolean(bot.hasMore) && canonicalMessages.length === 0 && !jump.messages && !jump.pending;
-  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && !lastUserMessage;
+  // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
+  const answeredMessage = useMemo(() => {
+    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
+    return at < 0 ? undefined : canonicalMessages.slice(0, at).reverse().find((m) => m.role === "user" && m.kind === "text");
+  }, [canonicalMessages, lastBotTextId]);
+  const answerUnprompted = useMemo(
+    () => !answeredMessage && canonicalMessages.some((m) => m.id === lastBotTextId),
+    [answeredMessage, canonicalMessages, lastBotTextId],
+  );
+  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && (!lastUserMessage || answerUnprompted);
   const joinPaging = editJoin?.key === transcriptKey && Boolean(bot.hasMore) && !bot.messages.some((message) => message.id === editJoin.parentId);
   // another view's join is kept; it resumes when its conversation is shown again
   if (editJoin?.key === transcriptKey && !joinPaging) setEditJoin(null);
@@ -1384,13 +1395,15 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     ),
   } : null, [dockSlot, dockLive, activityLabel, since, bot, toolInFlight, noReply, modelSwitch.active, modelSwitch.open]);
 
-  // regenerate = fork the last user message with the same text — reuses the
+  // rerun = fork a user message with the same text — reuses the
   // existing branch machinery, so the old answer stays reachable via ‹ ›
-  const regenerate = useCallback(() => {
-    if (lastUserMessage?.text && !bot.busy) {
-      dispatch({ type: "editMessage", botId: bot.id, messageId: lastUserMessage.id, text: lastUserMessage.text });
+  const rerun = useCallback((message: Message | undefined) => {
+    if (message?.text && !bot.busy) {
+      dispatch({ type: "editMessage", botId: bot.id, messageId: message.id, text: message.text });
     }
-  }, [lastUserMessage, bot.busy, bot.id, dispatch]);
+  }, [bot.busy, bot.id, dispatch]);
+  const regenerate = useCallback(() => rerun(answeredMessage), [rerun, answeredMessage]);
+  const retryLast = useCallback(() => rerun(lastUserMessage), [rerun, lastUserMessage]);
 
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
 
@@ -1908,7 +1921,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onStartEdit={startEdit}
             onCancelEdit={cancelEdit}
             onSubmitEdit={submitEdit}
-            onRegenerate={regenerate}
+            onRegenerate={answeredMessage ? regenerate : undefined}
+            onRetryLast={retryLast}
             onReply={selectReply}
             onMessageMenu={setMenu}
             onOpenTerminalPane={onOpenTerminalPane}
@@ -2015,7 +2029,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
         <DockCard open={Boolean(signInEngine && !bot.busy && (signInEngine.snapshot.authenticated === false || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
           {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
-            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? regenerate : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
+            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? retryLast : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}
