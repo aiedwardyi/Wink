@@ -855,8 +855,8 @@ it("opens at the newest pick at the bottom, and keeps it there as picks land unl
 
   const search = host.querySelector<HTMLInputElement>(".timeline-search input")!;
   await type(search, "forum");
-  // one result is shorter than the pane, so it rests at the top padding
-  expect(y()).toBe(44);
+  // the one result opens the replaced pick its words came from, so both rest at the bottom
+  expect(y()).toBeCloseTo(bottom(2));
   await type(search, "");
   expect(y()).toBeCloseTo(bottom(5));
 
