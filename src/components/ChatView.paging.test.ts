@@ -650,6 +650,20 @@ describe("paged transcripts", () => {
     expect(calls).toContain("/api/bots/a/messages/m0/edit");
   });
 
+  it("regenerates the request its answer belongs to, not a later send with no answer", async () => {
+    const thread: Message[] = [
+      { id: "m0", at: 1, role: "user", kind: "text", text: "use this one", parentId: null },
+      { id: "m1", at: 2, role: "bot", kind: "text", text: "on it;", parentId: "m0" },
+      { id: "m2", at: 3, role: "user", kind: "text", text: "and the other one", parentId: "m1" },
+    ];
+    const calls = pagedServer("thread-a", thread, { bots: [{ ...bot(thread, false), activeLeafId: "m2" }], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Regenerate response"]')).not.toBeNull());
+    await act(async () => (host.querySelector('[aria-label="Regenerate response"]') as HTMLElement).click());
+    expect(calls).toContain("/api/bots/a/messages/m0/edit");
+    expect(calls).not.toContain("/api/bots/a/messages/m2/edit");
+  });
+
   it("jumps within one bot while another bot's older page is still loading", async () => {
     const thread = (p: string) =>
       Array.from({ length: 600 }, (_, i): Message => ({ id: `${p}${i}`, at: 1, role: "user", kind: "text", text: `${p} row ${i};` }));

@@ -609,6 +609,7 @@ const MessagesList = memo(function MessagesList({
   onCancelEdit,
   onSubmitEdit,
   onRegenerate,
+  onRetryLast,
   onReply,
   onMessageMenu,
   onOpenTerminalPane,
@@ -634,6 +635,7 @@ const MessagesList = memo(function MessagesList({
   onCancelEdit: () => void;
   onSubmitEdit: (id: string, text: string) => void;
   onRegenerate: () => void;
+  onRetryLast: () => void;
   onReply: (message: Message) => void;
   onMessageMenu: (menu: MessageMenuRequest) => void;
   onOpenTerminalPane?: (sessionId: string) => void;
@@ -866,7 +868,7 @@ const MessagesList = memo(function MessagesList({
                     botName={bot.name}
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
-                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRegenerate : undefined}
+                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined}
                     setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
                     bound={Boolean(accountId)}
                     usageLimit={m.tool.usageLimit}
@@ -1394,13 +1396,20 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     ),
   } : null, [dockSlot, dockLive, activityLabel, since, bot, toolInFlight, noReply, modelSwitch.active, modelSwitch.open]);
 
-  // regenerate = fork the last user message with the same text — reuses the
+  // rerun = fork a user message with the same text — reuses the
   // existing branch machinery, so the old answer stays reachable via ‹ ›
-  const regenerate = useCallback(() => {
-    if (lastUserMessage?.text && !bot.busy) {
-      dispatch({ type: "editMessage", botId: bot.id, messageId: lastUserMessage.id, text: lastUserMessage.text });
+  const rerun = useCallback((message: Message | undefined) => {
+    if (message?.text && !bot.busy) {
+      dispatch({ type: "editMessage", botId: bot.id, messageId: message.id, text: message.text });
     }
-  }, [lastUserMessage, bot.busy, bot.id, dispatch]);
+  }, [bot.busy, bot.id, dispatch]);
+  // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
+  const answeredMessage = useMemo(() => {
+    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
+    return canonicalMessages.slice(0, Math.max(at, 0)).reverse().find((m) => m.role === "user" && m.kind === "text");
+  }, [canonicalMessages, lastBotTextId]);
+  const regenerate = useCallback(() => rerun(answeredMessage), [rerun, answeredMessage]);
+  const retryLast = useCallback(() => rerun(lastUserMessage), [rerun, lastUserMessage]);
 
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
 
@@ -1910,6 +1919,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onCancelEdit={cancelEdit}
             onSubmitEdit={submitEdit}
             onRegenerate={regenerate}
+            onRetryLast={retryLast}
             onReply={selectReply}
             onMessageMenu={setMenu}
             onOpenTerminalPane={onOpenTerminalPane}
@@ -2016,7 +2026,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
         <DockCard open={Boolean(signInEngine && !bot.busy && (signInEngine.snapshot.authenticated === false || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
           {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
-            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? regenerate : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
+            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? retryLast : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}
