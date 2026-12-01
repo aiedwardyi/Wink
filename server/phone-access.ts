@@ -754,9 +754,12 @@ export class PhoneAccess {
       const status = this.status();
       if (status.state !== "connected" || !status.host) return reply(409, { error: "phone access is not connected" });
       const window = this.phones.openPairing();
-      return reply(200, { url: `https://${status.host}/pair#k=${window.token}`, code: window.code, expiresAt: window.expiresAt });
+      return reply(200, { id: window.id, url: `https://${status.host}/pair#k=${window.token}`, code: window.code, expiresAt: window.expiresAt });
     }
-    if (method === "GET" && path === "/api/phone/devices") return reply(200, { phones: this.describe().enabled ? this.phones.list() : [] });
+    if (method === "GET" && path === "/api/phone/devices") {
+      const enabled = this.describe().enabled;
+      return reply(200, { phones: enabled ? this.phones.list() : [], paired: enabled ? this.phones.pairingReceipt() : null });
+    }
     if (method === "DELETE" && device) return this.revoke(device[1]!) ? reply(200, { ok: true }) : reply(404, { error: "no such phone" });
     return reply(405, { error: "method not allowed" });
   }
