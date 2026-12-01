@@ -150,6 +150,16 @@ it("says how many new files Changed left out, with a way to All files", async ()
   expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
 });
 
+it("adds and drops files in an open All files tree as the helper's changes land", async () => {
+  await show();
+  await click(named('[role="radio"]', "All files"));
+  await emit([{ ...workers[0], files: [...workers[0].files, { path: "src/fresh.ts", added: 1, removed: 0 }, { path: "README.md", added: 0, removed: 3, deleted: true }] }, workers[1]]);
+  await type("fresh");
+  expect(rows()).toEqual(["src", "fresh.ts"]);
+  await type("readme");
+  expect(rows()).toEqual([]);
+});
+
 it("labels a deleted file, with nothing to open", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);

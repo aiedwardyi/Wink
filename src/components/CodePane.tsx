@@ -241,7 +241,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} changed={helper.files} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
                   {listed.map(({ file, also }) => (
@@ -294,14 +294,20 @@ function Commits({ flow, sha, onCommit }: { flow: MapFlow; sha: string | null; o
   );
 }
 
-function AllFiles({ url, active, marks, color, nick, onOpen }: { url: string; active: boolean; marks: ReadonlyMap<string, string[]>; color: (id: string) => string; nick: ReadonlyMap<string, string>; onOpen: (path: string) => void }) {
+function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: string; active: boolean; changed: readonly MapFile[]; marks: ReadonlyMap<string, string[]>; color: (id: string) => string; nick: ReadonlyMap<string, string>; onOpen: (path: string) => void }) {
   const { t } = useI18n();
   const { got, retry } = useRead<MapRepo>(url, active);
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const query = filter.trim().toLowerCase();
-  const paths = got?.data?.paths;
-  const tree = useMemo(() => fileTree(Array.isArray(paths) ? paths : []), [paths]);
+  const listed = got?.data?.paths;
+  // The list is read once per open; the live changes keep it current after that.
+  const paths = useMemo(() => {
+    const all = new Set(Array.isArray(listed) ? listed : []);
+    for (const file of changed) if (file.deleted) all.delete(file.path); else all.add(file.path);
+    return [...all];
+  }, [listed, changed]);
+  const tree = useMemo(() => fileTree(paths), [paths]);
   const rows = useMemo(() => treeRows(tree, open, query), [tree, open, query]);
   const toggle = (path: string) => setOpen(current => {
     const next = new Set(current);
