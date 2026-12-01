@@ -8,7 +8,7 @@ import { request } from "@/lib/api-request";
 import { forgetJoinedRoom, noteJoinedRoom, useJoinedRooms } from "@/lib/joined-rooms";
 import { openRoomDetails } from "@/lib/room-details";
 import { inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomIdOf, joinedRoomBase, joinErrorKey, joinedSelection, joinRoom, looksLikeRoomCode, rejoinRoom, typedRoomName } from "@/lib/team-rooms";
-import { CodeBoxes } from "./CodeBoxes";
+import { CodeBoxes, isShortCode } from "./CodeBoxes";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { Presence } from "@/lib/use-presence";
@@ -210,7 +210,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
       setHosting(true);
       return;
     }
-    const short = !rejoin && !looksLikeRoomCode(value);
+    const short = !looksLikeRoomCode(value);
     setProblem(joinErrorKey(result.status, result.error, short));
     input.current?.select();
   };
@@ -218,6 +218,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
   const land = (value: string, pasted: boolean) => {
     setCode(value);
     if (looksLikeRoomCode(value)) void join(value.trim());
+    else if (isShortCode(value)) void join(value.trim().toUpperCase().replace(/[\s-]/g, ""));
     else setProblem(pasted && value.trim() ? "teamRoom.badCode" : null);
   };
 
@@ -260,7 +261,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
         }}
         onChange={(e) => land(e.target.value, false)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && code.trim() && !looksLikeRoomCode(code)) setProblem("teamRoom.badCode");
+          if (e.key === "Enter" && code.trim() && !looksLikeRoomCode(code) && !isShortCode(code)) setProblem("teamRoom.badCode");
         }}
         placeholder={t("teamRoom.codePlaceholder")}
         aria-label={t("teamRoom.codePlaceholder")}

@@ -103,6 +103,29 @@ describe("join with a short code", () => {
     expect(await guest().join("ABCDEF")).toMatchObject({ ok: false, status: 503 });
   });
 
+  it("rejoins a left room with the host's fresh short code, and keeps the long one", async () => {
+    route = door;
+    const mina = guest();
+    expect((await mina.join(LONG)).ok).toBe(true);
+    expect((await mina.leave("r1")).ok).toBe(true);
+    seen = [];
+    const result = await mina.rejoin("r1", " abcdef ");
+    expect(result.ok).toBe(true);
+    expect(seen.slice(0, 2).map(({ host, url }) => [host, url])).toEqual([[`relay.${BASE}`, "/v1/room-codes/ABCDEF"], [HOST, "/room/v1/join"]]);
+    expect(JSON.parse(seen[1]!.body)).toMatchObject({ code: "ABCDEF", roomId: "r1" });
+    expect(joinedCode("r1")).toBe(LONG);
+  });
+
+  it("refuses a rejoin short code that points at another host, without knocking", async () => {
+    route = (req, res) => req.url === "/v1/room-codes/GHJKLM" ? reply(res, 200, { label: "qrstuvwxyzabcdef" }) : door(req, res);
+    const mina = guest();
+    expect((await mina.join(LONG)).ok).toBe(true);
+    expect((await mina.leave("r1")).ok).toBe(true);
+    seen = [];
+    expect(await mina.rejoin("r1", "GHJKLM")).toEqual({ ok: false, status: 400, error: "bad-code" });
+    expect(seen.map((each) => each.url)).not.toContain("/room/v1/join");
+  });
+
   it("refuses a short code without a door's long code back", async () => {
     route = (req, res) => req.url === "/room/v1/join" ? reply(res, 200, { roomId: "r1", person: { id: "p1", name: "Mina" }, key: KEY }) : door(req, res);
     expect(await guest().join("ABCDEF")).toMatchObject({ ok: false, status: 503 });
