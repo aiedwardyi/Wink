@@ -159,7 +159,7 @@ export class WarmPool {
       return existing.lease;
     }
     if (existing) this.drop(existing, "replaced");
-    const among = [...this.entries].filter((entry) => entry !== existing);
+    const among = [...this.entries].filter((entry) => !(entry.state === "closing" && keyOf(entry.lease.key) === keyOf(key)));
     if (kind === "speculative" && this.freemem() < this.floor()) return "denied";
     if (kind !== "handshake" && !this.admits(key.engine, among) && !(opts.evict && this.evict(key, among))) return "denied";
     return this.add(key, fingerprint, captured, kind, opts.pendingMs ?? PENDING_TTL_MS);

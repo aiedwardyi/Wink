@@ -465,6 +465,20 @@ describe("warm pool", () => {
     slow.exit();
   });
 
+  it("a turn-end replace is not denied by its own closing child and keeps the cap", () => {
+    const { pool, reserve } = fixture();
+    const other = ready(reserve("t2"));
+    const used = ready(reserve("t1"));
+    used.child.holdExit();
+    expect(pool.take(key("t1"), "fp", captured, undefined)).toEqual({ hit: used.lease });
+    used.lease.release("used");
+    expect(typeof pool.reserve(key("t1"), "fp", captured, "speculative", { evict: true })).toBe("object");
+    expect(other.child.close).not.toHaveBeenCalled();
+    expect(pool.stats()).toMatchObject({ pending: 1, idle: 1, closing: 1 });
+    expect(reserve("t3")).toBe("denied");
+    used.child.exit();
+  });
+
   it("offer records the child's session after the turn", () => {
     const { pool, reserve } = fixture();
     const { lease, child: made } = ready(reserve("t1"));
