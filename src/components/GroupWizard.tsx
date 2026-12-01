@@ -268,7 +268,7 @@ export function NewBotRow({
           onPatch({ name: e.target.value });
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") submit();
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
         }}
         placeholder={t("groupWizard.botNamePlaceholder")}
         required

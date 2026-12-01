@@ -849,4 +849,23 @@ describe("GroupWizard members", () => {
       });
     }
   });
+it("never adds a bot on an IME confirm Enter in its name", async () => {
+    apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "미라" } });
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "미라 연구");
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { name!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true })); });
+      await flush();
+      expect(apiCalls).toEqual([]);
+      expect(nameInputs(host)).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
 });
