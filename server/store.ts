@@ -811,6 +811,8 @@ export class Store {
   /** "missing" is a lost file; "unreadable" is there but did not load, so it may still hold good bots. */
   botsFile: "loaded" | "missing" | "unreadable" = "loaded";
   groups: GroupRecord[] = [];
+  /** A removed lead and the fallback that replaced it; adding it back while that fallback stands restores it. */
+  private removedLeads = new Map<string, { botId: string; fallback: GroupDefaultResponder }>();
   groupsFile: "loaded" | "missing" | "unreadable" = "loaded";
   readonly trash = new TrashList();
   /** Lists that were there but did not load; the first save moves each aside instead of writing over it. */
@@ -1220,6 +1222,7 @@ export class Store {
     const group = this.group(id);
     if (!group) return null;
     const wasBusy = Boolean(group.busyBotId);
+    const lead = group.defaultResponder;
     if (patch.unread === false) group.readAt = Date.now();
     Object.assign(group, patch);
     if (wasBusy && !group.busyBotId) this.threads.trim();
@@ -1232,6 +1235,15 @@ export class Store {
       group.memberIds,
       Boolean(group.dm),
     );
+    if (Object.prototype.hasOwnProperty.call(patch, "defaultResponder")) this.removedLeads.delete(id);
+    else if (Object.prototype.hasOwnProperty.call(patch, "memberIds")) {
+      const removed = this.removedLeads.get(id);
+      if (lead.kind === "member" && !group.memberIds.includes(lead.botId)) this.removedLeads.set(id, { botId: lead.botId, fallback: group.defaultResponder });
+      else if (removed && group.memberIds.includes(removed.botId) && JSON.stringify(removed.fallback) === JSON.stringify(group.defaultResponder)) {
+        group.defaultResponder = { kind: "member", botId: removed.botId };
+        this.removedLeads.delete(id);
+      }
+    }
     this.saveGroups();
     if (Object.prototype.hasOwnProperty.call(patch, "memberIds")) this.repairRoomTaskPacketOwners(group);
     this.emit({ type: "group", groupId: group.id });
