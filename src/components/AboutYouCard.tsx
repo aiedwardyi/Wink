@@ -23,6 +23,7 @@ function setImportDraft(next: typeof importDraft) {
   importDraft = next;
   for (const watcher of draftWatchers) watcher();
 }
+export const resetImportDraftForTest = () => setImportDraft({ text: "", pending: null });
 
 const STEP = "flex items-center justify-between gap-4";
 const STEP_TITLE = "text-[13px] font-medium text-ink";

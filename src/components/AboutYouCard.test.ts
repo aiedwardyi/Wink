@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { en } from "@/lib/i18n-catalog";
 import { I18nProvider } from "@/lib/i18n";
-import { AboutYouCard } from "./AboutYouCard";
+import { AboutYouCard, resetImportDraftForTest } from "./AboutYouCard";
 
 const sources = [{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."], date: "2026-11-30" }];
 
@@ -17,6 +17,7 @@ describe("About You card", () => {
   const writeText = vi.fn(async () => {});
 
   beforeEach(() => {
+    resetImportDraftForTest();
     saved = [];
     request.mockReset();
     request.mockImplementation(async (path: string, init?: RequestInit) => {
@@ -105,7 +106,6 @@ describe("About You card", () => {
     const box = host.querySelector("textarea")!;
     expect(box.classList.contains("max-h-[240px]")).toBe(true);
     expect(box.classList.contains("overflow-y-auto")).toBe(true);
-    await type("");
   });
 
   const type = (value: string) => act(async () => {
