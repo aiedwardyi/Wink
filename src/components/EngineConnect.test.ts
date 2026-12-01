@@ -730,25 +730,28 @@ describe("one sign-in per install on each first-run screen", () => {
   let scripts: string[];
   let installed: boolean;
   let login: InstanceInfo["loginState"];
+  let held: (() => void)[];
   const current = () => instances.map((row) => row.instanceId === "claude" && installed
     ? { ...row, snapshot: { state: "available" as const, authenticated: false }, loginState: login } : row);
   const posts = () => fetchMock.mock.calls.filter(([url, init]) => url === "/api/instances/claude/sign-in" && init?.method === "POST").length;
   const logins = () => scripts.map(decodeScript).join("\n").split("claude auth login").length - 1 + posts();
   const row = () => host.querySelector('[data-engine-connect="claude"]')!;
-  // The poll fires at 5 s and its probe lands after; one act would batch away what renders in between.
+  // Probes land in their own act, as in the app; one act would batch away what renders mid-check.
+  const land = () => act(async () => { for (const resolve of held.splice(0)) resolve(); });
   const poll = async () => {
     await advance(5000);
-    await advance(1000);
+    await land();
   };
   const recheck = async () => {
     await act(async () => window.dispatchEvent(new Event("focus")));
-    await advance(1000);
+    await land();
   };
 
   beforeEach(() => {
     scripts = [];
     installed = false;
     login = undefined;
+    held = [];
     const handlers = new Map<string, InstallHandler>();
     const install = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login" };
     registerEngineInstall({ handle: (channel, fn) => { handlers.set(channel, fn); } }, {
@@ -772,8 +775,7 @@ describe("one sign-in per install on each first-run screen", () => {
       }
       if (url.startsWith("/api/accounts/")) return Response.json({});
       if (url === "/api/bots?messages=0") return Response.json({ bots: [] });
-      // A fresh probe takes a moment, as a real CLI check does.
-      if (url.endsWith("?refresh=1")) await new Promise((resolve) => setTimeout(resolve, 300));
+      if (url.endsWith("?refresh=1")) await new Promise<void>((resolve) => held.push(resolve));
       return Response.json({ instances: current() });
     });
   });
