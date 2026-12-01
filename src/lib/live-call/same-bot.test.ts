@@ -672,7 +672,7 @@ it("its own voice transcribed after the read ended is still its own, and what he
           const engine = new FakeEngine();
           const connect = engine.connect.bind(engine);
           engine.connect = (session, events) => {
-            sessions.push(session);
+            sessions.push(session as { voice?: string });
             connect(session, events);
           };
           engines.push(engine);

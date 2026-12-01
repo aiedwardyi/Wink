@@ -120,9 +120,9 @@ it("confirms before another chat's Call button replaces a live call", async () =
   vi.stubGlobal("AudioContext", class { state = "running"; resume() { return Promise.resolve(); } close() { return Promise.resolve(); } });
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => ({}) } });
 
-  let live: ReturnType<typeof useActiveCall> = null;
+  const activeRef: { current: ReturnType<typeof useActiveCall> } = { current: null };
   function ActiveSpy() {
-    live = useActiveCall();
+    activeRef.current = useActiveCall();
     return null;
   }
 
@@ -143,7 +143,7 @@ it("confirms before another chat's Call button replaces a live call", async () =
     });
 
     await act(async () => { callButton.click(); });
-    expect(live?.botId).toBe("atlas");
+    expect(activeRef.current?.botId).toBe("atlas");
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog!.textContent).toContain("Atlas");
@@ -151,14 +151,14 @@ it("confirms before another chat's Call button replaces a live call", async () =
 
     const cancel = [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "Cancel")!;
     await act(async () => { cancel.click(); });
-    expect(live?.botId).toBe("atlas");
+    expect(activeRef.current?.botId).toBe("atlas");
 
     await act(async () => { callButton.click(); });
     const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((btn) => btn.textContent === "Switch call")!;
     await act(async () => { confirm.click(); });
-    expect(live?.botId).toBe("beta");
+    expect(activeRef.current?.botId).toBe("beta");
   } finally {
-    if (live) dropCall(live);
+    if (activeRef.current) dropCall(activeRef.current);
     dropCall(first);
     await act(async () => root.unmount());
   }
