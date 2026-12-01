@@ -48,9 +48,12 @@ export function GroupWizard({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const closed = useRef(false);
 
   useEffect(() => {
+    closed.current = closing;
     if (!closing) nameRef.current?.focus();
+    return () => void (closed.current = true);
   }, [closing]);
 
   useEffect(() => {
@@ -110,6 +113,7 @@ export function GroupWizard({
       const pick = row.name.trim() ? rowPick(row, state.instances, preferKindsAt(addedNew + rowIndex)) : null;
       return pick ? addBot(row, pick) : undefined;
     }));
+    if (closed.current) return;
     if (added.includes(null)) {
       setCreating(false);
       return;

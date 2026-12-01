@@ -868,4 +868,26 @@ it("never adds a bot on an IME confirm Enter in its name", async () => {
     }
   });
 
+  it("makes no group when the wizard closes while Create is adding a typed bot", async () => {
+    let finish: (value: { bot: Pick<Bot, "id" | "name"> }) => void = () => undefined;
+    apiImpl = () => new Promise((resolve) => { finish = resolve; });
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => pickRow(host, "Ada").click());
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "Mira");
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => button(host, "Create").click());
+      await act(async () => root.render(createElement(GroupWizard, { onClose: () => undefined, closing: true })));
+      await act(async () => finish({ bot: { id: "nb1", name: "Mira" } }));
+      await flush();
+      expect(dispatched.some((action) => action.type === "createGroup")).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
 });
