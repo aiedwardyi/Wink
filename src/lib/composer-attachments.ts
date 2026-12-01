@@ -156,6 +156,14 @@ function validSize(value: unknown): value is number {
 export const PASTE_CHARS = 900;
 export const PASTE_LINES = 12;
 
+/** Matches readBody's default, the send routes' JSON body limit. */
+export const SEND_BODY_MAX_BYTES = 1_000_000;
+
+/** Room for the send's other fields beside the message text. */
+export function fitsOneSend(text: string): boolean {
+  return byteLength(JSON.stringify(text)) + 4096 <= SEND_BODY_MAX_BYTES;
+}
+
 export function isLongPaste(text: string): boolean {
   return text.length >= PASTE_CHARS || countLines(text) >= PASTE_LINES;
 }

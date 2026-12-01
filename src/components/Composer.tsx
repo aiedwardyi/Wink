@@ -34,6 +34,7 @@ import {
   attachmentBasename,
   composeMessage,
   fileAttachment,
+  fitsOneSend,
   imageSupportForTargets,
   imageSupportNotice,
   intakeFiles,
@@ -783,6 +784,7 @@ export function Composer({
     : group
     ? groupComposerHint(group, members ?? [], t)
     : t("composer.placeholder", { name: bot?.name ?? "" });
+  const tooLongNotice = t("composer.tooLongToSend");
   const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
   const uploading = room
@@ -875,6 +877,10 @@ export function Composer({
     }
     const t = composeMessage(liveText, attachments);
     if (!t) return;
+    if (!fitsOneSend(t)) {
+      showNotice(tooLongNotice);
+      return;
+    }
     hapticTick();
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
@@ -1435,6 +1441,15 @@ export function Composer({
             const nextText = start === end ? text : `${text.slice(0, start)}${text.slice(end)}`;
             const added = pasteAttachment(pasted);
             if (text.slice(end).trim()) added.at = start;
+            // too big to send inline, so it goes as a file
+            if (!fitsOneSend(pasted)) {
+              if (start !== end) {
+                editText(nextText);
+                setCaret(start);
+              }
+              void holdReload(pickFiles([new File([pasted], "pasted.txt", { type: "text/plain" })]));
+              return;
+            }
             pasteUndo.current = { text, shown: nextText, restore: (prev) => prev.filter((a) => a.id !== added.id) };
             if (start !== end) {
               editText(nextText);
