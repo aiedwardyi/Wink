@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { en } from "@/lib/i18n-catalog";
 import { I18nProvider } from "@/lib/i18n";
-import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { AboutYouCard } from "./AboutYouCard";
 
 const sources = [{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."], date: "2026-11-30" }];
@@ -161,8 +160,7 @@ describe("About You card", () => {
     expect(deleted()).toBe(false);
     expect(dialog()?.textContent).toContain("Remove all 2 facts from ChatGPT?");
     await act(async () => inDialog("Cancel").click());
-    await act(async () => { await new Promise((done) => setTimeout(done, PRESENCE_EXIT_MS + 40)); });
-    expect(dialog()).toBeNull();
+    await vi.waitFor(() => expect(dialog()).toBeNull());
     expect(deleted()).toBe(false);
     expect(host.textContent).toContain("From ChatGPT");
     await click("Remove");

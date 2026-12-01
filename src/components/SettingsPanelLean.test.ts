@@ -580,6 +580,16 @@ describe("SettingsPanel memory groups", () => {
     expect(counts()).toEqual(["4facts", "1file", "0lessons"]);
   });
 
+  it("hides the Memory File's Edit when an empty file's read fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: { ...claudeBot, id: "bot-unread" } })));
+    });
+    await act(async () => tab(host, "Memory").click());
+    expect(await until(() => host.querySelector(".mm [role=\"alert\"]"))).not.toBeNull();
+    expect(editFile(host)).toBeNull();
+  });
+
   it("puts the memory map first, then auto notes and the memory file", async () => {
     await render({ ...claudeBot, tasks });
     await act(async () => tab(host, "Memory").click());
@@ -693,7 +703,8 @@ describe("SettingsPanel memory groups", () => {
   it("shows one line under a brain for a bot with no memory yet", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ text: "", truncated: false, topics: [] }))));
     await act(async () => {
-      root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: claudeBot })));
+      // the typed draft outlives the test, so it goes to a bot no other test opens
+      root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: { ...claudeBot, id: "bot-empty" } })));
     });
     await act(async () => tab(host, "Memory").click());
     const empty = Array.from(host.querySelectorAll("div")).find((node) => node.textContent === "Memory fills in as you chat.");
@@ -707,6 +718,15 @@ describe("SettingsPanel memory groups", () => {
     expect(box?.readOnly).toBe(false);
     expect(document.activeElement).toBe(box);
     expect(editFile(host)!.textContent).toBe("Done");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "I");
+      box!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(empty?.isConnected).toBe(true);
+    expect(host.querySelector('textarea[aria-label="Memory"]')).toBe(box);
+    expect(document.activeElement).toBe(box);
+    await act(async () => editFile(host)!.click());
+    expect(empty?.isConnected).toBe(false);
   });
 
   it("skips the empty state when a task or a topic file exists", async () => {
