@@ -773,6 +773,7 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   defaultResponder: GroupDefaultResponder,
   replyTo?: Pick<Message, "from" | "author">,
   picked?: readonly string[],
+  others: readonly string[] = [],
 ): T[] {
   const available = members.filter((member) => !member.hidden);
   if (/(?:^|\s)@everyone\b/i.test(text)) return available;
@@ -781,6 +782,8 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   const replied = members.find((member) => member.id === replyTo?.from?.botId);
   if (replied) return replied.hidden ? [] : [replied];
   if (replyTo?.author?.owner) return [];
+  // a line to a person or a teammate's bot is not for this PC's bots
+  if (mentionedBots(text, others.map((name) => ({ name }))).length) return [];
   if (defaultResponder.kind === "everyone") return available;
   if (defaultResponder.kind === "member") {
     const lead = available.find((member) => member.id === defaultResponder.botId);

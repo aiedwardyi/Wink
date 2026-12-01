@@ -151,6 +151,51 @@ describe("a reply to a member's line", () => {
   });
 });
 
+describe("a host's line to a person in a shared group", () => {
+  const hostedTurn = () => {
+    const groupQueues = new Map<string, Promise<void>>();
+    const runGroupMemberTurn = vi.fn(async (_group: string, _thread: string, _botId: string) => true);
+    const start = load("startGroupTurn", {
+      store,
+      hostSend: (_group: unknown, text: string) => ({ message: store.appendMessage(group.threadId, { role: "user", kind: "text", text }) }),
+      roomNonWaking: () => ["Mina", "Bolt"],
+      peopleOnlyRoom: () => false,
+      roomSetupPending: () => false,
+      rootForStart: () => null,
+      noteTalked: vi.fn(),
+      mentionedBots,
+      roomResponders,
+      resumePaneWakes: vi.fn(),
+      taskPacketForWrite: () => null,
+      seedTaskResumePacket: () => ({ instructionId: "i1" }),
+      persistTaskPacket: vi.fn(),
+      beginGroupTurnOperation: () => ({ cancelled: false, instructionId: "i1" }),
+      finishGroupTurnOperation: vi.fn(),
+      groupQueues,
+      runGroupMemberTurn,
+      roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+    });
+    return async (text: string) => {
+      start(group.id, text);
+      await groupQueues.get(group.id);
+      return runGroupMemberTurn.mock.calls.map((call) => call[2]);
+    };
+  };
+  beforeEach(() => {
+    store.patchGroup(group.id, { hosted: { roomId: "r1" }, defaultResponder: { kind: "everyone" } });
+  });
+
+  it("wakes none of this PC's bots for a tag to a person or a teammate's bot", async () => {
+    expect(await hostedTurn()("@Mina lunch?")).toEqual([]);
+    expect(await hostedTurn()("@Bolt can you check?")).toEqual([]);
+  });
+
+  it("keeps the room's rule for a line that tags no one, and a bot tag still wins", async () => {
+    expect(await hostedTurn()("lunch?")).toEqual([kai.id, ray.id, zed.id]);
+    expect(await hostedTurn()(`@Mina and @${ray.name}, lunch?`)).toEqual([ray.id]);
+  });
+});
+
 describe("two members with one name", () => {
   beforeEach(() => {
     store.patchBot(kai.id, { name: "Mira" });

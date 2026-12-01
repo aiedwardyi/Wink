@@ -70,10 +70,11 @@ import { roomTurnMessages } from "./rooms/turn-images.ts";
 import { dropOwnJoins, ownRoomGroup } from "./rooms/own-room.ts";
 import { peopleOnlyRoom } from "./rooms/people-only.ts";
 import { captureHostBotPicture, hostSend, liveBotChain } from "./rooms/send.ts";
+import { teamBots } from "./rooms/team-bots.ts";
 import { keepRoomUploads } from "./rooms/upload-timeouts.ts";
 import { roomNotification, roomPing, type RoomAlert } from "./rooms/alerts.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged } from "./rooms/door.ts";
-import { roomById, ROOM_TEXT_MAX } from "./rooms/db.ts";
+import { roomById, roomPeople, ROOM_TEXT_MAX } from "./rooms/db.ts";
 import { GuestClient } from "./rooms/guest-client.ts";
 import { ownerRoomCode } from "./rooms/invites.ts";
 import { joinedRooms, leftByHand, myRoomBotThreads, roomTaskThreads, seatTaken } from "./rooms/joined.ts";
@@ -7889,13 +7890,19 @@ function queueOwedRoomTurns(groupId: string, threadId: string, resumedId: string
   const respondersFor = (line: Message) => {
     const asker = members.find((member) => !member.hidden && member.id === line.askedBy);
     const replyTo = line.replyToId ? store.messagesFor(threadId).find((message) => message.id === line.replyToId) : undefined;
-    return roomResponders(line.text ?? "", members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, line.mentionIds);
+    return roomResponders(line.text ?? "", members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, line.mentionIds, group.hosted ? roomNonWaking(group as HostedGroup) : []);
   };
   const owed = () => owedRoomResponders(store.messagesFor(threadId), instructionId, respondersFor, resumedId);
   // one answered set for the recovered turns, as a live line's responders share: a mention must not rerun a member that is done
   const spoken = new Set([resumedId, ...roomRepliers(store.messagesFor(threadId), instructionId)]);
   // rechecked at dispatch: an earlier recovered member may have brought this one in
   for (const bot of owed()) queueRoomParticipation(bot.id, threadId, { groupId, hop: 0, instructionId, spoken, ready: async () => owed().some((item) => item.id === bot.id) });
+}
+
+/** Names in a shared group that wake none of this PC's bots: its people and teammates' bots. */
+function roomNonWaking(group: HostedGroup): string[] {
+  const roomId = group.hosted.roomId;
+  return [...roomPeople(roomId), ...teamBots(roomId)].map((each) => each.name);
 }
 
 function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds: readonly string[] = [], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[]) {
@@ -7949,7 +7956,7 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
     });
   }
   const asker = availableMembers.find((member) => member.id === askerId);
-  let responders = roomResponders(text, members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, mentionIds);
+  let responders = roomResponders(text, members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, mentionIds, group.hosted ? roomNonWaking(group as HostedGroup) : []);
   // bot⇄bot channels: chipping in without a tag addresses the last speaker
   if (!responders.length && group.dm) {
     const lastSpeakerId = [...store.messagesFor(threadId)]
