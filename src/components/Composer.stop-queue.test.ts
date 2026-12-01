@@ -71,7 +71,7 @@ async function mount(target: { bot?: Bot; group?: Group; replyTo?: Message }, re
   let store!: ReturnType<typeof useStore>;
   function Probe() {
     store = useStore();
-    return createElement(Composer, target.group ? { group: target.group, members: [bot] } : { bot: store.state.bots[0] ?? target.bot ?? bot, replyTo: target.replyTo });
+    return createElement(Composer, target.group ? { group: target.group, members: [bot], replyTo: target.replyTo } : { bot: store.state.bots[0] ?? target.bot ?? bot, replyTo: target.replyTo });
   }
   const host = document.createElement("div");
   document.body.append(host);
@@ -211,5 +211,22 @@ describe("stop with queued sends", () => {
     expect(getRoomHolds(localStorage, `group:${room.id}:${room.threadId}`)).toEqual([]);
     await act(async () => ui.store().dispatch({ type: "groupPatched", group: { ...room, working: false, busyBotId: null } }));
     expect(ui.posts.map((post) => post.path)).toEqual([`/api/groups/${room.id}/interrupt`]);
+  });
+
+  it("keeps each held room line's own label and quote when Stop hands them back", async () => {
+    const asked: Message = { id: "asked", role: "bot", kind: "text", text: "which one?", at: 1 };
+    const quoted = { ...room, id: "room-quoted", threadId: "room-thread-quoted" };
+    const draftId = `group:${quoted.id}:${quoted.threadId}`;
+    const ui = await mount({ group: quoted, replyTo: asked });
+    await ui.send("held one", true);
+    await ui.send("held two", true);
+    await ui.send("held three", true);
+    await ui.stop();
+    expect(ui.box.value).toBe("held one");
+    expect(failedComposerSends(draftId).map(({ text, requestText, replyToId }) => ({ text, requestText, replyToId }))).toEqual([
+      { text: "held two", requestText: "held two", replyToId: "asked" },
+      { text: "held three", requestText: "held three", replyToId: "asked" },
+    ]);
+    expect(ui.host.textContent).toContain("Not sent: “held two”");
   });
 });

@@ -634,7 +634,7 @@ const MessagesList = memo(function MessagesList({
   onStartEdit: (id: string) => void;
   onCancelEdit: () => void;
   onSubmitEdit: (id: string, text: string) => void;
-  onRegenerate: () => void;
+  onRegenerate: (() => void) | undefined;
   onRetryLast: () => void;
   onReply: (message: Message) => void;
   onMessageMenu: (menu: MessageMenuRequest) => void;
@@ -1290,7 +1290,16 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // The selected leaf, or the prompt behind a long tool run, can sit on an
   // older page. Page back until the leaf lands; the prompt gets a few pages.
   const leafPaging = !preview && Boolean(bot.hasMore) && canonicalMessages.length === 0 && !jump.messages && !jump.pending;
-  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && !lastUserMessage;
+  // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
+  const answeredMessage = useMemo(() => {
+    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
+    return at < 0 ? undefined : canonicalMessages.slice(0, at).reverse().find((m) => m.role === "user" && m.kind === "text");
+  }, [canonicalMessages, lastBotTextId]);
+  const answerUnprompted = useMemo(
+    () => !answeredMessage && canonicalMessages.some((m) => m.id === lastBotTextId),
+    [answeredMessage, canonicalMessages, lastBotTextId],
+  );
+  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && (!lastUserMessage || answerUnprompted);
   const joinPaging = editJoin?.key === transcriptKey && Boolean(bot.hasMore) && !bot.messages.some((message) => message.id === editJoin.parentId);
   // another view's join is kept; it resumes when its conversation is shown again
   if (editJoin?.key === transcriptKey && !joinPaging) setEditJoin(null);
@@ -1403,11 +1412,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       dispatch({ type: "editMessage", botId: bot.id, messageId: message.id, text: message.text });
     }
   }, [bot.busy, bot.id, dispatch]);
-  // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
-  const answeredMessage = useMemo(() => {
-    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
-    return canonicalMessages.slice(0, Math.max(at, 0)).reverse().find((m) => m.role === "user" && m.kind === "text");
-  }, [canonicalMessages, lastBotTextId]);
   const regenerate = useCallback(() => rerun(answeredMessage), [rerun, answeredMessage]);
   const retryLast = useCallback(() => rerun(lastUserMessage), [rerun, lastUserMessage]);
 
@@ -1918,7 +1922,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onStartEdit={startEdit}
             onCancelEdit={cancelEdit}
             onSubmitEdit={submitEdit}
-            onRegenerate={regenerate}
+            onRegenerate={answeredMessage ? regenerate : undefined}
             onRetryLast={retryLast}
             onReply={selectReply}
             onMessageMenu={setMenu}
