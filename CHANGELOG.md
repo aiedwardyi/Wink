@@ -2,6 +2,37 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.314] - 2026-12-02
+
+### Added
+- Agentic Mode has a new infinity mark, the same on every AI, and its line reads "On: keeps working 24/7. Off: answers, then waits for you."
+- Animated tiles show the model picker, bots talking and the Code tab while an AI installs on the connect screen.
+- Model watch spots the models each AI tool added or dropped.
+- Scheduled jobs on this PC can read web pages.
+
+### Changed
+- Worker cards lead with one plain sentence, and the details fold under it.
+- Retired Gemini models (3.8 Flash, Argon, 3.1 Pro) leave the pickers and Model Index, and bots on them move to the new models.
+- On the phone, Terminal moves into the + menu.
+- The chat box hint reads "Message" and the bot's name.
+- Import Memory asks before it removes facts, and an empty Memory File can be edited.
+- Bot instructions stay light as picks and asks pile up.
+
+### Fixed
+- First-run sign-in shows a box for the sign-in code, finds an AI right after it installs, and keeps install progress on a refresh.
+- Approval buttons stay on screen while the details scroll.
+- On the phone, Reply's quote and the message box stay above the keyboard.
+- Stop and Regenerate act on the right message.
+- Deleting a group asks first, a failed edit keeps its words, and the phone terminal keeps an unsent line.
+- The Import Memory draft stays when you switch Settings tabs.
+- The Memory File header fills its card.
+- A half-dragged question card lands where you let go.
+- New group adds a bot you typed but did not add yet.
+- The side pane badge hides when no worker is running.
+- Gemini keeps a known model list when a refresh fails.
+- A second Gemini chat stays quick after another one finishes a turn.
+- Each routine and wake-up gets its own full turn budget.
+
 ## [1.0.313] - 2026-12-01
 
 ### Added
