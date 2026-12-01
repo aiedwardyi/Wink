@@ -87,11 +87,14 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     tool === "workers" ? (source && !source.roomId ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
     : tool === "check" ? [{ tool, off: checkable ? undefined : t("show.toolOff.check") }]
     : tool === "media" ? (source ? [{ tool }] : [])
-    : tool === "terminal" ? (source && botId && !phone ? [{ tool }] : [])
+    : tool === "terminal" ? (source && botId && (!phone || crew?.onOpenTerminal) ? [{ tool }] : [])
     : source && botId ? [{ tool }] : []);
   const open = (entry: PaneEntry) => {
     if (!threadId) return;
-    if (typeof entry === "string") openPaneTool(entry, threadId, card, phone);
+    if (phone && entry === "terminal") {
+      crew?.onOpenTerminal?.();
+      closePane();
+    } else if (typeof entry === "string") openPaneTool(entry, threadId, card, phone);
     else showItem(entry);
   };
   const close = (view: TabView, index: number) => {

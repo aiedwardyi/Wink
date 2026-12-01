@@ -231,15 +231,14 @@ describe("worker list shortcut", () => {
     }
   });
 
-  it.each([false, true])("opens the list at 0 workers, with a terminal row on a phone only, phone=%s", async (phone) => {
+  it.each([false, true])("opens the list at 0 workers, with no terminal row, phone=%s", async (phone) => {
     const { host, press, unmount } = await mount(false, phone, false);
     try {
       expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("0 working, 0 waiting, 0 failed, 0 done. Show workers");
       expect((await press()).defaultPrevented).toBe(true);
       const list = await paneList();
       expect(list.querySelectorAll("li")).toHaveLength(0);
-      if (phone) expect(list.lastElementChild?.hasAttribute("data-worker-terminal")).toBe(true);
-      else expect(list.querySelector("[data-worker-terminal]")).toBeNull();
+      expect(list.querySelector("[data-worker-terminal]")).toBeNull();
     } finally {
       await unmount();
     }
