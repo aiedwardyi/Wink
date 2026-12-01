@@ -160,6 +160,16 @@ it.each([["BLOCKED", "waiting", "bg-warning text-app"], ["FAIL", "failed", "bg-d
   expect(badge.className).toContain(classes);
 });
 
+it.each([["BLOCKED", "waiting"], ["FAIL", "failed"]] as const)("no badge while the only open worker is %s, not running", async (word, shown) => {
+  const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", text: "Launched W1 | Opus 5.5 | high\nSession: 00000001-1" };
+  const note: Message = { id: "n1", at: 10, role: "bot", kind: "note", text: `[pane 00000001] [W1 | Opus 5.5 | high] from Ada (ada): ${word} W1 branch=x sha=y dirty=no\nstuck` };
+  const runs = workerRuns([launch, note]).map((run) => ({ run, state: run.state }));
+  workers = { name: "Ada", runs, livePanes: new Set(["00000001-1"]) };
+  await render("b8");
+  expect(runs[0].state).toBe(shown);
+  expect(host.querySelector("[data-worker-badge]")).toBeNull();
+});
+
 it("reopens on the chat's last tab while no worker is listed, and on Workers once one is", async () => {
   workers = { name: "Ada", runs: [], livePanes: new Set(), onOpenTerminal: () => {} };
   await render("b7");

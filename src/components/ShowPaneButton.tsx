@@ -27,7 +27,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
   const counts = workerCounts(listed);
   const total = openWorkerCount(listed);
   const first = listed[0];
-  const badge = first && (counts.working > 0 || counts.waiting > 0 || counts.failed > 0);
+  const badge = first && counts.working > 0;
   const checking = watch?.threadId === threadId;
   const onWorkers = crew === threadId;
   const open = checking || paneOpen;
