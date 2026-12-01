@@ -604,4 +604,14 @@ describe("a joined room", () => {
     expect(flip.getAttribute("aria-checked")).toBe("false");
     expect(section("people").querySelector('[role="alert"]')).not.toBeNull();
   });
+it("keeps Leave open with an error when this PC can't leave", async () => {
+    mock.joined = [joined];
+    await open({ joinedId: "j1" }, (path) => path.endsWith("/leave") ? json({ error: "relay down" }, 500) : json({}));
+    await act(async () => button("Leave").click());
+    await confirm("Leave");
+    await settle();
+    const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.querySelector('[role="alert"]')!.textContent).toBe("Wink couldn't finish that. Try again.");
+  });
 });
