@@ -12,7 +12,7 @@ let root: Root;
 let host: HTMLDivElement;
 // The server knows a helper only while a stream that has sent a snapshot is open.
 let streamed = false;
-class Live { onmessage?: (event: MessageEvent<string>) => void; close() { streamed = false; } }
+class Live { onmessage?: (event: MessageEvent<string>) => void; onerror?: () => void; close() { streamed = false; } }
 let stream = new Live();
 const workers: MapWorker[] = [
   { id: "a", nick: "ALPHA", git: true, editedAt: 2, path: "src/a.ts", files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "b.ts", added: 1, removed: 0 }] },
@@ -158,6 +158,25 @@ it("adds and drops files in an open All files tree as the helper's changes land"
   expect(rows()).toEqual(["src", "fresh.ts"]);
   await type("readme");
   expect(rows()).toEqual([]);
+});
+
+it("keeps the last diff up under a failed label with Retry once the stream drops", async () => {
+  await show();
+  await act(async () => { stream.onerror?.(); });
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+  expect(host.querySelector(".code-pane [role=status]")?.textContent).toBe("Could not load changes Retry");
+  const before = vi.mocked(EventSource).mock.calls.length;
+  await click(named(".code-pane [role=status] button", "Retry"));
+  expect(vi.mocked(EventSource).mock.calls.length).toBe(before + 1);
+  await emit();
+  expect(host.querySelector(".code-pane [role=status]")).toBeNull();
+});
+
+it("says a failed worker list failed, not that there are no helpers", async () => {
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  streamed = true;
+  await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: [], error: true }) })); });
+  expect(host.textContent).toBe("Could not load changes Retry");
 });
 
 it("labels a deleted file, with nothing to open", async () => {

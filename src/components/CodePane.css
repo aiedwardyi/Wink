@@ -1,4 +1,4 @@
-.code-pane { --map-green: light-dark(#047857, #34d399); --code-run: light-dark(#1d4ed8, #60a5fa); --code-merged: light-dark(#7a45d3, #b48cff); }
+.code-pane { position: relative; --map-green: light-dark(#047857, #34d399); --code-run: light-dark(#1d4ed8, #60a5fa); --code-merged: light-dark(#7a45d3, #b48cff); }
 .code-bar { display: flex; flex-shrink: 0; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--color-hairline); }
 .code-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 16px; scrollbar-width: thin; }
 .code-model { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink-secondary); }

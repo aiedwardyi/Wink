@@ -82,8 +82,9 @@ function useSnapshot(base: string, active: boolean) {
       stream = new EventSource(`${base}/live`);
       stream.onmessage = event => {
         try {
-          setSnapshot(JSON.parse(event.data));
-          setFailed(false);
+          const data: MapSnapshot = JSON.parse(event.data);
+          setSnapshot(data);
+          setFailed(Boolean(data.error));
           setLive(true);
         } catch { setFailed(true); }
       };
@@ -174,7 +175,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   if (!helper) {
     return frame(
       <p className="code-empty">
-        {snapshot ? t("code.noHelpers") : failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></> : t("code.loading")}
+        {failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></> : snapshot ? t("code.noHelpers") : t("code.loading")}
       </p>,
     );
   }
@@ -262,6 +263,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
           </nav>
         )}
       </div>
+      {failed && <div className="verify-watch-pill" role="status">{t("code.failed")} <button type="button" className="ml-1 underline" onClick={retry}>{t("code.retry")}</button></div>}
     </>,
   );
 }
