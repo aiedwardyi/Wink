@@ -164,12 +164,12 @@ describe("About You dedupe", () => {
     addToAboutYou("- i live in seoul!\n- I cycle to work\nSource: ChatGPT", "2026-12-02");
     expect(aboutYouSources()).toEqual([
       { source: "Claude", facts: ["I live in Seoul"], date: "2026-12-01" },
-      { source: "ChatGPT", facts: ["I live in Seoul", "I cycle to work"], date: "2026-12-02" },
+      { source: "ChatGPT", facts: ["i live in seoul!", "I cycle to work"], date: "2026-12-02" },
     ]);
     expect(aboutYouPrompt().match(/I live in Seoul/gi)).toHaveLength(1);
     removeAboutYouSource("Claude");
-    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["I live in Seoul", "I cycle to work"], date: "2026-12-02" }]);
-    expect(aboutYouFacts()).toBe("- I live in Seoul (noted 2026-12-02)\n- I cycle to work (noted 2026-12-02)");
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["i live in seoul!", "I cycle to work"], date: "2026-12-02" }]);
+    expect(aboutYouFacts()).toBe("- i live in seoul! (noted 2026-12-02)\n- I cycle to work (noted 2026-12-02)");
     removeAboutYouSource("ChatGPT");
     expect(aboutYouFacts()).toBe("");
   });
@@ -188,6 +188,16 @@ describe("About You dedupe", () => {
     addToBotMemory(bot.id, "- I live in Seoul\nSource: Claude", "2026-12-01");
     expect(addToBotMemory(bot.id, "- I live in Seoul\nSource: ChatGPT", "2026-12-02")).toMatchObject({ added: 1 });
     expect(aboutYouPrompt(bot.id).match(/I live in Seoul/g)).toHaveLength(1);
+  });
+
+  it("saves each source's own wording of a fact, so the one left after a removal is its own", () => {
+    addToAboutYou('- My exact sample label is "Co".\nSource: Claude', "2026-12-01");
+    expect(addToAboutYou('- My exact sample label is "CO".\nSource: ChatGPT', "2026-12-02")).toMatchObject({ added: 1 });
+    removeAboutYouSource("Claude");
+    expect(readFileSync(file, "utf8")).toBe('- My exact sample label is "CO". (from ChatGPT, 2026-12-02)\n');
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ['My exact sample label is "CO".'], date: "2026-12-02" }]);
+    expect(aboutYouPrompt()).toContain('"CO"');
+    expect(aboutYouPrompt()).not.toContain('"Co"');
   });
 });
 

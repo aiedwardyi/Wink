@@ -181,8 +181,6 @@ function addFacts(request: ImportRequest | string, date: string, read: () => str
     const raw = read();
     // each source keeps its own line, so removing one source leaves a fact another still gave
     const seen = new Set(savedLines(raw).map((line) => sourceKey(TAG.exec(line)?.[1] ?? "", clean(line))));
-    const wording = new Map<string, string>();
-    for (const line of savedLines(raw)) if (!wording.has(keyOf(clean(line)))) wording.set(keyOf(clean(line)), clean(line));
     const added: string[] = [];
     const result: AboutYouAdd = { source, found: facts.length, added: 0, duplicates: 0, hidden, flagged };
     for (const fact of facts) {
@@ -191,9 +189,8 @@ function addFacts(request: ImportRequest | string, date: string, read: () => str
         result.duplicates++;
         continue;
       }
-      added.push(`- ${wording.get(key) ?? fact} (from ${source}, ${date})`);
+      added.push(`- ${fact} (from ${source}, ${date})`);
       seen.add(sourceKey(source, fact));
-      if (!wording.has(key)) wording.set(key, fact);
       if (accepted && accepted.length < 8) accepted.push(fact);
     }
     result.added = added.length;
