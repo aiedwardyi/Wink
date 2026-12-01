@@ -300,8 +300,6 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
 const CARD_REST = 62;
 const LINE = 22;
 const KEPT_LINES = 3;
-// a tall card's cap, as a share of the room above the message box
-const TALL_SHARE = 0.85;
 
 /** A cut question fades out at its foot, as a long user message does (USER_FOLD_CLASS), until it is scrolled to its end. */
 /** The card's cap gives way so its choices always show under three lines of the question; when the composer has no more room to give, the question goes down to one line, and past that the choices scroll. */
@@ -322,9 +320,18 @@ function fitChoices(card: HTMLDivElement | null, tall: boolean) {
     if (tall) {
       body.style.minHeight = "";
       if (choices) choices.style.maxHeight = choices.style.overflowY = "";
-      // the whole question and its choices, up to the cap; past it the question scrolls
-      const room = (pane?.getBoundingClientRect().bottom ?? window.innerHeight) - (window.visualViewport?.offsetTop ?? 0);
-      card.style.maxHeight = `${Math.min(TALL_SHARE * room, CARD_REST + body.scrollHeight + (choices?.offsetHeight ?? 0))}px`;
+      // the whole question and its choices, up to the room the tray gives under the composer's own cap (60dvh); past it the question scrolls
+      const column = pane?.parentElement;
+      const over = pane && !card.closest("[data-sheet-moving]") ? pane.scrollHeight - pane.clientHeight : 0;
+      const room = column ? parseFloat(getComputedStyle(column).maxHeight) - (column.getBoundingClientRect().height - card.getBoundingClientRect().height) - over : NaN;
+      const cap = Math.min(room || Infinity, CARD_REST + body.scrollHeight + (choices?.offsetHeight ?? 0));
+      // Chrome restarts the growing card's max-height motion on any write, so a cap off only by float noise stays as it is
+      if (!(Math.abs(parseFloat(card.style.maxHeight) - cap) < 0.5)) card.style.maxHeight = `${cap}px`;
+      // choices with no room beside a line of the question scroll, as in the card
+      if (choices && CARD_REST + line + choices.offsetHeight > cap) {
+        choices.style.maxHeight = `${Math.max(line, cap - CARD_REST - line)}px`;
+        choices.style.overflowY = "auto";
+      }
     } else if (choices) {
       // the last fit's min-height would be read back as the text's own height
       body.style.minHeight = "";

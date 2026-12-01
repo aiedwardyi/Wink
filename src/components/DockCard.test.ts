@@ -348,3 +348,34 @@ it("grows a question card tall on the clock it lands on, and folds a tall one to
   expect(host.querySelector("[data-question-row]")).not.toBeNull();
   await vi.waitFor(() => expect(host.querySelector("[role=region]")).toBeNull());
 });
+
+it("caps a tall question at the room the composer's column gives its tray, and leaves that cap alone as the card grows into it", async () => {
+  screen(true);
+  // the composer's column (60dvh of an 844px phone) holds the tray, the card in it, and an 88px send row
+  const column = document.createElement("div");
+  column.style.maxHeight = "506.4px";
+  const tray = document.createElement("div");
+  tray.setAttribute("data-composer-tray", "");
+  column.append(tray);
+  document.body.append(column);
+  tray.append(host);
+  let card = 250;
+  let noise = 0;
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const height = this === column ? card + 88 + noise : this.matches("[role=region]") ? card : 0;
+    return { top: 0, bottom: this === column || this === tray ? 752 : height, height, left: 0, right: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) };
+  });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? 1000 : 0; });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-term-choices]") ? 120 : 0; });
+  await renderQuestion("tall-long");
+  await pull(dock()!, -110);
+  const region = dock()!.querySelector<HTMLElement>("[role=region]")!;
+  expect(region.hasAttribute("data-tall")).toBe(true);
+  expect(region.style.maxHeight).toBe("418.4px");
+  // a write of any cap restarts the card's max-height motion, so a refit off by float noise keeps the cap it has
+  card = 330;
+  noise = 1e-9;
+  await act(async () => { window.dispatchEvent(new Event("resize")); });
+  expect(region.style.maxHeight).toBe("418.4px");
+  column.remove();
+});
