@@ -371,15 +371,20 @@ it("reserves, commits and releases each credit once", () => {
   expect(rootThreadOf("forged-root")).toBeNull();
 });
 
-it("autonomous starts never refill the human root", () => {
+it("never refills a spent human root: inherit-thread starts share it, scheduled fires get their own", () => {
   const root = start()!;
   for (let index = 0; index < ROOT_TURNS; index++) commit((reserve(root, "ask") as { reservation: Parameters<typeof commit>[0] }).reservation);
-  // routine, card resume, keep-going and pane note starts all take the automatic kind (comms-root-index.test.ts)
-  for (const start of ["routine", "card resume", "keep-going", "pane note"]) {
+  for (const start of ["provider continuation", "keep-going", "limit wait", "card resume", "verify fix"]) {
     const rootId = rootForStart(from.threadId, { kind: "inherit-thread" });
     expect(rootId, start).toBe(root);
     expect(reserve(rootId, "wake"), start).toEqual({ ok: false, reason: "exhausted" });
   }
+  for (const fireKey of ["routine-run", "pane:note"]) {
+    const rootId = rootForStart(from.threadId, { kind: "scheduled", fireKey })!;
+    expect(rootId, fireKey).not.toBe(root);
+    expect(reserve(rootId, "wake").ok, fireKey).toBe(true);
+  }
+  expect(reserve(root, "wake")).toEqual({ ok: false, reason: "exhausted" });
   expect(rootForStart(from.threadId, { kind: "inherit", rootId: root })).toBe(root);
   const next = rootForStart(from.threadId, { kind: "human", messageKey: "second" })!;
   expect(next).not.toBe(root);

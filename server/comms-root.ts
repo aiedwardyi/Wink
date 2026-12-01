@@ -3,7 +3,7 @@ import { turnRegistry } from "./turn-registry.ts";
 
 export type RootStart =
   | { kind: "human"; messageKey: string }
-  // a routine, wake_me or pane-note fire: its own root, which a retry of the same fire reuses
+  // a routine, wake_me or pane-note fire: its own root, which a retry of the same fire reuses; past FIRE_ROOTS an hour it inherits
   | { kind: "scheduled"; fireKey: string }
   | { kind: "inherit"; rootId: string | null | undefined }
   | { kind: "inherit-thread" };
@@ -24,6 +24,9 @@ export type ReserveResult =
   | { ok: false; reason: "exhausted" | "reserved" | "missing" };
 
 const MAX_IDLE = 48 * 60 * 60 * 1000;
+const FIRE_ROOTS = 6;
+const FIRE_WINDOW = 60 * 60 * 1000;
+const fires = new Map<string, number[]>();
 const roots = new Map<string, number>();
 const messages = new Map<string, string>();
 const threads = new Map<string, string | null>();
@@ -56,6 +59,11 @@ export function rootForStart(threadId: string, start: RootStart): string | null 
     for (const [key, id] of messages) if (!roots.has(id)) messages.delete(key);
     for (const [thread, id] of threads) if (!id || !roots.has(id)) threads.delete(thread);
     const key = start.kind === "human" ? start.messageKey : `fire:${start.fireKey}`;
+    if (start.kind === "scheduled" && !messages.has(key)) {
+      const recent = (fires.get(threadId) ?? []).filter((at) => now - at < FIRE_WINDOW);
+      if (recent.length >= FIRE_ROOTS) return rootForStart(threadId, { kind: "inherit-thread" });
+      fires.set(threadId, [...recent, now]);
+    }
     rootId = messages.get(key) ?? randomUUID();
     messages.set(key, rootId);
     roots.set(rootId, now);
@@ -111,4 +119,5 @@ export function _resetCommsRoots(): void {
   threads.clear();
   homes.clear();
   budgets.clear();
+  fires.clear();
 }

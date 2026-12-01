@@ -3,6 +3,7 @@ import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { isVoiceLine } from "../shared/live-call.ts";
 import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart, type RootStart } from "./comms-root.ts";
+import { PANE_WAKE_PROMPT, paneWakeStart } from "./pane-wake.ts";
 import { Store } from "./store.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark, queueSteeredMessage } from "./steer-queue.ts";
 import { turnRegistry } from "./turn-registry.ts";
@@ -18,6 +19,15 @@ const nodes = <T extends ts.Node>(guard: (node: ts.Node) => node is T): T[] => {
   visit(source);
   return found;
 };
+
+/** startClaimedTurn's own rootId expression, run outside index.ts. */
+function acceptedRoot() {
+  const root = nodes(ts.isVariableDeclaration).find((node) => node.name.getText(source) === "rootId" && node.initializer?.getText(source).includes("turnStartedByUser(opts)"))!;
+  const predicate = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "turnStartedByUser")!;
+  const unnamed = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "unnamedRootStart")!;
+  const script = ts.transpileModule(`${predicate.getText(source)}\n${unnamed.getText(source)}\nreturn ${root.initializer!.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("rootForStart", "threadId", "opts", "commsDepth", "userMessage", script);
+}
 
 afterEach(() => {
   const turn = turnRegistry.current("root-index-thread");
@@ -111,11 +121,7 @@ it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
 });
 
 it("classifies accepted starts using server options and the accepted message key", () => {
-  const root = nodes(ts.isVariableDeclaration).find((node) => node.name.getText(source) === "rootId" && node.initializer?.getText(source).includes("turnStartedByUser(opts)"))!;
-  const predicate = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "turnStartedByUser")!;
-  const unnamed = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "unnamedRootStart")!;
-  const script = ts.transpileModule(`${predicate.getText(source)}\n${unnamed.getText(source)}\nreturn ${root.initializer!.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const run = new Function("rootForStart", "threadId", "opts", "commsDepth", "userMessage", script);
+  const run = acceptedRoot();
   const message = { id: "accepted", sendId: "send" };
   const human = run(rootForStart, "root-index-thread", {}, 0, message);
   expect(human).toBe(rootForStart("root-index-thread", { kind: "human", messageKey: "send" }));
@@ -137,6 +143,21 @@ it("classifies accepted starts using server options and the accepted message key
   }
   expect(run(rootForStart, "peer", { commsDepth: 1, commsRoot: human }, 1, message)).toBe(human);
   expect(run(rootForStart, "peer", { commsDepth: 1 }, 1, message)).toBeNull();
+});
+
+it("lets a credited reply wake inherit the reply's root instead of minting its own", () => {
+  const threadId = "root-index-thread";
+  const rootId = rootForStart(threadId, { kind: "human", messageKey: "original" })!;
+  const wake = nodes(ts.isPropertyAssignment).find((node) => node.name.getText(source) === "wake" && node.initializer.getText(source).includes("PANE_WAKE_PROMPT"))!;
+  const script = ts.transpileModule(`return (${wake.initializer.getText(source)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const startTurn = vi.fn(async (..._args: unknown[]) => {});
+  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [] });
+  dispatch("bot", threadId, { rootId, reservation: { id: "credit", rootId, kind: "wake" } });
+  dispatch("bot", threadId, { rootId: null, reservation: null });
+  const [credited, uncredited] = startTurn.mock.calls.map((call) => call[2]);
+  const run = acceptedRoot();
+  expect(run(rootForStart, "detached", credited, 0, { id: "control" })).toBe(rootId);
+  expect(run(rootForStart, "detached", uncredited, 0, { id: "control" })).not.toBe(rootId);
 });
 
 it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queued", "store.pathTail(threadId, queued.length)"]])("adopts every human at the production %s fold and keeps captured roots", (_name, expression) => {

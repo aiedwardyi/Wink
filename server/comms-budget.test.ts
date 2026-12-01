@@ -335,13 +335,15 @@ describe("wake admission", () => {
     expect(left(rootId)).toBe(23);
   });
 
-  it("pane plus spent reply does not refill", () => {
+  it("wakes a pane note beside a spent reply on the note's own root, not the reply's", () => {
     const rootId = human();
     spend(rootId, 24);
     replyRow("task-spent", rootId);
     store.appendMessage(from.threadId, { role: "bot", kind: "note", text: "Worker finished", origin: "local-device" });
     expect(admitPaneWake(store, from.id, from.threadId)).toEqual({ rootId: null, reservation: null });
-    expect(roots.rootForStart(from.threadId, { kind: "inherit-thread" })).toBe(rootId);
+    const fired = roots.rootForStart(from.threadId, paneWakeStart(store.activePath(from.threadId)))!;
+    expect(fired).not.toBe(rootId);
+    expect(left(fired)).toBe(24);
     expect(left(rootId)).toBe(0);
   });
 
@@ -443,6 +445,45 @@ describe("scheduled fires", () => {
     expect((await call("delegateBot")).error).toBe(EXHAUSTED);
     expect(roots.rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-cap" })).toBe(rootId);
     expect(left(rootId)).toBe(0);
+  });
+
+  it("caps a thread at six fresh fire roots an hour, so pane notes cannot refill without end", async () => {
+    const askBotAndWait = completingAsk();
+    const spendTurn = async () => {
+      while (!(await ask(askBotAndWait)).limit);
+      turnRegistry.settle(turnRegistry.current(from.threadId)!.turnId);
+    };
+    const asked = human();
+    await spendTurn();
+    const fired: string[] = [];
+    for (let index = 0; index < 10; index++) {
+      replyRow(`task-${index}`, asked);
+      store.appendMessage(from.threadId, { role: "bot", kind: "note", text: `[pane worker01] DONE: ${index}` });
+      expect(admitPaneWake(store, from.id, from.threadId)).toEqual({ rootId: null, reservation: null });
+      fired.push(roots.rootForStart(from.threadId, paneWakeStart(store.activePath(from.threadId)))!);
+      startTurn(`note-${index}`, fired[index]!);
+      await spendTurn();
+    }
+    expect(new Set(fired.slice(0, 6)).size).toBe(6);
+    expect(fired.slice(6)).toEqual(Array(4).fill(fired[5]));
+    expect(askBotAndWait).toHaveBeenCalledTimes(24 + 24 * 6);
+    expect(lines(from.threadId)).toHaveLength(1);
+  });
+
+  it("gives a fire a fresh root again once the hour has passed", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const fireAt = (fireKey: string, threadId = from.threadId) => roots.rootForStart(threadId, { kind: "scheduled", fireKey })!;
+    const first = Array.from({ length: 6 }, (_, index) => fireAt(`run-${index}`));
+    spend(first[5]!, 24);
+    expect(fireAt("run-capped")).toBe(first[5]);
+    expect(fireAt("run-0")).toBe(first[0]);
+    expect(first).not.toContain(fireAt("run-elsewhere", target.threadId));
+    vi.advanceTimersByTime(60 * 60 * 1000 - 1);
+    expect(first).toContain(fireAt("run-early"));
+    vi.advanceTimersByTime(1);
+    const next = fireAt("run-next");
+    expect(first).not.toContain(next);
+    expect(left(next)).toBe(24);
   });
 
   it("gives the next human message a fresh 24 after a spent scheduled fire", () => {
