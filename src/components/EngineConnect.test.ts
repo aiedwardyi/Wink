@@ -437,7 +437,7 @@ describe("first engine connection", () => {
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
     expect(next.disabled).toBe(true);
     expect(next.className).not.toMatch(/flex-1|w-full/);
-    expect(next.parentElement!.textContent).toBe("BackContinue");
+    expect(next.parentElement!.parentElement!.textContent).toBe("BackSkip for nowContinue");
     expect(host.textContent).not.toContain("Optional setup");
     instances[0]!.snapshot = { state: "available", authenticated: true };
     await act(async () => window.dispatchEvent(new Event("focus")));
@@ -623,7 +623,7 @@ describe("first engine connection", () => {
     const commands = [...host.querySelectorAll("button")].find((button) => button.textContent === "Show Commands")!;
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
     expect(commands.closest("div")!.contains(next)).toBe(false);
-    expect(next.parentElement!.textContent).toBe("BackContinue");
+    expect(next.parentElement!.parentElement!.textContent).toBe("BackSkip for nowContinue");
   });
 
   it("resets the connect session on Back after an engine becomes available", async () => {
