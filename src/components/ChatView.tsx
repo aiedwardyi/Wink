@@ -1703,7 +1703,6 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
                 accent={keepGoingAccent}
                 surface="header"
                 burstKey={keepGoingIgnite.burstKey}
-                onBurstDone={keepGoingIgnite.clearBurst}
               />
             </button>
           )}
