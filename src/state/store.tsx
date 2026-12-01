@@ -1951,14 +1951,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const keep = typeof threadId === "string" ? action.keep : undefined;
           if (keep) {
             keepUnconfirmedSend(keep.draftId, {
-              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!,
+              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, mentionIds: action.mentionIds,
               sending: { groupId: action.groupId, actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, waited: action.waited },
             });
           }
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const sending = api(`/api/groups/${action.groupId}/messages`, {
             method: "POST",
-            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, cardId: action.cardId, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, mentionIds: action.mentionIds, cardId: action.cardId, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
           })
             .then((body) => {
               if (receiptRejectsAcceptedSend(body)) {
@@ -2195,7 +2195,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const draftId = `group:${group.id}:${group.threadId}`;
       const hold = takeClosedRoomHold(draftId);
       if (!hold) continue;
-      const { text, requestText, sendId, threadId, revision, replyToId, attachments, at } = hold;
+      const { text, requestText, sendId, threadId, revision, replyToId, mentionIds, attachments, at } = hold;
       dispatch({
         type: "sendGroup",
         groupId: group.id,
@@ -2203,10 +2203,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         sendId,
         replyToId,
         threadId,
+        mentionIds,
         actedAt: at,
         waited: true,
         keep: { draftId, text },
-        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, attachments }),
+        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, mentionIds, attachments }),
       });
     }
   }, [dispatch, state.hydrated, state.groups, state.acceptedSends]);
@@ -2221,7 +2222,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     unconfirmedResent.current = true;
     const fresh = stateRef.current;
     for (const { draftId, send } of abandonedSends) {
-      const { sending, sendId, text, requestText, replyToId, threadId, after } = send;
+      const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds } = send;
       const owner = sending.groupId
         ? fresh.groups.find((group) => group.id === sending.groupId)
         : fresh.bots.find((bot) => bot.id === sending.botId);
@@ -2230,7 +2231,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         confirmUnconfirmedSend(draftId, sendId);
         continue;
       }
-      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after });
+      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after, mentionIds });
       if (!owner) {
         confirmUnconfirmedSend(draftId, sendId);
         putBack();
@@ -2239,7 +2240,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const keep = { draftId, text };
       const stamps = { actedAt: sending.actedAt, sendSeq: sending.sendSeq, sentAfterId: sending.sentAfterId };
       if (sending.groupId) {
-        dispatch({ type: "sendGroup", groupId: sending.groupId, text: requestText, sendId, replyToId, threadId, waited: sending.waited, ...stamps, keep, onError: putBack });
+        dispatch({ type: "sendGroup", groupId: sending.groupId, text: requestText, sendId, replyToId, threadId, mentionIds, waited: sending.waited, ...stamps, keep, onError: putBack });
       } else {
         dispatch({ type: "send", botId: sending.botId!, text: requestText, sendId, replyToId, threadId, after, ...stamps, keep, onError: putBack });
       }

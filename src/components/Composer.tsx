@@ -10,11 +10,14 @@ import {
   forgetFailedComposerSend,
   getRoomHolds,
   markDraftEdited,
+  mentionPicks,
+  noteMentionPick,
   recoverFailedComposerSend,
   restoreComposerDraft,
   rememberFailedComposerSend,
   rememberQueuedDraft,
   returnSendsToComposer,
+  setMentionPicks,
   setRoomHolds,
   settleRoomSend,
   takeRestoredSendId,
@@ -184,6 +187,7 @@ function roomHoldFromQueued(entry: QueuedGroupSend): PersistedRoomHold {
     threadId: entry.draft.threadId,
     revision: entry.draft.revision,
     replyToId: entry.replyToId,
+    mentionIds: entry.draft.mentionIds,
     attachments: entry.draft.attachments,
     at: entry.at,
   };
@@ -204,6 +208,7 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
       reply: null,
       replyToId: hold.replyToId,
       threadId: hold.threadId,
+      mentionIds: hold.mentionIds,
     },
   };
 }
@@ -662,6 +667,7 @@ export function Composer({
     if (!mention) return;
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
+    if (peer.bot && group) noteMentionPick(draftId, peer.id);
     editText(next);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
@@ -721,6 +727,7 @@ export function Composer({
         sendId: entry.draft.sendId,
         replyToId: entry.replyToId,
         threadId: entry.draft.threadId,
+        mentionIds: entry.draft.mentionIds,
         actedAt: entry.at,
         waited: true,
         keep: { draftId: entry.draft.draftId, text: entry.draft.text },
@@ -821,11 +828,12 @@ export function Composer({
           replyToId: failed.replyToId,
           threadId: failed.threadId,
           after: failed.after,
+          mentionIds: failed.mentionIds,
         });
       },
     };
     if (group) {
-      dispatch({ type: "sendGroup", groupId: group.id, ...retry });
+      dispatch({ type: "sendGroup", groupId: group.id, ...retry, mentionIds: failed.mentionIds });
     } else if (bot) {
       dispatch({ type: "send", botId: bot.id, ...retry });
     }
@@ -868,7 +876,9 @@ export function Composer({
       replyToId: replyTo?.id,
       threadId,
       after,
+      mentionIds: group ? mentionPicks(draftId) : undefined,
     };
+    setMentionPicks(draftId, undefined);
     // Clear the live box before React re-renders so a second Enter in this
     // tick cannot resend the same line, and the next fill+Enter reads the
     // new DOM value instead of a stale QUEUE-0 draft.
@@ -892,6 +902,7 @@ export function Composer({
         sendId: sentDraft.sendId,
         replyToId: replyTo?.id,
         threadId,
+        mentionIds: sentDraft.mentionIds,
         keep: { draftId, text: liveText },
         onError: () => restoreDraft(sentDraft),
       });
@@ -999,6 +1010,7 @@ export function Composer({
       sendId: next.draft.sendId,
       replyToId: next.replyToId,
       threadId: next.draft.threadId,
+      mentionIds: next.draft.mentionIds,
       actedAt: next.at,
       waited: true,
       keep: { draftId: next.draft.draftId, text: next.draft.text },

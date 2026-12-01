@@ -30,6 +30,8 @@ export interface FailedComposerSend {
   replyToId?: string;
   threadId: string;
   after?: boolean;
+  /** Group members picked from the @ menu for this line. */
+  mentionIds?: string[];
   /** Set while the POST waits on the PC: kept, never shown, so a page lost mid-send sends it again on load. */
   sending?: UnconfirmedSend;
 }
@@ -52,6 +54,23 @@ const failedSends = new Map<string, FailedComposerSend[]>();
 const failedSendListeners = new Map<string, Set<(sends: FailedComposerSend[]) => void>>();
 const restoredSendIds = new Map<string, string>();
 let failedSendSequence = 0;
+// Which member each @ pick meant, per draft, so two members with one name stay apart.
+const mentionPickIds = new Map<string, string[]>();
+
+export function noteMentionPick(id: string, memberId: string): void {
+  mentionPickIds.set(id, [...(mentionPickIds.get(id) ?? []).filter((each) => each !== memberId), memberId]);
+}
+
+export function mentionPicks(id: string): string[] | undefined {
+  return mentionPickIds.get(id);
+}
+
+export function setMentionPicks(id: string, ids: readonly string[] | undefined): void {
+  if (ids?.length) mentionPickIds.set(id, [...ids]);
+  else mentionPickIds.delete(id);
+}
+
+const isIdList = (value: unknown) => value === undefined || (Array.isArray(value) && value.every((each) => typeof each === "string"));
 
 type Values = Record<string, unknown>;
 type Store = Pick<Storage, "getItem" | "setItem"> | undefined;
@@ -117,6 +136,7 @@ export interface PersistedRoomHold {
   threadId: string;
   revision: number;
   replyToId?: string;
+  mentionIds?: string[];
   attachments: Attachment[];
   at?: number;
 }
@@ -132,6 +152,7 @@ function isPersistedRoomHold(value: unknown): value is PersistedRoomHold {
     typeof hold.revision === "number" &&
     (hold.replyToId === undefined || typeof hold.replyToId === "string") &&
     (hold.at === undefined || typeof hold.at === "number") &&
+    isIdList(hold.mentionIds) &&
     Array.isArray(hold.attachments)
   );
 }
@@ -149,6 +170,7 @@ export function getRoomHolds(store: Store, id: string): PersistedRoomHold[] {
       threadId: item.threadId,
       revision: item.revision,
       ...(item.replyToId !== undefined ? { replyToId: item.replyToId } : {}),
+      ...(item.mentionIds !== undefined ? { mentionIds: item.mentionIds } : {}),
       attachments: item.attachments.filter(isAttachment),
       ...(item.at !== undefined ? { at: item.at } : {}),
     });
@@ -366,7 +388,7 @@ export function takeQueuedDraft(sendId: string | undefined): QueuedDraft | undef
   return draft;
 }
 
-export type ReturnedSend = DraftRestore & { requestText: string; replyToId?: string };
+export type ReturnedSend = DraftRestore & { requestText: string; replyToId?: string; mentionIds?: string[] };
 
 /** Puts the first stopped send back in the composer, with its quote, ahead of what is already typed. The rest stay separate Not sent rows, so two sends never go out as one. */
 export function returnSendsToComposer(id: string, threadId: string, sends: readonly ReturnedSend[]): void {
@@ -381,8 +403,9 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
     attachments: all.flatMap((draft) => draft.attachments),
   });
   if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
+  setMentionPicks(id, [...(mentionPicks(id) ?? []), ...(first.mentionIds ?? [])]);
   for (const send of rest) {
-    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId });
+    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds });
   }
 }
 
@@ -422,6 +445,7 @@ function isFailedSend(value: unknown): value is FailedComposerSend {
     typeof send.threadId === "string" &&
     (send.replyToId === undefined || typeof send.replyToId === "string") &&
     (send.after === undefined || typeof send.after === "boolean") &&
+    isIdList(send.mentionIds) &&
     (send.sending === undefined || isUnconfirmedSend(send.sending))
   );
 }
@@ -510,9 +534,11 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
       replyToId: sent.replyToId,
       threadId: sent.threadId,
       after: sent.after,
+      mentionIds: sent.mentionIds,
     });
     return "outbox";
   }
+  setMentionPicks(sent.draftId, sent.mentionIds);
   markDraftEdited(sent.draftId);
   restoreComposerDraft(sent.draftId, {
     text: sent.text,

@@ -229,6 +229,8 @@ export interface Message {
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
   askedBy?: string;
+  /** group threads: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
+  mentionIds?: string[];
   /** A tapped choice's line: the ask_user card it answers. */
   answersCard?: string;
   /** When the person acted, before card persistence or a queue delayed delivery. */
@@ -714,7 +716,7 @@ export function agentRoster<T extends { id: string; hidden?: boolean; section?: 
  * "New Bot"), names match case-insensitively, longest name wins (so
  * "@New Bot 2" never half-matches "New Bot"), hidden bots skipped, results
  * deduped. Callers pre-filter the sender out of `peers`. */
-export function mentionedBots<T extends { name: string; hidden?: boolean }>(text: string, peers: T[]): T[] {
+export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: T[], picked: readonly string[] = []): T[] {
   const candidates = peers
     .filter((p) => !p.hidden && p.name.trim())
     .sort((a, b) => b.name.length - a.name.length);
@@ -724,12 +726,13 @@ export function mentionedBots<T extends { name: string; hidden?: boolean }>(text
   while ((at = lower.indexOf("@", at + 1)) !== -1) {
     if (at > 0 && !/\s/.test(text[at - 1])) continue; // user@host, not a tag
     const rest = lower.slice(at + 1);
-    const hit = candidates.find((p) => {
+    const named = candidates.filter((p) => {
       const name = p.name.toLowerCase();
       if (!rest.startsWith(name)) return false;
       const after = rest[name.length]; // must not run into a longer word
       return after === undefined || !/[a-z0-9]/i.test(after);
     });
+    const hit = named.find((p) => p.name.length === named[0]!.name.length && p.id !== undefined && picked.includes(p.id) && !found.includes(p)) ?? named[0];
     if (hit && !found.includes(hit)) found.push(hit);
   }
   return found;
@@ -769,10 +772,11 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   members: T[],
   defaultResponder: GroupDefaultResponder,
   replyTo?: Pick<Message, "from" | "author">,
+  picked?: readonly string[],
 ): T[] {
   const available = members.filter((member) => !member.hidden);
   if (/(?:^|\s)@everyone\b/i.test(text)) return available;
-  const mentioned = mentionedBots(text, available);
+  const mentioned = mentionedBots(text, available, picked);
   if (mentioned.length) return mentioned;
   const replied = members.find((member) => member.id === replyTo?.from?.botId);
   if (replied) return replied.hidden ? [] : [replied];
