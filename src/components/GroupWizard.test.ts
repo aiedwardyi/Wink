@@ -748,7 +748,7 @@ describe("GroupWizard members", () => {
     }
   });
 
-  it("offers Carbon, Neon and Hydrogen beside 3.8 tiers for an antigravity row, never Argon, and never blanks the model", async () => {
+  it("offers Carbon, Neon and Hydrogen tiers for an antigravity row, never Argon or 3.8 Flash, and never blanks the model", async () => {
     apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "New bot" } });
     instances = [
       antigravity(
@@ -757,7 +757,9 @@ describe("GroupWizard members", () => {
         [
           { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon Low" },
           { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon XHigh" },
+          { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen High" },
           { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen Medium" },
+          { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen XHigh" },
           { id: "gemini-4-argon-high", label: "Gemini 4 Argon High" },
           { id: "gemini-4-argon-low", label: "Gemini 4 Argon Low" },
           { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash High" },
@@ -778,11 +780,11 @@ describe("GroupWizard members", () => {
       expect((await menuOptions(modelTrigger)).map((option) => option.textContent)).toEqual([
         "Gemini 4 Carbon Low",
         "Gemini 4 Neon XHigh",
+        "Gemini 4 Hydrogen High",
         "Gemini 4 Hydrogen Medium",
-        "Gemini 3.8 Flash High",
-        "Gemini 3.8 Flash Medium",
+        "Gemini 4 Hydrogen XHigh",
       ]);
-      expect(modelTrigger.textContent).toBe("Gemini 3.8 Flash High");
+      expect(modelTrigger.textContent).toBe("Gemini 4 Hydrogen High");
       await closeMenu();
       const [nameInput] = nameInputs(host);
       await act(async () => {
@@ -795,7 +797,7 @@ describe("GroupWizard members", () => {
       });
       await flush();
       expect(JSON.parse(String(apiCalls[0]!.init?.body))).toMatchObject({
-        modelSelection: { instanceId: "ag-1", model: "gemini-3.8-flash-high" },
+        modelSelection: { instanceId: "ag-1", model: "gemini-4-hydrogen-high" },
       });
     } finally {
       await act(async () => {

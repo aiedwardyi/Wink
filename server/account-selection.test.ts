@@ -137,22 +137,35 @@ describe("server account selection paths", () => {
     expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: line } });
   });
 
-  it.each(["pinned", "automatic"] as const)("sends a bot saved on 3.1 Pro on a Gemini key as the key-mode default in %s mode", async (mode) => {
+  it.each(["pinned", "automatic"] as const)("sends a bot saved on a non-Gemini model on a Gemini key as the key-mode default in %s mode", async (mode) => {
     const f = fixture(false);
     f.cfg.gemini = { chatAuth: "key" };
     f.availability.set("antigravity", true);
-    f.bot.modelSelection = { instanceId: "antigravity", model: "gemini-3.1-pro-high", mode };
+    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-4-6-thinking", mode };
     expect((await f.resolvedBotSelection(f.bot)).model).toBe(GEMINI_KEY_MODEL);
     expect(f.bot.modelSelection).toMatchObject({ instanceId: "antigravity", model: GEMINI_KEY_MODEL, mode });
     expect(f.append).toHaveBeenCalledTimes(1);
     expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: GEMINI_KEY_MODEL_MOVED } });
   });
 
-  it("keeps a Google-login bot on 3.1 Pro", async () => {
+  it("keeps a Google-login bot on a login-only model", async () => {
     const f = fixture(false);
-    f.bot.modelSelection = { instanceId: "antigravity", model: "gemini-3.1-pro-high", mode: "pinned" };
-    expect((await f.resolvedBotSelection(f.bot)).model).toBe("gemini-3.1-pro-high");
+    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-4-6-thinking", mode: "pinned" };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe("claude-opus-4-6-thinking");
     expect(f.patch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["gemini-4-argon-high", "gemini-4-neon-high", "Gemini 4 Argon (High) was replaced by Gemini 4 Neon (High)"],
+    ["gemini-3.8-flash-low", "gemini-4-hydrogen-low", "Gemini 3.8 Flash (Low) was replaced by Gemini 4 Hydrogen (Low)"],
+    ["gemini-3.1-pro-high", "gemini-4-carbon-high", "Gemini 3.1 Pro (High) was replaced by Gemini 4 Carbon (High)"],
+  ])("sends a Gemini bot saved on %s as %s, with one plain line", async (saved, current, line) => {
+    const f = fixture(false);
+    f.bot.modelSelection = { instanceId: "antigravity", model: saved, mode: "pinned" };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe(current);
+    expect(f.bot.modelSelection).toMatchObject({ instanceId: "antigravity", model: current, mode: "pinned" });
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: line } });
   });
 
   it("says nothing for a model that was never replaced", async () => {

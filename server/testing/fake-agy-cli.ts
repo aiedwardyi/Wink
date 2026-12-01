@@ -28,6 +28,14 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 
 const argv = process.argv.slice(2);
+if (argv[0] === "models") {
+  const file = process.env.FAKE_AGY_MODELS_FILE;
+  if (file && existsSync(file)) {
+    process.stdout.write(readFileSync(file, "utf8"));
+    process.exit(0);
+  }
+  process.exit(1);
+}
 if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {
   process.on("SIGTERM", () => {});
 }

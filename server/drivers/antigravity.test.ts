@@ -199,8 +199,9 @@ const FOREIGN_CREDENTIALS = [
 ];
 
 describe("readAntigravityModelCatalog", () => {
-  it("lists the three Gemini 4 Carbon tiers first, then Neon, Hydrogen, Argon, then 3.8 Flash ahead of the legacy entries", () => {
+  it("lists the three Gemini 4 Carbon tiers first, then Neon and Hydrogen (with XHigh) ahead of the legacy entries", () => {
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
+    expect(STATIC_ANTIGRAVITY_MODELS.default).toBe("gemini-4-carbon-high");
     expect(STATIC_ANTIGRAVITY_MODELS.options.slice(0, 3)).toEqual([
       { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", contextWindow: 1_048_576 },
       { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", contextWindow: 1_048_576 },
@@ -212,57 +213,37 @@ describe("readAntigravityModelCatalog", () => {
       { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", contextWindow: 1_048_576 },
       { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", contextWindow: 1_048_576 },
     ]);
-    expect(STATIC_ANTIGRAVITY_MODELS.options.slice(10, 13)).toEqual([
-      { id: "gemini-4-argon-high", label: "Gemini 4 Argon (High)", contextWindow: 1_048_576 },
-      { id: "gemini-4-argon-medium", label: "Gemini 4 Argon (Medium)", contextWindow: 1_048_576 },
-      { id: "gemini-4-argon-low", label: "Gemini 4 Argon (Low)", contextWindow: 1_048_576 },
-    ]);
-    expect(STATIC_ANTIGRAVITY_MODELS.options.filter((option) => option.id.startsWith("gemini-3.8-"))).toEqual([
-      { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)", contextWindow: 1_048_576 },
-      { id: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium)", contextWindow: 1_048_576 },
-      { id: "gemini-3.8-flash-low", label: "Gemini 3.8 Flash (Low)", contextWindow: 1_048_576 },
+    expect(STATIC_ANTIGRAVITY_MODELS.options.slice(7, 11)).toEqual([
+      { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", contextWindow: 1_048_576 },
+      { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", contextWindow: 1_048_576 },
+      { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", contextWindow: 1_048_576 },
+      { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", contextWindow: 1_048_576 },
     ]);
     for (const option of STATIC_ANTIGRAVITY_MODELS.options) {
       expect(option.contextWindow, option.id).toBeGreaterThanOrEqual(128_000);
     }
-    // agy has no bare gemini-3.8-flash: a tier-less id is a bad request
-    expect(ids).not.toContain("gemini-3.8-flash");
-    expect(ids.some((id) => /^gemini-3\.[567]-flash-/.test(id))).toBe(false);
-    expect(ids.some((id) => /^gemini-3\.8-pro/.test(id))).toBe(false);
-    expect(STATIC_ANTIGRAVITY_MODELS.options.filter((option) => option.id.startsWith("gemini-4-hydrogen-")).map((option) => option.id)).toEqual(["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low"]);
-    expect(ids.indexOf("gemini-4-argon-high")).toBeLessThan(ids.indexOf("gemini-3.8-flash-high"));
-    expect(ids.indexOf("gemini-3.8-flash-high")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
+    expect(ids.some((id) => /^gemini-(?:3\.[15678]-|4-argon-)/.test(id))).toBe(false);
+    expect(ids.indexOf("gemini-4-hydrogen-xhigh")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
   });
 
-  // Ids taken verbatim from `agy models` on a real 1.3.5 install (MODEL-AG-STALE).
-  // Update this list only after re-running `agy models` and pasting the output —
-  // PR #86 shipped a bare gemini-3.8-flash because nobody did.
-  const AGY_MODELS_OUTPUT_1_3_5 = [
-    // Carbon tiers from `agy models` on 1.5.8.
+  // Ids taken verbatim from `agy models` on a real 1.5.20 install (MODEL-AG-STALE).
+  // Update this list only after re-running `agy models` and pasting the output.
+  const AGY_MODELS_OUTPUT_1_5_20 = [
     "gemini-4-carbon-high",
     "gemini-4-carbon-medium",
     "gemini-4-carbon-low",
-    // Neon tiers from `agy models` on 1.5.11.
     "gemini-4-neon-high",
     "gemini-4-neon-medium",
     "gemini-4-neon-low",
     "gemini-4-neon-xhigh",
-    "gemini-4-argon-high",
-    "gemini-4-argon-medium",
-    "gemini-4-argon-low",
-    // Hydrogen tiers from `agy models` on 1.5.5.
     "gemini-4-hydrogen-high",
     "gemini-4-hydrogen-medium",
     "gemini-4-hydrogen-low",
-    "gemini-3.8-flash-high",
-    "gemini-3.8-flash-medium",
-    "gemini-3.8-flash-low",
-    "gemini-3.1-pro-low",
-    "gemini-3.1-pro-high",
+    "gemini-4-hydrogen-xhigh",
   ];
 
   // Predate the ground-truth rule (from the original driver PR #30) and are
-  // absent from a current `agy models` run. Not proven fake, not reverified —
+  // absent from a current `agy models` run. Not proven fake, not reverified -
   // tracked explicitly so the catalog can't grow a new unverified id by
   // silently joining this list. Needs its own ticket to confirm or remove.
   const ANTIGRAVITY_UNVERIFIED_LEGACY_IDS = [
@@ -276,10 +257,10 @@ describe("readAntigravityModelCatalog", () => {
     const legacy = new Set(ANTIGRAVITY_UNVERIFIED_LEGACY_IDS);
     const verified = ids.filter((id) => !legacy.has(id));
     const unverified = ids.filter((id) => legacy.has(id));
-    expect(verified.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_3_5.slice().sort());
+    expect(verified.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_5_20.slice().sort());
     expect(unverified.slice().sort()).toEqual(ANTIGRAVITY_UNVERIFIED_LEGACY_IDS.slice().sort());
     // the sort above ignores position, so newest-tier-first ordering needs its own check
-    expect(ids.indexOf("gemini-3.1-pro-low")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
+    expect(ids.indexOf("gemini-4-hydrogen-xhigh")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
   });
 
   it("returns the official list when settings are missing", () => {
@@ -683,7 +664,7 @@ describe("Antigravity turns (fake CLI)", () => {
   // 11-22: the Python chat's conversation was built on 3.8 Flash and Hydrogen
   // under one Gemini sign-in (Vertex); after signing in with another account,
   // switching to Neon (then Hydrogen) got "Corrupted thought signature."
-  it.each(["gemini-4-neon-low", "gemini-4-carbon-high", "gemini-4-argon-medium", "gemini-4-hydrogen-low"])(
+  it.each(["gemini-4-neon-low", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low"])(
     "a chat switched to %s after a Gemini sign-in change answers from its transcript, and switches back",
     async (model) => {
       const scratch = mkdtempSync(join(tmpdir(), "omb-agy-signature-"));
@@ -2828,14 +2809,14 @@ describe("Antigravity computer MCP config", () => {
     const spawn = vi.spyOn(procs, "spawnCli");
     const models = () => spawn.mock.calls.flatMap(([, args]) => args.includes("--model") ? [args[args.indexOf("--model") + 1]] : []);
     const allowed = await createIn(home, "allowed");
-    const denied = await createIn(home, "denied", { FAKE_AGY_DENIED_MODEL: "gemini-3.8-flash-low" });
+    const denied = await createIn(home, "denied", { FAKE_AGY_DENIED_MODEL: "gemini-4-hydrogen-low" });
     try {
       await expect(summaryInstance(allowed, "gemini-4-carbon-low").generateText!("notes")).resolves.toBe("done from fake agy");
-      expect(models()).toEqual(["gemini-3.8-flash-low"]);
+      expect(models()).toEqual(["gemini-4-hydrogen-low"]);
       spawn.mockClear();
       const own = summaryInstance(denied, "gemini-4-carbon-low");
       for (let i = 0; i < 2; i++) await expect(own.generateText!("notes")).resolves.toBe("done from fake agy");
-      expect(models()).toEqual(["gemini-3.8-flash-low", "gemini-4-carbon-low", "gemini-4-carbon-low"]);
+      expect(models()).toEqual(["gemini-4-hydrogen-low", "gemini-4-carbon-low", "gemini-4-carbon-low"]);
     } finally {
       await allowed.dispose();
       await denied.dispose();
@@ -3641,7 +3622,7 @@ describe("Antigravity Windows long-prompt transport", () => {
       const invocation = JSON.parse(readFileSync(dump, "utf8"));
       expect(invocation.prompt).toBe(prompt);
       expect(invocation.argv).toEqual(
-        expect.arrayContaining(["--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-3.8-flash-low"]),
+        expect.arrayContaining(["--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-hydrogen-low"]),
       );
       expect(invocation.argv).not.toContain("--dangerously-skip-permissions");
       expect(invocation.argv.some((arg: string) => arg.includes("SUMMARIZE:"))).toBe(false);
@@ -3813,7 +3794,7 @@ describe("Antigravity on a Gemini API key", () => {
       expect(keyed.adapter.capabilities.rateLimits).toBe(false);
       expect(keyed.models.default).toBe("gemini-4-hydrogen-medium");
       expect(keyed.models.options.filter((option) => /3\.1-pro|^claude-|^gpt-/.test(option.id))).toEqual([]);
-      expect(login.models.options.map((option) => option.id)).toEqual(expect.arrayContaining(["gemini-3.1-pro-high", "claude-opus-4-6-thinking"]));
+      expect(login.models.options.map((option) => option.id)).toEqual(expect.arrayContaining(["gemini-4-carbon-high", "claude-opus-4-6-thinking"]));
 
       expect((await login.snapshot()).authenticated).toBe(false);
       expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBeUndefined();

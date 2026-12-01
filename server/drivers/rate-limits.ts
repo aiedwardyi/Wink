@@ -8,10 +8,15 @@ const MINUTES_PER_DAY = 24 * 60;
 const FIVE_HOURS = 5 * 60;
 const SEVEN_DAYS = 7 * MINUTES_PER_DAY;
 
-/** The model agy's one-shot helper (notes) runs on, and the quota pool it
- * draws from: a spent window lets notes run on only while this pool has room. */
-export const AGY_TEXT_MODEL = "gemini-3.8-flash-low";
+/** Preferred models agy's one-shot helper (notes) runs on, and the quota pool
+ * they draw from: a spent window lets notes run on only while this pool has room. */
+export const AGY_TEXT_MODEL_FALLBACKS = ["gemini-4-hydrogen-low", "gemini-4-neon-low"] as const;
+export const AGY_TEXT_MODEL = AGY_TEXT_MODEL_FALLBACKS[0];
 export const AGY_TEXT_POOL = "Gemini Models";
+
+export function isAgyTextModel(model: string | undefined): boolean {
+  return model === undefined || AGY_TEXT_MODEL_FALLBACKS.some((id) => id === model);
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
