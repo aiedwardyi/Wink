@@ -28,7 +28,7 @@ import {
   type EnrollError,
   type RelayProblem,
 } from "./phone-auth.ts";
-import { PhoneDevices, type PairError, type PublicPhone } from "./phone-devices.ts";
+import { PhoneDevices, type PairError, type PairingReceipt, type PublicPhone } from "./phone-devices.ts";
 import { GPAIR_CLEAR_COOKIE, PhoneGoogle, gpairCookie, type GoogleSignInError } from "./phone-google.ts";
 import { realClock, type Clock } from "./phone-relay/clock.ts";
 import type { GoogleEnrollOptions, GoogleJoinResult } from "./phone-relay/google-enroll.ts";
@@ -161,8 +161,8 @@ type Reply =
   | { error: string }
   | { ok: true; phone?: Pick<PublicPhone, "id" | "name"> }
   | PhoneAccessStatus
-  | { phones: PublicPhone[] }
-  | { url: string; code: string; expiresAt: number }
+  | { phones: PublicPhone[]; paired: PairingReceipt | null }
+  | { id: string; url: string; code: string; expiresAt: number }
   | { code: string | null };
 
 function send(res: ServerResponse, status: number, body: Reply, headers: Record<string, string | string[]> = {}): void {
