@@ -12,7 +12,8 @@ vi.mock("@/state/store", async (original) => ({
   useStore: () => ({ state: { config: { profile: { name: "Eddie" } }, groups: [], bots: [] }, dispatch: store.dispatch }),
 }));
 
-import { TeamRoomDialogs, TeamRoomMenuItems } from "./TeamRoomMenu";
+import type { Group } from "@/state/store";
+import { confirmRoomDelete, TeamRoomDialogs, TeamRoomMenuItems } from "./TeamRoomMenu";
 
 afterEach(() => {
   applyLocale("en");
@@ -69,5 +70,26 @@ describe("+ menu room items", () => {
       expect(catalog).not.toHaveProperty("teamRoom.create");
       expect(catalog).not.toHaveProperty("teamRoom.namePlaceholder");
     }
+  });
+});
+
+describe("Delete group", () => {
+  it("asks before deleting a group on this PC only, and Cancel keeps it", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ configured: false })));
+    store.dispatch.mockClear();
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(TeamRoomDialogs))));
+    // SAFETY: confirmRoomDelete reads only id, name and hosted.
+    const group = { id: "g1", name: "Launch" } as Group;
+    const choose = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === label)!;
+    await act(async () => confirmRoomDelete(group));
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("This deletes Launch with all its tasks and chats. This cannot be undone.");
+    await act(async () => choose("Cancel").click());
+    expect(store.dispatch).not.toHaveBeenCalled();
+    await act(async () => confirmRoomDelete(group));
+    await act(async () => choose("Delete").click());
+    expect(store.dispatch).toHaveBeenCalledWith({ type: "deleteGroup", groupId: "g1" });
+    await act(async () => root.unmount());
   });
 });
