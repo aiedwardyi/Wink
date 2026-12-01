@@ -528,10 +528,10 @@ describe("Recently deleted", () => {
       await openMenu("Ada");
       await act(async () => buttonByText("Delete", document.querySelector("[data-bot-menu]")!).click());
       await act(async () => buttonByText("Delete", dialog()).click());
-      const deletion = dispatched.find((action) => action.type === "deleteBot");
+      const deletion = dispatched.find((action) => action.type === "deleteBot") as { onDeleted?: () => void } | undefined;
       expect(deletion).toMatchObject({ type: "deleteBot", botId: "ada" });
       expect(document.body.textContent).not.toContain("Ada moved to Recently deleted");
-      await act(async () => deletion?.type === "deleteBot" && deletion.onDeleted?.());
+      await act(async () => deletion?.onDeleted?.());
       await vi.waitFor(() => expect(document.body.textContent).toContain("Ada moved to Recently deleted"));
       trash = [trashRow("ada", "Ada", 30)];
       await act(async () => buttonByText("Undo").click());
