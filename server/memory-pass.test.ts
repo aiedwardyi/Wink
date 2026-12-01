@@ -2827,7 +2827,7 @@ describe("notes on the bot's own engine", () => {
       }
       return { windows: antigravityRateLimitWindows(data, at), observedAt: new Date(at).toISOString() };
     };
-    const own = summaryInstance(agy, "gemini-4-argon-low");
+    const own = summaryInstance(agy, "gemini-4-carbon-high");
     const generateText = vi.fn(own.generateText!);
     const limits: RateLimitsMap = new Map();
     const usage = { limits, save: vi.fn(), signedOut: new Set<string>() };

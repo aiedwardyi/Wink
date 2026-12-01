@@ -828,7 +828,11 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     });
     keyringSignOut.attach();
     let disposed = false;
-    const catalog = (models: ModelCatalog): ModelCatalog => keyMode ? { ...models, default: GEMINI_KEY_MODEL, options: models.options.filter((option) => geminiKeyRuns(option.id)) } : models;
+    const catalog = (models: ModelCatalog): ModelCatalog => {
+      if (!keyMode) return models;
+      const options = models.options.filter((option) => geminiKeyRuns(option.id));
+      return { ...models, default: options.some((option) => option.id === GEMINI_KEY_MODEL) ? GEMINI_KEY_MODEL : options[0]?.id ?? GEMINI_KEY_MODEL, options };
+    };
     let models = catalog(STATIC_ANTIGRAVITY_MODELS);
     const applyCatalog = async (base: ModelCatalog) => {
       const catalogEnv: Record<string, string | undefined> = env();
@@ -849,7 +853,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       run = (async () => {
         try {
           const live = await readAntigravityLiveModels(config.cli, env(), { force });
-          await applyCatalog(live ?? STATIC_ANTIGRAVITY_MODELS);
+          if (live) await applyCatalog(live);
         } catch {
           // Keep the last usable catalog when agy models or settings.json fails.
         } finally {

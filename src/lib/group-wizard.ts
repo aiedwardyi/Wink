@@ -56,6 +56,7 @@ export function resolveWizardModel(instance: InstanceInfo, model: string | null)
   if (offered.some((option) => option.id === requested)) return requested;
   if (instance.driverKind === "antigravityAgent") {
     const hydrogen = offered.find((option) => option.id === "gemini-4-hydrogen-high")
+      ?? offered.find((option) => option.id === "gemini-4-hydrogen-medium")
       ?? offered.find((option) => option.id.startsWith("gemini-4-hydrogen-"));
     if (hydrogen) return hydrogen.id;
   }
