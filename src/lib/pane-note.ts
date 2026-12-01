@@ -1,5 +1,5 @@
 import type { MessageKey, Translate } from "@/lib/i18n";
-import type { PaneNote, PaneNoteStatus } from "../../shared/pane-note";
+import { noteLead, type PaneNote, type PaneNoteStatus } from "../../shared/pane-note";
 import { en } from "./i18n-catalog";
 
 export const NOTE_STATUS_KEY = { done: "chat.noteDone", failed: "chat.noteFailed", blocked: "chat.noteBlocked" } as const satisfies Record<PaneNoteStatus, MessageKey>;
@@ -35,7 +35,7 @@ export function noteText(note: PaneNote, t: Translate, settled = false): string 
 }
 
 export function notePreview(note: PaneNote, t: Translate): string {
-  const text = noteText({ ...note, reportPath: undefined }, t).replace(/\s+/g, " ").trim();
+  const text = noteText({ ...note, body: noteLead(note), reportPath: undefined }, t).replace(/\s+/g, " ").trim();
   if (!note.status) return text;
   const status = t(NOTE_STATUS_KEY[note.status]);
   return text ? t("chat.noteStatusLine", { status, text }) : status;

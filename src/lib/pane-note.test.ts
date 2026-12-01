@@ -130,6 +130,13 @@ describe("notePreview", () => {
     expect(notePreview(parsePaneNote(stored("DONE N branch=x sha=y dirty=no\nAll green.\nShipped.")), t)).toBe("Finished: All green. Shipped.");
     expect(notePreview(parsePaneNote(stored("BLOCKED N branch=x sha=y dirty=no")), t)).toBe("Needs an answer");
   });
+
+  it("shows the plain sentence, not the codes under it", () => {
+    const asked = "BLOCKED N branch=x sha=y dirty=no\nPlain: Which account should I deploy to?";
+    for (const text of [asked, `${asked}\ntsc n | 3 errors`]) {
+      expect(notePreview(parsePaneNote(stored(text)), t)).toBe("Needs an answer: Which account should I deploy to?");
+    }
+  });
 });
 
 describe("team snag notes", () => {
@@ -190,6 +197,11 @@ describe("paneReason", () => {
     expect(paneReason(paneLines(notes, 0), "aa11bb22ffff", 0)).toBe("first line");
     expect(paneReason(paneLines(notes, 301), "aa11bb22ffff", 301)).toBe("first line");
     expect(paneReason(paneLines(notes, 0), "cc33ffff", 0)).toBe("only cc");
+  });
+
+  it("gives the plain sentence as the reason", () => {
+    const notes = [{ kind: "note", at: 1, text: "[pane aa11] FAIL N branch=x sha=y dirty=no\nPlain: The build broke.\ntsc n" }];
+    expect(paneReason(paneLines(notes, 0), "aa11ffff", 0)).toBe("The build broke.");
   });
 
   it("builds only the asked pane's lines", () => {
