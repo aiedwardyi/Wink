@@ -283,9 +283,10 @@ describe("back unfreeze catcher", () => {
     document.body.append(zone, sheet);
     zone.getBoundingClientRect = () => new DOMRect(0, 0, 390, 600);
     const send = vi.fn();
+    // the app's own Back handler is registered before the watcher and runs first
+    window.addEventListener("popstate", () => sheet.remove(), { once: true });
     const stop = watchDeadTaps(() => zone, send, () => true, () => sheet.isConnected ? "settings:usage" : "");
     vi.spyOn(document, "elementFromPoint").mockReturnValue(row);
-    window.addEventListener("popstate", () => sheet.remove(), { once: true });
     return { row, sheet, send, stop };
   }
 
@@ -310,6 +311,30 @@ describe("back unfreeze catcher", () => {
     tap(row, true);
     back();
     expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("logs nothing for taps inside the media viewer", () => {
+    const { row, sheet, send, stop } = frozen();
+    sheet.dataset.mediaViewer = "";
+    row.addEventListener("click", () => {});
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(sheet);
+    tap(sheet, true);
+    tap(sheet, true);
+    back();
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("does not scan the page on touchstart, even for taps under 600 ms apart", () => {
+    const { row, stop } = frozen();
+    tap(row, true);
+    const scans = [vi.spyOn(document, "querySelectorAll"), vi.spyOn(document, "querySelector")];
+    touch("touchstart", row);
+    touch("touchend", row);
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    touch("touchstart", row);
+    expect(scans.map((scan) => scan.mock.calls.length)).toEqual([0, 0]);
     stop();
   });
 

@@ -65,6 +65,8 @@ const LAYERS = '[role="dialog"], [role="menu"], dialog[open], [data-side-panel],
 const TOGGLES = '[aria-expanded="true"], [aria-pressed="true"], details[open]';
 
 type Shot = { route: string; back: number; view: string; layers: string[]; active: string; toggles: number };
+// the page as of the last settled tap: touches and Back read it, only settling rescans
+type Look = { shot: Shot; key: string; viewer: boolean; open: boolean };
 type QuietTap = { at: number; hit: string; path: string[] };
 type Tap = {
   x: number; y: number; target: EventTarget | null; events: Event[]; live: boolean; switches: number; timer: ReturnType<typeof setTimeout>;
@@ -74,6 +76,7 @@ type Tap = {
 /** Phone only and log only: watches touches that start over `zone`'s box and changes nothing they do. */
 export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch, phone = isPhone, view: () => string = () => ""): () => void {
   let start: { x: number; y: number; at: number; event: Event; switches: number; viewer: boolean; shown: string } | null = null;
+  let known = look(view);
   let tap: Tap | null = null;
   let dead = 0;
   let sent = false;
@@ -86,9 +89,11 @@ export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch,
     const page = node instanceof Element ? node.closest("[data-phone-chat-page]") : null;
     return Boolean(page && !page.closest("[inert]") && zone()?.contains(page));
   };
-  const settle = () => {
+  // a touch or Back settles without a scan: it runs on the touch path, or after the app's own Back handler
+  const settle = (scan = true) => {
     const done = tap;
     tap = null;
+    if (scan && done) known = look(view);
     // a chat switch re-arms, so menu and drawer taps never spend the line before a freeze
     if (armed !== switches) {
       armed = switches;
@@ -97,11 +102,11 @@ export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch,
     }
     if (!done) return;
     clearTimeout(done.timer);
-    if (done.moved || done.switches !== switches || done.shown !== shotKey(shot(view))) quiet = [];
-    else quiet = [...quiet, { at: done.at, hit: describeNode(done.hit), path: describePath(done.hit).slice(0, 6) }].slice(-BACK_TAPS_KEPT);
+    if (done.moved || done.viewer || done.switches !== switches || done.shown !== known.key) quiet = [];
+    else quiet = [...quiet, { at: done.at, hit: describeNode(done.hit), path: describePath(done.hit, scan).slice(0, 6) }].slice(-BACK_TAPS_KEPT);
     if (done.switches !== switches) return;
     // the viewer opens over the chat, so its tile's click never reaches the chat page
-    if (!done.viewer && document.querySelector("[data-media-viewer]:not([data-closing])")) done.live = true;
+    if (!done.viewer && known.open) done.live = true;
     if (done.live) {
       dead = 0;
       sent = false;
@@ -112,13 +117,13 @@ export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch,
     send(deadTapLine(done, dead, zone()));
   };
   const onStart = (event: TouchEvent) => {
-    settle();
+    settle(false);
     // synthetic touch events can come without touch lists
     const touch = event.touches?.[0];
     const box = zone()?.getBoundingClientRect();
     const over = touch && box && touch.clientX >= box.left && touch.clientX <= box.right && touch.clientY >= box.top && touch.clientY <= box.bottom;
     start = event.touches?.length === 1 && touch && over && phone()
-      ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, event, switches, viewer: Boolean(document.querySelector("[data-media-viewer]")), shown: shotKey(shot(view)) }
+      ? { x: touch.clientX, y: touch.clientY, at: event.timeStamp, event, switches, viewer: known.viewer, shown: known.key }
       : null;
   };
   const onEnd = (event: TouchEvent) => {
@@ -141,13 +146,15 @@ export function watchDeadTaps(zone: () => Element | null, send = postChatSwitch,
     onLive(event);
   };
   const onBack = (event: Event) => {
-    settle();
+    settle(false);
     const taps = quiet.filter((each) => event.timeStamp - each.at <= BACK_WINDOW_MS);
     quiet = [];
-    if (taps.length < BACK_TAPS || !phone()) return;
-    const before = shot(view);
+    const before = known.shot;
     clearTimeout(after);
-    after = setTimeout(() => send(backUnfreezeLine(taps, event.timeStamp, before, shot(view))), TAP_SETTLE_MS);
+    after = setTimeout(() => {
+      known = look(view);
+      if (taps.length >= BACK_TAPS && phone()) send(backUnfreezeLine(taps, event.timeStamp, before, known.shot));
+    }, TAP_SETTLE_MS);
   };
   const onCancel = () => {
     start = null;
@@ -176,15 +183,16 @@ function describeNode(node: Element | null | undefined): string {
   return `${node.tagName.toLowerCase()}${node.id ? `#${node.id}` : ""}${data}`.slice(0, 120);
 }
 
-function describeFlagged(node: Element): string {
-  const style = getComputedStyle(node);
-  const flags = [node.hasAttribute("data-closing") && "closing", node.hasAttribute("inert") && "inert", style.pointerEvents === "none" && "no-pointer", style.zIndex !== "auto" && `z${style.zIndex}`].filter(Boolean).join(",");
+// style: reading computed style can force a recalc, so a touch never asks for it
+function describeFlagged(node: Element, style = true): string {
+  const css = style ? getComputedStyle(node) : null;
+  const flags = [node.hasAttribute("data-closing") && "closing", node.hasAttribute("inert") && "inert", css?.pointerEvents === "none" && "no-pointer", css && css.zIndex !== "auto" && `z${css.zIndex}`].filter(Boolean).join(",");
   return `${describeNode(node)}${flags ? ` {${flags}}` : ""}`.slice(0, 120);
 }
 
-function describePath(node: Element | null): string[] {
+function describePath(node: Element | null, style = true): string[] {
   const path: string[] = [];
-  for (let at = node; at && path.length < 10; at = at.parentElement) path.push(describeFlagged(at));
+  for (let at = node; at && path.length < 10; at = at.parentElement) path.push(describeFlagged(at, style));
   return path;
 }
 
@@ -193,13 +201,21 @@ function shot(view: () => string): Shot {
     route: `${location.pathname}${location.hash}`.slice(0, 120),
     back: Math.min(backDepth(history.state), 1000),
     view: view().slice(0, 120),
-    layers: [...document.querySelectorAll(LAYERS)].slice(0, 8).map(describeFlagged),
+    layers: [...document.querySelectorAll(LAYERS)].slice(0, 8).map((node) => describeFlagged(node)),
     active: describeNode(document.activeElement),
     toggles: document.querySelectorAll(TOGGLES).length,
   };
 }
 
-const shotKey = (shot: Shot) => `${JSON.stringify(shot)} ${switches}`;
+function look(view: () => string): Look {
+  const now = shot(view);
+  return {
+    shot: now,
+    key: `${JSON.stringify(now)} ${switches}`,
+    viewer: Boolean(document.querySelector("[data-media-viewer]")),
+    open: Boolean(document.querySelector("[data-media-viewer]:not([data-closing])")),
+  };
+}
 
 function backUnfreezeLine(taps: QuietTap[], at: number, before: Shot, after: Shot) {
   const viewport = window.visualViewport;
