@@ -693,6 +693,14 @@ describe("phone pairing through the relay", () => {
     expect(res.headers["set-cookie"]?.[0]).toMatch(/^__Host-wink_phone=wkd_/);
   });
 
+  it("tells Settings which phone used the open code", async () => {
+    const w = await world();
+    const { code } = await mint(w);
+    expect(JSON.parse((await w.local("/api/phone/pairing")).body)).toEqual({ phone: null });
+    expect((await redeem(w, code, { name: "iPhone" })).status).toBe(200);
+    expect(JSON.parse((await w.local("/api/phone/pairing")).body)).toMatchObject({ phone: { name: "iPhone" } });
+  });
+
   it("refuses an expired QR at exactly two minutes", async () => {
     const w = await world();
     const { token } = await mint(w);
@@ -796,6 +804,7 @@ describe("relay request gate", () => {
       ["GET", `/remote?key=${REMOTE_KEY}`],
       ["GET", "/api/remote-link"],
       ["POST", "/api/phone/pairing"],
+      ["GET", "/api/phone/pairing"],
       ["DELETE", "/api/phone/pairing"],
       ["GET", "/api/phone/devices"],
       ["DELETE", "/api/phone/devices/x"],

@@ -9,8 +9,6 @@ interface Pairing {
   url: string;
   code: string;
   expiresAt: number;
-  /** Phones paired before this code, so a new one can be noticed. */
-  known: string[];
 }
 
 const PAIRING_POLL_MS = 2_000;
@@ -31,24 +29,21 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   const [error, setError] = useState(false);
   const qrRef = useRef<HTMLDivElement>(null);
   const live = useRef(true);
-  const loadPhones = useCallback(() => request("/api/phone/devices").then((body: { phones: { id: string; name: string }[] }) => body.phones), [request]);
-
   const make = useCallback(async () => {
     setBusy(true);
     setError(false);
     try {
-      const known = (await loadPhones()).map((phone) => phone.id);
-      const body: Omit<Pairing, "known"> = await request("/api/phone/pairing", { method: "POST" });
+      const body: Pairing = await request("/api/phone/pairing", { method: "POST" });
       if (!live.current) return;
       setPaired(null);
       setNow(Date.now());
-      setPairing({ ...body, known });
+      setPairing(body);
     } catch {
       if (live.current) setError(true);
     } finally {
       if (live.current) setBusy(false);
     }
-  }, [loadPhones, request]);
+  }, [request]);
 
   useEffect(() => {
     live.current = true;
@@ -63,9 +58,8 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
     if (!pairing) return;
     const tick = window.setInterval(() => setNow(Date.now()), 1_000);
     const poll = window.setInterval(() => {
-      void loadPhones()
-        .then((list) => {
-          const added = list.find((phone) => !pairing.known.includes(phone.id));
+      void request("/api/phone/pairing")
+        .then(({ phone: added }: { phone: { id: string; name: string } | null }) => {
           if (!added || !live.current) return;
           setPairing(null);
           trackFeature("phone.pair");
@@ -78,7 +72,7 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
       window.clearInterval(tick);
       window.clearInterval(poll);
     };
-  }, [pairing, loadPhones, onPaired]);
+  }, [pairing, request, onPaired]);
 
   useEffect(() => {
     if (pairing) qrRef.current?.scrollIntoView({ block: "nearest" });

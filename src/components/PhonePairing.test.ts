@@ -61,14 +61,23 @@ describe("PhonePairing", () => {
   it("names the phone that used the code and refreshes the list", async () => {
     vi.useFakeTimers();
     let phones: { id: string; name: string }[] = [{ id: "p1", name: "Pixel" }];
+    let used: { id: string; name: string } | null = null;
     const onPaired = vi.fn();
     serve({
       "GET /api/phone/devices": () => ({ phones }),
+      "GET /api/phone/pairing": () => ({ phone: used }),
       "POST /api/phone/pairing": () => ({ url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + 120_000 }),
     });
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
     const { host, root } = await renderView(onPaired);
-    phones = [...phones, { id: "p2", name: "iPhone" }];
+    phones = [...phones, { id: "p3", name: "Galaxy" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(host.textContent).not.toContain("is paired.");
+    expect(host.querySelector("[data-pairing-code]")?.textContent).toBe("123456");
+    expect(onPaired).not.toHaveBeenCalled();
+
+    used = { id: "p2", name: "iPhone" };
+    phones = [...phones, used];
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(host.textContent).toContain("iPhone is paired.");
     expect(onPaired).toHaveBeenCalledTimes(1);

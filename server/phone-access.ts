@@ -162,6 +162,7 @@ type Reply =
   | { ok: true; phone?: Pick<PublicPhone, "id" | "name"> }
   | PhoneAccessStatus
   | { phones: PublicPhone[] }
+  | { phone: PublicPhone | null }
   | { url: string; code: string; expiresAt: number }
   | { code: string | null };
 
@@ -750,6 +751,7 @@ export class PhoneAccess {
         this.registry?.closePairing();
         return reply(200, { ok: true });
       }
+      if (method === "GET") return reply(200, { phone: this.registry?.pairedWithCode() ?? null });
       if (method !== "POST") return reply(405, { error: "method not allowed" });
       const status = this.status();
       if (status.state !== "connected" || !status.host) return reply(409, { error: "phone access is not connected" });

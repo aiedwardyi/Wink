@@ -110,6 +110,7 @@ export class PhoneDevices {
   private readonly clock: Clock;
   private phones: PhoneRecord[] = [];
   private window: (PairingWindow & { attemptsLeft: number }) | null = null;
+  private codePhone: PublicPhone | null = null;
   private replay: Replay | null = null;
   private replayTimer: Cancel | null = null;
   private readonly lastSeenWrites = new Map<string, number>();
@@ -150,6 +151,7 @@ export class PhoneDevices {
   /** Opens a fresh window, replacing any open one. */
   openPairing(): PairingWindow {
     this.clearReplay();
+    this.codePhone = null;
     const window = {
       code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
       token: `${PAIRING_PREFIX}${randomBytes(32).toString("base64url")}`,
@@ -158,6 +160,11 @@ export class PhoneDevices {
     };
     this.window = window;
     return { code: window.code, token: window.token, expiresAt: window.expiresAt };
+  }
+
+  /** The phone that used the newest code, or null; a phone admitted another way never counts. */
+  pairedWithCode(): PublicPhone | null {
+    return this.codePhone;
   }
 
   closePairing(): void {
@@ -194,6 +201,7 @@ export class PhoneDevices {
     this.window = null;
     const result = this.admit(name, "code");
     if (!result.ok) return result;
+    this.codePhone = result.phone;
     if (id) {
       this.replay = { requestId: id, credentialHash: sha256(presented), expiresAt: window.expiresAt, result };
       this.replayTimer = this.clock.schedule(window.expiresAt - now, () => this.clearReplay());
