@@ -724,6 +724,24 @@ describe("first engine connection", () => {
     await advance(600000);
     expect(refreshInstances).not.toHaveBeenCalled();
   });
+
+  it("keeps a second engine's install going across install polls on the Continue path", async () => {
+    instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    // Hold the poll's probe, so a list that unmounts for it renders the spinner before the reply lands.
+    const held: (() => void)[] = [];
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("?refresh=1")) await new Promise<void>((resolve) => held.push(resolve));
+      return Response.json(url === "/api/bots?messages=0" ? { bots: [] } : { instances });
+    });
+    await render();
+    await click("Continue");
+    const row = () => host.querySelector('[data-engine-connect="codex"]')!;
+    await press(row());
+    await advance(5000);
+    await act(async () => { for (const resolve of held.splice(0)) resolve(); });
+    expect(row().textContent).toContain("Open Again");
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledOnce();
+  });
 });
 
 describe("one sign-in per install on each first-run screen", () => {
