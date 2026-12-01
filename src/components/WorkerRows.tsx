@@ -12,7 +12,9 @@ import { useBackLayer } from "@/lib/use-back-layer";
 import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
 import type { Message } from "@/state/store";
+import type { PaneNote } from "../../shared/pane-note";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
+import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
 import { MENU_CLASS } from "./MessageMenu";
@@ -103,6 +105,26 @@ function WorkerLine({ run, state, nickFirst = false }: ShownRun & { nickFirst?: 
   );
 }
 
+/** A pane note's words. A report with a plain sentence leads with it and folds the rest under Details. */
+export function NoteReport({ note, settled = false }: { note: PaneNote; settled?: boolean }) {
+  const { t } = useI18n();
+  const text = lateReportText(noteText(note, t, settled), t);
+  if (note.plain) {
+    return (
+      <>
+        <div className="text-ink">{note.plain}</div>
+        <ErrorDetails raw={text} />
+      </>
+    );
+  }
+  return (
+    <>
+      {note.status && <div className="font-medium text-ink">{t(NOTE_STATUS_KEY[note.status])}</div>}
+      {text}
+    </>
+  );
+}
+
 /** A worker run's one transcript row; its notes fold in and open on tap. */
 export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded, onToggle }: ShownRun & { live: boolean | null; onOpenTerminalPane?: (sessionId: string) => void; open?: boolean; onToggle?: () => void }) {
   const { t } = useI18n();
@@ -135,10 +157,9 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
           ) : (
             <div>{t(where, { folder: run.folder })}</div>
           ))}
-          {run.notes.map(({ id, note }) => (
+          {run.notes.map(({ id, note }, index) => (
             <div key={id} className="whitespace-pre-wrap break-words">
-              {note.status && <div className="font-medium text-ink">{t(NOTE_STATUS_KEY[note.status])}</div>}
-              {lateReportText(noteText(note, t), t)}
+              <NoteReport note={note} settled={state === "ended" || run.notes.slice(index + 1).some((later) => later.note.status)} />
             </div>
           ))}
         </div>

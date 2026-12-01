@@ -68,7 +68,7 @@ export function terminalPaneEnv(base, { pane, bot, teacher = bot, mailbox = null
 const ORBIT_MSG_PS1 = String.raw`$ErrorActionPreference = 'Stop'
 $mode = if ($args.Count -ge 2 -and ($args[0] -eq '--hook' -or $args[0] -eq '--notify')) { $args[0] }
 if ($args.Count -ge 1 -and @('--help', '-h', '/?') -contains $args[0]) {
-  [Console]::Out.WriteLine('usage: orbit-msg "text" | orbit-msg --file <path> | orbit-msg - | orbit-msg --report <DONE|FAIL|BLOCKED> <TASK-NICK> [text]')
+  [Console]::Out.WriteLine('usage: orbit-msg "text" | orbit-msg --file <path> | orbit-msg - | orbit-msg --report <DONE|FAIL|BLOCKED> <TASK-NICK> [--plain "<sentence>"] [text]')
   exit 0
 }
 $auth = if ($env:ORBIT_MSG_AUTH) { $env:ORBIT_MSG_AUTH } else { $env:ORBIT_MSG_TOKEN }
@@ -80,10 +80,18 @@ if (-not $env:ORBIT_PANE -or -not $env:ORBIT_URL -or -not $auth) {
 $report = $null
 if ($args.Count -ge 1 -and $args[0] -eq '--report') {
   if ($args.Count -lt 3 -or @('DONE','FAIL','BLOCKED') -notcontains $args[1] -or [string]::IsNullOrWhiteSpace($args[2])) {
-    [Console]::Error.WriteLine('usage: orbit-msg --report <DONE|FAIL|BLOCKED> <TASK-NICK> [text|--file <path>|-]')
+    [Console]::Error.WriteLine('usage: orbit-msg --report <DONE|FAIL|BLOCKED> <TASK-NICK> [--plain "<sentence>"] [text|--file <path>|-]')
     exit 1
   }
-  $report = @{ status = $args[1]; nick = ($args[2] -replace '\s+', '_') }
+  $report = @{ status = $args[1]; nick = ($args[2] -replace '\s+', '_'); rest = 3 }
+  if ($args.Count -ge 4 -and $args[3] -eq '--plain') {
+    if ($args.Count -lt 5 -or [string]::IsNullOrWhiteSpace($args[4])) {
+      [Console]::Error.WriteLine('orbit-msg: --plain needs one sentence')
+      exit 1
+    }
+    $report.plain = ([string]$args[4] -replace '\s+', ' ').Trim()
+    $report.rest = 5
+  }
 }
 if ([Console]::IsInputRedirected) { try { [Console]::InputEncoding = [Text.Encoding]::UTF8 } catch {} }
 function Read-OrbitFile([string]$Path) {
@@ -125,8 +133,8 @@ function Get-OrbitMessage {
   return ($parts -join ' ')
 }
 if ($report) {
-  if ($args.Count -gt 3) {
-    $rest = @($args[3..($args.Count - 1)])
+  if ($args.Count -gt $report.rest) {
+    $rest = @($args[$report.rest..($args.Count - 1)])
     $text = Get-OrbitMessage @rest
   } else { $text = Get-OrbitMessage }
   $reportText = $text
@@ -147,6 +155,8 @@ if ($report) {
     foreach ($name in $paneVars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
   }
   $header = "$($report.status) $($report.nick) branch=$branch sha=$sha dirty=$dirty"
+  # shared/pane-note.ts reads the line under the header as the sentence a person sees first.
+  if ($report.plain) { $header += "` + "`" + String.raw`nPlain: $($report.plain)" }
   $text = if ($text.Trim()) { "$header` + "`" + String.raw`n$text" } else { $header }
 } elseif ($mode -eq '--hook') {
   $text = [string](([Console]::In.ReadToEnd() | ConvertFrom-Json).($args[1]))
@@ -245,9 +255,10 @@ shift
 goto orbit_msg_next
 :orbit_msg_run
 setlocal EnableDelayedExpansion
-rem orbit-msg - , or orbit-msg --report STATUS NICK -
+rem orbit-msg - , or orbit-msg --report STATUS NICK [--plain SENTENCE] -
 if "%N%"=="1" if "!A1!"=="-" set "A1=--stdin"
 if "%N%"=="4" if /I "!A1!"=="--report" if "!A4!"=="-" set "A4=--stdin"
+if "%N%"=="6" if /I "!A1!"=="--report" if "!A4!"=="--plain" if "!A6!"=="-" set "A6=--stdin"
 set "ORBIT_MSG_FWD="
 for /L %%I in (1,1,!N!) do if defined ORBIT_MSG_FWD (set "ORBIT_MSG_FWD=!ORBIT_MSG_FWD! "!A%%I!"") else (set "ORBIT_MSG_FWD="!A%%I!"")
 where pwsh >nul 2>nul
@@ -271,6 +282,8 @@ if [ "$#" -eq 1 ] && [ "$1" = "-" ]; then
   set -- --stdin
 elif [ "$#" -eq 4 ] && [ "$1" = "--report" ] && [ "$4" = "-" ]; then
   set -- "$1" "$2" "$3" --stdin
+elif [ "$#" -eq 6 ] && [ "$1" = "--report" ] && [ "$4" = "--plain" ] && [ "$6" = "-" ]; then
+  set -- "$1" "$2" "$3" "$4" "$5" --stdin
 fi
 exec "$ps" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$script" "$@"
 `;

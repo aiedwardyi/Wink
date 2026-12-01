@@ -17,11 +17,15 @@ export function noteTitle(note: PaneNote, t: Translate, type?: "team-report"): s
   return note.label ? t("chat.noteFrom", { label: note.label }) : t(note.pane8 ? "chat.noteFromWorker" : "chat.note");
 }
 
-/** The worker's words, or a plain sentence for Wink's own watcher notes. */
-export function noteText(note: PaneNote, t: Translate): string {
+/** The worker's words, or a plain sentence for Wink's own watcher notes. `settled`: the pane has since reported or closed. */
+export function noteText(note: PaneNote, t: Translate, settled = false): string {
   if (note.body === en["errors.codexPromo"]) return t("errors.codexPromo");
   if (note.snag) return `${noteTitle(note, t)}\n\n${note.body}`;
-  if (note.alert?.kind === "stalled") return note.alert.minutes === 1 ? t("chat.noteStalledOne") : t("chat.noteStalled", { count: note.alert.minutes });
+  if (note.alert?.kind === "stalled") {
+    const one = note.alert.minutes === 1;
+    if (settled) return one ? t("chat.noteStalledPastOne") : t("chat.noteStalledPast", { count: note.alert.minutes });
+    return one ? t("chat.noteStalledOne") : t("chat.noteStalled", { count: note.alert.minutes });
+  }
   if (note.alert?.kind === "waiting") return t("chat.noteWaiting");
   if (note.alert?.kind === "finished") return t("chat.noteFinished");
   if (note.alert?.kind === "restarted") return t("chat.noteRestarted", { panes: note.alert.panes.join(", ") });

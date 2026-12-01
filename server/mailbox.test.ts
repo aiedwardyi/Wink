@@ -11,6 +11,7 @@ import { installOrbitMsg, terminalPaneEnv } from "../electron/terminal-mailbox.m
 import {
   BUILT_REMINDER, loadMailboxSecret, mailboxGrant, mailboxNoteText, mailboxPostSchema, mailboxScope, mailboxSecretFor, MAILBOX_NOTE_MAX_CHARS, MAILBOX_SECRET_FILE, MAILBOX_STALE_GRANT, readMailboxBody, splitReportPath,
 } from "./mailbox.ts";
+import { parsePaneNote } from "../shared/pane-note.ts";
 import { PANE_WAKE_DEBOUNCE_MS, PANE_WAKE_PROMPT } from "./pane-wake.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { spawnTestNode } from "./testing/harness-auth.ts";
@@ -198,6 +199,16 @@ describe("mailbox note text", () => {
     for (const text of ["FAIL SITE branch=HEAD sha=abc1234 dirty=no\nbroke", "DONE: lead work", "done"]) {
       expect(mailboxNoteText(PANE, "worker", "w1", text), text).not.toContain(BUILT_REMINDER);
     }
+  });
+
+  it("keeps the built.md line for the bot but out of what the card reads", () => {
+    const head = "DONE SITE branch=HEAD sha=abc1234 dirty=no";
+    for (const text of [`${head}\nPlain: The page is live.\npage live`, `${head}\n${"x".repeat(MAILBOX_NOTE_MAX_CHARS)}`, head]) {
+      const stored = mailboxNoteText(PANE, "worker", "w1", text)!;
+      expect(stored).toContain(BUILT_REMINDER);
+      expect(parsePaneNote(stored).body).not.toContain(BUILT_REMINDER);
+    }
+    expect(parsePaneNote(mailboxNoteText(PANE, "worker", "w1", `${head}\nPlain: The page is live.\npage live`)!)).toMatchObject({ plain: "The page is live.", body: "page live" });
   });
 
   it("keeps a report link last, after the cut marker and the built.md reminder", () => {

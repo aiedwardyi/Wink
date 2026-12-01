@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { t, translate } from "@/lib/i18n";
-import { newestPaneLines, paneLines, paneReason, parsePaneNote } from "../../shared/pane-note";
+import { BUILT_REMINDER, newestPaneLines, paneLines, paneReason, parsePaneNote } from "../../shared/pane-note";
 import { notePreview, noteText, noteTitle } from "./pane-note";
 
 const BOT = "61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -25,6 +25,23 @@ describe("parsePaneNote", () => {
     });
   });
 
+  it("reads the plain sentence under a report header and keeps the codes as the body", () => {
+    const note = parsePaneNote(stored("DONE QCARD-FIX branch=fix/q sha=3623665c dirty=no\nPlain: Review passed. 1 thing to fix.\npr 12 | 3623665 | tsc y"));
+    expect(note).toMatchObject({ status: "done", plain: "Review passed. 1 thing to fix.", body: "pr 12 | 3623665 | tsc y" });
+    expect(noteText(note, t)).toBe("pr 12 | 3623665 | tsc y");
+    expect(parsePaneNote(stored("FAIL N branch=x sha=y dirty=no\nPlain: The build broke."))).toMatchObject({ status: "failed", plain: "The build broke.", body: "" });
+    expect(parsePaneNote(stored("DONE N branch=x sha=y dirty=no\npr 12 | tsc y")).plain).toBeUndefined();
+    expect(parsePaneNote(stored("Plain: not a report")).plain).toBeUndefined();
+  });
+
+  it("hides the built.md line Wink adds to a DONE report for the bot", () => {
+    expect(parsePaneNote(stored(`DONE N branch=x sha=y dirty=no\npage live\n${BUILT_REMINDER}`)).body).toBe("page live");
+    expect(parsePaneNote(stored(`DONE N branch=x sha=y dirty=no\n${BUILT_REMINDER}`)).body).toBe("");
+    expect(parsePaneNote(stored(`DONE N branch=x sha=y dirty=no\nlong\n${BUILT_REMINDER}\n[truncated]\nFull report: C:\\r.txt`)).body).toBe("long…");
+    expect(parsePaneNote(stored(`DONE N branch=x sha=y dirty=no\nok\n${BUILT_REMINDER}\n(sent 09:15 while Wink was closed)`)).body).toBe("ok\n(sent 09:15 while Wink was closed)");
+    expect(parsePaneNote(stored(`FAIL N branch=x sha=y dirty=no\n${BUILT_REMINDER}`)).body).toBe(BUILT_REMINDER);
+  });
+
   it("reads FAIL and BLOCKED reports", () => {
     const failed = parsePaneNote(stored("FAIL QCARD-FIX branch=none sha=none dirty=unknown\nThe build broke."));
     expect([failed.status, failed.nick, failed.body]).toEqual(["failed", "QCARD-FIX", "The build broke."]);
@@ -41,6 +58,9 @@ describe("parsePaneNote", () => {
     expect(note).toMatchObject({ status: null, alert: { kind: "stalled", minutes: 2 }, body: "" });
     expect(noteText(note, t)).toBe("No screen change for 2 minutes. It may be stuck.");
     expect(noteText({ ...note, alert: { kind: "stalled", minutes: 1 } }, t)).toBe("No screen change for 1 minute. It may be stuck.");
+    expect(noteText(note, t, true)).toBe("No screen change for 2 minutes.");
+    expect(noteText({ ...note, alert: { kind: "stalled", minutes: 1 } }, t, true)).toBe("No screen change for 1 minute.");
+    expect(noteText(note, (key, vars) => translate("ko", key, vars), true)).toBe("2분 동안 화면 변화가 없었습니다.");
   });
 
   it("turns a LIMIT watcher note into an alert with the reset time as shown", () => {

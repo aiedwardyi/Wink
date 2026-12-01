@@ -5,6 +5,9 @@ const snagHeaderSchema = z.object({
   event: z.enum(["stalled", "note-lost", "wake-failed", "reply-unwoken"]), minutes: z.int().min(0).max(100_000), count: z.int().positive(),
 });
 
+/** Deliverables that are not PRs (pages, sites, docs) never get a built.md line on merge. */
+export const BUILT_REMINDER = "Add or edit its built.md line now (PR or not).";
+
 // A stored pane note, split into what a person reads and what only the bot needs.
 export type PaneNoteStatus = "done" | "failed" | "blocked";
 export type PaneNoteAlert = { kind: "stalled"; minutes: number } | { kind: "waiting" } | { kind: "finished" } | { kind: "restarted"; panes: string[] } | { kind: "kept"; panes: string[] } | { kind: "limit"; engine: string; reset: string };
@@ -19,6 +22,8 @@ export type PaneNote = {
   snag?: z.infer<typeof snagHeaderSchema>;
   /** Where orbit-msg saved the full text of a cut report. */
   reportPath?: string;
+  /** The sentence from `orbit-msg --report ... --plain`; `body` then holds the rest. */
+  plain?: string;
   body: string;
 };
 
@@ -27,6 +32,10 @@ const PREFIX = /^\[pane ([0-9a-f]{1,8})\](?: \[([^\]]+)\])?(?: from [^\n]*? \([^
 // orbit-msg --report: `<STATUS> <NICK> branch=<b> sha=<s> dirty=<d>`; the key=value part tells it from free text like "FAIL BUILD"
 const REPORT = /^(DONE|FAIL|BLOCKED) (\S+)((?: [a-z]+=\S*)+)[ \t]*(?:\r?\n|$)/;
 const STATUS = { DONE: "done", FAIL: "failed", BLOCKED: "blocked" } as const;
+// orbit-msg --plain: the line right under the report header
+const PLAIN = /^Plain: ([^\n]*\S[^\n]*)(?:\r?\n|$)/;
+// server/mailbox.ts adds it to DONE reports for the bot, above any late-report line
+const BUILT_TAIL = new RegExp(`(?:^|\\n)${BUILT_REMINDER.replace(/[.()]/g, "\\$&")}(?=(?:\\n\\(sent \\d{2}:\\d{2} while Wink was closed\\))?$)`);
 // electron/terminal-host.mjs stallNoteText and electron/terminal-mailbox.mjs WAITING_NOTE
 const STALLED = /^STALLED: no screen change for (\d+) min and no report\./;
 const WAITING = /^WAITING: this worker is stuck on an on-screen prompt/;
@@ -113,6 +122,12 @@ export function parsePaneNote(text: string): PaneNote {
     note.status = STATUS[report[1] as keyof typeof STATUS];
     note.nick = report[2] ?? null;
     rest = rest.slice(report[0].length);
+    const plain = PLAIN.exec(rest);
+    if (plain) {
+      note.plain = plain[1]!.trim();
+      rest = rest.slice(plain[0].length);
+    }
+    if (note.status === "done") rest = rest.replace(BUILT_TAIL, "");
   }
   note.body = rest.trim() + (cut ? "…" : "");
   if (cut?.[1]) note.reportPath = cut[1];
