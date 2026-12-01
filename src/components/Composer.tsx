@@ -13,6 +13,7 @@ import {
   recoverFailedComposerSend,
   restoreComposerDraft,
   rememberFailedComposerSend,
+  setDraftAttachments,
   rememberQueuedDraft,
   returnSendsToComposer,
   setRoomHolds,
@@ -1441,8 +1442,8 @@ export function Composer({
             const nextText = start === end ? text : `${text.slice(0, start)}${text.slice(end)}`;
             const added = pasteAttachment(pasted);
             if (text.slice(end).trim()) added.at = start;
-            // too big to send inline, so it goes as a file
-            if (!fitsOneSend(pasted)) {
+            // too big to send inline or to keep in the saved draft, so it goes as a file
+            if (!fitsOneSend(pasted) || !setDraftAttachments(composerDraftStore(), draftId, [...attachmentsRef.current, added])) {
               if (start !== end) {
                 editText(nextText);
                 setCaret(start);

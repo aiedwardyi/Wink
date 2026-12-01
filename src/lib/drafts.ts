@@ -91,14 +91,17 @@ export function getDraftAttachments(store: Store, id: string): Attachment[] {
   return Array.isArray(attachments) ? attachments.filter(isAttachment).map(restoredAttachment) : [];
 }
 
-export function setDraftAttachments(store: Store, id: string, attachments: Attachment[]): void {
+/** False when storage refused the write, so the chips would not outlive a restart. */
+export function setDraftAttachments(store: Store, id: string, attachments: Attachment[]): boolean {
   const drafts = read(store, ATTACHMENTS_KEY);
   if (attachments.length) drafts[id] = attachments;
   else delete drafts[id];
   try {
     store?.setItem(ATTACHMENTS_KEY, JSON.stringify(drafts));
+    return true;
   } catch {
     /* quota / private mode — attachments remain in component state */
+    return false;
   }
 }
 

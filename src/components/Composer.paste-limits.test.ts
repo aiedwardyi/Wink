@@ -104,6 +104,20 @@ describe("a paste too big for a chip", () => {
     await vi.waitFor(() => expect(storedChips()).toContain("pasted.txt"));
   });
 
+  it("attaches a paste the saved draft cannot hold as a file", async () => {
+    const ui = await mount();
+    const real = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (value.length > 50_000) throw new DOMException("full", "QuotaExceededError");
+      real(key, value);
+    });
+    await ui.type("short note");
+    await ui.paste("b".repeat(60_000), [10, 10]);
+    await vi.waitFor(() => expect(ui.uploads).toEqual(["pasted.txt"]));
+    expect(card(ui.host)).toBeNull();
+    await vi.waitFor(() => expect(storedChips()).toContain("pasted.txt"));
+  });
+
   it("keeps a message over the send limit in the box", async () => {
     const ui = await mount();
     await ui.type("c".repeat(1_100_000));
