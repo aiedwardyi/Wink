@@ -320,6 +320,17 @@ describe("first-run gate", () => {
     expect(button(locale === "en" ? "Skip for now" : "지금은 건너뛰기")!.disabled).toBe(false);
   });
 
+  it("puts Skip for now in the footer row, left of Open Wink", async () => {
+    const { host, button } = await setup(null);
+    const row = button("Back")!.parentElement!;
+    const open = button("Open Wink")!;
+    const skip = button("Skip for now")!;
+    expect(skip.parentElement).toBe(open.parentElement);
+    expect(row.contains(skip)).toBe(true);
+    expect(skip.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(host.querySelectorAll("[data-engine-connect-panel] > div:last-child button")).toHaveLength(3);
+  });
+
   it("grays Continue while Claude is installed but signed out", async () => {
     const { button } = await setup(false);
     expect(button("Continue")!.disabled).toBe(true);

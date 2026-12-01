@@ -11,14 +11,18 @@ import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
 import { trackOnboard } from "@/lib/usage-stats";
+import { lazyView } from "@/lib/stale-build";
+import { LazyView } from "./LazyView";
 
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
 const ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
+const InstallTiles = lazyView(() => import("./InstallTiles"));
 
-export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, footer }: {
+export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, tiles = false, footer }: {
   instances: InstanceInfo[];
   onRefresh: () => void | Promise<void>;
   recheckOnFocus?: boolean;
+  tiles?: boolean;
   // skip: set while no AI is ready; the main button waits and this opens Wink anyway.
   footer?: { back: () => void; open: () => void; label?: MessageKey; skip?: () => void };
 }) {
@@ -65,13 +69,20 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
     finally { setBusy((current) => ({ ...current, [id]: false })); }
   };
 
+  const installing = (instance: InstanceInfo) => {
+    const attempt = attempts[instance.instanceId];
+    return instance.snapshot.state !== "available" && !!attempt && !attempt.failed;
+  };
+  // One set of tiles, under the first row still installing.
+  const tilesRow = engines.find(installing)?.instanceId;
+
   const row = (instance: InstanceInfo, recommended = false) => {
     const installed = instance.snapshot.state === "available";
     const ready = installed && instance.snapshot.authenticated !== false;
     const checking = engineChecking(instance);
     const featured = recommended && !ready && !checking;
     const attempt = attempts[instance.instanceId];
-    const working = !installed && attempt && !attempt.failed;
+    const working = installing(instance);
     const failed = !installed && attempt?.failed;
     const paste = working && opened[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
@@ -104,6 +115,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
       {button}
       {!installed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
       {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(paste ? "engine.pasteAndEnter" : "engineConnect.finish")}</p>}
+      {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
       {failed && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t("engineConnect.didntFinish")}</p>}
     </div>;
   };
@@ -125,10 +137,10 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
     </div>}
     {footer && <div className="mt-4 flex shrink-0 flex-wrap items-center justify-between gap-1">
       <button type="button" onClick={footer.back} className="rounded-xl px-3 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.back")}</button>
-      <button type="button" data-engine-connect-primary disabled={Boolean(footer.skip)} onClick={footer.open} className="rounded-xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">{t(footer.label ?? "onboarding.openOrbit")}</button>
-    </div>}
-    {footer?.skip && <div className="flex shrink-0 justify-end">
-      <button type="button" onClick={footer.skip} className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t("onboarding.skipForNow")}</button>
+      <div className="flex items-center gap-1">
+        {footer.skip && <button type="button" onClick={footer.skip} className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t("onboarding.skipForNow")}</button>}
+        <button type="button" data-engine-connect-primary disabled={Boolean(footer.skip)} onClick={footer.open} className="rounded-xl bg-accent px-4 py-2.5 text-[13px] font-semibold text-accent-ink hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40">{t(footer.label ?? "onboarding.openOrbit")}</button>
+      </div>
     </div>}
   </div>;
 }

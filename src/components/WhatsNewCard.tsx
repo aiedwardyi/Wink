@@ -12,7 +12,7 @@ import { Miniature } from "./SkinPicker";
 import "./WhatsNewCard.css";
 
 /** Animated images keep decoding while mounted, so a preview only mounts while it can be seen. */
-function useSeen(ref: RefObject<HTMLElement | null>): boolean {
+export function useSeen(ref: RefObject<HTMLElement | null>): boolean {
   const [seen, setSeen] = useState(false);
   useEffect(() => {
     const node = ref.current;
@@ -55,7 +55,7 @@ function useStill(): boolean {
 
 const isVideo = (src: string) => src.endsWith(".mp4");
 
-function Still({ src }: { src: string }) {
+export function Still({ src }: { src: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const draw = (source: CanvasImageSource, width: number, height: number) => {

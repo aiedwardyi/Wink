@@ -136,7 +136,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const hasReadyEngine = live.some(engineReady);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-app/95 p-6 backdrop-blur-xl">
+    // The connect step hangs from the top so the tiles that appear below its rows never move them.
+    <div className={`fixed inset-0 z-50 flex justify-center bg-app/95 p-6 backdrop-blur-xl ${step === 1 ? "items-start pt-[8vh]" : "items-center"}`}>
       <div
         ref={dialogRef}
         role="dialog"
@@ -203,7 +204,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">{emptyConnect ? t("noEngines.body") : t("onboarding.enginesFound")}</p>
             </div>
             {emptyConnect && instances ? <div className="mt-5 flex min-h-0 flex-col">
-              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />
+              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />
             </div> : <>
             <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 [scrollbar-width:thin]">
               {instancesError ? (
@@ -216,7 +217,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
                 </div>
               ) : (
                 <>
-                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false}
+                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles
                     footer={{ back: () => setStep(0), open: finish, label: "onboarding.continue", skip: hasReadyEngine ? undefined : onDone }} />
                   <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>
                 </>
