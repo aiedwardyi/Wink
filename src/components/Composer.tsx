@@ -3,7 +3,6 @@ import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Phone, Square, TerminalSquare, User, Users, X } from "lucide-react";
 import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
 import { cn } from "@/lib/cn";
-import { clipHint } from "@/lib/clip-hint";
 import {
   botDraftId,
   claimRoomHolds,
@@ -760,30 +759,11 @@ export function Composer({
     if (images.length < pasted.length) showNotice(t("composer.pasteImageFailed"));
     await pickFiles(images, startedAt);
   };
-  const tagHint = !room && !group && state.bots.some((other) => other.id !== bot?.id && !other.hidden);
-  const fullHint = room
+  const idlePlaceholder = room
     ? t("composer.roomLead", { name: room.name })
     : group
     ? groupComposerHint(group, members ?? [], t)
-    : t(tagHint ? "composer.placeholderAt" : "composer.placeholder", { name: bot?.name ?? "" });
-  // A textarea hint wraps and grows the box; on a narrow phone the tag hint ends in an ellipsis instead.
-  const [clippedHint, setClippedHint] = useState<{ full: string; shown: string } | null>(null);
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    const ctx = tagHint ? document.createElement("canvas").getContext("2d") : null;
-    if (!el || !ctx || typeof ResizeObserver === "undefined") return setClippedHint(null);
-    const fit = () => {
-      const style = getComputedStyle(el);
-      ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const availableWidth = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      setClippedHint({ full: fullHint, shown: clipHint(fullHint, availableWidth, (s) => ctx.measureText(s).width) });
-    };
-    fit();
-    const watch = new ResizeObserver(fit);
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [tagHint, fullHint]);
-  const idlePlaceholder = tagHint && clippedHint?.full === fullHint ? clippedHint.shown : fullHint;
+    : t("composer.placeholder", { name: bot?.name ?? "" });
   const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
   const uploading = room
@@ -1510,7 +1490,7 @@ export function Composer({
               : busyChrome.placeholder
           }
           aria-label={t("composer.messageAria", { name: group ? group.name : room ? room.name : (bot?.name ?? "") })}
-            className="col-span-full row-start-2 max-h-[9rem] min-h-6 w-full resize-none overflow-y-auto self-center bg-transparent px-1 py-1 text-[15px] leading-6 text-ink placeholder:truncate placeholder:text-ink-secondary focus:outline-none max-md:text-[16px]"
+            className="col-span-full row-start-2 max-h-[9rem] min-h-6 w-full resize-none overflow-y-auto self-center bg-transparent px-1 py-1 text-[15px] leading-6 text-ink placeholder:text-ink-secondary focus:outline-none max-md:text-[16px]"
           />
         <div className="col-start-3 row-start-3 mt-1 flex items-center gap-1">
           {stoppable && !locked && !callSlot.mounted && stopButton}
