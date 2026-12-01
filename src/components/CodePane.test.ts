@@ -179,6 +179,16 @@ it("says a failed worker list failed, not that there are no helpers", async () =
   expect(host.textContent).toBe("Could not load changes Retry");
 });
 
+it("shows why Changed is empty in the phone's file list", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...workers[0], git: false, files: [] }]);
+  expect(host.querySelector(".code-stream")).toBeNull();
+  expect(host.querySelector(".code-rail")?.textContent).toContain("Not a git folder");
+  await emit([{ ...workers[0], files: [] }]);
+  expect(host.querySelector(".code-rail")?.textContent).toContain("No changes yet");
+});
+
 it("labels a deleted file, with nothing to open", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);

@@ -245,6 +245,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} changed={helper.files} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
+                  {phone && note && <p className="code-empty">{note}</p>}
                   {listed.map(({ file, also }) => (
                     <button key={file.path} type="button" className="code-rail-file hover:bg-raised/50" aria-current={on === file.path || undefined} title={file.path} onClick={() => pickFile(file.path)}>
                       <span className="code-name">{fileName(file.path)}</span>
