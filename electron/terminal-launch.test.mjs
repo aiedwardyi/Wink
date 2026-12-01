@@ -45,6 +45,26 @@ describe("install Git step", () => {
   });
 });
 
+describe("sign-in right after an install", () => {
+  const engines = ["claudeAgent", "codex", "antigravityAgent", "grokAgent"];
+  const signedIn = async (driverKind, platform) => {
+    const fake = launcher(["spawn"]);
+    expect(await openSignInTerminal({ driverKind, command: "engine login" }, platform, fake.run)).toBe(true);
+    return fake.calls[0].args;
+  };
+
+  it.each(engines)("finds %s on Windows the way the install window does", async (driverKind) => {
+    const lines = buildInstallScript({ driverKind, command: "install", signInCommand: "engine login" }, "win32").split("\n");
+    const decode = (base64) => Buffer.from(base64, "base64").toString("utf16le");
+    expect(decode((await signedIn(driverKind, "win32")).at(-1))).toBe(`${lines.at(-2)}\n${decode(lines.at(-1).split(" ").at(-1))}`);
+  });
+
+  it.each(engines)("finds %s on macOS the way the install window does", async (driverKind) => {
+    const afterInstall = buildInstallScript({ driverKind, command: "install", signInCommand: "engine login" }, "darwin").split("\n} && ")[1];
+    expect((await signedIn(driverKind, "darwin")).join("\n")).toContain(`do script ${JSON.stringify(afterInstall)}`);
+  });
+});
+
 function launcher(outcomes) {
   const calls = [];
   const run = (executable, args, options) => {
@@ -70,13 +90,13 @@ describe("blank terminal launcher", () => {
     expect(call.args.slice(0, 8)).toEqual(["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit"]);
     expect(call.args).toContain("-NoExit");
     expect(call.args).toContain("-EncodedCommand");
-    expect(Buffer.from(call.args.at(-1), "base64").toString("utf16le")).toBe("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy");
+    expect(Buffer.from(call.args.at(-1), "base64").toString("utf16le")).toMatch(/\n\$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy$/);
   });
 
   it("runs macOS sign-in via Terminal without reading credentials", async () => {
     const fake = launcher(["spawn"]);
     expect(await openSignInTerminal({ driverKind: "antigravityAgent", command: "agy" }, "darwin", fake.run)).toBe(true);
-    expect(fake.calls[0].args.join(" ")).toContain('do script "AGY_CLI_DISABLE_AUTO_UPDATE=true agy"');
+    expect(fake.calls[0].args.join(" ")).toContain('&& AGY_CLI_DISABLE_AUTO_UPDATE=true agy"');
   });
 
   it.each([
