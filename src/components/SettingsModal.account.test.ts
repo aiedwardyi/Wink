@@ -130,6 +130,31 @@ describe("Account settings", () => {
     expect(pane.querySelector("#settings-profile-name")).toBeNull();
   });
 
+  it.each([false, true])("keeps the Import Memory draft across Settings tabs (existing sources: %s)", async (hasSources) => {
+    request.mockImplementation(async (path: string) => path === "/api/about-you"
+      ? Response.json({ sources: hasSources ? [{ source: "ChatGPT", facts: ["Speaks Korean."] }] : [] })
+      : Response.json({}, { status: 404 }));
+    const nav = (label: string) => act(async () => host.querySelector<HTMLButtonElement>(`nav button[aria-label="${label}"]`)!.click());
+    const box = () => host.querySelector<HTMLTextAreaElement>("textarea");
+    const type = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), text);
+      box()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await render("about-you");
+    if (hasSources) {
+      const addMore = [...host.querySelectorAll("button")].find((button) => button.textContent === "Add More")!;
+      await act(async () => addMore.click());
+    }
+    const draft = "- 한국어로 답변해 주세요.\n- Keep the first line.";
+    await type(draft);
+    expect(box()?.value).toBe(draft);
+    await nav("General");
+    expect(box()).toBeNull();
+    await nav("Import Memory");
+    expect(box()?.value).toBe(draft);
+    await type("");
+  });
+
   it("leaves the call voices to the call menu, not General", async () => {
     const pane = await render("general");
     expect(pane.querySelector("[data-call-voices]")).toBeNull();
