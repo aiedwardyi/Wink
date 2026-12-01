@@ -24,6 +24,9 @@ interface Dir { name: string; path: string; dirs: Dir[]; files: string[] }
 type Row = { dir: Dir; depth: number; open: boolean } | { path: string; depth: number };
 
 const RECONNECT = 5_000;
+// .code-tree-row's height: All files mounts only the rows in view.
+const TREE_ROW = 26;
+const TREE_OVERSCAN = 20;
 const FLOW_POLL = 30_000;
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
@@ -316,6 +319,9 @@ function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: s
   }, [listed, changed]);
   const tree = useMemo(() => fileTree(paths), [paths]);
   const rows = useMemo(() => treeRows(tree, open, query, shut.paths), [tree, open, query, shut.paths]);
+  const [top, setTop] = useState(0);
+  const first = Math.max(0, Math.floor(top / TREE_ROW) - TREE_OVERSCAN);
+  const last = Math.min(rows.length, Math.ceil((top + window.innerHeight) / TREE_ROW) + TREE_OVERSCAN);
   const flip = (paths: ReadonlySet<string>, path: string) => {
     const next = new Set(paths);
     if (next.has(path)) next.delete(path);
@@ -329,8 +335,9 @@ function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: s
         <Search size={14} aria-hidden />
         <input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder={t("code.filter")} aria-label={t("code.filter")} spellCheck={false} />
       </label>
-      <div className="code-scroll code-tree">
-        {rows.map(row => "dir" in row ? (
+      <div className="code-scroll code-tree" onScroll={event => setTop(event.currentTarget.scrollTop)}>
+        {first > 0 && <div style={{ height: first * TREE_ROW }} />}
+        {rows.slice(first, last).map(row => "dir" in row ? (
           <button key={row.dir.path} type="button" className="code-tree-row hover:bg-raised/50" aria-expanded={row.open} style={{ paddingLeft: 10 + row.depth * 14 }} onClick={() => toggle(row.dir.path)}>
             {row.open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
             <span>{row.dir.name}</span>
@@ -341,6 +348,7 @@ function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: s
             {marks.get(row.path)?.map(id => <i key={id} style={{ background: color(id) }} title={nick.get(id)} />)}
           </button>
         ))}
+        {last < rows.length && <div style={{ height: (rows.length - last) * TREE_ROW }} />}
         {got?.failed ? <p className="code-empty">{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></p>
           : query && !rows.length && <p className="code-empty">{t("code.noMatch")}</p>}
         {got?.data?.partial && <p className="code-empty">{t("code.partial")}</p>}

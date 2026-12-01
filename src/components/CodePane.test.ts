@@ -209,6 +209,19 @@ it("folds and unfolds a folder while filtering", async () => {
   expect(rows()).toEqual(["server", "x.ts", "src", "lib", "c.ts", "a.ts", "b.ts"]);
 });
 
+it("mounts only the rows in view when a filter matches a huge tree", async () => {
+  await show();
+  const paths = Array.from({ length: 20_000 }, (_, i) => `src/m${i % 50}/f${i}.ts`);
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths }));
+  await click(named('[role="radio"]', "All files"));
+  await type("src/");
+  expect(host.querySelectorAll(".code-tree-row").length).toBeLessThan(200);
+  const tree = host.querySelector<HTMLElement>(".code-tree")!;
+  await act(async () => { tree.scrollTop = 26 * 10_000; tree.dispatchEvent(new Event("scroll")); });
+  expect(host.querySelectorAll(".code-tree-row").length).toBeLessThan(200);
+  expect(rows()).not.toContain("src");
+});
+
 it("labels a deleted file, with nothing to open", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);
