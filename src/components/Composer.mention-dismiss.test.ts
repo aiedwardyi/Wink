@@ -97,6 +97,22 @@ describe("mention picker dismiss", () => {
   });
 });
 
+describe("mention picker IME confirm", () => {
+  beforeEach(() => mount({ bot: active }));
+
+  it.each([
+    { name: "keyCode 229", init: { keyCode: 229 } },
+    { name: "isComposing", init: { isComposing: true } },
+  ])("an Enter that confirms a syllable ($name) does not pick, the next Enter does", async ({ init }) => {
+    await type("@Sc");
+    await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init })));
+    expect(box().value).toBe("@Sc");
+    expect(picker()).not.toBeNull();
+    await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true })));
+    expect(box().value).toBe("@Scout ");
+  });
+});
+
 describe("@ then a space", () => {
   it("is not a tag, so Enter does not pick everyone", async () => {
     await mount({ group, members: [scout] });

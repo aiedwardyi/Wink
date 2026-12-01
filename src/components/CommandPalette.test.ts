@@ -118,3 +118,50 @@ describe("CommandPalette message hits", () => {
     }
   });
 });
+
+describe("CommandPalette IME confirm", () => {
+  it.each([
+    { name: "keyCode 229", init: { keyCode: 229 } },
+    { name: "isComposing", init: { isComposing: true } },
+  ])("an Enter that confirms a Korean syllable ($name) opens nothing, the next Enter does", async ({ init }) => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) =>
+        path === "/api/bots?messages=200"
+          ? new Response(JSON.stringify({ bots: [{ id: "bot-1", name: "민지", color: "#fff", messages: [] }], groups: [] }))
+          : path.startsWith("/api/search")
+            ? new Response(JSON.stringify({ hits: [] }))
+            : new Response(JSON.stringify({ error: "not in this test" }), { status: 404 })),
+    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(StoreProvider, null, createElement(CommandPalette, {}))));
+      await act(async () => FakeEventSource.current!.onmessage?.({
+        data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }),
+        lastEventId: "",
+      }));
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+      });
+      const input = host.querySelector("input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "민");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await vi.waitFor(() => expect(host.textContent).toContain("민지"));
+      const enter = (extra: KeyboardEventInit) => act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...extra }));
+      });
+      await enter(init);
+      expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+      await enter({ keyCode: 13 });
+      expect(host.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+});

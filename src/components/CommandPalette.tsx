@@ -14,6 +14,7 @@ import { usePresence } from "@/lib/use-presence";
 import { switchVia, trackFeature, trackScreen } from "@/lib/usage-stats";
 import { isPhone } from "@/lib/phone-swipe";
 import { KEY_CHIP, SHORTCUTS, shortcutLabel, sidebarBotIds } from "@/lib/shortcuts";
+import { composerEnterIntent } from "@/lib/composer-enter";
 
 type PaletteCommand = {
   kind: "command";
@@ -166,6 +167,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
       e.preventDefault();
       setCursor(entries.length ? (selected - 1 + entries.length) % entries.length : 0);
     } else if (e.key === "Enter") {
+      // a Korean syllable's confirm-Enter is not a pick
+      if (composerEnterIntent(e, { composing: false, justEnded: false }) === "none") return;
       e.preventDefault();
       const entry = entries[selected];
       if (entry) void activate(entry);
