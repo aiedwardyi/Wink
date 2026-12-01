@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { EASE_STANDARD, MOTION_LARGE_MS } from "./motion";
 import type { SidebarSide } from "./sidebar-preferences";
 import {
   PHONE_QUERY,
@@ -409,8 +410,8 @@ function sheetOffset(sheet: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(sheet).translate?.split(" ")[1] ?? "") || 0;
 }
 
-/** Swipe down on the open bottom sheet in `sheetRef` (up with `up`) to close it through `close`. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. With `stays`, `close` runs at once and the sheet springs home instead, for a card that only changes shape. While it is off its rest place it carries data-sheet-moving. */
-export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boolean, close: () => void, up = false, stays = false): void {
+/** Swipe down on the open bottom sheet in `sheetRef` (up with `up`, either way with "both") to close it through `close`, told which way it went. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. With `stays`, `close` runs at once and the sheet lands from where the finger let go on the large fold motion, for a card that only changes shape. While it is off its rest place it carries data-sheet-moving. */
+export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boolean, close: (up: boolean) => void, up: boolean | "both" = false, stays = false): void {
   const latest = useRef(close);
   // read live, so a card the swipe turned around keeps springing home instead of snapping there
   const upward = useRef(up);
@@ -433,10 +434,10 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       sheet.style.willChange = "translate";
       sheet.style.translate = `0 ${offset}px`;
     };
-    const spring = (to: number, done: () => void) => {
-      sheet.style.transition = `translate ${SWIPE_MOTION_MS}ms ${SWIPE_SPRING}`;
+    const spring = (to: number, done: () => void, ms = SWIPE_MOTION_MS, easing = SWIPE_SPRING) => {
+      sheet.style.transition = `translate ${ms}ms ${easing}`;
       sheet.style.translate = to ? `0 ${to}px` : "0 0";
-      springTimer = setTimeout(done, SWIPE_MOTION_MS);
+      springTimer = setTimeout(done, ms);
     };
     const letGo = () => {
       if (sheet.style.translate) spring(0, clear);
@@ -451,7 +452,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       if (e.touches.length !== 1 || !touch || !(e.target instanceof Element)) return;
       if (swipeBlockedInput(e.target)) return;
       for (let node: Element | null = e.target; node && node !== sheet.parentElement; node = node.parentElement) {
-        if (up ? node.scrollHeight - node.clientHeight - node.scrollTop > 1 && /auto|scroll/.test(getComputedStyle(node).overflowY) : node.scrollTop > 0) return;
+        if (up === true ? node.scrollHeight - node.clientHeight - node.scrollTop > 1 && /auto|scroll/.test(getComputedStyle(node).overflowY) : node.scrollTop > 0) return;
       }
       // a spring on its way back is caught where it is, not snapped home
       const caught = sheet.style.transition ? sheetOffset(sheet) : 0;
@@ -469,7 +470,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       const dy = touch.clientY - drag.y;
       if (!drag.pulling) {
         const axis = lockAxis(dx, dy);
-        if (axis === "x" || (axis === "y" && !drag.from && (up ? dy > 0 : dy < 0))) {
+        if (axis === "x" || (axis === "y" && !drag.from && up !== "both" && (up ? dy > 0 : dy < 0))) {
           drag = null;
           letGo();
           return;
@@ -483,7 +484,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       drag.lastY = touch.clientY;
       drag.lastT = e.timeStamp;
       const at = drag.from + dy;
-      if (!reducedMotion()) move(up ? Math.min(0, at) : Math.max(0, at));
+      if (!reducedMotion()) move(up === "both" ? at : up ? Math.min(0, at) : Math.max(0, at));
     };
     const finish = (commit: boolean, e: TouchEvent) => {
       const up = upward.current;
@@ -498,28 +499,33 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       if (e.cancelable) e.preventDefault();
       // a finger that stopped before lifting is no flick
       const velocity = e.timeStamp - done.lastT > FLICK_STILL_MS ? 0 : done.velocity;
-      const sign = up ? -1 : 1;
       const pulled = done.from + done.lastY - done.y;
+      const sign = (up === "both" ? pulled < 0 : up) ? -1 : 1;
       const closes = commit && sheetSwipeCloses(sign * pulled, sign * velocity, sheet.offsetHeight);
       if (reducedMotion()) {
         clear();
-        if (closes) latest.current();
+        if (closes) latest.current(sign < 0);
         return;
       }
-      if (!closes || stays) {
-        if (closes) latest.current();
+      if (!closes) {
         spring(0, clear);
+        return;
+      }
+      if (stays) {
+        // the new shape lays out this frame and the card lands on its folds' clock, so it never springs back first
+        flushSync(() => latest.current(sign < 0));
+        spring(0, clear, MOTION_LARGE_MS, EASE_STANDARD);
         return;
       }
       // like a chat page a swipe commits, the sheet keeps going off the screen before it closes;
       // the close is the one of the card swiped, though another may take its place meanwhile
       const shut = latest.current;
       leaving = true;
-      const at = up ? Math.min(0, pulled) : Math.max(0, pulled);
+      const at = sign < 0 ? Math.min(0, pulled) : Math.max(0, pulled);
       const rect = sheet.getBoundingClientRect();
-      spring(up ? at - rect.bottom : at + window.innerHeight - rect.top, () => {
+      spring(sign < 0 ? at - rect.bottom : at + window.innerHeight - rect.top, () => {
         leaving = false;
-        shut();
+        shut(sign < 0);
       });
     };
     const onEnd = (e: TouchEvent) => finish(true, e);

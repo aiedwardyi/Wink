@@ -6,7 +6,7 @@
 // it never takes the composer over: the bot keeps working, and typing a reply
 // answers it only when it has no choices. A sideways swipe hides the row here;
 // the bot still waits, and a count on the composer brings it back.
-import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { ARRIVAL_GLOW_ANIMATION } from "@/lib/arrival-glow";
@@ -14,6 +14,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { isPhone, lockAxis, reducedMotion, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
 import { markCut } from "@/lib/scroll-cut";
+import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useDockFold } from "./DockCard";
 import { Fold } from "./Fold";
 import { QUOTE_LABEL, QUOTE_TEXT } from "./ReplyQuote";
@@ -127,13 +128,21 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   }, []);
   // a question that leaves mid-glow must not pulse again when it comes back;
   // focus follows only a key press, as a scripted move after a click inherits the ring of any earlier key press
+  const phone = useIsPhone();
+  const [tall, setTall] = useState(false);
   const fold = (value: boolean, keyboard = false) => {
     setGlowing(false);
     moveFocus.current = keyboard;
+    // a card folding keeps its height until it is gone; it opens again at its usual height
+    if (!value) setTall(false);
     if (value) foldQuestion(message.id);
     else mark(rowQuestions, message.id, false);
   };
-  useDockFold(folded, fold);
+  useDockFold(folded ? "row" : tall ? "tall" : "card", (next) => {
+    if (next === "tall") setTall(true);
+    else fold(next === "row");
+  });
+  const fitCard = useCallback((card: HTMLDivElement | null) => fitChoices(card, tall), [tall]);
   const hide = () => {
     setGlowing(false);
     mark(hiddenQuestions, message.id, true);
@@ -183,7 +192,8 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   return (
     <>
       {/* the gap sits inside each fold, as two folds crossing would hold two gaps at once */}
-      <Fold open={folded}>
+      {/* on a phone a swipe lands the card on the soft folds' clock (useDockFold) */}
+      <Fold open={folded} soft={phone}>
         <div
           data-pending-question={message.id}
           data-question-row=""
@@ -233,10 +243,11 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
           </div>
         </div>
       </Fold>
-      <Fold open={!folded}>
+      <Fold open={!folded} soft={phone}>
         <div
-          ref={fitChoices}
+          ref={fitCard}
           role="region"
+          data-tall={tall || undefined}
           aria-label={label}
           data-pending-question={message.id}
           onAnimationEnd={(event) => {
@@ -292,20 +303,36 @@ const KEPT_LINES = 3;
 
 /** A cut question fades out at its foot, as a long user message does (USER_FOLD_CLASS), until it is scrolled to its end. */
 /** The card's cap gives way so its choices always show under three lines of the question; when the composer has no more room to give, the question goes down to one line, and past that the choices scroll. */
-function fitChoices(card: HTMLDivElement | null) {
+function fitChoices(card: HTMLDivElement | null, tall: boolean) {
   const body = card?.querySelector<HTMLElement>("[data-question-body]");
   const choices = card?.querySelector<HTMLElement>("[data-term-choices]");
   if (!card || !body || typeof ResizeObserver === "undefined") return;
   let pane = card.parentElement;
-  while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  // a dragged card's tray shows its overflow (motion.css), so the tray counts by name too
+  while (pane && !pane.matches("[data-composer-tray]") && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
   const fit = () => {
     const line = parseFloat(getComputedStyle(body).lineHeight) || LINE;
     const phone = isPhone();
     // the tray's own cap (30dvh on a phone) is below what three lines and the choices need, and would read as no room
-    if (choices && pane) pane.style.maxHeight = phone ? "none" : "";
+    if ((choices || tall) && pane) pane.style.maxHeight = phone ? "none" : "";
     // the last fit's snap would be read back as the window's own height
     body.style.maxHeight = "";
-    if (choices) {
+    if (tall) {
+      body.style.minHeight = "";
+      if (choices) choices.style.maxHeight = choices.style.overflowY = "";
+      // the whole question and its choices, up to the room the tray gives under the composer's own cap (60dvh); past it the question scrolls
+      const column = pane?.parentElement;
+      const over = pane && !card.closest("[data-sheet-moving]") ? pane.scrollHeight - pane.clientHeight : 0;
+      const room = column ? parseFloat(getComputedStyle(column).maxHeight) - (column.getBoundingClientRect().height - card.getBoundingClientRect().height) - over : NaN;
+      const cap = Math.min(room || Infinity, CARD_REST + body.scrollHeight + (choices?.offsetHeight ?? 0));
+      // Chrome restarts the growing card's max-height motion on any write, so a cap off only by float noise stays as it is
+      if (!(Math.abs(parseFloat(card.style.maxHeight) - cap) < 0.5)) card.style.maxHeight = `${cap}px`;
+      // choices with no room beside a line of the question scroll, as in the card
+      if (choices && CARD_REST + line + choices.offsetHeight > cap) {
+        choices.style.maxHeight = `${Math.max(line, cap - CARD_REST - line)}px`;
+        choices.style.overflowY = "auto";
+      }
+    } else if (choices) {
       // the last fit's min-height would be read back as the text's own height
       body.style.minHeight = "";
       const kept = Math.min(body.scrollHeight, KEPT_LINES * line);
@@ -313,7 +340,8 @@ function fitChoices(card: HTMLDivElement | null) {
       choices.style.maxHeight = choices.style.overflowY = "";
       const tall = choices.offsetHeight;
       card.style.maxHeight = `max(30dvh, ${tall + CARD_REST + kept}px)`;
-      const over = pane ? pane.scrollHeight - pane.clientHeight : 0;
+      // a card the finger drags down overflows the tray by its own offset, which is no lack of room
+      const over = pane && !card.closest("[data-sheet-moving]") ? pane.scrollHeight - pane.clientHeight : 0;
       if (over > 0) {
         // other content in the pane can overflow it too: the card keeps its heading, a line of the question and a line of choices
         const room = Math.max(CARD_REST + 2 * line, card.offsetHeight - over);
@@ -329,7 +357,8 @@ function fitChoices(card: HTMLDivElement | null) {
     // a cut question on a phone ends on a whole line, never half of one; a desktop card keeps its 30dvh window
     const shown = body.getBoundingClientRect().height;
     const whole = Math.floor(shown / line + 0.02) * line;
-    if (phone && body.scrollHeight > shown + 1 && whole >= line && whole < shown) body.style.maxHeight = `${whole}px`;
+    // a tall card is still growing here, so its height is not yet the one to cut at
+    if (phone && !tall && body.scrollHeight > shown + 1 && whole >= line && whole < shown) body.style.maxHeight = `${whole}px`;
     markCut(body);
   };
   fit();
@@ -343,7 +372,7 @@ function fitChoices(card: HTMLDivElement | null) {
     watch.disconnect();
     window.removeEventListener("resize", fit);
     fold?.removeEventListener("animationend", fit);
-    if (choices && pane) pane.style.maxHeight = "";
+    if (pane) pane.style.maxHeight = "";
   };
 }
 
