@@ -90,7 +90,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
     <div
       role="region"
       aria-label={isRoutineApproval(pending) ? t("approval.pendingRoutineAria") : t("approval.pending")}
-      className="rounded-t-2xl border-b border-hairline/50 bg-control/40 px-4 py-3"
+      className="flex min-h-0 flex-col overflow-y-auto rounded-t-2xl border-b border-hairline/50 bg-control/40 px-4 py-3"
     >
       <div className="flex flex-wrap items-center gap-2" aria-live="polite">
         <span className="text-[11px] uppercase tracking-[0.18em] text-ink-secondary">{t("approval.pending")}</span>
@@ -112,7 +112,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
       <pre
         tabIndex={0}
         aria-label={isRoutineApproval(pending) ? t("approval.reviewRoutine") : t("approval.reviewDetails")}
-        className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-ink"
+        className="mt-2 max-h-40 min-h-[1lh] overflow-auto overscroll-contain whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-ink"
       >
         {pending.detail}
       </pre>

@@ -1199,7 +1199,8 @@ export function Composer({
         {/* Notices, reply/approval banners and the attachment tray scroll here
             first, so a long list of them shrinks instead of pushing the send
             row (below, shrink-0) off the screen. */}
-        <div data-composer-tray="" className="min-h-0 max-h-[35dvh] shrink overflow-y-auto max-md:max-h-[30dvh]">
+        {/* an approval lifts the cap: under it the card's buttons sit below the fold */}
+        <div data-composer-tray="" className="min-h-0 max-h-[35dvh] shrink overflow-y-auto has-[[data-pending-approval]]:flex has-[[data-pending-approval]]:max-h-none has-[[data-pending-approval]]:flex-col max-md:max-h-[30dvh]">
         {group?.waitingBotIds?.map((id) => (
           <p key={id} data-room-bot-wait role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
             {t("teamRoom.botBusy", { name: members?.find((member) => member.id === id)?.name ?? t("chrome.aBot") })}
@@ -1275,9 +1276,9 @@ export function Composer({
           );
         }), heldSlot)}
         {/* An approval sits on the composer so a waiting bot is impossible to miss. */}
-        <DockCard open={Boolean(approval)}>
+        <DockCard open={Boolean(approval)} className="flex min-h-32 flex-col">
           {approval && (
-            <div data-pending-approval className="mb-2 overflow-hidden rounded-2xl border border-accent/40 bg-card">
+            <div data-pending-approval className="mb-2 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-accent/40 bg-card">
               <PendingApprovalPanel pending={approval} count={approvals.length} index={0} />
               <PendingApprovalActions
                 pending={approval}
