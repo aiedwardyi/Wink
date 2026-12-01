@@ -1840,7 +1840,7 @@ describe("context compaction e2e", () => {
     expect(compacted.prompt).toContain("[Wink asks list - 2 open, 1 needs a verdict: no ref and no change in 3+ days");
     expect(compacted.prompt).toContain("- A1 waiting-for-user needs verdict ");
     expect(compacted.prompt).toContain(": Review the model picker PR\n");
-    expect(compacted.prompt).toContain("- A3 building ");
+    expect(compacted.prompt).toContain("- A3 building: ");
     expect(compacted.prompt).not.toContain("Drop the old skin");
     expect(compacted.system).toContain("Add each ask the user makes to update_task_state asks in the same turn");
     expect(compacted.tools).toContain("agents-proxy");
@@ -1855,7 +1855,7 @@ describe("context compaction e2e", () => {
       .toEqual(["A1 done", "A2 declined", "A3 building"]);
 
     const morning = await turn(`${bot.name}: morning, where are we?`);
-    expect(morning.prompt).toContain("[Wink asks list - 1 open. Build any summary or status from this list.]\n- A3 building ");
+    expect(morning.prompt).toContain("[Wink asks list - 1 open. Build any summary or status from this list.]\n- A3 building: ");
   }, 60_000);
 
   it("brings a room's newest asks waiting on the user to a typed done", async () => {
