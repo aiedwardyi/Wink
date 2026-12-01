@@ -92,4 +92,21 @@ describe("Delete group", () => {
     expect(store.dispatch).toHaveBeenCalledWith({ type: "deleteGroup", groupId: "g1" });
     await act(async () => root.unmount());
   });
+
+  it("waits for the sync check before asking, and the text stays put", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    let answer!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(TeamRoomDialogs))));
+    // SAFETY: confirmRoomDelete reads only id, name and hosted.
+    await act(async () => confirmRoomDelete({ id: "g2", name: "Launch" } as Group));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => answer(Response.json({ configured: true, syncChats: true })));
+    const text = document.querySelector('[role="dialog"]')?.textContent;
+    expect(text).toContain("This deletes Launch on all your PCs. This cannot be undone.");
+    await act(async () => { await Promise.resolve(); });
+    expect(document.querySelector('[role="dialog"]')?.textContent).toBe(text);
+    await act(async () => root.unmount());
+  });
 });

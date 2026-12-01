@@ -295,9 +295,8 @@ export function TeamRoomDialogs() {
   const [leaveFailed, setLeaveFailed] = useState(false);
   const open = useSyncExternalStore(watch, () => sheet);
   const close = () => openSheet(null);
-  const [everyPc, setEveryPc] = useState(false);
+  const [scope, setScope] = useState<{ target: object; everyPc: boolean } | null>(null);
   useEffect(() => {
-    setEveryPc(false);
     const target = roomTarget;
     if (open !== "delete" || !target || target.hosted) return;
     let live = true;
@@ -305,7 +304,7 @@ export function TeamRoomDialogs() {
     void api("/api/profile-sync")
       .then((body) => body?.configured === true && body?.syncChats === true, () => true)
       .then((reach) => {
-        if (live && reach) setEveryPc(true);
+        if (live) setScope({ target, everyPc: reach });
       });
     return () => {
       live = false;
@@ -376,11 +375,11 @@ export function TeamRoomDialogs() {
           {removeFailed && <div role="alert" className="mt-2 text-[12.5px] text-danger">{t("errors.request")}</div>}
         </ConfirmDialog>}
       </Presence>
-      <Presence open={open === "delete"}>
+      <Presence open={open === "delete" && (roomTarget?.hosted === true || (scope !== null && scope.target === roomTarget))}>
         {(closing) => <ConfirmDialog
           closing={closing}
           title={t("teamRoom.deleteTitle", { name: roomTarget?.name ?? "" })}
-          body={roomTarget?.hosted ? t("teamRoom.deleteBody") : t(everyPc ? "chrome.deleteGroupBodyAllPcs" : "chrome.deleteGroupBody", { name: roomTarget?.name ?? "" })}
+          body={roomTarget?.hosted ? t("teamRoom.deleteBody") : t(scope?.everyPc ? "chrome.deleteGroupBodyAllPcs" : "chrome.deleteGroupBody", { name: roomTarget?.name ?? "" })}
           confirmLabel={t("chrome.delete")}
           onCancel={close}
           onConfirm={() => {
