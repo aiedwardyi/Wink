@@ -55,103 +55,60 @@
   filter: none;
 }
 
-/* mirrors .quick-header-max beside it */
-.kgm-header-apex {
-  --kg-accent: var(--color-accent);
-  --kg-ink: color-mix(in srgb, var(--kg-accent) 76%, white);
-  position: relative;
-  border: 1px solid color-mix(in srgb, var(--kg-accent) 62%, var(--color-hairline));
-  border-radius: 3px;
-  corner-shape: bevel;
-  background: color-mix(in srgb, var(--kg-accent) 11%, var(--color-control));
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--kg-accent) 34%, white),
-    0 0 14px -2px color-mix(in srgb, var(--kg-accent) 42%, transparent),
-    0 0 4px color-mix(in srgb, var(--kg-accent) 28%, transparent);
-}
-
-@media (hover: hover) {
-  .kgm-header-apex:hover {
-    background: color-mix(in srgb, var(--kg-accent) 16%, var(--color-raised-hover));
-  }
-}
-
-.kgm-header-apex[data-light] {
-  --kg-ink: oklch(from var(--kg-accent) min(l, 0.44) c h);
-  border-color: color-mix(in srgb, var(--kg-accent) 52%, var(--color-hairline));
-  background: color-mix(in srgb, var(--kg-accent) 8%, var(--color-card));
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.85),
-    0 0 12px -2px color-mix(in srgb, var(--kg-accent) 26%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--kg-accent) 20%, transparent);
-}
-
-.kgm-flourish {
+.kgm-surge-layer {
   position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  corner-shape: inherit;
-  overflow: hidden;
+  inset: 0;
   pointer-events: none;
   z-index: 3;
 }
 
-.kgm-flourish[data-compact] {
-  inset: -3px;
-  border-radius: 3px;
-  corner-shape: bevel;
-}
-
-.kgm-flourish-rim {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1.5px;
-  opacity: 0;
-  will-change: opacity;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  -webkit-mask-composite: xor;
-}
-
-.kgm-flourish-spin {
+.kgm-surge-ring {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 84px;
-  height: 84px;
-  margin: -42px 0 0 -42px;
-  will-change: transform;
-  background: conic-gradient(
-    from 0deg,
-    color-mix(in srgb, var(--kg-accent) 18%, transparent) 0deg,
-    var(--kg-accent) 65deg,
-    color-mix(in srgb, var(--kg-accent) 44%, white) 125deg,
-    var(--kg-accent) 185deg,
-    color-mix(in srgb, var(--kg-accent) 18%, transparent) 260deg,
-    color-mix(in srgb, var(--kg-accent) 18%, transparent) 360deg
-  );
-}
-
-.kgm-flourish-sheen {
-  position: absolute;
-  inset: 0;
-  width: 58%;
+  width: 42px;
+  height: 42px;
+  margin: -21px 0 0 -21px;
+  border-radius: 999px;
   opacity: 0;
   will-change: transform, opacity;
-  background: linear-gradient(
-    105deg,
-    transparent 0%,
-    color-mix(in srgb, var(--kg-accent) 26%, transparent) 30%,
-    color-mix(in srgb, var(--kg-accent) 56%, white) 50%,
-    color-mix(in srgb, var(--kg-accent) 26%, transparent) 70%,
+  background: radial-gradient(
+    closest-side,
+    transparent 68%,
+    color-mix(in srgb, var(--kg-accent) 78%, white) 86%,
+    var(--kg-accent) 94%,
     transparent 100%
   );
 }
 
+.kgm-surge-sparks {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+}
+
+.kgm-surge-spark {
+  position: absolute;
+  left: -1.75px;
+  top: -1.75px;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 999px;
+  opacity: 0;
+  background: var(--kg-accent);
+  box-shadow: 0 0 7px var(--kg-accent);
+  will-change: transform, opacity;
+}
+
+.kgm-surge-spark[data-bright] {
+  background: color-mix(in srgb, var(--kg-accent) 38%, white);
+  box-shadow: 0 0 9px var(--kg-accent);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .kgm-flourish {
+  .kgm-surge-layer {
     display: none !important;
   }
 }
