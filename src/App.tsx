@@ -613,7 +613,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useEffect(() => {
     if (webPushSupported()) void closeReadAlerts(() => [...latestState.current.bots, ...latestState.current.groups, ...joinedReadState(latestJoined.current)]).catch(() => {});
   }, [readChats]);
-  useEffect(() => watchDeadTaps(() => conversationRef.current), []);
+  useEffect(() => watchDeadTaps(() => conversationRef.current, undefined, undefined, () => {
+    const { appSettingsOpen, appSettingsSection, settingsOpen, inspectorOpen, pluginsOpen } = latestState.current;
+    return [appSettingsOpen && `settings:${appSettingsSection ?? ""}`, settingsOpen && "details", inspectorOpen && "inspector", pluginsOpen && "plugins"].filter(Boolean).join(" ");
+  }), []);
   // The PC drops a subscription it can't tie to a signed-in phone, so every open sends this one again.
   useEffect(() => {
     if (webPushSupported()) void syncWebPushRooms().catch(() => {});

@@ -232,4 +232,119 @@ describe("dead tap catcher", () => {
     expect(send).not.toHaveBeenCalled();
     stop();
   });
+
+  it("does not count a tap that opens the media viewer", () => {
+    const { send, stop } = chat();
+    const tile = document.createElement("button");
+    tile.dataset.mediaKey = "a.png";
+    const close = document.createElement("button");
+    tile.addEventListener("click", () => {
+      const viewer = document.createElement("div");
+      viewer.dataset.mediaViewer = "";
+      viewer.append(close);
+      document.body.append(viewer);
+    });
+    close.addEventListener("click", () => close.parentElement?.remove());
+    document.body.append(tile);
+    for (let i = 0; i < 3; i++) {
+      tap(tile, true);
+      tap(close, true);
+    }
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+});
+
+function back() {
+  window.dispatchEvent(stamp(new PopStateEvent("popstate")));
+  vi.advanceTimersByTime(700);
+  now += 700;
+}
+
+describe("back unfreeze catcher", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  function frozen() {
+    vi.useFakeTimers();
+    const zone = document.createElement("div");
+    const page = document.createElement("div");
+    page.dataset.phoneChatPage = "wink";
+    const row = document.createElement("button");
+    page.append(row);
+    zone.append(page);
+    const sheet = document.createElement("div");
+    sheet.dataset.usageQuick = "";
+    sheet.dataset.closing = "";
+    sheet.inert = true;
+    document.body.append(zone, sheet);
+    zone.getBoundingClientRect = () => new DOMRect(0, 0, 390, 600);
+    const send = vi.fn();
+    // the app's own Back handler is registered before the watcher and runs first
+    window.addEventListener("popstate", () => sheet.remove(), { once: true });
+    const stop = watchDeadTaps(() => zone, send, () => true, () => sheet.isConnected ? "settings:usage" : "");
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(row);
+    return { row, sheet, send, stop };
+  }
+
+  it("logs one line when Back follows taps that clicked but changed nothing", () => {
+    const { row, send, stop } = frozen();
+    tap(row, true);
+    tap(row, true);
+    back();
+    expect(send).toHaveBeenCalledTimes(1);
+    const line = send.mock.calls[0]![0];
+    expect(line).toMatchObject({ kind: "back-unfreeze", before: { view: "settings:usage" }, after: { view: "", layers: [] } });
+    expect(line.taps).toHaveLength(2);
+    expect(line.taps[0].path[0]).toMatch(/^button/);
+    expect(line.before.layers).toEqual([expect.stringMatching(/^div.* \{closing,inert/)]);
+    stop();
+  });
+
+  it("logs nothing when the taps before Back changed what shows", () => {
+    const { row, send, stop } = frozen();
+    row.addEventListener("click", () => row.setAttribute("aria-expanded", String(row.getAttribute("aria-expanded") !== "true")));
+    tap(row, true);
+    tap(row, true);
+    back();
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("logs nothing for taps inside the media viewer", () => {
+    const { row, sheet, send, stop } = frozen();
+    sheet.dataset.mediaViewer = "";
+    row.addEventListener("click", () => {});
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(sheet);
+    tap(sheet, true);
+    tap(sheet, true);
+    back();
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("does not scan the page on touchstart, even for taps under 600 ms apart", () => {
+    const { row, stop } = frozen();
+    tap(row, true);
+    const scans = [vi.spyOn(document, "querySelectorAll"), vi.spyOn(document, "querySelector")];
+    touch("touchstart", row);
+    touch("touchend", row);
+    row.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    touch("touchstart", row);
+    expect(scans.map((scan) => scan.mock.calls.length)).toEqual([0, 0]);
+    stop();
+  });
+
+  it("logs nothing for one quiet tap or taps older than 10 s", () => {
+    const { row, send, stop } = frozen();
+    tap(row, true);
+    now += 10_000;
+    tap(row, true);
+    back();
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
 });
