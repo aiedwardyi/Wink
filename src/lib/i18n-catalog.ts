@@ -1644,6 +1644,9 @@ export const en = {
   "engineConnect.ready": "{name} is ready",
   "engineConnect.didntFinish": "Didn't finish?",
   "engineConnect.tryAgain": "Try Again",
+  "engineConnect.tilePicker": "Pick any model",
+  "engineConnect.tileBots": "Bots talk to each other",
+  "engineConnect.tileCode": "See every code change",
 
   "update.available": "Wink {version} is available",
   "update.downloading": "Downloading {version}…",
@@ -3773,6 +3776,9 @@ export const ko = {
   "engineConnect.ready": "{name} 준비 완료",
   "engineConnect.didntFinish": "아직 안 끝났나요?",
   "engineConnect.tryAgain": "다시 시도",
+  "engineConnect.tilePicker": "원하는 모델 고르기",
+  "engineConnect.tileBots": "봇끼리 대화하기",
+  "engineConnect.tileCode": "모든 코드 변경 보기",
 
   "update.available": "사용 가능한 Wink 버전: {version}",
   "update.downloading": "{version} 다운로드 중…",

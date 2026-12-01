@@ -11,14 +11,18 @@ import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
 import { trackOnboard } from "@/lib/usage-stats";
+import { lazyView } from "@/lib/stale-build";
+import { LazyView } from "./LazyView";
 
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
 const ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
+const InstallTiles = lazyView(() => import("./InstallTiles"));
 
-export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, footer }: {
+export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, tiles = false, footer }: {
   instances: InstanceInfo[];
   onRefresh: () => void | Promise<void>;
   recheckOnFocus?: boolean;
+  tiles?: boolean;
   // skip: set while no AI is ready; the main button waits and this opens Wink anyway.
   footer?: { back: () => void; open: () => void; label?: MessageKey; skip?: () => void };
 }) {
@@ -65,13 +69,18 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
     finally { setBusy((current) => ({ ...current, [id]: false })); }
   };
 
+  const installing = (instance: InstanceInfo) => {
+    const attempt = attempts[instance.instanceId];
+    return instance.snapshot.state !== "available" && !!attempt && !attempt.failed;
+  };
+
   const row = (instance: InstanceInfo, recommended = false) => {
     const installed = instance.snapshot.state === "available";
     const ready = installed && instance.snapshot.authenticated !== false;
     const checking = engineChecking(instance);
     const featured = recommended && !ready && !checking;
     const attempt = attempts[instance.instanceId];
-    const working = !installed && attempt && !attempt.failed;
+    const working = installing(instance);
     const failed = !installed && attempt?.failed;
     const paste = working && opened[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
@@ -111,6 +120,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
   return <div data-engine-connect-panel className="flex min-h-0 flex-col">
     <div className="-m-1 flex min-h-0 flex-col overflow-y-auto p-1 [scrollbar-width:thin]">
       <div className="flex flex-col gap-2">{primary.map((instance) => row(instance, instance.driverKind === "claudeAgent"))}</div>
+      {tiles && engines.some(installing) && <LazyView><InstallTiles /></LazyView>}
       <h2 className="my-5 flex items-center gap-3 text-[12px] text-ink-secondary before:h-px before:flex-1 before:bg-hairline/50 after:h-px after:flex-1 after:bg-hairline/50">{t("engineConnect.others")}</h2>
       <div className="flex flex-col gap-2">{others.map((instance) => row(instance))}</div>
       {missing.length > 0 && <Fold open={commands} onOpened={() => revealOnOpen(commandList.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>

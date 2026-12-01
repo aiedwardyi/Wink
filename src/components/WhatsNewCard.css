@@ -27,6 +27,16 @@
 .whats-new-foot a { min-width: 0; color: var(--color-ink-secondary); font-size: 12.5px; cursor: pointer; }
 @media (hover: hover) { .whats-new-foot a:hover { color: var(--color-ink); text-decoration: underline; } }
 .whats-new-done { flex-shrink: 0; padding: 5px 14px; border-radius: 6px; background: var(--color-accent); color: var(--color-accent-ink); font-size: 13px; font-weight: 500; cursor: pointer; }
+.install-tiles { max-width: none; margin-top: 16px; }
+.install-tiles-frame { position: relative; }
+.install-tiles-layer { position: absolute; inset: 0; opacity: 0; transition: opacity var(--motion-large) var(--ease-standard); }
+.install-tiles-layer[data-shown] { opacity: 1; }
+.install-tiles-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.install-tiles-foot .whats-new-tile-title { margin-top: 0; }
+.install-tiles-dots { display: flex; gap: 2px; margin-right: -6px; }
+.install-tiles-dots button { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 9px; cursor: pointer; }
+.install-tiles-dots button::before { content: ""; width: 6px; height: 6px; border-radius: 3px; background: color-mix(in oklab, var(--color-ink) 25%, transparent); }
+.install-tiles-dots button[aria-current="true"]::before { background: var(--color-ink); }
 @media (max-width: 767px) {
   .whats-new { padding: 12px 12px 10px; }
   .whats-new-tiles { column-gap: 10px; }

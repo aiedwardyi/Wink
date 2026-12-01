@@ -673,3 +673,48 @@ describe("first engine connection", () => {
     expect(refreshInstances).not.toHaveBeenCalled();
   });
 });
+
+describe("install tiles", () => {
+  const tiles = () => host.querySelector("[data-install-tiles]");
+  const loaded = () => act(async () => { await vi.dynamicImportSettled(); });
+
+  it("shows the tiles on first run while Claude installs and drops them once it is installed", async () => {
+    await connect();
+    expect(tiles()).toBeNull();
+    await click("ClaudeInstall");
+    await loaded();
+    expect(tiles()).not.toBeNull();
+    instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    await advance(5000);
+    expect(host.textContent).toContain("ClaudeSign In");
+    expect(tiles()).toBeNull();
+  });
+
+  it("drops the tiles once the install runs out of time", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    expect(tiles()).not.toBeNull();
+    await advance(600000);
+    expect(host.textContent).toContain("Didn't finish?");
+    expect(tiles()).toBeNull();
+  });
+
+  it("shows no tiles when the install window fails to open", async () => {
+    window.ogb!.openEngineInstall = vi.fn(async () => { throw new Error("No handler registered"); });
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    expect(host.textContent).toContain("Didn't finish?");
+    expect(tiles()).toBeNull();
+  });
+
+  it("never shows the tiles on the no-engines screen", async () => {
+    await render(createElement(NoEngines));
+    await click("ClaudeInstall");
+    await loaded();
+    expect(host.textContent).toContain("Open Again");
+    expect(tiles()).toBeNull();
+  });
+});

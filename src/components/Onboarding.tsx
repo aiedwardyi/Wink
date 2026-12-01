@@ -203,7 +203,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">{emptyConnect ? t("noEngines.body") : t("onboarding.enginesFound")}</p>
             </div>
             {emptyConnect && instances ? <div className="mt-5 flex min-h-0 flex-col">
-              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />
+              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />
             </div> : <>
             <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 [scrollbar-width:thin]">
               {instancesError ? (
@@ -216,7 +216,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
                 </div>
               ) : (
                 <>
-                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false}
+                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles
                     footer={{ back: () => setStep(0), open: finish, label: "onboarding.continue", skip: hasReadyEngine ? undefined : onDone }} />
                   <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>
                 </>
