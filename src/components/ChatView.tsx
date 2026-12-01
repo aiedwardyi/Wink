@@ -74,7 +74,7 @@ import { SecretRequestCard } from "./SecretRequestCard";
 import { paneWorkers, ShowPaneButton } from "./ShowPaneButton";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
-import { KeepGoingApexFlourish, KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
+import { KEEP_GOING_ON_ACCENT, KeepGoingApexFlourish, KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
 import { useBotModel } from "./BotModelLine";
 import { ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
@@ -1614,7 +1614,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const keepGoingAccent = useBotModel(bot)?.accent;
   const keepGoingOn = keepGoing === "on";
   const keepGoingStyle: (CSSProperties & { "--kg-accent": string }) | undefined =
-    keepGoingOn && keepGoingAccent ? { "--kg-accent": keepGoingAccent } : undefined;
+    keepGoingOn ? { "--kg-accent": KEEP_GOING_ON_ACCENT } : undefined;
 
   return (
     <MediaViewerProvider threadId={bot.threadId} messages={shown}>
@@ -1695,7 +1695,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
               style={keepGoingStyle}
             >
               {keepGoingOn && keepGoingIgnite.burstKey > 0 && (
-                <KeepGoingApexFlourish key={keepGoingIgnite.burstKey} accent={keepGoingAccent} onDone={keepGoingIgnite.clearBurst} />
+                <KeepGoingApexFlourish key={keepGoingIgnite.burstKey} onDone={keepGoingIgnite.clearBurst} />
               )}
               <KeepGoingMark
                 state={keepGoing}

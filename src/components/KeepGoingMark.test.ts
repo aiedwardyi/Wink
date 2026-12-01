@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
+import { modelFamilyAccent } from "../lib/model-chip";
 import { KeepGoingMark, useKeepGoingIgnite, type KeepGoingMarkState } from "./KeepGoingMark";
 
 class FakeEventSource {
@@ -32,15 +33,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountApp(bots: unknown[]) {
+const museEngine = {
+  instanceId: "muse",
+  driverKind: "museAgent",
+  displayName: "Meta Muse",
+  snapshot: { state: "available" },
+  models: { default: "muse-spark", options: [{ id: "muse-spark", label: "Meta Muse" }] },
+};
+
+async function mountApp(bots: unknown[], engine: Record<string, unknown> = museEngine) {
   window.localStorage.setItem("omb-onboarding-done", "true");
-  const engine = {
-    instanceId: "muse",
-    driverKind: "museAgent",
-    displayName: "Meta Muse",
-    snapshot: { state: "available" },
-    models: { default: "muse-spark", options: [{ id: "muse-spark", label: "Meta Muse" }] },
-  };
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (path: string) => {
     if (path === "/api/bots?messages=200") return new Response(JSON.stringify({ bots, groups: [] }));
@@ -168,6 +170,33 @@ describe("keep going mark", () => {
       expect(sidebarMark(host, "off")).toBeNull();
     } finally {
       await unmount();
+    }
+  });
+
+  it("wears the same red on every engine when on", async () => {
+    const ON_RED = "#ed6549";
+    for (const driverKind of ["claudeAgent", "codex", "geminiAgent", "museAgent", "grokAgent", "somethingNew"]) {
+      const engine = { ...museEngine, instanceId: driverKind, driverKind, displayName: driverKind };
+      const { host, unmount } = await mountApp(
+        [bot("on", { modelSelection: { instanceId: driverKind, model: "muse-spark" }, keepGoing: { paused: null } })],
+        engine,
+      );
+      try {
+        const accent = (svg: Element | null | undefined) => (svg as SVGElement | null)?.style.getPropertyValue("--kg-accent");
+        await vi.waitFor(() => expect(host.querySelector("[data-chat-keep-going]")).not.toBeNull());
+        await vi.waitFor(() =>
+          expect(host.querySelector<HTMLElement>("[data-sidebar-model-dot]")?.style.backgroundColor).toBe(modelFamilyAccent(driverKind)),
+        );
+        const header = host.querySelector<HTMLButtonElement>("[data-chat-keep-going]")!;
+        expect([driverKind, header.style.getPropertyValue("--kg-accent")]).toEqual([driverKind, ON_RED]);
+        expect([driverKind, accent(header.querySelector("svg"))]).toEqual([driverKind, ON_RED]);
+        expect([driverKind, accent(sidebarMark(host, "on")?.querySelector("svg"))]).toEqual([driverKind, ON_RED]);
+        await act(async () => header.click());
+        await vi.waitFor(() => expect(host.querySelector("[data-settings-keep-going] svg")).not.toBeNull());
+        expect([driverKind, accent(host.querySelector("[data-settings-keep-going] svg"))]).toEqual([driverKind, ON_RED]);
+      } finally {
+        await unmount();
+      }
     }
   });
 

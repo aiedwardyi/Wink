@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { cn } from "@/lib/cn";
 import { QUICK_FLOURISH_EASE, QUICK_FLOURISH_MS, QUICK_FLOURISH_SHEEN_MS, QUICK_POP_MS, QUICK_SPRING } from "@/lib/motion-character";
+import { modelFamilyAccent } from "@/lib/model-chip";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
 import type { Bot } from "@/state/store";
 import "./KeepGoingMark.css";
 
 export type KeepGoingMarkState = "on" | "paused";
+
+// On is one red on every engine; Grok's gray would read as Off.
+export const KEEP_GOING_ON_ACCENT = modelFamilyAccent("claudeAgent");
 export type KeepGoingSurface = "header" | "sidebar" | "settings";
 
 export function keepGoingMarkState(bot: Pick<Bot, "keepGoing">): KeepGoingMarkState | null {
@@ -46,11 +50,9 @@ const BOLT_PAUSED = "M6.65 2.75 L4.0 6.35 H5.85 L5.35 9.25 L8.0 5.65 H6.15 Z";
 export function KeepGoingApexFlourish({
   onDone,
   compact = false,
-  accent,
 }: {
   onDone: () => void;
   compact?: boolean;
-  accent?: string;
 }) {
   const rimRef = useRef<HTMLSpanElement>(null);
   const spinRef = useRef<HTMLSpanElement>(null);
@@ -104,7 +106,7 @@ export function KeepGoingApexFlourish({
       data-kgm-burst=""
       data-compact={compact || undefined}
       className="kgm-flourish"
-      style={accent ? cssVars({ "--kg-accent": accent }) : undefined}
+      style={cssVars({ "--kg-accent": KEEP_GOING_ON_ACCENT })}
     >
       <span ref={rimRef} className="kgm-flourish-rim">
         <span ref={spinRef} className="kgm-flourish-spin" />
@@ -127,6 +129,7 @@ export function KeepGoingMark({
   state: KeepGoingMarkState | "off";
   size?: number;
   className?: string;
+  /** Paused only; On ignores it. */
   accent?: string;
   surface?: KeepGoingSurface;
   burstKey?: number;
@@ -156,7 +159,8 @@ export function KeepGoingMark({
     return () => anim.cancel();
   }, [shouldPop, burstKey]);
 
-  const varStyle = accent ? cssVars({ "--kg-accent": accent }) : undefined;
+  const shownAccent = state === "on" ? KEEP_GOING_ON_ACCENT : accent;
+  const varStyle = shownAccent ? cssVars({ "--kg-accent": shownAccent }) : undefined;
 
   const svg = (
     <svg
@@ -202,7 +206,7 @@ export function KeepGoingMark({
   return (
     <span className="kgm-wrap" data-light={light || undefined} style={varStyle}>
       {svg}
-      <KeepGoingApexFlourish key={burstKey} compact accent={accent} onDone={() => onBurstDone?.()} />
+      <KeepGoingApexFlourish key={burstKey} compact onDone={() => onBurstDone?.()} />
     </span>
   );
 }
