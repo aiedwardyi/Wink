@@ -1313,7 +1313,6 @@ export const en = {
   "chat.backToChat": "Back to chat",
 
   "composer.placeholder": "Message {name}",
-  "composer.placeholderAt": "Message {name}, or @ a bot for help",
   "composer.finishSetup": "Finish group setup to start chatting",
   "composer.listening": "Listening…",
   "composer.messageAria": "Message {name}",
@@ -3453,7 +3452,6 @@ export const ko = {
   "chat.backToChat": "대화로 돌아가기",
 
   "composer.placeholder": "{name}에게 메시지 보내기",
-  "composer.placeholderAt": "{name}에게 메시지 보내기, 또는 @로 봇에게 도움 요청",
   "composer.finishSetup": "대화를 시작하려면 그룹 설정을 마치세요",
   "composer.listening": "듣는 중…",
   "composer.messageAria": "{name}에게 메시지 보내기",
