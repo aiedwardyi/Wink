@@ -335,7 +335,7 @@ import { bootReads, skipBootReads, startBootReads } from "./boot-reads.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { isWakeNote, paneWakeChats, paneWakeEnabled, paneWakeStart, PANE_WAKE_PROMPT, PaneWakeScheduler } from "./pane-wake.ts";
-import { PANE_WEB_READ_ROUTE, paneWebReadRoute } from "./pane-web-read.ts";
+import { paneWebReadRoute, paneWebReadServes, writeWebJob } from "./pane-web-read.ts";
 import { KEEP_GOING_USAGE_FRESH_MS, KeepGoing } from "./keep-going.ts";
 import { LimitWaits } from "./limit-wait.ts";
 import {
@@ -8604,7 +8604,8 @@ const webReader = createWebReader({
   }),
 });
 const webRead = webReadRoute(webReader, (header) => commsCallers.resolve(header), guestRoomTurn, Date.now, readerTurn);
-const paneWebRead = paneWebReadRoute(webReader, MAILBOX_SECRET, (scope) => paneOpen(terminalBridgeAccess, scope.bot, scope.pane));
+// The job token lives only in this route and ~/.orbit/web-job.json, so no other route can accept it.
+const paneWebRead = paneWebReadRoute(webReader, MAILBOX_SECRET, (scope) => paneOpen(terminalBridgeAccess, scope.bot, scope.pane), writeWebJob(DATA_DIR, `http://127.0.0.1:${PORT}`));
 const verifySite = createVerifySite({
   store,
   resolveCommsCaller: (header) => commsCallers.resolve(header),
@@ -8794,7 +8795,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, result.status, result.body);
     }
     // Same pane-grant scheme as the mailbox; only panes on this PC call it.
-    if (method === "GET" && path === PANE_WEB_READ_ROUTE && !relay && isLoopbackHost(req.headers.host)) return await paneWebRead(req, res, url);
+    if (paneWebReadServes(method, path, relay, req.headers.host)) return await paneWebRead(req, res, url);
     if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !credentials.phoneSession &&
         !apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
