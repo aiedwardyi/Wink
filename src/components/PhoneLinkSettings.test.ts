@@ -9,8 +9,8 @@ const store = vi.hoisted(() => ({ api: vi.fn() }));
 vi.mock("@/state/store", () => store);
 const relay = vi.hoisted(() => ({ on: true, signIn: null as (() => void) | null }));
 vi.mock("./PhoneAccessSettings", () => ({
-  PhoneAccessSettings: ({ onEnabled, onNoRelay, onSignIn }: { onEnabled?: (on: boolean) => void; onNoRelay?: () => void; onSignIn?: (open: (() => void) | null) => void }) => {
-    useEffect(() => onEnabled?.(relay.on), [onEnabled]);
+  PhoneAccessSettings: ({ onPairable, onNoRelay, onSignIn }: { onPairable?: (ready: boolean) => void; onNoRelay?: () => void; onSignIn?: (open: (() => void) | null) => void }) => {
+    useEffect(() => onPairable?.(relay.on), [onPairable]);
     useEffect(() => onSignIn?.(relay.signIn), [onSignIn]);
     return createElement("div", { "data-this-pc": true }, createElement("button", { type: "button", "data-no-relay": "", onClick: onNoRelay }));
   },
