@@ -107,7 +107,7 @@ describe("Codex summaries", () => {
     });
     const build = createSummaryBuild({
       store: { activePath: () => [...messages], activeLeaf: () => messages.at(-1)!.id, messagesFor: () => messages, appendCompaction, taskByThread: () => undefined },
-      sendInputs: async () => ({ instance, contextWindow: 200_000, taskRecordText: "Verify the pending research" }),
+      sendInputs: async () => ({ instance, contextWindow: 200_000, taskRecordText: "Verify the pending research", model: "model" }),
       busy: () => false, userName: () => "User",
     });
     try {

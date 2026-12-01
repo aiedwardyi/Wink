@@ -1,7 +1,7 @@
 import { applicableCompaction, buildCompaction, nativeCycleMoved, planCompaction, planSummaryGrace, repairTarget, type CompactionNeeded, type NativePromptSize } from "./context-compaction.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import type { Message, Store } from "./store.ts";
-import { createSummaryAhead } from "./summary-ahead.ts";
+import { createSummaryAhead, type SummaryAhead } from "./summary-ahead.ts";
 import { abortable, logSummaryCall, type SummaryCallContext } from "./summary-repair.ts";
 import type { NativePrompt } from "./turn-context.ts";
 import { goalsOf } from "./workspace.ts";
@@ -31,6 +31,8 @@ export interface SendInputs {
   nativeAt?: number | null;
   /** the live session a job's captured prompt must still belong to */
   cursor?: unknown;
+  /** the chat's engine and model: an early text from another one is never used */
+  model: string;
 }
 
 export interface SummaryBuildDeps {
@@ -63,6 +65,8 @@ export interface SummaryBuild {
     summarizes: () => boolean,
     options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void },
   ): Promise<number>;
+  /** The send's own summarizer: an early text for this request answers it. */
+  inline: SummaryAhead["inline"];
   /** Resolves once no build is running; a parked one stays queued. */
   idle(): Promise<void>;
   dispose(): void;
@@ -84,6 +88,7 @@ interface Built {
 /** What a build sends, read when its turn settled: a wait changes when the call runs, never the summary. */
 interface Ready {
   instance: BuildInstance;
+  model: string;
   taskRecordText: string;
   plan: CompactionNeeded;
   nativeLast?: number;
@@ -240,7 +245,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
     });
-    return plan.needed ? { instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last } : null;
+    return plan.needed ? { instance: inputs.instance, model: inputs.model, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last } : null;
   };
 
   const run = async (job: BuildJob, controller: AbortController) => {
@@ -278,7 +283,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       taskRecordText: ready.taskRecordText,
       goals: () => goalsOf(botId),
       signal: controller.signal,
-      summarize: ahead.summarizer(threadId, controller.signal, (prompt, signal) =>
+      summarize: ahead.summarizer(threadId, ready.model, controller.signal, (prompt, signal) =>
         abortable(instance.generateText!(prompt, { timeoutMs: BUILD_CALL_TIMEOUT_MS, signal }), signal)),
       onSummaryCall: (record) => logSummaryCall(context, record),
     }).finally(() => clearTimeout(timer));
@@ -367,6 +372,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
         ahead.answer(threadId);
         const cap = setTimeout(() => current.controller.abort(), capMs);
         await current.done.finally(() => clearTimeout(cap));
+        ahead.waited(threadId);
         waited = Date.now() - started;
       }
       const built = held.get(threadId);
@@ -377,6 +383,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: waited, reason });
       return waited;
     },
+    inline: ahead.inline,
     async idle() {
       while (active) await active.done;
     },

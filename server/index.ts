@@ -3209,6 +3209,7 @@ const summaryBuild = createSummaryBuild({
       reserveTokens: inlineNotes?.tokens,
       nativeAt: nativeCompactAt(instance.driverKind, selection.model, contextWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[selection.instanceId]?.environment }),
       cursor: task.resumeCursors[selection.instanceId],
+      model: `${selection.instanceId}/${selection.model}`,
     };
   },
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
@@ -5815,7 +5816,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       plan: grace ? planBeforeSummary : undefined,
       userName: cfg.profile?.name?.trim() || "User",
       referenceMessages: taskRows(store.messagesFor(threadId)),
-      summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs),
+      summarize: summaryBuild.inline(threadId, `${instanceId}/${model}`, inlineSummarizer(summaryInstance(instance, model), waitedMs)),
       goals: () => goalsOf(bot.id),
       onSummaryCall: (record) => logSummaryCall({
         botId: bot.id,

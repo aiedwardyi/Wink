@@ -980,7 +980,8 @@ async function summarizeSegment(input: {
   taskRecordText: string;
   contextWindow: number;
   summaryBudget: number;
-  summarize: (prompt: string) => Promise<string>;
+  /** `key` is the same request with no task record */
+  summarize: (prompt: string, key: string) => Promise<string>;
   maxBatches?: number;
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;
@@ -1009,7 +1010,7 @@ async function summarizeSegment(input: {
       ? Math.floor(textTokens(current) * SUMMARY_FLOOR_SHARE)
       : 0;
   let lastResult: SummaryCallResult = "error";
-  const summarizeValid = async (prompt: string, minTokens: number, batch: number): Promise<string> => {
+  const summarizeValid = async (prompt: string, key: string, minTokens: number, batch: number): Promise<string> => {
     for (const attempt of [1, 2] as const) {
       const started = Date.now();
       const record = (outTokens: number, result: SummaryCallResult) => {
@@ -1027,7 +1028,7 @@ async function summarizeSegment(input: {
       };
       let raw: string;
       try {
-        raw = await input.summarize(prompt);
+        raw = await input.summarize(prompt, key);
       } catch (error) {
         record(0, callResult(error instanceof Error ? error.message : String(error), input.signal));
         throw error;
@@ -1041,14 +1042,15 @@ async function summarizeSegment(input: {
   };
   try {
     for (const [index, batch] of batches.entries()) {
-      const generated = await summarizeValid(summaryPrompt({
+      const request = {
         previousSummary: summary,
         history: batch,
         taskRecordText: input.taskRecordText,
         contextWindow,
         summaryTokens: summaryBudget,
         coveredAt: input.messages[batch.at(-1)!.pathIndex]?.at ?? Number.NaN,
-      }), floorFor(summary), index + 1);
+      };
+      const generated = await summarizeValid(summaryPrompt(request), summaryPrompt({ ...request, taskRecordText: "" }), floorFor(summary), index + 1);
       summary = generated;
     }
   } catch (error) {
@@ -1113,7 +1115,7 @@ export function planCompaction(input: {
   /** this native cycle already has its summary */
   nativeCycleBuilt?: boolean;
   resumeNativeReplay?: { compactionId: string | null; budgetTokens: number };
-  /** from AIM_SHARE of the trigger, plan the cut the send's trigger will make; not for native engines */
+  /** from AIM_SHARE of the trigger, plan the cut the send's trigger will make */
   aim?: boolean;
 }): CompactionPlan {
   const window = Number.isSafeInteger(input.contextWindow) && input.contextWindow > 0
@@ -1382,7 +1384,7 @@ export async function prepareModelContext(input: {
   messages: Message[];
   contextWindow: number;
   taskRecordText: string;
-  summarize?: (prompt: string) => Promise<string>;
+  summarize?: (prompt: string, key: string) => Promise<string>;
   beforeSummarize?: () => void | Promise<void>;
   excludeIds?: ReadonlySet<string>;
   userName?: string;
@@ -1521,7 +1523,7 @@ export async function buildCompaction(input: {
   plan: CompactionNeeded;
   messages: Message[];
   taskRecordText: string;
-  summarize: (prompt: string) => Promise<string>;
+  summarize: (prompt: string, key: string) => Promise<string>;
   goals?: () => readonly PinnedGoal[];
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;

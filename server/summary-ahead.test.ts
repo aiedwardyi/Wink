@@ -20,6 +20,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
   const appended: string[] = [];
   const dropped: string[] = [];
   const unused: string[] = [];
+  const used: Array<{ at: string; turnsOld: number }> = [];
   const prompts: string[] = [];
   const calls = { build: 0, inline: 0, aborted: 0, pending: 0, promptBytes: 0 };
   const session = { hasProbe: true, cover: true };
@@ -64,6 +65,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
       taskRecordText: state.record,
       nativeAt: state.engine.nativeAt,
       cursor: state.cursor,
+      model: state.engine.instanceId,
     }),
     busy: () => state.busy,
     userName: () => "User",
@@ -72,6 +74,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
     const text = String(line);
     if (text.startsWith("[summary-build] dropped ")) dropped.push(JSON.parse(text.slice("[summary-build] dropped ".length)).reason);
     if (text.startsWith("[summary-ahead] unused ")) unused.push(JSON.parse(text.slice("[summary-ahead] unused ".length)).reason);
+    if (text.startsWith("[summary-ahead] used ")) used.push(JSON.parse(text.slice("[summary-ahead] used ".length)));
   });
   vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -80,6 +83,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
     const startedAt = Date.now();
     const { instanceId, window, catalogWindow, nativeAt, turnInputIsPromptSize } = state.engine;
     threads.get(threadId)!.push(message(userId, text));
+    state.record = `Goal: ${text.split("\n")[0]}\nInstruction: ${userId}`;
     state.busy = true;
     const skip = new Set([userId]);
     const messagesBefore = store.activePath(threadId);
@@ -121,7 +125,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
       summaryGrace: summarySkipped ? summaryGrace as never : undefined,
       plan: summarySkipped ? plan : undefined,
       userName: "User", referenceMessages: store.messagesFor(threadId),
-      summarize: inlineSummarizer(sendInstance, settleWaitMs),
+      summarize: build.inline(threadId, instanceId, inlineSummarizer(sendInstance, settleWaitMs)),
     });
     if (prepared.status !== "ready") throw new Error("not ready: " + prepared.status);
     let latestCompactionId = prepared.compactionId ?? null;
@@ -174,6 +178,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
   const send = (threadId: string, userId: string, text: string, opts?: { probe?: string; fresh?: boolean }) => run(sendNow(threadId, userId, text, opts));
   const reply = (threadId: string, id: string, tokens: number) => {
     threads.get(threadId)!.push(message(id, "outcome\n" + filler(tokens), { role: "bot" }));
+    state.record += `\nSettled: ${id}`;
     state.busy = false;
     build.onSettled("bot", threadId);
   };
@@ -185,7 +190,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
     for (let step = 0; step < 4_000 && (build.inflight("t") || calls.pending > 0); step++) await wait(500);
     return Date.now() - from;
   };
-  return { threads, appended, dropped, unused, prompts, calls, session, state, store, build, send, sendNow, run, reply, settle, wait, drain };
+  return { threads, appended, dropped, unused, used, prompts, calls, session, state, store, build, send, sendNow, run, reply, settle, wait, drain };
 }
 
 type World = ReturnType<typeof world>;
@@ -241,21 +246,26 @@ describe("summary ahead", () => {
     expect(lost(sends)).toEqual([]);
   });
 
-  it("drops an early text whose request differs, and the send waits as base", async () => {
+  it.each<[string, (w: World) => void, string[], number[], number[]]>([
+    ["a task record rewritten every turn", () => {}, [], [], [61]],
+    ["an edited covered message", (w) => { w.threads.get("t")![4] = { ...w.threads.get("t")![4]!, text: mark("s2") + " request, edited" }; }, ["request-differs"], [78_000], [61]],
+    ["another model with the same window", (w) => { w.state.engine = { ...GROK_500K, instanceId: "grok-fast" }; }, ["model-differs"], [78_000], [55, 61]],
+  ])("with %s the early text is used only for base's own request", async (_name, change, unused, waits, recycles) => {
     const w = world(GROK_500K, 81_000, 27_000);
     w.threads.set("t", turn("a0", 50, 300));
     w.settle("t");
     const sends: Sent[] = [];
     for (let index = 1; index <= 62; index++) {
       await w.wait(3_000);
-      if (index === 55) w.state.record = "Goal: build the other thing";
+      if (index === 55) change(w);
       sends.push(await w.send("t", "s" + index, "request\n" + filler(50)));
       await w.wait(8_000);
       w.reply("t", "r" + index, 300);
     }
-    expect(w.unused).toEqual(["request-differs"]);
-    expect(sends.map((sent) => sent.sendWaitMs).filter(Boolean)).toEqual([78_000]);
-    expect(recycleAt(sends)).toEqual([61]);
+    expect(w.unused).toEqual(unused);
+    expect(w.used).toEqual(unused.length ? [] : [{ threadId: "t", at: "build", turnsOld: 12 }]);
+    expect(sends.map((sent) => sent.sendWaitMs).filter(Boolean)).toEqual(waits);
+    expect(recycleAt(sends)).toEqual(recycles);
     expect(firstSendPerRow(sends)).toEqual({ r36: 61 });
   });
 
@@ -290,10 +300,10 @@ describe("summary ahead", () => {
     expect(recycleAt(sends)).toEqual([61]);
   });
 
-  it("a native chat builds nothing early and recycles at base's turn", async () => {
-    for (const [turns, user, bot, prompt, growth, sendsFrom, firstRecycle] of [
-      [49, 300, 2_900, 262_000, 4_000, 49, 61],
-      [30, 1_000, 11_200, 700_000, 12_000, 30, 44],
+  it("a native chat recycles at base's turn", async () => {
+    for (const [turns, user, bot, prompt, growth, sendsFrom, firstRecycle, unused] of [
+      [49, 300, 2_900, 262_000, 4_000, 49, 61, ["row-landed"]],
+      [30, 1_000, 11_200, 700_000, 12_000, 30, 44, []],
     ] as const) {
       const w = world(CLAUDE_1M, 27_000, 27_000);
       w.threads.set("t", Array.from({ length: turns }, (_, index) => turn("a" + index, user, bot, index === 3 ? CHECK : undefined)).flat());
@@ -311,7 +321,7 @@ describe("summary ahead", () => {
       }
       expect(sends.find((sent) => sent.recycled)?.turns).toBe(firstRecycle);
       expect(sends.find((sent) => sent.modelHasProbe === false)?.turns).toBe(firstRecycle);
-      expect(w.unused).toEqual([]);
+      expect(w.unused).toEqual(unused);
     }
   });
 
