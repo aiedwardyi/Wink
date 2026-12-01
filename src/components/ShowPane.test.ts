@@ -1442,3 +1442,30 @@ it.each([
   expect(host.querySelector(".timeline-sample")).toBeNull();
   expect(host.querySelector(".timeline-search")).not.toBeNull();
 });
+
+it("shows the native error under the filename when Open, Save a copy, or fallback Open fails", async () => {
+  const openFile = vi.fn(async () => { throw new Error("That file no longer exists"); });
+  const saveFile = vi.fn(async () => { throw new Error("That file could not be saved"); });
+  window.ogb = { openFile, saveFile } as unknown as typeof window.ogb;
+  try {
+    await render({ item: item("C:\\w\\moved.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    await until(() => Boolean(host.querySelector('[role="alert"]')));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file no longer exists");
+
+    await act(async () => button("Save a copy")!.click());
+    await until(() => host.querySelector('[role="alert"]')?.textContent === "That file could not be saved");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file could not be saved");
+
+    // Failed preview's fallback Open button also surfaces the native error
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await act(async () => button("Reload")!.click());
+    await until(() => Boolean(host.querySelector("[data-show-fallback]")));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-show-fallback]")!.click());
+    await until(() => Boolean(host.querySelector('[role="alert"]')));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file no longer exists");
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+});

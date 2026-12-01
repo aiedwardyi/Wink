@@ -14,6 +14,7 @@ import {
   flushMemory,
   keepMemory,
   memoryDraft,
+  memoryEdits,
   memorySaves,
   openMemory,
   watchMemory,
@@ -419,9 +420,26 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
     keepMemory(botId, latest);
   };
 
-  const loadLatest = async (conflicted: MemoryLatest) => {
-    const latest = await read().catch(() => conflicted);
-    dropMemory(botId, latest);
+  const loadLatest = async () => {
+    const edits = memoryEdits(botId);
+    setError(null);
+    let latest: MemoryLatest & { truncated: boolean; topics: MemoryTopic[] };
+    try {
+      latest = await read();
+    } catch (e) {
+      if (memoryEdits(botId) === edits) setError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    if (!dropMemory(botId, latest, edits)) {
+      rememberMemory(botId, latest);
+      setTruncated(latest.truncated);
+      setTopics(latest.topics);
+      setConflict((current) => (current ? latest : null));
+      return;
+    }
+    rememberMemory(botId, latest);
+    setTruncated(latest.truncated);
+    setTopics(latest.topics);
     setConflict(null);
     setText(latest.text);
   };
@@ -485,7 +503,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
         <div role="alert" className="mb-3 rounded-lg border border-hairline/60 bg-inset px-3 py-2.5 text-[12px] leading-relaxed text-ink">
           <div>{t("bot.memoryConflict")}</div>
           <div className="mt-2 flex flex-wrap gap-2">
-            <button onClick={() => void loadLatest(conflict)} className={cn(ROW_BUTTON, "text-ink")}>
+            <button onClick={() => void loadLatest()} className={cn(ROW_BUTTON, "text-ink")}>
               {t("bot.memoryLoadLatest")}
             </button>
             <button onClick={() => keepMine(conflict)} className={cn(ROW_BUTTON, "text-ink")}>
