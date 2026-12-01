@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -41,12 +43,13 @@ const museEngine = {
   models: { default: "muse-spark", options: [{ id: "muse-spark", label: "Meta Muse" }] },
 };
 
-async function mountApp(bots: unknown[], engine: Record<string, unknown> = museEngine) {
+async function mountApp(bots: unknown[], engine: Record<string, unknown> = museEngine, toggled?: ReturnType<typeof bot> & { keepGoing?: { paused: null } }) {
   window.localStorage.setItem("omb-onboarding-done", "true");
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (path: string) => {
     if (path === "/api/bots?messages=200") return new Response(JSON.stringify({ bots, groups: [] }));
     if (path === "/api/instances") return new Response(JSON.stringify({ instances: [engine] }));
+    if (toggled && path.endsWith("/keep-going")) return new Response(JSON.stringify({ bot: toggled }));
     return new Response(JSON.stringify({ error: "not in this test" }), { status: 404 });
   }));
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -165,6 +168,45 @@ describe("keep going mark", () => {
     } finally {
       await act(async () => burstRoot.unmount());
       burstHost.remove();
+    }
+  });
+
+  it("keeps the header wrap block-level so the burst adds no line box", () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = readFileSync(join(process.cwd(), "src/components/KeepGoingMark.css"), "utf8");
+    const host = document.body.appendChild(document.createElement("div"));
+    host.innerHTML = renderToStaticMarkup(createElement(KeepGoingMark, { state: "on", surface: "header", burstKey: 1 }));
+    try {
+      expect(getComputedStyle(host.firstElementChild!).display).toBe("flex");
+    } finally {
+      host.remove();
+      style.remove();
+    }
+  });
+
+  it("bursts in the header and Settings on turn-on, then clears both", async () => {
+    const finish: Array<() => void> = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "animate");
+    Object.defineProperty(Element.prototype, "animate", {
+      configurable: true,
+      value: () => ({ finished: new Promise<void>((done) => finish.push(done)), cancel: () => {} }),
+    });
+    const off = bot("off", { keepGoing: null });
+    const { host, unmount } = await mountApp([off], museEngine, { ...off, keepGoing: { paused: null } });
+    try {
+      await vi.waitFor(() => expect(host.querySelector('button[title="Open off\'s profile"]')).not.toBeNull());
+      await act(async () => host.querySelector<HTMLButtonElement>('button[title="Open off\'s profile"]')!.click());
+      await vi.waitFor(() => expect(host.querySelector('[data-settings-keep-going] [role="switch"]')).not.toBeNull());
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-keep-going] [role="switch"]')!.click());
+      const bursts = () => ["[data-chat-keep-going]", "[data-settings-keep-going]"]
+        .map((surface) => host.querySelectorAll(`${surface} [data-kgm-burst]`).length);
+      await vi.waitFor(() => expect(bursts()).toEqual([1, 1]));
+      await act(async () => finish.forEach((done) => done()));
+      await vi.waitFor(() => expect(bursts()).toEqual([0, 0]));
+    } finally {
+      await unmount();
+      if (original) Object.defineProperty(Element.prototype, "animate", original);
+      else Reflect.deleteProperty(Element.prototype, "animate");
     }
   });
 
