@@ -110,7 +110,10 @@ export function GroupWizard({
       const pick = row.name.trim() ? rowPick(row, state.instances, preferKindsAt(addedNew + rowIndex)) : null;
       return pick ? addBot(row, pick) : undefined;
     }));
-    if (added.includes(null)) return setCreating(false);
+    if (added.includes(null)) {
+      setCreating(false);
+      return;
+    }
     const memberIds = [...picked, ...added.filter((id): id is string => !!id)];
     const title = name.trim() || t("groupWizard.namePrefill");
     const failed = () => {
