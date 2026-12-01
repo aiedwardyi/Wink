@@ -753,6 +753,8 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const showRoomProblem = (problem: RoomProblem | null) =>
     setImageNotice(problem ? { threadId, text: t(problem.key, problem.vars) } : null);
+  // a picked file has no chip until its intake ends, so Send waits on the count
+  const [preparing, setPreparing] = useState(0);
   const pickFiles = async (picked: readonly File[], startedAt = performance.now()) => {
     if (!picked.length || room?.offline) return;
     if (room) {
@@ -762,17 +764,22 @@ export function Composer({
       if (!problem) editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
       return;
     }
-    const { attachments: added, uploads, notice } = await intakeFiles(picked, {
-      t,
-      allowImages: engineSupportsImages,
-      getPath: pathForFile,
-      shrunkPath: shrunkPicture,
-      roomCopy: group?.hosted ? roomCopyPath : undefined,
-    });
-    if (added.length) addAttachments(added, uploads, startedAt);
-    // Keep file-specific failures beside the attachments. A successful
-    // overlapping intake must not erase an earlier failure before it is read.
-    if (notice) showNotice(notice);
+    setPreparing((count) => count + 1);
+    try {
+      const { attachments: added, uploads, notice } = await intakeFiles(picked, {
+        t,
+        allowImages: engineSupportsImages,
+        getPath: pathForFile,
+        shrunkPath: shrunkPicture,
+        roomCopy: group?.hosted ? roomCopyPath : undefined,
+      });
+      if (added.length) addAttachments(added, uploads, startedAt);
+      // Keep file-specific failures beside the attachments. A successful
+      // overlapping intake must not erase an earlier failure before it is read.
+      if (notice) showNotice(notice);
+    } finally {
+      setPreparing((count) => count - 1);
+    }
   };
   const pasteImages = async (pasted: readonly File[]) => {
     const startedAt = performance.now();
@@ -790,7 +797,7 @@ export function Composer({
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
   const uploading = room
     ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
-    : attachments.some((attachment) => attachment.kind === "upload");
+    : preparing > 0 || attachments.some((attachment) => attachment.kind === "upload");
   // The text leaves the box at send like a bot chat; file chips stay as the upload's sign until the room accepts it.
   const sendRoom = async (target: ComposerRoom) => {
     const liveText = composerSendSourceText(inputRef.current?.value, text).trim();
@@ -1341,7 +1348,7 @@ export function Composer({
           notice={attachmentNotice}
           onNotice={showNotice}
           localFile={room ? roomPicture : undefined}
-          onDropFiles={room ? (files) => void pickFiles(files) : undefined}
+          onDropFiles={(files) => void holdReload(pickFiles(files))}
           dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
           roomCopy={group?.hosted ? roomCopyPath : undefined}
           quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply} />}
