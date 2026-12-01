@@ -100,6 +100,7 @@ function pagedServer(threadId: string, thread: Message[], snapshot: { bots: Bot[
       const start = Math.max(0, Math.min(index - Math.floor((limit - 1) / 2), thread.length - limit));
       return Response.json({ messages: thread.slice(start, start + limit), hasMore: start > 0 });
     }
+    if (path.endsWith("/edit")) return Response.json({ ok: true });
     return new Promise<Response>(() => {});
   }));
   return calls;
@@ -931,6 +932,37 @@ describe("paged transcripts", () => {
     expect(host.querySelector('[data-mid="m500"]')).toBeNull();
   });
 
+  it("keeps a failed edit open with the new words and closes it once the edit is taken", async () => {
+    const thread: Message[] = [{ ...row(0), parentId: null }, { id: "a0", at: 1, role: "bot", kind: "text", text: "answer;", parentId: "m0" }];
+    const edits: string[] = [];
+    let accept = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const path = String(url);
+      if (path === "/api/bots?messages=200") return Response.json({ bots: [{ ...bot(thread, false), activeLeafId: "a0" }], groups: [], computerControl: {} });
+      if (path.endsWith("/messages/m0/edit")) {
+        edits.push(JSON.parse(String(init!.body)).text);
+        return accept ? Response.json({ ok: true }) : new Response("{}", { status: 500 });
+      }
+      return new Promise<Response>(() => {});
+    }));
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("answer;"));
+    await act(async () => host.querySelector<HTMLElement>('[data-mid="m0"] [aria-label="Edit message"]')!.click());
+    const editor = () => host.querySelector<HTMLTextAreaElement>('[data-mid="m0"] textarea');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor()!, "rewritten;");
+      editor()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(host, "Send")!.click());
+    await vi.waitFor(() => expect(edits).toEqual(["rewritten;"]));
+    await act(async () => {});
+    expect(editor()?.value).toBe("rewritten;");
+    accept = true;
+    await act(async () => button(host, "Send")!.click());
+    await vi.waitFor(() => expect(editor()).toBeNull());
+    expect(edits).toEqual(["rewritten;", "rewritten;"]);
+  });
+
   it("follows the selected branch through a fork in a jump window", async () => {
     const link = (id: string, parentId: string | null, text: string): Message => ({ id, at: 1, role: "user", kind: "text", text, parentId });
     // a newer abandoned answer forks off m300; the selected branch runs on to the loaded tail
@@ -1137,6 +1169,7 @@ describe("paged transcripts", () => {
         const index = all.findIndex((message) => message.id === around[2]);
         return Response.json({ messages: all.slice(Math.max(0, index - 99), index + 101), hasMore: index > 99 });
       }
+      if (path.endsWith("/edit")) return Response.json({ ok: true });
       return new Promise<Response>(() => {});
     }));
     const host = await mount("chat");

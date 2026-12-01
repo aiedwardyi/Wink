@@ -336,6 +336,11 @@ export function restoreComposerDraft(id: string, draft: DraftRestore): void {
   for (const listener of restoreListeners.get(id) ?? []) listener(draft);
 }
 
+/** Saved text under `id` for a view that holds drafts for more than its mounted one. */
+export function storedDraft(id: string): string {
+  return getDraft(getStore(), id);
+}
+
 export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
 }

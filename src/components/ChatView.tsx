@@ -1255,19 +1255,30 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const { close: closeJump } = jump;
   // latest closure behind a stable identity: every row would re-render on each append otherwise
   const submitEditLatest = useRef((_messageId: string, _text: string) => {});
-  submitEditLatest.current = (messageId: string, text: string) => {
-    setEditingId(null); // closes the editor first - a double Enter can't fork twice
-    const edited = jump.messages?.find((message) => message.id === messageId);
-    if (edited) {
-      closeJump();
-      setBottomFollow(true);
-      setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
-      if (edited.parentId) {
-        joinFails.current = 0;
-        setEditJoin({ key: transcriptKey, parentId: edited.parentId });
-      }
+  const editTakenLatest = useRef((_botId: string, _edited: Message | undefined) => {});
+  // the editor stays open until the edit is taken, so a failed one keeps its words
+  const editSending = useRef(false);
+  editTakenLatest.current = (botId: string, edited: Message | undefined) => {
+    if (botId !== bot.id || !edited) return;
+    closeJump();
+    setBottomFollow(true);
+    setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
+    if (edited.parentId) {
+      joinFails.current = 0;
+      setEditJoin({ key: transcriptKey, parentId: edited.parentId });
     }
-    dispatch({ type: "editMessage", botId: bot.id, messageId, text });
+  };
+  submitEditLatest.current = (messageId: string, text: string) => {
+    if (editSending.current) return; // a double Enter can't fork twice
+    editSending.current = true;
+    const botId = bot.id;
+    const edited = jump.messages?.find((message) => message.id === messageId);
+    dispatch({ type: "editMessage", botId, messageId, text, onSettled: (error) => {
+      editSending.current = false;
+      if (error) return;
+      setEditingId((current) => (current === messageId ? null : current));
+      editTakenLatest.current(botId, edited);
+    } });
   };
   const submitEdit = useCallback((messageId: string, text: string) => submitEditLatest.current(messageId, text), []);
   const lastUserMessage = useMemo(
