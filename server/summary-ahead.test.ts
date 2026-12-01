@@ -285,6 +285,37 @@ describe("summary ahead", () => {
     expect(lost(sends)).toEqual([]);
   });
 
+  it.each([45, 38])("drops an early text whose chat was rewound to turn %i, after its cut, then uses the new branch's own", async (turns) => {
+    const w = world(GROK_500K, 81_000, 27_000);
+    const sends = await walk(w, 52, 50, 300, 3_000);
+    w.threads.set("t", w.threads.get("t")!.slice(0, turns * 2));
+    w.settle("t");
+    for (let index = 0; index < 66 - turns; index++) {
+      await w.wait(3_000);
+      sends.push(await w.send("t", "n" + index, "request\n" + filler(50)));
+      await w.wait(8_000);
+      w.reply("t", "m" + index, 300);
+    }
+    expect(w.unused).toEqual(["leaf-moved"]);
+    expect(w.used).toEqual([{ threadId: "t", at: "build", turnsOld: 12 }]);
+    expect(w.prompts.slice(1).every((prompt) => prompt.includes("Instruction: n")), "every summary after the rewind reads the new branch's record").toBe(true);
+    expect(waited(sends)).toBe(0);
+    expect(lost(sends)).toEqual([]);
+    expect(recycleAt(sends)).toEqual([114 - turns]);
+    expect(firstSendPerRow(sends)).toEqual({ r36: 114 - turns });
+  });
+
+  it("drops an early text on a switch to another branch, before any turn settles there", async () => {
+    const w = world(GROK_500K, 81_000, 27_000);
+    await walk(w, 58, 50, 300, 3_000);
+    w.threads.set("t", [...w.threads.get("t")!.slice(0, 88), ...Array.from({ length: 17 }, (_, index) => turn("b" + index, 50, 300)).flat()]);
+    await w.wait(3_000);
+    const sent = await w.send("t", "n0", "request\n" + filler(50));
+    expect(w.unused).toEqual(["leaf-moved"]);
+    expect(w.used).toEqual([]);
+    expect(sent).toMatchObject({ compactedThisTurn: true, inlineCalls: 1, row: "r36" });
+  });
+
   it("an early build still running when the send waits is dropped, and the send waits on base's build only", async () => {
     const w = world(GROK_500K, 200_000, 27_000);
     const sends = await walk(w, 62, 50, 300, 3_000);

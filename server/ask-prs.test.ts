@@ -521,7 +521,7 @@ describe("a closing turn in index.ts", () => {
       persistTaskPacket: (packet: typeof stored) => { persisted.push(packet); return packet; },
       stampTaskResumePacket, taskRecordBlock,
       lastUserInstruction: () => undefined, sessionPromptFor: () => undefined, store: { messagesFor: () => [] }, taskRows: (rows: unknown[]) => rows,
-      inlineSummarizer: () => undefined, summaryInstance: () => ({}), goalsOf: () => [], logSummaryCall: () => {}, inlineDeadlineMs: () => 0,
+      inlineSummarizer: () => undefined, summaryBuild: { inline: (_t: string, _m: string, s: unknown) => s }, summaryInstance: () => ({}), goalsOf: () => [], logSummaryCall: () => {}, inlineDeadlineMs: () => 0,
       prepareModelContext: async (input: { beforeSummarize?: () => void }) => { input.beforeSummarize?.(); return { status: "ready" }; },
     };
     return { scope, persisted, run: () => prepareContextIn(scope)([], 0) };

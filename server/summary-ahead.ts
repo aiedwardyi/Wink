@@ -12,8 +12,8 @@ type Call = (prompt: string, signal: AbortSignal) => Promise<string>;
 
 interface Early {
   previousId: string | null;
-  coveredId: string;
-  coveredIndex: number;
+  leafId: string;
+  leafIndex: number;
   controller: AbortController;
   model: string;
   /** turns settled since the early build read the task record */
@@ -66,6 +66,10 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
   /** The early text for this request, or a logged drop on any difference. */
   const take = (threadId: string, key: string, model: string, at: "build" | "inline"): string | undefined => {
     const item = early.get(threadId);
+    if (item && deps.store.activePath(threadId)[item.leafIndex]?.id !== item.leafId) {
+      drop(threadId, "leaf-moved");
+      return undefined;
+    }
     const text = item?.model === model ? item.texts?.get(key) : undefined;
     if (text === undefined) {
       drop(threadId, item && item.model !== model ? "model-differs" : "request-differs");
@@ -96,7 +100,7 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
     const plan = planCompaction({ ...planInput, aim: true });
     if (!plan.needed) return;
     const { instance } = inputs;
-    const item: Early = { previousId: plan.previous?.messageId ?? null, coveredId: plan.coveredThrough.id, coveredIndex: messages.indexOf(plan.coveredThrough), controller: new AbortController(), model: inputs.model, turnsOld: 0 };
+    const item: Early = { previousId: plan.previous?.messageId ?? null, leafId: messages.at(-1)!.id, leafIndex: messages.length - 1, controller: new AbortController(), model: inputs.model, turnsOld: 0 };
     early.set(threadId, item);
     const texts = new Map<string, string>();
     const { signal } = item.controller;
@@ -137,7 +141,7 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
       if (item && item.previousId !== previousId) {
         if (item.used) early.delete(threadId);
         else drop(threadId, "row-landed");
-      } else if (item && path[item.coveredIndex]?.id !== item.coveredId) drop(threadId, "leaf-moved");
+      } else if (item && path[item.leafIndex]?.id !== item.leafId) drop(threadId, "leaf-moved");
       if (early.has(threadId) || running || !fast.has(threadId) || deps.busy(botId, threadId)) return;
       running = true;
       void start(botId, threadId, path)
