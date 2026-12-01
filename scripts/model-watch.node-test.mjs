@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { findTool, parseAgy, parseGrok, parseMuse, runTool, watchModels, winkModels } from "./model-watch.mjs";
+import { findTool, mspCall, parseAgy, parseCodex, parseGrok, parseMuse, runTool, watchModels, winkModels } from "./model-watch.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const agy = JSON.parse(readFileSync(path.join(root, "test/fixtures/recorded/antigravity/models-1.5.20.json"), "utf8")).reply.stdout;
@@ -22,6 +22,33 @@ const replay = (lists) => ({
   msp: (name) => name in lists ? Promise.resolve(lists[name]) : unlisted(name),
 });
 const ids = (models) => models.map((model) => model.id);
+const withPath = (dir) => {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path"));
+  return { ...env, PATH: `${dir}${path.delimiter}${process.env.PATH ?? process.env.Path ?? ""}` };
+};
+const fakeTool = (name, source, folder = "bin") => {
+  const dir = path.join(tempDir(), folder);
+  mkdirSync(dir);
+  const script = path.join(dir, `${name}.mjs`);
+  writeFileSync(script, source);
+  if (process.platform === "win32") writeFileSync(path.join(dir, `${name}.cmd`), `@"${process.execPath}" "${script}" %*\r\n`);
+  else writeFileSync(path.join(dir, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+  return dir;
+};
+const museHost = (closeAfterInitialize = false) => `
+import { closeSync } from "node:fs";
+let buffer = "";
+const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  for (let end; (end = buffer.indexOf("\\n")) >= 0; buffer = buffer.slice(end + 1)) {
+    const message = JSON.parse(buffer.slice(0, end));
+    if (message.id === 1) { reply(1, {}); if (${closeAfterInitialize}) closeSync(0); }
+    if (message.id === 2 && !${closeAfterInitialize}) reply(2, { models: [] });
+  }
+});
+setInterval(() => {}, 1000);
+`;
 const grokMatching = () => `Available models:\n${[...wink.grok.offered.keys()].map((id) => `  - ${id}`).join("\n")}\n`;
 
 describe("model watch", () => {
@@ -98,6 +125,74 @@ describe("model watch", () => {
   it("reads each tool's own names and every effort it offers", () => {
     assert.deepEqual(parseAgy(agy).find((model) => model.id === "gemini-4-neon"), { id: "gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"] });
     assert.deepEqual(ids(parseGrok("Default model: grok-4.7\n\nAvailable models:\n  * grok-4.7 (default)\n  - grok-4.5\n")), ["grok-4.7", "grok-4.5"]);
-    const ember = parseMuse(museReply).find((model) => model.id === "muse-ember-1.0");    assert.deepEqual(ember.efforts, ["minimal", "low", "medium", "high", "xhigh", "max"]);
+    const ember = parseMuse(museReply).find((model) => model.id === "muse-ember-1.0");
+    assert.deepEqual(ember.efforts, ["minimal", "low", "medium", "high", "xhigh", "max"]);
+  });
+
+  it("reads codex rows: hidden ones dropped, levels as efforts, an upgrade as superseded", () => {
+    const row = (slug, extra) => ({ slug, display_name: slug.toUpperCase(), visibility: "list", upgrade: null, supported_reasoning_levels: [{ effort: "low" }, { effort: "max" }], ...extra });
+    const stdout = JSON.stringify({ models: [row("a"), row("b", { visibility: "hide" }), row("c", { upgrade: { model: "a" }, supported_reasoning_levels: undefined }), row("d", { display_name: undefined })] });
+    assert.deepEqual(parseCodex(stdout), [
+      { id: "a", name: "A", efforts: ["low", "max"] },
+      { id: "c", name: "C", efforts: [], supersededBy: "a" },
+      { id: "d", name: "d", efforts: ["low", "max"] },
+    ]);
+  });
+
+  it("reports a Codex effort that came or went on a model Wink already offers", async () => {
+    const levels = ["low", "medium", "high", "max", "ultra"];
+    const codex = JSON.stringify({ models: [...wink.codex.offered.keys()].map((slug) => ({ slug, display_name: slug, visibility: "list", upgrade: null, supported_reasoning_levels: levels.map((effort) => ({ effort })) })) });
+    const { report } = await watchModels({ tools: replay({ codex }), wink, dir: tempDir() });
+    const { effortGone, effortNew } = report.engines.codex;
+    assert.deepEqual(new Set(effortGone.map((model) => model.id)), new Set(wink.codex.offered.keys()));
+    assert.ok(effortGone.every((model) => model.efforts.join() === "xhigh"));
+    assert.ok(effortNew.length === wink.codex.offered.size && effortNew.every((model) => model.efforts.join() === "ultra"));
+  });
+
+  it("reports a Muse effort that came or went on a model Wink already offers", async () => {
+    const reply = structuredClone(museReply);
+    const ember = reply.models.find((model) => model.modelId === "muse-ember-1.0");
+    ember.variants = [...ember.variants.filter((effort) => effort !== "low"), "ultra"];
+    const { report } = await watchModels({ tools: replay({ muse: reply }), wink, dir: tempDir() });
+    assert.deepEqual(report.engines.muse.effortGone.filter((model) => model.id === "muse-ember-1.0").map((model) => `${model.id}:${model.efforts}`), ["muse-ember-1.0:low"]);
+    assert.deepEqual(report.engines.muse.effortNew.filter((model) => model.id === "muse-ember-1.0").map((model) => `${model.id}:${model.efforts}`), ["muse-ember-1.0:ultra"]);
+  });
+
+  it("knows the Gemini Flash ids Wink replaced, so an older agy listing them reports no new model", async () => {
+    for (const version of ["3.5", "3.6", "3.7"]) assert.ok(wink.antigravity.known(`gemini-${version}-flash`), version);
+    const rows = ["high", "medium", "low"].map((effort) => `gemini-3.7-flash-${effort}\tGemini 3.7 Flash (${effort})`).join("\n");
+    const { report } = await watchModels({ tools: replay({ agy: `${agy}\n${rows}\n` }), wink, dir: tempDir() });
+    assert.ok(!ids(report.engines.antigravity.modelNew).includes("gemini-3.7-flash"));
+  });
+
+  it("settles an MSP call as skipped when the host closes its input", async () => {
+    const dir = fakeTool("muse", museHost(true));
+    await assert.rejects(mspCall("muse", "model/list", {}, { env: withPath(dir), timeoutMs: 2000 }), /^Error: muse/);
+  });
+
+  it("answers an MSP call once the host replies", async () => {
+    const dir = fakeTool("muse", museHost());
+    assert.deepEqual(await mspCall("muse", "model/list", {}, { env: withPath(dir), timeoutMs: 5000 }), { models: [] });
+  });
+
+  it("runs a .cmd tool installed under a folder with a space", { skip: process.platform !== "win32" }, async () => {
+    const dir = fakeTool("agy", 'console.log("listed");', "npm global");
+    assert.equal((await runTool("agy", ["models"], { env: withPath(dir) })).trim(), "listed");
+  });
+
+  it("stops a tool's own child processes when it times out", { skip: process.platform === "win32" }, async () => {
+    const pidFile = path.join(tempDir(), "pid");
+    const dir = fakeTool("agy", `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+setInterval(() => {}, 1000);
+`);
+    await assert.rejects(runTool("agy", ["models"], { env: withPath(dir), timeoutMs: 1500 }), /timed out/);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    for (let i = 0; i < 40 && alive(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(alive(), false);
   });
 });

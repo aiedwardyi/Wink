@@ -35,6 +35,11 @@ export const WINK_SOURCES = {
     ["src/lib/cross-model-picker.ts", "MODELS", "museAgent"],
   ],
 };
+// Efforts Wink offers on every model of an engine: [file, declaration] or [file, null, property].
+const WINK_EFFORTS = {
+  codex: ["server/drivers/codex.ts", null, "effortLevels"],
+  muse: ["server/drivers/msp/muse.ts", "MSP_MUSE_EFFORT_LEVELS"],
+};
 // Lists that name a model without offering it; with the effort defaults and the Model Index they make a model known.
 const KNOWN_SOURCES = { antigravity: [["server/drivers/terminal-proxy.ts", "WORKER_GEMINI_FAMILIES"]] };
 const INDEX_ENGINES = { google: "antigravity", openai: "codex", xai: "grok", meta: "muse" };
@@ -63,6 +68,22 @@ function initializer(file, text, name) {
   walk(parseSource(file, text), (node) => { if (!found && ts.isVariableDeclaration(node) && nameOf(node) === name) found = node.initializer; });
   if (!found) throw new Error(`${file}: ${name} not found; point WINK_SOURCES in scripts/model-watch.mjs at where Wink lists these models now`);
   return unwrap(found);
+}
+
+function offeredEfforts(read, [file, name, key]) {
+  const text = read(file);
+  let init;
+  if (name) init = initializer(file, text, name);
+  else walk(parseSource(file, text), (node) => { if (!init && ts.isPropertyAssignment(node) && nameOf(node) === key) init = node.initializer; });
+  const efforts = init ? strings(init) : [];
+  if (!efforts.length) throw new Error(`${file}: no efforts found in ${name ?? key}; point WINK_EFFORTS in scripts/model-watch.mjs at where Wink lists them now`);
+  return efforts;
+}
+
+/** A declaration whose ids are built by code, not spelled out, run as written. */
+function evaluate(file, text, name) {
+  const { outputText } = ts.transpileModule(`const value = ${initializer(file, text, name).getText()};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  return new Function(`${outputText}\nreturn value;`)();
 }
 
 /** Models one declaration names: a string id, a catalog's options and default, or the array under one key. */
@@ -108,6 +129,7 @@ export function winkModels(read = readSource) {
     const props = Object.fromEntries(node.properties.filter((p) => ts.isPropertyAssignment(p) && isText(p.initializer)).map((p) => [nameOf(p), p.initializer.text]));
     if (props.engine && props.from) replaced.push(props);
   });
+  replaced.push(...evaluate("shared/model-selection.ts", read("shared/model-selection.ts"), "RETIRED_GEMINI_FLASH_IDS").map(([from]) => ({ engine: DRIVER_KINDS.antigravity, from })));
   const retired = strings(initializer("shared/model-selection.ts", read("shared/model-selection.ts"), "RETIRED_PICKER_MODEL_IDS"));
   const effortDefaults = strings(initializer("shared/model-effort.ts", read("shared/model-effort.ts"), "DEFAULTS"));
   const index = Object.entries(JSON.parse(read("shared/model-index-sources/models.json")));
@@ -122,8 +144,11 @@ export function winkModels(read = readSource) {
       ...replaced.filter((row) => row.engine === kind).map((row) => row.from),
     ];
     const known = new Set(groupModels(named.map((id) => ({ id })), split).keys());
+    const levels = WINK_EFFORTS[engine] ? offeredEfforts(read, WINK_EFFORTS[engine]) : [];
+    const offered = groupModels(models(sources), split);
+    for (const model of offered.values()) model.efforts = effortOrder([...model.efforts, ...levels]);
     return [engine, {
-      offered: groupModels(models(sources), split),
+      offered,
       listedAs: LISTED_AS[engine] ?? ((id) => id),
       known: (id) => known.has(id) || retired.some((r) => id === r || id.startsWith(`${r}-`)),
     }];
@@ -175,17 +200,17 @@ export function findTool(name, env = process.env) {
 function spawnTool(name, args, env) {
   const file = findTool(name, env);
   if (!file) throw new Skip(`${name} not installed`);
-  const options = { cwd: tmpdir(), env: { ...env }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] };
+  const options = { cwd: tmpdir(), env: { ...env }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" };
   // A .cmd shim (npm codex, the muse launcher) only starts through cmd.exe.
   return /\.(cmd|bat)$/i.test(file)
-    ? spawn(env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${file}" ${args.join(" ")}`], { ...options, windowsVerbatimArguments: true })
+    ? spawn(env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `""${file}" ${args.join(" ")}"`], { ...options, windowsVerbatimArguments: true })
     : spawn(file, args, options);
 }
 
 function stopTree(child) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-  else child.kill("SIGKILL");
+  else try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
 }
 
 /** Runs one list command; never answers a prompt, so a tool that wants a sign-in times out into a skip. */
@@ -215,11 +240,13 @@ export function mspCall(name, method, params, { env = process.env, timeoutMs = L
     try { child = spawnTool(name, ["serve"], env); } catch (error) { reject(error); return; }
     let buffer = "";
     let stderr = "";
-    const finish = (fn) => { clearTimeout(timer); stopTree(child); fn(); };
+    let settled = false;
+    const finish = (fn) => { if (settled) return; settled = true; clearTimeout(timer); stopTree(child); fn(); };
     const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
     const timer = setTimeout(() => finish(() => reject(new Skip(`${name} serve ${method} timed out after ${timeoutMs / 1000} s`))), timeoutMs);
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.on("error", (error) => finish(() => reject(new Skip(`${name}: ${error.message}`))));
+    child.stdin.on("error", (error) => finish(() => reject(new Skip(`${name}: ${error.message}`))));
     child.on("close", (code) => finish(() => reject(new Skip(`${name} serve exited ${code}: ${stderr.trim().split(/\r?\n/).at(-1) ?? ""}`))));
     child.stdout.on("data", (chunk) => {
       buffer += chunk;
