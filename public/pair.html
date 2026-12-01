@@ -372,11 +372,11 @@
             phone: "휴대폰",
           },
         };
-        let lang = "en";
+        const systemLang = /^(?:ko|kor)(?:$|[-_])/i.test(String(navigator.language || "").trim()) ? "ko" : "en";
+        let lang = systemLang;
         try {
           const saved = localStorage.getItem("omb-locale");
-          const system = /^ko\b/i.test(navigator.language || "") ? "ko" : "en";
-          lang = saved === "ko" ? "ko" : saved === "system" ? system : "en";
+          lang = saved === "ko" ? "ko" : saved === "en" ? "en" : systemLang;
         } catch {}
         const t = (key) => COPY[lang][key] || COPY.en[key] || COPY[lang].failed;
         const GLASS = {
