@@ -19,7 +19,7 @@ import { Fold } from "./Fold";
 import { engineChecking, useEngineSignIn } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ROW_BUTTON } from "./SettingsPrimitives";
-import { ACCOUNT_ROW, AccountGroup } from "./UsageDesk";
+import { ACCOUNT_ROW, AccountGroup, OrderFailed } from "./UsageDesk";
 
 const LINE = "flex min-h-7 items-center";
 const STRONG_BUTTON = cn(ROW_BUTTON, "text-ink");
@@ -298,6 +298,7 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
         }}>{t("accounts.alreadyAdded", { account: existingName ?? "" })}</button>
       </div>}
       {error && <div role="alert" className="mt-2 text-[12px] text-danger">{error.message}</div>}
+      {drag.failed && <div className="mt-2"><OrderFailed retry={drag.retry} /></div>}
     </div>
   );
 }

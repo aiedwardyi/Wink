@@ -59,6 +59,10 @@ async function open({ storage = {}, desktop = false }: { storage?: Record<string
       });
       await settle();
     },
+    async press(node: Element) {
+      await React.act(async () => (node as HTMLElement).click());
+      await settle();
+    },
     /** Wink's config frame reaches this client. */
     receive: render,
     settle,
@@ -95,6 +99,21 @@ it("shows a drag from the desktop app on a phone that opens a new link with empt
   expect(desktop.rows()).toEqual(dragged);
   const phone = await open();
   expect(phone.rows()).toEqual(dragged);
+});
+
+it("puts the rows back and offers Retry when a drag can't be saved", async () => {
+  const desktop = await open({ desktop: true });
+  h.api.mockImplementation((path: string, init?: RequestInit) => path === "/api/usage-order" ? Promise.reject(new Error("offline")) : answer(path, init));
+  await desktop.move(ids[0]!, "ArrowDown");
+  expect(desktop.rows()).toEqual(ids);
+  const alert = [...desktop.host.querySelectorAll('[role="alert"]')].find((node) => node.textContent?.includes("Couldn't save the order."));
+  expect(alert).toBeTruthy();
+  h.api.mockImplementation(answer);
+  await desktop.press(alert!.querySelector("button")!);
+  const dragged = [ids[1], ids[0], ids[2]];
+  expect(desktop.rows()).toEqual(dragged);
+  expect(saved?.orders.claude).toEqual(dragged);
+  expect(desktop.host.textContent).not.toContain("Couldn't save the order.");
 });
 
 it("moves an open client's rows when another client drags", async () => {

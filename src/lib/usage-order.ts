@@ -16,6 +16,8 @@ let writes = 0;
 /** The newest copy Wink sent, by rev; replies and config frames can arrive in any order. */
 let newest: UsageOrderStatus | undefined;
 let legacyDone = false;
+/** The last save Wink did not take; the shown order went back to Wink's copy. */
+let failed: { key: string; order: string[] } | null = null;
 /** Saves go one at a time, so Wink applies them in the order they were made. */
 let queue: Promise<unknown> = Promise.resolve();
 const watchers = new Set<() => void>();
@@ -62,11 +64,16 @@ function put(body: object): Promise<{ ok: boolean; status?: UsageOrderStatus }> 
     .finally(() => { writes -= 1; });
 }
 
-/** Without a server answer (offline, a failed write) the session keeps the order it shows. */
 function land(status: UsageOrderStatus | undefined) {
   if (status === undefined) return;
   if (newest === undefined || (status?.rev ?? 0) >= (newest?.rev ?? 0)) newest = status;
   if (!writes) show(newest?.orders ?? {});
+}
+
+function setFailed(next: typeof failed) {
+  if (failed === next) return;
+  failed = next;
+  watchers.forEach((notify) => notify());
 }
 
 /** The one-time move of this browser's old order. The desktop app's copy is what the user set,
@@ -97,8 +104,17 @@ export function receiveUsageOrder(status: UsageOrderStatus | undefined) {
 }
 
 export function saveUsageOrder(key: string, order: string[]) {
+  setFailed(null);
   show({ ...orders, [key]: order });
-  void put({ key, order }).then((result) => land(result.status));
+  void put({ key, order }).then((result) => {
+    if (result.ok) { land(result.status); return; }
+    setFailed({ key, order });
+    if (!writes) show(newest?.orders ?? {});
+  });
+}
+
+export function retryUsageOrder() {
+  if (failed) saveUsageOrder(failed.key, failed.order);
 }
 
 /** Tests start each case as a fresh page. */
@@ -108,6 +124,7 @@ export function resetUsageOrder() {
   writes = 0;
   newest = undefined;
   legacyDone = false;
+  failed = null;
   queue = Promise.resolve();
 }
 
@@ -125,4 +142,9 @@ export function useUsageOrderSync() {
 export function useUsageOrders(): UsageOrders {
   useUsageOrderSync();
   return useSyncExternalStore(subscribe, () => orders, () => orders);
+}
+
+/** The key of the last save Wink did not take, or null. */
+export function useUsageOrderFailed(): string | null {
+  return useSyncExternalStore(subscribe, () => failed?.key ?? null, () => failed?.key ?? null);
 }
