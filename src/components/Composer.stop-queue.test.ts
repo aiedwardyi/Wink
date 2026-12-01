@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pasteAttachment } from "@/lib/composer-attachments";
 import { failedComposerSends, getDraftAttachments, getRoomHolds, replyDraft, setDraftAttachments } from "@/lib/drafts";
-import { STOP_AFTER_SEND_MS } from "@/lib/send-hold";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 
 import { Composer } from "./Composer";
@@ -97,11 +96,7 @@ async function mount(target: { bot?: Bot; group?: Group; replyTo?: Message }, re
     await act(async () =>
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, ctrlKey: after, bubbles: true, cancelable: true })));
   };
-  const stop = async () => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + STOP_AFTER_SEND_MS);
-    await act(async () => host.querySelector<HTMLElement>('button[aria-label="Stop this turn"]')!.click());
-    now.mockRestore();
-  };
+  const stop = () => act(async () => host.querySelector<HTMLElement>('button[aria-label="Stop this turn"]')!.click());
   const frame = (data: Record<string, unknown>) =>
     act(async () => FakeEventSource.last!.onmessage!({ data: JSON.stringify(data), lastEventId: "" }));
   return { box, host, posts, type, send, stop, frame, store: () => store };
