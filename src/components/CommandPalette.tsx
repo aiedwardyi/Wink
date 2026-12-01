@@ -36,7 +36,9 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   useEffect(() => { if (open) trackScreen("palette"); }, [open]);
   const presence = usePresence(open);
   const [query, setQuery] = useState("");
-  const [messageHits, setMessageHits] = useState<SearchHit[]>([]);
+  // null: the message search for this query is still out
+  const [messageHits, setMessageHits] = useState<SearchHit[] | null>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -88,12 +90,13 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     }
     // Results for the previous query must not remain clickable while the
     // debounce and request for this query are pending.
-    setMessageHits([]);
+    setMessageHits(null);
+    setSearchError(null);
     let alive = true;
     const timer = setTimeout(() => {
       api(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
         .then((result: { hits?: SearchHit[] }) => alive && setMessageHits(result.hits ?? []))
-        .catch(() => alive && setMessageHits([]));
+        .catch((error) => alive && setSearchError(error instanceof Error ? error.message : String(error)));
     }, 150);
     return () => {
       alive = false;
@@ -113,7 +116,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // Ctrl+1..9 open the sidebar's first nine bot rows; a phone shows no keys.
   const botNumbers = isPhone() ? [] : sidebarBotIds().slice(0, 9);
   const rooms = rankByName(listedGroups(state.groups), q);
-  const hits = listedSearchHits(messageHits, state.groups);
+  const hits = listedSearchHits(messageHits ?? [], state.groups);
   const activeBot = state.bots.find((bot) => bot.id === state.selectedId);
   const commands: PaletteCommand[] =
     activeBot && "inspector runtime events protocol debug".includes(q)
@@ -227,9 +230,9 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
           </kbd>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
-          {entries.length === 0 && (
+          {entries.length === 0 && !searchError && (
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">
-              {q ? t("palette.noMatch", { query }) : t("palette.emptyQuery")}
+              {!q ? t("palette.emptyQuery") : messageHits ? t("palette.noMatch", { query }) : t("find.searching")}
             </div>
           )}
           {bots.length > 0 && (
@@ -317,6 +320,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                 true,
               );
             })}
+          {q && searchError && <div className="px-3 py-2 text-[12.5px] text-danger">{t("search.error", { error: searchError })}</div>}
         </div>
       </div>
     </div>

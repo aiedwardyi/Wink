@@ -165,3 +165,46 @@ describe("CommandPalette IME confirm", () => {
     }
   });
 });
+
+describe("CommandPalette offline", () => {
+  it("says the message search failed instead of nothing matched, and keeps names usable", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        if (path === "/api/bots?messages=200") {
+          return new Response(JSON.stringify({ bots: [{ id: "bot-1", name: "Chat bot", color: "#fff", messages: [] }], groups: [] }));
+        }
+        if (path.startsWith("/api/search")) throw new TypeError("Failed to fetch");
+        return new Response(JSON.stringify({ error: "not in this test" }), { status: 404 });
+      }),
+    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const type = (value: string) => act(async () => {
+      const input = host.querySelector("input")!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    try {
+      await act(async () => root.render(createElement(StoreProvider, null, createElement(CommandPalette, {}))));
+      await act(async () => FakeEventSource.current!.onmessage?.({
+        data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }),
+        lastEventId: "",
+      }));
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+      });
+      await type("known phrase");
+      await vi.waitFor(() => expect(host.textContent).toContain("Couldn't search"));
+      expect(host.textContent).not.toContain("Nothing matches");
+      await type("chat");
+      await vi.waitFor(() => expect(host.textContent).toContain("Couldn't search"));
+      expect(host.textContent).toContain("Chat bot");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+});
