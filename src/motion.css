@@ -63,6 +63,10 @@
   position: relative;
   z-index: 1;
 }
+/* A question card a swipe makes tall grows on the clock the card lands on (useSheetSwipe). */
+[data-dock-card][data-sheet-moving] [data-tall] {
+  transition: max-height var(--motion-large) var(--ease-standard);
+}
 
 /* usePresence keeps a closed surface mounted this long; it must not catch taps meanwhile */
 [data-closing] {

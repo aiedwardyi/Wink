@@ -30,9 +30,11 @@ export function DockCard({ open, id, className, children }: { open: boolean; id?
   );
 }
 
-/** On a phone a swipe down folds the docked card this runs in and a swipe up opens it, the card riding the finger over the message box. */
-export function useDockFold(folded: boolean, fold: (folded: boolean) => void) {
+export type DockFold = "row" | "card" | "tall";
+
+/** On a phone a swipe up opens the docked card this runs in from its row and then makes it tall, and a swipe down folds it to its row in one go, the card riding the finger over the message box. Its folds are `soft` on a phone, the clock the card lands on. */
+export function useDockFold(at: DockFold, foldTo: (next: DockFold) => void) {
   const card = useContext(DockRef);
   const phone = useIsPhone();
-  useSheetSwipe(card ?? NO_DOCK, phone && Boolean(card), () => fold(!folded), folded, true);
+  useSheetSwipe(card ?? NO_DOCK, phone && Boolean(card), (up) => foldTo(!up ? "row" : at === "row" ? "card" : "tall"), at === "row" || (at === "card" && "both"), true);
 }
