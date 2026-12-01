@@ -31,7 +31,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SCORES = MODEL_INDEXES.filter((index) => index !== "cost");
-const CHARTED = [...PICKER_MODEL_IDS, ...RETIRED_PICKER_MODEL_IDS];
+const CHARTED = [...PICKER_MODEL_IDS];
 
 function instance(driverKind: string, ids: string[]): InstanceInfo {
   return {
@@ -63,7 +63,7 @@ describe("model index data", () => {
   });
 
   it("charts only models from the picker", () => {
-    const retired = ["gpt-5.6-terra"];
+    const retired = ["gpt-5.6-terra", ...RETIRED_PICKER_MODEL_IDS];
     for (const entry of MODEL_INDEX_ENTRIES) {
       expect([...CHARTED, ...retired], entry.model).toContain(entry.model);
     }
@@ -204,9 +204,9 @@ describe("sourced data", () => {
     expect(MODEL_INDEX_ENTRIES.map((e) => e.benchmark)).not.toContain("vals-legalbench");
   });
 
-  it("charts 12 Design models with published page costs and confidence intervals", () => {
+  it("charts Design models with published page costs and confidence intervals", () => {
     const { points, missing } = indexView("design", PICKER_MODEL_IDS.map((model) => ({ provider: "other", model, label: model })));
-    expect(new Set(points.map((e) => e.model)).size).toBe(12);
+    expect(new Set(points.map((e) => e.model)).size).toBe(7);
     expect(missing.map((e) => e.model).sort()).toEqual(["claude-fable-5-2", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gpt-6.2-astra", "gpt-6.2-sol", "grok-4.6", "muse-ember-1.0", "muse-spark-1.3", "muse-spark-1.3-contributor"]);
     for (const e of points) {
       expect([e.benchmark, e.costBenchmark, e.effort]).toEqual(["rams-index", "rams-index", "default"]);
@@ -215,7 +215,7 @@ describe("sourced data", () => {
       expect(e.interval?.low).toBeLessThanOrEqual(e.score);
       expect(e.interval?.high).toBeGreaterThanOrEqual(e.score);
     }
-    expect(points.find((e) => e.model === "gpt-6.1-sol")).toMatchObject({ score: 87.8, cost: 0.15, interval: { low: 84.6, high: 89.9 } });
+    expect(points.find((e) => e.model === "grok-4.7")).toMatchObject({ score: 87.4, cost: 0.132, interval: { low: 84.5, high: 91.5 } });
   });
 
   it("retains the filled WebDev snapshot as inactive history", () => {
@@ -327,18 +327,18 @@ describe("catalog merge", () => {
   });
 
   it("never borrows another benchmark's cost for a row without its own", () => {
-    const entries = [{ ...entry("gemini-3.8-flash", "intelligence", 30), cost: 1.6 }, entry("gemini-3.8-flash", "agentic", 20)];
+    const entries = [{ ...entry("gemini-4-hydrogen", "intelligence", 30), cost: 1.6 }, entry("gemini-4-hydrogen", "agentic", 20)];
     expect(indexView("agentic", [], entries).points.map((p) => p.cost)).toEqual([undefined]);
   });
 
   it("reads models from the picker catalog, folding Gemini effort ids", () => {
     const catalog = winkCatalog([
       instance("claudeAgent", ["claude-opus-5-5"]),
-      instance("antigravityAgent", ["gemini-3.8-flash-high", "gemini-3.8-flash-low"]),
+      instance("antigravityAgent", ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low"]),
     ]);
     expect(catalog.map((m) => [m.provider, m.model])).toEqual([
       ["anthropic", "claude-opus-5-5"],
-      ["google", "gemini-3.8-flash"],
+      ["google", "gemini-4-hydrogen"],
     ]);
   });
 
@@ -425,8 +425,18 @@ describe("picker price", () => {
 
 describe("price in effect", () => {
   const costRow = (model: string) => MODEL_INDEX_ENTRIES.find((e) => e.index === "cost" && e.model === model)!;
-  const view = (today: string) => indexView("cost", [], MODEL_INDEX_ENTRIES, today).points;
-  const at = (model: string, today: string) => view(today).find((p) => p.model === model)!;
+  const promoEntries = (): ModelIndexEntry[] => MODEL_INDEX_ENTRIES.map((e) =>
+    e.index === "cost" && e.model === "gemini-4-hydrogen"
+      ? {
+          ...e,
+          score: blendedPrice({ input: 2, cachedInput: 0.1, output: 10 }),
+          price: { input: 2, cachedInput: 0.1, output: 10, until: "2026-11-30", next: { from: "2026-12-01", input: 4, cachedInput: 0.2, output: 20 } },
+          sourceLabel: "Gemini API pricing, promo price through 2026-11-30 (USD per 1M tokens)",
+        }
+      : e,
+  );
+  const view = (today: string, entries: readonly ModelIndexEntry[] = MODEL_INDEX_ENTRIES) => indexView("cost", [], entries, today).points;
+  const at = (model: string, today: string, entries: readonly ModelIndexEntry[] = MODEL_INDEX_ENTRIES) => view(today, entries).find((p) => p.model === model)!;
 
   it("keeps the promo through the last day and switches on next.from", () => {
     const argon = costRow("gemini-4-argon").price!;
@@ -437,27 +447,28 @@ describe("price in effect", () => {
     expect(priceOn(flash, "2027-01-01")).toEqual({ input: 1.5, cachedInput: 0.15, output: 7.5 });
   });
 
-  it("charts Argon and 3.8 Flash at the new price once it starts", () => {
-    expect([at("gemini-4-argon", "2026-11-30").price?.output, at("gemini-4-argon", "2026-11-30").score]).toEqual([10, 1.47]);
-    expect([at("gemini-4-argon", "2026-12-01").price?.output, at("gemini-4-argon", "2026-12-01").score]).toEqual([20, blendedPrice({ input: 4, cachedInput: 0.2, output: 20 })]);
-    expect(at("gemini-3.8-flash", "2026-12-31").score).toBe(0.5775);
-    expect(at("gemini-3.8-flash", "2027-01-01").score).toBeCloseTo(1.155, 10);
-    expect(at("gemini-3.8-flash", "2027-01-01").price?.next).toBeUndefined();
+  it("charts a live promo model at the new price once it starts", () => {
+    const entries = promoEntries();
+    expect([at("gemini-4-hydrogen", "2026-11-30", entries).price?.output, at("gemini-4-hydrogen", "2026-11-30", entries).score]).toEqual([10, 1.47]);
+    expect([at("gemini-4-hydrogen", "2026-12-01", entries).price?.output, at("gemini-4-hydrogen", "2026-12-01", entries).score]).toEqual([20, blendedPrice({ input: 4, cachedInput: 0.2, output: 20 })]);
+    expect(at("gemini-4-hydrogen", "2026-12-01", entries).price?.next).toBeUndefined();
   });
 
   it("ranks by the price in effect and drops the promo wording", () => {
-    const rank = (today: string) => view(today).sort((a, b) => a.score - b.score).findIndex((p) => p.model === "gemini-4-argon");
+    const entries = promoEntries();
+    const rank = (today: string) => view(today, entries).sort((a, b) => a.score - b.score).findIndex((p) => p.model === "gemini-4-hydrogen");
     expect(rank("2026-12-01")).toBeGreaterThan(rank("2026-11-30"));
-    expect(at("gemini-4-argon", "2026-11-30").sourceLabel).toContain("promo price through 2026-11-30");
-    expect(at("gemini-4-argon", "2026-12-01").sourceLabel).toBe("Gemini API pricing (USD per 1M tokens)");
+    expect(at("gemini-4-hydrogen", "2026-11-30", entries).sourceLabel).toContain("promo price through 2026-11-30");
+    expect(at("gemini-4-hydrogen", "2026-12-01", entries).sourceLabel).toBe("Gemini API pricing (USD per 1M tokens)");
   });
 
   it("leaves a row with no next, and its marks, unchanged", () => {
+    const entries = promoEntries();
     const opus = costRow("claude-opus-5-5");
     expect(opus.price?.next).toBeUndefined();
     expect(at("claude-opus-5-5", "2030-01-01")).toMatchObject({ score: opus.score, price: opus.price, sourceLabel: opus.sourceLabel });
-    expect(markUniverse(MODEL_INDEX_ENTRIES, "2026-12-01").find((m) => m.model === "gemini-4-argon")?.price?.output).toBe(20);
-    expect(markUniverse(MODEL_INDEX_ENTRIES, "2026-11-30").find((m) => m.model === "gemini-4-argon")?.price?.output).toBe(10);
+    expect(markUniverse(entries, "2026-12-01").find((m) => m.model === "gemini-4-hydrogen")?.price?.output).toBe(20);
+    expect(markUniverse(entries, "2026-11-30").find((m) => m.model === "gemini-4-hydrogen")?.price?.output).toBe(10);
   });
 
   it("blends every committed score the way the build does", () => {
@@ -476,5 +487,18 @@ describe("cost per task format", () => {
     expect(formatCost(0.06782)).toBe("$0.07");
     expect(formatCost(1.859)).toBe("$1.86");
     expect(formatCost(8.746)).toBe("$8.75");
+  });
+});
+
+describe("live picker models only in Model Index", () => {
+  it("only returns models a live picker offers across every index and mark", () => {
+    const live = new Set(PICKER_MODEL_IDS);
+    const shown = [
+      ...MODEL_INDEXES.flatMap((index) => indexView(index, []).points.map((point) => `${index}:${point.model}`)),
+      ...markUniverse().map((mark) => `mark:${mark.model}`),
+    ];
+    expect(shown.length).toBeGreaterThan(0);
+    const retired = [...new Set(shown.filter((entry) => !live.has(entry.split(":")[1]!)))];
+    expect(retired).toEqual([]);
   });
 });

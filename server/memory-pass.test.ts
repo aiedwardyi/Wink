@@ -2816,7 +2816,7 @@ describe("notes on the bot's own engine", () => {
     const home = temps.make(join(tmpdir(), "memory-pass-agy-denied-"));
     const errorFile = join(home, "result-error.txt");
     const agy = await AntigravityDriver.create({ instanceId: "Gemini", displayName: undefined, enabled: true,
-      environment: { HOME: home, USERPROFILE: home, FAKE_AGY_DENIED_MODEL: "gemini-3.8-flash-low", FAKE_AGY_RESULT_ERROR_FILE: errorFile }, config: { cli: FAKE_AGY, fullAuto: false } });
+      environment: { HOME: home, USERPROFILE: home, FAKE_AGY_DENIED_MODEL: "gemini-4-hydrogen-low", FAKE_AGY_RESULT_ERROR_FILE: errorFile }, config: { cli: FAKE_AGY, fullAuto: false } });
     const live = JSON.parse(readFileSync(new URL("./testing/fixtures/agy-usage-live.jsonl", import.meta.url), "utf8").split("\n")[0]!).command.data;
     const reset = Date.now() + 72 * 3_600_000;
     const report = (argonSpent: boolean, at = Date.now()): RateLimitsReport => {
