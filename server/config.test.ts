@@ -25,7 +25,7 @@ import {
   WORKSPACE_CREDENTIAL_ENV,
   type AppConfig,
 } from "./config.ts";
-import { savedKeyChatAuth } from "./gemini-key-mode.ts";
+import { geminiKeyAccepted, savedKeyChatAuth } from "./gemini-key-mode.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 describe("configuration boundaries", () => {
@@ -698,6 +698,15 @@ describe("Gemini chat auth", () => {
     const keyed = instanceConfigs({ gemini: { apiKey: "fake-gemini-key", chatAuth: "key" } }).antigravity!;
     expect(keyed.environment).toEqual({ GEMINI_API_KEY: "fake-gemini-key" });
     expect(keyed.config).toMatchObject({ auth: "key" });
+  });
+
+  it("refuses a Gemini key only when Google says no, never on an outage", async () => {
+    const answer = (status: number) => async () => new Response("{}", { status });
+    expect(await geminiKeyAccepted("hello", answer(400))).toBe(false);
+    expect(await geminiKeyAccepted("hello", answer(403))).toBe(false);
+    expect(await geminiKeyAccepted("good", answer(200))).toBe(true);
+    expect(await geminiKeyAccepted("good", answer(503))).toBe(true);
+    expect(await geminiKeyAccepted("good", async () => { throw new TypeError("offline"); })).toBe(true);
   });
 
   it("moves chat onto a saved key only when no Google sign-in is found", async () => {

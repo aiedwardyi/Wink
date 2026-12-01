@@ -33,6 +33,18 @@ export function isGeminiKeyRefusal(text: string): boolean {
   return KEY_REFUSED.test(text);
 }
 
+const GEMINI_API = process.env.OMB_GEMINI_API || "https://generativelanguage.googleapis.com";
+
+/** False only when Google refuses the key, so a pasted typo never replaces a working one; an outage leaves the save to go ahead. */
+export async function geminiKeyAccepted(key: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const res = await fetchImpl(`${GEMINI_API}/v1beta/models?pageSize=1`, { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(20_000) });
+    return ![400, 401, 403].includes(res.status);
+  } catch {
+    return true;
+  }
+}
+
 /** A key saved with no Google sign-in on this PC runs chat on the key; a sign-in, or one that can't be confirmed, keeps its login. */
 export async function savedKeyChatAuth(
   gemini: { apiKey?: string; chatAuth?: GeminiChatAuth } | undefined,

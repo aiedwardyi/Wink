@@ -248,6 +248,11 @@ beforeAll(async () => {
   );
 
   boxStub = createServer(async (req, res) => {
+    if (req.url?.startsWith("/v1beta/models")) {
+      const refused = req.headers["x-goog-api-key"] === "hello";
+      res.writeHead(refused ? 400 : 200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(refused ? { error: { status: "INVALID_ARGUMENT", message: "API key not valid." } } : { models: [] }));
+    }
     if (req.url?.startsWith("/api/v3.1/tool_router/session")) {
       if (req.headers["x-api-key"] !== "ak_good") {
         res.writeHead(401, { "content-type": "application/json" });
@@ -280,6 +285,7 @@ beforeAll(async () => {
       OMB_PORT: String(PORT),
       OMB_BOX_API: `http://127.0.0.1:${boxStubPort}`,
       OMB_COMPOSIO_API: `http://127.0.0.1:${boxStubPort}/api/v3.1`,
+      OMB_GEMINI_API: `http://127.0.0.1:${boxStubPort}`,
       OMB_STATIC_DIR: staticDir,
       ORBIT_REMOTE_AUTO: "0",
       // Production uses 15s. Keep the real timer path while making the
@@ -4528,6 +4534,17 @@ describe("harness HTTP API", () => {
       const after = await api("GET", "/api/config");
       expect(after.body.gemini).toEqual({ configured: true, introSeen: false, chatAuth: "login" });
       expect(JSON.stringify(after.body)).not.toContain("gemini-secret");
+    } finally {
+      await api("PUT", "/api/config", { gemini: { apiKey: "" } });
+    }
+  });
+
+  it("keeps a working Gemini key when Google refuses its replacement", async () => {
+    try {
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "gemini-secret" } })).status).toBe(200);
+      const put = await api("PUT", "/api/config", { gemini: { apiKey: "hello" } });
+      expect(put).toEqual({ status: 400, body: { error: "credential-rejected" } });
+      expect(JSON.parse(readFileSync(join(home, ".orbit", "config.json"), "utf8")).gemini.apiKey).toBe("gemini-secret");
     } finally {
       await api("PUT", "/api/config", { gemini: { apiKey: "" } });
     }
