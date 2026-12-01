@@ -6,7 +6,7 @@ import { isCompletedTaskRecord } from "../shared/task-resume.ts";
 import { canSwitchWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
-import { closedAskNotes, settledAsk } from "./ask-user.ts";
+import { askUserCardPatchSchema, closedAskNotes, settledAsk } from "./ask-user.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import * as composio from "./composio.ts";
 import type { AppConfig } from "./config.ts";
@@ -402,6 +402,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const newest = acted === undefined || loading ? undefined : await coldNewestStamp(store, threadId);
       const asked = cardId === undefined ? undefined : store.activePath(threadId).find((message) => message.id === cardId);
       const answersCard = asked?.card?.askUser ? asked.id : undefined;
+      // a tapped choice is recorded with its answer, never before it
+      const answered = answersCard ? askUserCardPatchSchema.parse(body).answered : undefined;
+      const settled = answered !== undefined && settledAsk(store.activePath(threadId), answersCard!);
+      if (settled) return json(res, 409, { error: "question already settled", message: clientMessage(settled) });
       // capped by the client's own rule, so a row stamped ahead of this clock cannot reorder the line on reload
       const sentAt = acted === undefined ? undefined : Math.min(acted, newest === undefined ? serverSendClock(store.messagesFor(threadId), cap) : Math.max(cap!, newest + 1));
       // Send now on a held send: the user acted when they queued it
@@ -523,6 +527,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           return sendPostReceipt(started, threadId);
         }),
       ).finally(() => { if (queueId) drainQueuedSends(); });
+      const card = answered !== undefined && !("cancelled" in receipt) ? store.activePath(threadId).find((message) => message.id === answersCard)?.card : undefined;
+      if (card) store.patchMessage(threadId, answersCard!, { card: { ...card, answered } });
       markChatLatency({ sendId, threadId }, "post.receipt");
       return json(res, 202, receipt);
     },

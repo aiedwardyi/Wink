@@ -4,7 +4,7 @@
 // pure; everything async lives in the wrapped dispatch + SSE fold.
 import { noteMemoryFrame, noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { forgetMemory } from "@/lib/memory-last";
-import { request } from "@/lib/api-request";
+import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale } from "@/lib/i18n";
 import {
@@ -1771,9 +1771,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }).catch(showError);
           } else if (!bot || canAnswerCard(visibleMessages(bot), action.messageId)) {
             const asked = bot?.messages.find((m) => m.id === action.messageId);
-            const body = JSON.stringify({ text: card?.askUser && asked ? answerText(bot!.messages, asked, action.answer) : action.answer, threadId: bot?.threadId, cardId: card?.askUser ? action.messageId : undefined, actedAt: Date.now() });
-            void holdReload(persistCard(action.botId, action.messageId, card?.askUser ? { answered: action.answer } : { answered: action.answer, dismissed: true })
-              .then((open) => open && api(`/api/bots/${action.botId}/messages`, { method: "POST", body }).catch(showError)));
+            const body = JSON.stringify({ text: card?.askUser && asked ? answerText(bot!.messages, asked, action.answer) : action.answer, threadId: bot?.threadId, cardId: card?.askUser ? action.messageId : undefined, answered: card?.askUser ? action.answer : undefined, actedAt: Date.now() });
+            if (card?.askUser) {
+              // the server records the choice only with the answer it accepts, so a lost send leaves the question open here too
+              const reopen = () => {
+                const now = stateRef.current.bots.find((b) => b.id === action.botId);
+                const row = now?.messages.find((m) => m.id === action.messageId);
+                if (now && row?.card?.answered === action.answer) rawDispatch({ type: "messagePatched", threadId: now.threadId, message: { ...row, card: { ...row.card, answered: undefined } } });
+              };
+              void holdReload(fetchResponse(`/api/bots/${action.botId}/messages`, { method: "POST", body })
+                .then(async (res) => {
+                  if (!(await stillOpen(res, bot?.threadId))) return;
+                  if (!res.ok) throw new Error((await responseBody(res))?.error ?? `${res.status} ${res.statusText}`);
+                })
+                .catch((error) => {
+                  reopen();
+                  showError(error);
+                }));
+            } else {
+              void holdReload(persistCard(action.botId, action.messageId, { answered: action.answer, dismissed: true })
+                .then((open) => open && api(`/api/bots/${action.botId}/messages`, { method: "POST", body }).catch(showError)));
+            }
           }
           break;
         }

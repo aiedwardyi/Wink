@@ -408,8 +408,8 @@ describe("pinned ask_user question", () => {
     await mount({ bot: bot([question]) });
     await shrink();
     await act(async () => rowButton("Staging").click());
-    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ answered: "Staging" }]);
-    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Staging", threadId: "asker-thread", cardId: question.id, actedAt: expect.any(Number) }]);
+    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`)).toEqual([]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Staging", threadId: "asker-thread", cardId: question.id, answered: "Staging", actedAt: expect.any(Number) }]);
   });
 
   it("glows once when it arrives, then never again", async () => {
@@ -475,7 +475,7 @@ describe("pinned ask_user question", () => {
     expect(card()).toBeNull();
     expect(rowButton("Previous question").disabled).toBe(true);
     await act(async () => rowButton("Seoul").click());
-    expect(sent("PATCH", `/api/bots/asker/cards/${first.id}`).map((call) => call.body)).toEqual([{ answered: "Seoul" }]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([expect.objectContaining({ cardId: first.id, answered: "Seoul" })]);
     await rerender({ bot: bot([{ ...first, card: { ...first.card!, answered: "Seoul" } }, second]) });
     expect(row()!.textContent).toContain("Which plan?");
     expect(row()!.querySelector('[aria-label="Previous question"]')).toBeNull();
@@ -607,11 +607,11 @@ describe("pinned ask_user question", () => {
     expect(textarea()?.placeholder).toBe("Message Ada");
   });
 
-  it("sends a tapped choice as the answer and persists answered, not dismissed", async () => {
+  it("sends a tapped choice as the answer, answered with it, not dismissed", async () => {
     await mount({ bot: bot([question]) });
     await act(async () => pinButton("Prod").click());
-    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ answered: "Prod" }]);
-    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Prod", threadId: "asker-thread", cardId: question.id, actedAt: expect.any(Number) }]);
+    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`)).toEqual([]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Prod", threadId: "asker-thread", cardId: question.id, answered: "Prod", actedAt: expect.any(Number) }]);
   });
 
   it("sends a typed answer from the message box while the row shows", async () => {
@@ -764,7 +764,7 @@ describe("pinned ask_user question", () => {
     expect(calls).toEqual([]);
     expect(card()).not.toBeNull();
     await act(async () => pinButton("Prod").click());
-    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ answered: "Prod" }]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([expect.objectContaining({ cardId: question.id, answered: "Prod" })]);
   });
 
   it("folds and opens at once on a swipe with reduced motion", async () => {
