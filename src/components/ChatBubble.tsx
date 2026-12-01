@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
-import { useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
+import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
@@ -37,14 +37,21 @@ export function userTextFolds(text: string): boolean {
 /** Hover/focus-revealed copy control shared by user + bot bubbles. */
 export function CopyButton({ text, className }: { text: string; className?: string }) {
   const { t } = useI18n();
+  const dispatch = useOptionalStoreDispatch();
   const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      dispatch?.({ type: "error", message: t("chat.copyFailed") });
+      return;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1200);
+  };
   return (
     <button
-      onClick={() => {
-        void navigator.clipboard?.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1200);
-      }}
+      onClick={() => void copy()}
       aria-label={t("chat.copyMessage")}
       title={t("chat.copyMessage")}
       className={cn(
