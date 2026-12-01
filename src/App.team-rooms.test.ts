@@ -482,7 +482,7 @@ describe("Team rooms for the host", () => {
     expect(button("Invite")).toBeUndefined();
     await vi.waitFor(() => expect($("[data-team-room-code]")?.textContent).toContain(CODE));
     expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(1);
-    expect(dialog.textContent).toContain("Anyone with this code can join and read this whole chat.");
+    expect(dialog.textContent).toContain("Anyone with this code can join and read this chat, plus up to 200 messages from before it was shared.");
     expect(dialog.textContent).toContain("No one yet.");
     await click(button("Copy"));
     expect(writeText).toHaveBeenCalledWith(CODE);
@@ -539,7 +539,7 @@ describe("Team rooms for the host", () => {
     await vi.waitFor(() => expect($("[data-team-room-code]")?.textContent).toContain(CODE));
     expect($("aside[data-room-details]")!.textContent).toContain("그룹 세부 정보");
     expect($("aside[data-room-details]")!.textContent).toContain("초대 코드");
-    expect($("aside[data-room-details]")!.textContent).toContain("이 코드가 있으면 누구나 참여해서 이 채팅 전체를 읽을 수 있어요.");
+    expect($("aside[data-room-details]")!.textContent).toContain("이 코드가 있으면 누구나 참여해서 이 채팅을 읽을 수 있어요. 공유 전 메시지는 최근 200개까지 보여요.");
     expect(button("복사")).toBeTruthy();
   });
 
