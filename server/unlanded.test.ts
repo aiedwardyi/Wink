@@ -53,9 +53,15 @@ describe("reportedPrs", () => {
       { at: 1, number: 1640 },
     ]);
   });
+
+  it("reads PRs named only in the plain sentence", () => {
+    expect(reportedPrs([report(NOW, "Plain: Opened https://github.com/Other/Repo/pull/7.\ntests 3/3", "HEAD")]))
+      .toEqual([{ at: NOW, repo: "other/repo", number: 7 }]);
+  });
 });
 
 describe("boot's report rows", () => {
+
   it("are the rows the store read, up to the 40th report, and name the same PRs", () => {
     const store = new Store(() => ({ instanceId: "test", model: "test" }));
     const bot = store.createBot({}, { seedMessages: false });

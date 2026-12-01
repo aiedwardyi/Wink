@@ -1,5 +1,4 @@
 import { chatErrorText } from "@/lib/error-text";
-import { lateReportText } from "@/lib/late-report";
 import { ErrorDetails } from "./ErrorDetails";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { Fold } from "./Fold";
@@ -73,7 +72,7 @@ import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { paneWorkers, ShowPaneButton } from "./ShowPaneButton";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
-import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
+import { NoteReport, WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
 import { KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
 import { useBotModel } from "./BotModelLine";
 import { ShownImage } from "./AttachmentPreview";
@@ -129,8 +128,8 @@ import { activeRunForBot, routineThreadReturn, routineWorkingElsewhere } from ".
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
-import { parsePaneNote, type PaneNote } from "../../shared/pane-note";
-import { NOTE_STATUS_KEY, noteText, noteTitle } from "@/lib/pane-note";
+import { parsePaneNote } from "../../shared/pane-note";
+import { noteTitle } from "@/lib/pane-note";
 import { listedRuns, shownState, waitingOnScreen, workerRuns, type WorkerRun } from "@/lib/worker-runs";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
@@ -365,16 +364,6 @@ function ScreenFrame({ src, caption }: { src: string; caption?: string }) {
       />
       {caption && <p className="max-w-[min(42rem,78%)] px-1 text-[13px] text-ink-secondary">{caption}</p>}
     </div>
-  );
-}
-
-function NoteReport({ note }: { note: PaneNote }) {
-  const { t } = useI18n();
-  return (
-    <>
-      {note.status && <div className="font-medium text-ink">{t(NOTE_STATUS_KEY[note.status])}</div>}
-      {lateReportText(noteText(note, t), t)}
-    </>
   );
 }
 

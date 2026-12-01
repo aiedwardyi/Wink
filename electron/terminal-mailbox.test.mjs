@@ -287,6 +287,27 @@ describe.runIf(process.platform === "win32")("orbit-msg --report", () => {
     }
   }, 30_000);
 
+  it("puts the --plain sentence on the line under the header, codes after it", async () => {
+    const f = await reportFixture();
+    try {
+      await withMailboxStub(async (url, posts) => {
+        const env = reportEnv(url, f.fakebin);
+        const run = await runOrbitMsg(env, f.bin, ["--report", "DONE", "WIDGET", "--plain", "Review passed.  1 thing to fix.", "pr 12 | tsc y"]);
+        expect(run).toMatchObject({ status: 0, stderr: "" });
+        const piped = await runOrbitMsg(env, f.bin, ["--report", "FAIL", "WIDGET", "--plain", "The build broke."], "piped body");
+        expect(piped.status).toBe(0);
+        const missing = await runOrbitMsg(env, f.bin, ["--report", "DONE", "WIDGET", "--plain"]);
+        expect(missing).toMatchObject({ status: 1, stderr: expect.stringContaining("--plain needs one sentence") });
+        expect(posts.map((post) => post.text)).toEqual([
+          "DONE WIDGET branch=feat/widget sha=abc1234 dirty=no\nPlain: Review passed. 1 thing to fix.\npr 12 | tsc y",
+          "FAIL WIDGET branch=feat/widget sha=abc1234 dirty=no\nPlain: The build broke.\npiped body",
+        ]);
+      });
+    } finally {
+      await removeTempDir(f.dir);
+    }
+  }, 30_000);
+
   it("rejects a bad status or missing nick", async () => {
     const f = await reportFixture();
     try {

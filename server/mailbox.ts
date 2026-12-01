@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
-import { parsePaneNote } from "../shared/pane-note.ts";
+import { BUILT_REMINDER, parsePaneNote } from "../shared/pane-note.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
@@ -144,8 +144,7 @@ export function mailboxRecipient<T extends { id: string }>(bots: readonly T[], s
   return bots.find((bot) => bot.id === scope.bot);
 }
 
-/** Deliverables that are not PRs (pages, sites, docs) never get a built.md line on merge. */
-export const BUILT_REMINDER = "Add or edit its built.md line now (PR or not).";
+export { BUILT_REMINDER };
 
 export function splitReportPath(text: string): { text: string; path: string } {
   const match = /\n\[truncated\]\nFull report: ([A-Za-z]:[\\/][^\n]+)$/.exec(text);
