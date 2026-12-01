@@ -35,7 +35,14 @@ export const WINK_SOURCES = {
     ["src/lib/cross-model-picker.ts", "MODELS", "museAgent"],
   ],
 };
+// Lists that name a model without offering it; with the effort defaults and the Model Index they make a model known.
+const KNOWN_SOURCES = { antigravity: [["server/drivers/terminal-proxy.ts", "WORKER_GEMINI_FAMILIES"]] };
+const INDEX_ENGINES = { google: "antigravity", openai: "codex", xai: "grok", meta: "muse" };
 const DRIVER_KINDS = { antigravity: "antigravityAgent", codex: "codex", grok: "grokAgent", muse: "museAgent" };
+// agy ids carry the effort ("gemini-4-hydrogen-xhigh"); the other tools list efforts per model.
+const EFFORT_IN_ID = new Set(["antigravity"]);
+const EFFORT_SUFFIX = new RegExp(`-(${EFFORTS.join("|")})$`);
+const KINDS = ["modelGone", "modelNew", "effortGone", "effortNew"];
 // Muse lists Spark once; Wink's "-contributor" id is the same model run in contributor mode.
 const LISTED_AS = { muse: (id) => id.replace(/-contributor$/, "") };
 
@@ -76,7 +83,24 @@ export function sourceModels(file, text, name, key) {
   return models;
 }
 
-/** Per engine: ids Wink offers, and ids it knowingly moved off (replaced or retired), which never count as new. */
+const effortOrder = (efforts) => [...new Set(efforts.map((e) => e.toLowerCase()))].sort((a, b) => EFFORTS.indexOf(a) - EFFORTS.indexOf(b));
+const baseName = (label = "") => label.replace(new RegExp(` \\((${EFFORTS.join("|")})\\)$`, "i"), "");
+
+/** One row per base model, its efforts folded in; split reads the effort off the id. */
+export function groupModels(models, split) {
+  const out = new Map();
+  for (const { label, ...model } of models) {
+    const effort = split ? EFFORT_SUFFIX.exec(model.id)?.[1] : undefined;
+    const id = effort ? model.id.slice(0, -effort.length - 1) : model.id;
+    const row = out.get(id) ?? { ...model, id, name: "", efforts: [] };
+    row.name ||= baseName(model.name ?? label);
+    row.efforts = effortOrder([...row.efforts, ...(effort ? [effort] : model.efforts ?? [])]);
+    out.set(id, row);
+  }
+  return out;
+}
+
+/** Per engine: base models Wink offers, and whether any Wink list knows a base, so it never counts as new. */
 export function winkModels(read = readSource) {
   const replaced = [];
   walk(parseSource("shared/replaced-models.ts", read("shared/replaced-models.ts")), (node) => {
@@ -85,27 +109,32 @@ export function winkModels(read = readSource) {
     if (props.engine && props.from) replaced.push(props);
   });
   const retired = strings(initializer("shared/model-selection.ts", read("shared/model-selection.ts"), "RETIRED_PICKER_MODEL_IDS"));
+  const effortDefaults = strings(initializer("shared/model-effort.ts", read("shared/model-effort.ts"), "DEFAULTS"));
+  const index = Object.entries(JSON.parse(read("shared/model-index-sources/models.json")));
+  const models = (sources) => sources.flatMap(([file, name, key]) => sourceModels(file, read(file), name, key));
   return Object.fromEntries(Object.entries(WINK_SOURCES).map(([engine, sources]) => {
-    const offered = new Map();
-    for (const [file, name, key] of sources) {
-      for (const model of sourceModels(file, read(file), name, key)) if (!offered.get(model.id)) offered.set(model.id, model.label ?? "");
-    }
-    const moved = replaced.filter((row) => row.engine === DRIVER_KINDS[engine]).map((row) => row.from);
-    return [engine, { offered, listedAs: LISTED_AS[engine] ?? ((id) => id), known: (id) => moved.includes(id) || retired.some((r) => id === r || id.startsWith(`${r}-`)) }];
+    const split = EFFORT_IN_ID.has(engine);
+    const kind = DRIVER_KINDS[engine];
+    const named = [
+      ...models(KNOWN_SOURCES[engine] ?? []).map((model) => model.id),
+      ...effortDefaults.filter((key) => key.startsWith(`${kind}:`)).map((key) => key.slice(kind.length + 1)),
+      ...index.filter(([, meta]) => INDEX_ENGINES[meta.provider] === engine).map(([id]) => id),
+      ...replaced.filter((row) => row.engine === kind).map((row) => row.from),
+    ];
+    const known = new Set(groupModels(named.map((id) => ({ id })), split).keys());
+    return [engine, {
+      offered: groupModels(models(sources), split),
+      listedAs: LISTED_AS[engine] ?? ((id) => id),
+      known: (id) => known.has(id) || retired.some((r) => id === r || id.startsWith(`${r}-`)),
+    }];
   }));
 }
 
-const effortOrder = (efforts) => [...new Set(efforts.map((e) => e.toLowerCase()))].sort((a, b) => EFFORTS.indexOf(a) - EFFORTS.indexOf(b));
-
-/** agy models: "id<TAB>label" rows; the effort rides in the label, so a model's efforts are its sibling rows. */
+/** agy models: "id<TAB>label" rows, one per effort. */
 export function parseAgy(stdout) {
   const rows = stdout.split(/\r?\n/).map((line) => line.split("\t")).filter((cols) => cols.length >= 2 && cols[0].trim())
-    .map(([id, label]) => {
-      const tier = /^(.*) \(([^)]+)\)$/.exec(label.trim());
-      const effort = tier && EFFORTS.includes(tier[2].toLowerCase()) ? tier[2] : null;
-      return { id: id.trim(), name: label.trim(), base: effort ? tier[1] : label.trim(), effort };
-    });
-  return rows.map(({ id, name, base }) => ({ id, name, efforts: effortOrder(rows.filter((row) => row.base === base && row.effort).map((row) => row.effort)) }));
+    .map(([id, label]) => ({ id: id.trim(), name: label.trim() }));
+  return [...groupModels(rows, true).values()];
 }
 
 /** codex debug models: hidden rows are not offered; a row with an upgrade is one the lab itself points away from. */
@@ -225,11 +254,20 @@ export function realTools(env = process.env) {
 }
 
 export function diffModels(listed, wink) {
-  const ids = new Set(listed.map((model) => model.id));
-  return {
-    gone: [...wink.offered].filter(([id]) => !ids.has(id) && !ids.has(wink.listedAs(id))).map(([id, label]) => (label ? { id, label } : { id })),
-    new: listed.filter((model) => !wink.offered.has(model.id) && !wink.known(model.id) && !model.supersededBy),
-  };
+  const tool = new Map(listed.map((model) => [model.id, model]));
+  const out = Object.fromEntries(KINDS.map((kind) => [kind, []]));
+  const missing = (from, to) => from.efforts.filter((effort) => !to.efforts.includes(effort));
+  for (const [id, model] of wink.offered) {
+    const match = tool.get(id) ?? tool.get(wink.listedAs(id));
+    if (!match) out.modelGone.push(model);
+    else if (model.efforts.length && match.efforts.length && missing(model, match).length) out.effortGone.push({ ...model, efforts: missing(model, match) });
+  }
+  for (const model of listed) {
+    const offered = wink.offered.get(model.id);
+    if (!offered && !wink.known(model.id) && !model.supersededBy) out.modelNew.push(model);
+    else if (offered?.efforts.length && missing(model, offered).length) out.effortNew.push({ id: model.id, name: model.name, efforts: missing(model, offered) });
+  }
+  return out;
 }
 
 async function checkEngine(engine, tools, wink) {
@@ -243,14 +281,14 @@ async function checkEngine(engine, tools, wink) {
   }
 }
 
-const drifted = (result) => result.status === "checked" && (result.gone.length > 0 || result.new.length > 0);
-const driftOf = (engines) => JSON.stringify(Object.entries(engines ?? {}).filter(([, r]) => drifted(r)).map(([e, r]) => [e, r.gone.map((m) => m.id), r.new.map((m) => m.id)]));
+const drifted = (result) => result.status === "checked" && KINDS.some((kind) => result[kind]?.length > 0);
+const driftOf = (engines) => JSON.stringify(Object.entries(engines ?? {}).filter(([, r]) => drifted(r)).map(([e, r]) => [e, ...KINDS.map((kind) => r[kind].map((m) => `${m.id}:${m.efforts.join("/")}`))]));
 
 export function summaryLine(report, driftFile) {
   const parts = Object.entries(report.engines).map(([engine, r]) => {
     if (r.status === "not checked") return `${engine} not checked`;
     if (r.status === "skipped") return `${engine} skipped: ${r.why}`;
-    return drifted(r) ? `${engine} ${r.gone.length} gone ${r.new.length} new` : `${engine} no drift`;
+    return drifted(r) ? `${engine} ${KINDS.filter((kind) => r[kind].length).map((kind) => `${kind} ${r[kind].length}`).join(" ")}` : `${engine} no drift`;
   });
   const tail = !report.drift ? "no drift" : `drift${report.changed ? " (changed since last run)" : ""} in ${driftFile}`;
   return `model watch: ${parts.join(", ")}; ${tail}`;
