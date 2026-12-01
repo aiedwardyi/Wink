@@ -155,15 +155,26 @@ describe("stop with queued sends", () => {
     expect(ui.posts.filter((post) => post.path.endsWith("/messages"))).toHaveLength(2);
   });
 
-  it("gives a stopped queued reply its quote back", async () => {
+  it("gives stopped queued replies their quotes back after the cancelled frame", async () => {
     const asked: Message = { id: "asked", role: "bot", kind: "text", text: "which one?", at: 1 };
-    const ui = await mount({ bot: { ...bot, messages: [asked] }, replyTo: asked });
+    const draftId = `bot:${bot.id}:${bot.threadId}`;
+    const ui = await mount({ bot: { ...bot, messages: [asked] }, replyTo: asked }, (path) => {
+      if (!path.endsWith("/interrupt")) return undefined;
+      const returned = ui.posts.map(({ body }) => ({ threadId: bot.threadId, queueId: `q-${body.text}`, sendId: body.sendId, text: body.text }));
+      return (async () => {
+        FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "queue.cancelled", botId: bot.id, sends: returned }), lastEventId: "" });
+        await vi.waitFor(() => expect(ui.store().state.pendingQueued[bot.threadId]).toBeUndefined());
+        return Response.json({ ok: true, returned });
+      })();
+    });
     await ui.send("use this one");
-    await vi.waitFor(() => expect(ui.store().state.pendingQueued[bot.threadId]).toHaveLength(1), { timeout: 5000 });
-    expect(ui.posts[0]!.body.replyToId).toBe("asked");
+    await ui.send("and this one");
+    await vi.waitFor(() => expect(ui.store().state.pendingQueued[bot.threadId]).toHaveLength(2), { timeout: 5000 });
+    expect(ui.posts.map((post) => post.body.replyToId)).toEqual(["asked", "asked"]);
     await ui.stop();
     await vi.waitFor(() => expect(ui.box.value).toBe("use this one"), { timeout: 5000 });
     expect(replyDraft(bot.threadId)).toBe("asked");
+    expect(failedComposerSends(draftId).map(({ text, replyToId }) => ({ text, replyToId }))).toContainEqual({ text: "and this one", replyToId: "asked" });
   });
 
   it("keeps the indentation of what is already typed", async () => {

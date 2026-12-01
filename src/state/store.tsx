@@ -2085,10 +2085,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               for (const threadId of new Set(returned.map((send) => send.threadId))) {
                 const sends = returned.filter((send) => send.threadId === threadId);
                 const held = stateRef.current.pendingQueued[threadId] ?? [];
+                // a queue.cancelled frame can empty pendingQueued first, so the quote comes from the send's own draft
                 const restored = sends.map((send) => ({
+                  replyToId: held.find((entry) => entry.queueId === send.queueId)?.replyToId,
                   ...(takeQueuedDraft(send.sendId) ?? { text: send.text, attachments: [] }),
                   requestText: send.text,
-                  replyToId: held.find((entry) => entry.queueId === send.queueId)?.replyToId,
                 }));
                 for (const send of sends) {
                   rawDispatch({ type: "cancelQueued", botId: action.botId, threadId, queueId: send.queueId });

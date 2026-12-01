@@ -351,15 +351,16 @@ export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
 }
 
-const queuedDrafts = new Map<string, DraftRestore>();
+type QueuedDraft = DraftRestore & { replyToId?: string };
+const queuedDrafts = new Map<string, QueuedDraft>();
 
-/** Keeps a mid-turn send's chips so a Stop can hand them back. */
-export function rememberQueuedDraft(sendId: string, draft: DraftRestore): void {
+/** Keeps a mid-turn send's chips and quote so a Stop can hand them back. */
+export function rememberQueuedDraft(sendId: string, draft: QueuedDraft): void {
   queuedDrafts.set(sendId, draft);
   if (queuedDrafts.size > 64) queuedDrafts.delete(queuedDrafts.keys().next().value!);
 }
 
-export function takeQueuedDraft(sendId: string | undefined): DraftRestore | undefined {
+export function takeQueuedDraft(sendId: string | undefined): QueuedDraft | undefined {
   const draft = sendId ? queuedDrafts.get(sendId) : undefined;
   if (sendId) queuedDrafts.delete(sendId);
   return draft;
