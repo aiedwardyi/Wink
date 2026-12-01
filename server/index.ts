@@ -214,7 +214,7 @@ import { createQuietEnd } from "./quiet-end.ts";
 import { createQuietTurns } from "./quiet-turn.ts";
 import { reactionSystemGuidance, reactionToolGuidance } from "../shared/reactions.ts";
 import { CommsCallers } from "./comms-caller.ts";
-import { adoptHumanRoot, commit, release, rootForStart, type Reservation } from "./comms-root.ts";
+import { adoptHumanRoot, commit, release, rootForStart, type Reservation, type RootStart } from "./comms-root.ts";
 import { admitPaneWake, hasUnreadReplyWake, mailForTurn, markMailRead, markPaneMailRead, markSteeredMail, settleMail } from "./mail.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, drainDelegations, drainWaitingOn, failUnwatchedDelegation, finishDelegatedTurn, type DelegatedTurn } from "./delegations.ts";
@@ -334,7 +334,7 @@ import { recoverHandedMail } from "./mail-index.ts";
 import { bootReads, skipBootReads, startBootReads } from "./boot-reads.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
-import { isWakeNote, paneWakeChats, paneWakeEnabled, PANE_WAKE_PROMPT, PaneWakeScheduler } from "./pane-wake.ts";
+import { isWakeNote, paneWakeChats, paneWakeEnabled, paneWakeStart, PANE_WAKE_PROMPT, PaneWakeScheduler } from "./pane-wake.ts";
 import { PANE_WEB_READ_ROUTE, paneWebReadRoute } from "./pane-web-read.ts";
 import { KEEP_GOING_USAGE_FRESH_MS, KeepGoing } from "./keep-going.ts";
 import { LimitWaits } from "./limit-wait.ts";
@@ -1419,7 +1419,7 @@ const keepGoing = new KeepGoing({
     return rateLimitsByInstance.get(instanceId) ?? null;
   },
   livePanes: botLivePanes,
-  dispatch: (botId, prompt, options) => startTurn(botId, prompt, options).then(() => undefined),
+  dispatch: (botId, prompt, options) => startTurn(botId, prompt, { ...options, rootStart: { kind: "inherit-thread" } }).then(() => undefined),
   paused: (_botId, threadId) => {
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `error: ${KEEP_GOING_PAUSED_LINE}`, ok: false } });
   },
@@ -1464,7 +1464,7 @@ const limitWaits = new LimitWaits({
     }
     return result;
   },
-  dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
+  dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
   changed: (row, usageWait) => {
     if (!store.taskByThread(row.botId, row.threadId)) return;
     const message = store.row(row.threadId, row.messageId);
@@ -3816,7 +3816,7 @@ bus.subscribe((event: RuntimeEvent) => {
     adopt: (botId, threadId, turnId) => {
       const instance = event.providerInstanceId ? providerReload.started(threadId, event.providerInstanceId) : null;
       if (instance) workerTurns.capture(botId, threadId, instance);
-      turnRegistry.start(turnId, { botId, threadId, owner: "user", depth: 0, rootId: rootForStart(threadId, { kind: "automatic" }) });
+      turnRegistry.start(turnId, { botId, threadId, owner: "user", depth: 0, rootId: rootForStart(threadId, { kind: "inherit-thread" }) });
       store.setActivity(botId, "working", threadId);
       dispatchedThreads.set(botId, threadId);
       liveTurnIdByThread.set(threadId, turnId);
@@ -5042,7 +5042,7 @@ const paneWake = new PaneWakeScheduler({
   },
   wake: (botId, threadId, admission) => {
     const credit = admission.reservation ? { commsRoot: admission.rootId, reservation: admission.reservation } : {};
-    startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, ...credit }).then(() => undefined).catch((err) => {
+    startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store.activePath(threadId)), ...credit }).then(() => undefined).catch((err) => {
       if (isBusyRejection(err)) paneWake.noteArrived(botId, threadId);
       else {
         console.warn("pane wake failed:", err instanceof Error ? err.message : String(err));
@@ -5262,6 +5262,8 @@ type StartTurnOptions = {
   /** the caller was already running unattended, so this turn is too */
   unattended?: boolean;
   keepGoingWake?: boolean;
+  /** A turn nobody typed and no peer asked must name its root; startTurn refuses one that doesn't. */
+  rootStart?: Extract<RootStart, { kind: "scheduled" | "inherit-thread" }>;
   /** The peer that wrote this turn's prompt. It lands in the target's own
    * 1:1, where an unattributed line reads as the user's: the record carries
    * the sender and the channel, and never names the user's task. */
@@ -5299,6 +5301,10 @@ type StartTurnOptions = {
  * delegation/peer ask, or an automation/routine trigger. */
 function turnStartedByUser(opts?: StartTurnOptions): boolean {
   return opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation;
+}
+
+function unnamedRootStart(): never {
+  throw new Error("startTurn: a turn nobody typed needs rootStart (scheduled for a routine, wake_me or pane-note fire; inherit-thread otherwise)");
 }
 
 const SHOW_IMAGE_GUIDANCE =
@@ -5425,7 +5431,7 @@ const taskResumes = new TaskResumeScheduler({
       }
       resumePaneWakes(botId);
       let failure: string | undefined;
-      return runGroupMemberTurn(group.id, threadId, botId, 0, new Set(), room.prompt, (message) => { failure = message; }, () => room.operation.cancelled, undefined, undefined, rootForStart(threadId, { kind: "automatic" }))
+      return runGroupMemberTurn(group.id, threadId, botId, 0, new Set(), room.prompt, (message) => { failure = message; }, () => room.operation.cancelled, undefined, undefined, rootForStart(threadId, { kind: "inherit-thread" }))
         .then((ran) => {
           if (failure) throw new Error(failure);
           // false means a stalled turn may still own the thread
@@ -5436,7 +5442,7 @@ const taskResumes = new TaskResumeScheduler({
       throw Object.assign(new Error("switch to this task before continuing it"), { status: 409 });
     }
     resumePaneWakes(botId);
-    return startTurn(bot.id, TASK_RESUME_PROMPT, { threadId, cardContinuation: true });
+    return startTurn(bot.id, TASK_RESUME_PROMPT, { threadId, cardContinuation: true, rootStart: { kind: "inherit-thread" } });
   },
   isBusy: isBusyRejection,
   settled: ({ botId, threadId }, error) => {
@@ -5625,7 +5631,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     ? { kind: "human", messageKey: userMessage.sendId ?? userMessage.id }
     : opts?.commsRoot !== undefined || commsDepth > 0
       ? { kind: "inherit", rootId: opts?.commsRoot }
-      : { kind: "automatic" });
+      : opts?.rootStart ?? unnamedRootStart());
   // the running turn's stamp source; an ordinary turn clears a failed peer start's leftover
   if (opts?.peerComm) peerReplyComm.set(threadId, opts.peerComm);
   else peerReplyComm.delete(threadId);
@@ -6852,8 +6858,8 @@ routines = new RoutineManager({
     if (task && bot) broadcast({ kind: "bot", bot: publicBot(bot) });
     return task;
   },
-  startTurn: (botId, threadId, prompt, runOn, triggerSource, onDispatchError) =>
-    startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError })
+  startTurn: (botId, threadId, prompt, runOn, triggerSource, onDispatchError, runId) =>
+    startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, rootStart: { kind: "scheduled", fireKey: runId }, onDispatchError })
       .then(() => undefined),
   // A control-plane turn like a pane wake: the line is never a user row, and
   // the card it answers stays out of this turn's replay so it arrives once.
@@ -6877,7 +6883,7 @@ routines = new RoutineManager({
         () => routines!.isCancelled(run.id),
         undefined,
         run.cardMessageId ? new Set([run.cardMessageId]) : undefined,
-        rootForStart(source.threadId, { kind: "automatic" }),
+        rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id }),
       ).then((started) => {
         if (!started) onDispatchError("The routine's room is no longer available");
       }, (error) => onDispatchError(error instanceof Error ? error.message : String(error)));
@@ -6887,6 +6893,7 @@ routines = new RoutineManager({
       threadId: source.threadId,
       cardContinuation: true,
       automationSource,
+      rootStart: { kind: "scheduled", fireKey: run.id },
       excludeMessageIds: run.cardMessageId ? [run.cardMessageId] : undefined,
       onDispatchError,
     });
@@ -8122,7 +8129,7 @@ function dispatchConnectorResume(entry: { botId: string; threadId: string; resum
         () => operation.cancelled,
         undefined,
         undefined,
-        rootForStart(entry.threadId, { kind: "automatic" }),
+        rootForStart(entry.threadId, { kind: "inherit-thread" }),
       );
     });
     const tracked = next.finally(() => finishGroupTurnOperation(groupId, operation));
@@ -8137,6 +8144,7 @@ function dispatchConnectorResume(entry: { botId: string; threadId: string; resum
   void startTurn(entry.botId, prompt, {
     threadId: entry.threadId,
     cardContinuation: true,
+    rootStart: { kind: "inherit-thread" },
     onDispatchError: (message) => markConnectorResumeFailed(entry.threadId, entry.resumeKey, message),
   }).catch((error) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -8225,7 +8233,7 @@ function dispatchSecretResume(entry: SecretResumeEntry) {
         () => operation.cancelled,
         undefined,
         undefined,
-        rootForStart(entry.threadId, { kind: "automatic" }),
+        rootForStart(entry.threadId, { kind: "inherit-thread" }),
       );
     });
     const tracked = next.finally(() => finishGroupTurnOperation(groupId, operation));
@@ -8244,6 +8252,7 @@ function dispatchSecretResume(entry: SecretResumeEntry) {
   void startTurn(entry.botId, prompt, {
     threadId: entry.threadId,
     cardContinuation: true,
+    rootStart: { kind: "inherit-thread" },
     onDispatchError: (message) => markSecretResumeFailed(entry.threadId, entry.messageId, message),
   }).catch((error) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -8580,8 +8589,8 @@ const verifyDoc = createVerifyDoc({
   enabled: verifyAutoOn,
   fix: (botId, threadId, prompt, failed, ready) => {
     const group = store.conversationForBot(botId, threadId)?.group;
-    if (group) return enqueueDrainedRoomTurn(botId, threadId, { groupId: group.id, hop: 0, cardContinuation: prompt, rootId: rootForStart(threadId, { kind: "automatic" }) ?? undefined, onDispatchError: failed, ready }).then(() => true);
-    return startTurn(botId, prompt, { threadId, cardContinuation: true, onDispatchError: failed }).then(() => true, error => { if (isBusyRejection(error)) return false; throw error; });
+    if (group) return enqueueDrainedRoomTurn(botId, threadId, { groupId: group.id, hop: 0, cardContinuation: prompt, rootId: rootForStart(threadId, { kind: "inherit-thread" }) ?? undefined, onDispatchError: failed, ready }).then(() => true);
+    return startTurn(botId, prompt, { threadId, cardContinuation: true, rootStart: { kind: "inherit-thread" }, onDispatchError: failed }).then(() => true, error => { if (isBusyRejection(error)) return false; throw error; });
   },
   deviceId: () => profileSyncSettings.deviceId,
   log: line => console.log(line),
