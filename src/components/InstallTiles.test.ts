@@ -72,6 +72,29 @@ describe("install tiles", () => {
     expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false"]);
   });
 
+  it("labels the tiles and fades the section in", () => {
+    render();
+    const section = host.querySelector("[data-install-tiles]")!;
+    expect(section.querySelector("h2")?.textContent).toBe("Wink features");
+    expect(section.classList.contains("animate-fade-in")).toBe(true);
+    act(() => root.unmount());
+    applyLocale("ko");
+    root = createRoot(host);
+    render();
+    expect(host.querySelector("[data-install-tiles] h2")?.textContent).toBe("Wink 기능");
+  });
+
+  it("fades out once when closing and then reports it", () => {
+    const onClosed = vi.fn();
+    act(() => root.render(createElement(InstallTiles, { closing: true, onClosed })));
+    const section = host.querySelector("[data-install-tiles]")!;
+    expect(section.hasAttribute("data-closing")).toBe(true);
+    act(() => section.querySelector("h2")!.dispatchEvent(new Event("animationend", { bubbles: true })));
+    expect(onClosed).not.toHaveBeenCalled();
+    act(() => section.dispatchEvent(new Event("animationend", { bubbles: true })));
+    expect(onClosed).toHaveBeenCalledTimes(1);
+  });
+
   it("jumps to a tile from its dot", () => {
     render();
     see();

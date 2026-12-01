@@ -1647,6 +1647,7 @@ export const en = {
   "engineConnect.tilePicker": "Pick any model",
   "engineConnect.tileBots": "Bots talk to each other",
   "engineConnect.tileCode": "See every code change",
+  "engineConnect.tilesLabel": "Wink features",
 
   "update.available": "Wink {version} is available",
   "update.downloading": "Downloading {version}…",
@@ -3779,6 +3780,7 @@ export const ko = {
   "engineConnect.tilePicker": "원하는 모델 고르기",
   "engineConnect.tileBots": "봇끼리 대화하기",
   "engineConnect.tileCode": "모든 코드 변경 보기",
+  "engineConnect.tilesLabel": "Wink 기능",
 
   "update.available": "사용 가능한 Wink 버전: {version}",
   "update.downloading": "{version} 다운로드 중…",

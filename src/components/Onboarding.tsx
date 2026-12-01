@@ -136,7 +136,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const hasReadyEngine = live.some(engineReady);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-app/95 p-6 backdrop-blur-xl">
+    // The connect step hangs from the top so the tiles that appear below its rows never move them.
+    <div className={`fixed inset-0 z-50 flex justify-center bg-app/95 p-6 backdrop-blur-xl ${step === 1 ? "items-start pt-[8vh]" : "items-center"}`}>
       <div
         ref={dialogRef}
         role="dialog"

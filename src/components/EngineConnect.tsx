@@ -13,6 +13,7 @@ import { Fold } from "./Fold";
 import { trackOnboard } from "@/lib/usage-stats";
 import { lazyView } from "@/lib/stale-build";
 import { LazyView } from "./LazyView";
+import { reducedMotion } from "@/lib/phone-swipe";
 
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
 const ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
@@ -31,6 +32,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const commandsId = useId();
   const commandList = useRef<HTMLDivElement>(null);
   const [commands, setCommands] = useState(!canInstall);
+  const [tilesUp, setTilesUp] = useState(false);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
@@ -117,10 +119,13 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     </div>;
   };
 
+  const installingNow = tiles && engines.some(installing);
+  // Once shown, the tiles stay until their fade-out ends; with reduced motion there is no fade, so they go at once.
+  const tilesShown = installingNow || (tilesUp && !reducedMotion());
+
   return <div data-engine-connect-panel className="flex min-h-0 flex-col">
     <div className="-m-1 flex min-h-0 flex-col overflow-y-auto p-1 [scrollbar-width:thin]">
       <div className="flex flex-col gap-2">{primary.map((instance) => row(instance, instance.driverKind === "claudeAgent"))}</div>
-      {tiles && engines.some(installing) && <LazyView><InstallTiles /></LazyView>}
       <h2 className="my-5 flex items-center gap-3 text-[12px] text-ink-secondary before:h-px before:flex-1 before:bg-hairline/50 after:h-px after:flex-1 after:bg-hairline/50">{t("engineConnect.others")}</h2>
       <div className="flex flex-col gap-2">{others.map((instance) => row(instance))}</div>
       {missing.length > 0 && <Fold open={commands} onOpened={() => revealOnOpen(commandList.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
@@ -128,6 +133,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
           {missing.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={instance} intent="cloud" />)}
         </div>
       </Fold>}
+      {tilesShown && <LazyView><InstallTiles closing={!installingNow} onShown={() => setTilesUp(true)} onClosed={() => setTilesUp(false)} /></LazyView>}
     </div>
     {missing.length > 0 && <div className="mt-4 flex shrink-0 flex-wrap items-center justify-center gap-1">
       <button type="button" aria-expanded={commands} aria-controls={commandsId} onClick={() => setCommands((current) => !current)}

@@ -677,6 +677,7 @@ describe("first engine connection", () => {
 describe("install tiles", () => {
   const tiles = () => host.querySelector("[data-install-tiles]");
   const loaded = () => act(async () => { await vi.dynamicImportSettled(); });
+  const fadeOut = () => act(() => { tiles()?.dispatchEvent(new Event("animationend", { bubbles: true })); });
 
   it("shows the tiles on first run while Claude installs and drops them once it is installed", async () => {
     await connect();
@@ -687,6 +688,31 @@ describe("install tiles", () => {
     instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
     await advance(5000);
     expect(host.textContent).toContain("ClaudeSign In");
+    await fadeOut();
+    expect(tiles()).toBeNull();
+  });
+
+  it("fades the tiles out instead of cutting them", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    await advance(5000);
+    expect(tiles()?.hasAttribute("data-closing")).toBe(true);
+    await fadeOut();
+    expect(tiles()).toBeNull();
+  });
+
+  it("drops the tiles at once when the user prefers reduced motion", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+    );
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    expect(tiles()).not.toBeNull();
+    instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    await advance(5000);
     expect(tiles()).toBeNull();
   });
 
@@ -697,17 +723,32 @@ describe("install tiles", () => {
     expect(tiles()).not.toBeNull();
     await advance(600000);
     expect(host.textContent).toContain("Didn't finish?");
+    await fadeOut();
     expect(tiles()).toBeNull();
   });
 
-  it("shows no tiles when the install window fails to open", async () => {
+  it("drops the tiles when the install window fails to open", async () => {
     window.ogb!.openEngineInstall = vi.fn(async () => { throw new Error("No handler registered"); });
     vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
     await connect();
     await click("ClaudeInstall");
     await loaded();
     expect(host.textContent).toContain("Didn't finish?");
+    await fadeOut();
     expect(tiles()).toBeNull();
+  });
+
+  it("keeps the engine rows above the tiles, so installing one from the others list moves nothing it sits on", async () => {
+    await connect();
+    await press(host.querySelector('[data-engine-connect="codex"]')!);
+    await loaded();
+    const section = tiles()!;
+    expect(section).not.toBeNull();
+    const follows = (node: Element) => Boolean(node.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const rows = [...host.querySelectorAll("[data-engine-connect]")];
+    expect(rows).toHaveLength(5);
+    expect(rows.every(follows)).toBe(true);
+    expect(follows(host.querySelector("[data-engine-connect-commands]") ?? rows[4])).toBe(true);
   });
 
   it("never shows the tiles on the no-engines screen", async () => {
