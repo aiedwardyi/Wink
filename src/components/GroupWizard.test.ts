@@ -512,6 +512,30 @@ describe("GroupWizard members", () => {
     }
   });
 
+  it("adds a typed bot that was never confirmed when Create is pressed", async () => {
+    apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "Mira" } });
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => pickRow(host, "Ada").click());
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "Mira");
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => button(host, "Create").click());
+      await flush();
+      expect(apiCalls.map((call) => call.path)).toEqual(["/api/bots"]);
+      expect(JSON.parse(String(apiCalls[0]!.init?.body))).toEqual({
+        name: "Mira",
+        modelSelection: { instanceId: "codex-1", model: "codex-1-model" },
+      });
+      expect(findCreate()).toMatchObject({ memberIds: ["b1", "nb1"] });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("adds two inline bots on suggested engines and counts them", async () => {
     apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "New bot" } });
     const { host, root } = await renderWizard();
