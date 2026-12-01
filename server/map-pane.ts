@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
-import { latestMapFile, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
+import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
 import type { Store } from "./store.ts";
 import { DATA_DIR } from "./config.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
@@ -233,8 +233,20 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "raw") {
       // A file tab reads after Code's stream has closed, so it looks past the open readers.
       const owner = known.get(botId)?.get(sessionId);
+      const sha = url.searchParams.get("sha");
       try {
         if (!owner) throw new Error("no worker");
+        if (sha !== null) {
+          const inside = relative(owner.root, resolve(owner.root, path));
+          if (!owner.base || !/^[0-9a-f]{7,40}$/i.test(sha) || !path || inside.startsWith("..") || isAbsolute(inside)) throw new Error("not served");
+          const blob = await mapCommitBlob(owner.root, sha, inside.replaceAll("\\", "/"));
+          const media = mediaType(path);
+          res.writeHead(200, {
+            "content-type": media === "application/pdf" || media?.startsWith("image/") ? media : "text/plain; charset=utf-8",
+            "content-length": blob.length, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
+          });
+          return void res.end(blob);
+        }
         const root = await realpath(owner.root);
         const real = await realpath(resolve(root, path));
         const inside = relative(root, real);

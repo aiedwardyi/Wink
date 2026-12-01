@@ -639,3 +639,21 @@ it("reads one commit's files and diff, and serves a worker's own file to a file 
   for (const path of ["../outside.ts", ".git/config", "missing.ts"]) expect((await fetch(`${map.url}/raw?worker=pane-a&path=${encodeURIComponent(path)}`)).status).toBe(404);
   expect((await fetch(`${map.url}/raw?worker=pane-z&path=file.ts`)).status).toBe(404);
 });
+
+it("serves a file as it was in the picked commit, even one gone from disk since", async () => {
+  const { root, git, base } = repo();
+  writeFileSync(join(root, "notes.md"), "one\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "one");
+  const sha = git("rev-parse", "HEAD");
+  writeFileSync(join(root, "notes.md"), "two\n");
+  git("rm", "-q", "file.ts");
+  const map = await open([{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }]);
+  await map.until(data => data.workers.length > 0);
+  const raw = (path: string, at = sha) => fetch(`${map.url}/raw?worker=pane-a&path=${encodeURIComponent(path)}&sha=${at}`);
+  expect(await raw("notes.md").then(res => res.text())).toBe("one\n");
+  expect(await raw("file.ts").then(res => res.text())).toBe("const before = 1;\n");
+  expect(await fetch(`${map.url}/raw?worker=pane-a&path=notes.md`).then(res => res.text())).toBe("two\n");
+  for (const [path, at] of [["missing.md", sha], ["notes.md", "--output=x"], ["../outside.ts", sha]]) expect((await raw(path, at)).status).toBe(404);
+  map.close();
+});

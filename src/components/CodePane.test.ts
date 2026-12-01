@@ -134,6 +134,13 @@ it("keeps the All files tree when Code comes back, reading it again only once th
   expect(asked().filter(url => url.includes("/repo?"))).toHaveLength(reads + 1);
 });
 
+it("opens a file from a picked commit at that commit", async () => {
+  await show();
+  await click(named(".code-commit", "Add the code view" + "abc1234 · 2m ago"));
+  await click(host.querySelector<HTMLElement>('.code-stream-file[data-path="src/a.ts"] [aria-label="Open the whole file"]'));
+  expect(paneTabs("t1")).toContainEqual(expect.objectContaining({ path: "src/a.ts", src: "/api/bots/bot/map/raw?worker=a&path=src%2Fa.ts&sha=abc1234def" }));
+});
+
 it("labels a deleted file, with nothing to open", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);

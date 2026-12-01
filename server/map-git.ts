@@ -263,6 +263,15 @@ export async function mapCommitFiles(cwd: string, sha: string): Promise<MapFile[
   });
 }
 
+export async function mapCommitBlob(cwd: string, sha: string, path: string): Promise<Buffer> {
+  return new Promise((done, fail) => {
+    execFile("git", ["-C", cwd, ...NO_COMMANDS, "cat-file", "blob", `${sha}:${path}`], {
+      windowsHide: true, timeout: 5_000, maxBuffer: LIST_LIMIT, encoding: "buffer",
+      env: scrubbedEnv({ ...process.env, GIT_OPTIONAL_LOCKS: "0" }),
+    }, (error, stdout) => error ? fail(error) : done(stdout));
+  });
+}
+
 export async function mapCommitDiff(cwd: string, sha: string, path: string): Promise<MapDiff> {
   const patch = await mapGit(cwd, ["diff-tree", "-p", "--root", "--no-commit-id", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", sha, "--", path]);
   return mapDiffLines(patch.split("\ndiff --git ", 1)[0]);

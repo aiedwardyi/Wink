@@ -213,8 +213,8 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     pinned.current = true;
     if (phone) setFiles(false);
   };
-  const tap = (path: string) => {
-    const src = `${base}/raw?${new URLSearchParams({ worker: helper.id, path })}`;
+  const tap = (path: string, at?: string | null) => {
+    const src = `${base}/raw?${new URLSearchParams({ worker: helper.id, path, ...at && { sha: at } })}`;
     const open = fileOpen(path);
     if (open !== "download" && open !== "page") return openFile({ threadId, path, src });
     void readsAsText(src).then(text => openFile({ threadId, path, src, text }));
@@ -233,7 +233,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
       <div className="code-body">
         {!(phone && files) && (
           <div ref={stream} className="code-stream" onScroll={follow}>
-            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={tap} />}
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={path => tap(path, sha)} />}
           </div>
         )}
         {files && (
