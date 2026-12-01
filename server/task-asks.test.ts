@@ -357,7 +357,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
     ];
     expect(listed(asksBlock(asks, NOW, true))).toEqual([
       "- A3 open needs verdict 11-08: ask number 3",
-      "- A1 building: ask number 1",
+      "- A1 building: ask number 1 (PR #7)",
       "- A2 waiting-for-user 11-12: ask number 2 (PR #8)",
       "- A4 open question: ask number 4",
     ]);
@@ -375,7 +375,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
     });
 
     it("lists a single ask", () => {
-      expect(asksNudge([ask(1, { ref: "PR #9" })], NOW, "status?")).toBe("[Wink asks list - 1 open. Build any summary or status from this list.]\n- A1 open: ask number 1");
+      expect(asksNudge([ask(1, { ref: "PR #9" })], NOW, "status?")).toBe("[Wink asks list - 1 open. Build any summary or status from this list.]\n- A1 open: ask number 1 (PR #9)");
     });
 
     it("parks an ask with a required until date, saved as open so the user's screen shows it as before", () => {
@@ -488,7 +488,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
       const before = [ask(1), ask(2)];
       expect(asksBlock(before, NOW)).toContain("- A1 open: ask number 1");
       const edited = saved(mergeTaskAsks({ asks: before }, [{ id: "A1", ask: "ask number one, reworded", status: "building", ref: "card X" }], NOW)).asks;
-      expect(asksBlock(edited, NOW + 1).split("\n")).toEqual(["[Wink asks list - 2 open.]", "- A1 building: ask number one, reworded", "- A2 open: ask number 2"]);
+      expect(asksBlock(edited, NOW + 1).split("\n")).toEqual(["[Wink asks list - 2 open.]", "- A1 building: ask number one, reworded (card X)", "- A2 open: ask number 2"]);
     });
 
     it("never merges asks whose key words differ, even when most words match", () => {

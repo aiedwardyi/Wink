@@ -8,6 +8,10 @@ export const PICKS_FILE = "decisions.md";
 export const PICKS_PROMPT_TOKENS = 300;
 /** Bytes the chat prompt's picks block may take; past it picks leave the block in code order and stay current on file. */
 export const PICKS_BUDGET_BYTES = 12_000;
+/** Bytes the shed picks' keys may add to the picks block, so a bot can look each one up. */
+export const PICK_KEYS_BUDGET_BYTES = 8_000;
+/** A tap this new sheds only after every older tap has. */
+const PICKS_FLOOR_MS = 3 * 24 * 60 * 60 * 1000;
 /** The open goals' own budget, so a goal never falls into the picks' "+N more". */
 export const GOALS_PROMPT_TOKENS = 400;
 /** Longest goal pin_goal takes; a longer spec belongs in a memory/ side file. */
@@ -655,13 +659,13 @@ function goalsBlock(entries: PickEntry[], max = GOALS_PROMPT_TOKENS): string {
 }
 
 /** The prompt's open goals, then its current picks, newest first, within `max` estimated tokens (every pick in full by default): whole lines while every other key still fits, then the pick alone, then its key. Empty when there are none. */
-export function picksBlock(text: string | null | undefined, max = Infinity): string {
+export function picksBlock(text: string | null | undefined, max = Infinity, now = Date.now()): string {
   const entries = text ? parseTimeline(text).entries : [];
   const goals = goalsBlock(entries);
   const live = entries.filter(isCurrentPick).reverse();
   if (!live.length) return goals;
   const head = goals ? `${goals}\n\n` : "";
-  if (max === Infinity) return `${head}${budgeted(live, PICKS_BUDGET_BYTES)}`;
+  if (max === Infinity) return `${head}${budgeted(live, PICKS_BUDGET_BYTES, now)}`;
   const fits = max * UNITS_PER_TOKEN;
   const key = (entry: PickEntry) => units(entry.key);
   const join = units("; ");
@@ -689,23 +693,34 @@ export function picksBlock(text: string | null | undefined, max = Infinity): str
   return `${head}${out}${keyIndex(listed, fits - used)}`;
 }
 
-// first out: a verified card tap (answering the card closed its ask), then other taps, then typed and rule picks
-const shedRank = (entry: PickEntry) => (entry.tapped ? (questionOf(entry) ? 0 : 1) : 2);
+// first out: older taps, a verified card tap (answering the card closed its ask) before others; then newer taps the same way; typed and rule picks last
+const shedRank = (entry: PickEntry, now: number) => (entry.tapped ? (now - entryTime(entry) < PICKS_FLOOR_MS ? 2 : 0) + (questionOf(entry) ? 0 : 1) : 4);
 
-/** Every pick in full while they fit `budget` bytes; past it picks leave in shedRank order, oldest first, and a line counts them on file. `live` is newest first. */
-function budgeted(live: PickEntry[], budget: number): string {
+/** Every pick in full while they fit `budget` bytes; past it picks leave in shedRank order, oldest first, and the on-file line lists their keys. `live` is newest first. */
+function budgeted(live: PickEntry[], budget: number, now: number): string {
   const lines = live.map(pickLine);
   const size = (text: string) => Buffer.byteLength(text, "utf8");
   let total = lines.reduce((sum, line) => sum + 1 + size(line), size(HEADER));
   if (total <= budget) return [HEADER, ...lines].join("\n");
-  const shed = new Set<number>();
-  const order = live.map((_, index) => index).sort((a, b) => shedRank(live[a]!) - shedRank(live[b]!) || b - a);
+  const shed: number[] = [];
+  const order = live.map((_, index) => index).sort((a, b) => shedRank(live[a]!, now) - shedRank(live[b]!, now) || b - a);
   for (const index of order) {
-    if (total + size(`\n${ON_FILE(shed.size)}\n${UNSURE}`) <= budget) break;
-    shed.add(index);
+    if (total + size(`\n${ON_FILE(shed.length)}\n${UNSURE}`) <= budget) break;
+    shed.push(index);
     total -= 1 + size(lines[index]!);
   }
-  return [HEADER, ...lines.filter((_, index) => !shed.has(index)), ON_FILE(shed.size), UNSURE].join("\n");
+  const keys = shed.sort((a, b) => a - b).map((index) => live[index]!.key);
+  const lead = KEYS_LEAD.trimStart();
+  let cut = 0;
+  const more = () => (cut ? ` (+${cut} more)` : "");
+  let used = keys.reduce((sum, key, index) => sum + size(key) + (index ? 2 : 0), size(`\n${lead}`));
+  // past PICK_KEYS_BUDGET_BYTES the oldest keys give way to a count
+  while (cut < keys.length && used + size(more()) > PICK_KEYS_BUDGET_BYTES) {
+    const left = keys.length - cut++;
+    used -= size(keys[left - 1]!) + (left > 1 ? 2 : 0);
+  }
+  const gone = new Set(shed);
+  return [HEADER, ...lines.filter((_, index) => !gone.has(index)), ON_FILE(shed.length), `${lead}${keys.slice(0, keys.length - cut).join("; ")}${more()}`, UNSURE].join("\n");
 }
 
 /** The file with replaced entries blanked, so recall never finds an old pick and line numbers still match. */
