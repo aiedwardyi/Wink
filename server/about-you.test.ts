@@ -149,12 +149,45 @@ describe("About You dates", () => {
 });
 
 describe("About You dedupe", () => {
-  it("adds nothing twice, across pastes, sources, case and punctuation", () => {
+  it("adds nothing twice from one source, across pastes, case and punctuation", () => {
     addToAboutYou(paste, "2026-11-16");
+    expect(addToAboutYou(paste, "2026-11-17")).toMatchObject({ added: 0, duplicates: 4 });
     const again = addToAboutYou(`${paste}\n- speaks korean and english!!\n- Speaks Korean and English.\n- Plays tennis on Sundays.`.replace("ChatGPT", "Claude"), "2026-11-17");
-    expect(again).toMatchObject({ source: "Claude", found: 7, added: 1, duplicates: 6 });
-    expect(readFileSync(file, "utf8").split("\n").filter(Boolean)).toHaveLength(5);
-    expect(aboutYouSources().map((group) => [group.source, group.facts.length])).toEqual([["ChatGPT", 4], ["Claude", 1]]);
+    expect(again).toMatchObject({ source: "Claude", found: 7, added: 5, duplicates: 2 });
+    expect(readFileSync(file, "utf8").split("\n").filter(Boolean)).toHaveLength(9);
+    expect(aboutYouSources().map((group) => [group.source, group.facts.length])).toEqual([["ChatGPT", 4], ["Claude", 5]]);
+    expect(aboutYouFacts().split("\n")).toHaveLength(5);
+  });
+
+  it("keeps a fact two sources gave until the last of them is removed", () => {
+    addToAboutYou("- I live in Seoul\nSource: Claude", "2026-12-01");
+    addToAboutYou("- i live in seoul!\n- I cycle to work\nSource: ChatGPT", "2026-12-02");
+    expect(aboutYouSources()).toEqual([
+      { source: "Claude", facts: ["I live in Seoul"], date: "2026-12-01" },
+      { source: "ChatGPT", facts: ["I live in Seoul", "I cycle to work"], date: "2026-12-02" },
+    ]);
+    expect(aboutYouPrompt().match(/I live in Seoul/gi)).toHaveLength(1);
+    removeAboutYouSource("Claude");
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["I live in Seoul", "I cycle to work"], date: "2026-12-02" }]);
+    expect(aboutYouFacts()).toBe("- I live in Seoul (noted 2026-12-02)\n- I cycle to work (noted 2026-12-02)");
+    removeAboutYouSource("ChatGPT");
+    expect(aboutYouFacts()).toBe("");
+  });
+
+  it("keeps a hand-added fact when a source that also gave it is removed", () => {
+    mkdirSync(join(DATA_DIR, "about-you"), { recursive: true });
+    writeFileSync(file, "- I live in Seoul\n");
+    expect(addToAboutYou("- I live in Seoul\n- I cycle to work\nSource: ChatGPT", "2026-12-02")).toMatchObject({ added: 2 });
+    expect(aboutYouFacts()).toBe("- I live in Seoul\n- I cycle to work (noted 2026-12-02)");
+    removeAboutYouSource("ChatGPT");
+    expect(aboutYouSources()).toEqual([{ source: "", facts: ["I live in Seoul"] }]);
+  });
+
+  it("an Only this bot import lists a fact two sources gave once", () => {
+    const bot = new Store(() => ({ instanceId: "claude", model: "m" })).createBot();
+    addToBotMemory(bot.id, "- I live in Seoul\nSource: Claude", "2026-12-01");
+    expect(addToBotMemory(bot.id, "- I live in Seoul\nSource: ChatGPT", "2026-12-02")).toMatchObject({ added: 1 });
+    expect(aboutYouPrompt(bot.id).match(/I live in Seoul/g)).toHaveLength(1);
   });
 });
 
