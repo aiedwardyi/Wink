@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,7 @@ const SCOPE = { pane: "pane-1", bot: "bot-1", teacher: "chief-1" };
 const ODD_URL = "https://news.example/story?a=1&b=%20x!y&c=100%";
 const PAGE = "status: ok\n\nThe tide turns. 조수 ✓\n";
 const WIDE_URL = "https://ko.example/위키/대한민국?q=값&n=café";
+const JOB = "e".repeat(64);
 
 function run(file, args, env, options = {}) {
   return new Promise((resolve) => {
@@ -34,7 +35,7 @@ describe.runIf(process.platform === "win32")("orbit-web", () => {
     bin = await installOrbitMsg(path.join(dir, "orbit-bin"), "win32");
     server = createServer((req, res) => {
       hits.push({ url: new URL(req.url, "http://127.0.0.1"), headers: req.headers });
-      const ok = req.headers.authorization === `Bearer ${serverGrant(SECRET, SCOPE.pane, SCOPE.bot, SCOPE.teacher)}`;
+      const ok = [serverGrant(SECRET, SCOPE.pane, SCOPE.bot, SCOPE.teacher), JOB].some((grant) => req.headers.authorization === `Bearer ${grant}`);
       res.writeHead(ok ? 200 : 401, { "content-type": "text/plain; charset=utf-8" });
       res.end(ok ? PAGE : "orbit-web: unauthorized\n");
     });
@@ -85,6 +86,22 @@ describe.runIf(process.platform === "win32")("orbit-web", () => {
     const outside = env();
     delete outside.ORBIT_WEB_AUTH;
     expect(await launchers[name](["read", "https://news.example/"], outside)).toMatchObject({ code: 1, stderr: expect.stringContaining("not inside a Wink terminal pane") });
+  }, 30_000);
+
+  it("powershell outside a pane reads with Wink's boot job file and leaves the session as it was", async () => {
+    hits.length = 0;
+    const home = path.join(dir, "home");
+    mkdirSync(path.join(home, ".orbit"), { recursive: true });
+    writeFileSync(path.join(home, ".orbit", "web-job.json"), JSON.stringify({ url, token: JOB }));
+    const job = { ...env(), USERPROFILE: home, ORBIT_JOB: "scan" };
+    for (const name of ["ORBIT_URL", "ORBIT_WEB_AUTH", "ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER"]) delete job[name];
+    const after = "[Console]::Out.Write('|' + $env:ORBIT_WEB_AUTH + $env:ORBIT_URL + $env:ORBIT_PANE)";
+    const result = await run("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", `orbit-web read '${ODD_URL}'; ${after}`], job);
+    expect(result, result.stderr).toMatchObject({ code: 0, stdout: `${PAGE}|` });
+    expect(hits).toHaveLength(1);
+    expect(hits[0].url.searchParams.get("url")).toBe(ODD_URL);
+    expect(hits[0].headers).toMatchObject({ authorization: `Bearer ${JOB}`, "x-orbit-pane": "job-scan" });
+    expect(result.stdout + result.stderr).not.toContain(JOB);
   }, 30_000);
 });
 
