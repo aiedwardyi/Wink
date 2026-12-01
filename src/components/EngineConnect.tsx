@@ -15,10 +15,12 @@ import { trackOnboard } from "@/lib/usage-stats";
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
 const ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
 
-export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, footer }: {
+export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, handOff = false, footer }: {
   instances: InstanceInfo[];
   onRefresh: () => void | Promise<void>;
   recheckOnFocus?: boolean;
+  // Only a screen that stays up until the engine shows up can start the sign-in the install window then skips.
+  handOff?: boolean;
   // skip: set while no AI is ready; the main button waits and this opens Wink anyway.
   footer?: { back: () => void; open: () => void; label?: MessageKey; skip?: () => void };
 }) {
@@ -54,12 +56,12 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
     if (!canInstall || !command) { trackOnboard("commands"); setCommands(true); return; }
     trackOnboard("installing", instance.driverKind);
     begin(id);
-    const handOff = Boolean(instance.install?.login);
-    setSignInNext((current) => ({ ...current, [id]: handOff }));
+    const signIn = handOff && Boolean(instance.install?.login);
+    setSignInNext((current) => ({ ...current, [id]: signIn }));
     setOpened((current) => ({ ...current, [id]: false }));
     setBusy((current) => ({ ...current, [id]: true }));
     try {
-      const result = await openEngineInstallOrCopy(id, command, handOff);
+      const result = await openEngineInstallOrCopy(id, command, signIn);
       if (result === "copied") fail(id);
       if (result === "opened") {
         setOpened((current) => ({ ...current, [id]: true }));
@@ -99,7 +101,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, foo
     const help = featured && t(installed ? "chat.signInHelp" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
     const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
-      note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>} autoStart={signInNext[instance.instanceId]}
+      note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>} autoStart={signInNext[instance.instanceId] ? () => setSignInNext((current) => ({ ...current, [instance.instanceId]: false })) : undefined}
       onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
       // Launchers report spawn, not the window's end, so an open window never locks the button.
       : <button type="button" disabled={Boolean(ready || checking || busy[instance.instanceId])}

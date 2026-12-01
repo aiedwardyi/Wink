@@ -231,7 +231,8 @@ type SignInCapture = { url?: string; code?: string; inputGeneration?: number };
 // A phone or another PC's window cannot finish a sign-in whose browser opened on the PC, so it offers Sign In instead.
 const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
 
-export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void, autoStart = false) {
+// autoStart starts one sign-in and is called so its owner drops it: a later remount never starts another.
+export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void, autoStart?: () => void) {
   const [current, setCurrent] = useState(instance);
   const [waiting, setWaiting] = useState(joinable(instance));
   const [failed, setFailed] = useState<MessageKey | false>(instance.loginState === "failed" && loginFailure(instance));
@@ -350,12 +351,16 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     }
     finally { if (request === generation.current) setBusy(false); }
   };
-  useEffect(() => { if (autoStart && !accountReady(instance) && !joinable(instance)) void start(); }, [autoStart]);
+  useEffect(() => {
+    if (!autoStart) return;
+    autoStart();
+    if (!accountReady(instance) && !joinable(instance)) void start();
+  }, [Boolean(autoStart)]);
   const loading = !waiting && current.snapshot.authenticated === undefined && !current.snapshot.authChecked && !current.loginState;
   return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
 }
 
-export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note, autoStart }: { instance: InstanceInfo; onUpdated?: (instance: InstanceInfo) => void; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode; autoStart?: boolean }) {
+export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note, autoStart }: { instance: InstanceInfo; onUpdated?: (instance: InstanceInfo) => void; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode; autoStart?: () => void }) {
   const { t } = useI18n();
   const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated, autoStart);
   const connectedLine = <span className="text-[12px] text-ink-secondary">{t("connections.connected")}</span>;

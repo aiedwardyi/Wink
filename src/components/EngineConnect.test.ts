@@ -58,6 +58,12 @@ async function connect() {
   await click("Connect an AI");
 }
 
+// The install window's script, with each nested -EncodedCommand decoded too.
+const decodeScript = (script: string): string => {
+  const text = Buffer.from(script, "base64").toString("utf16le");
+  return [text, ...[...text.matchAll(/-EncodedCommand (\S+)/g)].map((match) => decodeScript(match[1]!))].join("\n");
+};
+
 const nameRow = (row: Element) => row.querySelector("svg")!.closest("div")!;
 
 async function advance(ms: number) {
@@ -373,19 +379,15 @@ describe("first engine connection", () => {
       (url === "/api/instances/claude/sign-in" && init?.method === "POST") || url === "/api/accounts/claude/sign-in" ? { url: "https://claude.com/cai/oauth/authorize?code=true", inputGeneration: 3 }
         : url.startsWith("/api/accounts/") ? {}
           : { instances: instances.map((row) => row.instanceId === "claude" && installed ? { ...row, snapshot: { state: "available", authenticated: false }, loginState: "pending" } : row) }));
-    const decode = (script: string): string => {
-      const text = Buffer.from(script, "base64").toString("utf16le");
-      return [text, ...[...text.matchAll(/-EncodedCommand (\S+)/g)].map((match) => decode(match[1]!))].join("\n");
-    };
-    const logins = () => scripts.map(decode).join("\n").split("claude auth login").length - 1
+    const logins = () => scripts.map(decodeScript).join("\n").split("claude auth login").length - 1
       + fetchMock.mock.calls.filter(([url, init]) => url === "/api/instances/claude/sign-in" && init?.method === "POST").length;
-    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances, handOff: true }));
     const row = () => host.querySelector('[data-engine-connect="claude"]')!;
     await press(row());
     expect(scripts).toHaveLength(1);
     installed = true;
     instances = instances.map((item) => item.instanceId === "claude" ? { ...item, snapshot: { state: "available", authenticated: false } } : item);
-    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances, handOff: true }));
     await advance(5000);
     for (const button of [...row().querySelectorAll("button")].filter((node) => node.textContent?.includes("Sign In"))) await act(async () => button.click());
     expect(logins()).toBe(1);
@@ -721,5 +723,115 @@ describe("first engine connection", () => {
     expect(host.querySelector('svg[aria-label="Wink"]')).not.toBeNull();
     await advance(600000);
     expect(refreshInstances).not.toHaveBeenCalled();
+  });
+});
+
+describe("one sign-in per install on each first-run screen", () => {
+  let scripts: string[];
+  let installed: boolean;
+  let login: InstanceInfo["loginState"];
+  const current = () => instances.map((row) => row.instanceId === "claude" && installed
+    ? { ...row, snapshot: { state: "available" as const, authenticated: false }, loginState: login } : row);
+  const posts = () => fetchMock.mock.calls.filter(([url, init]) => url === "/api/instances/claude/sign-in" && init?.method === "POST").length;
+  const logins = () => scripts.map(decodeScript).join("\n").split("claude auth login").length - 1 + posts();
+  const row = () => host.querySelector('[data-engine-connect="claude"]')!;
+  // The poll fires at 5 s and its probe lands after; one act would batch away what renders in between.
+  const poll = async () => {
+    await advance(5000);
+    await advance(1000);
+  };
+  const recheck = async () => {
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    await advance(1000);
+  };
+
+  beforeEach(() => {
+    scripts = [];
+    installed = false;
+    login = undefined;
+    const handlers = new Map<string, InstallHandler>();
+    const install = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login" };
+    registerEngineInstall({ handle: (channel, fn) => { handlers.set(channel, fn); } }, {
+      trusted: () => true, server: () => ({ port: 1 }), copy: vi.fn(), blank: vi.fn(async () => false),
+      fetch: async () => ({ ok: true, json: async () => install }),
+      open: (spec) => openInstallTerminal(spec, "win32", (_file, args) => {
+        scripts.push(args.at(-1)!);
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      }),
+    });
+    Object.assign(window.ogb!, { openEngineInstall: (id: string, installOnly?: true) => handlers.get("engine:install")!({}, id, installOnly) });
+    // Every shipped driver signs in through Wink.
+    instances = instances.map((row) => ({ ...row, install: { ...row.install!, ...row.instanceId === "claude" && { signInCommand: "claude auth login" },
+      login: { args: ["auth", "login"], deviceArgs: ["auth", "login", "--claudeai"] } } }));
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/instances/claude/sign-in") {
+        login = init?.method === "DELETE" ? "cancelled" : "pending";
+        return Response.json({ url: "https://claude.com/cai/oauth/authorize?code=true", inputGeneration: 3 });
+      }
+      if (url.startsWith("/api/accounts/")) return Response.json({});
+      if (url === "/api/bots?messages=0") return Response.json({ bots: [] });
+      // A fresh probe takes a moment, as a real CLI check does.
+      if (url.endsWith("?refresh=1")) await new Promise((resolve) => setTimeout(resolve, 300));
+      return Response.json({ instances: current() });
+    });
+  });
+
+  it("starts Wink's sign-in itself on the onboarding empty path", async () => {
+    await connect();
+    await press(row());
+    expect(logins()).toBe(0);
+    installed = true;
+    await poll();
+    expect(posts()).toBe(1);
+    expect(row().textContent).toContain("Cancel");
+    await advance(20000);
+    await recheck();
+    expect(logins()).toBe(1);
+  });
+
+  it("keeps the window's sign-in on the No-engines screen, which closes once an engine is installed", async () => {
+    await render(createElement(NoEngines));
+    await press(row());
+    expect(logins()).toBe(1);
+    installed = true;
+    instances = current();
+    await render(createElement("div"));
+    await advance(20000);
+    expect(logins()).toBe(1);
+  });
+
+  it("starts Wink's sign-in itself on the Continue path, across install polls", async () => {
+    instances = instances.map((row) => row.instanceId === "codex" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    await render();
+    await click("Continue");
+    await press(row());
+    expect(logins()).toBe(0);
+    await poll();
+    expect(row().textContent).toContain("Open Again");
+    installed = true;
+    await poll();
+    await recheck();
+    expect(posts()).toBe(1);
+    expect(logins()).toBe(1);
+    expect(row().textContent).toContain("Cancel");
+  });
+
+  it("never restarts the sign-in after Cancel when a recheck misses the CLI and the next finds it", async () => {
+    await connect();
+    await press(row());
+    installed = true;
+    await poll();
+    expect(posts()).toBe(1);
+    await click("Cancel", row());
+    installed = false;
+    await recheck();
+    expect(row().textContent).not.toContain("Cancel");
+    installed = true;
+    await recheck();
+    await advance(20000);
+    expect(logins()).toBe(1);
+    expect(row().textContent).toContain("Sign In");
   });
 });
