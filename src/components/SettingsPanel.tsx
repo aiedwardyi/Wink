@@ -33,7 +33,8 @@ import { BotProfileAvatarCard } from "./BotProfileAvatarCard";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { currentTask, MemoryDoneButton, MemoryEmpty, MemoryFile, MemoryGroup, SaveState, type MemorySaveStatus, type MemoryTopic } from "./MemoryGroups";
 import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, DetailsSwitch, FitTextarea, SwitchRow } from "./BotDetailsRows";
-import { KeepGoingMark, keepGoingMarkState } from "./KeepGoingMark";
+import { KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
+import { useBotModel } from "./BotModelLine";
 import { SegmentedRow } from "./Segmented";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { MemoryCleanRow } from "./MemoryCleanRow";
@@ -121,6 +122,9 @@ function KeepGoingCard({ bot }: { bot: Bot }) {
   const [error, setError] = useState<string | null>(null);
   const on = Boolean(bot.keepGoing);
   const paused = bot.keepGoing?.paused;
+  const keepGoingState = keepGoingMarkState(bot);
+  const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoingState);
+  const botModel = useBotModel(bot);
 
   const toggle = async () => {
     setSaving(true);
@@ -147,7 +151,13 @@ function KeepGoingCard({ bot }: { bot: Bot }) {
       <div className={DETAILS_ROW}>
         <div className="flex items-center justify-between gap-4">
           <div className="flex min-w-0 items-center gap-2">
-            <KeepGoingMark state={keepGoingMarkState(bot) ?? "off"} size={14} />
+            <KeepGoingMark
+              state={keepGoingState ?? "off"}
+              size={14}
+              accent={botModel?.accent}
+              burstKey={keepGoingIgnite.burstKey}
+              onBurstDone={keepGoingIgnite.clearBurst}
+            />
             <div className="truncate text-[14px] font-medium text-ink">{t("bot.keepGoing")}</div>
           </div>
           <DetailsSwitch on={on} label={t("bot.keepGoing")} disabled={saving} className="disabled:cursor-wait" onToggle={() => void toggle()} />

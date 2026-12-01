@@ -103,8 +103,8 @@ describe("catalogs", () => {
   it("names Agentic Mode in both locales and title cases settings labels", () => {
     expect.soft(en["bot.keepGoing"]).toBe("Agentic Mode");
     expect.soft(ko["bot.keepGoing"]).toBe("에이전트 모드");
-    expect.soft(en["bot.keepGoingHelp"]).toBe("On: keeps going alone for nights, days, even weeks.\nOff: answers and waits.");
-    expect.soft(ko["bot.keepGoingHelp"]).toBe("켜면 밤낮으로 며칠, 몇 주도 혼자 계속해요.\n끄면 답하고 기다려요.");
+    expect.soft(en["bot.keepGoingHelp"]).toBe("On: keeps working 24/7.\nOff: answers, then waits for you.");
+    expect.soft(ko["bot.keepGoingHelp"]).toBe("켜면 24시간 계속 일해요.\n끄면 답하고 기다려요.");
     expect.soft(en["chat.keepGoingPaused"]).toBe("Agentic Mode paused: two tries made no progress");
     expect.soft(en["bot.keepGoingOnMark"]).toBe("Agentic Mode on");
     expect.soft(en["bot.keepGoingPausedMark"]).toBe("Agentic Mode paused");

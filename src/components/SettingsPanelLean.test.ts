@@ -440,8 +440,8 @@ describe("SettingsPanel Agentic Mode card", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const words = {
-    en: { title: "Agentic Mode", help: "On: keeps going alone for nights, days, even weeks.\nOff: answers and waits.", paused: "Paused: two tries made no progress", avatar: "Avatar" },
-    ko: { title: "에이전트 모드", help: "켜면 밤낮으로 며칠, 몇 주도 혼자 계속해요.\n끄면 답하고 기다려요.", paused: "일시 중지됨: 두 번 시도에 진전 없음", avatar: "아바타" },
+    en: { title: "Agentic Mode", help: "On: keeps working 24/7.\nOff: answers, then waits for you.", paused: "Paused: two tries made no progress", avatar: "Avatar" },
+    ko: { title: "에이전트 모드", help: "켜면 24시간 계속 일해요.\n끄면 답하고 기다려요.", paused: "일시 중지됨: 두 번 시도에 진전 없음", avatar: "아바타" },
   };
   const states = [
     { name: "off", keepGoing: null, checked: "false" },
@@ -481,9 +481,8 @@ describe("SettingsPanel Agentic Mode card", () => {
         expect(head.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe(state.checked);
         const mark = head.querySelector("svg")!;
         expect(head.firstElementChild?.firstElementChild).toBe(mark);
-        if (state.name === "paused") expect(mark.querySelector("circle")?.getAttribute("fill")).toBe("none");
-        else expect(mark.querySelector("circle[mask]")?.getAttribute("fill")).toBe("currentColor");
-        expect(mark.getAttribute("class")).toContain(state.name === "off" ? "text-ink-secondary" : "text-accent-text");
+        expect(mark.getAttribute("data-kgm-state")).toBe(state.name);
+        expect(mark.querySelector("path[mask]") !== null).toBe(state.name !== "paused");
         expect(line.textContent).toBe(state.name === "paused" ? text.paused : text.help);
         expect(host.querySelectorAll(`[role="switch"][aria-label="${text.title}"]`)).toHaveLength(1);
       });

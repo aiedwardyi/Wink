@@ -381,11 +381,11 @@ function BotListItem({
             role="img"
             aria-label={keepGoingLabel}
             className={cn(
-              "pointer-events-none absolute bottom-0 right-0 rounded-full",
+              "pointer-events-none absolute bottom-0 right-0 rounded-[3px]",
               selected ? "bg-raised ring-2 ring-raised" : "bg-panel ring-2 ring-panel",
             )}
           >
-            <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} />
+            <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} accent={model?.accent} surface="sidebar" />
           </span>
         )}
         {terminalAttention && terminalCopy ? (
