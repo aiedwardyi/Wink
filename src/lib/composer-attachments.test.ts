@@ -14,6 +14,7 @@ import {
   intakeFiles,
   isAttachment,
   isImageFile,
+  movePasteAnchors,
   pasteAttachment,
   pasteImageAttachment,
   sentAttachments,
@@ -165,6 +166,17 @@ describe("splitAttachedImages", () => {
     const { display, images } = splitAttachedImages(composeMessage("", [pasteAttachment(inner)]));
     expect(display).toBe(inner);
     expect(images).toEqual([]);
+  });
+});
+
+describe("movePasteAnchors", () => {
+  const chip = (at?: number) => ({ ...pasteAttachment("x".repeat(900)), id: "p", at });
+  it("follows typing before the paste and ignores typing after it", () => {
+    const items = [chip(8)];
+    expect(movePasteAnchors(items, "Before: . After", "Hi Before: . After")[0]).toMatchObject({ at: 11 });
+    expect(movePasteAnchors(items, "Before: . After", "Before: . After!")).toBe(items);
+    expect(movePasteAnchors(items, "Before: . After", "Before:. After")[0]).toMatchObject({ at: 7 });
+    expect(movePasteAnchors([chip()], "a", "ba")).toEqual([chip()]);
   });
 });
 

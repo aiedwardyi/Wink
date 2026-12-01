@@ -39,6 +39,7 @@ import {
   intakeFiles,
   isImageFile,
   isLongPaste,
+  movePasteAnchors,
   pasteAttachment,
   rereadEmptyImages,
   roomCopyPath,
@@ -323,12 +324,21 @@ export function Composer({
     !group && bot ? `bot:${bot.id}` : undefined,
   );
   const failedSends = useFailedComposerSends(draftId);
+  const textRef = useRef(text);
+  textRef.current = text;
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
+      const before = textRef.current;
+      textRef.current = next;
       setText(next);
+      // only a moved anchor rewrites the stored chips, never every keystroke
+      const moved = movePasteAnchors(attachmentsRef.current, before, next);
+      if (moved === attachmentsRef.current) return;
+      attachmentsRef.current = moved;
+      setAttachments(moved);
     },
-    [draftId, setText],
+    [draftId, setText, setAttachments],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -459,25 +469,34 @@ export function Composer({
   const displayPasteInChatBox = useCallback(
     /** Moves one pasted attachment into the editable draft and restores focus. */
     function displayPasteInChatBox(attachment: PasteAttachment) {
-      const nextText = appendPastedText(text, attachment.text);
+      const at = attachment.at !== undefined && attachment.at < text.length ? attachment.at : undefined;
+      const nextText = at === undefined ? appendPastedText(text, attachment.text) : `${text.slice(0, at)}${attachment.text}${text.slice(at)}`;
+      const caretAt = at === undefined ? nextText.length : at + attachment.text.length;
       const index = attachments.findIndex((a) => a.id === attachment.id);
       pasteUndo.current = {
         text,
         shown: nextText,
         restore: (prev) => [...prev.slice(0, index), attachment, ...prev.slice(index)],
       };
-      editText(nextText);
-      editAttachments((prev) => prev.filter((a) => a.id !== attachment.id));
-      setCaret(nextText.length);
+      markDraftEdited(draftId);
+      textRef.current = nextText;
+      setText(nextText);
+      // a paste anchored at the same spot but listed later stays after this one
+      setAttachments((prev) => prev.flatMap((a, i) => {
+        if (a.id === attachment.id) return [];
+        if (at === undefined || a.kind !== "paste" || a.at === undefined || a.at < at || (a.at === at && i < index)) return [a];
+        return [{ ...a, at: a.at + attachment.text.length }];
+      }));
+      setCaret(caretAt);
       setDismissedAt(null);
       requestAnimationFrame(() => {
         const input = inputRef.current;
         if (!input) return;
         input.focus();
-        input.setSelectionRange(nextText.length, nextText.length);
+        input.setSelectionRange(caretAt, caretAt);
       });
     },
-    [text, attachments, editText, editAttachments],
+    [text, attachments, draftId, setText, setAttachments],
   );
   const undoPasteDisplay = () => {
     const undo = pasteUndo.current;
@@ -1415,6 +1434,7 @@ export function Composer({
             const end = e.currentTarget.selectionEnd;
             const nextText = start === end ? text : `${text.slice(0, start)}${text.slice(end)}`;
             const added = pasteAttachment(pasted);
+            if (text.slice(end).trim()) added.at = start;
             pasteUndo.current = { text, shown: nextText, restore: (prev) => prev.filter((a) => a.id !== added.id) };
             if (start !== end) {
               editText(nextText);

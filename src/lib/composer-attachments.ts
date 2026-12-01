@@ -12,6 +12,8 @@ export type PasteAttachment = {
   text: string;
   size: number;
   lines: number;
+  /** Where in the typed text it was pasted; unset means after the text. */
+  at?: number;
 };
 
 export type FileAttachment = {
@@ -108,7 +110,8 @@ export function isAttachment(value: unknown): value is Attachment {
       typeof attachment.text === "string" &&
       typeof attachment.lines === "number" &&
       Number.isInteger(attachment.lines) &&
-      attachment.lines >= 1
+      attachment.lines >= 1 &&
+      (attachment.at === undefined || (typeof attachment.at === "number" && Number.isInteger(attachment.at) && attachment.at >= 0))
     );
   }
   if (attachment.kind === "file") {
@@ -308,6 +311,25 @@ export function appendPastedText(text: string, pasted: string): string {
   return `${text}${text.endsWith("\n") ? "" : "\n\n"}${pasted}`;
 }
 
+/** Keeps each anchored paste beside the typed text around it when the box text changes. */
+export function movePasteAnchors(attachments: Attachment[], before: string, after: string): Attachment[] {
+  if (before === after) return attachments;
+  const limit = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < limit && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < limit - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  let moved = false;
+  const next = attachments.map((a) => {
+    if (a.kind !== "paste" || a.at === undefined || a.at <= start) return a;
+    const at = a.at >= before.length - end ? a.at + after.length - before.length : after.length - end;
+    if (at === a.at) return a;
+    moved = true;
+    return { ...a, at };
+  });
+  return moved ? next : attachments;
+}
+
 export const INLINE_DROP_LIMIT = 512 * 1024;
 
 export type DroppedFile = Pick<File, "name" | "size" | "type" | "text">;
@@ -381,12 +403,15 @@ export function formatSize(bytes: number): string {
  * carry fences of their own, and nesting them loses the boundary. A file
  * needs only its path: every driver here is an agent that can open it. */
 export function composeMessage(text: string, attachments: Attachment[]): string {
-  const parts = [text.trim()];
+  const parts = [""];
+  const anchored: { at: number; index: number; block: string }[] = [];
   attachments.forEach((a, i) => {
     if (a.kind === "paste") {
       const encoded = /<(?:\/?pasted-text|attached-image|attached-file)/i.test(a.text);
       const pasted = encoded ? a.text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") : a.text;
-      parts.push(`<pasted-text index="${i + 1}"${encoded ? ' encoding="xml"' : ""}>\n${pasted}\n</pasted-text>`);
+      const block = `<pasted-text index="${i + 1}"${encoded ? ' encoding="xml"' : ""}>\n${pasted}\n</pasted-text>`;
+      if (a.at !== undefined && a.at < text.length) anchored.push({ at: a.at, index: i, block });
+      else parts.push(block);
     } else if (a.kind === "image") {
       parts.push(`<attached-image path="${escapeAttribute(a.path)}" />`);
     } else if (a.kind === "file") {
@@ -397,6 +422,9 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
       parts.push(`<attached-file path="${escapeAttribute(a.path)}" name="${escapeAttribute(a.name)}" size="${a.size}"${type}${preview}${copy} />`);
     }
   });
+  // the latest offset goes in first, so the earlier offsets still point at the same text
+  anchored.sort((x, y) => y.at - x.at || y.index - x.index);
+  parts[0] = anchored.reduce((body, { at, block }) => `${body.slice(0, at).trimEnd()}\n\n${block}\n\n${body.slice(at).trimStart()}`, text).trim();
   return parts.filter(Boolean).join("\n\n");
 }
 
