@@ -250,6 +250,7 @@ beforeAll(async () => {
   boxStub = createServer(async (req, res) => {
     if (req.url?.startsWith("/v1beta/models")) {
       const refused = req.headers["x-goog-api-key"] === "hello";
+      if (req.headers["x-goog-api-key"] === "outage") { res.writeHead(503); return res.end(); }
       res.writeHead(refused ? 400 : 200, { "content-type": "application/json" });
       return res.end(JSON.stringify(refused ? { error: { status: "INVALID_ARGUMENT", message: "API key not valid." } } : { models: [] }));
     }
@@ -4544,6 +4545,7 @@ describe("harness HTTP API", () => {
       expect((await api("PUT", "/api/config", { gemini: { apiKey: "gemini-secret" } })).status).toBe(200);
       const put = await api("PUT", "/api/config", { gemini: { apiKey: "hello" } });
       expect(put).toEqual({ status: 400, body: { error: "credential-rejected" } });
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "outage" } })).status).toBe(400);
       expect(JSON.parse(readFileSync(join(home, ".orbit", "config.json"), "utf8")).gemini.apiKey).toBe("gemini-secret");
     } finally {
       await api("PUT", "/api/config", { gemini: { apiKey: "" } });

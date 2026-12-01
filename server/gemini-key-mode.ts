@@ -35,13 +35,13 @@ export function isGeminiKeyRefusal(text: string): boolean {
 
 const GEMINI_API = process.env.OMB_GEMINI_API || "https://generativelanguage.googleapis.com";
 
-/** False only when Google refuses the key, so a pasted typo never replaces a working one; an outage leaves the save to go ahead. */
+/** True only when Google answers the key, so neither a typo nor an outage replaces a working one. */
 export async function geminiKeyAccepted(key: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
   try {
     const res = await fetchImpl(`${GEMINI_API}/v1beta/models?pageSize=1`, { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(20_000) });
-    return ![400, 401, 403].includes(res.status);
+    return res.ok;
   } catch {
-    return true;
+    return false;
   }
 }
 

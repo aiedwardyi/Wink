@@ -700,13 +700,13 @@ describe("Gemini chat auth", () => {
     expect(keyed.config).toMatchObject({ auth: "key" });
   });
 
-  it("refuses a Gemini key only when Google says no, never on an outage", async () => {
+  it("accepts a Gemini key only once Google answers it", async () => {
     const answer = (status: number) => async () => new Response("{}", { status });
     expect(await geminiKeyAccepted("hello", answer(400))).toBe(false);
     expect(await geminiKeyAccepted("hello", answer(403))).toBe(false);
     expect(await geminiKeyAccepted("good", answer(200))).toBe(true);
-    expect(await geminiKeyAccepted("good", answer(503))).toBe(true);
-    expect(await geminiKeyAccepted("good", async () => { throw new TypeError("offline"); })).toBe(true);
+    expect(await geminiKeyAccepted("good", answer(503))).toBe(false);
+    expect(await geminiKeyAccepted("good", async () => { throw new TypeError("offline"); })).toBe(false);
   });
 
   it("moves chat onto a saved key only when no Google sign-in is found", async () => {
