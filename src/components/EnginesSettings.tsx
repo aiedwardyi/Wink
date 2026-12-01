@@ -109,7 +109,8 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }:
           <div data-account-row={current.instanceId} className={ACCOUNT_ROW}>
             <AccountHead name={<span className="min-w-0 truncate">{current.displayName}</span>} email={current.snapshot.account}
               control={canSignOut ? <button type="button" onClick={() => void signOut()} disabled={busy} className={ROW_BUTTON}>{t("engines.signOut")}</button>
-                : keyMode ? <><span>{t("connections.keySaved")}</span>{addKey("connections.replaceKey")}</>
+                : keyMode ? <><span>{t("connections.keySaved")}</span>
+                  <button type="button" onClick={() => void toLogin()} className={ROW_BUTTON}>{t("connections.useGoogleLogin")}</button>{addKey("connections.replaceKey")}</>
                 : <span>{t("connections.connected")}</span>} />
           </div>
         </AccountGroup>

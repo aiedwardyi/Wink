@@ -410,6 +410,29 @@ it("moves a Gemini key user back to the Google login before Sign In starts", asy
   }
 });
 
+it("switches a connected Gemini key back to Google login without touching the key", async () => {
+  const calls: string[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    calls.push(`${init?.method ?? "GET"} ${String(url)} ${init?.body ?? ""}`);
+    return Response.json({ gemini: { configured: true, chatAuth: "login" } });
+  });
+  dispatch.mockClear();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { keyMode: true,
+      instance: instance({ instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", install: { login: { args: ["login"] }, logout: ["logout"] },
+        snapshot: { state: "available", authenticated: true } }),
+    }))));
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Use Google login")!.click());
+    expect(calls).toEqual([`PUT /api/config ${JSON.stringify({ gemini: { chatAuth: "login" } })}`]);
+    expect(dispatch).toHaveBeenCalledWith({ type: "configStatus", config: { gemini: { configured: true, chatAuth: "login" } } });
+  } finally {
+    await act(async () => root.unmount());
+    fetch.mockRestore();
+  }
+});
+
 it("reads Key saved on a Gemini key after a restart, and offers Replace key", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
