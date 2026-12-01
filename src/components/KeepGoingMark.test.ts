@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App";
-import { KeepGoingMark } from "./KeepGoingMark";
+import { modelFamilyAccent } from "../lib/model-chip";
+import { KeepGoingMark, useKeepGoingIgnite, type KeepGoingMarkState } from "./KeepGoingMark";
 
 class FakeEventSource {
   static current: FakeEventSource | null = null;
@@ -32,15 +33,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountApp(bots: unknown[]) {
+const museEngine = {
+  instanceId: "muse",
+  driverKind: "museAgent",
+  displayName: "Meta Muse",
+  snapshot: { state: "available" },
+  models: { default: "muse-spark", options: [{ id: "muse-spark", label: "Meta Muse" }] },
+};
+
+async function mountApp(bots: unknown[], engine: Record<string, unknown> = museEngine) {
   window.localStorage.setItem("omb-onboarding-done", "true");
-  const engine = {
-    instanceId: "muse",
-    driverKind: "museAgent",
-    displayName: "Meta Muse",
-    snapshot: { state: "available" },
-    models: { default: "muse-spark", options: [{ id: "muse-spark", label: "Meta Muse" }] },
-  };
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (path: string) => {
     if (path === "/api/bots?messages=200") return new Response(JSON.stringify({ bots, groups: [] }));
@@ -64,11 +66,13 @@ async function mountApp(bots: unknown[]) {
   };
 }
 
+const BOLT_CUT = "M6.75 2.0 L3.4 6.55 H5.85 L5.2 10.0 L8.6 5.45 H6.15 Z";
+
 const sidebarMark = (host: HTMLElement, id: string) =>
   host.querySelector(`[data-sidebar-row-id="${id}"] [data-sidebar-keep-going]`);
 
 describe("keep going mark", () => {
-  it("gives simultaneous solid marks separate infinity cutout masks", () => {
+  it("gives simultaneous solid marks separate bolt cutout masks", () => {
     const host = document.createElement("div");
     host.innerHTML = renderToStaticMarkup(createElement("div", null,
       ...Array.from({ length: 24 }, (_, key) => createElement(KeepGoingMark, { key, state: "on" })),
@@ -77,16 +81,75 @@ describe("keep going mark", () => {
     const masks = [...host.querySelectorAll("mask")];
     expect(masks).toHaveLength(24);
     expect(new Set(masks.map((mask) => mask.id)).size).toBe(24);
+    expect(new Set([...host.querySelectorAll("linearGradient")].map((grad) => grad.id)).size).toBe(24);
     for (const mask of masks) {
       expect(mask.id).toMatch(/^kgm[a-zA-Z0-9_-]+$/);
-      expect(mask.querySelector("path")?.getAttribute("stroke")).toBe("#000");
-      expect(mask.querySelector("path")?.getAttribute("stroke-width")).toBe("1.1");
-      expect(mask.parentElement?.querySelector("circle[mask]")?.getAttribute("mask")).toBe(`url(#${mask.id})`);
+      expect(mask.querySelector('path[fill="#000"]')?.getAttribute("d")).toBe(BOLT_CUT);
+      expect(mask.parentElement?.querySelector("path[mask]")?.getAttribute("mask")).toBe(`url(#${mask.id})`);
     }
     const paused = host.querySelector("svg:last-child")!;
     expect(paused.querySelector("mask")).toBeNull();
-    expect(paused.querySelector("circle")?.getAttribute("fill")).toBe("none");
-    expect(paused.querySelector("path")?.getAttribute("d")).toBe(masks[0].querySelector("path")?.getAttribute("d"));
+    expect(paused.querySelector('path[fill="none"]')?.getAttribute("stroke")).toBe("currentColor");
+    expect(paused.querySelector('path[fill="currentColor"]')).not.toBeNull();
+  });
+
+  it("draws a bolt badge: filled when on, outlined when paused, gray when off", () => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement("div", null,
+      ...(["on", "paused", "off"] as const).map((state) => createElement(KeepGoingMark, { key: state, state })),
+    ));
+    const [on, paused, off] = [...host.querySelectorAll("svg")];
+    expect(on.getAttribute("data-kgm-state")).toBe("on");
+    expect(on.querySelector("path[mask]")?.getAttribute("fill")).toMatch(/^url\(#kgmg/);
+    expect(paused.getAttribute("data-kgm-state")).toBe("paused");
+    expect(paused.querySelector("mask")).toBeNull();
+    expect(off.getAttribute("data-kgm-state")).toBe("off");
+    expect(off.querySelector("path[mask]")?.getAttribute("fill")).toBe("currentColor");
+    expect(host.querySelector("circle")).toBeNull();
+  });
+
+  it("plays the turn-on flourish once, never at rest, on a bot switch, or under reduced motion", async () => {
+    let reduced = false;
+    vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: reduced && query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    let burst = -1;
+    function Probe({ botId, state }: { botId: string; state: KeepGoingMarkState | null }) {
+      burst = useKeepGoingIgnite(botId, state).burstKey;
+      return null;
+    }
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const show = (botId: string, state: KeepGoingMarkState | null) => act(async () => root.render(createElement(Probe, { botId, state })));
+    try {
+      await show("a", "on");
+      expect(burst).toBe(0);
+      await show("a", null);
+      await show("a", "on");
+      expect(burst).toBe(1);
+      await show("b", "on");
+      expect(burst).toBe(0);
+      await show("b", "paused");
+      reduced = true;
+      await show("b", "on");
+      expect(burst).toBe(0);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+
+    const html = (surface: "header" | "settings", burstKey: number) =>
+      renderToStaticMarkup(createElement(KeepGoingMark, { state: "on", surface, burstKey }));
+    expect(html("settings", 1)).toContain("data-kgm-burst");
+    expect(html("settings", 0)).not.toContain("data-kgm-burst");
+    expect(html("header", 1)).not.toContain("data-kgm-burst");
   });
 
   it("marks the avatar solid when on, hollow when paused, and not at all when off", async () => {
@@ -99,13 +162,41 @@ describe("keep going mark", () => {
       await vi.waitFor(() => expect(host.querySelector('[data-sidebar-row-id="off"]')).not.toBeNull());
       expect(sidebarMark(host, "on")?.getAttribute("data-sidebar-keep-going")).toBe("on");
       expect(sidebarMark(host, "on")?.getAttribute("aria-label")).toBe("Agentic Mode on");
-      expect(sidebarMark(host, "on")?.querySelector("circle[mask]")?.getAttribute("fill")).toBe("currentColor");
+      expect(sidebarMark(host, "on")?.querySelector("svg")?.getAttribute("data-kgm-surface")).toBe("sidebar");
+      expect(sidebarMark(host, "on")?.querySelector("path[mask]")).not.toBeNull();
       expect(sidebarMark(host, "paused")?.getAttribute("data-sidebar-keep-going")).toBe("paused");
       expect(sidebarMark(host, "paused")?.getAttribute("aria-label")).toBe("Agentic Mode paused");
-      expect(sidebarMark(host, "paused")?.querySelector("circle")?.getAttribute("fill")).toBe("none");
+      expect(sidebarMark(host, "paused")?.querySelector("path[mask]")).toBeNull();
       expect(sidebarMark(host, "off")).toBeNull();
     } finally {
       await unmount();
+    }
+  });
+
+  it("wears the same red on every engine when on", async () => {
+    const ON_RED = "#ed6549";
+    for (const driverKind of ["claudeAgent", "codex", "geminiAgent", "museAgent", "grokAgent", "somethingNew"]) {
+      const engine = { ...museEngine, instanceId: driverKind, driverKind, displayName: driverKind };
+      const { host, unmount } = await mountApp(
+        [bot("on", { modelSelection: { instanceId: driverKind, model: "muse-spark" }, keepGoing: { paused: null } })],
+        engine,
+      );
+      try {
+        const accent = (svg: Element | null | undefined) => (svg as SVGElement | null)?.style.getPropertyValue("--kg-accent");
+        await vi.waitFor(() => expect(host.querySelector("[data-chat-keep-going]")).not.toBeNull());
+        await vi.waitFor(() =>
+          expect(host.querySelector<HTMLElement>("[data-sidebar-model-dot]")?.style.backgroundColor).toBe(modelFamilyAccent(driverKind)),
+        );
+        const header = host.querySelector<HTMLButtonElement>("[data-chat-keep-going]")!;
+        expect([driverKind, header.style.getPropertyValue("--kg-accent")]).toEqual([driverKind, ON_RED]);
+        expect([driverKind, accent(header.querySelector("svg"))]).toEqual([driverKind, ON_RED]);
+        expect([driverKind, accent(sidebarMark(host, "on")?.querySelector("svg"))]).toEqual([driverKind, ON_RED]);
+        await act(async () => header.click());
+        await vi.waitFor(() => expect(host.querySelector("[data-settings-keep-going] svg")).not.toBeNull());
+        expect([driverKind, accent(host.querySelector("[data-settings-keep-going] svg"))]).toEqual([driverKind, ON_RED]);
+      } finally {
+        await unmount();
+      }
     }
   });
 
@@ -115,6 +206,8 @@ describe("keep going mark", () => {
       const mark = () => host.querySelector<HTMLButtonElement>("[data-chat-keep-going]");
       await vi.waitFor(() => expect(mark()).not.toBeNull());
       expect(mark()?.getAttribute("data-chat-keep-going")).toBe("on");
+      expect(mark()?.classList.contains("kgm-header-apex")).toBe(true);
+      expect(mark()?.querySelector("svg")?.getAttribute("data-kgm-state")).toBe("on");
       expect(mark()?.getAttribute("aria-label")).toBe("Agentic Mode on. Turn it off in Bot Details.");
       expect(mark()?.getAttribute("title")).toBe("Agentic Mode on. Turn it off in Bot Details.");
       expect(host.querySelector("[data-settings-keep-going]")).toBeNull();
@@ -138,6 +231,7 @@ describe("keep going mark", () => {
       const mark = paused.host.querySelector("[data-chat-keep-going]");
       expect(mark?.getAttribute("aria-label")).toBe("Agentic Mode paused. Turn it off in Bot Details.");
       expect(mark?.getAttribute("title")).toBe("Agentic Mode paused. Turn it off in Bot Details.");
+      expect(mark?.classList.contains("kgm-header-apex")).toBe(false);
     } finally {
       await paused.unmount();
     }
