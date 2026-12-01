@@ -6,6 +6,8 @@ import { holdSources, sharedSources, type PickBinding } from "./pick-sources.ts"
 export const PICKS_FILE = "decisions.md";
 /** Estimated tokens of the current-picks block in a voice call's brief, header included; the chat prompt shows every pick. */
 export const PICKS_PROMPT_TOKENS = 300;
+/** Bytes the chat prompt's picks block may take; past it picks leave the block in code order and stay current on file. */
+export const PICKS_BUDGET_BYTES = 12_000;
 /** The open goals' own budget, so a goal never falls into the picks' "+N more". */
 export const GOALS_PROMPT_TOKENS = 400;
 /** Longest goal pin_goal takes; a longer spec belongs in a memory/ side file. */
@@ -29,6 +31,8 @@ const INTRO =
   "The user's picks in their own words, oldest first. Auto Notes writes this file from the chat; bots read it and never edit it. A newer pick on the same question replaces the old one, which stays here struck out with a pointer to the newer pick. A tweak adds to the pick it changes. Only current picks load into the bot's prompt.";
 const LEGACY = "## Older picks, before the timeline (no words kept)";
 const HEADER = `Current picks, newest first: the user's own, each beating older notes unless they changed it since. Build from a pick's picture plus its tweaks, never a new option. History: memory/${PICKS_FILE} (Auto Notes writes it; never edit).`;
+const ON_FILE = (count: number) => `${count} more current pick${count === 1 ? " is" : "s are"} on file in memory/${PICKS_FILE}: look one up by its key before redoing a decided thing.`;
+const UNSURE = "If a pick on file might apply and an exact lookup can't confirm it, ask the user before anything hard to undo; on reversible work, say so and go on. Never guess.";
 const GOALS_HEADER = "Open goals the user set, in their words: build toward each until they finish or drop it, then call pin_goal with done.";
 const GOALS_CUT = `A goal ending in "..." is cut here; its whole text is in memory/${PICKS_FILE}.`;
 const DONE = "Done";
@@ -657,7 +661,7 @@ export function picksBlock(text: string | null | undefined, max = Infinity): str
   const live = entries.filter(isCurrentPick).reverse();
   if (!live.length) return goals;
   const head = goals ? `${goals}\n\n` : "";
-  if (max === Infinity) return `${head}${[HEADER, ...live.map(pickLine)].join("\n")}`;
+  if (max === Infinity) return `${head}${budgeted(live, PICKS_BUDGET_BYTES)}`;
   const fits = max * UNITS_PER_TOKEN;
   const key = (entry: PickEntry) => units(entry.key);
   const join = units("; ");
@@ -683,6 +687,25 @@ export function picksBlock(text: string | null | undefined, max = Infinity): str
     }
   }
   return `${head}${out}${keyIndex(listed, fits - used)}`;
+}
+
+// first out: a verified card tap (answering the card closed its ask), then other taps, then typed and rule picks
+const shedRank = (entry: PickEntry) => (entry.tapped ? (questionOf(entry) ? 0 : 1) : 2);
+
+/** Every pick in full while they fit `budget` bytes; past it picks leave in shedRank order, oldest first, and a line counts them on file. `live` is newest first. */
+function budgeted(live: PickEntry[], budget: number): string {
+  const lines = live.map(pickLine);
+  const size = (text: string) => Buffer.byteLength(text, "utf8");
+  let total = lines.reduce((sum, line) => sum + 1 + size(line), size(HEADER));
+  if (total <= budget) return [HEADER, ...lines].join("\n");
+  const shed = new Set<number>();
+  const order = live.map((_, index) => index).sort((a, b) => shedRank(live[a]!) - shedRank(live[b]!) || b - a);
+  for (const index of order) {
+    if (total + size(`\n${ON_FILE(shed.size)}\n${UNSURE}`) <= budget) break;
+    shed.add(index);
+    total -= 1 + size(lines[index]!);
+  }
+  return [HEADER, ...lines.filter((_, index) => !shed.has(index)), ON_FILE(shed.size), UNSURE].join("\n");
 }
 
 /** The file with replaced entries blanked, so recall never finds an old pick and line numbers still match. */

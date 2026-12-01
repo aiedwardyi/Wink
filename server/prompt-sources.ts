@@ -1,3 +1,5 @@
+import { PICKS_BUDGET_BYTES } from "./picks.ts";
+
 // Every stored source that rides a bot's turn: its byte budget, where the rest goes past it, and who closes or retires its rows.
 // server/prompt-sources.test.ts fails on a prompt part missing from PROMPT_PARTS, and renders each source at 1x and 50x its data against its budget.
 // Overflow never deletes: what does not fit stays on file, where an exact lookup or a later turn finds it.
@@ -12,7 +14,7 @@ export type PromptSource = {
 
 export const PROMPT_SOURCES = {
   picks: {
-    budget: 12_000,
+    budget: PICKS_BUDGET_BYTES,
     overflow: "Current picks past it stay in memory/decisions.md; the block counts them and names the file for an exact lookup.",
     cleaner: "A newer answer on the same card or question replaces the pick (applyPicks).",
   },

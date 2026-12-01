@@ -8,6 +8,7 @@ import { DATA_DIR } from "./config.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
 import { renderInstalledPlaybooks } from "./installed-playbooks.ts";
 import { applyPicks, picksBlock, PICKS_PROMPT_TOKENS, type PickChange } from "./picks.ts";
+import { pickTimeline } from "./testing/pick-recall.ts";
 import { PROMPT_PARTS, PROMPT_SOURCES, type PromptSourceName } from "./prompt-sources.ts";
 import { renderSkillInstructions } from "./skill-library.ts";
 import { asksBlock, type TaskAsk } from "./task-asks.ts";
@@ -86,9 +87,6 @@ describe("prompt sources", () => {
 });
 
 const day = (n: number) => new Date(2026, 10, 1 + (n % 28), 9, n % 60).getTime();
-const picks = (count: number): PickChange[] => Array.from({ length: count }, (_, i) => ({
-  kind: "pick", at: day(i) + i * 1_000, key: `question ${i} about the layout`, picked: `option ${i}, with the words the user picked`, said: `go with ${i}`, ...(i % 3 ? { tapped: true } : {}),
-}));
 const goals = (count: number): PickChange[] => Array.from({ length: count }, (_, i) => ({ kind: "goal", at: day(i) + i * 1_000, key: `goal ${i}`, goal: `ship part ${i} of the plan with its whole spec written out in words` }));
 const asks = (count: number): TaskAsk[] => Array.from({ length: count }, (_, i) => ({
   id: `A${i + 1}`, ask: `build the part ${i} the user asked for in this chat`, status: i % 9 ? "building" : "waiting-for-user", ref: `job ${i}`, at: day(i), changedAt: day(i),
@@ -102,7 +100,7 @@ const bot = (scale: number) => {
 
 // each source's real renderer at a given multiple of an ordinary bot's data
 const GROW: Record<PromptSourceName, ((scale: number) => string) | null> = {
-  picks: (scale) => picksBlock(applyPicks("", picks(250 * scale))!.text).split("\n\n").at(-1)!,
+  picks: (scale) => picksBlock(pickTimeline(250 * scale)),
   goals: (scale) => picksBlock(applyPicks("", goals(3 * scale))!.text),
   memory: (scale) => loadedMemory(lines(90 * scale, "memory")).text,
   "about-you": (scale) => {
@@ -142,8 +140,6 @@ const GROW: Record<PromptSourceName, ((scale: number) => string) | null> = {
   recall: null,
   "chat-history": null,
 };
-// sources whose budget lands with a later change; delete the entry with it
-const GROWTH_PENDING = new Set<PromptSourceName>(["picks"]);
 
 describe("prompt source growth", () => {
   for (const [name, entry] of Object.entries(PROMPT_SOURCES) as [PromptSourceName, (typeof PROMPT_SOURCES)[PromptSourceName]][]) {
@@ -154,7 +150,6 @@ describe("prompt source growth", () => {
         expect(readFileSync(new URL(`../${"proof" in entry ? entry.proof : ""}`, import.meta.url), "utf8").length).toBeGreaterThan(0);
         return;
       }
-      if (GROWTH_PENDING.has(name)) return;
       for (const scale of [1, 50]) {
         const text = grow(scale);
         if (scale === 1) expect(text.length, `${name} renders nothing at 1x`).toBeGreaterThan(0);
@@ -164,7 +159,7 @@ describe("prompt source growth", () => {
   }
 
   it("builds a voice brief's capped picks in linear time", () => {
-    const text = applyPicks("", picks(500))!.text;
+    const text = pickTimeline(2_500);
     const started = performance.now();
     picksBlock(text, PICKS_PROMPT_TOKENS);
     expect(performance.now() - started).toBeLessThan(200);
