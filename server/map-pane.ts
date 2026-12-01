@@ -267,11 +267,11 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
-      const read = (record.base ? mapRepoFiles(root) : root ? mapWalkFiles(root) : Promise.resolve([])).then(paths => { if (record.base) lists.set(root, paths); return paths; });
+      const read = record.base ? mapRepoFiles(root).then(paths => { lists.set(root, paths); return { paths }; }) : root ? mapWalkFiles(root) : Promise.resolve({ paths: [] });
       // A Git list drifts mostly by the worker's own edits, which Map adds from the snapshot: the last list paints at once, this read serves the next open.
       const last = lists.get(root);
       if (last) { read.catch(() => lists.delete(root)); return json(res, 200, { name: basename(root), paths: last }); }
-      try { return json(res, 200, { name: basename(root), paths: await read }); }
+      try { return json(res, 200, { name: basename(root), ...await read }); }
       catch { return json(res, 503, { error: "Could not list the files" }); }
     }
     if (route === "flow") {

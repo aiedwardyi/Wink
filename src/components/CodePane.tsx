@@ -338,6 +338,7 @@ function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: s
         ))}
         {got?.failed ? <p className="code-empty">{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></p>
           : query && !rows.length && <p className="code-empty">{t("code.noMatch")}</p>}
+        {got?.data?.partial && <p className="code-empty">{t("code.partial")}</p>}
       </div>
     </>
   );

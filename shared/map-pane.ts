@@ -40,4 +40,5 @@ export interface MapDiff {
 export interface MapRepo {
   name: string;
   paths: string[];
+  partial?: boolean;
 }

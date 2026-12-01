@@ -219,8 +219,20 @@ it("walks a folder without Git for its file names, skipping dependencies and cap
   const listed = await fetch(`${url}/repo?worker=pane-a`).then(res => res.json());
   abort.abort();
   expect(listed).toEqual({ name: expect.stringMatching(/^wink-map-plain-/), paths: ["a.txt", "b.txt", "notes/c.md"] });
-  expect(await mapWalkFiles(folder, 3)).toEqual(["a.txt", "b.txt"]);
+  expect(await mapWalkFiles(folder, 3)).toEqual({ paths: ["a.txt", "b.txt"], partial: true });
+  expect(await mapWalkFiles(folder, 6)).toEqual({ paths: ["a.txt", "b.txt", "notes/c.md"] });
 });
+
+it("says a folder without Git was listed only in part", async () => {
+  const { root } = plain();
+  for (let i = 0; i < 5_001; i++) writeFileSync(join(root, `f${String(i).padStart(4, "0")}.txt`), "");
+  const map = await open([{ sessionId: "pane-p", cwd: root, label: "PLAIN" }]);
+  await map.until(() => true);
+  const listed = await fetch(`${map.url}/repo?worker=pane-p`).then(res => res.json() as Promise<{ paths: string[]; partial?: boolean }>);
+  map.close();
+  expect(listed.paths).toHaveLength(5_000);
+  expect(listed.partial).toBe(true);
+}, 60_000);
 
 it("shows the whole file when only its mode changed", async () => {
   const { root, git, base } = repo();

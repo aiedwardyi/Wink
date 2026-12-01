@@ -189,6 +189,14 @@ it("shows why Changed is empty in the phone's file list", async () => {
   expect(host.querySelector(".code-rail")?.textContent).toContain("No changes yet");
 });
 
+it("says the All files list stops short in a large folder", async () => {
+  await show();
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths: ["a.txt"], partial: true }));
+  await click(named('[role="radio"]', "All files"));
+  await type("zzz");
+  expect(host.querySelector(".code-tree")?.textContent).toBe("No files match" + "Only the first 5,000 files are listed");
+});
+
 it("labels a deleted file, with nothing to open", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "db.ts", added: 0, removed: 4, deleted: true }] }]);

@@ -190,7 +190,7 @@ async function mapRanges(cwd: string, revs: string[], limit: number, paths: stri
   return { ranges, complete };
 }
 
-export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<string[]> {
+export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<{ paths: string[]; partial?: true }> {
   const paths: string[] = [];
   const queue = [""];
   let seen = 0;
@@ -204,7 +204,7 @@ export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<str
       else if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules") queue.push(path);
     }
   }
-  return paths;
+  return seen > limit || queue.length ? { paths, partial: true } : { paths };
 }
 
 export async function mapRepoFiles(cwd: string): Promise<string[]> {
