@@ -1245,6 +1245,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const groupReorderGeneration = useRef(0);
   const groupPatchGeneration = useRef(new Map<string, number>());
   const groupPatchSettledGeneration = useRef(new Map<string, number>());
+  const groupBulletinGeneration = useRef(new Map<string, number>());
   const groupPatchFallback = useRef(new Map<string, Group>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
   const refreshGeneration = useRef(0);
@@ -2020,29 +2021,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const generation = (groupPatchGeneration.current.get(action.groupId) ?? 0) + 1;
             groupPatchGeneration.current.set(action.groupId, generation);
             const bulletin = "bulletin" in action.patch;
-            if (bulletin) setSaveStatus(action.groupId, "saving");
+            if (bulletin) {
+              groupBulletinGeneration.current.set(action.groupId, generation);
+              setSaveStatus(action.groupId, "saving");
+            }
+            const lastBulletin = () => bulletin && generation === groupBulletinGeneration.current.get(action.groupId);
             api(`/api/groups/${action.groupId}`, {
               method: "PATCH",
               body: JSON.stringify(action.patch),
             })
               .then((body: { group?: Group }) => {
+                if (lastBulletin()) setSaveStatus(action.groupId, "saved");
                 if (generation <= (groupPatchSettledGeneration.current.get(action.groupId) ?? 0)) return;
                 if (body.group) groupPatchLatestSuccess.current.set(action.groupId, body.group);
                 if (generation !== groupPatchGeneration.current.get(action.groupId)) return;
                 groupPatchSettledGeneration.current.set(action.groupId, generation);
                 groupPatchFallback.current.delete(action.groupId);
                 groupPatchLatestSuccess.current.delete(action.groupId);
-                if (bulletin) setSaveStatus(action.groupId, "saved");
                 if (body.group) rawDispatch({ type: "groupPatched", group: body.group });
               })
               .catch((error) => {
+                if (lastBulletin()) setSaveStatus(action.groupId, "idle");
                 if (generation !== groupPatchGeneration.current.get(action.groupId)) return;
                 groupPatchSettledGeneration.current.set(action.groupId, generation);
                 const fallback = groupPatchLatestSuccess.current.get(action.groupId) ?? groupPatchFallback.current.get(action.groupId);
                 groupPatchFallback.current.delete(action.groupId);
                 groupPatchLatestSuccess.current.delete(action.groupId);
                 if (fallback) rawDispatch({ type: "groupPatched", group: fallback });
-                setSaveStatus(action.groupId, "idle");
                 showError(error);
               });
           }
