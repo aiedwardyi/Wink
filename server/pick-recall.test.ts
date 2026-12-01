@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { picksBlock, PICKS_BUDGET_BYTES } from "./picks.ts";
+import { picksBlock, PICKS_BUDGET_BYTES, PICK_KEYS_BUDGET_BYTES } from "./picks.ts";
 import { fixtureKey as key, fixturePick as picked, lookupPick, pickTimeline as file, unrecalled, type NeededPick } from "./testing/pick-recall.ts";
 
 const shown = (block: string, i: number) => block.includes(`: ${picked(i)}`);
@@ -61,5 +61,25 @@ describe("picks budget", () => {
     expect(unrecalled(block.replace(`\n${keyLine(block)}`, ""), text, NEEDED).length).toBeGreaterThan(0);
     const keptOnly = text.split("\n\n").filter((part) => !part.startsWith("## ") || Array.from({ length: 240 }, (_, i) => i).some((i) => part.includes(key(i)) && shown(block, i))).join("\n\n");
     expect(unrecalled(block, keptOnly, NEEDED).length).toBeGreaterThan(0);
+  });
+
+  it("at 600 picks cuts keys in shed order and points the cut ones at a search of the file", () => {
+    const text = file(600);
+    const block = picksBlock(text);
+    const line = keyLine(block);
+    const all = Array.from({ length: 600 }, (_, i) => i);
+    const rank = (i: number) => (i % 4 === 0 ? 2 : i % 4 === 1 ? 0 : 1);
+    const shedOrder = all.filter((i) => !shown(block, i)).sort((a, b) => rank(a) - rank(b) || a - b);
+    expect(Buffer.byteLength(line)).toBeLessThanOrEqual(PICK_KEYS_BUDGET_BYTES);
+    const cut = Number(/ \(\+(\d+) more: search memory\/decisions\.md for "\| current" headings\)$/.exec(line)?.[1]);
+    expect(cut).toBeGreaterThan(0);
+    // the keys that survive are the last shed, newest rank first; the cut are the first shed
+    const listed = all.filter((i) => line.includes(key(i))).sort((a, b) => line.indexOf(key(a)) - line.indexOf(key(b)));
+    expect(listed).toEqual([...shedOrder].reverse().slice(0, shedOrder.length - cut));
+    expect(shedOrder.some((i) => i % 4 === 0)).toBe(true);
+    expect(shedOrder.filter((i) => i % 4 === 0 && !listed.includes(i))).toEqual([]);
+    expect(text.split("\n").filter((row) => row.startsWith("## ") && row.endsWith(" | current")).length).toBe(600);
+    expect(unrecalled(block, text, shedOrder.map((i) => ({ key: key(i), picked: picked(i) })))).toEqual([]);
+    expect(unrecalled(block.replace(/ \(\+\d+ more: search[^)]*\)/, ""), text, shedOrder.map((i) => ({ key: key(i), picked: picked(i) }))).length).toBe(cut);
   });
 });

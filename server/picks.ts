@@ -709,12 +709,13 @@ function budgeted(live: PickEntry[], budget: number, now: number): string {
     shed.push(index);
     total -= 1 + size(lines[index]!);
   }
-  const keys = shed.sort((a, b) => a - b).map((index) => live[index]!.key);
+  // last shed first, so the cut below takes the first shed: typed and rule keys outlast tap keys
+  const keys = [...shed].reverse().map((index) => live[index]!.key);
   const lead = KEYS_LEAD.trimStart();
   let cut = 0;
-  const more = () => (cut ? ` (+${cut} more)` : "");
+  const more = () => (cut ? ` (+${cut} more: search memory/${PICKS_FILE} for "| current" headings)` : "");
   let used = keys.reduce((sum, key, index) => sum + size(key) + (index ? 2 : 0), size(`\n${lead}`));
-  // past PICK_KEYS_BUDGET_BYTES the oldest keys give way to a count
+  // past PICK_KEYS_BUDGET_BYTES the first-shed keys give way to a count
   while (cut < keys.length && used + size(more()) > PICK_KEYS_BUDGET_BYTES) {
     const left = keys.length - cut++;
     used -= size(keys[left - 1]!) + (left > 1 ? 2 : 0);

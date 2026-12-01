@@ -31,8 +31,9 @@ export function lookupPick(file: string, key: string): string | undefined {
   return at < 0 ? undefined : /^- Picked: (.*)$/.exec(lines[at + 1] ?? "")?.[1];
 }
 
-/** The needed picks a bot can neither read in its block nor find by an exact lookup of a key the block shows, in the file the block names. */
+/** The needed picks a bot can neither read in its block, nor find by an exact lookup of a key the block shows, nor list with the "| current" search the block names. */
 export function unrecalled(block: string, file: string, needed: readonly NeededPick[]): NeededPick[] {
   const named = block.includes(`on file in memory/${PICKS_FILE}`);
-  return needed.filter(({ key, picked }) => !(block.includes(key) && (block.includes(picked) || (named && lookupPick(file, key) === picked))));
+  const searched = block.includes(`search memory/${PICKS_FILE} for "| current" headings`);
+  return needed.filter(({ key, picked }) => !(block.includes(key) && (block.includes(picked) || (named && lookupPick(file, key) === picked))) && !(searched && lookupPick(file, key) === picked));
 }
