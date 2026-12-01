@@ -1,4 +1,5 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
 import type { InstanceInfo } from "@/state/store";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
@@ -18,12 +19,27 @@ import { reducedMotion } from "@/lib/phone-swipe";
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
 const ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
 const InstallTiles = lazyView(() => import("./InstallTiles"));
+// Wide enough to hold the tiles beside the 460px connect card; narrower windows keep them under the list.
+const SIDE_TILES = "(min-width: 1240px)";
 
-export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, tiles = false, footer }: {
+function useSideTiles() {
+  const [side, setSide] = useState(() => window.matchMedia?.(SIDE_TILES).matches ?? false);
+  useEffect(() => {
+    const media = window.matchMedia?.(SIDE_TILES);
+    const flip = () => setSide(media?.matches ?? false);
+    media?.addEventListener?.("change", flip);
+    return () => media?.removeEventListener?.("change", flip);
+  }, []);
+  return side;
+}
+
+export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, tiles = false, tilesHost, footer }: {
   instances: InstanceInfo[];
   onRefresh: () => void | Promise<void>;
   recheckOnFocus?: boolean;
   tiles?: boolean;
+  // Where the tiles go on a wide window: a card beside this one, so nothing in here moves when they appear.
+  tilesHost?: HTMLElement | null;
   // skip: set while no AI is ready; the main button waits and this opens Wink anyway.
   footer?: { back: () => void; open: () => void; label?: MessageKey; skip?: () => void };
 }) {
@@ -33,6 +49,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const commandList = useRef<HTMLDivElement>(null);
   const [commands, setCommands] = useState(!canInstall);
   const [tilesUp, setTilesUp] = useState(false);
+  const sideTiles = useSideTiles();
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
@@ -123,6 +140,9 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   // Once shown, the tiles stay until their fade-out ends; with reduced motion there is no fade, so they go at once.
   const tilesShown = installingNow || (tilesUp && !reducedMotion());
 
+  const tilesView = tilesShown && <LazyView><InstallTiles closing={!installingNow} onShown={() => setTilesUp(true)} onClosed={() => setTilesUp(false)} /></LazyView>;
+  const aside = sideTiles && tilesHost;
+
   return <div data-engine-connect-panel className="flex min-h-0 flex-col">
     <div className="-m-1 flex min-h-0 flex-col overflow-y-auto p-1 [scrollbar-width:thin]">
       <div className="flex flex-col gap-2">{primary.map((instance) => row(instance, instance.driverKind === "claudeAgent"))}</div>
@@ -133,8 +153,9 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
           {missing.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={instance} intent="cloud" />)}
         </div>
       </Fold>}
-      {tilesShown && <LazyView><InstallTiles closing={!installingNow} onShown={() => setTilesUp(true)} onClosed={() => setTilesUp(false)} /></LazyView>}
+      {!aside && tilesView}
     </div>
+    {aside && tilesView && createPortal(tilesView, aside)}
     {missing.length > 0 && <div className="mt-4 flex shrink-0 flex-wrap items-center justify-center gap-1">
       <button type="button" aria-expanded={commands} aria-controls={commandsId} onClick={() => setCommands((current) => !current)}
         className="px-2 py-1 text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline">{t("engineConnect.commands")}</button>

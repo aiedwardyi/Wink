@@ -34,6 +34,7 @@
 @keyframes install-tiles-out {
   to { opacity: 0; }
 }
+.install-tiles-aside .install-tiles { margin-top: 0; }
 .install-tiles-frame { position: relative; }
 .install-tiles-layer { position: absolute; inset: 0; opacity: 0; transition: opacity var(--motion-large) var(--ease-standard); }
 .install-tiles-layer[data-shown] { opacity: 1; }

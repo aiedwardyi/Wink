@@ -751,6 +751,25 @@ describe("install tiles", () => {
     expect(follows(host.querySelector("[data-engine-connect-commands]") ?? rows[4])).toBe(true);
   });
 
+  it("puts the tiles in a card beside the connect card on a wide window, leaving the card as it was", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) => ({ matches: query.includes("min-width: 1240px"), media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+    );
+    await connect();
+    const dialog = host.querySelector("[role=dialog]")!;
+    const blocks = () => dialog.querySelector("[data-engine-connect-panel] > div")!.children.length;
+    const before = blocks();
+    await press(host.querySelector('[data-engine-connect="codex"]')!);
+    await loaded();
+    const section = tiles()!;
+    expect(section).not.toBeNull();
+    expect(dialog.contains(section)).toBe(false);
+    expect(section.parentElement?.classList.contains("install-tiles-aside")).toBe(true);
+    expect(section.parentElement?.previousElementSibling).toBe(dialog);
+    expect(dialog.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
+    expect(blocks()).toBe(before);
+  });
+
   it("never shows the tiles on the no-engines screen", async () => {
     await render(createElement(NoEngines));
     await click("ClaudeInstall");
