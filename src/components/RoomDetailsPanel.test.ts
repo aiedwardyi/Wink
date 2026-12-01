@@ -614,4 +614,27 @@ it("keeps Leave open with an error when this PC can't leave", async () => {
     expect(dialog).not.toBeNull();
     expect(dialog!.querySelector('[role="alert"]')!.textContent).toBe("Wink couldn't finish that. Try again.");
   });
+
+  it.each([
+    ["en", "Someone in this group already has that name."],
+    ["ko", "이 그룹에 같은 이름이 이미 있어요."],
+  ] as const)("says why a bot add was refused and clears it on the next add (%s)", async (locale, taken) => {
+    mock.state.bots = [bot("b1", "Mina"), bot("b2", "Ada")];
+    mock.joined = [{ ...joined, state: { ...joined.state!, teamBots: [] } }];
+    let refuse = true;
+    await open({ joinedId: "j1" }, (path, method) => method === "POST" && path.endsWith("/bots")
+      ? (refuse ? json({ error: "someone in this room already has that name" }, 409) : json({ bot: { id: "tb-A" } }))
+      : json({}), locale);
+    const add = () => act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
+    const pickBot = (name: string) => act(async () => [...section("bots").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((each) => each.textContent === name)!.click());
+    await add();
+    await pickBot("Mina");
+    await settle();
+    expect(section("bots").querySelector('[role="alert"]')!.textContent).toBe(taken);
+    refuse = false;
+    await add();
+    await pickBot("Ada");
+    await settle();
+    expect(section("bots").querySelector('[role="alert"]')).toBeNull();
+  });
 });
