@@ -1586,25 +1586,42 @@ describe("skin persistence", () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(["desktop", "phone"])("switches from Terminal to Messenger without changing config on %s", (surface) => {
+  it.each(["desktop", "phone"])("tool detail opts in through config on %s and stays on after switching skins", async (surface) => {
     const fetch = vi.fn(async () => Response.json({}));
     const apply = vi.fn(async () => true);
     vi.stubGlobal("fetch", fetch);
     vi.stubGlobal("window", surface === "desktop" ? { ogb: { applySkin: apply } } : {});
-    applySkin("terminal");
-    expect(readSkin()).toBe("terminal");
-    applySkin("messenger");
-    expect(readSkin()).toBe("messenger");
+    applySkin("ledger");
     expect(fetch).not.toHaveBeenCalled();
+    applySkin("terminal");
+    await Promise.resolve();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/config", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ features: { toolDetailCapture: true } }),
+    });
+    applySkin("ledger");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(readSkin()).toBe("ledger");
   });
 
-  it.each(["terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal"] as const)("applies and restores %s without changing config", (id) => {
+  it.each(["terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal"] as const)("tool detail opts in for %s too", async (id) => {
     const fetch = vi.fn(async () => Response.json({}));
     vi.stubGlobal("fetch", fetch);
     applySkin(id);
+    await Promise.resolve();
+    expect(fetch).toHaveBeenCalledOnce();
     expect(readSkin()).toBe(id);
+  });
+
+  it("tool detail retries the opt-in when Terminal is restored after a failed request", async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    applySkin("terminal");
+    await Promise.resolve();
     applySkin(readSkin());
-    expect(fetch).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("adds the tool skins' style tag only while one of them is on", () => {
