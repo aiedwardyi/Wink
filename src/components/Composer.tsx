@@ -1450,7 +1450,7 @@ export function Composer({
             const added = pasteAttachment(pasted);
             if (text.slice(end).trim()) added.at = start;
             // too big to send inline or to keep in the saved draft, so it goes as a file
-            if (!fitsOneSend(pasted) || !setDraftAttachments(composerDraftStore(), draftId, [...attachmentsRef.current, added])) {
+            if (!fitsOneSend(composeMessage(nextText, [...attachmentsRef.current, added])) || !setDraftAttachments(composerDraftStore(), draftId, [...attachmentsRef.current, added])) {
               if (start !== end) {
                 editText(nextText);
                 setCaret(start);

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { dropUpload, uploadJobs } from "@/lib/big-upload";
 import { StoreProvider, type Bot } from "@/state/store";
@@ -107,15 +107,32 @@ describe("a paste too big for a chip", () => {
   it("attaches a paste the saved draft cannot hold as a file", async () => {
     const ui = await mount();
     const real = localStorage.setItem.bind(localStorage);
-    vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
       if (value.length > 50_000) throw new DOMException("full", "QuotaExceededError");
       real(key, value);
     });
+    onTestFinished(() => full.mockRestore());
     await ui.type("short note");
     await ui.paste("b".repeat(60_000), [10, 10]);
     await vi.waitFor(() => expect(ui.uploads).toEqual(["pasted.txt"]));
     expect(card(ui.host)).toBeNull();
     await vi.waitFor(() => expect(storedChips()).toContain("pasted.txt"));
+  });
+
+  it("keeps a paste that fits as a chip", async () => {
+    const ui = await mount();
+    await ui.paste("d".repeat(600_000), [0, 0]);
+    expect(card(ui.host)).not.toBeNull();
+    expect(ui.uploads).toEqual([]);
+  });
+
+  it("attaches a second paste as a file when both together are over the send limit", async () => {
+    const ui = await mount();
+    await ui.paste("e".repeat(600_000), [0, 0]);
+    expect(card(ui.host)).not.toBeNull();
+    await ui.paste("f".repeat(600_000), [0, 0]);
+    await vi.waitFor(() => expect(ui.uploads).toEqual(["pasted.txt"]));
+    expect(ui.host.querySelectorAll('[aria-label="Display pasted text in chat box"]').length).toBe(1);
   });
 
   it("keeps a message over the send limit in the box", async () => {
