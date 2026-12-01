@@ -1594,7 +1594,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const { removed, returned } = await pending.stop;
             if (returned) return true;
             if (!removed && !cancelled) return false;
-            returnSendsToComposer(botDraftId(action.botId, threadId), [takeQueuedDraft(sendId) ?? { text: action.text, attachments: [] }]);
+            returnSendsToComposer(botDraftId(action.botId, threadId), threadId, [
+              { ...(takeQueuedDraft(sendId) ?? { text: action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
+            ]);
             return true;
           };
           const post = () =>
@@ -2082,13 +2084,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 Array.isArray(body?.returned) ? body.returned : [];
               for (const threadId of new Set(returned.map((send) => send.threadId))) {
                 const sends = returned.filter((send) => send.threadId === threadId);
+                const held = stateRef.current.pendingQueued[threadId] ?? [];
+                const restored = sends.map((send) => ({
+                  ...(takeQueuedDraft(send.sendId) ?? { text: send.text, attachments: [] }),
+                  requestText: send.text,
+                  replyToId: held.find((entry) => entry.queueId === send.queueId)?.replyToId,
+                }));
                 for (const send of sends) {
                   rawDispatch({ type: "cancelQueued", botId: action.botId, threadId, queueId: send.queueId });
                 }
-                returnSendsToComposer(
-                  botDraftId(action.botId, threadId),
-                  sends.map((send) => takeQueuedDraft(send.sendId) ?? { text: send.text, attachments: [] }),
-                );
+                returnSendsToComposer(botDraftId(action.botId, threadId), threadId, restored);
               }
               if (action.switchThreadId && body.stopped !== true) release();
               action.onStopped?.({ stopped: body.stopped === true, returned });

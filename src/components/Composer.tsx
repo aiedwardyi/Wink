@@ -704,7 +704,7 @@ export function Composer({
   }, [commitQueued]);
   const stopRoom = (groupId: string) => {
     // held lines would otherwise flush the moment the room settles
-    returnSendsToComposer(draftId, queuedRef.current.map((entry) => entry.draft));
+    returnSendsToComposer(draftId, threadId, queuedRef.current.map((entry) => entry.draft));
     commitQueued([]);
     dispatch({ type: "interruptGroup", groupId });
   };
