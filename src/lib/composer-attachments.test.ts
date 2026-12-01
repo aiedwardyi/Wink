@@ -87,6 +87,18 @@ describe("composeMessage with pastes", () => {
     expect(composeMessage("", [attachment])).toBe(`<pasted-text index="1">\n${text}\n</pasted-text>`);
     expect(attachment.text).toBe(text);
   });
+
+  it("keeps both tags whole when two pastes land in one blank run", () => {
+    const text = "Intro:\n\n\n\nOutro";
+    const first = { ...pasteAttachment("AAA"), at: 9 };
+    const second = { ...pasteAttachment("BBB"), at: 9 };
+    expect(composeMessage(text, [first, second])).toBe(
+      'Intro:\n\n<pasted-text index="1">\nAAA\n</pasted-text>\n\n<pasted-text index="2">\nBBB\n</pasted-text>\n\nOutro',
+    );
+    expect(composeMessage(text, [first, { ...second, at: 8 }])).toBe(
+      'Intro:\n\n<pasted-text index="2">\nBBB\n</pasted-text>\n\n<pasted-text index="1">\nAAA\n</pasted-text>\n\nOutro',
+    );
+  });
 });
 
 describe("splitAttachedImages", () => {

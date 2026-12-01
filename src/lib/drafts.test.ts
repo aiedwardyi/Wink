@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 
+import { composeMessage, pasteAttachment } from "./composer-attachments";
+import { getDraftAttachments } from "./drafts";
+
 // each import of a fresh module copy stands in for one page load
 const page = async () => {
   vi.resetModules();
@@ -63,6 +66,17 @@ it("keeps a send waiting on the PC out of the failed rows, across their writes, 
   expect(after.unconfirmedSends()).toMatchObject([{ draftId: "bot:b1:t1", send: { sendId: "send-9", sending: { botId: "b1" } } }]);
   after.confirmUnconfirmedSend("bot:b1:t1", "send-9");
   expect((await page()).unconfirmedSends()).toEqual([]);
+});
+
+it("keeps a mid-text paste in place when Stop puts a send back ahead of the draft", async () => {
+  const drafts = await page();
+  const paste = { ...pasteAttachment("AAA"), at: 8 };
+  drafts.restoreComposerDraft("bot:b1:t1", { text: "Compare this one", attachments: [paste] });
+  drafts.returnSendsToComposer("bot:b1:t1", "t1", [{ text: "use this", requestText: "use this", attachments: [] }]);
+  const text = drafts.storedDraft("bot:b1:t1");
+  expect(composeMessage(text, getDraftAttachments(localStorage, "bot:b1:t1"))).toBe(
+    'use this\n\nCompare\n\n<pasted-text index="1">\nAAA\n</pasted-text>\n\nthis one',
+  );
 });
 
 it("keeps sending when storage throws", async () => {

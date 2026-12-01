@@ -430,9 +430,15 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
       parts.push(`<attached-file path="${escapeAttribute(a.path)}" name="${escapeAttribute(a.name)}" size="${a.size}"${type}${preview}${copy} />`);
     }
   });
-  // the latest offset goes in first, so the earlier offsets still point at the same text
-  anchored.sort((x, y) => y.at - x.at || y.index - x.index);
-  parts[0] = anchored.reduce((body, { at, block }) => `${body.slice(0, at).trimEnd()}\n\n${block}\n\n${body.slice(at).trimStart()}`, text).trim();
+  // cut the typed text at every offset first: trimming around one block must not move another's offset
+  anchored.sort((x, y) => x.at - y.at || x.index - y.index);
+  let from = 0;
+  const body = anchored.flatMap(({ at, block }) => {
+    const piece = text.slice(from, at).trim();
+    from = at;
+    return [piece, block];
+  });
+  parts[0] = [...body, text.slice(from).trim()].filter(Boolean).join("\n\n");
   return parts.filter(Boolean).join("\n\n");
 }
 

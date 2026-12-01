@@ -396,12 +396,16 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   const [first, ...rest] = sends;
   if (!first) return;
   const store = getStore();
-  const all = [first, { text: getDraft(store, id), attachments: getDraftAttachments(store, id) }];
+  const typed = { text: getDraft(store, id), attachments: getDraftAttachments(store, id) };
+  const shift = first.text.trim() ? first.text.length + 2 : 0;
   // a returned sendId is cancelled server-side, so the next Send needs a fresh one
   markDraftEdited(id);
   restoreComposerDraft(id, {
-    text: all.filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n"),
-    attachments: all.flatMap((draft) => draft.attachments),
+    text: [first, typed].filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n"),
+    attachments: [
+      ...first.attachments,
+      ...typed.attachments.map((a) => (a.kind === "paste" && a.at !== undefined ? { ...a, at: a.at + shift } : a)),
+    ],
   });
   if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
   for (const send of rest) {
