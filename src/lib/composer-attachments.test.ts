@@ -16,6 +16,7 @@ import {
   isImageFile,
   pasteAttachment,
   pasteImageAttachment,
+  sentAttachments,
   shrunkImagePath,
   splitAttachedImages,
   visibleComposerNotice,
@@ -164,6 +165,19 @@ describe("splitAttachedImages", () => {
     const { display, images } = splitAttachedImages(composeMessage("", [pasteAttachment(inner)]));
     expect(display).toBe(inner);
     expect(images).toEqual([]);
+  });
+});
+
+describe("sentAttachments", () => {
+  it("gives a big picture and its smaller copy one chip, and removing it drops both tags", () => {
+    const copy = '<attached-image path="/a/small.png" />';
+    const big = '<attached-file path="/a/big.png" name="big.png" size="9" type="image/png" preview="/a/small.png" />';
+    const other = '<attached-image path="/a/other.png" />';
+    const initial = `look\n\n${copy}\n\n${big}\n\n${other}`;
+    const chips = sentAttachments(initial);
+    expect(chips.map((chip) => [chip.attachment.name, chip.tags])).toEqual([["other.png", [other]], ["big.png", [copy, big]]]);
+    expect(editedMessageText(initial, "look", chips[0]!.tags)).toBe(`look\n\n${other}`);
+    expect(editedMessageText(initial, "look", chips.flatMap((chip) => chip.tags))).toBe(initial);
   });
 });
 

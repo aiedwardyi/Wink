@@ -487,9 +487,33 @@ function splitAttachments(text: string, label?: (name: string) => string): { dis
 const onOwnLines = (text: string, at: number, length: number) =>
   (at === 0 || text[at - 1] === "\n") && (at + length === text.length || text[at + length] === "\n");
 
-export function editedMessageText(initial: string, draft: string): string {
+/** A sent message's pictures and files as chips Edit can remove, each with the tags it sends; a big picture's smaller copy goes with its file. */
+export function sentAttachments(text: string): { attachment: FileAttachment | ImageAttachment; tags: string[] }[] {
+  const chips: { attachment: FileAttachment | ImageAttachment; tags: string[] }[] = [];
+  splitAttachedImages(text).tags.forEach((tag, index) => {
+    const id = `sent-${index}`;
+    const image = /^<attached-image\s+path="([^"]*)"/.exec(tag);
+    if (image) {
+      const path = unescapeAttribute(image[1]!);
+      chips.push({ attachment: { kind: "image", id, path, name: attachmentBasename(path), size: 0, mime: "" }, tags: [tag] });
+      return;
+    }
+    const match = new RegExp(ATTACHED_FILE.source).exec(tag);
+    if (!match) return;
+    const file = attachedFile(match[1]!, match[2] ?? "");
+    const attachment = fileAttachment(file.name, file.path, file.size ?? 0);
+    attachment.id = id;
+    const copy = chips.findIndex((chip) => chip.attachment.kind === "image" && chip.attachment.path === file.preview);
+    const tags = copy < 0 ? [tag] : [...chips.splice(copy, 1)[0]!.tags, tag];
+    chips.push({ attachment, tags });
+  });
+  return chips;
+}
+
+export function editedMessageText(initial: string, draft: string, tags?: readonly string[]): string {
   const attached = splitAttachedImages(initial);
-  if (draft.trim() === attached.display) return initial.trim();
+  const kept = tags ?? attached.tags;
+  if (draft.trim() === attached.display && kept.length === attached.tags.length) return initial.trim();
   const pasted = [...initial.matchAll(PASTED_TEXT)];
   let text = draft;
   let end = text.length;
@@ -503,7 +527,7 @@ export function editedMessageText(initial: string, draft: string): string {
     text = text.slice(0, at) + block + text.slice(at + inner.length);
     end = at;
   }
-  return [text.trim(), ...attached.tags].filter(Boolean).join("\n\n");
+  return [text.trim(), ...kept].filter(Boolean).join("\n\n");
 }
 
 /** The bare filename a saved attachment path ends in — what the serving
