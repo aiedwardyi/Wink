@@ -490,6 +490,30 @@ describe("first engine connection", () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/instances", "/api/instances?refresh=1"]);
   });
 
+  it.each(["claude", "codex"])("offers Sign In and keeps Continue off while %s's first auth check cannot tell", async (id) => {
+    instances = instances.map((row) => row.instanceId === id ? { ...row, snapshot: { state: "available", authChecked: true } } : row);
+    await render();
+    await click("Continue");
+    const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
+    expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
+    expect(row.querySelector("[data-sign-in]")).not.toBeNull();
+    expect(host.querySelector<HTMLButtonElement>("[data-engine-connect-primary]")!.disabled).toBe(true);
+  });
+
+  it("keeps the rows, progress and tiles of a second install while a refresh is out", async () => {
+    instances[0]!.snapshot = { state: "available", authenticated: false };
+    await render();
+    await click("Continue");
+    await press(host.querySelector('[data-engine-connect="codex"]')!);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.querySelector("[data-install-tiles]")).not.toBeNull();
+    fetchMock.mockImplementation(() => new Promise(() => {}));
+    await advance(5000);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/instances?refresh=1");
+    expect(host.querySelector('[data-engine-connect="codex"]')?.textContent).toContain("Finish in the window that opened.");
+    expect(host.querySelector("[data-install-tiles]")).not.toBeNull();
+  });
+
   it("shows paste guidance and commands for a blank terminal, polling until the ten-minute deadline", async () => {
     Object.assign(window.ogb!, { platform: "linux", openEngineInstall: vi.fn(async () => "opened") });
     await connect();

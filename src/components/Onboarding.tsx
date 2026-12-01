@@ -5,16 +5,10 @@ import { isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
+import { engineReady } from "./EngineSetup";
 import { OnboardingFinish } from "./OnboardingFinish";
 import { useI18n } from "@/lib/i18n";
 import { trackOnboard } from "@/lib/usage-stats";
-
-function engineReady(instance: InstanceInfo): boolean {
-  return (
-    instance.snapshot.state === "available" &&
-    (instance.access === "custom" || instance.snapshot.authenticated !== false)
-  );
-}
 
 export function Onboarding({ onDone }: { onDone: () => void }) {
   const { t } = useI18n();
@@ -120,8 +114,6 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const emptyConnect = connectSession || instances !== null && isEmptyEngineLaunch(instances);
 
   const retryInstances = () => {
-    // Keep setup visible while an install probe runs.
-    if (!emptyConnect) setInstances(null);
     setInstancesError(null);
     return refreshInstancesRef.current();
   };
