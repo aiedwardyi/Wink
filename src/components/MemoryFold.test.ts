@@ -27,10 +27,10 @@ describe("MemoryFold header", () => {
     return { button, header: button.parentElement! };
   };
 
-  it("paints the hover fill on the whole header, not the button beside the status", async () => {
+  it("paints no fill when closed, like the Habits and Auto Notes cards", async () => {
     const { button, header } = await render(false);
     expect(button.className).not.toMatch(/(^|\s)(hover:)?bg-/);
-    expect(header.className).toContain("hover:bg-control");
+    expect(header.className).not.toMatch(/(^|\s)(hover:)?bg-/);
   });
 
   it("shows no hover fill while open, so a tap leaves the band the card's color", async () => {
