@@ -1,15 +1,16 @@
 import { readFileSync } from "node:fs";
-import { deflateSync } from "node:zlib";
+import { Worker } from "node:worker_threads";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { WEB_READ_OWN_TOOL, WEB_READ_PAGE_MARK, WEB_READ_SEARCH_ONLY, WEB_READ_STOP } from "../shared/web-read.ts";
-import { CACHE_ROWS, createWebReader, GUEST_READS_PER_MINUTE, PAUSE_429_MS, READ_DEADLINE_MS, ROBOTS_ROWS, SITE_BUDGET, siteKey, webReadRoute, youtubeId } from "./web-read.ts";
+import { CACHE_ROWS, createWebReader, GUEST_READS_PER_MINUTE, PAUSE_429_MS, READ_DEADLINE_MS, READ_STOP_TOKENS, READ_WARN_TOKENS, readStop, readTokens, ROBOTS_ROWS, SITE_BUDGET, siteKey, webReadRoute, youtubeId } from "./web-read.ts";
 import { parseRobots, robotsAllows } from "./web-read-robots.ts";
 import { guardedLookup, POST_URLS, privateAddress, refusedTarget, type Hop, type Transport } from "./web-read-net.ts";
-import { challengeReason, htmlToText, pdfToText, TEXT_CAP } from "./web-read-text.ts";
+import { challengeReason, htmlToText, PART_CHARS, pdfToText, TEXT_CAP } from "./web-read-text.ts";
 import { webRead } from "./drivers/web-read-tool.ts";
+import { pdfFixture } from "./testing/pdf-fixture.ts";
 
-type Fixture = { status?: number; type?: string; html?: string; body?: string | Buffer; location?: string; error?: Error; truncated?: boolean };
+type Fixture = { status?: number; type?: string; html?: string; body?: string | Buffer; location?: string; error?: Error; truncated?: boolean; headers?: Record<string, string> };
 type Routes = Record<string, Fixture>;
 
 const seen: Array<{ url: string; headers: Record<string, string>; body?: Buffer }> = [];
@@ -38,7 +39,7 @@ function fake(routes: Routes) {
     if (fixture.error) throw fixture.error;
     const hop: Hop = {
       status: fixture.status ?? 200,
-      headers: { "content-type": fixture.type ?? "text/html; charset=utf-8", ...(fixture.location ? { location: fixture.location } : {}) },
+      headers: { "content-type": fixture.type ?? "text/html; charset=utf-8", ...(fixture.location ? { location: fixture.location } : {}), ...fixture.headers },
       body: Buffer.isBuffer(fixture.body) ? fixture.body : Buffer.from(fixture.html ?? fixture.body ?? ""),
       truncated: fixture.truncated ?? false,
     };
@@ -50,10 +51,7 @@ function fake(routes: Routes) {
 const page = (title: string, body: string, head = "") => `<!doctype html><html><head><title>${title}</title>${head}</head><body>${body}</body></html>`;
 const paras = (n: number, word: string) => Array.from({ length: n }, (_, i) => `<p>${word} paragraph ${i} explains the topic in plain words so a reader can follow along.</p>`).join("");
 const chrome = "<nav><a href='/'>Home</a><a href='/about'>About</a></nav><header>Site header</header>";
-const pdf = (text: string) => {
-  const stream = deflateSync(Buffer.from(`BT /F1 12 Tf 72 712 Td (${text}) Tj ET`, "latin1"));
-  return Buffer.concat([Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n`, "latin1"), stream, Buffer.from("\nendstream\nendobj\n%%EOF\n", "latin1")]);
-};
+const pdf = (text: string) => pdfFixture(`BT /F1 12 Tf 72 712 Td (${text}) Tj ET`, true);
 const player = (tracks: unknown[]) => `<html><body><script>var ytInitialPlayerResponse = ${JSON.stringify({ videoDetails: { title: "How tides work", author: "Ocean Lab", shortDescription: "A short explainer about tides and the moon." }, captions: { playerCaptionsTracklistRenderer: { captionTracks: tracks } } })};var meta = 1;</script></body></html>`;
 const ytPlayer = (tracks: unknown[], details = true) => JSON.stringify({ playabilityStatus: { status: "OK" }, ...(details ? { videoDetails: { title: "How tides work", author: "Ocean Lab", shortDescription: "A short explainer about tides and the moon." } } : {}), captions: { playerCaptionsTracklistRenderer: { captionTracks: tracks } } });
 const YT_API = "POST https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
@@ -68,11 +66,11 @@ type Case = { name: string; url: string; routes: Routes; status: "ok" | "blocked
 const CASES: Case[] = [
   { name: "news article", url: "https://news.example.com/2026/11/story", routes: { "https://news.example.com/2026/11/story": { html: page("Council votes", `${chrome}<article><h1>Council votes</h1>${paras(8, "News")}</article><footer>(c) paper</footer>`) } }, status: "ok", route: "fetch", text: /News paragraph 7/ },
   { name: "docs page", url: "https://docs.example.dev/guide/start", routes: { "https://docs.example.dev/guide/start": { html: page("Getting started", `${chrome}<main><h2>Install</h2>${paras(6, "Docs")}<pre>npm i thing</pre></main>`) } }, status: "ok", route: "fetch", text: /## Install/ },
-  { name: "GitHub repo", url: "https://github.com/acme/widget", routes: { "https://github.com/acme/widget": { html: page("acme/widget", `${chrome}<article class="markdown-body"><h1>widget</h1>${paras(5, "Readme")}</article>`) } }, status: "ok", route: "fetch", text: /Readme paragraph 4/ },
+  { name: "GitHub wiki page", url: "https://github.com/acme/widget/wiki", routes: { "https://github.com/acme/widget/wiki": { html: page("acme/widget", `${chrome}<article class="markdown-body"><h1>widget</h1>${paras(5, "Readme")}</article>`) } }, status: "ok", route: "fetch", text: /Readme paragraph 4/ },
   { name: "blog without article tag", url: "https://someblog.net/post/1", routes: { "https://someblog.net/post/1": { html: page("A post", `<div class="post">${paras(5, "Blog")}</div>`) } }, status: "ok", route: "fetch", text: /Blog paragraph 0/ },
   { name: "Wikipedia", url: "https://en.wikipedia.org/wiki/Tide", routes: { "https://en.wikipedia.org/wiki/Tide": { html: page("Tide - Wikipedia", `${chrome}<main id="content"><h1>Tide</h1>${paras(10, "Wiki")}<table><tr><td>a</td><td>b</td></tr></table></main>`) } }, status: "ok", route: "fetch", text: /Wiki paragraph 9/ },
   { name: "PDF link", url: "https://example.org/report.pdf", routes: { "https://example.org/report.pdf": { type: "application/pdf", body: pdf("Quarterly report: revenue grew twelve percent across all regions this year, led by exports.") } }, status: "ok", route: "fetch:pdf", text: /revenue grew twelve percent/ },
-  { name: "scanned PDF", url: "https://example.org/scan.pdf", routes: { "https://example.org/scan.pdf": { type: "application/pdf", body: Buffer.from("%PDF-1.4\n1 0 obj\n<< /Subtype /Image /Filter /DCTDecode >>\nstream\n\u00ff\u00d8\u00ff\nendstream\n%%EOF") } }, status: "blocked", route: "fetch:pdf", tried: /no extractable text/, next: true },
+  { name: "scanned PDF", url: "https://example.org/scan.pdf", routes: { "https://example.org/scan.pdf": { type: "application/pdf", body: pdfFixture("q 612 0 0 792 0 0 cm /Im1 Do Q") } }, status: "blocked", route: "fetch:pdf", tried: /no extractable text/, next: true },
   { name: "plain text", url: "https://example.org/notes.txt", routes: { "https://example.org/notes.txt": { type: "text/plain", body: "Line one of the notes.\nLine two." } }, status: "ok", route: "fetch", text: /Line two/ },
   { name: "JSON API", url: "https://api.example.org/v1/item/7", routes: { "https://api.example.org/v1/item/7": { type: "application/json", body: '{"id":7,"name":"seven"}' } }, status: "ok", route: "fetch", text: /"seven"/ },
   { name: "RSS feed", url: "https://example.org/feed.xml", routes: { "https://example.org/feed.xml": { type: "application/rss+xml", body: "<rss><channel><title>Feed</title></channel></rss>" } }, status: "ok", route: "fetch", text: /<title>Feed/ },
@@ -103,7 +101,7 @@ const CASES: Case[] = [
   { name: "redirect into a private address", url: "https://evil.example.com/r", routes: { "https://evil.example.com/r": { status: 302, location: "http://169.254.169.254/latest/meta-data/" } }, status: "blocked", route: "fetch", tried: /private address, not followed/, next: false, requests: 1 },
   { name: "name resolving to a private address", url: "https://rebind.example.com/", routes: { "https://rebind.example.com/": { error: Object.assign(new Error("rebind.example.com resolves to a private address"), { code: "EPRIVATE" }) } }, status: "blocked", route: "fetch", tried: /private address, not read/, next: false },
   { name: "timeout", url: "https://slow.example.com/", routes: { "https://slow.example.com/": { error: Object.assign(new Error("timed out"), { name: "TimeoutError" }) } }, status: "blocked", route: "fetch", tried: /no answer in 10 s/, next: true },
-  { name: "huge page", url: "https://big.example.com/", routes: { "https://big.example.com/": { truncated: true, html: page("Big", `<article>${paras(400, "Huge")}</article>`) } }, status: "ok", route: "fetch", tried: /over 2 MB/, text: /\[truncated: showing 8,000 of/ },
+  { name: "huge page", url: "https://big.example.com/", routes: { "https://big.example.com/": { truncated: true, html: page("Big", `<article>${paras(400, "Huge")}</article>`) } }, status: "ok", route: "fetch", tried: /over 2 MB/, text: /\[Part 1 of \d+ \(chars 1-8,000 of [\d,]+\)\. Other parts: https:\/\/big\.example\.com\/#p1 to #p\d+/ },
   { name: "image (non-text)", url: "https://cdn.example.com/cat.png", routes: { "https://cdn.example.com/cat.png": { type: "image/png", body: Buffer.alloc(4096, 1) } }, status: "blocked", route: "fetch", tried: /not a text page \(image\/png, 4 KB\)/, next: false },
   { name: "YouTube captions through YouTube's player API", url: "https://youtu.be/abc123XYZ00", routes: { [YT_API]: { type: "application/json", body: ytPlayer([YT_API_TRACK]) }, [YT_CAPTION]: { type: "application/json", body: json3 } }, status: "ok", route: "youtube-captions", tried: /\(player API\): ok/, text: /# How tides work[\s\S]*Transcript \(en\):\nThe moon pulls on the ocean and that makes the tide rise/, requests: 2 },
   { name: "YouTube player API unplayable, watch page captions (GET fallback)", url: "https://www.youtube.com/watch?v=abc123XYZ00", routes: { [YT_API]: YT_UNPLAYABLE, [YT_WATCH]: { html: player([{ baseUrl: "/api/timedtext?v=abc123XYZ00&lang=en", languageCode: "en" }]) }, [YT_CAPTION]: { type: "application/json", body: json3 } }, status: "ok", route: "youtube-captions", tried: /\(player API\): no video data[\s\S]*\(watch page\): ok/, text: /Transcript \(en\):\nThe moon pulls/, requests: 3 },
@@ -128,7 +126,8 @@ describe("web_read ladder over URL classes", () => {
     if (c.text) expect(result.text).toMatch(c.text);
     if (c.next !== undefined) expect(Boolean(result.next)).toBe(c.next);
     if (c.requests !== undefined) expect(requests).toHaveLength(c.requests);
-    expect(result.text.length).toBeLessThanOrEqual(TEXT_CAP + 80);
+    // A part, the untrusted-text mark and the line naming the other parts.
+    expect(result.text.length).toBeLessThanOrEqual(TEXT_CAP + 300);
     if (result.status === "ok") expect(result.text.startsWith(`${WEB_READ_PAGE_MARK}\n`)).toBe(true);
   });
 
@@ -645,11 +644,9 @@ describe("web_read helpers", () => {
 
 describe("web_read gate follow-up (Fable 2123)", () => {
   // Fable's hostile PDF: "(" then 200,000 escaped parens took 13 s in the old string regex.
-  const plainPdf = (content: string) => Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`, "latin1");
-  const flatePdf = (content: string) => {
-    const zipped = deflateSync(Buffer.from(content, "latin1"));
-    return Buffer.concat([Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${zipped.length} /Filter /FlateDecode >>\nstream\n`, "latin1"), zipped, Buffer.from("\nendstream\nendobj\n", "latin1")]);
-  };
+  const plainPdf = (content: string) => pdfFixture(content);
+  const flatePdf = (content: string) => pdfFixture(content, true);
+  const parse = (pdf: Buffer) => pdfToText(pdf, AbortSignal.timeout(READ_DEADLINE_MS));
   async function timed(work: () => Promise<unknown>) {
     let last = performance.now();
     let worstGap = 0;
@@ -671,10 +668,11 @@ describe("web_read gate follow-up (Fable 2123)", () => {
     ["open parens", plainPdf("BT " + "(".repeat(400_000) + " ET")],
     ["brackets, 8 MB inflated", flatePdf("BT " + "[".repeat(7_900_000) + " ET")],
     ["unclosed TJ arrays", plainPdf("BT " + "[(a)".repeat(100_000) + " ET")],
-  ])("%s: under 200 ms and the event loop never waits over 50 ms", async (_name, pdf) => {
-    await pdfToText(plainPdf("BT (warm up) Tj ET"));
-    const { ms, worstGap } = await timed(() => pdfToText(pdf));
-    expect(ms).toBeLessThan(200);
+  ])("%s: parsed off the main thread, the event loop never waits over 50 ms", async (_name, pdf) => {
+    await parse(plainPdf("BT (warm up) Tj ET"));
+    const { ms, worstGap } = await timed(() => parse(pdf));
+    // A worker start and pdf.js load take ~300 ms (measured); the parse itself never holds the server.
+    expect(ms).toBeLessThan(2_000);
     expect(worstGap).toBeLessThan(50);
   });
 
@@ -683,31 +681,31 @@ describe("web_read gate follow-up (Fable 2123)", () => {
     ["one 8 MB comment", flatePdf("BT %" + "a".repeat(7_900_000) + "\n ET")],
     ["one 8 MB token", flatePdf("BT " + "a".repeat(7_900_000) + " ET")],
   ])("%s: the event loop never waits over 50 ms", async (_name, pdf) => {
-    await pdfToText(plainPdf("BT (warm up) Tj ET"));
-    const { worstGap } = await timed(() => pdfToText(pdf));
+    await parse(plainPdf("BT (warm up) Tj ET"));
+    const { worstGap } = await timed(() => parse(pdf));
     expect(worstGap).toBeLessThan(50);
   });
 
   it("the whole ladder stays responsive on the gate's PDF", async () => {
     const { transport } = fake({ "https://evil.example/x.pdf": { type: "application/pdf", body: plainPdf("BT (" + "\\(".repeat(200_000) + " ET") } });
     const { ms, worstGap } = await timed(() => createWebReader({ transport }).read("https://evil.example/x.pdf"));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(2_000);
     expect(worstGap).toBeLessThan(50);
   });
 
   it("a LaTeX PDF gets its word spaces back (arxiv.org/pdf/1409.0473 shape)", async () => {
     const content = "BT /F8 17.2154 Tf 72 708 Td [(Published)-333(as)-334(a)-333(conference)-334(paper)-333(at)-334(ICLR)-333(2015)]TJ 0 -24 Td [(NEURAL)-375(MA)30(CHINE)-375(TRANSLA)90(TION)]TJ ET\n"
       + "BT 72 600 Td [(This)-334(\\002xed-length)-333(v)28(ector)-333(is)-334(a)-333(bottleneck)]TJ ET BT [(encoder\\226decoder)]TJ ET";
-    const text = await pdfToText(flatePdf(content.repeat(4)));
+    const { text } = await parse(flatePdf(content.repeat(4)));
     expect(text).toContain("Published as a conference paper at ICLR 2015");
     expect(text).toContain("NEURAL MACHINE TRANSLATION");
     expect(text).toContain("vector is a bottleneck");
-    expect(text).toContain("encoder-decoder");
+    expect(text).toContain("encoder\u2013decoder");
     expect(text).not.toMatch(/[\x00-\x08\x0b-\x1f]/);
   });
 
   it("keeps plain Tj text, escapes and nested parens", async () => {
-    const text = await pdfToText(plainPdf("BT (Form W-4 \\(2025\\) Employee's Withholding) Tj T* (Certificate (nested) text for the year) Tj ET ".repeat(3)));
+    const { text } = await parse(plainPdf("/F1 12 Tf BT (Form W-4 \\(2025\\) Employee's Withholding) Tj T* (Certificate (nested) text for the year) Tj ET ".repeat(3)));
     expect(text).toContain("Form W-4 (2025) Employee's Withholding");
     expect(text).toContain("Certificate (nested) text for the year");
   });
@@ -807,7 +805,7 @@ describe("web_read gate follow-up (Fable 2123)", () => {
     it("remember bounds a huge first read to what the tool path keeps, so a cache hit stays small", async () => {
       const own = await serve(false);
       const huge = "x".repeat(999_000);
-      expect((await own.call({ url: "https://site.example/big", remember: { route: "reader:codex", text: "Reader answer.", first: huge } })).ok).toBe(true);
+      expect((await own.call({ url: "https://site.example/big", remember: { route: "reader:codex", text: "Reader answer.", first: huge } })).status).toBe("ok");
       const hit = await own.call({ url: "https://site.example/big" });
       await own.close();
       const text = hit.text as string;      // The reader's capped text plus a first read no longer than the tool path sends (its label and a capped read).
@@ -818,8 +816,8 @@ describe("web_read gate follow-up (Fable 2123)", () => {
 
     it("remember keeps only a route the tool path sends, so a huge route can't ride a cache hit", async () => {
       const own = await serve(false);
-      expect((await own.call({ url: "https://site.example/big", remember: { route: "reader:codex".padEnd(900_000, "x"), text: "Reader answer." } })).ok).toBe(true);
-      expect((await own.call({ url: "https://site.example/kept", remember: { route: "search:grokAgent", text: "Search answer." } })).ok).toBe(true);
+      expect((await own.call({ url: "https://site.example/big", remember: { route: "reader:codex".padEnd(900_000, "x"), text: "Reader answer." } })).status).toBe("ok");
+      expect((await own.call({ url: "https://site.example/kept", remember: { route: "search:grokAgent", text: "Search answer." } })).status).toBe("ok");
       const big = await own.call({ url: "https://site.example/big" });
       const kept = await own.call({ url: "https://site.example/kept" });
       await own.close();
@@ -833,7 +831,7 @@ describe("web_read gate follow-up (Fable 2123)", () => {
       expect((await guest.call({ url: "https://site.example/a", remember: { route: "reader", text: "planted" } })).error).toBeTruthy();
       await guest.close();
       const own = await serve(false);
-      expect((await own.call({ url: "https://site.example/a", remember: { route: "reader", text: "x" } })).ok).toBe(true);
+      expect((await own.call({ url: "https://site.example/a", remember: { route: "reader", text: "x" } })).status).toBe("ok");
       for (let n = 0; n <= GUEST_READS_PER_MINUTE + 2; n++) expect((await own.call({ url: "https://site.example/" })).status).toBe("ok");
       await own.close();
     });
@@ -904,7 +902,7 @@ describe("web_read gate follow-up (2123E)", () => {
       const api = async (_path: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
         if (body.remember) remembered.push(body.remember.first);
-        return (body.remember ? {} : await reader.read(body.url, { ownToolFailed: body.own_tool_failed, callerBotId: "me" })) as unknown as Record<string, unknown>;
+        return (body.remember ? reader.remember(body.url, body.remember.route, body.remember.text, body.remember.first) : await reader.read(body.url, { ownToolFailed: body.own_tool_failed, callerBotId: "me" })) as unknown as Record<string, unknown>;
       };
       const askBot = async () => ({ text: reply, replied: true });
       const first = JSON.parse((await webRead({ url: "https://terminal.example/times" }, api, askBot)).text);
@@ -931,8 +929,7 @@ describe("web_read gate follow-up (2123E)", () => {
       const reader = createWebReader({ transport: fake(page).transport, readers: () => [{ botId: "c1", name: "Coder", engine: "codex", busy: false }] });
       const api = async (_path: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body));
-        if (body.remember) reader.remember(body.url, body.remember.route, body.remember.text, body.remember.first);
-        return (body.remember ? {} : await reader.read(body.url, { ownToolFailed: body.own_tool_failed, callerBotId: "me" })) as unknown as Record<string, unknown>;
+        return (body.remember ? reader.remember(body.url, body.remember.route, body.remember.text, body.remember.first) : await reader.read(body.url, { ownToolFailed: body.own_tool_failed, callerBotId: "me" })) as unknown as Record<string, unknown>;
       };
       const askBot = async () => ({ text: "Ferry timetable. ".repeat(Math.ceil(replyChars / 17)).slice(0, replyChars), replied: true });
       await webRead({ url: "https://terminal.example/long" }, api, askBot);
@@ -1219,5 +1216,386 @@ describe("web_read Hacker News", () => {
     expect(result).toMatchObject({ status: "ok", route: "fetch" });
     expect(result.tried[0]).toBe("step 1 HN API: HTTP 500");
     expect(requests).toEqual([...earlier, SEARCH_API, SEARCH_PAGE]);
+  });
+});
+
+describe("web_read GitHub", () => {
+  const API = "https://api.github.com/repos/acme/widget";
+  const json = (data: unknown, extra: Fixture = {}): Fixture => ({ type: "application/json; charset=utf-8", body: JSON.stringify(data), ...extra });
+  const notFound = json({ message: "Not Found" }, { status: 404 });
+  const REPO = { full_name: "acme/widget", description: "Tiny widgets for tidy apps", stargazers_count: 1234, language: "TypeScript", pushed_at: "2026-11-28T10:00:00Z", html_url: "https://github.com/acme/widget" };
+  const README = { encoding: "base64", content: Buffer.from("# widget\n\nInstall with npm i widget.\n").toString("base64") };
+  const RELEASE = { tag_name: "v2.1.0", name: "Widget 2.1", published_at: "2026-11-27T09:00:00Z", prerelease: false, body: "- Faster sprockets\r\n- Fix: gears no longer slip" };
+  const ISSUE = { number: 42, title: "Gears slip under load", state: "closed", user: { login: "sam" }, created_at: "2026-11-20T00:00:00Z", comments: 2, labels: [{ name: "bug" }], html_url: "https://github.com/acme/widget/pull/42", body: "Steps:\r\n1. Spin fast", pull_request: { merged_at: "2026-11-22T00:00:00Z" } };
+  const COMMENTS = [{ user: { login: "kim" }, created_at: "2026-11-21T00:00:00Z", body: "Repro on v2.0.\nNot on v1." }, { user: { login: "sam" }, created_at: "2026-11-22T00:00:00Z", body: "Fixed by tightening the gear." }];
+  const ghPage = { html: page("acme/widget", paras(4, "Repo")) };
+  const HEAD = "# acme/widget\nTiny widgets for tidy apps\n1,234 stars · TypeScript · last push 2026-11-28\nhttps://github.com/acme/widget";
+
+  it("reads a repo root as its facts, latest release and README from the public API", async () => {
+    const { transport, requests, robots } = fake({ [API]: json(REPO), [`${API}/readme`]: json(README), [`${API}/releases/latest`]: json(RELEASE) });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget");
+    expect(result).toMatchObject({ status: "ok", route: "github:repo" });
+    expect(requests).toEqual([API, `${API}/readme`, `${API}/releases/latest`]);
+    expect(robots).toEqual(["https://api.github.com/robots.txt"]);
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n${HEAD}\n\nLatest release:\n## Widget 2.1 (v2.1.0) · 2026-11-27\n- Faster sprockets\n- Fix: gears no longer slip\n\nREADME:\n# widget\n\nInstall with npm i widget.`);
+  });
+
+  it("a repo with no README or release still reads", async () => {
+    const { transport } = fake({ [API]: json(REPO), [`${API}/readme`]: notFound, [`${API}/releases/latest`]: notFound });
+    const result = await createWebReader({ transport }).read("https://www.github.com/acme/widget/");
+    expect(result).toMatchObject({ status: "ok", route: "github:repo" });
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n${HEAD}`);
+  });
+
+  it("reads a PR or issue as its title, state, body and comments", async () => {
+    const { transport, requests } = fake({ [`${API}/issues/42`]: json(ISSUE), [`${API}/issues/42/comments?per_page=100`]: json(COMMENTS) });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget/pull/42");
+    expect(result).toMatchObject({ status: "ok", route: "github:issue" });
+    expect(requests).toEqual([`${API}/issues/42`, `${API}/issues/42/comments?per_page=100`]);
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n# Gears slip under load (#42)\npull request · merged · by sam · 2026-11-20 · 2 comments\nLabels: bug\nhttps://github.com/acme/widget/pull/42\nSteps:\n1. Spin fast\n\nComments:\n- kim (2026-11-21): Repro on v2.0.\n  Not on v1.\n- sam (2026-11-22): Fixed by tightening the gear.`);
+  });
+
+  it("an issue with no comments costs one API read", async () => {
+    const issue = { ...ISSUE, comments: 0, state: "open", pull_request: undefined, html_url: "https://github.com/acme/widget/issues/42" };
+    const { transport, requests } = fake({ [`${API}/issues/42`]: json(issue) });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget/issues/42");
+    expect(result.text).toMatch(/\nissue · open · by sam · 2026-11-20 · 0 comments\n/);
+    expect(requests).toEqual([`${API}/issues/42`]);
+  });
+
+  it("reads a file page as the raw file", async () => {
+    const RAW = "https://raw.githubusercontent.com/acme/widget/main/src/gear.ts";
+    const { transport, requests, robots } = fake({ [RAW]: { type: "text/plain; charset=utf-8", body: "export const teeth = 12;\n" } });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget/blob/main/src/gear.ts");
+    expect(result).toMatchObject({ status: "ok", route: "github:file" });
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n# acme/widget: main/src/gear.ts\n\nexport const teeth = 12;\n`);
+    expect(requests).toEqual([RAW]);
+    expect(robots).toEqual(["https://raw.githubusercontent.com/robots.txt"]);
+  });
+
+  it("reads the releases page as the newest release notes", async () => {
+    const older = { tag_name: "v2.0.0", name: "", published_at: "2026-10-01T00:00:00Z", prerelease: true, body: "" };
+    const { transport, requests } = fake({ [`${API}/releases?per_page=5`]: json([RELEASE, older]) });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget/releases");
+    expect(result).toMatchObject({ status: "ok", route: "github:releases" });
+    expect(result.text).toBe(`${WEB_READ_PAGE_MARK}\n# acme/widget releases\n\n## Widget 2.1 (v2.1.0) · 2026-11-27\n- Faster sprockets\n- Fix: gears no longer slip\n\n## v2.0.0 (v2.0.0) · 2026-10-01 · pre-release`);
+    expect(requests).toEqual([`${API}/releases?per_page=5`]);
+  });
+
+  it.each([
+    ["HTTP 404", notFound, /step 1 GitHub API: HTTP 404/],
+    ["HTTP 500", json({}, { status: 500 }), /step 1 GitHub API: HTTP 500/],
+    ["bad JSON", { type: "application/json", body: "{not json" }, /step 1 GitHub API: not JSON/],
+    ["wrong shape", json({ message: "Moved" }), /step 1 GitHub API: not a GitHub repo/],
+  ] as Array<[string, Fixture, RegExp]>)("an API %s falls back to the plain fetch of the GitHub page", async (_name, fixture, why) => {
+    const { transport, requests } = fake({ [API]: fixture, "https://github.com/acme/widget": ghPage });
+    const result = await createWebReader({ transport }).read("https://github.com/acme/widget");
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toMatch(why);
+    expect(requests).toEqual([API, "https://github.com/acme/widget"]);
+  });
+
+  it("a binary or missing raw file falls back to the plain fetch", async () => {
+    const RAW = "https://raw.githubusercontent.com/acme/widget/main/logo.png";
+    const FILE = "https://github.com/acme/widget/blob/main/logo.png";
+    const { transport, requests } = fake({ [RAW]: { type: "image/png", body: Buffer.from([137, 80, 78, 71, 0, 0, 0, 13]) }, [FILE]: ghPage });
+    const result = await createWebReader({ transport }).read(FILE);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(result.tried[0]).toBe("step 1 GitHub raw file: not a text file");
+    expect(requests).toEqual([RAW, FILE]);
+  });
+
+  it("once GitHub's hourly limit is used up, reads skip the API until it resets and the plain fetch still runs", async () => {
+    let at = Date.UTC(2026, 10, 30, 12);
+    const reset = String(Math.floor(at / 1000) + 30 * 60);
+    const GADGET = "https://api.github.com/repos/acme/gadget";
+    const { transport, requests } = fake({
+      [API]: json({ message: "API rate limit exceeded" }, { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset } }),
+      "https://github.com/acme/widget": ghPage,
+      "https://github.com/acme/gadget": ghPage,
+      [GADGET]: json({ ...REPO, full_name: "acme/gadget" }),
+      [`${GADGET}/readme`]: notFound,
+      [`${GADGET}/releases/latest`]: notFound,
+    });
+    const reader = createWebReader({ transport, now: () => at });
+    const first = await reader.read("https://github.com/acme/widget");
+    expect(first).toMatchObject({ status: "ok", route: "fetch" });
+    expect(first.tried[0]).toMatch(/GitHub's limit for reads without sign-in is used up, so Wink skips its API for 30 more min/);
+    expect(reader.gate.held("github.com")).toBeNull();
+    const second = await reader.read("https://github.com/acme/gadget");
+    expect(second).toMatchObject({ status: "ok", route: "fetch" });
+    expect(requests).toEqual([API, "https://github.com/acme/widget", "https://github.com/acme/gadget"]);
+    at += 31 * 60_000;
+    const third = await reader.read("https://github.com/acme/gadget?tab=readme-ov-file");
+    expect(third).toMatchObject({ status: "ok", route: "github:repo" });
+  });
+
+  it.each([
+    "https://github.com/acme/widget/wiki",
+    "https://github.com/acme/widget/tree/main/src",
+    "https://github.com/acme/widget/pull/42/files",
+    "https://github.com/orgs/acme",
+    "https://github.com/settings/profile",
+    "https://gist.github.com/acme/abc123",
+  ])("a GitHub page the API reads don't cover gets the plain fetch: %s", async (url) => {
+    const { transport, requests } = fake({ [url]: ghPage });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result).toMatchObject({ status: "ok", route: "fetch" });
+    expect(requests).toEqual([url]);
+  });
+});
+
+describe("web_read arXiv", () => {
+  const HTML = "https://arxiv.org/html/2401.04088";
+  const ABS = "https://arxiv.org/abs/2401.04088";
+  const PDF = "https://arxiv.org/pdf/2401.04088";
+  const paper = { html: page("Mixtral of Experts", `<article><h1>Mixtral of Experts</h1><h6>Abstract</h6><p>We introduce Mixtral.</p><section><h2>2 Architectural details</h2>${paras(4, "Router")}</section></article>`) };
+  const absPage = { html: page("[2401.04088] Mixtral of Experts", `<blockquote>Abstract: ${paras(3, "Abstract")}</blockquote>`) };
+  const pdfFile = { type: "application/pdf", body: pdf("Mixtral of Experts. Each layer routes every token to two of eight experts chosen by a router network.") };
+  const missing = { status: 404, html: page("Not found", "<p>No HTML for this paper.</p>") };
+
+  it.each([
+    [ABS, HTML],
+    [PDF, HTML],
+    ["https://www.arxiv.org/pdf/2401.04088v2.pdf", "https://arxiv.org/html/2401.04088v2"],
+    ["https://arxiv.org/abs/hep-th/9901001v1", "https://arxiv.org/html/hep-th/9901001v1"],
+  ])("reads %s as the paper's HTML full text", async (url, html) => {
+    const { transport, requests } = fake({ [html]: paper });
+    const result = await createWebReader({ transport }).read(url);
+    expect(result).toMatchObject({ status: "ok", route: "arxiv:html" });
+    expect(result.text).toMatch(/# Mixtral of Experts[\s\S]*We introduce Mixtral\.[\s\S]*## 2 Architectural details[\s\S]*Router paragraph 3/);
+    expect(result.tried).toEqual([expect.stringMatching(/^step 1 arXiv HTML: ok/)]);
+    expect(requests).toEqual([html]);
+  });
+
+  it("with no HTML version, an abstract link reads the abstract page and points to the PDF", async () => {
+    const { transport, requests } = fake({ [HTML]: missing, [ABS]: absPage });
+    const result = await createWebReader({ transport }).read(ABS);
+    expect(result).toMatchObject({ status: "ok", route: "arxiv:abstract" });
+    expect(result.text).toMatch(/Abstract paragraph 2[\s\S]*\[No HTML full text found\. The PDF: https:\/\/arxiv\.org\/pdf\/2401\.04088\]$/);
+    expect(result.tried[0]).toMatch(/^step 1 arXiv HTML: HTTP 404/);
+    expect(requests).toEqual([HTML, ABS]);
+  });
+
+  it("with no HTML version, a PDF link reads the PDF", async () => {
+    const { transport, requests } = fake({ [HTML]: missing, [PDF]: pdfFile });
+    const result = await createWebReader({ transport }).read(PDF);
+    expect(result).toMatchObject({ status: "ok", route: "arxiv:pdf" });
+    expect(result.text).toMatch(/two of eight experts chosen by a router/);
+    expect(requests).toEqual([HTML, PDF]);
+  });
+
+  it("with no HTML version and the abstract page down, an abstract link reads the PDF", async () => {
+    const { transport, requests } = fake({ [HTML]: missing, [ABS]: { status: 503, html: "<html><body>Busy</body></html>" }, [PDF]: pdfFile });
+    const result = await createWebReader({ transport }).read(ABS);
+    expect(result).toMatchObject({ status: "ok", route: "arxiv:pdf" });
+    expect(result.tried).toHaveLength(3);
+    expect(requests).toEqual([HTML, ABS, PDF]);
+  });
+
+  it("a paper that does not exist is a final answer after the three reads", async () => {
+    const { transport, requests } = fake({ [HTML]: missing, [ABS]: missing, [PDF]: missing });
+    const result = await createWebReader({ transport }).read(ABS);
+    expect(result).toMatchObject({ status: "blocked", text: "The page does not exist (HTTP 404)." });
+    expect(result.next).toBeUndefined();
+    expect(requests).toEqual([HTML, ABS, PDF]);
+  });
+
+  it("one paper read spends one unit of arxiv.org's budget, however many reads it takes", async () => {
+    const earlier = Array.from({ length: SITE_BUDGET - 1 }, (_, i) => `https://arxiv.org/list/cs.CL/page-${i}`);
+    const { transport, requests } = fake({ ...Object.fromEntries(earlier.map((url) => [url, absPage])), [HTML]: missing, [ABS]: { status: 503, html: "" }, [PDF]: pdfFile });
+    const reader = createWebReader({ transport });
+    for (const url of earlier) expect(await reader.read(url)).toMatchObject({ status: "ok", route: "fetch" });
+    expect(await reader.read(ABS)).toMatchObject({ status: "ok", route: "arxiv:pdf" });
+    expect(requests).toEqual([...earlier, HTML, ABS, PDF]);
+  });
+});
+
+describe("reading past the first part", () => {
+  const prose = (n: number) => Array.from({ length: n }, (_, i) => `<p>Paragraph ${i} of the guide explains how the module reads and writes files on disk.</p>`).join("");
+  const toc = Array.from({ length: 120 }, (_, i) => `<li><a href="#s${i}">Section heading number ${i}</a></li>`).join("");
+
+  it("skips a long link menu so the intro comes first (nodejs.org/api/fs.html shape)", () => {
+    const html = page("File system", `<div><a href="#main">Skip to content</a></div><ul>${toc}</ul><h2>File system</h2><p>The node:fs module enables interacting with the file system in a way modeled on standard POSIX functions.</p>${prose(60)}`);
+    const { text } = htmlToText(html);
+    expect(text.indexOf("enables interacting")).toBeLessThan(200);
+    expect(text).not.toContain("Section heading number 7");
+    expect(text).toContain("## File system");
+  });
+
+  it("keeps a short menu, a board list that is all links, and a page with no prose after its links", () => {
+    const short = page("Docs", `<ul>${toc.slice(0, 600)}</ul>${prose(40)}`);
+    expect(htmlToText(short).text).toContain("Section heading number 0");
+    const rows = Array.from({ length: 200 }, (_, n) => `<tr><td><a href="/view?no=${n}">Board post title number ${n} about a deal</a></td></tr>`).join("");
+    const board = page("Board", `<table>${rows}</table><p>Copyright the board company, all rights reserved, contact us for any questions about posts.</p>`);
+    expect(htmlToText(board).text).toContain("Board post title number 0 about a deal");
+  });
+
+  const long = Array.from({ length: 400 }, (_, i) => `Line ${i}: the history of the city covers markets, palaces and rivers.`).join("\n");
+  const SITE = "https://long.example/doc.txt";
+
+  it("a long page says how to open its other parts; url#p2 and url#find come from the cache with 0 requests", async () => {
+    const { transport, requests } = fake({ [SITE]: { type: "text/plain", body: long } });
+    const reader = createWebReader({ transport });
+    const first = await reader.read(SITE);
+    const parts = Math.ceil(long.length / PART_CHARS);
+    expect(first.text).toContain(`[Part 1 of ${parts} (chars 1-8,000 of ${long.length.toLocaleString("en-US")}). Other parts: ${SITE}#p1 to #p${parts}; ${SITE}#find=words opens the part with those words.]`);
+    expect(first.next).toBeUndefined();
+    const second = await reader.read(`${SITE}#p2`);
+    expect(second.text).toContain(long.slice(PART_CHARS, PART_CHARS + 200));
+    expect(second.text).toContain(`[Part 2 of ${parts}`);
+    const found = await reader.read(`${SITE}#find=Line 300:`);
+    expect(found.text).toContain("Line 300: the history");
+    expect(found.text).toMatch(/\[Found "Line 300:" in part \d+\. Part \d+ of/);
+    expect((await reader.read(`${SITE}#find=no such words`)).text).toBe(`[No part of this page has "no such words". It has ${parts} parts: ${SITE}#p1 to #p${parts}.]`);
+    expect((await reader.read(`${SITE}#p99`)).text).toBe(`[This page has ${parts} parts: ${SITE}#p1 to #p${parts}.]`);
+    expect(requests).toEqual([SITE]);
+  });
+
+  it("reads a PDF whose text is drawn with hex strings (bitcoin.org/bitcoin.pdf shape)", async () => {
+    const line = "A purely peer-to-peer version of electronic cash would allow online payments.";
+    const hex = Buffer.from(line, "latin1").toString("hex");
+    const { transport } = fake({ "https://paper.example/p.pdf": { type: "application/pdf", body: pdfFixture(`BT /F1 12 Tf 72 712 Td <${hex}> Tj ET`, true) } });
+    const read = await createWebReader({ transport }).read("https://paper.example/p.pdf");
+    expect(read).toMatchObject({ status: "ok", route: "fetch:pdf" });
+    expect(read.text).toContain(line);
+  });
+
+  it("a PDF read never loads pdf.js's native canvas binding: text needs no canvas", async () => {
+    const line = "A purely peer-to-peer version of electronic cash would allow online payments.";
+    // Hooks registered first run last: this one sees a canvas load only if the reader's own hook let it through.
+    const tracer = `import { registerHooks } from "node:module";
+import { parentPort } from "node:worker_threads";
+registerHooks({ resolve(specifier, context, next) { if (specifier === "@napi-rs/canvas") parentPort.postMessage({ canvas: true }); return next(specifier, context); } });
+await import(${JSON.stringify(new URL("./web-read-pdf-worker.ts", import.meta.url).href)});`;
+    const pdf = pdfFixture(`BT /F1 12 Tf 72 712 Td (${line}) Tj ET`, true);
+    const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(tracer)}`), { workerData: pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.length) });
+    const messages: Array<{ canvas?: true; text?: string }> = [];
+    await new Promise<void>((resolve, reject) => {
+      worker.on("message", (message: { canvas?: true; text?: string }) => {
+        messages.push(message);
+        if ("text" in message) resolve();
+      });
+      worker.once("error", reject);
+    });
+    await worker.terminate();
+    expect(messages).toEqual([{ text: expect.stringContaining(line) }]);
+  });
+
+  it("reads ordinary PDFs one after another, each in a worker that ends before the next starts", async () => {
+    for (let n = 1; n <= 6; n++) {
+      const line = `Ordinary PDF number ${n} has one plain sentence of text.`;
+      expect((await pdfToText(pdfFixture(`BT /F1 12 Tf 72 712 Td (${line}) Tj ET`, true), AbortSignal.timeout(READ_DEADLINE_MS))).text).toContain(line);
+    }
+  });
+
+  it("counts UTF-8 bytes, so a Korean part costs about 3x the same chars of English", () => {
+    expect(readTokens("가".repeat(300))).toBe(300);
+    expect(readTokens("a".repeat(300))).toBe(100);
+    expect(readStop()).toBe(READ_STOP_TOKENS);
+    expect(readStop(1_000_000)).toBe(64_000);
+    expect(readStop(16_384)).toBe(4_096);
+  });
+
+  describe("one read stop per bot reply", () => {
+    const BIG = "https://big.example/dump.txt";
+    const dump = Array.from({ length: 30_000 }, (_, i) => `Row ${i} of the export lists one plain record with a few fields.`).join("\n").slice(0, 2_000_000);
+
+    async function serve(turn: () => { turnId: string; contextWindow?: number } | undefined) {
+      const { transport, requests } = fake({ [BIG]: { type: "text/plain", body: dump } });
+      const route = webReadRoute(createWebReader({ transport }), (header) => (header === "Bearer bot" ? { botId: "b1", threadId: "t1" } : undefined), () => false, Date.now, turn);
+      const { createServer } = await import("node:http");
+      const server = createServer((req, res) => void route(req, res));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as { port: number }).port;
+      const call = async (url: string) => (await fetch(`http://127.0.0.1:${port}/`, { method: "POST", headers: { authorization: "Bearer bot", "content-type": "application/json" }, body: JSON.stringify({ url }) })).json() as Promise<{ status: string; route: string; text: string }>;
+      return { call, requests, close: () => new Promise((resolve) => server.close(resolve)) };
+    }
+
+    it("a bot looping p1..p250 of a 2 MB page stops at the cap; cached parts count; the next reply reads again", async () => {
+      let turnId = "reply-1";
+      const own = await serve(() => ({ turnId, contextWindow: 1_000_000 }));
+      let tokens = 0;
+      let served = 0;
+      let stopped = 0;
+      let warned = 0;
+      for (let part = 1; part <= 250; part++) {
+        const r = await own.call(`${BIG}#p${part}`);
+        if (r.route === "read-budget") {
+          stopped++;
+          expect(r.text).toMatch(/^\[Stopped reading: this reply has read ~\d+k tokens of web pages\./);
+          continue;
+        }
+        served++;
+        tokens += readTokens(r.text);
+        if (r.text.includes("Open more parts only if the answer needs them")) warned++;
+        if (part > 1) expect(r.text).toMatch(/\n\[Web pages read this reply: ~[\d.]+k tokens\.( Open more parts only if the answer needs them\.)?\]$/);
+      }
+      expect(served).toBeGreaterThan(10);
+      expect(served).toBeLessThan(40);
+      expect(stopped).toBe(250 - served);
+      expect(tokens).toBeLessThanOrEqual(READ_STOP_TOKENS);
+      expect(warned).toBe(1);
+      expect(own.requests).toEqual([BIG]);
+      turnId = "reply-2";
+      expect((await own.call(`${BIG}#p5`)).status).toBe("ok");
+      await own.close();
+    });
+
+    it("a 16k-window bot gets a quarter of its window (4,096), cut where it ran out with a pointer to go on", async () => {
+      const own = await serve(() => ({ turnId: "local", contextWindow: 16_384 }));
+      const reads = [await own.call(BIG), await own.call(`${BIG}#p2`), await own.call(`${BIG}#p3`)];
+      expect(reads.map((r) => r.status)).toEqual(["ok", "ok", "blocked"]);
+      expect(reads[2]!.route).toBe("read-budget");
+      expect(readTokens(reads[0]!.text) + readTokens(reads[1]!.text)).toBeLessThanOrEqual(4_096);
+      expect(reads[1]!.text).toMatch(/\n\[Cut at this reply's read stop\. Continue at https:\/\/big\.example\/dump\.txt#p2 in a later reply\.\]/);
+      await own.close();
+    });
+
+    it("parallel reads share one stop: what they deliver together stays within it", async () => {
+      const own = await serve(() => ({ turnId: "fan-out", contextWindow: 16_384 }));
+      const reads = await Promise.all([1, 2, 3, 4].map((part) => own.call(`${BIG}#p${part}`)));
+      expect(reads.some((r) => r.status === "ok")).toBe(true);
+      expect(reads.filter((r) => r.route !== "read-budget").reduce((sum, r) => sum + readTokens(r.text), 0)).toBeLessThanOrEqual(4_096);
+      await own.close();
+    });
+
+    it("a borrowed reader's answer counts against the reply before the bot sees it, and so does a later cache hit", async () => {
+      const PAGE = "https://terminal.example/times";
+      const { transport } = fake({ [BIG]: { type: "text/plain", body: dump }, [PAGE]: { html: `<title>Ferry terminal</title><meta name="description" content="Use the lower south gate."><main>The side entrance opens at 06:40.</main><script defer src="/dashboard.js"></script>` } });
+      const reader = createWebReader({ transport, readers: () => [{ botId: "c1", name: "Coder", engine: "codex", busy: false }] });
+      const route = webReadRoute(reader, (header) => (header === "Bearer bot" ? { botId: "b1", threadId: "t1" } : undefined), () => false, Date.now, () => ({ turnId: "borrow", contextWindow: 16_384 }));
+      const { createServer } = await import("node:http");
+      const server = createServer((req, res) => void route(req, res));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as { port: number }).port;
+      const api = async (_path: string, init?: RequestInit) => (await fetch(`http://127.0.0.1:${port}/`, { ...init, headers: { authorization: "Bearer bot", "content-type": "application/json" } })).json() as Promise<Record<string, unknown>>;
+      const answer = "Public ferry schedules are posted in the main terminal each weekday morning. ".repeat(120);
+      const askBot = async () => ({ text: answer, replied: true });
+      const reads = [];
+      for (const args of [{ url: PAGE, own_tool_failed: true }, { url: PAGE }, { url: BIG }]) reads.push(JSON.parse((await webRead(args, api, askBot)).text) as { status: string; route: string; text: string });
+      await new Promise((resolve) => server.close(resolve));
+      expect(reads[0]).toMatchObject({ status: "ok", route: "reader:codex" });
+      expect(reads[0]!.text).toContain("Public ferry schedules");
+      expect(reads[0]!.text).toContain("The side entrance opens at 06:40.");
+      expect(reads[2]!.route).toBe("read-budget");
+      expect(reads.filter((r) => r.route !== "read-budget").reduce((sum, r) => sum + readTokens(r.text), 0)).toBeLessThanOrEqual(4_096);
+    });
+
+    it("a 1M-window bot reads a whole 97k-char page in one reply (en.wikipedia.org/wiki/Seoul size)", async () => {
+      const own = await serve(() => ({ turnId: "big", contextWindow: 1_000_000 }));
+      const parts = Math.ceil(97_214 / PART_CHARS);
+      for (let part = 1; part <= parts; part++) expect((await own.call(`${BIG}#p${part}`)).status, `part ${part}`).toBe("ok");
+      await own.close();
+    });
+
+    it(`a first read of a short page carries no meter; a later part does, and the reply warns once past ${READ_WARN_TOKENS}`, async () => {
+      const own = await serve(() => ({ turnId: "meter" }));
+      expect((await own.call(BIG)).text).not.toContain("Web pages read this reply");
+      expect((await own.call(`${BIG}#p2`)).text).toMatch(/\[Web pages read this reply: ~5\.\dk tokens\.\]$/);
+      expect((await own.call(`${BIG}#p3`)).text).toMatch(/Open more parts only if the answer needs them\.\]$/);
+      expect((await own.call(`${BIG}#p4`)).text).not.toContain("Open more parts");
+      await own.close();
+    });
   });
 });

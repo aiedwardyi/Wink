@@ -236,7 +236,7 @@ describe("roomLineSteers", () => {
 describe("queued follow-up copy", () => {
   it("softens the pending-chip lecture without dropping the queue", () => {
     expect(en["chat.queuedSendsNext"]).toBe("Sends next");
-    expect(ko["chat.queuedSendsNext"]).toBe("다음에 보내집니다");
+    expect(ko["chat.queuedSendsNext"]).toBe("다음 순서로 보내요");
     expect(chatView).toContain('t("chat.queuedSendsNext")');
     expect(chatView).not.toMatch(/Queued — sends when this turn finishes/);
   });

@@ -930,8 +930,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       restartTurn?: () => void;
       /** started by prepare and no turn has taken it yet */
       prepared?: Lease;
-      /** a new session started without its system text; the turn that takes it sends it in `initialize` */
-      systemDeferred?: boolean;
+      /** started without its system text, the turn that takes it sends it in `initialize`; a resumed one never takes a new session's turn */
+      systemDeferred?: "new" | "resumed";
     }
     const sessions = new Map<string, Session>();
     const lastSpawn = new Map<string, ClaudeSpawn>();
@@ -1314,7 +1314,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // threads) or --resumes after a contract change.
       const live = sessions.get(threadId);
       const idle = !prepare && live && !live.turn && !live.closing && live.child.exitCode === null &&
-        (sessionId === null ? live.systemDeferred === true : sessionId === live.sessionId);
+        (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId);
       let switched = false;
       if (idle && live.argsKey !== argsKey && !injected.injected) {
         let stopped = false;
@@ -1363,7 +1363,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       } else if (idle && (live.argsKey === argsKey || switched)) {
         if (live.idleTimer) clearTimeout(live.idleTimer);
         unprepare(live, "adopted");
-        const deferred = live.systemDeferred === true;
+        const deferred = live.systemDeferred !== undefined;
         turnTimer.setMeta({ reusedSession: true });
         turnTimer.mark("spawnOrReuse");
         trace?.span("spawn", deferred ? "prepared" : "reused")();
@@ -1376,7 +1376,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           lastSpawn.set(threadId, { ...prior, args: prior.args.map((arg, i) => (prior.args[i - 1] === "--model" || prior.args[i - 1] === "--effort" ? at(prior.args[i - 1]!) : arg)) });
         }
         if (deferred) {
-          live.systemDeferred = false;
+          live.systemDeferred = undefined;
           if (prior) lastSpawn.set(threadId, { ...prior, args: [...args], cursor: live.sessionId! });
           plans.delete(threadId);
           plans.set(threadId, { ...turn, text: "", trace: undefined, transcript: undefined, resumeFallback: undefined, systemUpdate: undefined, resumeCursor: live.sessionId! });
@@ -1541,7 +1541,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         argsKey,
         sessionId: sessionId ?? newSessionId,
         prepared: lease,
-        systemDeferred: prepare && sessionId === null && !turn.system ? true : undefined,
+        systemDeferred: !prepare || turn.system ? undefined : sessionId === null ? "new" : "resumed",
         turn: prepare ? null : {
           ...restart?.turn,
           merging: undefined,
@@ -2532,9 +2532,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
         if (!admitted || accountBlocked || preparing.has(focus.threadId)) return;
         if (usable(sessions.get(focus.threadId)) || active.has(focus.threadId)) return;
-        const { fresh, ...settings } = focus;
-        // a thread whose next turn starts a new session gets that session now, its system text at Send
-        const plan = fresh ? { ...settings, ...fresh, text: "" } : plans.get(focus.threadId);
+        const { fresh, resume, ...settings } = focus;
+        // a thread whose next turn starts a new session gets that session now, its system text at Send; so does a stored one this run never opened
+        const plan = fresh ? { ...settings, ...fresh, text: "" } : plans.get(focus.threadId) ?? (resume && { ...settings, ...resume, text: "" });
         if (!plan || (!fresh && !plan.resumeCursor)) return;
         if (plan.approval !== focus.approval) return;
         preparing.add(focus.threadId);

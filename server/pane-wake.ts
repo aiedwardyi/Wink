@@ -1,4 +1,5 @@
-import type { Reservation } from "./comms-root.ts";
+import { randomUUID } from "node:crypto";
+import type { Reservation, RootStart } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
 
 export const PANE_WAKE_PROMPT = "A pane note arrived. Act on it.";
@@ -29,6 +30,11 @@ export const endsNoteWindow = (message: Message) =>
 
 export function isWakeNote(message: Message): boolean {
   return (!message.quiet || isReportNote(message)) && !message.comm?.read && (message.kind === "note" || (message.kind === "activity" && message.comm?.peer === "reply" && message.comm.wake === true));
+}
+
+/** A pane-note wake's own root, keyed to the newest note so a retry of the same burst reuses it. */
+export function paneWakeStart(messages: Message[]): Extract<RootStart, { kind: "scheduled" }> {
+  return { kind: "scheduled", fireKey: `pane:${messages.findLast(isWakeNote)?.id ?? randomUUID()}` };
 }
 
 export function paneNoteWaiting(store: Pick<Store, "bot" | "taskByThread" | "activePath">, botId: string, threadId: string): boolean {

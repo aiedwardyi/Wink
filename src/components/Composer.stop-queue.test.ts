@@ -4,9 +4,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pasteAttachment } from "@/lib/composer-attachments";
-import { getDraftAttachments, getRoomHolds, setDraftAttachments } from "@/lib/drafts";
-import { STOP_AFTER_SEND_MS } from "@/lib/send-hold";
-import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
+import { failedComposerSends, getDraftAttachments, getRoomHolds, replyDraft, setDraftAttachments } from "@/lib/drafts";
+import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 
 import { Composer } from "./Composer";
 
@@ -40,7 +39,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-async function mount(target: { bot?: Bot; group?: Group }, request?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
+async function mount(target: { bot?: Bot; group?: Group; replyTo?: Message }, request?: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined) {
   const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -72,7 +71,7 @@ async function mount(target: { bot?: Bot; group?: Group }, request?: (path: stri
   let store!: ReturnType<typeof useStore>;
   function Probe() {
     store = useStore();
-    return createElement(Composer, target.group ? { group: target.group, members: [bot] } : { bot: store.state.bots[0] ?? target.bot ?? bot });
+    return createElement(Composer, target.group ? { group: target.group, members: [bot], replyTo: target.replyTo } : { bot: store.state.bots[0] ?? target.bot ?? bot, replyTo: target.replyTo });
   }
   const host = document.createElement("div");
   document.body.append(host);
@@ -97,11 +96,7 @@ async function mount(target: { bot?: Bot; group?: Group }, request?: (path: stri
     await act(async () =>
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, ctrlKey: after, bubbles: true, cancelable: true })));
   };
-  const stop = async () => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + STOP_AFTER_SEND_MS);
-    await act(async () => host.querySelector<HTMLElement>('button[aria-label="Stop this turn"]')!.click());
-    now.mockRestore();
-  };
+  const stop = () => act(async () => host.querySelector<HTMLElement>('button[aria-label="Stop this turn"]')!.click());
   const frame = (data: Record<string, unknown>) =>
     act(async () => FakeEventSource.last!.onmessage!({ data: JSON.stringify(data), lastEventId: "" }));
   return { box, host, posts, type, send, stop, frame, store: () => store };
@@ -143,18 +138,43 @@ describe("stop with queued sends", () => {
     expect(getDraftAttachments(localStorage, draftId)).toEqual(outcome === "landed" ? [] : [pasted]);
   });
 
-  it("hands queued 1:1 sends back to the composer in order, chips included", async () => {
+  it("hands queued 1:1 sends back one at a time, never joined into one message", async () => {
     const pasted = pasteAttachment("long log");
-    setDraftAttachments(localStorage, `bot:${bot.id}:${bot.threadId}`, [pasted]);
+    const draftId = `bot:${bot.id}:${bot.threadId}`;
+    setDraftAttachments(localStorage, draftId, [pasted]);
     const ui = await mount({ bot });
-    await ui.send("first");
-    await ui.send("second");
+    await ui.send("send the report to the team");
+    await ui.send("delete the draft");
     await vi.waitFor(() => expect(ui.store().state.pendingQueued[bot.threadId]).toHaveLength(2), { timeout: 5000 });
     await ui.stop();
-    await vi.waitFor(() => expect(ui.box.value).toBe("first\n\nsecond"), { timeout: 5000 });
+    await vi.waitFor(() => expect(ui.box.value).toBe("send the report to the team"), { timeout: 5000 });
     expect(ui.store().state.pendingQueued[bot.threadId]).toBeUndefined();
-    expect(getDraftAttachments(localStorage, `bot:${bot.id}:${bot.threadId}`)).toEqual([pasted]);
+    expect(getDraftAttachments(localStorage, draftId)).toEqual([pasted]);
+    expect(failedComposerSends(draftId).map((failed) => failed.text)).toEqual(["delete the draft"]);
+    expect(ui.host.textContent).toContain("Not sent: “delete the draft”");
     expect(ui.posts.filter((post) => post.path.endsWith("/messages"))).toHaveLength(2);
+  });
+
+  it("gives stopped queued replies their quotes back after the cancelled frame", async () => {
+    const asked: Message = { id: "asked", role: "bot", kind: "text", text: "which one?", at: 1 };
+    const draftId = `bot:${bot.id}:${bot.threadId}`;
+    const ui = await mount({ bot: { ...bot, messages: [asked] }, replyTo: asked }, (path) => {
+      if (!path.endsWith("/interrupt")) return undefined;
+      const returned = ui.posts.map(({ body }) => ({ threadId: bot.threadId, queueId: `q-${body.text}`, sendId: body.sendId, text: body.text }));
+      return (async () => {
+        FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "queue.cancelled", botId: bot.id, sends: returned }), lastEventId: "" });
+        await vi.waitFor(() => expect(ui.store().state.pendingQueued[bot.threadId]).toBeUndefined());
+        return Response.json({ ok: true, returned });
+      })();
+    });
+    await ui.send("use this one");
+    await ui.send("and this one");
+    await vi.waitFor(() => expect(ui.store().state.pendingQueued[bot.threadId]).toHaveLength(2), { timeout: 5000 });
+    expect(ui.posts.map((post) => post.body.replyToId)).toEqual(["asked", "asked"]);
+    await ui.stop();
+    await vi.waitFor(() => expect(ui.box.value).toBe("use this one"), { timeout: 5000 });
+    expect(replyDraft(bot.threadId)).toBe("asked");
+    expect(failedComposerSends(draftId).map(({ text, replyToId }) => ({ text, replyToId }))).toContainEqual({ text: "and this one", replyToId: "asked" });
   });
 
   it("keeps the indentation of what is already typed", async () => {
@@ -186,9 +206,27 @@ describe("stop with queued sends", () => {
     await ui.send("held two", true);
     expect(getRoomHolds(localStorage, `group:${room.id}:${room.threadId}`)).toHaveLength(2);
     await ui.stop();
-    expect(ui.box.value).toBe("held one\n\nheld two");
+    expect(ui.box.value).toBe("held one");
+    expect(failedComposerSends(`group:${room.id}:${room.threadId}`).map((failed) => failed.text)).toEqual(["held two"]);
     expect(getRoomHolds(localStorage, `group:${room.id}:${room.threadId}`)).toEqual([]);
     await act(async () => ui.store().dispatch({ type: "groupPatched", group: { ...room, working: false, busyBotId: null } }));
     expect(ui.posts.map((post) => post.path)).toEqual([`/api/groups/${room.id}/interrupt`]);
+  });
+
+  it("keeps each held room line's own label and quote when Stop hands them back", async () => {
+    const asked: Message = { id: "asked", role: "bot", kind: "text", text: "which one?", at: 1 };
+    const quoted = { ...room, id: "room-quoted", threadId: "room-thread-quoted" };
+    const draftId = `group:${quoted.id}:${quoted.threadId}`;
+    const ui = await mount({ group: quoted, replyTo: asked });
+    await ui.send("held one", true);
+    await ui.send("held two", true);
+    await ui.send("held three", true);
+    await ui.stop();
+    expect(ui.box.value).toBe("held one");
+    expect(failedComposerSends(draftId).map(({ text, requestText, replyToId }) => ({ text, requestText, replyToId }))).toEqual([
+      { text: "held two", requestText: "held two", replyToId: "asked" },
+      { text: "held three", requestText: "held three", replyToId: "asked" },
+    ]);
+    expect(ui.host.textContent).toContain("Not sent: “held two”");
   });
 });

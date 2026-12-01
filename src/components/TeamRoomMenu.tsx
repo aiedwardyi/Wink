@@ -295,25 +295,21 @@ export function TeamRoomDialogs() {
   const [leaveFailed, setLeaveFailed] = useState(false);
   const open = useSyncExternalStore(watch, () => sheet);
   const close = () => openSheet(null);
-  const [everyPc, setEveryPc] = useState(false);
+  const [scope, setScope] = useState<{ target: object; everyPc: boolean } | null>(null);
   useEffect(() => {
-    setEveryPc(false);
     const target = roomTarget;
     if (open !== "delete" || !target || target.hosted) return;
     let live = true;
-    // only chat sync carries a delete to other PCs; a known local delete needs no confirm
+    // only chat sync carries a delete to other PCs
     void api("/api/profile-sync")
       .then((body) => body?.configured === true && body?.syncChats === true, () => true)
       .then((reach) => {
-        if (!live) return;
-        if (reach) return setEveryPc(true);
-        dispatch({ type: "deleteGroup", groupId: target.id });
-        openSheet(null);
+        if (live) setScope({ target, everyPc: reach });
       });
     return () => {
       live = false;
     };
-  }, [open, dispatch]);
+  }, [open]);
   const joinedId = roomTarget && joinedRoomIdOf(roomTarget.id);
   const leave = async () => {
     if (!joinedId || leaving) return;
@@ -379,11 +375,11 @@ export function TeamRoomDialogs() {
           {removeFailed && <div role="alert" className="mt-2 text-[12.5px] text-danger">{t("errors.request")}</div>}
         </ConfirmDialog>}
       </Presence>
-      <Presence open={open === "delete" && (roomTarget?.hosted === true || everyPc)}>
+      <Presence open={open === "delete" && (roomTarget?.hosted === true || (scope !== null && scope.target === roomTarget))}>
         {(closing) => <ConfirmDialog
           closing={closing}
           title={t("teamRoom.deleteTitle", { name: roomTarget?.name ?? "" })}
-          body={roomTarget?.hosted ? t("teamRoom.deleteBody") : t("chrome.deleteGroupBodyAllPcs", { name: roomTarget?.name ?? "" })}
+          body={roomTarget?.hosted ? t("teamRoom.deleteBody") : t(scope?.everyPc ? "chrome.deleteGroupBodyAllPcs" : "chrome.deleteGroupBody", { name: roomTarget?.name ?? "" })}
           confirmLabel={t("chrome.delete")}
           onCancel={close}
           onConfirm={() => {

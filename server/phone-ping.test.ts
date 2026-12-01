@@ -54,6 +54,13 @@ describe("pingForMailbox", () => {
     expect(pingForMailbox("Scout", "FAIL NICK branch=x sha=y dirty=no", icon)?.message).toBe("NICK failed.");
   });
 
+  it("asks the plain sentence, not the codes under it", () => {
+    const asked = "BLOCKED BUILD branch=x sha=y dirty=no\nPlain: Which account should I deploy to?";
+    for (const text of [asked, `${asked}\ntsc n | 3 errors`]) {
+      expect(pingForMailbox("Scout", text, icon)?.message).toBe("BUILD needs an answer: Which account should I deploy to?");
+    }
+  });
+
   it("stays quiet for DONE reports and plain notes", () => {
     expect(pingForMailbox("Scout", "DONE NICK branch=x sha=y dirty=no\nall good", icon)).toBeNull();
     expect(pingForMailbox("Scout", "the build FAILed", icon)).toBeNull();

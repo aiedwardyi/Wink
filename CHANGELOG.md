@@ -2,6 +2,43 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.313] - 2026-12-01
+
+### Added
+- Wink runs on Mac: signed and notarized downloads for Apple silicon and Intel.
+- The Code tab replaces Map and shows every file your bots and workers changed, each diff one click away.
+- Every shortcut shows when you hover the control it opens, and in the Ctrl+K list.
+- Bots show schedules, tables and timelines as a page in a side tab, and the page keeps its look in Save and Open.
+- Bots and worker panes read whole web pages, PDFs, GitHub and arXiv.
+- Gemini chat runs on a saved AI Studio key.
+- Live Verify saves each try as expected and got rows.
+
+### Changed
+- Saved keys sit in one card, folded at 5 or more, and a key can be replaced in place.
+- The first-run theme follows your PC or phone light/dark setting.
+- The Precision look uses the roomier Geist font.
+- First-run AI setup uses plain words, waits for one ready AI with a skip link, shows ready checks in green and lists only the AIs left to install.
+- Import shows a simple success line, and imported lines sit under an Imported Memories heading.
+- Korean text reads in one voice and keeps product names in English.
+- The first send after a restart is as fast as the ones after it.
+- The message box hint teaches typing @ to ask another bot.
+- The desktop Workers list no longer has an Open terminal row.
+
+### Fixed
+- Pages a bot makes open when you click them, not by themselves.
+- The side pane drags narrower again.
+- A stopped reply keeps the text written so far.
+- Terminals no longer crash when several open at once.
+- Phone sign-in says when a known PC is asleep, and opens a PC only once it is ready.
+- A phone send survives the page closing before the PC answers.
+- Phone sheets keep a phone's width in narrow desktop windows.
+- A question answered in chat closes its card, and a card answer shows only the answer.
+- The pane toggle shows the close arrow on the Terminal tab.
+- The usage stats hint sits under its checkbox on the finish screen.
+- A chat's terminal stays open past 10 minutes.
+- Auto Notes writes a held overflow note again.
+- Dreaming keeps bots whose base was lost, and names a judge that is out.
+
 ## [1.0.312] - 2026-11-30
 
 ### Changed

@@ -209,6 +209,25 @@ it("loads the page grant resolved by the authenticated app, without giving its f
   expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
 });
 
+it("hands a page the active skin's colors in its frame URL, so the page kit matches the app", async () => {
+  const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
+  const response = new Response(null, { status: 206 });
+  Object.defineProperty(response, "url", { value: granted });
+  vi.mocked(fetch).mockResolvedValue(response);
+  const skin = document.documentElement.style;
+  skin.setProperty("--color-app", "#f8f9fb");
+  skin.setProperty("--color-ink", "#1b1d22");
+  skin.setProperty("color-scheme", "light");
+  try {
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    const frame = new URL(host.querySelector("iframe")!.getAttribute("src")!);
+    expect(frame.origin + frame.pathname).toBe(granted);
+    expect(Object.fromEntries(frame.searchParams)).toMatchObject({ bg: "#f8f9fb", ink: "#1b1d22", scheme: "light" });
+  } finally {
+    skin.cssText = "";
+  }
+});
+
 it("waits for a page grant before navigating the sandboxed frame", async () => {
   vi.mocked(fetch).mockReturnValue(new Promise(() => {}));
   await render({ item: item("C:\\w\\diffmap.html", "page"), hidden: false });
@@ -383,14 +402,25 @@ const probe = async (read: () => void) => {
 it("has no Check tab without a check", async () => {
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
 });
 
-it("renders the Map tab in Korean with the surrounding labels", async () => {
+it("opens the Code pane in Map's old slot", async () => {
+  const live = vi.fn(function () { return { close() {} }; });
+  vi.stubGlobal("EventSource", live);
+  await act(async () => showMap("t1"));
+  await render({ map: true, source, botId: "b1", hidden: false });
+  await until(() => host.querySelector(".code-pane") !== null);
+  expect(host.querySelector(".code-pane")?.textContent).toBe("Loading changes");
+  expect(selected()).toBe("Code");
+  expect(live).toHaveBeenCalledWith("/api/bots/b1/map/live");
+});
+
+it("renders the Code tab in Korean with the surrounding labels", async () => {
   await act(async () => applyLocale("ko"));
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "미디어", "맵", "타임라인"]);
+  expect(tabs()).toEqual(["a.png", "미디어", "코드", "타임라인"]);
 });
 
 it("the checker opens on Check, and Show keeps its file", async () => {
@@ -403,7 +433,7 @@ it("the checker opens on Check, and Show keeps its file", async () => {
   await probe(() => { check = useCheckThread(); });
   expect(check).toBe("t1");
   await render({ item: shown, watch: { card, threadId: "t1", live: false }, check: true, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
   expect(selected()).toBe("Check");
   const aside = host.querySelector("aside")!;
   expect(aside.dataset.tab).toBe("check");
@@ -441,7 +471,7 @@ it("the Check tab opens the chat's finished check", async () => {
   const done = { ...card, live: undefined, replay: ["run-0"] };
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), card: done, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
   await act(async () => tab("Check").click());
   let watching: unknown = null;
   await probe(() => { watching = useVerifyWatch(); });
@@ -527,9 +557,9 @@ it("a phone gets the Check tab for a running doc check, not a running site check
   const running = { ...card, status: "running" as const, live: true as const, replay: [] };
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), card: running, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
   await render({ item: item("C:\\w\\a.png", "image"), card: { ...running, doc: { pages: 2, lines: 40, chunks: [0, 2] } }, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
 });
 
 it.each([["en", "Save a copy"], ["ko", "사본 저장"]] as const)("saves the shown file through the desktop dialog in %s", async (locale, label) => {
@@ -543,6 +573,84 @@ it.each([["en", "Save a copy"], ["ko", "사본 저장"]] as const)("saves the sh
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
+});
+
+const kitPage = (headers: HeadersInit) => {
+  const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const probe = new Headers(init?.headers).has("range");
+    const response = new Response(probe ? null : "<style data-wink-kit></style>", { status: probe ? 206 : 200, headers });
+    Object.defineProperty(response, "url", { value: String(url).startsWith(granted) ? String(url) : granted });
+    return response;
+  });
+};
+const written = (bytes?: Uint8Array) => (bytes ? new TextDecoder().decode(bytes) : "");
+
+it("saves a kit page with its kit styles through the desktop dialog, and a plain page as the file", async () => {
+  const saveFile = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(window, "ogb", { configurable: true, value: { saveFile } });
+  try {
+    kitPage({ "x-page-kit": "1" });
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    await act(async () => button("Save a copy")!.click());
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(saveFile.mock.calls[0][0]).toBe("C:\\w\\week.html");
+    expect(written(saveFile.mock.calls[0][1])).toBe("<style data-wink-kit></style>");
+    saveFile.mockClear();
+    kitPage({});
+    await render({ item: item("C:\\w\\plain.html", "page"), hidden: false });
+    const before = vi.mocked(fetch).mock.calls.length;
+    await act(async () => button("Save a copy")!.click());
+    expect(saveFile).toHaveBeenCalledWith("C:\\w\\plain.html");
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+});
+
+it("opens a kit page's styled copy on the desktop, and its themed address in a browser", async () => {
+  const openFile = vi.fn().mockResolvedValue(undefined);
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile } });
+  try {
+    kitPage({ "x-page-kit": "1" });
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    expect(openFile.mock.calls[0].slice(0, 2)).toEqual(["C:\\w\\week.html", undefined]);
+    expect(written(openFile.mock.calls[0][2])).toBe("<style data-wink-kit></style>");
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+  const skin = document.documentElement.style;
+  skin.setProperty("--color-app", "#f8f9fb");
+  try {
+    await render({ item: item("C:\\w\\month.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^http:\/\/localhost:8799\/api\/threads\/t1\/linked-file\/page\/grant\/\?.*bg=%23f8f9fb/), "_blank", "noopener,noreferrer");
+  } finally {
+    skin.cssText = "";
+  }
+});
+
+it("opens a plain page with no extra request, on the desktop and in a browser", async () => {
+  const openFile = vi.fn().mockResolvedValue(undefined);
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  kitPage({});
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile } });
+  try {
+    await render({ item: item("C:\\w\\plain.html", "page"), hidden: false });
+    const before = vi.mocked(fetch).mock.calls.length;
+    await act(async () => button("Open")!.click());
+    expect(openFile).toHaveBeenCalledWith("C:\\w\\plain.html");
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+  await render({ item: item("C:\\w\\plain2.html", "page"), hidden: false });
+  const before = vi.mocked(fetch).mock.calls.length;
+  await act(async () => button("Open")!.click());
+  expect(open).toHaveBeenCalledWith(src("C:\\w\\plain2.html"), "_blank", "noopener,noreferrer");
+  expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
 });
 
 it("downloads the shown file in a browser", async () => {

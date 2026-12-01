@@ -700,8 +700,7 @@ describe("pinned ask_user question", () => {
     expect(row()).not.toBeNull();
     expect(row()!.querySelector("button[aria-expanded]")!.getAttribute("aria-label")).toContain("Ship to prod or staging?");
     expect(pin()!.closest("[data-dock-card]")!.hasAttribute("data-closing")).toBe(false);
-    await settle();
-    expect(card()).toBeNull();
+    await vi.waitFor(() => expect(card()).toBeNull());
     expect(dot()).toBeNull();
     expect(calls).toEqual([]);
   });
@@ -711,9 +710,8 @@ describe("pinned ask_user question", () => {
     await mount({ bot: bot([question]) });
     await shrink();
     await pull(row()!, -200);
-    await settle();
+    await vi.waitFor(() => expect(row()).toBeNull());
     expect(card()).not.toBeNull();
-    expect(row()).toBeNull();
     expect(calls).toEqual([]);
   });
 
@@ -856,6 +854,23 @@ describe("one tray over the message box", () => {
     const together = tray?.querySelector('[data-attachment-tray="row"]');
     expect(together?.textContent).toContain("Replying to Ada");
     expect(together?.querySelectorAll('[aria-label="Remove image"]')).toHaveLength(2);
+  });
+});
+
+describe("the approval card over the message box", () => {
+  it("keeps its buttons on screen and lets only the detail box scroll", async () => {
+    await mount({ bot: bot([approval]) });
+    const tray = host!.querySelector("[data-composer-tray]")!;
+    const panel = tray.querySelector("[data-pending-approval]")!;
+    const detail = panel.querySelector("pre")!;
+    // the tray's own cap is shorter than the card, so with it on the buttons sit below the fold
+    expect(tray.classList).toContain("has-[[data-pending-approval]]:max-h-none");
+    expect(tray.classList).toContain("has-[[data-pending-approval]]:flex-col");
+    for (let box = detail.parentElement!; box !== tray; box = box.parentElement!) {
+      expect([...box.classList]).toEqual(expect.arrayContaining(["flex", "flex-col"]));
+      expect(box.className).toMatch(/\bmin-h-(0|32)\b/);
+    }
+    expect([...detail.classList]).toEqual(expect.arrayContaining(["min-h-[1lh]", "overflow-auto", "overscroll-contain"]));
   });
 });
 

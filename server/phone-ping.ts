@@ -1,6 +1,6 @@
 // Phone ping: which moments Orbit needs a human while its page is closed.
 import { summarize, type Notification } from "./notify.ts";
-import { parsePaneNote } from "../shared/pane-note.ts";
+import { noteLead, parsePaneNote } from "../shared/pane-note.ts";
 import { redactSecretsInText } from "./redact.ts";
 
 export const PHONE_PING_DONE_MIN_MS = 60_000;
@@ -30,7 +30,7 @@ export function pingForMailbox(botName: string, text: string, icon: string): Pho
   const note = parsePaneNote(redactSecretsInText(text).trimStart());
   if (note.status !== "failed" && note.status !== "blocked") return null;
   const status = PING_STATUS[note.status];
-  const sentence = note.body.split(/(?<=[.!?])\s|\n/, 1)[0]?.trim();
+  const sentence = noteLead(note).split(/(?<=[.!?])\s|\n/, 1)[0]?.trim();
   const who = note.nick ?? "A worker";
   return { title: `${botName}: worker ${status}`, message: summarize(sentence ? `${who} ${status}: ${sentence}` : `${who} ${status}.`), icon, tags: ["warning"] };
 }

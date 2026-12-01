@@ -3,6 +3,7 @@ import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { persistPreference, I18nProvider } from "@/lib/i18n";
+import { MOTION_LARGE_MS } from "@/lib/motion";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { InstanceInfo } from "@/state/store";
 import { Onboarding } from "./Onboarding";
@@ -103,7 +104,7 @@ describe("first engine connection", () => {
     expect(row.querySelector("button")?.textContent).toBe(label);
     expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
     expect(host.querySelectorAll("[data-engine-connect]")).toHaveLength(5);
-    await click(locale === "en" ? "Show Commands" : "명령어 보기");
+    await click(locale === "en" ? "Show Commands" : "명령 보기");
     const commands = host.querySelector("[data-engine-connect-commands]")!;
     expect(commands.textContent).not.toContain(locale === "en" ? "Sign in to Claude" : "Claude에 로그인");
     expect(commands.textContent).not.toContain(locale === "en" ? "Install Claude" : "Claude 설치");
@@ -436,7 +437,7 @@ describe("first engine connection", () => {
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
     expect(next.disabled).toBe(true);
     expect(next.className).not.toMatch(/flex-1|w-full/);
-    expect(next.parentElement!.textContent).toBe("BackContinue");
+    expect(next.parentElement!.parentElement!.textContent).toBe("BackSkip for nowContinue");
     expect(host.textContent).not.toContain("Optional setup");
     instances[0]!.snapshot = { state: "available", authenticated: true };
     await act(async () => window.dispatchEvent(new Event("focus")));
@@ -487,6 +488,30 @@ describe("first engine connection", () => {
     expect(host.textContent).toContain("Claude is ready");
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/instances", "/api/instances?refresh=1"]);
+  });
+
+  it.each(["claude", "codex"])("offers Sign In and keeps Continue off while %s's first auth check cannot tell", async (id) => {
+    instances = instances.map((row) => row.instanceId === id ? { ...row, snapshot: { state: "available", authChecked: true } } : row);
+    await render();
+    await click("Continue");
+    const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
+    expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
+    expect(row.querySelector("[data-sign-in]")).not.toBeNull();
+    expect(host.querySelector<HTMLButtonElement>("[data-engine-connect-primary]")!.disabled).toBe(true);
+  });
+
+  it("keeps the rows, progress and tiles of a second install while a refresh is out", async () => {
+    instances[0]!.snapshot = { state: "available", authenticated: false };
+    await render();
+    await click("Continue");
+    await press(host.querySelector('[data-engine-connect="codex"]')!);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.querySelector("[data-install-tiles]")).not.toBeNull();
+    fetchMock.mockImplementation(() => new Promise(() => {}));
+    await advance(5000);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/instances?refresh=1");
+    expect(host.querySelector('[data-engine-connect="codex"]')?.textContent).toContain("Finish in the window that opened.");
+    expect(host.querySelector("[data-install-tiles]")).not.toBeNull();
   });
 
   it("shows paste guidance and commands for a blank terminal, polling until the ten-minute deadline", async () => {
@@ -622,7 +647,7 @@ describe("first engine connection", () => {
     const commands = [...host.querySelectorAll("button")].find((button) => button.textContent === "Show Commands")!;
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
     expect(commands.closest("div")!.contains(next)).toBe(false);
-    expect(next.parentElement!.textContent).toBe("BackContinue");
+    expect(next.parentElement!.parentElement!.textContent).toBe("BackSkip for nowContinue");
   });
 
   it("resets the connect session on Back after an engine becomes available", async () => {
@@ -671,5 +696,92 @@ describe("first engine connection", () => {
     expect(host.querySelector('svg[aria-label="Wink"]')).not.toBeNull();
     await advance(600000);
     expect(refreshInstances).not.toHaveBeenCalled();
+  });
+});
+
+describe("install tiles", () => {
+  const tiles = () => host.querySelector("[data-install-tiles]");
+  const loaded = () => act(async () => { await vi.dynamicImportSettled(); });
+  const fadeOut = () => advance(MOTION_LARGE_MS);
+
+  it("shows the tiles on first run while Claude installs and drops them once it is installed", async () => {
+    await connect();
+    expect(tiles()).toBeNull();
+    await click("ClaudeInstall");
+    await loaded();
+    expect(tiles()).not.toBeNull();
+    instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    await advance(5000);
+    expect(host.textContent).toContain("ClaudeSign In");
+    await fadeOut();
+    expect(tiles()).toBeNull();
+  });
+
+  it("fades the tiles out instead of cutting them", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    await advance(5000);
+    expect(tiles()?.closest("[data-fold]")?.getAttribute("data-fold")).toBe("closing");
+    await fadeOut();
+    expect(tiles()).toBeNull();
+  });
+
+  it("drops the tiles at once when the user prefers reduced motion", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) => ({ matches: query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+    );
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    expect(tiles()).not.toBeNull();
+    instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    await advance(5000);
+    expect(tiles()).toBeNull();
+  });
+
+  it("drops the tiles once the install runs out of time", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    expect(tiles()).not.toBeNull();
+    await advance(600000);
+    expect(host.textContent).toContain("Didn't finish?");
+    await fadeOut();
+    expect(tiles()).toBeNull();
+  });
+
+  it("drops the tiles when the install window fails to open", async () => {
+    window.ogb!.openEngineInstall = vi.fn(async () => { throw new Error("No handler registered"); });
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    expect(host.textContent).toContain("Didn't finish?");
+    await fadeOut();
+    expect(tiles()).toBeNull();
+  });
+
+  it.each(["claude", "codex"])("opens the tiles right under the installing %s row, inside the card", async (id) => {
+    await connect();
+    await press(host.querySelector(`[data-engine-connect="${id}"]`)!);
+    await loaded();
+    const section = tiles()!;
+    const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
+    expect(section).not.toBeNull();
+    expect(row.contains(section)).toBe(true);
+    expect(row.querySelector("[role=status]")!.nextElementSibling).toBe(section.closest("[data-fold]"));
+    expect(host.querySelector("[role=dialog]")!.contains(section)).toBe(true);
+    expect(host.querySelectorAll("[data-install-tiles]")).toHaveLength(1);
+    expect(section.closest("[data-fold]")?.getAttribute("data-fold-soft")).toBe("true");
+  });
+
+  it("never shows the tiles on the no-engines screen", async () => {
+    await render(createElement(NoEngines));
+    await click("ClaudeInstall");
+    await loaded();
+    expect(host.textContent).toContain("Open Again");
+    expect(tiles()).toBeNull();
   });
 });

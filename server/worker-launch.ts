@@ -50,7 +50,7 @@ function tokens(command: string) {
     } else if (char === '"' && quote !== "'") {
       quote = quote ? "" : '"'; started = true;
     } else if (char === "$" && quote !== "'") {
-      const variable = /^\$env:(ORBIT_(?:PANE|BOT|TEACHER|URL|MSG_AUTH))\b/i.exec(command.slice(i));
+      const variable = /^\$env:(ORBIT_(?:PANE|BOT|TEACHER|URL|MSG_AUTH|WEB_AUTH))\b/i.exec(command.slice(i));
       if (!variable) throw new Error("Ambiguous worker launch expression");
       token += `\u0000${variable[1].toUpperCase()}\u0000`;
       i += variable[0].length - 1;
@@ -227,7 +227,7 @@ export function createWorkerLaunch(options: {
     for (let i = 0; command.driver === "codex" && !resume?.unrouted && i < args.length; i++) {
       const value = /^(?:--config|-c)$/.test(args[i]) ? args[++i] : /^(?:--config=|-c=?)(.+)$/.exec(args[i])?.[1];
       const key = value?.split("=", 1)[0].trim();
-      if (key && !/^shell_environment_policy\.set\.ORBIT_(?:PANE|BOT|TEACHER|URL|MSG_AUTH)$/.test(key)
+      if (key && !/^shell_environment_policy\.set\.ORBIT_(?:PANE|BOT|TEACHER|URL|MSG_AUTH|WEB_AUTH)$/.test(key)
         && /(?:home|auth|login|provider|profile|^shell_environment_policy(?:\.|$))/i.test(key)) throw new Error("Conflicting worker account selector");
     }
     const source = { ...input.environment, ...base.environment, ...command.environment };

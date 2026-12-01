@@ -425,7 +425,7 @@ export class ProviderRegistry {
     const args = device ? login?.deviceArgs : login?.args;
     if (!args) return null;
     const env = device ? { ...config.env, ...login?.deviceEnv } : config.env;
-    const paste = device || Boolean(config.account && config.engine === "claudeAgent");
+    const paste = device || config.engine === "claudeAgent";
     const signInEnded = await this.get(instanceId)?.signingIn?.();
     let capture: LoginCapture;
     try {

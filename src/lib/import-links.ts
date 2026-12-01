@@ -24,7 +24,11 @@ export const IMPORT_OFFER = {
   ],
 } as const;
 
-export const isImportPrompt = (code: string): boolean => code === catalogs.en["aboutYou.prompt"] || code === catalogs.ko["aboutYou.prompt"];
+// A Windows clipboard paste arrives with CRLF line ends.
+export const isImportPrompt = (code: string): boolean => {
+  const text = code.replace(/\r\n?/g, "\n").trim();
+  return text === catalogs.en["aboutYou.prompt"].trim() || text === catalogs.ko["aboutYou.prompt"].trim();
+};
 
 /**
  * Opens with the prompt typed in. On desktop, Electron's shell.openExternal rejects a link over DESKTOP_LINK_LIMIT on Windows, measured after the main

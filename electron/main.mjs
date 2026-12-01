@@ -1844,8 +1844,8 @@ ipcMain.handle("desktop:export-diagnostics", async (event) => {
 // safe document and media types in their default app; anything that could
 // run is only revealed in its folder. The path is renderer-controlled, so
 // open-file.mjs resolves and checks it first.
-ipcMain.handle("desktop:open-file", async (_event, rawPath, rawBase) => {
-  await openLocalFile(rawPath, { base: rawBase, shell });
+ipcMain.handle("desktop:open-file", async (_event, rawPath, rawBase, copy) => {
+  await openLocalFile(rawPath, { base: rawBase, shell, copy });
 });
 
 // A chat link whose file is on another of the user's PCs, read with that PC's sign-in.
@@ -1892,9 +1892,9 @@ registerMediaImageIpc(ipcMain, {
   }),
 });
 
-ipcMain.handle("desktop:save-file", async (event, rawPath) => {
+ipcMain.handle("desktop:save-file", async (event, rawPath, copy) => {
   const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
-  await saveLocalFile(rawPath, { dialog, downloads: app.getPath("downloads"), window })
+  await saveLocalFile(rawPath, { dialog, downloads: app.getPath("downloads"), window, copy })
     .catch((error) => dialog.showErrorBox(nativeText("native.saveCopyFailed"), error?.message ?? String(error)));
 });
 

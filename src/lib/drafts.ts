@@ -201,6 +201,15 @@ export function clearReplyDraft(threadId: string): void {
   replyDrafts.delete(threadId);
 }
 
+/** Puts a sent reply's target back unless another one was picked since. */
+export function restoreReplyDraft(threadId: string, messageId: string): boolean {
+  const currentId = replyDraft(threadId);
+  if (currentId && currentId !== messageId) return false;
+  rememberReplyDraft(threadId, messageId);
+  for (const listener of replyRestoreListeners.get(threadId) ?? []) listener();
+  return true;
+}
+
 export function selectReplyDraft(draftId: string, threadId: string, messageId: string): void {
   markDraftEdited(draftId);
   rememberReplyDraft(threadId, messageId);
@@ -270,12 +279,9 @@ export function useReplyDraft<T extends { id: string }>(
   }, [threadId]);
 
   const restoreReply = useCallback((message: T, targetThreadId: string) => {
-    const currentId = replyDraft(targetThreadId);
-    if (currentId && currentId !== message.id) return;
     // Persist before touching React state: this callback can belong to a task
     // view that unmounted while its request was still in flight.
-    rememberReplyDraft(targetThreadId, message.id);
-    for (const listener of replyRestoreListeners.get(targetThreadId) ?? []) listener();
+    if (!restoreReplyDraft(targetThreadId, message.id)) return;
     if (threadId === targetThreadId) {
       setReplyState((current) =>
         current.threadId === targetThreadId && current.message
@@ -336,35 +342,48 @@ export function restoreComposerDraft(id: string, draft: DraftRestore): void {
   for (const listener of restoreListeners.get(id) ?? []) listener(draft);
 }
 
+/** Saved text under `id` for a view that holds drafts for more than its mounted one. */
+export function storedDraft(id: string): string {
+  return getDraft(getStore(), id);
+}
+
 export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
 }
 
-const queuedDrafts = new Map<string, DraftRestore>();
+type QueuedDraft = DraftRestore & { replyToId?: string };
+const queuedDrafts = new Map<string, QueuedDraft>();
 
-/** Keeps a mid-turn send's chips so a Stop can hand them back. */
-export function rememberQueuedDraft(sendId: string, draft: DraftRestore): void {
+/** Keeps a mid-turn send's chips and quote so a Stop can hand them back. */
+export function rememberQueuedDraft(sendId: string, draft: QueuedDraft): void {
   queuedDrafts.set(sendId, draft);
   if (queuedDrafts.size > 64) queuedDrafts.delete(queuedDrafts.keys().next().value!);
 }
 
-export function takeQueuedDraft(sendId: string | undefined): DraftRestore | undefined {
+export function takeQueuedDraft(sendId: string | undefined): QueuedDraft | undefined {
   const draft = sendId ? queuedDrafts.get(sendId) : undefined;
   if (sendId) queuedDrafts.delete(sendId);
   return draft;
 }
 
-/** Puts stopped sends back in the composer, in order, ahead of what is already typed. */
-export function returnSendsToComposer(id: string, sends: readonly DraftRestore[]): void {
-  if (!sends.length) return;
+export type ReturnedSend = DraftRestore & { requestText: string; replyToId?: string };
+
+/** Puts the first stopped send back in the composer, with its quote, ahead of what is already typed. The rest stay separate Not sent rows, so two sends never go out as one. */
+export function returnSendsToComposer(id: string, threadId: string, sends: readonly ReturnedSend[]): void {
+  const [first, ...rest] = sends;
+  if (!first) return;
   const store = getStore();
-  const all = [...sends, { text: getDraft(store, id), attachments: getDraftAttachments(store, id) }];
+  const all = [first, { text: getDraft(store, id), attachments: getDraftAttachments(store, id) }];
   // a returned sendId is cancelled server-side, so the next Send needs a fresh one
   markDraftEdited(id);
   restoreComposerDraft(id, {
     text: all.filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n"),
     attachments: all.flatMap((draft) => draft.attachments),
   });
+  if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
+  for (const send of rest) {
+    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId });
+  }
 }
 
 /** A room send's text left the box at send. Success drops its chips; failure puts the text back ahead of anything typed since. */

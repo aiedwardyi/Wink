@@ -22,7 +22,7 @@ export class BackNavigation {
   private retreat = 0;
   private leaving: (() => void) | null = null;
 
-  constructor(private history: Pick<History, "go" | "pushState"> & { state?: unknown }) {
+  constructor(private history: Pick<History, "go" | "pushState"> & { state?: unknown }, private note: (back?: string[]) => void = () => {}) {
     // a reload keeps our entries but not the layers they stood for
     const depth = backDepth(history.state);
     if (depth > 0) {
@@ -43,6 +43,7 @@ export class BackNavigation {
     if (common < this.layers.length) {
       this.retreat = this.layers.length - common;
       this.pending = next;
+      this.note();
       this.history.go(-this.retreat);
       return;
     }
@@ -50,6 +51,7 @@ export class BackNavigation {
       this.layers.push(layer);
       this.history.pushState({ orbitBack: layer.key, depth: this.layers.length }, "");
     }
+    if (common < next.length) this.note();
   }
 
   pop(depth = Math.max(this.layers.length - 1, 0)) {
@@ -74,6 +76,8 @@ export class BackNavigation {
       this.history.go(this.layers.length - depth);
       return;
     }
+    // only a Back press lands here: the app's own rewinds are pending or leaving
+    if (this.layers.length > depth) this.note(this.layers.slice(depth).map((layer) => layer.key));
     while (this.layers.length > depth) this.layers.pop()?.close();
   }
 

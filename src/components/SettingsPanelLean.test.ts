@@ -123,7 +123,7 @@ async function until(found: () => Element | null | undefined) {
   return found();
 }
 const knowledgeRow = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button.mm-panel[data-kind="knowledge"]')!;
-// the Memory File has no Edit of its own; Long-Term Memory's opens the editor
+// the Memory File has no Edit of its own unless memory is empty; Long-Term Memory's opens the editor
 async function startEditing(host: HTMLElement) {
   await import("./MemoryMap");
   await act(async () => tab(host, "Memory").click());
@@ -440,8 +440,8 @@ describe("SettingsPanel Agentic Mode card", () => {
   let host: HTMLDivElement;
   let root: ReturnType<typeof createRoot>;
   const words = {
-    en: { title: "Agentic Mode", help: "On: keeps going alone for nights, days, even weeks.\nOff: answers and waits.", paused: "Paused: two tries made no progress", avatar: "Avatar" },
-    ko: { title: "에이전트 모드", help: "켜면 밤낮으로 며칠, 몇 주도 혼자 계속해요.\n끄면 답하고 기다려요.", paused: "일시 중지됨: 두 번 시도에 진전 없음", avatar: "아바타" },
+    en: { title: "Agentic Mode", help: "On: keeps working 24/7.\nOff: answers, then waits for you.", paused: "Paused: two tries made no progress", avatar: "Avatar" },
+    ko: { title: "에이전트 모드", help: "켜면 24시간 계속 일해요.\n끄면 답하고 기다려요.", paused: "일시 중지됨: 두 번 시도에 진전 없음", avatar: "아바타" },
   };
   const states = [
     { name: "off", keepGoing: null, checked: "false" },
@@ -481,9 +481,8 @@ describe("SettingsPanel Agentic Mode card", () => {
         expect(head.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe(state.checked);
         const mark = head.querySelector("svg")!;
         expect(head.firstElementChild?.firstElementChild).toBe(mark);
-        if (state.name === "paused") expect(mark.querySelector("circle")?.getAttribute("fill")).toBe("none");
-        else expect(mark.querySelector("circle[mask]")?.getAttribute("fill")).toBe("currentColor");
-        expect(mark.getAttribute("class")).toContain(state.name === "off" ? "text-ink-secondary" : "text-accent-text");
+        expect(mark.getAttribute("data-kgm-state")).toBe(state.name);
+        expect(mark.querySelectorAll('path[stroke="currentColor"]')).toHaveLength(state.name === "on" ? 0 : state.name === "off" ? 1 : 2);
         expect(line.textContent).toBe(state.name === "paused" ? text.paused : text.help);
         expect(host.querySelectorAll(`[role="switch"][aria-label="${text.title}"]`)).toHaveLength(1);
       });
@@ -578,6 +577,16 @@ describe("SettingsPanel memory groups", () => {
     await act(async () => alert!.querySelector("button")!.click());
     await until(() => (host.querySelector(".mm [role=\"alert\"]") ? null : host.querySelector(".mm")));
     expect(counts()).toEqual(["4facts", "1file", "0lessons"]);
+  });
+
+  it("hides the Memory File's Edit when an empty file's read fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: { ...claudeBot, id: "bot-unread" } })));
+    });
+    await act(async () => tab(host, "Memory").click());
+    expect(await until(() => host.querySelector(".mm [role=\"alert\"]"))).not.toBeNull();
+    expect(editFile(host)).toBeNull();
   });
 
   it("puts the memory map first, then auto notes and the memory file", async () => {
@@ -693,16 +702,30 @@ describe("SettingsPanel memory groups", () => {
   it("shows one line under a brain for a bot with no memory yet", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ text: "", truncated: false, topics: [] }))));
     await act(async () => {
-      root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: claudeBot })));
+      // the typed draft outlives the test, so it goes to a bot no other test opens
+      root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: { ...claudeBot, id: "bot-empty" } })));
     });
     await act(async () => tab(host, "Memory").click());
     const empty = Array.from(host.querySelectorAll("div")).find((node) => node.textContent === "Memory fills in as you chat.");
     expect(shown(empty)).toBe(true);
     expect(empty?.querySelector("svg.lucide-brain")).not.toBeNull();
     expect(memoryRow(host).textContent).toBe("Memory FileLoads at the start of every chat.");
+    expect(editFile(host)?.textContent).toBe("Edit");
     expect(shown(host.querySelector('button[aria-label="Auto Notes"]'))).toBe(true);
-    await act(async () => memoryRow(host).click());
-    expect(editFile(host)).toBeNull();
+    await act(async () => editFile(host)!.click());
+    const box = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Memory"]');
+    expect(box?.readOnly).toBe(false);
+    expect(document.activeElement).toBe(box);
+    expect(editFile(host)!.textContent).toBe("Done");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "I");
+      box!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(empty?.isConnected).toBe(true);
+    expect(host.querySelector('textarea[aria-label="Memory"]')).toBe(box);
+    expect(document.activeElement).toBe(box);
+    await act(async () => editFile(host)!.click());
+    expect(empty?.isConnected).toBe(false);
   });
 
   it("skips the empty state when a task or a topic file exists", async () => {

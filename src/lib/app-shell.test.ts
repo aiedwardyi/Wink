@@ -149,6 +149,11 @@ describe("home-screen app shell", () => {
     expect(html).toContain('<meta name="google" content="notranslate" />');
   });
 
+  it("shrinks the page above a phone keyboard, so a Reply's quote and box stay in view", () => {
+    // Chromium's default only shrinks the visual viewport and leaves a box focused from a menu tap under the keyboard.
+    expect(html.match(/<meta name="viewport" content="([^"]*)"/)?.[1].split(/,\s*/)).toContain("interactive-widget=resizes-content");
+  });
+
   it("clips the app shell so focus into the closed phone drawer cannot scroll it sideways", () => {
     const shell = css.match(/html,\r?\nbody,\r?\n#root \{([^}]*)\}/)?.[1] ?? "";
     expect(shell).toMatch(/overflow: clip;/);

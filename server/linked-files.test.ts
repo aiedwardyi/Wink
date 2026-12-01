@@ -557,6 +557,47 @@ describe("linked files", () => {
     }
   });
 
+  it("styles a page that asks for the page kit in the pane's skin, after its doctype", async () => {
+    const body = '<!doctype html>\n<html lang="en" class="wink"><body><h1>Week</h1><table><tr><td class="c2">Gym</td></tr></table></body></html>';
+    const { server, open } = await linkedSite({ "week.html": body, "plain.html": "<!doctype html><html><body><p>plain</p></body></html>" });
+    try {
+      const page = await open("week.html");
+      const theme = new URLSearchParams({ bg: "#f8f9fb", ink: "#1b1d22", accent: "#0866d9", scheme: "light", font: '"Segoe UI Variable", system-ui, sans-serif', radius: "12px" });
+      const res = await fetch(`${page.url}?${theme}`);
+      const text = await res.text();
+      expect(text.startsWith("<!doctype html><style data-wink-kit>@layer wink {")).toBe(true);
+      expect(text).toContain(":root{--bg:#f8f9fb;--ink:#1b1d22;--accent:#0866d9;color-scheme:light;");
+      expect(text).toContain('--font:"Segoe UI Variable", system-ui, sans-serif;--radius:12px}');
+      expect(text).toContain("table { width: 100%;");
+      expect(text.endsWith(body.slice("<!doctype html>".length))).toBe(true);
+      expect(res.headers.get("content-length")).toBe(String(Buffer.byteLength(text)));
+      expect(res.headers.get("x-page-kit")).toBe("1");
+      expect(res.headers.get("content-security-policy")).toMatch(/^sandbox allow-scripts;/);
+      const probe = await fetch(page.url, { headers: { Range: "bytes=0-0" } });
+      expect([probe.status, await probe.text()]).toEqual([206, "<"]);
+      const plain = await open("plain.html");
+      expect(plain.headers.get("x-page-kit")).toBeNull();
+      expect(await plain.text()).toBe("<!doctype html><html><body><p>plain</p></body></html>");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps skin values that are not plain colors, fonts or sizes out of the page kit", async () => {
+    const { server, open } = await linkedSite({ "week.html": "<body class='wink'><p>hi</p></body>" });
+    try {
+      const page = await open("week.html");
+      const text = await (await fetch(`${page.url}?bg=red;}body{display:none&font=x;}*{color:red&radius=1px;x:y&ink=%23123456`)).text();
+      expect(text.startsWith("<style data-wink-kit>")).toBe(true);
+      expect(text).toContain(":root{--ink:#123456}");
+      expect(text).not.toContain("display:none");
+      expect(text).not.toContain("x:y");
+      expect(text).not.toContain("color:red");
+    } finally {
+      await server.close();
+    }
+  });
+
   it("sandboxes every file beside a linked page, so an svg opened on its own cannot script", async () => {
     const { server, open } = await linkedSite({
       "index.html": '<a href="payload.svg">open</a>',

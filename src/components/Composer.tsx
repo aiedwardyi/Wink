@@ -3,7 +3,6 @@ import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Phone, Square, TerminalSquare, User, Users, X } from "lucide-react";
 import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
 import { cn } from "@/lib/cn";
-import { clipHint } from "@/lib/clip-hint";
 import {
   botDraftId,
   claimRoomHolds,
@@ -82,7 +81,7 @@ import {
 } from "@/lib/composer-busy";
 import { composerIsBusy } from "@/lib/send-accept";
 import { composerEnterIntent, isComposerEnterKey } from "@/lib/composer-enter";
-import { holdToSendAfter, markSent, stopTooSoon } from "@/lib/send-hold";
+import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
@@ -704,7 +703,7 @@ export function Composer({
   }, [commitQueued]);
   const stopRoom = (groupId: string) => {
     // held lines would otherwise flush the moment the room settles
-    returnSendsToComposer(draftId, queuedRef.current.map((entry) => entry.draft));
+    returnSendsToComposer(draftId, threadId, queuedRef.current.map((entry) => entry.draft));
     commitQueued([]);
     dispatch({ type: "interruptGroup", groupId });
   };
@@ -760,30 +759,11 @@ export function Composer({
     if (images.length < pasted.length) showNotice(t("composer.pasteImageFailed"));
     await pickFiles(images, startedAt);
   };
-  const tagHint = !room && !group && state.bots.some((other) => other.id !== bot?.id && !other.hidden);
-  const fullHint = room
+  const idlePlaceholder = room
     ? t("composer.roomLead", { name: room.name })
     : group
     ? groupComposerHint(group, members ?? [], t)
-    : t(tagHint ? "composer.placeholderAt" : "composer.placeholder", { name: bot?.name ?? "" });
-  // A textarea hint wraps and grows the box; on a narrow phone the tag hint ends in an ellipsis instead.
-  const [clippedHint, setClippedHint] = useState<{ full: string; shown: string } | null>(null);
-  useLayoutEffect(() => {
-    const el = inputRef.current;
-    const ctx = tagHint ? document.createElement("canvas").getContext("2d") : null;
-    if (!el || !ctx || typeof ResizeObserver === "undefined") return setClippedHint(null);
-    const fit = () => {
-      const style = getComputedStyle(el);
-      ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-      const availableWidth = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      setClippedHint({ full: fullHint, shown: clipHint(fullHint, availableWidth, (s) => ctx.measureText(s).width) });
-    };
-    fit();
-    const watch = new ResizeObserver(fit);
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [tagHint, fullHint]);
-  const idlePlaceholder = tagHint && clippedHint?.full === fullHint ? clippedHint.shown : fullHint;
+    : t("composer.placeholder", { name: bot?.name ?? "" });
   const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
   const uploading = room
@@ -876,7 +856,6 @@ export function Composer({
     }
     const t = composeMessage(liveText, attachments);
     if (!t) return;
-    markSent();
     hapticTick();
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
@@ -917,7 +896,7 @@ export function Composer({
         onError: () => restoreDraft(sentDraft),
       });
     } else if (bot) {
-      rememberQueuedDraft(sentDraft.sendId, { text: liveText, attachments: sentDraft.attachments });
+      rememberQueuedDraft(sentDraft.sendId, { text: liveText, attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
       dispatch({
         type: "send",
         botId: bot.id,
@@ -1082,8 +1061,9 @@ export function Composer({
   const callStop = stoppable && !locked && callSlot.mounted;
   const stopButton = (
     <button
-      onClick={() => {
-        if (stopTooSoon()) return;
+      onClick={(e) => {
+        // Stop mounts where Send was: the second click of a double tap on Send lands here.
+        if (e.detail > 1) return;
         if (room?.onStop) room.onStop();
         else if (group) stopRoom(group.id);
         else if (bot && !stopping) {
@@ -1199,7 +1179,8 @@ export function Composer({
         {/* Notices, reply/approval banners and the attachment tray scroll here
             first, so a long list of them shrinks instead of pushing the send
             row (below, shrink-0) off the screen. */}
-        <div data-composer-tray="" className="min-h-0 max-h-[35dvh] shrink overflow-y-auto max-md:max-h-[30dvh]">
+        {/* an approval lifts the cap: under it the card's buttons sit below the fold */}
+        <div data-composer-tray="" className="min-h-0 max-h-[35dvh] shrink overflow-y-auto has-[[data-pending-approval]]:flex has-[[data-pending-approval]]:max-h-none has-[[data-pending-approval]]:flex-col max-md:max-h-[30dvh]">
         {group?.waitingBotIds?.map((id) => (
           <p key={id} data-room-bot-wait role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
             {t("teamRoom.botBusy", { name: members?.find((member) => member.id === id)?.name ?? t("chrome.aBot") })}
@@ -1275,9 +1256,9 @@ export function Composer({
           );
         }), heldSlot)}
         {/* An approval sits on the composer so a waiting bot is impossible to miss. */}
-        <DockCard open={Boolean(approval)}>
+        <DockCard open={Boolean(approval)} className="flex min-h-32 flex-col">
           {approval && (
-            <div data-pending-approval className="mb-2 overflow-hidden rounded-2xl border border-accent/40 bg-card">
+            <div data-pending-approval className="mb-2 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-accent/40 bg-card">
               <PendingApprovalPanel pending={approval} count={approvals.length} index={0} />
               <PendingApprovalActions
                 pending={approval}
@@ -1509,7 +1490,7 @@ export function Composer({
               : busyChrome.placeholder
           }
           aria-label={t("composer.messageAria", { name: group ? group.name : room ? room.name : (bot?.name ?? "") })}
-            className="col-span-full row-start-2 max-h-[9rem] min-h-6 w-full resize-none overflow-y-auto self-center bg-transparent px-1 py-1 text-[15px] leading-6 text-ink placeholder:truncate placeholder:text-ink-secondary focus:outline-none max-md:text-[16px]"
+            className="col-span-full row-start-2 max-h-[9rem] min-h-6 w-full resize-none overflow-y-auto self-center bg-transparent px-1 py-1 text-[15px] leading-6 text-ink placeholder:text-ink-secondary focus:outline-none max-md:text-[16px]"
           />
         <div className="col-start-3 row-start-3 mt-1 flex items-center gap-1">
           {stoppable && !locked && !callSlot.mounted && stopButton}

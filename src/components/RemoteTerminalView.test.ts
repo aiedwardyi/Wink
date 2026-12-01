@@ -26,6 +26,7 @@ const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "Ap
 
 afterEach(() => {
   lastViewedPanes.clear();
+  localStorage.clear();
   store.api.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -1113,6 +1114,31 @@ describe("RemoteTerminalView", () => {
       expect(button(host, "Send").disabled).toBe(false);
       await act(async () => click(button(host, "Send")));
       expect(sends().map(([, init]) => JSON.parse(init.body).sessionId)).toEqual(["main"]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("keeps each pane's unsent line through a chat switch and never shows it in another pane", async () => {
+    const panes = [{ sessionId: "main", label: null, main: true, exited: false }, { sessionId: "worker", label: "build", main: false, exited: false }];
+    store.api.mockImplementation(async (path: string) =>
+      path.includes("sessionId=worker") ? { screenText: "worker$", sessionId: "worker", generation: 1, panes } : { screenText: "main$", sessionId: "main", generation: 1, panes });
+    const first = await renderView();
+    await pickPane(first.host, "build");
+    await act(async () => typeLine(composer(first.host)!, "git status\nnpm test"));
+    await act(async () => first.root.unmount());
+    const { host, root } = await renderView();
+    try {
+      await act(async () => {});
+      expect(title(host)).toBe("Terminal / build");
+      expect(composer(host)!.value).toBe("git status\nnpm test");
+      await pickMain(host);
+      expect(composer(host)!.value).toBe("");
+      await act(async () => typeLine(composer(host)!, "ls"));
+      await pickPane(host, "build");
+      expect(composer(host)!.value).toBe("git status\nnpm test");
+      await pickMain(host);
+      expect(composer(host)!.value).toBe("ls");
     } finally {
       await act(async () => root.unmount());
     }

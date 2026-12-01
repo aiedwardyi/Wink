@@ -1,9 +1,10 @@
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { createReadStream, existsSync, watch, type FSWatcher } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
-import { latestMapFile, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
+import { latestMapFile, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
 import type { Store } from "./store.ts";
 import { DATA_DIR } from "./config.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
@@ -14,6 +15,10 @@ import { createMapFlow, type MapGh } from "./map-pr.ts";
 import { mapBotSelf, mapGitRefs } from "./map-bot-self.ts";
 import { coldLoad, coldPaneReason, coldSendIds, coldWriteRows } from "./cold-thread.ts";
 import { storedHead } from "./message-db.ts";
+import { mediaType } from "./linked-files.ts";
+
+/** Every read Code makes under /api/bots/:id/map/, so the router reaches each one. */
+export const MAP_ROUTES = ["live", "file", "repo", "flow", "commit", "raw"] as const;
 
 const paneSchema = z.object({ sessionId: z.string(), cwd: z.string(), label: z.string().nullable().optional(), baseHead: z.string().nullable().optional(), host: z.string().nullable().optional(), main: z.boolean().optional(), exited: z.boolean().optional() });
 
@@ -225,6 +230,25 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "live") return live(res, botId);
     const sessionId = url.searchParams.get("worker") ?? "";
     const path = url.searchParams.get("path") ?? "";
+    if (route === "raw") {
+      // A file tab reads after Code's stream has closed, so it looks past the open readers.
+      const owner = known.get(botId)?.get(sessionId);
+      try {
+        if (!owner) throw new Error("no worker");
+        const root = await realpath(owner.root);
+        const real = await realpath(resolve(root, path));
+        const inside = relative(root, real);
+        if (!path || inside.startsWith("..") || isAbsolute(inside) || inside.split(/[\\/]/)[0]!.toLowerCase() === ".git") throw new Error("not served");
+        const info = await stat(real);
+        if (!info.isFile()) throw new Error("not served");
+        const media = mediaType(real);
+        res.writeHead(200, {
+          "content-type": media === "application/pdf" || media?.startsWith("image/") ? media : "text/plain; charset=utf-8",
+          "content-length": info.size, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
+        });
+        return void createReadStream(real).on("error", () => res.destroy()).pipe(res);
+      } catch { return json(res, 404, { error: "No such file" }); }
+    }
     const open = readers.get(botId);
     // What Map was last sent, not a worker still in its first read: a reopen shows the last snapshot until its own read is done.
     const record = open && (known.get(botId)?.get(sessionId) ?? [...open].map(panes => panes.get(sessionId)).find(Boolean));
@@ -242,6 +266,14 @@ export function createMapPane(deps: MapPaneDeps) {
       if (!record?.base) return json(res, 404, { error: "No such worker" });
       if (url.searchParams.get("cached") === "1") return json(res, 200, await flows.last(record.root, record.fork ?? record.base));
       try { return json(res, 200, await flows.flow(record.root, record.fork ?? record.base)); }
+      catch { return json(res, 503, { error: "Could not read git" }); }
+    }
+    const sha = url.searchParams.get("sha");
+    if (route === "commit" || sha !== null) {
+      if (!record?.base || !/^[0-9a-f]{7,40}$/i.test(sha ?? "")) return json(res, 404, { error: "No such commit" });
+      const inside = relative(record.root, resolve(record.root, path));
+      if (route !== "commit" && (!path || inside.startsWith("..") || isAbsolute(inside))) return json(res, 403, { error: "File is outside the working folder" });
+      try { return json(res, 200, route === "commit" ? { files: await mapCommitFiles(record.root, sha!) } : await mapCommitDiff(record.root, sha!, path)); }
       catch { return json(res, 503, { error: "Could not read git" }); }
     }
     const file = record?.worker.files.find(file => file.path === path);

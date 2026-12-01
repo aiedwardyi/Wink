@@ -385,7 +385,7 @@ function BotListItem({
               selected ? "bg-raised ring-2 ring-raised" : "bg-panel ring-2 ring-panel",
             )}
           >
-            <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} />
+            <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} accent={model?.accent} surface="sidebar" />
           </span>
         )}
         {terminalAttention && terminalCopy ? (

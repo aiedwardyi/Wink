@@ -13,7 +13,7 @@ import {
   DRAWER_HEADER_LEFT,
   DRAWER_HEADER_RIGHT,
 } from "@/lib/drawer-button";
-import { paneRoom } from "@/lib/pane-width";
+import { PANE_FLOOR, PANE_MIN, paneRoom } from "@/lib/pane-width";
 import { PHONE_HEADER_MENU_GAP, PHONE_MENU_BUTTON_PX } from "@/lib/phone-header";
 import { closeShow } from "@/lib/show-pane";
 import { CHAT_MIN_WIDTH } from "@/lib/sidebar-preferences";
@@ -231,15 +231,14 @@ describe("worker list shortcut", () => {
     }
   });
 
-  it.each([false, true])("opens the list at 0 workers, with a terminal row on a phone only, phone=%s", async (phone) => {
+  it.each([false, true])("opens the list at 0 workers, with no terminal row, phone=%s", async (phone) => {
     const { host, press, unmount } = await mount(false, phone, false);
     try {
       expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("0 working, 0 waiting, 0 failed, 0 done. Show workers");
       expect((await press()).defaultPrevented).toBe(true);
       const list = await paneList();
       expect(list.querySelectorAll("li")).toHaveLength(0);
-      if (phone) expect(list.lastElementChild?.hasAttribute("data-worker-terminal")).toBe(true);
-      else expect(list.querySelector("[data-worker-terminal]")).toBeNull();
+      expect(list.querySelector("[data-worker-terminal]")).toBeNull();
     } finally {
       await unmount();
     }
@@ -337,7 +336,7 @@ describe("worker list shortcut", () => {
     for (const box of [983, 1636]) expect([dock(pane, box, 4000), paneRoom(box)]).toEqual([box - CHAT_MIN_WIDTH, box - CHAT_MIN_WIDTH]);
   });
 
-  it("opens the Terminal tab in a 1046 px window as wide as the docked terminal was, never below it, and leaves the chat its minimum", async () => {
+  it("keeps the pane's dragged width when the Terminal tab opens, down to the 500 px floor, on every tab", async () => {
     const { press, unmount } = await mount();
     try {
       await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
@@ -345,10 +344,19 @@ describe("worker list shortcut", () => {
     } finally {
       await unmount();
     }
-    // 1046 px window: the chat column and pane share a 983 px box; the docked terminal opened at 511 and floored there
-    const terminal = rule("components/VerifyWatch.css", ".verify-watch[data-wide]:has(> [data-pane-terminal])");
-    expect(terminal).not.toBe("");
-    expect([dock(terminal, 983), dock(terminal, 983, 422), dock(terminal, 983, 4000)]).toEqual([511, 511, 983 - CHAT_MIN_WIDTH]);
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "components/VerifyWatch.css"), "utf8");
+    const docks = [...css.matchAll(/\.verify-watch\[data-wide\][^{]*\{ --dock: (clamp\(.*?\));/g)].map(([, expr]) => expr);
+    expect(docks.length).toBeGreaterThan(0);
+    for (const expr of docks) {
+      expect([dock(expr, 983, PANE_MIN), dock(expr, 983), dock(expr, 1636, 700), dock(expr, 983, 4000)]).toEqual([PANE_FLOOR, PANE_FLOOR, 700, 983 - CHAT_MIN_WIDTH]);
+      // A dock too narrow for the floor plus the chat's minimum keeps the chat's minimum, never overlapping it
+      expect([dock(expr, 800, PANE_MIN), dock(expr, 900, PANE_MIN)]).toEqual([PANE_MIN, 900 - CHAT_MIN_WIDTH]);
+    }
+  });
+
+  it("keeps the narrowest side pane wide enough for 58 terminal columns, where PowerShell ls still prints file names", () => {
+    // Measured in the Terminal tab at 13 px: columns = floor((pane px - 59) / 7.6)
+    expect(Math.floor((PANE_FLOOR - 59) / 7.6)).toBeGreaterThanOrEqual(58);
   });
 
   it("opens the phone's terminal with Ctrl+` after the window narrows with it closed", async () => {

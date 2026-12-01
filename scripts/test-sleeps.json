@@ -74,7 +74,6 @@
   "src/components/GroupView.memory-rows.test.ts": 1,
   "src/components/GroupView.room-header.test.ts": 1,
   "src/components/GroupWizard.test.ts": 1,
-  "src/components/MapPane.test.ts": 1,
   "src/components/MemoryMap.test.ts": 1,
   "src/components/ModelDial.test.ts": 2,
   "src/components/PendingQuestion.test.ts": 1,

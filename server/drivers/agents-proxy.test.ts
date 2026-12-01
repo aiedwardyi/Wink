@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { markPage } from "../../shared/web-read.ts";
 import { CATALOG_ONLY } from "../testing/agents-tools.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { handle } from "./agents-proxy.ts";
@@ -373,7 +374,8 @@ beforeAll(async () => {
         const body = JSON.parse(data);
         webReadBodies.push(body);
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(body.remember ? { ok: true } : webReadResponse));
+        // A remembered answer comes back as the bot will see it, like the server's.
+        res.end(JSON.stringify(body.remember ? { status: "ok", url: body.url, route: body.remember.route, text: markPage(body.remember.text), tried: [`${body.remember.route}: read earlier`] } : webReadResponse));
       });
       return;
     }

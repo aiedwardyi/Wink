@@ -264,6 +264,42 @@ describe("whats new card", () => {
     }
   });
 
+  it("shows the Code tab on the left and the Mac app on the right in 1.0.313, in English and Korean", () => {
+    const entry = WHATS_NEW["1.0.313"];
+    expect(entry.tiles.map((tile) => "show" in tile && tile.show)).toEqual(["map", "mac"]);
+    for (const locale of ["en", "ko"] as const) {
+      applyLocale(locale);
+      act(() => root.unmount());
+      root = createRoot(host);
+      render("1.0.313");
+      const tiles = [...host.querySelectorAll(".whats-new-tile")];
+      expect(tiles.map((tile) => tile.querySelector(".whats-new-tile-title")?.textContent)).toEqual(entry.tiles.map((tile) => tile.title[locale]));
+      for (const [i, tile] of entry.tiles.entries()) expect(tiles[i].textContent).toContain(tile.line[locale]);
+    }
+    expect(entry.tiles.every((tile) => tile.lightClip)).toBe(true);
+  });
+
+  it("opens this chat's Code tab from the Code tile's Show me in 1.0.313", () => {
+    const { tile, text } = showMe("1.0.313", "See changes in the Code tab");
+    let mapped: string | null = null;
+    const probe = createRoot(document.createElement("div"));
+    act(() => probe.render(createElement(() => ((mapped = useMapThread()), null))));
+    act(() => probe.unmount());
+    closeShow();
+    expect(mapped).toBe("t-atlas");
+    expect(tile.textContent).toBe(text);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("opens the Mac download from the Mac tile's Show me in 1.0.313", () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const { tile, text } = showMe("1.0.313", "Wink for Mac");
+    expect(open).toHaveBeenCalledExactlyOnceWith("https://github.com/aiedwardyi/orbit-releases/releases/latest", "_blank", "noopener,noreferrer");
+    open.mockRestore();
+    expect(tile.textContent).toBe(text);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("opens Settings > Themes at the four new themes from its Show me", () => {
     const { tile, text } = showMe("1.0.273", "Four new themes that move");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["samurai-ink", "night-rain", "warp", "circuit"] });
@@ -589,10 +625,10 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps the previews under 5 MiB, room for 60 fps 2x tiles from 1.0.302 on", () => {
+  it("keeps the previews under 8 MiB, room for two 60 fps 2x tiles with light clips from 1.0.313 on", () => {
     const dir = "src/assets/whats-new";
     const bytes = readdirSync(dir).reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
-    expect(bytes).toBeLessThan(5 * 1024 * 1024);
+    expect(bytes).toBeLessThan(8 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

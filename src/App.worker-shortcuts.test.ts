@@ -160,14 +160,20 @@ const startOn = async (f: Awaited<ReturnType<typeof mount>>, start: "worker" | "
     return;
   }
   await act(async () => f.host.querySelector<HTMLButtonElement>("main [data-show-pane-button]")!.click());
+  if (start === "main") {
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-side-panel] [data-pane-add]")!.click());
+    const terminal = await vi.waitFor(() => document.querySelector<HTMLButtonElement>('[data-pane-tools-menu] [data-pane-tool="terminal"]')!);
+    await act(async () => terminal.click());
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / Scout"));
+    return;
+  }
   const row = await vi.waitFor(() => {
-    const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-side-panel] li button, [data-side-panel] [data-worker-terminal]")];
-    const found = rows.find((item) => start === "main" ? item.hasAttribute("data-worker-terminal") : item.textContent?.includes("WORK-2"));
-    if (!found) throw new Error(`no ${start} row in the side pane`);
+    const found = [...document.querySelectorAll<HTMLButtonElement>("[data-side-panel] li button")].find((item) => item.textContent?.includes("WORK-2"));
+    if (!found) throw new Error("no worker row in the side pane");
     return found;
   });
   await act(async () => row.click());
-  await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe(`Terminal / ${start === "main" ? "Scout" : "WORK-2"}`));
+  await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / WORK-2"));
 };
 
 it.each([

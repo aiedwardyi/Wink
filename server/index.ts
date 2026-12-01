@@ -214,7 +214,7 @@ import { createQuietEnd } from "./quiet-end.ts";
 import { createQuietTurns } from "./quiet-turn.ts";
 import { reactionSystemGuidance, reactionToolGuidance } from "../shared/reactions.ts";
 import { CommsCallers } from "./comms-caller.ts";
-import { adoptHumanRoot, commit, release, rootForStart, type Reservation } from "./comms-root.ts";
+import { adoptHumanRoot, commit, release, rootForStart, type Reservation, type RootStart } from "./comms-root.ts";
 import { admitPaneWake, hasUnreadReplyWake, mailForTurn, markMailRead, markPaneMailRead, markSteeredMail, settleMail } from "./mail.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { bindPeerTurn, findDelegationReceipt, updateReceipt, _loadPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, drainDelegations, drainWaitingOn, failUnwatchedDelegation, finishDelegatedTurn, type DelegatedTurn } from "./delegations.ts";
@@ -321,11 +321,11 @@ import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts"
 import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./turn-reply.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { updateBridgeResponse, updateStateFromMessage } from "./update-proxy.ts";
-import { botClosedPanes, paneLabel, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
+import { botClosedPanes, paneLabel, paneOpen, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
-import { createWorkerMap } from "./map-pane.ts";
+import { createWorkerMap, MAP_ROUTES } from "./map-pane.ts";
 import { terminalResumeResponse } from "./terminal-resume.ts";
 import { traceTerminalRead } from "./terminal-read-log.ts";
 import { deferMailboxAuto, mailboxSecretFor } from "./mailbox.ts";
@@ -334,7 +334,8 @@ import { recoverHandedMail } from "./mail-index.ts";
 import { bootReads, skipBootReads, startBootReads } from "./boot-reads.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
-import { isWakeNote, paneWakeChats, paneWakeEnabled, PANE_WAKE_PROMPT, PaneWakeScheduler } from "./pane-wake.ts";
+import { isWakeNote, paneWakeChats, paneWakeEnabled, paneWakeStart, PANE_WAKE_PROMPT, PaneWakeScheduler } from "./pane-wake.ts";
+import { paneWebReadRoute, paneWebReadServes, writeWebJob } from "./pane-web-read.ts";
 import { KEEP_GOING_USAGE_FRESH_MS, KeepGoing } from "./keep-going.ts";
 import { LimitWaits } from "./limit-wait.ts";
 import {
@@ -1418,7 +1419,7 @@ const keepGoing = new KeepGoing({
     return rateLimitsByInstance.get(instanceId) ?? null;
   },
   livePanes: botLivePanes,
-  dispatch: (botId, prompt, options) => startTurn(botId, prompt, options).then(() => undefined),
+  dispatch: (botId, prompt, options) => startTurn(botId, prompt, { ...options, rootStart: { kind: "inherit-thread" } }).then(() => undefined),
   paused: (_botId, threadId) => {
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `error: ${KEEP_GOING_PAUSED_LINE}`, ok: false } });
   },
@@ -1463,7 +1464,7 @@ const limitWaits = new LimitWaits({
     }
     return result;
   },
-  dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
+  dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
   changed: (row, usageWait) => {
     if (!store.taskByThread(row.botId, row.threadId)) return;
     const message = store.row(row.threadId, row.messageId);
@@ -3815,7 +3816,7 @@ bus.subscribe((event: RuntimeEvent) => {
     adopt: (botId, threadId, turnId) => {
       const instance = event.providerInstanceId ? providerReload.started(threadId, event.providerInstanceId) : null;
       if (instance) workerTurns.capture(botId, threadId, instance);
-      turnRegistry.start(turnId, { botId, threadId, owner: "user", depth: 0, rootId: rootForStart(threadId, { kind: "automatic" }) });
+      turnRegistry.start(turnId, { botId, threadId, owner: "user", depth: 0, rootId: rootForStart(threadId, { kind: "inherit-thread" }) });
       store.setActivity(botId, "working", threadId);
       dispatchedThreads.set(botId, threadId);
       liveTurnIdByThread.set(threadId, turnId);
@@ -5041,7 +5042,7 @@ const paneWake = new PaneWakeScheduler({
   },
   wake: (botId, threadId, admission) => {
     const credit = admission.reservation ? { commsRoot: admission.rootId, reservation: admission.reservation } : {};
-    startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, ...credit }).then(() => undefined).catch((err) => {
+    startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store.activePath(threadId)), ...credit }).then(() => undefined).catch((err) => {
       if (isBusyRejection(err)) paneWake.noteArrived(botId, threadId);
       else {
         console.warn("pane wake failed:", err instanceof Error ? err.message : String(err));
@@ -5261,6 +5262,8 @@ type StartTurnOptions = {
   /** the caller was already running unattended, so this turn is too */
   unattended?: boolean;
   keepGoingWake?: boolean;
+  /** A turn nobody typed and no peer asked must name its root; startTurn refuses one that doesn't. */
+  rootStart?: Extract<RootStart, { kind: "scheduled" | "inherit-thread" }>;
   /** The peer that wrote this turn's prompt. It lands in the target's own
    * 1:1, where an unattributed line reads as the user's: the record carries
    * the sender and the channel, and never names the user's task. */
@@ -5300,8 +5303,12 @@ function turnStartedByUser(opts?: StartTurnOptions): boolean {
   return opts?.automationSource === undefined && !opts?.commsDepth && !opts?.cardContinuation;
 }
 
+function unnamedRootStart(): never {
+  throw new Error("startTurn: a turn nobody typed needs rootStart (scheduled for a routine, wake_me or pane-note fire; inherit-thread otherwise)");
+}
+
 const SHOW_IMAGE_GUIDANCE =
-  "When you produce or find an image the user should see (a mockup, chart, or screenshot file), call show_image with its absolute path so it appears in this chat. For a video, audio or other file, link its absolute path in markdown, like [clip.mp4](C:\\path\\clip.mp4) or, when the path contains spaces, in angle brackets like [clip.mp4](<C:\\My Files\\clip.mp4>), so the user can open it with one click. Never end with only a file path. To create a new image, call generate_image.";
+  "When you produce or find an image the user should see (a mockup, chart, or screenshot file), call show_image with its absolute path so it appears in this chat. For a video, audio or other file, link its absolute path in markdown, like [clip.mp4](C:\\path\\clip.mp4) or, when the path contains spaces, in angle brackets like [clip.mp4](<C:\\My Files\\clip.mp4>), so the user can open it with one click. Never end with only a file path. For a schedule, timeline, comparison, table, diagram or demo, also save a self-contained offline HTML page in your folder and link it as a side tab. Start it <html class=\"wink\"> so Wink themes it: use classes card, grid, tag, fill (solid label) and c1-c8 (or var(--c1)); write CSS for layout only, fluid down to a 500 px tab; put schedules on an hour grid drawn to scale. Keep the key point in chat; not for plain answers. To create a new image, call generate_image.";
 
 const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =
   " When reporting after time away, in a summary or wrap-up, or after helpers finish, list every finished deliverable and every item waiting on the user, each with its picture or clickable link. If any part of what the user asked was skipped, cut, left for them to do by hand, or failed, say so in plain words at the top of that reply. Keep it short and drop nothing." +
@@ -5424,7 +5431,7 @@ const taskResumes = new TaskResumeScheduler({
       }
       resumePaneWakes(botId);
       let failure: string | undefined;
-      return runGroupMemberTurn(group.id, threadId, botId, 0, new Set(), room.prompt, (message) => { failure = message; }, () => room.operation.cancelled, undefined, undefined, rootForStart(threadId, { kind: "automatic" }))
+      return runGroupMemberTurn(group.id, threadId, botId, 0, new Set(), room.prompt, (message) => { failure = message; }, () => room.operation.cancelled, undefined, undefined, rootForStart(threadId, { kind: "inherit-thread" }))
         .then((ran) => {
           if (failure) throw new Error(failure);
           // false means a stalled turn may still own the thread
@@ -5435,7 +5442,7 @@ const taskResumes = new TaskResumeScheduler({
       throw Object.assign(new Error("switch to this task before continuing it"), { status: 409 });
     }
     resumePaneWakes(botId);
-    return startTurn(bot.id, TASK_RESUME_PROMPT, { threadId, cardContinuation: true });
+    return startTurn(bot.id, TASK_RESUME_PROMPT, { threadId, cardContinuation: true, rootStart: { kind: "inherit-thread" } });
   },
   isBusy: isBusyRejection,
   settled: ({ botId, threadId }, error) => {
@@ -5471,12 +5478,13 @@ async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
   }
 }
 
-// The spawn shape startClaimedTurn gives an ordinary chat turn that opens a new session, or null when that
+// The spawn shape startClaimedTurn gives an ordinary chat turn, as a new session or the stored one it resumes, or null when that
 // turn mounts something only a send may set up (a remote or VM computer, connected apps).
-function firstTurnLaunch(bot: BotRecord, instance: ProviderInstance): NonNullable<PrepareFocus["fresh"]> | null {
+function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<PrepareFocus, "fresh" | "resume"> | null {
   const task = store.taskByThread(bot.id, bot.threadId);
-  // Claude starts a session and Gemini an agy ahead of Send; other engines' prepare ignores this shape
-  if (!["claudeAgent", "antigravityAgent"].includes(instance.driverKind) || !task || task.resumeCursors[instance.instanceId]) return null;
+  const cursor = task?.resumeCursors[instance.instanceId];
+  // Claude starts or re-opens a session and Gemini an agy ahead of Send; other engines' prepare ignores this shape
+  if (!task || !(cursor ? ["claudeAgent"] : ["claudeAgent", "antigravityAgent"]).includes(instance.driverKind)) return null;
   if (bot.composio !== false && composio.configured(cfg) && instance.adapter.capabilities.composioMcp === true) return null;
   if (bot.computer !== undefined && bot.computer !== "off") return null;
   if (bot.cloudBackend === "vps" || box.boxConfigured(cfg)) return null;
@@ -5505,7 +5513,8 @@ function firstTurnLaunch(bot: BotRecord, instance: ProviderInstance): NonNullabl
         userTexts: store.loaded(bot.threadId) ? userProjectTexts(store.messagesFor(bot.threadId), undefined, { since: bot.projectFolderClearedAt }) : [],
         recentPaths: projectPathsFromRecords({ bots: store.bots, groups: store.groups }),
       }).cwd ?? ensureWorkspace(bot.id);
-  return { integrations, cwd: cwd ?? undefined, leanStartup: bot.leanStartup === true ? true : undefined };
+  const launch = { integrations, cwd: cwd ?? undefined, leanStartup: bot.leanStartup === true ? true : undefined };
+  return cursor ? { resume: { ...launch, resumeCursor: cursor } } : { fresh: launch };
 }
 
 async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOptions) {
@@ -5622,7 +5631,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     ? { kind: "human", messageKey: userMessage.sendId ?? userMessage.id }
     : opts?.commsRoot !== undefined || commsDepth > 0
       ? { kind: "inherit", rootId: opts?.commsRoot }
-      : { kind: "automatic" });
+      : opts?.rootStart ?? unnamedRootStart());
   // the running turn's stamp source; an ordinary turn clears a failed peer start's leftover
   if (opts?.peerComm) peerReplyComm.set(threadId, opts.peerComm);
   else peerReplyComm.delete(threadId);
@@ -6849,8 +6858,8 @@ routines = new RoutineManager({
     if (task && bot) broadcast({ kind: "bot", bot: publicBot(bot) });
     return task;
   },
-  startTurn: (botId, threadId, prompt, runOn, triggerSource, onDispatchError) =>
-    startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError })
+  startTurn: (botId, threadId, prompt, runOn, triggerSource, onDispatchError, runId) =>
+    startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, rootStart: { kind: "scheduled", fireKey: runId }, onDispatchError })
       .then(() => undefined),
   // A control-plane turn like a pane wake: the line is never a user row, and
   // the card it answers stays out of this turn's replay so it arrives once.
@@ -6874,7 +6883,7 @@ routines = new RoutineManager({
         () => routines!.isCancelled(run.id),
         undefined,
         run.cardMessageId ? new Set([run.cardMessageId]) : undefined,
-        rootForStart(source.threadId, { kind: "automatic" }),
+        rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id }),
       ).then((started) => {
         if (!started) onDispatchError("The routine's room is no longer available");
       }, (error) => onDispatchError(error instanceof Error ? error.message : String(error)));
@@ -6884,6 +6893,7 @@ routines = new RoutineManager({
       threadId: source.threadId,
       cardContinuation: true,
       automationSource,
+      rootStart: { kind: "scheduled", fireKey: run.id },
       excludeMessageIds: run.cardMessageId ? [run.cardMessageId] : undefined,
       onDispatchError,
     });
@@ -8119,7 +8129,7 @@ function dispatchConnectorResume(entry: { botId: string; threadId: string; resum
         () => operation.cancelled,
         undefined,
         undefined,
-        rootForStart(entry.threadId, { kind: "automatic" }),
+        rootForStart(entry.threadId, { kind: "inherit-thread" }),
       );
     });
     const tracked = next.finally(() => finishGroupTurnOperation(groupId, operation));
@@ -8134,6 +8144,7 @@ function dispatchConnectorResume(entry: { botId: string; threadId: string; resum
   void startTurn(entry.botId, prompt, {
     threadId: entry.threadId,
     cardContinuation: true,
+    rootStart: { kind: "inherit-thread" },
     onDispatchError: (message) => markConnectorResumeFailed(entry.threadId, entry.resumeKey, message),
   }).catch((error) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -8222,7 +8233,7 @@ function dispatchSecretResume(entry: SecretResumeEntry) {
         () => operation.cancelled,
         undefined,
         undefined,
-        rootForStart(entry.threadId, { kind: "automatic" }),
+        rootForStart(entry.threadId, { kind: "inherit-thread" }),
       );
     });
     const tracked = next.finally(() => finishGroupTurnOperation(groupId, operation));
@@ -8241,6 +8252,7 @@ function dispatchSecretResume(entry: SecretResumeEntry) {
   void startTurn(entry.botId, prompt, {
     threadId: entry.threadId,
     cardContinuation: true,
+    rootStart: { kind: "inherit-thread" },
     onDispatchError: (message) => markSecretResumeFailed(entry.threadId, entry.messageId, message),
   }).catch((error) => {
     const message = error instanceof Error ? error.message : String(error);
@@ -8505,6 +8517,15 @@ function guestRoomTurn(botId: string, threadId: string) {
   const hosted = store.groupByThread(threadId)?.hosted;
   return readOnlyRoomTurn(botId, threadId) || joinedGuestThreads.has(threadId) || Boolean(hosted && teammateAskTurn(hosted.roomId, threadId, botId));
 }
+/** The caller's live reply and its model's context window: web_read's read stop counts per reply. */
+function readerTurn(botId: string, threadId: string) {
+  const live = turnRegistry.current(threadId);
+  if (!live || live.botId !== botId) return undefined;
+  const selection = store.bot(botId)?.modelSelection;
+  const instance = selection ? registry.get(selection.instanceId) : undefined;
+  if (!selection || !instance) return { turnId: live.turnId };
+  return { turnId: live.turnId, contextWindow: contextWindowFor(instance.models, selection.model, instance.driverKind === "claudeAgent" ? reportedWindow(store.taskByThread(botId, threadId) ?? {}, selection.model) : null) };
+}
 const boardRoutes = createBoardRoutes({
   board,
   caller: (header) => commsCallers.resolve(header),
@@ -8568,20 +8589,23 @@ const verifyDoc = createVerifyDoc({
   enabled: verifyAutoOn,
   fix: (botId, threadId, prompt, failed, ready) => {
     const group = store.conversationForBot(botId, threadId)?.group;
-    if (group) return enqueueDrainedRoomTurn(botId, threadId, { groupId: group.id, hop: 0, cardContinuation: prompt, rootId: rootForStart(threadId, { kind: "automatic" }) ?? undefined, onDispatchError: failed, ready }).then(() => true);
-    return startTurn(botId, prompt, { threadId, cardContinuation: true, onDispatchError: failed }).then(() => true, error => { if (isBusyRejection(error)) return false; throw error; });
+    if (group) return enqueueDrainedRoomTurn(botId, threadId, { groupId: group.id, hop: 0, cardContinuation: prompt, rootId: rootForStart(threadId, { kind: "inherit-thread" }) ?? undefined, onDispatchError: failed, ready }).then(() => true);
+    return startTurn(botId, prompt, { threadId, cardContinuation: true, rootStart: { kind: "inherit-thread" }, onDispatchError: failed }).then(() => true, error => { if (isBusyRejection(error)) return false; throw error; });
   },
   deviceId: () => profileSyncSettings.deviceId,
   log: line => console.log(line),
 });
-const webRead = webReadRoute(createWebReader({
+const webReader = createWebReader({
   readers: () => store.bots.map((bot) => {
     const instance = registry.get(bot.modelSelection.instanceId);
     const snapshot = providerSnapshots.get(bot.modelSelection.instanceId);
     const ready = snapshot?.state === "available" && snapshot.authenticated !== false;
     return { botId: bot.id, name: bot.name, engine: ready ? instance?.driverKind ?? "" : "", busy: Boolean(bot.busy), hidden: Boolean(bot.hidden) };
   }),
-}), (header) => commsCallers.resolve(header), guestRoomTurn);
+});
+const webRead = webReadRoute(webReader, (header) => commsCallers.resolve(header), guestRoomTurn, Date.now, readerTurn);
+// The job token lives only in this route and ~/.orbit/web-job.json, so no other route can accept it.
+const paneWebRead = paneWebReadRoute(webReader, MAILBOX_SECRET, (scope) => paneOpen(terminalBridgeAccess, scope.bot, scope.pane), writeWebJob(DATA_DIR, `http://127.0.0.1:${PORT}`));
 const verifySite = createVerifySite({
   store,
   resolveCommsCaller: (header) => commsCallers.resolve(header),
@@ -8644,7 +8668,8 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
-  firstTurnLaunch,
+  prepareLaunch,
+  afterStartup: () => startupTiming.settled(),
   cancelUsageWait: (botId, waitId, preserveTurn) => limitWaits.cancel(botId, waitId, preserveTurn),
   cfg,
   threadSyncGate,
@@ -8718,6 +8743,7 @@ const threadRoutes = createThreadRoutes({
 });
 const terminalLive = createTerminalLive({ access: () => terminalBridgeAccess, botCaller: (header) => Boolean(commsCallers.resolve(header)) });
 const workerMap = createWorkerMap(store, () => terminalBridgeAccess);
+const MAP_ROUTE = new RegExp(`^/api/bots/([\\w-]+)/map/(${MAP_ROUTES.join("|")})$`);
 startupTiming.mark("boot.handler");
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   /** scratch for route matches, shared by every `path.match` below */
@@ -8768,6 +8794,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       });
       return json(res, result.status, result.body);
     }
+    // Same pane-grant scheme as the mailbox; only panes on this PC call it.
+    if (paneWebReadServes(method, path, relay, req.headers.host)) return await paneWebRead(req, res, url);
     if (path.startsWith("/api/") && !(method === "GET" && path === "/api/health") && !credentials.phoneSession &&
         !apiRequestAuthorized(credentials.bearerOk, req.headers.cookie, credentials.remoteKey, path) && !linkedFileGrant(method, path, (holder) => relay ? holder !== PC_HOLDER : holder === PC_HOLDER)) {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
@@ -9286,7 +9314,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (tail) return { messages: tail.messages.map(slimMessage), hasMore: tail.hasMore };
         return messagePage(chat.threadId, limit === undefined || !offscreen(chat) ? limit : offscreenLimit(store.messagesFor(chat.threadId), limit, chat, store.activeLeaf(chat.threadId)));
       };
-      if (typeof open === "string") warmFirst(open);
+      if (typeof open === "string") {
+        warmFirst(open);
+        openChat = open;
+      }
       // taken before the cold pages are read off this thread: an event meanwhile replays, and the client folds repeats by id
       const cursor = `${STREAM_ID}:${lastSeq}`;
       const [bots, groups] = await Promise.all([
@@ -9561,7 +9592,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const counts = await terminalPaneCountsResponse(terminalBridgeAccess);
       return json(res, counts.status, counts.body);
     }
-    m = path.match(/^\/api\/bots\/([\w-]+)\/map\/(live|file|repo|flow)$/);
+    m = path.match(MAP_ROUTE);
     if (m) {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
       return await workerMap.handle(req, res, m[1], m[2], url);
@@ -10246,7 +10277,15 @@ startupTiming.mark("boot.tail");
 // the boot drain has already run by the time the worker replies; a send before then reads only its own chat
 void recoverQuickAsks(store, bootReads().then((rows) => rows.asks), { read: coldQuickAsks, drain: drainQueuedSends }).catch((error: unknown) => console.warn("[quick] recovery failed", error))
   .then(drainQueuedSends).catch((error: unknown) => console.warn("[quick] drain after recovery failed", error));
+// the chat the window shows, by the newest bots read
+let openChat: string | undefined;
 const warmFirst = warmChats(store, () => [...store.bots, ...store.groups], (start) => startupTiming.afterPaint("warm chats", start));
+// the open chat's engine starts once, after the after-paint jobs, so the first send after a restart finds it warm
+void startupTiming.settled().then(() => new Promise(setImmediate)).then(() => {
+  const bot = openChat ? store.bot(openChat) : undefined;
+  const instance = bot && !bot.busy ? botAccounts.instance(bot, bot.threadId) : null;
+  if (bot && instance?.driverKind === "claudeAgent") botChatRoutes.prewarmBot(bot, instance);
+});
 setInterval(() => uploads.sweep(), 60 * 60 * 1000).unref();
 setInterval(() => void teamSnags?.sync(), 60_000).unref();
 startupTiming.mark("boot.backups");
