@@ -265,6 +265,27 @@ it.each([["settings", false], ["onboarding", false], ["settings", true], ["onboa
   }
 });
 
+it.each([["holds", undefined], ["leaves", "official login"]] as const)("pastes the sign-in after the install only when Wink %s it", async (_wink, signInCommand) => {
+  const previous = window.ogb;
+  const openInstallTerminal = vi.fn(async (_command: string) => true);
+  Object.assign(window, { ogb: { platform: "win32", openEngineInstall: async () => { throw new Error("No handler registered"); }, openInstallTerminal } });
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ driverKind: "claudeAgent", command: "server install", signInCommand }));
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" }, signInCommand: "official login" } }) };
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, props))));
+    await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
+    expect(openInstallTerminal).toHaveBeenCalledOnce();
+    expect(openInstallTerminal.mock.calls[0]![0]).toMatch(/^install-cli/);
+    expect(openInstallTerminal.mock.calls[0]![0].includes("official login")).toBe(Boolean(signInCommand));
+  } finally {
+    await act(async () => root.unmount());
+    fetchSpy.mockRestore();
+    window.ogb = previous;
+  }
+});
+
 it.each(["en", "ko"] as const)("says a settings install failed when no docs link is offered (%s)", async (locale) => {
   const previous = window.ogb;
   const copy = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("clipboard blocked"));
