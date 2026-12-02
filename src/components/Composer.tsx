@@ -1173,7 +1173,8 @@ export function Composer({
           </button>
         </div>
       )}
-      <div className="pointer-events-auto relative flex max-h-[60dvh] w-full flex-col">
+      {/* a tall question lifts the cap to most of what the keyboard leaves */}
+      <div className="pointer-events-auto relative flex max-h-[60dvh] w-full flex-col has-[[data-tall]]:max-h-[85dvh]">
         {pickerOpen && (
           <div
             ref={pickerRef}
@@ -1227,7 +1228,7 @@ export function Composer({
             first, so a long list of them shrinks instead of pushing the send
             row (below, shrink-0) off the screen. */}
         {/* an approval lifts the cap: under it the card's buttons sit below the fold */}
-        <div data-composer-tray="" className="min-h-0 max-h-[35dvh] shrink overflow-y-auto has-[[data-pending-approval]]:flex has-[[data-pending-approval]]:max-h-none has-[[data-pending-approval]]:flex-col max-md:max-h-[30dvh]">
+        <div data-composer-tray="" className="min-h-0 max-h-[35dvh] shrink overflow-y-auto has-[[data-pending-approval]]:flex has-[[data-pending-approval]]:max-h-none has-[[data-pending-approval]]:flex-col max-md:max-h-[30dvh] has-[[data-tall]]:flex has-[[data-tall]]:max-h-none has-[[data-tall]]:flex-col">
         {group?.waitingBotIds?.map((id) => (
           <p key={id} data-room-bot-wait role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
             {t("teamRoom.botBusy", { name: members?.find((member) => member.id === id)?.name ?? t("chrome.aBot") })}
@@ -1319,7 +1320,7 @@ export function Composer({
             </div>
           )}
         </DockCard>
-        <DockCard open={Boolean(question)} id={question?.id}>
+        <DockCard open={Boolean(question)} id={question?.id} className="has-[[data-tall]]:flex has-[[data-tall]]:min-h-0 has-[[data-tall]]:flex-col">
           {question && (
             <PendingQuestionPanel
               key={question.id}

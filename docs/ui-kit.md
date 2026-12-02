@@ -30,7 +30,7 @@ Lint `back`: a button with a left chevron or arrow (icon or ‹ text) that is no
 | `animate-fade-in` backdrop, `animate-pop-in` card, `usePresence` to close | src/lib/use-presence.ts | Sheets and floating cards (CreateBotSheet). |
 | `PHONE_SHEET_MAX` | src/lib/phone-swipe.ts | Width cap of a phone-layout sheet or card, centered, so a desktop window under the phone breakpoint does not stretch it. |
 | `Fold` | src/components/Fold.tsx | Expand and collapse in place. |
-| `<DockCard open id>`, `useDockFold` | src/components/DockCard.tsx | A card docked above the message box (question, approval, task recovery, sign-in). On a phone it opens and closes like the call settings sheet; one with a fold state calls `useDockFold` to fold on a swipe down and open on a swipe up, riding the finger over the message box. |
+| `<DockCard open id>`, `useDockFold` | src/components/DockCard.tsx | A card docked above the message box (question, approval, task recovery, sign-in). On a phone it opens and closes like the call settings sheet; one with a fold state calls `useDockFold` with its shape (row, card, tall): a swipe up opens the row and then makes the card tall, a swipe down folds either to the row in one go, riding the finger over the message box. |
 
 ## Dialogs
 

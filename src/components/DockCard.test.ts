@@ -10,7 +10,7 @@ import type { Message } from "@/state/store";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
 import { SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
 
-import { DockCard, useDockFold } from "./DockCard";
+import { DockCard, useDockFold, type DockFold } from "./DockCard";
 import { foldQuestion, PendingQuestionPanel } from "./PendingQuestion";
 
 let host: HTMLDivElement;
@@ -20,12 +20,13 @@ const screen = (phone: boolean, reduce = false) => vi.spyOn(window, "matchMedia"
 const render = (open: boolean, props: { id?: string } = {}) =>
   act(async () => root.render(createElement(DockCard, { open, ...props, children: open ? createElement("p", null, props.id ?? "Question") : null })));
 function Folding({ start }: { start: boolean }) {
-  const [folded, fold] = useState(start);
-  useDockFold(folded, fold);
-  return createElement("p", { "data-folded": String(folded) }, "Question");
+  const [at, foldTo] = useState<DockFold>(start ? "row" : "card");
+  useDockFold(at, foldTo);
+  return createElement("p", { "data-folded": String(at === "row"), "data-at": at }, "Question");
 }
 const renderFold = (start = false, id?: string) => act(async () => root.render(createElement(DockCard, { open: true, id, children: createElement(Folding, { start }) })));
 const folded = () => host.querySelector("[data-folded]")!.getAttribute("data-folded");
+const at = () => host.querySelector("[data-at]")!.getAttribute("data-at");
 const ask = (id: string): Message => ({ id, at: 1, role: "bot", kind: "options", card: { title: "Question", subtitle: "Ship to prod or staging?", options: ["Prod", "Staging"], askUser: true, staysOpen: true } });
 const renderQuestion = (id: string) => act(async () => root.render(createElement(DockCard, { open: true, id, children: createElement(PendingQuestionPanel, { message: ask(id), askerName: "Ada", count: 1, onPick: vi.fn(), onDismiss: vi.fn() }) })));
 const motionCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../motion.css"), "utf8");
@@ -159,6 +160,61 @@ it("opens a folded card on a swipe up, riding the finger up, and a swipe down fo
   await vi.waitFor(() => expect(dock()!.style.translate).toBe(""));
   await pull(dock()!, 200);
   expect(folded()).toBe("true");
+});
+
+it("makes an open card tall on a swipe up, keeps it tall on another, and folds it to its row in one swipe down", async () => {
+  screen(true);
+  await renderFold(true);
+  await pull(dock()!, -200);
+  expect(at()).toBe("card");
+  await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
+  await pull(dock()!, -200);
+  expect(at()).toBe("tall");
+  expect(dock()!.style.transition).toBe(`translate ${MOTION_LARGE_MS}ms ${EASE_STANDARD}`);
+  await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
+  await pull(dock()!, -80, 200, true);
+  expect(dock()!.style.translate).toBe("");
+  await act(async () => { touch(dock()!, "touchend", 20, 200); });
+  expect(at()).toBe("tall");
+  await pull(dock()!, 200);
+  expect(at()).toBe("row");
+});
+
+it("goes row, card, tall and back to the row with reduced motion, never moving", async () => {
+  screen(true, true);
+  await renderFold(true);
+  for (const [dy, next] of [[-200, "card"], [-200, "tall"], [200, "row"]] as const) {
+    await pull(dock()!, dy);
+    expect(at()).toBe(next);
+    expect(dock()!.style.translate).toBe("");
+  }
+});
+
+it("lifts a tall question off the measured fit: no cap of its own, the composer's column gives the room", async () => {
+  screen(true);
+  await renderQuestion("tall");
+  const region = () => dock()!.querySelector<HTMLElement>("[role=region]")!;
+  expect(region().style.maxHeight).not.toBe("");
+  await pull(dock()!, -200);
+  expect(region().hasAttribute("data-tall")).toBe(true);
+  expect(region().style.maxHeight).toBe("");
+  await act(async () => { window.dispatchEvent(new Event("resize")); });
+  expect(region().style.maxHeight).toBe("");
+  expect(region().querySelector<HTMLElement>("[data-question-body]")!.style.minHeight).toBe("");
+  await pull(dock()!, 200);
+  await vi.waitFor(() => expect(dock()!.querySelector("[role=region]")).toBeNull());
+  await act(async () => foldQuestion("tall", false));
+  expect(region().hasAttribute("data-tall")).toBe(false);
+});
+
+it("keeps a question's fit while it is dragged and its arrival glow ends", async () => {
+  screen(true);
+  await renderQuestion("glow");
+  const region = dock()!.querySelector<HTMLElement>("[role=region]")!;
+  region.style.maxHeight = "123px";
+  await pull(dock()!, -60, 200, true);
+  await act(async () => { region.dispatchEvent(new AnimationEvent("animationend", { animationName: "arrival-glow-once", bubbles: true })); });
+  expect(region.style.maxHeight).toBe("123px");
 });
 
 it("counts a fast flick", async () => {

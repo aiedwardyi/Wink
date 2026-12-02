@@ -6,12 +6,13 @@
 // it never takes the composer over: the bot keeps working, and typing a reply
 // answers it only when it has no choices. A sideways swipe hides the row here;
 // the bot still waits, and a count on the composer brings it back.
-import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { ARRIVAL_GLOW_ANIMATION } from "@/lib/arrival-glow";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
 import { isPhone, lockAxis, reducedMotion, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
 import { markCut } from "@/lib/scroll-cut";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -129,13 +130,44 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   // a question that leaves mid-glow must not pulse again when it comes back;
   // focus follows only a key press, as a scripted move after a click inherits the ring of any earlier key press
   const phone = useIsPhone();
+  const [tall, setTall] = useState(false);
+  // a card folding stays tall until it is gone; it opens again at its usual height
+  const [wasFolded, setWasFolded] = useState(folded);
+  if (folded !== wasFolded) {
+    setWasFolded(folded);
+    if (!folded) setTall(false);
+  }
+  const lifted = phone && tall;
+  const region = useRef<HTMLDivElement | null>(null);
+  const grownFrom = useRef(0);
   const fold = (value: boolean, keyboard = false) => {
     setGlowing(false);
     moveFocus.current = keyboard;
     if (value) foldQuestion(message.id);
     else mark(rowQuestions, message.id, false);
   };
-  useDockFold(folded, fold);
+  useDockFold(folded ? "row" : lifted ? "tall" : "card", (next) => {
+    if (next !== "tall") return fold(next === "row");
+    grownFrom.current = region.current?.offsetHeight ?? 0;
+    setTall(true);
+  });
+  const fitCard = useCallback((card: HTMLDivElement | null) => {
+    region.current = card;
+    return lifted ? fitTall(card) : fitChoices(card);
+  }, [lifted]);
+  // the card grows from where it was on the clock its swipe lands on (useSheetSwipe), so its top edge never moves back
+  useLayoutEffect(() => {
+    const card = region.current;
+    const from = grownFrom.current;
+    grownFrom.current = 0;
+    if (!lifted || !card || !from || reducedMotion()) return;
+    card.animate?.({ maxHeight: [`${from}px`, `${card.offsetHeight}px`] }, { duration: MOTION_LARGE_MS, easing: EASE_STANDARD });
+  }, [lifted]);
+  // a tall card folds from the height it shows, not from its whole question's, so its fold keeps the landing's clock
+  useLayoutEffect(() => {
+    const card = region.current;
+    if (folded && lifted && card) card.style.height = `${card.offsetHeight}px`;
+  }, [folded, lifted]);
   const hide = () => {
     setGlowing(false);
     mark(hiddenQuestions, message.id, true);
@@ -236,10 +268,11 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
           </div>
         </div>
       </Fold>
-      <Fold open={!folded} soft={phone}>
+      <Fold open={!folded} soft={phone} className={cn(lifted && "min-h-0")}>
         <div
-          ref={fitChoices}
+          ref={fitCard}
           role="region"
+          data-tall={lifted || undefined}
           aria-label={label}
           data-pending-question={message.id}
           onAnimationEnd={(event) => {
@@ -262,7 +295,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
             if (start?.id === message.id && end && end.clientY - start.y > 48 && Math.abs(end.clientX - start.x) < 24) fold(true);
           }}
           onTouchCancel={() => { touch.current = null; }}
-          className={cn("relative mb-2 flex max-h-[30dvh] flex-col", FRAME, glowing && "arrival-glow")}
+          className={cn("relative mb-2 flex flex-col", lifted ? "max-h-[calc(100%-0.5rem)]" : "max-h-[30dvh]", FRAME, glowing && "arrival-glow")}
         >
           {/* the lead keeps its own column so the question starts where the row's line does */}
           <div className={cn("flex min-h-0 gap-2 py-3", FILL)}>
@@ -279,7 +312,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
                 const key = event.key === "Enter" || (event.key === " " && body.scrollHeight <= body.clientHeight);
                 if (event.target === body && key && !window.getSelection()?.toString()) { event.preventDefault(); onJump(); }
               })} className={cn(onJump && "cursor-pointer", "mt-1.5 min-h-[1lh] overflow-y-auto whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-ink data-[cut]:[mask-image:linear-gradient(to_bottom,black_60%,transparent)]")}>{card.subtitle}</div>
-              <AskChoices options={card.options} onPick={onPick} />
+              <AskChoices options={card.options} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />
             </div>
           </div>
         </div>
@@ -341,8 +374,12 @@ function fitChoices(card: HTMLDivElement | null) {
   watch.observe(body);
   if (choices) watch.observe(choices);
   const fold = card.closest("[data-fold]");
+  // the card's own glow ends here too, and a fit mid-drag would read the dragged tray as room
+  const landed = (event: Event) => {
+    if (event.target === fold) fit();
+  };
   window.addEventListener("resize", fit);
-  fold?.addEventListener("animationend", fit);
+  fold?.addEventListener("animationend", landed);
   // a fit while the card moved skipped the squeeze, so it fits again once the card is at rest
   const dock = card.closest("[data-dock-card]");
   const rest = new MutationObserver(() => {
@@ -353,8 +390,26 @@ function fitChoices(card: HTMLDivElement | null) {
     watch.disconnect();
     rest.disconnect();
     window.removeEventListener("resize", fit);
-    fold?.removeEventListener("animationend", fit);
+    fold?.removeEventListener("animationend", landed);
     if (choices && pane) pane.style.maxHeight = "";
+  };
+}
+
+/** A tall card takes the room the composer's column gives while it holds one (Composer.tsx): its question scrolls and its choices keep their own cap, so nothing here is measured. */
+function fitTall(card: HTMLDivElement | null) {
+  const body = card?.querySelector<HTMLElement>("[data-question-body]");
+  const choices = card?.querySelector<HTMLElement>("[data-term-choices]");
+  if (!card || !body) return;
+  // fitChoices' sizes would hold the card at its old height
+  card.style.maxHeight = body.style.maxHeight = body.style.minHeight = "";
+  if (choices) choices.style.maxHeight = choices.style.overflowY = "";
+  const cut = () => markCut(body);
+  cut();
+  const watch = new ResizeObserver(cut);
+  watch.observe(body);
+  return () => {
+    watch.disconnect();
+    card.style.height = "";
   };
 }
 
@@ -433,11 +488,11 @@ export function HiddenQuestionDot({ id, count }: { id: string; count: number }) 
   );
 }
 
-export function AskChoices({ options, onPick }: { options: string[]; onPick: (choice: string) => void }) {
+export function AskChoices({ options, onPick, className }: { options: string[]; onPick: (choice: string) => void; className?: string }) {
   if (!options.length) return null;
   // 34px pills on phone too, their 44px touch targets splitting the gap between rows
   return (
-    <div data-term-choices data-ask-choices className="mt-2.5 flex shrink-0 flex-wrap gap-2 pointer-coarse:gap-y-2.5">
+    <div data-term-choices data-ask-choices className={cn("mt-2.5 flex shrink-0 flex-wrap gap-2 pointer-coarse:gap-y-2.5", className)}>
       {options.map((choice) => (
         <button
           key={choice}
