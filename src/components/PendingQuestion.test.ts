@@ -275,6 +275,15 @@ describe("question folding", () => {
       expect(pill()).toBeNull();
     });
 
+    it("hands focus to the opened question when the count is pressed by keyboard", async () => {
+      room = 10;
+      await render("row-count-focus", options);
+      await fold();
+      await press(host.querySelector<HTMLButtonElement>("[data-row-count]")!, 0);
+      await settle();
+      expect(document.activeElement).toBe(button("Fold question"));
+    });
+
     it("keeps the count away while every choice shows", async () => {
       room = 400;
       await render("row-count-fit", options);

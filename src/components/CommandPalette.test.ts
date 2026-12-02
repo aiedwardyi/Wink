@@ -210,21 +210,31 @@ describe("CommandPalette offline", () => {
 });
 
 describe("CommandPalette older matches", () => {
-  const openWithMore = async (run: (host: HTMLElement, seen: string[]) => Promise<void>) => {
-    const hit = (n: number) => ({
-      threadId: "bot-1-thread", messageId: `m${n}`, name: "Chat bot", botId: "bot-1", role: "user", kind: "text", at: n,
+  const openWithMore = async (
+    run: (host: HTMLElement, seen: string[]) => Promise<void>,
+    opts: { groups?: unknown[]; hidden?: boolean; full?: (path: string) => Promise<Response>; ready?: string } = {},
+  ) => {
+    const hit = (n: number, hidden = false) => ({
+      messageId: `m${n}`, name: "Chat bot", role: "user", kind: "text", at: n,
       snippet: `needle ${n}`, matchStart: 0, matchLength: 6, onActivePath: true,
+      ...(hidden ? { groupId: "dm-hidden", threadId: "dm-hidden-thread" } : { botId: "bot-1", threadId: "bot-1-thread" }),
     });
+    const mirrored = { id: "m1", role: "bot", kind: "text", at: 1, text: "hi", from: { botId: "wink", name: "Wink", color: "blue" } };
     const seen: string[] = [];
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (path: string) => {
-        if (path === "/api/bots?messages=200") return new Response(JSON.stringify({ bots: [{ id: "bot-1", name: "Chat bot", color: "#fff", messages: [] }], groups: [] }));
+        if (path === "/api/bots?messages=200") {
+          const dm = { id: "dm-hidden", threadId: "dm-hidden-thread", name: "Career and Wink", memberIds: [], messages: [mirrored], dm: true };
+          return new Response(JSON.stringify({ bots: [{ id: "bot-1", name: "Chat bot", color: "#fff", messages: [] }], groups: opts.hidden ? [dm] : [] }));
+        }
         if (path.startsWith("/api/search")) {
           seen.push(path);
           const full = path.includes("limit=100");
-          return new Response(JSON.stringify({ hits: Array.from({ length: full ? 15 : 12 }, (_, n) => hit(n)), more: !full }));
+          if (full && opts.full) return opts.full(path);
+          const hidden = Boolean(opts.hidden) && !full;
+          return new Response(JSON.stringify({ hits: Array.from({ length: full ? 15 : 12 }, (_, n) => hit(n, hidden)), more: !full }));
         }
         return new Response(JSON.stringify({ error: "not in this test" }), { status: 404 });
       }),
@@ -241,7 +251,7 @@ describe("CommandPalette older matches", () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "needle");
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      await vi.waitFor(() => expect(host.textContent).toContain("needle 11"));
+      await vi.waitFor(() => expect(host.textContent).toContain(opts.ready ?? "needle 11"));
       expect(host.textContent).not.toContain("needle 14");
       await run(host, seen);
     } finally {
@@ -277,4 +287,61 @@ describe("CommandPalette older matches", () => {
       expect(moreButton(host)).toBeUndefined();
     });
   });
+const type = (host: HTMLElement, value: string) => act(async () => {
+    const input = host.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it("lets Enter on the focused row press it instead of opening the highlighted result", async () => {
+    await openWithMore(async (host) => {
+      const more = moreButton(host)!;
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      await act(async () => { more.dispatchEvent(enter); });
+      expect(enter.defaultPrevented).toBe(false);
+      expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+  });
+
+  it("brings the row back after the request fails, with the first matches kept", async () => {
+    let fail = true;
+    await openWithMore(async (host, seen) => {
+      await act(async () => moreButton(host)!.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("Couldn't search"));
+      expect(host.textContent).toContain("needle 11");
+      expect(moreButton(host)).toBeDefined();
+      fail = false;
+      await act(async () => moreButton(host)!.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
+      expect(host.textContent).not.toContain("Couldn't search");
+      expect(seen.filter((path) => path.includes("limit=100"))).toHaveLength(2);
+    }, { full: async () => (fail ? Promise.reject(new TypeError("Failed to fetch")) : new Response(JSON.stringify({ hits: Array.from({ length: 15 }, (_, n) => ({
+      threadId: "bot-1-thread", messageId: `m${n}`, name: "Chat bot", botId: "bot-1", role: "user", kind: "text", at: n,
+      snippet: `needle ${n}`, matchStart: 0, matchLength: 6, onActivePath: true,
+    })) }))) });
+  });
+
+  it("drops a late reply for a search the person has left and come back to", async () => {
+    let settle!: (response: Response) => void;
+    const late = new Promise<Response>((done) => { settle = done; });
+    await openWithMore(async (host) => {
+      await act(async () => moreButton(host)!.click());
+      await type(host, "other");
+      await type(host, "needle");
+      await vi.waitFor(() => expect(moreButton(host)).toBeDefined());
+      await act(async () => settle(Response.error()));
+      await act(async () => { await Promise.resolve(); });
+      expect(host.textContent).not.toContain("Couldn't search");
+      expect(host.textContent).not.toContain("needle 14");
+    }, { full: () => late });
+  });
+
+  it("offers the rest when every match on the first page is in a hidden channel", async () => {
+    await openWithMore(async (host) => {
+      expect(moreButton(host)).toBeDefined();
+      await act(async () => moreButton(host)!.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
+    }, { hidden: true, ready: "Show more messages" });
+  });
 });
+

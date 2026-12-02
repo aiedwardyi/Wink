@@ -6,9 +6,9 @@ import { cn } from "@/lib/cn";
 import { attachmentBasename, attachmentImageUrl, formatSize, type AttachedFile } from "@/lib/composer-attachments";
 import { useI18n } from "@/lib/i18n";
 import { useThumb } from "@/lib/media-thumbs";
+import { openFile, fileOpen } from "@/lib/open-file";
 import { usePresence } from "@/lib/use-presence";
 import { AttachmentPreviewDialog, type PreviewImage } from "./AttachmentPreview";
-import { openFile, fileOpen } from "@/lib/open-file";
 import { useMediaViewer } from "./MediaViewerProvider";
 
 // the attachment store names every saved picture this way, and its dot folder is never a linked file

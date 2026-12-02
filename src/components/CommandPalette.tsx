@@ -41,7 +41,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   const [messageHits, setMessageHits] = useState<SearchHit[] | null>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [moreHits, setMoreHits] = useState(false);
-  const queryRef = useRef("");
+  const searchRun = useRef(0);
   const [cursor, setCursor] = useState(0);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -87,6 +87,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // from local state, transcript hits arrive a beat later, and a stale
   // response for an outdated query is dropped.
   useEffect(() => {
+    searchRun.current++;
     if (!open || !q) {
       setMessageHits([]);
       return;
@@ -96,7 +97,6 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     setMessageHits(null);
     setSearchError(null);
     setMoreHits(false);
-    queryRef.current = q;
     let alive = true;
     const timer = setTimeout(() => {
       api(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
@@ -126,7 +126,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   const botNumbers = isPhone() ? [] : sidebarBotIds().slice(0, 9);
   const rooms = rankByName(listedGroups(state.groups), q);
   const hits = listedSearchHits(messageHits ?? [], state.groups);
-  const moreRow = Boolean(q && moreHits && hits.length > 0);
+  const moreRow = Boolean(q && moreHits);
   const activeBot = state.bots.find((bot) => bot.id === state.selectedId);
   const commands: PaletteCommand[] =
     activeBot && "inspector runtime events protocol debug".includes(q)
@@ -151,10 +151,18 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   const selected = entries.length ? Math.min(cursor, entries.length - 1) : 0;
 
   const showMore = () => {
+    const run = searchRun.current;
     setMoreHits(false);
+    setSearchError(null);
     api(`/api/search?q=${encodeURIComponent(q)}&limit=100`)
-      .then((result: { hits?: SearchHit[] }) => queryRef.current === q && setMessageHits(result.hits ?? []))
-      .catch((error) => queryRef.current === q && setSearchError(error instanceof Error ? error.message : String(error)));
+      .then((result: { hits?: SearchHit[] }) => {
+        if (searchRun.current === run) setMessageHits(result.hits ?? []);
+      })
+      .catch((error) => {
+        if (searchRun.current !== run) return;
+        setSearchError(error instanceof Error ? error.message : String(error));
+        setMoreHits(true);
+      });
   };
 
   const activate = async (entry: PaletteEntry) => {
@@ -191,6 +199,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     } else if (e.key === "Enter") {
       // a Korean syllable's confirm-Enter is not a pick
       if (composerEnterIntent(e, { composing: false, justEnded: false }) === "none") return;
+      // a tabbed-to button presses itself
+      if ((e.target as HTMLElement).closest("button")) return;
       e.preventDefault();
       const entry = entries[selected];
       if (entry) void activate(entry);

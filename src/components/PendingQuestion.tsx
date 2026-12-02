@@ -231,7 +231,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
               <span className={QUOTE_LABEL}>{label}</span>
               <span className={QUOTE_TEXT}>{card.subtitle.trim().split(/\r?\n/, 1)[0]}</span>
             </button>
-            <RowChoices options={card.options} onPick={onPick} onOpen={() => fold(false)} />
+            <RowChoices options={card.options} onPick={onPick} onOpen={(keyboard) => fold(false, keyboard)} />
             {controls(false)}
           </div>
         </div>
@@ -377,7 +377,7 @@ function overflowAtRest(card: HTMLElement, pane: HTMLElement): number {
 }
 
 /** The row's choices on one line, all or none: when any has no room, a count button stands in and the question takes the line. */
-function RowChoices({ options, onPick, onOpen }: { options: string[]; onPick: (choice: string) => void; onOpen: () => void }) {
+function RowChoices({ options, onPick, onOpen }: { options: string[]; onPick: (choice: string) => void; onOpen: (keyboard: boolean) => void }) {
   const { t } = useI18n();
   const list = useRef<HTMLSpanElement>(null);
   const count = useRef<HTMLButtonElement>(null);
@@ -407,7 +407,7 @@ function RowChoices({ options, onPick, onOpen }: { options: string[]; onPick: (c
         </button>
       ))}
     </span>
-    <button ref={count} type="button" hidden data-row-count="" onClick={onOpen} className={cn(ROW_CHIP, "shrink-0")}>
+    <button ref={count} type="button" hidden data-row-count="" onClick={(event) => onOpen(byKeyboard(event))} className={cn(ROW_CHIP, "shrink-0")}>
       {options.length === 1 ? t("ask.choiceOne") : t("ask.choiceCount", { count: options.length })}
     </button>
     </>

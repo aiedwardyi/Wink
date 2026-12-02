@@ -377,6 +377,11 @@ describe("ModelDial", () => {
     expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
   });
 
+  it("gives the setup card the phone grid's full second row, as sign-in has", () => {
+    const sheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
+    expect(sheet).toMatch(/\.dial-stage\[data-phone\] :is\([^)]*\[data-dial-setup\][^)]*\) \{[^}]*grid-column: 1 \/ -1; grid-row: 2;/);
+  });
+
   it("leaves keys typed into the sign-in code field alone", async () => {
     media();
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ state: "pending", inputGeneration: 1 })));
