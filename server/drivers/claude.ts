@@ -1712,7 +1712,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...request,
           text,
           resumeCursor: session.sessionId ?? undefined,
-          resumeFallback: { text: `${request.resumeFallback?.text ?? request.text}\n\n${text}` },
+          resumeFallback: request.resumeFallback === null ? null : { text: `${request.resumeFallback?.text ?? request.text}\n\n${text}` },
         }, t.turnId, { turn: t, steerAcks }).catch((error) => {
           if (t.settled) return;
           ackSteers({ ...session, steerAcks }, false);

@@ -35,7 +35,7 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { cliNotFound, newEventId, newId, REPLAY_WINDOW_ERROR } from "../contracts.ts";
 import {
   awaitDyingAppServers,
   codexHome,
@@ -280,6 +280,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const catalogEnv = childEnv();
     const retirementHome = input.account?.home ?? codexHome(catalogEnv);
     let models = STATIC_CODEX_MODELS;
+    const contextWindows = new Map<string, number>();
     const refreshModels = async () => {
       try {
         const resolved = await readCodexModelCatalog(catalogEnv, fetch, config.cli, input.account ? { account: input.account, onAccount: (account) => { engineAccount = account; admitted = account.type === "chatgpt"; } } : undefined);
@@ -807,7 +808,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               const call = p.tokenUsage?.last?.inputTokens;
               if (Number.isSafeInteger(call)) promptTokens = { first: promptTokens?.first ?? call, last: call };
               const window = p.tokenUsage?.modelContextWindow;
-              if (Number.isSafeInteger(window) && window > 0) contextWindow = window;
+              if (Number.isSafeInteger(window) && window > 0) {
+                contextWindow = window;
+                if (turn.model) contextWindows.set(turn.model, window);
+              }
             } else if (p.tokenUsage?.total && !state.spend.latest) state.spend.baseline = toUsage(p.tokenUsage.total);
             const t = p.tokenUsage?.total;
             if (t) {
@@ -1003,6 +1007,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             trace?.mark("resume_fallback");
           }
         }
+        if (resumeFailed && turn.resumeFallback === null) throw new Error(REPLAY_WINDOW_ERROR);
         if (!codexThreadId) {
           const selection = decodeCodexSelection(turn.model);
           const started = await request("thread/start", {
@@ -1167,6 +1172,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     get models() {
       return models;
     },
+    reportedContextWindow: (model) => contextWindows.get(model),
     refreshModels,
     snapshot,
     loginConfig: () => ({ cli: config.cli, env: childEnv() }),

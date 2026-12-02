@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import { codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay } from "./context-compaction.ts";
+import { codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay, providerReportedWindow } from "./context-compaction.ts";
 import { ownerTopics } from "./one-mind.ts";
 import type { Message } from "./store.ts";
-import { buildTurnContext, reportedWindow } from "./turn-context.ts";
+import { buildTurnContext } from "./turn-context.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
 
 const message = (id: string, text: string, patch: Partial<Message> = {}): Message => ({
@@ -42,9 +42,27 @@ const handoff = (contact: string, attachment: string): Message[] => [
 describe("native compaction wiring", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const background = source.slice(source.indexOf("const summaryBuild ="), source.indexOf("const memoryPass ="));
-  const dispatch = source.slice(source.indexOf("  const modelContextWindow ="), source.indexOf("  const messagesBeforeSummary ="));
+  const dispatch = source.slice(source.indexOf("  const learnedWindow ="), source.indexOf("  const messagesBeforeSummary ="));
   const room = source.slice(source.indexOf("  const catalogWindow = contextWindowFor", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")), source.indexOf("  const recovering = isRecoveringPacket(taskRecord);", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")));
   const settled = source.slice(source.indexOf("              const nativeAt = nativeCompactAt"), source.indexOf("              flushNotes = nearNativeCompact"));
+
+  it.each([32_000, 475_000])("uses a %i Codex window for sends, warm headroom and room handoffs", (window) => {
+    const model = "gpt-5.5";
+    const instanceId = "codex";
+    const task = { lastInstanceId: instanceId, lastModel: model, resumeCursors: { codex: "s1" }, nativePrompt: {
+      cursor: "s1", first: 12_000, last: 12_000, window: { model, tokens: window },
+    } };
+    const instance = { driverKind: "codex", models: { options: [{ id: model }] }, reportedContextWindow: (id: string) => id === model ? window : undefined };
+    const readWindow = (code: string) => new Function("scope", `with (scope) { ${code}\nreturn modelContextWindow; }`)({
+      instance, model, task, instanceId, selection: { model, instanceId }, store: { taskByThread: () => undefined },
+      bot: { id: "bot" }, threadId: "room", cfg: {}, accounts: { snapshot: [] }, instanceConfigs: () => ({}),
+      contextWindowFor, providerReportedWindow, nativeCompactAt, NATIVE_SUMMARY_WINDOW,
+    }) as number;
+    const warmWindow = new Function("catalogWindow", "modelContextWindow", "learnedWindow", `return ${source.match(/    knownWindow: (.*),/)![1]};`);
+    expect.soft(readWindow(dispatch)).toBe(window);
+    expect.soft(readWindow(room)).toBe(window);
+    expect(warmWindow(null, window, window)).toBe(window);
+  });
 
   function run(path: string, window: number) {
     const model = "claude-opus-5-5";
@@ -56,7 +74,7 @@ describe("native compaction wiring", () => {
       event: { contextWindow: window, providerInstanceId: "claude" }, bot: { id: "bot" }, threadId: "thread",
       store: { taskByThread: () => task }, cfg: {}, accounts: { snapshot: [] }, process: { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "500000" } },
       instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000" } } }),
-      contextWindowFor, reportedWindow, nativeCompactAt: nativeAt, NATIVE_SUMMARY_WINDOW,
+      contextWindowFor, providerReportedWindow, codexResumeReplayRoom, nativeCompactAt: nativeAt, NATIVE_SUMMARY_WINDOW,
     };
     const code = path === "dispatch" ? `${dispatch}\nreturn modelContextWindow;`
       : path === "room" ? `${room}\nreturn modelContextWindow;`

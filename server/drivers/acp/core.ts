@@ -124,7 +124,7 @@ import type {
   PrepareTurn,
   ProviderErrorCode,
 } from "../../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../../contracts.ts";
+import { cliNotFound, newEventId, newId, REPLAY_WINDOW_ERROR } from "../../contracts.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
 
@@ -1385,6 +1385,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             emitSessionStarted();
             // Handshake + session config done (or warm reuse); CLI ready to prompt.
             turnTimer.mark("cliReady");
+            if (resumeFailed && turn.resumeFallback === null) throw new Error(REPLAY_WINDOW_ERROR);
             const fallbackTurn = resumeFailed && turn.resumeFallback
               ? { ...cliTurn, text: turn.resumeFallback.text }
               : cliTurn;

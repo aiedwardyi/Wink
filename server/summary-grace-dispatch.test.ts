@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { closedAskNotes } from "./ask-user.ts";
-import { estimateContextTokens, holdWorkerNotes, paneNotesForTurn, planCompaction, planSummaryGrace, prepareModelContext, routineCardsSinceLastUserTurn, summarizesOnEstimate, withoutTurnNotes } from "./context-compaction.ts";
+import { estimateContextTokens, fitReplayTranscript, holdWorkerNotes, nativeReplayBudget, paneNotesForTurn, planCompaction, planSummaryGrace, prepareModelContext, replayOverhead, routineCardsSinceLastUserTurn, summarizesOnEstimate, withoutTurnNotes } from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
 import { composeUserTurnPrompt, userTurnReactionKeys } from "./replies.ts";
@@ -16,7 +17,6 @@ import { stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
 import type { Message } from "./store.ts";
 import { createSummaryBuild, type SummaryWait } from "./summary-build.ts";
 import { asksNudge } from "./task-asks.ts";
-import { nativeReplayBudget } from "./context-compaction.ts";
 import { buildResumeFallback, buildTurnContext, resumeSessionUnseeded, systemTurnInput, withSystemChanges, withTaskRecord } from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
 import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
@@ -27,9 +27,16 @@ const messaging = source.slice(source.indexOf("      const canMessage ="), sourc
 const preparation = source.slice(source.indexOf("  const folded = currentTurnEpoch"), source.indexOf("\n  const persona = [", source.indexOf("  const folded = currentTurnEpoch")));
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const start = source.indexOf(marker) + marker.length;
-const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start)).replace("(base: string)", "(base)").replace("const late: string[]", "const late");
+const dispatch = source.slice(start, source.indexOf("\n      });\n      bindInterruptedTurn", start));
 const delivery = source.slice(source.indexOf("      if (holdNotes) newestPaneNoteId = undefined;"), source.indexOf("      store.markReactionsDelivered", start));
-const runDispatch = new Function("scope", `with (scope) { return (async () => {${messaging}\n${preparation}\nconst started = await (async () => {${dispatch}})();\n${delivery}\nreturn started;})(); }`);
+const javascript = ts.transpileModule(`async function run(scope) { with (scope) {
+  ${messaging}
+  ${preparation}
+  const started = await (async () => {${dispatch}})();
+  ${delivery}
+  return started;
+} }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
+const runDispatch = new Function(`${javascript}\nreturn run;`)();
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -202,7 +209,8 @@ describe("summary grace dispatch", () => {
         skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", opts: {}, tagged: [],
         text: "next request", activeMessages, skipTranscript, userMessage, replaysTranscript: false, replaysNatively: false,
         reactions: {}, rewound: false, fresh: false, recycled: false, recycleReason: undefined, modelContextWindow: 200_000,
-        recycleDeferred: false, coldLoading: () => undefined,
+        recycleDeferred: false, coldLoading: () => undefined, replayWindow: 200_000, replayHistoryLimit: Infinity, hostedClaude: true,
+        estimateContextTokens, nativeReplayBudget, replayOverhead, fitReplayTranscript,
         transcript: prepared.transcript, compactedThisTurn: Boolean(prepared.compaction), taskRecord: undefined, durableTaskRecordText: taskRecordText,
         recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
         seedInputs: { instanceId: "claude", cursor: "session", seed: summaryGrace.native.seed, latestCompactionId: null },
@@ -341,7 +349,7 @@ describe("summary grace dispatch", () => {
       instanceId: "codex", threadId: "thread", bot: { id: "bot" }, claimMark, store, instance, routineTurnThreads: new Set(),
       turnStartedByUser: () => false, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), adoptHumanRoot, rootId: null, composeUserTurnPrompt, userTurnReactionKeys, paneNotesForTurn, routineCardsSinceLastUserTurn, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, withoutTurnNotes,
       buildTurnContext, buildResumeFallback, resumeSessionUnseeded, systemTurnInput, withSystemChanges, withTaskRecord, planSummaryGrace, summarizesOnEstimate, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "",
-      estimateContextTokens, nativeReplayBudget, replayRoom: 0, limitWaits: { track() {}, bind() {} }, selection: {},
+      estimateContextTokens, nativeReplayBudget, replayOverhead, fitReplayTranscript, replayRoom: 0, limitWaits: { track() {}, bind() {} }, selection: {},
       clearUnattended: () => {}, resumePaneWakes: () => {}, paneNoteTurnThreads: new Set(),
       mailForTurn: () => [], markMailRead: vi.fn(), markPaneMailRead: vi.fn(), holdNotes: undefined,
       opensHostFiles: () => false, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, task: { resumeCursors: {} },
@@ -353,7 +361,7 @@ describe("summary grace dispatch", () => {
       skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", opts: {}, tagged: [],
       text: "next request", activeMessages, skipTranscript, userMessage, replaysTranscript: true, replaysNatively: false,
       reactions: {}, rewound: false, fresh: true, recycled: false, recycleReason: undefined, modelContextWindow: 200_000,
-      recycleDeferred: false, coldLoading: () => undefined,
+      recycleDeferred: false, coldLoading: () => undefined, replayWindow: 200_000, replayHistoryLimit: Infinity, hostedClaude: false,
       transcript: planBeforeSummary.transcript, compactedThisTurn: false, taskRecord: undefined, durableTaskRecordText: taskRecordText,
       recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
       seedInputs: { instanceId: "codex", cursor: undefined, seed: undefined, latestCompactionId: null },

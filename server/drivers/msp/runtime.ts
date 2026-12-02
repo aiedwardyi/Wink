@@ -24,7 +24,7 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../../contracts.ts";
+import { cliNotFound, newEventId, newId, REPLAY_WINDOW_ERROR } from "../../contracts.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { guardInput } from "../../auto-approve.ts";
@@ -944,7 +944,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         // and false on any throw, so callers fail exactly as before.
         const recoverIncompatible = async (message: string): Promise<boolean> => {
           try {
-            if (recovered || !turnHost.resumedOk) return false;
+            if (recovered || !turnHost.resumedOk || turn.resumeFallback === null) return false;
             if (!INCOMPATIBLE_HISTORY.test(message)) return false;
             if (typeof turn.resumeCursor !== "string") return false;
             recovered = true;
@@ -1434,6 +1434,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             const sessionId = turnHost.sessionId!;
             state.sessionId = sessionId;
             state.model = turnHost.model;
+            if (turnHost.fellBack && turn.resumeFallback === null) throw new Error(REPLAY_WINDOW_ERROR);
             const promptText = turnHost.fellBack ? (turn.resumeFallback?.text ?? turn.text) : turn.text;
             emit({ ...base(threadId, turnId), type: "session.started", sessionId: cursorOf(sessionId, guestText(turn)), model: state.model ?? turn.model ?? null });
             turnTimer.mark("cliReady");

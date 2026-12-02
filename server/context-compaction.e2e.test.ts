@@ -8,7 +8,8 @@ import { z } from "zod";
 
 import { readTaskResumePacket } from "./task-state.ts";
 import { waitForExit } from "./testing/cleanup.ts";
-import { PRE_COMPACT_TOOL_ROUND_LIMIT } from "./turn-context.ts";
+import { estimateContextTokens } from "./context-compaction.ts";
+import { NATIVE_PROMPT_BUDGET_CAP, PRE_COMPACT_TOOL_ROUND_LIMIT } from "./turn-context.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -76,6 +77,15 @@ const MARKETING = {
   fatSession: "marketing-fat-session",
 };
 const ENGINE_SWITCH = { botId: "engine-switch-bot", threadId: "engine-switch-thread" };
+const LARGE_SWITCH = { botId: "large-switch-bot", threadId: "large-switch-thread" };
+const PLAYBOOK_BOT = { botId: "playbook-bot", threadId: "playbook-thread" };
+const PLAYBOOK = {
+  key: "release", name: "Release checklist", summary: "Check the release", triggers: ["deploy"],
+  instructions: Array.from({ length: 80 }, (_, i) => `${i + 1}. Before you deploy, confirm step ${i + 1} of the release checklist: run the suite for package ${i + 1}, compare the bundle size with the last tag, and write the result in the release notes.`).join("\n"),
+};
+const TIGHT_REPLAYS = ["cold", "fallback"].map((mode) => ({
+  mode, botId: `tight-${mode}-bot`, threadId: `tight-${mode}-thread`, probeThreadId: `tight-${mode}-probe`,
+}));
 const ENGINE_SWITCH_BRANCH = { botId: "engine-switch-branch-bot", threadId: "engine-switch-branch-thread" };
 const CLAUDE_FAT_STOP = {
   botId: "compaction-claude-fat-stop-bot",
@@ -233,7 +243,7 @@ describe("context compaction e2e", () => {
   /** Records the bot's saved session as already holding the system text the
    * server sends it, read off a real fresh turn on the bot's probe task so
    * the thread under test is untouched. */
-  const seedSessionSystem = async (bot: { botId: string; threadId: string; probeThreadId: string }, cursor: string) => {
+  const seedSessionSystem = async (bot: { botId: string; threadId: string; probeThreadId: string }, cursor: string, instanceId = "claude") => {
     expect((await api("POST", `/api/bots/${bot.botId}/tasks/${bot.probeThreadId}`)).status).toBe(200);
     rmSync(claudeDumpPath, { force: true });
     expect((await api("POST", `/api/bots/${bot.botId}/messages`, { text: "hello" })).status).toBe(202);
@@ -242,8 +252,8 @@ describe("context compaction e2e", () => {
       .parse(JSON.parse(readFileSync(claudeDumpPath, "utf8")));
     expect(probe.argv).not.toContain("--resume");
     expect((await api("POST", `/api/bots/${bot.botId}/tasks/${bot.threadId}`)).status).toBe(200);
-    mkdirSync(dirname(sessionSystemPath(cursor)), { recursive: true });
-    writeFileSync(sessionSystemPath(cursor), probe.systemPrompt);
+    mkdirSync(dirname(sessionSystemPath(cursor, instanceId)), { recursive: true });
+    writeFileSync(sessionSystemPath(cursor, instanceId), probe.systemPrompt);
     return probe.systemPrompt;
   };
   /** The same for a restored Codex bot, read off its probe task's thread/start. */
@@ -334,6 +344,11 @@ describe("context compaction e2e", () => {
           },
           config: { cli: FAKE_CLAUDE_CLI },
         },
+        "claude-tight": {
+          driver: "claudeAgent",
+          environment: { FAKE_CLAUDE_MODE: "resume-fails", FAKE_CLAUDE_DUMP: claudeDumpPath, FAKE_CLAUDE_PROMPT_LOG: claudePromptLogPath },
+          config: { cli: FAKE_CLAUDE_CLI },
+        },
         "claude-missing": { driver: "claudeAgent", config: { cli: join(home, "missing-claude") } },
       },
     }));
@@ -382,6 +397,25 @@ describe("context compaction e2e", () => {
         createdAt: 1,
         tasks: [{ threadId: CLAUDE_THREAD_ID, title: "Release", createdAt: 1, resumeCursors: {} }],
       },
+      {
+        ...claudeResumeBot({ id: LARGE_SWITCH.botId, threadId: LARGE_SWITCH.threadId, name: "Large switch", color: "blue", session: "switch-old", previousSelection: { instanceId: "codex", model: "gpt-fake-default" } }),
+        modelSelection: { mode: "pinned", instanceId: "claude", model: "claude-opus-5-5" },
+      },
+      {
+        id: PLAYBOOK_BOT.botId, threadId: PLAYBOOK_BOT.threadId, name: "Playbook", title: "Release owner",
+        color: "blue", createdAt: 1, modelSelection: { instanceId: "claude", model: "claude-fake" }, resumeCursors: {}, playbooks: [PLAYBOOK],
+      },
+      ...TIGHT_REPLAYS.map(({ botId, threadId, probeThreadId, mode }) => {
+        const selection = { mode: "pinned", instanceId: "claude-tight", model: "ollama::tight-fixture" };
+        const resumeCursors = mode === "fallback" ? { "claude-tight": "tight-missing-session" } : {};
+        return {
+          id: botId, threadId, name: `Tight ${mode}`, title: "Release owner", color: "blue", createdAt: 1,
+          modelSelection: selection, resumeCursors,
+          tasks: [{ threadId, title: "Release", createdAt: 1, resumeCursors, lastInstanceId: selection.instanceId, lastModel: selection.model,
+            ...(mode === "fallback" ? { resumeSeed: { instanceId: selection.instanceId, cursor: "tight-missing-session", compactionId: null } } : {}),
+          }, { threadId: probeThreadId, title: "Probe", createdAt: 2, resumeCursors: {} }],
+        };
+      }),
       claudeResumeBot({
         id: CLAUDE_RESUME.botId,
         threadId: CLAUDE_RESUME.threadId,
@@ -768,6 +802,23 @@ describe("context compaction e2e", () => {
       kind: "text",
       text: `history ${index}`,
     }));
+    const writeHistory = (threadId: string, rows: string[]) => writeFileSync(join(dataDir, `messages-${threadId}.json`), JSON.stringify({
+      activeLeafId: `r${rows.length - 1}`,
+      messages: rows.map((text, index) => ({ id: `r${index}`, at: index + 1, parentId: index ? `r${index - 1}` : null, role: index % 2 ? "bot" : "user", kind: "text", text })),
+    }));
+    writeHistory(LARGE_SWITCH.threadId, Array.from({ length: 40 }, (_, i) => [
+      `step ${i}: keep going on the migration`,
+      `Done with step ${i}. ` + "Changed the schema, backfilled the rows and checked the counts. ".repeat(500),
+    ]).flat());
+    for (const { botId, threadId } of TIGHT_REPLAYS) {
+      writeHistory(threadId, Array.from({ length: 6 }, (_, i) => [
+        `Release question ${i}.`, `Release answer ${i}. ` + "Checked the release artifacts and their manifest. ".repeat(i === 0 ? 126 : i === 5 ? 26 : 76),
+      ]).flat());
+      writeFileSync(join(dataDir, "task-state", `${threadId}.json`), JSON.stringify({
+        v: 1, threadId, botId, goal: "Preserve the release record", plan: [], completed: [], evidence: [], artifacts: [], blockers: [],
+        nextAction: "Check the report", updatedAt: 1, updatedBy: "harness", flushReason: "progress", turnsAtWrite: 0,
+      }));
+    }
     for (const { id, summary } of CODEX_SWITCH) writeFileSync(join(dataDir, `messages-${id}.json`), JSON.stringify({
       activeLeafId: "milestone",
       messages: [
@@ -1017,6 +1068,47 @@ describe("context compaction e2e", () => {
     await waitForExit(child, { signal: "SIGTERM" });
     removeTestData(home);
   });
+
+  const sendClaudePrompt = async (botId: string, request: string) => {
+    const row = z.object({ pid: z.number(), systemPrompt: z.string(), text: z.string() });
+    const sent = () => !existsSync(claudePromptLogPath) ? undefined : readFileSync(claudePromptLogPath, "utf8").trim().split("\n")
+      .map((line) => row.parse(JSON.parse(line))).findLast(({ text }) => text.includes(request));
+    expect((await api("POST", `/api/bots/${botId}/messages`, { text: request })).status).toBe(202);
+    await waitFor(async () => Boolean(sent()) && (await botById(botId))?.busy === false);
+    return sent()!;
+  };
+
+  it("keeps the 40-turn Claude switch replay below the first-prompt cap", async () => {
+    const sent = await sendClaudePrompt(LARGE_SWITCH.botId, "you are on Claude now: what is left?");
+    const tokens = estimateContextTokens([{ text: sent.text }]);
+    expect(tokens + 45_000, `switch replay ${tokens} estimated tokens plus startup`).toBeLessThanOrEqual(NATIVE_PROMPT_BUDGET_CAP);
+    expect(sent.text).toContain("Wink durable context summary");
+    expect(sent.text).toContain("Done with step 39.");
+  }, 40_000);
+
+  it.each(TIGHT_REPLAYS)("fits the complete $mode prompt inside an injected 16,384-token window", async (bot) => {
+    if (bot.mode === "fallback") await seedSessionSystem(bot, "tight-missing-session", "claude-tight");
+    const request = `Verify the ${bot.mode} release.\n` + "Compare this release with the signed manifest and report every mismatch. ".repeat(432).trim() + " Check the logs and include the checksum and signer names too.";
+    const sent = await sendClaudePrompt(bot.botId, request);
+    const tokens = estimateContextTokens([{ text: sent.text }]);
+    const systemTokens = estimateContextTokens([{ text: sent.systemPrompt }]);
+    expect(tokens + systemTokens, `${bot.mode} prompt ${tokens} estimated tokens plus ${systemTokens} system tokens`).toBeLessThanOrEqual(16_384);
+    expect(sent.text).toContain(request);
+    expect(sent.text).toContain("Preserve the release record");
+    expect(sent.text).toContain("Release answer 5.");
+    if (bot.mode === "fallback") expect(sent.text).toContain("provider session could not be resumed");
+    expect((await botById(bot.botId)).messages.some((message: { kind: string }) => message.kind === "compaction")).toBe(false);
+  }, 40_000);
+
+  it("sends the large installed playbook on the named turn without either restart", async () => {
+    const first = await sendClaudePrompt(PLAYBOOK_BOT.botId, "What is the release status?");
+    const named = await sendClaudePrompt(PLAYBOOK_BOT.botId, "Please deploy the landing page.");
+    const after = await sendClaudePrompt(PLAYBOOK_BOT.botId, "Thanks, what is next for this release?");
+    expect([named.pid, after.pid], "session processes on the mention and next turn").toEqual([first.pid, first.pid]);
+    expect(named.systemPrompt).toBe(first.systemPrompt);
+    expect(named.text).toContain(PLAYBOOK.instructions);
+    expect(after.text).not.toContain(PLAYBOOK.instructions);
+  }, 40_000);
 
   it.each(CODEX_SWITCH)("keeps covered values on the provider wire after restart and engine switch for $id", async ({ id }) => {
     const route = `/api/bots/${id}`;

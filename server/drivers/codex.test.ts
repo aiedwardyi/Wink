@@ -921,7 +921,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     cachedInputTokens,
     outputTokens,
   });
-  const usageTurn = async (threadId: string, reports: unknown[], opts: { resumeCursor?: string } = {}) => {
+  const usageTurn = async (threadId: string, reports: unknown[], opts: Pick<SendTurnInput, "model" | "resumeCursor"> = {}) => {
     process.env.FAKE_CODEX_USAGE = JSON.stringify(reports);
     await instance.adapter.sendTurn({ threadId, text: "go", ...opts });
     return recorder.until((e) => e.type === "turn.completed");
@@ -986,10 +986,11 @@ describe("CodexDriver turns (fake app-server)", () => {
 
   it("takes a resumed turn's spend and prompt from its own calls, not a bigger replayed turn", async () => {
     await create({ mode: "resume" });
+    const model = "gpt-5.5";
     process.env.FAKE_CODEX_USAGE_REPLAY = JSON.stringify({
       last: tokens([90_000, 80_000, 900]),
       total: tokens([400_000, 300_000, 5_000]),
-      modelContextWindow: 258_400,
+      modelContextWindow: 475_000,
     });
     const done = await usageTurn(
       "t-resumed-prompt",
@@ -997,13 +998,15 @@ describe("CodexDriver turns (fake app-server)", () => {
         { last: tokens([30_000, 20_000, 100]), total: tokens([430_000, 320_000, 5_100]), modelContextWindow: 258_400 },
         { last: tokens([32_000, 30_000, 200]), total: tokens([462_000, 350_000, 5_300]), modelContextWindow: 258_400 },
       ],
-      { resumeCursor: "codex-thread-9" },
+      { model, resumeCursor: "codex-thread-9" },
     );
     expect(done).toMatchObject({
       usage: { input: 62_000, output: 300, cachedInput: 50_000 },
       prompt: { first: 30_000, last: 32_000 },
       contextWindow: 258_400,
     });
+    expect(instance.reportedContextWindow?.(model)).toBe(258_400);
+    expect(instance.reportedContextWindow?.("gpt-5.4")).toBeUndefined();
   });
 
   it("sums the turn's calls when the app-server sends no thread total", async () => {

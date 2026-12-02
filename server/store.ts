@@ -2077,7 +2077,9 @@ export class Store {
     const cursor = task?.resumeCursors[instanceId];
     if (!task || cursor === undefined) return undefined;
     const same = task.nativePrompt?.cursor === cursor ? task.nativePrompt : undefined;
-    const window = contextWindow && task.lastModel ? { model: task.lastModel, tokens: contextWindow } : task.nativePrompt?.window;
+    const window = contextWindow && task.lastInstanceId === instanceId && task.lastModel
+      ? { instanceId, model: task.lastModel, tokens: contextWindow }
+      : task.nativePrompt?.window;
     task.nativePrompt = { cursor, first: same?.first ?? prompt.first, last: prompt.last, growth: prompt.last - (same?.last ?? prompt.first), window };
     this.saveBotsSoon();
     return task.nativePrompt;

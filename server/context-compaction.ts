@@ -1,4 +1,4 @@
-import type { ModelCatalog } from "./contracts.ts";
+import { REPLAY_WINDOW_ERROR, type ModelCatalog, type ProviderInstance } from "./contracts.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
 import { endsNoteWindow, isWakeNote } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
@@ -9,7 +9,7 @@ import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedVal
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
 import { STOPPED_PREFIX } from "./stopped-reply.ts";
-import type { NativePrompt, ReplayMessage, ResumeSeed, SessionPrompt } from "./turn-context.ts";
+import { reportedCodexWindow, reportedWindow, type NativePrompt, type ReplayMessage, type ResumeSeed, type SessionPrompt } from "./turn-context.ts";
 import {
   CONTEXT_COMPACTION_VERSION,
   readContextCompaction,
@@ -159,9 +159,19 @@ export function knownCatalogContextWindow(catalog: ModelCatalog, model: string):
 }
 
 export function contextWindowFor(catalog: ModelCatalog, model: string, reported?: number | null): number {
-  const window = knownCatalogContextWindow(catalog, model) ??
-    (decodeInjectId(model) ? LOCAL_MODEL_CONTEXT_FALLBACK : MODEL_CONTEXT_FALLBACK);
-  return Math.min(window, reported ?? window);
+  const catalogWindow = knownCatalogContextWindow(catalog, model);
+  if (reported != null && Number.isSafeInteger(reported) && reported > 0) return Math.min(catalogWindow ?? reported, reported);
+  return catalogWindow ?? (decodeInjectId(model) ? LOCAL_MODEL_CONTEXT_FALLBACK : MODEL_CONTEXT_FALLBACK);
+}
+
+export function providerReportedWindow(
+  instance: Pick<ProviderInstance, "driverKind" | "reportedContextWindow">,
+  task: Parameters<typeof reportedCodexWindow>[0],
+  instanceId: string,
+  model: string,
+): number | null {
+  if (instance.driverKind === "codex") return instance.reportedContextWindow?.(model) ?? reportedCodexWindow(task, instanceId, model);
+  return instance.driverKind === "claudeAgent" ? reportedWindow(task, model) : null;
 }
 
 /** Where the engine compacts its own session; null leaves compaction to Wink. */
@@ -211,6 +221,40 @@ export function estimateContextTokens(messages: Array<{ text: string }>): number
   return messages.reduce((total, message) => total + messageTokens(message), 0);
 }
 
+export function replayOverhead(window: number, system: string, hostedClaude: boolean): number {
+  const visible = estimateContextTokens([{ text: system }]);
+  return Math.max(visible + Math.min(2_000, Math.ceil(window * 0.04)), hostedClaude && window >= NATIVE_SUMMARY_WINDOW ? 45_000 : 0);
+}
+
+export function fitReplayTranscript(transcript: ReplayMessage[], fits: (history: ReplayMessage[]) => boolean): ReplayMessage[] | null {
+  if (!fits([])) return null;
+  if (fits(transcript)) return transcript;
+  const summary = transcript[0]?.text.startsWith(SUMMARY_HEADER) ? transcript[0] : undefined;
+  const tail = summary ? transcript.slice(1) : transcript;
+  let start = tail.length;
+  while (start > 0) {
+    const next = tail.findLastIndex((row, index) => index < start && row.role === "user");
+    if (next < 0 || !fits(tail.slice(next))) break;
+    start = next;
+  }
+  let kept = tail.slice(start);
+  if (!kept.length) {
+    const question = tail.findLast((row) => row.role === "user");
+    if (question && fits([question])) kept = [question];
+  }
+  if (!summary) return kept;
+  // Keep the saved summary whole if it fits beside the latest exchange.
+  while (!fits([summary, ...kept])) {
+    const next = kept.findIndex((row, index) => index > 0 && row.role === "user");
+    if (next < 0) {
+      const cut = fittingHead(summary.text, (head) => fits([{ ...summary, text: `${head}\n${SUMMARY_TRIMMED}` }, ...kept]));
+      return cut.length > SUMMARY_HEADER.length ? [{ ...summary, text: `${cut}\n${SUMMARY_TRIMMED}` }, ...kept] : kept;
+    }
+    kept = kept.slice(next);
+  }
+  return [summary, ...kept];
+}
+
 export function nativeReplayBudget(contextWindow: number): number {
   return Math.floor(contextWindow * SUMMARY_GRACE_INPUT_SHARE);
 }
@@ -219,12 +263,13 @@ export function codexResumeReplayRoom(
   task: { resumeCursors: Record<string, unknown>; resumeSeed?: ResumeSeed; nativePrompt?: NativePrompt },
   instanceId: string,
   model: string,
+  contextWindow?: number,
 ): number {
   const cursor = task.resumeCursors[instanceId];
   const { resumeSeed: seed, nativePrompt: prompt } = task;
   if (cursor === undefined || !seed?.nativeReplay || seed.instanceId !== instanceId || seed.cursor !== cursor ||
-      prompt?.cursor !== cursor || prompt.window?.model !== model) return 0;
-  return Math.max(0, nativeReplayBudget(prompt.window.tokens) - prompt.last - Math.max(0, prompt.growth ?? 0));
+      prompt?.cursor !== cursor || prompt.window?.model !== model || (prompt.window.instanceId !== undefined && prompt.window.instanceId !== instanceId)) return 0;
+  return Math.max(0, nativeReplayBudget(contextWindow ?? prompt.window.tokens) - prompt.last - Math.max(0, prompt.growth ?? 0));
 }
 
 /** Longest prefix that fits, ending at a line end, else at whitespace, else anywhere. */
@@ -1478,7 +1523,7 @@ export async function prepareModelContext(input: {
   const transcript = [summaryMessage(record.summary, coveredThrough.at, input.includeSpeakers), ...tail.map(replayMessage)];
   const estimatedTokens = estimateContextTokens(transcript);
   if (estimatedTokens > budgetTokens) {
-    return failedContext("Context summarization could not fit the selected model window.", previous);
+    return failedContext(REPLAY_WINDOW_ERROR, previous);
   }
   const validated = readContextCompaction({ value: record });
   if (validated.status !== "valid") {

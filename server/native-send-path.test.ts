@@ -16,7 +16,7 @@ import type { ContextCompactionV1 } from "../shared/context-compaction.ts";
 
 // Execute the production send path without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-const start = source.indexOf("  const modelContextWindow =");
+const start = source.indexOf("  const learnedWindow =");
 const body = source.slice(start, source.indexOf("  ensureChatLatency({ sendId: latencySendId", start));
 const javascript = ts.transpileModule(`async function run(scope) { with (scope) { ${body}\nreturn { prepared, summarySkipped, summaryWaitMs, prepareContext }; } }`, {
   compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
@@ -98,6 +98,7 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     const skipTranscript = new Set([userMessage.id]);
     const result = await runSend({
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
+      tracePart: (_source: string, text: string) => text, installedPlaybookInstructions: () => "",
       decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(),
       store, task, instance, model, instanceId: "claude", threadId: THREAD, bot, summaryBuild: build,
       cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ claude: { environment: env } }),
