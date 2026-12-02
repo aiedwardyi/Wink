@@ -30,6 +30,18 @@ export function RoomDetailsBots({ group }: { group: Group }) {
     void refreshInstances?.();
   }, [refreshInstances]);
 
+  useEffect(() => {
+    if (!adding) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest('[role="dialog"][aria-modal="true"], [role="menu"]')) return;
+      event.preventDefault();
+      setAdding(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    return () => document.removeEventListener("keydown", closeOnEscape);
+  }, [adding]);
+
   // Archived bots stay listed while they are still members, so they can be taken out.
   const bots = useMemo(
     () => state.bots.filter((b) => !b.hidden || group.memberIds.includes(b.id)),

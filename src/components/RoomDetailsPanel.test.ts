@@ -239,6 +239,19 @@ describe("Bots", () => {
     expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1", "b2"] } });
   });
 
+  it("closes the open Add bot list on the first Escape and the panel on the next", async () => {
+    mock.state.bots = [bot("b1", "Wink"), bot("b2", "Ada")];
+    await open({ group: { ...group, memberIds: ["b1"] } });
+    const addBot = host.querySelector<HTMLButtonElement>("[data-room-add-bot]")!;
+    await act(async () => addBot.click());
+    const escape = () => act(async () => void addBot.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await escape();
+    expect(section("bots").querySelector('[role="checkbox"]')).toBeNull();
+    expect(mock.dispatched.filter((action) => action.type === "toggleSettings")).toEqual([]);
+    await escape();
+    expect(mock.dispatched.filter((action) => action.type === "toggleSettings")).toEqual([{ type: "toggleSettings", open: false }]);
+  });
+
   it("shows each bot's current model under its name, in the room list and the Add bot picker", async () => {
     const withModel = { ...bot("b1", "Wink"), modelSelection: { instanceId: "codex-1", model: "codex-pro" } };
     const noEngine = { ...bot("b2", "Ada"), modelSelection: { instanceId: "gone", model: "x" } };
