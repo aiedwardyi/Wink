@@ -31,6 +31,8 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [installStatus, setInstallStatus] = useState<EngineInstallResult | null>(null);
+  // Only a command Wink could neither run nor copy falls back to the docs; an install that ran and failed keeps its Install.
+  const [copyFailed, setCopyFailed] = useState(false);
   const [addingKey, setAddingKey] = useState(false);
   const gemini = current.driverKind === "antigravityAgent";
   useEffect(() => { setCurrent(instance); }, [instance]);
@@ -77,9 +79,13 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
     if (!installCommand || busy) return;
     setBusy(true);
     setInstallStatus(null);
+    setCopyFailed(false);
     try {
       setInstallStatus(await openEngineInstallOrCopy(current.instanceId, installCommand));
-    } catch { setInstallStatus("failed"); }
+    } catch {
+      setInstallStatus("failed");
+      setCopyFailed(true);
+    }
     finally { setBusy(false); }
   };
   const addKey = (label: "connections.addKey" | "connections.replaceKey") => <button type="button" data-add-key="" aria-expanded={addingKey} onClick={() => setAddingKey(!addingKey)}
@@ -95,8 +101,8 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
             <span aria-live="polite">{busy && installsInWink() ? t("engine.installing")
               : installStatus === "opened" || installStatus === "running" ? t("engine.terminalOpened")
               : installStatus === "copied" ? t("engine.commandCopied")
-                : installStatus === "failed" && !current.install?.docsUrl ? t("engines.installFailed") : t("engines.notInstalled")}</span>
-            {installCommand && !(installStatus === "failed" && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy}
+                : installStatus === "failed" && !(copyFailed && current.install?.docsUrl) ? t("engines.installFailed") : t("engines.notInstalled")}</span>
+            {installCommand && !(copyFailed && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy}
               className={cn(ROW_BUTTON, "text-ink")}>{!window.ogb && current.installHost ? t("engines.copyInstall", { os: HOST_OS_NAME[current.installHost] }) : t("engines.install")}</button>
               : current.install?.docsUrl && <a href={current.install.docsUrl} target="_blank" rel="noreferrer"
               className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</a>}

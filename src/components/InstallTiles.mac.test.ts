@@ -28,7 +28,8 @@ const ENGINES = [["claude", "claudeAgent", "Claude"], ["codex", "codex", "Codex"
 
 const engine = ([instanceId, driverKind, displayName]: readonly [string, string, string], platform: string): InstanceInfo => ({
   instanceId, driverKind, displayName, snapshot: { state: "unavailable" }, models: { default: "", options: [] },
-  install: { command: { [platform]: `install-${instanceId}` }, signInCommand: `${instanceId} login` },
+  // Every built-in engine has a docs link, as the drivers set it.
+  install: { command: { [platform]: `install-${instanceId}` }, signInCommand: `${instanceId} login`, docsUrl: `https://example.com/${instanceId}` },
 });
 
 // Every place an engine installs from, outside onboarding: the screen with no engine yet,
@@ -84,5 +85,24 @@ describe("the install clips on a Mac", () => {
   it.each(Object.keys(SURFACES))("leave the Windows %s as it was", async (surface) => {
     await install(surface, "win32", "claude");
     expect(tiles()).toBeNull();
+  });
+});
+
+// A download that fails or runs out of time ends the same way: "failed", and Wink can try again.
+describe("a failed install on a Mac", () => {
+  it.each(ENGINES.map(([id]) => id))("keeps the %s row in Settings on its failure and its own Install", async (id) => {
+    await install("settings", "darwin", id);
+    await act(async () => finish("failed"));
+    expect(host.textContent).toContain("Install failed. Try again, or install it from a terminal.");
+    expect([...host.querySelectorAll("a")].some((node) => node.textContent === "Install")).toBe(false);
+    await act(async () => SURFACES.settings!(state.instances.find((row) => row.instanceId === id)!, host).button().click());
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(ENGINES.map(([id]) => id))("keeps the %s setup card on its failure and its own Install", async (id) => {
+    await install("setup card", "darwin", id);
+    await act(async () => finish("failed"));
+    expect(host.textContent).toContain("Install failed. Try again, or install it from a terminal.");
+    expect(SURFACES["setup card"]!(state.instances.find((row) => row.instanceId === id)!, host).button()).toBeDefined();
   });
 });

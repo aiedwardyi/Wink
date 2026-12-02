@@ -38,6 +38,7 @@ import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView, OverlayCover } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
+import { SignInAfterInstall } from "@/components/EngineSetup";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
@@ -1069,6 +1070,7 @@ export default function App() {
             />
           </LazyView>
         )}
+        <SignInAfterInstall />
       </StoreProvider>
       </DesktopCapabilitiesProvider>
     </I18nProvider>

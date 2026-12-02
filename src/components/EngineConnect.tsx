@@ -3,10 +3,9 @@ import { Check } from "lucide-react";
 import type { InstanceInfo } from "@/state/store";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
-import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installsInWink, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installsInWink, needsCli, openEngineInstallOrCopy, signInAccountFor } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -42,12 +41,6 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const others = engines.filter((instance) => !primary.includes(instance));
   // Sign-in lives on the rows above, so commands only cover installs.
   const missing = engines.filter(needsCli);
-  // Account copies are hidden here, so a base row signs in its Main account.
-  const signInAs = (instance: InstanceInfo) => {
-    const main = !engineReady(instance) ? usageAccount(instances, instance.instanceId) : undefined;
-    return main && main.instanceId !== instance.instanceId
-      ? { ...instance, instanceId: main.instanceId, accountMain: main.accountMain, loginState: main.loginState, loginOpensBrowser: main.loginOpensBrowser, loginError: main.loginError } : instance;
-  };
 
   const install = async (instance: InstanceInfo) => {
     const id = instance.instanceId;
@@ -107,7 +100,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     </div>;
     const help = featured && t(installed ? "chat.signInHelp" : inWink ? "engineConnect.noteHere" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
-    const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
+    const button = installed && !ready ? <EngineSignIn instance={signInAccountFor(instances, instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
       onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
       // Launchers report spawn, not the window's end, so an open window never locks the button.

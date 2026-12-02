@@ -1,14 +1,14 @@
 // A focused setup card shared by onboarding, the model picker, and runtime
 // errors. The command has one inline copy action and one primary next step;
 // unusable model lists stay out of the way until the engine is ready.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
-import { api, ENGINE_INSTALLED, useEngineLoginRefresh, type EngineInstall, type InstanceInfo } from "@/state/store";
+import { api, ENGINE_INSTALLED, useEngineLoginRefresh, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
 import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
-import { accountReady } from "@/lib/accounts";
+import { accountReady, usageAccount } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { InstallTilesFold } from "./InstallTilesFold";
@@ -100,9 +100,27 @@ const SIGN_IN_AFTER_INSTALL_MS = 2 * 60_000;
 const signInsAfterInstall = new Map<string, number>();
 const afterInstallListeners = new Set<() => void>();
 
+function notifyAfterInstall() {
+  for (const listener of afterInstallListeners) listener();
+}
+
 function signInAfterInstall(instanceId: string) {
   signInsAfterInstall.set(instanceId, Date.now() + SIGN_IN_AFTER_INSTALL_MS);
-  for (const listener of afterInstallListeners) listener();
+  notifyAfterInstall();
+}
+
+function clearSignInAfterInstall(instanceId: string) {
+  if (signInsAfterInstall.delete(instanceId)) notifyAfterInstall();
+}
+
+function liveSignInsAfterInstall(): string[] {
+  const now = Date.now();
+  const live: string[] = [];
+  for (const [id, until] of signInsAfterInstall) {
+    if (until > now) live.push(id);
+    else signInsAfterInstall.delete(id);
+  }
+  return live;
 }
 
 function takeSignInAfterInstall(instanceId: string): boolean {
@@ -111,16 +129,36 @@ function takeSignInAfterInstall(instanceId: string): boolean {
   return until !== undefined && until > Date.now();
 }
 
+// Account copies are hidden on base rows, so a base row signs in its Main account.
+export function signInAccountFor(instances: InstanceInfo[], instance: InstanceInfo): InstanceInfo {
+  const main = !engineReady(instance) ? usageAccount(instances, instance.instanceId) : undefined;
+  return main && main.instanceId !== instance.instanceId
+    ? { ...instance, instanceId: main.instanceId, accountMain: main.accountMain, accountOf: main.accountOf ?? instance.accountOf, loginState: main.loginState, loginOpensBrowser: main.loginOpensBrowser, loginError: main.loginError } : instance;
+}
+
+// Installs inside Wink that have not ended, per engine. Several surfaces can wait on the same install, and a
+// Sign In pressed while it runs is that install's one sign-in, so its end must not start another.
+const installsRunning = new Map<string, { count: number; signedIn: boolean }>();
+
 export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<EngineInstallResult> {
   if (window.ogb?.openEngineInstall) {
+    const running = installsRunning.get(instanceId) ?? { count: 0, signedIn: false };
+    running.count += 1;
+    installsRunning.set(instanceId, running);
     try {
       const result = await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
-      if (result === "sign-in") signInAfterInstall(instanceId);
+      // Only an install that ended well, with no sign-in started meanwhile, hands one on; any other end drops a waiting one.
+      if (result === "sign-in" && !running.signedIn) signInAfterInstall(instanceId);
+      else if (result !== "sign-in") clearSignInAfterInstall(instanceId);
       if (result === "installed" || result === "sign-in") window.dispatchEvent(new Event(ENGINE_INSTALLED));
       return result;
     } catch (error) {
+      clearSignInAfterInstall(instanceId);
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);
+    } finally {
+      running.count -= 1;
+      if (running.count === 0 && installsRunning.get(instanceId) === running) installsRunning.delete(instanceId);
     }
   }
   return openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
@@ -283,6 +321,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const cancelled = useRef(false);
+  const starting = useRef(false);
   const [loginCode, setLoginCode] = useState("");
   const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
   const connected = accountReady(current);
@@ -306,7 +345,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     setBusy(false);
     cancelled.current = false;
     if (joinable(instance)) loadCapture();
-    return () => { generation.current += 1; };
+    return () => { generation.current += 1; starting.current = false; };
   }, [instance.instanceId]);
   useEffect(() => {
     setCurrent(instance);
@@ -334,11 +373,14 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
 
   const start = async () => {
     if (waiting || busy) return;
-    signInsAfterInstall.delete(installKey);
+    clearSignInAfterInstall(installKey);
+    const runningInstall = installsRunning.get(installKey);
+    if (runningInstall) runningInstall.signedIn = true;
     trackOnboard("signin", instance.driverKind);
     trackFeature("engine.signin", { kind: instance.driverKind });
     const request = ++generation.current;
     cancelled.current = false;
+    starting.current = true;
     setWaiting(true);
     setFailed(false);
     setCapture({});
@@ -354,6 +396,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
       setFailed(started ? DIDNT_FINISH : refusal(error));
       // A refused start never cancels: the sign-in running there may be another surface's.
       if (started || error instanceof ConnectionError) void api(path, { method: "DELETE" }).catch(() => {});
+    } finally {
+      if (request === generation.current) starting.current = false;
     }
   };
   const cancel = async () => {
@@ -407,10 +451,64 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   // The install's one sign-in, as if Sign In was pressed: waits for the engine's check, and is dropped once it is signed in.
   useEffect(() => {
     if (!signInsAfterInstall.has(installKey)) return;
-    if (connected) signInsAfterInstall.delete(installKey);
+    if (connected) clearSignInAfterInstall(installKey);
     else if (!loading && !computerOnly && !waiting && !busy && current.snapshot.state === "available" && takeSignInAfterInstall(installKey)) void start();
   }, [installEnded, installKey, current, connected, loading, computerOnly, waiting, busy]);
-  return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
+  return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, starting, loginCode, setLoginCode, start, cancel, submitCode };
+}
+
+function PendingSignIn({ id, instance, tick, onDone }: { id: string; instance: InstanceInfo; tick: number; onDone: (id: string) => void }) {
+  const { waiting, busy, starting } = useEngineSignIn(instance);
+  useEffect(() => {
+    const until = signInsAfterInstall.get(id);
+    if (until !== undefined && until <= Date.now()) signInsAfterInstall.delete(id);
+    // Keep mounted until an in-flight start settles so unmount never skips its refusal/DELETE path.
+    if (!waiting && !busy && !starting.current && !signInsAfterInstall.has(id)) {
+      onDone(id);
+      return;
+    }
+    if (until !== undefined && !waiting && !busy && !starting.current) {
+      const timer = window.setTimeout(() => {
+        if ((signInsAfterInstall.get(id) ?? 0) <= Date.now()) {
+          signInsAfterInstall.delete(id);
+          onDone(id);
+        }
+      }, Math.max(0, until - Date.now()));
+      return () => window.clearTimeout(timer);
+    }
+  }, [id, instance, waiting, busy, starting, tick, onDone]);
+  return null;
+}
+
+// Always-mounted owner for a post-install sign-in when the surface that started the install has unmounted.
+export function SignInAfterInstall() {
+  const { state } = useStore();
+  const [tracked, setTracked] = useState<string[]>(() => liveSignInsAfterInstall());
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const sync = () => {
+      const live = liveSignInsAfterInstall();
+      setTracked((current) => {
+        const next = [...current];
+        for (const id of live) if (!next.includes(id)) next.push(id);
+        return next.length === current.length ? current : next;
+      });
+      setTick((count) => count + 1);
+    };
+    sync();
+    afterInstallListeners.add(sync);
+    return () => { afterInstallListeners.delete(sync); };
+  }, []);
+  const drop = useCallback((id: string) => {
+    setTracked((current) => current.includes(id) ? current.filter((entry) => entry !== id) : current);
+  }, []);
+  return <>
+    {tracked.map((id) => {
+      const base = state.instances.find((instance) => instance.instanceId === id);
+      if (!base) return null;
+      return <PendingSignIn key={id} id={id} instance={signInAccountFor(state.instances, base)} tick={tick} onDone={drop} />;
+    })}
+  </>;
 }
 
 export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onUpdated?: (instance: InstanceInfo) => void; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
