@@ -2068,8 +2068,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
           bot={bot}
           composerRef={composerInputRef}
           onSend={() => {
-            importOfferState.sent(bot.threadId);
             jumpToLatest();
+            importOfferState.sent(bot.threadId);
             sceneSend.current?.();
           }}
           focusBlocked={focusComposerBlocked || preview}
