@@ -133,3 +133,24 @@ it("a paste of only flagged lines still opens the saved box with the review line
   await importThrough(host, "all");
   expect(host.querySelector("[data-import-skipped] button")?.textContent).toBe("1 line looks like a password, skipped");
 });
+
+it("Keep all sits in the opened list and saves every held line in one request", async () => {
+  const card = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), ({ body }) => (body as { keep?: string[] }).keep
+    ? { source: "ChatGPT", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [] }
+    : { source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PASSWORD, PIN] });
+  await importThrough(card.host, "all");
+  // closed, the row is only the count
+  expect(card.host.querySelector("[data-import-skipped]")!.textContent).toBe("2 lines look like passwords, skipped");
+  await click(card.host.querySelector("[data-import-skipped] button[aria-expanded]"));
+  await click(button(card.host, "Keep all"));
+  expect(card.calls.slice(1)).toEqual([{ url: "/api/about-you", body: { keep: [PASSWORD, PIN], source: "ChatGPT" } }]);
+  expect(card.host.querySelector("[data-import-skipped]")).toBeNull();
+  expect(card.host.querySelector("[data-import-saved]")!.textContent).toContain("Added 3 facts from ChatGPT · All my bots");
+});
+
+it("one held line has Keep, not Keep all", async () => {
+  const { host } = await mount(createElement(ImportMemoryCard, { botId: "helper", onClose: () => {} }), () => ({ source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [PIN] }));
+  await importThrough(host, "all");
+  await click(host.querySelector("[data-import-skipped] button[aria-expanded]"));
+  expect(button(host, "Keep all")).toBeUndefined();
+});

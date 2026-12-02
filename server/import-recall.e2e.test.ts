@@ -23,8 +23,8 @@ const PLACES = "Daejeon Busan Seoul Jeju Incheon Gwangju Osaka Kyoto Lisbon Port
 const JOBS = "nurse welder baker pilot florist surveyor luthier barista archivist plumber sommelier ranger tailor cobbler glazier".split(" ");
 const THINGS = "kettle tripod blender anvil easel loom lathe kayak scooter drone tent piano".split(" ");
 const ASKED = [
-  [201, "who's my dentist again?", "The user's dentist is Dr. Hwang at Maple Dental on Dunsan-ro."],
-  [400, "am I allergic to shellfish?", "The user is allergic to shellfish, especially shrimp."],
+  [601, "who's my dentist again?", "The user's dentist is Dr. Hwang at Maple Dental on Dunsan-ro."],
+  [800, "am I allergic to shellfish?", "The user is allergic to shellfish, especially shrimp."],
 ] as const;
 const LAST = ["who is my lighthouse caretaker?", "The user's lighthouse caretaker is Elspeth at Gull Point."] as const;
 const paste = (count: number) => Array.from({ length: count }, (_, at) => {
@@ -106,7 +106,7 @@ afterAll(async () => {
   removeTestData(home);
 });
 
-it.each([412, 2400])("recalls #201, #400 and the last line of a %s-line Only this bot import on the first turn after it", async (count) => {
+it.each([1_000, 2400])("recalls #601, #800 and the last line of a %s-line Only this bot import on the first turn after it", async (count) => {
   for (const [, question, fact] of [...ASKED, [count, ...LAST] as const]) {
     const botId = await newBot();
     expect((await api("POST", `/api/bots/${botId}/memory/import`, { text: paste(count) })).body.added).toBe(count);
@@ -114,8 +114,8 @@ it.each([412, 2400])("recalls #201, #400 and the last line of a %s-line Only thi
   }
 }, 120_000);
 
-it("recalls #400 of an All my bots import on the first turn after it", async () => {
+it("recalls #800 of an All my bots import on the first turn after it", async () => {
   const botId = await newBot();
-  expect((await api("POST", "/api/about-you", { text: paste(412) })).status).toBe(200);
+  expect((await api("POST", "/api/about-you", { text: paste(1_000) })).status).toBe(200);
   expect(await firstTurn(botId, ASKED[1][1])).toContain(ASKED[1][2]);
 }, 60_000);

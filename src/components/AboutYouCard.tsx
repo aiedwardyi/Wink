@@ -67,21 +67,22 @@ export function ImportPromptBox({ className }: { className?: string }) {
 }
 
 /** Lines of a paste that looked like passwords, left out of memory. They live only in this component:
- * Keep saves one as written, to wherever the paste went, and it leaves the list; leaving keeps the rest out. */
-export function SkippedLines({ lines, keep, className }: { lines: string[]; keep: (line: string) => Promise<void>; className?: string }) {
+ * Keep saves one as written, to wherever the paste went, and it leaves the list; Keep all saves the rest in one request;
+ * leaving keeps the rest out. */
+export function SkippedLines({ lines, keep, className }: { lines: string[]; keep: (lines: string[]) => Promise<void>; className?: string }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [kept, setKept] = useState<ReadonlySet<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
-  const save = async (at: number) => {
+  const save = async (ats: number[]) => {
     if (busy) return;
     setBusy(true);
     setFailed(false);
     try {
-      await keep(lines[at]!);
-      setKept((before) => new Set(before).add(at));
+      await keep(ats.map((at) => lines[at]!));
+      setKept((before) => new Set([...before, ...ats]));
     } catch {
       setFailed(true);
     } finally {
@@ -104,12 +105,19 @@ export function SkippedLines({ lines, keep, className }: { lines: string[]; keep
           {left.map(({ line, at }) => (
             <li key={at} className="flex items-center gap-2">
               <span className="min-w-0 flex-1 text-[13px] leading-5 text-ink [overflow-wrap:anywhere]">{line}</span>
-              <button type="button" onClick={() => void save(at)} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
+              <button type="button" onClick={() => void save([at])} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
                 {t("importCard.keep")}
               </button>
             </li>
           ))}
         </ul>
+        {left.length > 1 && (
+          <div className="mt-1.5 flex justify-end">
+            <button type="button" onClick={() => void save(left.map(({ at }) => at))} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>
+              {t("importCard.keepAll")}
+            </button>
+          </div>
+        )}
         {failed && <div role="status" className="mt-1.5 text-[12.5px] text-ink">{t("aboutYou.failed")}</div>}
       </Fold>
     </div>

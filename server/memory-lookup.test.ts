@@ -519,7 +519,7 @@ describe("log", () => {
 });
 
 describe("Import Memory overflow", () => {
-  const facts = Array.from({ length: 600 }, (_, i) => i === 450
+  const facts = Array.from({ length: 1_200 }, (_, i) => i === 1_050
     ? "The user's favorite tea shop is Moonbrew in Daejeon."
     : `The user visited town number ${i + 1} on a long walk.`);
   const paste = `${facts.map((fact) => `- ${fact}`).join("\n")}\nSource: ChatGPT`;

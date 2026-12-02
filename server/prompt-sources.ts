@@ -29,12 +29,12 @@ export const PROMPT_SOURCES = {
     cleaner: "The bot keeps it curated by the memory rule; Auto Notes spills to memory/auto-notes-overflow.md.",
   },
   "about-you": {
-    budget: 25_000,
+    budget: 49_000,
     overflow: "Lines past the cut stay in the shared file, and memory lookup reads them.",
     cleaner: "The user removes a source in Settings.",
   },
   "bot-import": {
-    budget: 25_000,
+    budget: 49_000,
     overflow: "Lines past the cut stay in the bot's import file, and memory lookup reads them.",
     cleaner: "The user removes the import.",
   },
