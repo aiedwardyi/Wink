@@ -728,6 +728,16 @@ function Spoiler({ children }: { children?: ReactNode }) {
 
 const OFFER_LANG = "text-import-offer";
 
+// A bot's reply: text lines set apart, 14px between blocks, 20px above a heading.
+// Code blocks and tables keep their own line height.
+const ROOMY_TEXT = "leading-[1.65]";
+const ROOMY_LIST = "space-y-2 pl-5.5 leading-[1.65] marker:text-accent-text";
+// sized off the reply text, so a skin with larger text keeps headings above it;
+// a heading stays font-semibold: the skins find headings by that class
+const ROOMY_HEADING = "font-semibold text-ink [.chat-md>*+&]:mt-5";
+// bold inside a link keeps the link color
+const ROOMY_STRONG = "font-semibold text-ink [a_&]:text-current";
+
 function ChatMarkdownComponent({
   text: source,
   streaming = false,
@@ -737,6 +747,7 @@ function ChatMarkdownComponent({
   localLinks = true,
   pictured = false,
   importOffer = false,
+  reply = false,
 }: {
   text: string;
   streaming?: boolean;
@@ -749,6 +760,8 @@ function ChatMarkdownComponent({
   pictured?: boolean;
   /** The new-bot offer reply: its import prompt gets provider buttons. */
   importOffer?: boolean;
+  /** A bot's reply bubble: roomier blocks, accent markers, firmer bold and headings. */
+  reply?: boolean;
 }) {
   const { text, marked } = useMemo(() => {
     const plain = unwrapUserTags(source);
@@ -757,6 +770,8 @@ function ChatMarkdownComponent({
     return at < 0 ? { text: plain, marked: false } : { text: plain.slice(0, at) + "```" + OFFER_LANG + plain.slice(at + "```text".length), marked: true };
   }, [source, importOffer]);
   const style = useReplyStyle();
+  // the terminal skins keep their dense transcript
+  const roomy = reply && !isTerminalSkin(useSkin());
   const root = useRef<HTMLDivElement>(null);
   const seen = useRef(new WeakSet<Element>());
   const previousWhole = useRef(0);
@@ -866,29 +881,35 @@ function ChatMarkdownComponent({
     td({ children }: { children?: ReactNode }) {
       return <td className="border-b border-hairline/20 px-2 py-1.5 align-top">{children}</td>;
     },
+    p({ children }: { children?: ReactNode }) {
+      return <p className={roomy ? ROOMY_TEXT : undefined}>{children}</p>;
+    },
+    strong({ children }: { children?: ReactNode }) {
+      return <strong className={roomy ? ROOMY_STRONG : undefined}>{children}</strong>;
+    },
     ul({ children }: { children?: ReactNode }) {
-      return <ul className="list-disc space-y-1 pl-5">{children}</ul>;
+      return <ul className={roomy ? `list-disc ${ROOMY_LIST}` : "list-disc space-y-1 pl-5"}>{children}</ul>;
     },
     ol({ children }: { children?: ReactNode }) {
-      return <ol className="list-decimal space-y-1 pl-5">{children}</ol>;
+      return <ol className={roomy ? `list-decimal ${ROOMY_LIST}` : "list-decimal space-y-1 pl-5"}>{children}</ol>;
     },
     h1({ children }: { children?: ReactNode }) {
-      return <div className="mt-2 text-[16px] font-semibold">{children}</div>;
+      return <div className={roomy ? `${ROOMY_HEADING} text-[1.25em]` : "mt-2 text-[16px] font-semibold"}>{children}</div>;
     },
     h2({ children }: { children?: ReactNode }) {
-      return <div className="mt-2 text-[15.5px] font-semibold">{children}</div>;
+      return <div className={roomy ? `${ROOMY_HEADING} text-[1.18em]` : "mt-2 text-[15.5px] font-semibold"}>{children}</div>;
     },
     h3({ children }: { children?: ReactNode }) {
-      return <div className="mt-1.5 font-semibold">{children}</div>;
+      return <div className={roomy ? `${ROOMY_HEADING} text-[1.1em]` : "mt-1.5 font-semibold"}>{children}</div>;
     },
     h4({ children }: { children?: ReactNode }) {
-      return <div className="mt-1.5 font-semibold">{children}</div>;
+      return <div className={roomy ? `${ROOMY_HEADING} text-[1.05em]` : "mt-1.5 font-semibold"}>{children}</div>;
     },
     h5({ children }: { children?: ReactNode }) {
-      return <div className="mt-1.5 text-[14px] font-semibold">{children}</div>;
+      return <div className={roomy ? ROOMY_HEADING : "mt-1.5 text-[14px] font-semibold"}>{children}</div>;
     },
     h6({ children }: { children?: ReactNode }) {
-      return <div className="mt-1.5 text-[13.5px] font-semibold text-ink-secondary">{children}</div>;
+      return <div className={roomy ? ROOMY_HEADING : "mt-1.5 text-[13.5px] font-semibold text-ink-secondary"}>{children}</div>;
     },
     blockquote({ children }: { children?: ReactNode }) {
       return (
@@ -901,11 +922,11 @@ function ChatMarkdownComponent({
     hr() {
       return <hr className="border-hairline/40" />;
     },
-  }), [baseDir, threadId, localLinks, pictured, marked]);
+  }), [baseDir, threadId, localLinks, pictured, marked, roomy]);
   return (
     <StreamingContext.Provider value={streaming}>
       <PictureContext.Provider value={picture}>
-        <div ref={root} className="chat-md min-w-0 [&>*+*]:mt-2">
+        <div ref={root} className={roomy ? "chat-md min-w-0 [&>*+*]:mt-3.5" : "chat-md min-w-0 [&>*+*]:mt-2"}>
           {blocks.map((block, i) => (
             <MarkdownBlock key={i} text={block} components={components} />
           ))}

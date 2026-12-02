@@ -170,6 +170,46 @@ describe("ChatMarkdown paragraphs", () => {
   });
 });
 
+describe("bot reply look", () => {
+  const text = [
+    "Yes, it fits.", "", "## What you get", "", "- **Speed:** fast.", "- **Cost:** low.", "", "1. One", "2. Two", "",
+    "| a | b |", "|---|---|", "| **1** | 2 |", "", "See [**docs**](https://example.com).",
+  ].join("\n");
+  const render = (reply: boolean) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text, reply }));
+    return host;
+  };
+  const classes = (host: HTMLElement, selector: string) => [...host.querySelectorAll(selector)].map((node) => node.className);
+
+  it("spaces blocks, list items and headings apart with accent markers and firm bold", () => {
+    const host = render(true);
+    expect(host.querySelector(".chat-md")!.className).toContain("[&>*+*]:mt-3.5");
+    expect(host.querySelector(".chat-md")!.className).not.toContain("[&>*+*]:mt-2");
+    for (const list of classes(host, "ul, ol")) expect(list.split(" ")).toEqual(expect.arrayContaining(["space-y-2", "leading-[1.65]", "marker:text-accent-text"]));
+    expect(classes(host, "p")).toEqual(["leading-[1.65]", "leading-[1.65]"]);
+    const heading = host.querySelector(".chat-md > div")!.className.split(" ");
+    expect(heading).toEqual(expect.arrayContaining(["font-semibold", "text-ink", "[.chat-md>*+&]:mt-5", "text-[1.18em]"]));
+    for (const bold of classes(host, "strong")) expect(bold).toBe("font-semibold text-ink [a_&]:text-current");
+  });
+
+  it("keeps the compact look off a bot reply, in the terminal skins and for tables", () => {
+    const compact = render(false);
+    expect(compact.querySelector(".chat-md")!.className).toContain("[&>*+*]:mt-2");
+    expect(classes(compact, "ul, ol")).toEqual(["list-disc space-y-1 pl-5", "list-decimal space-y-1 pl-5"]);
+    expect(classes(compact, "p, strong")).toEqual(Array(6).fill(""));
+    expect(compact.querySelector(".chat-md > div")!.className).toBe("mt-2 text-[15.5px] font-semibold");
+    const tables = (host: HTMLElement) => host.querySelector("table")!.parentElement!.outerHTML.replace(/<strong[^>]*>/g, "<strong>");
+    expect(tables(render(true))).toBe(tables(compact));
+    applySkin("terminal");
+    try {
+      expect(render(true).innerHTML).toBe(compact.innerHTML);
+    } finally {
+      applySkin("precision");
+    }
+  });
+});
+
 // whitespace between blocks aside
 const markup = (text: string) =>
   renderToStaticMarkup(createElement(Markdown, { remarkPlugins: [remarkGfm] }, text)).replace(/\s*(<[^>]+>)\s*/g, "$1");
