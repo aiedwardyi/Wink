@@ -63,6 +63,23 @@ describe("About You card", () => {
     expect(host.textContent).toContain("ChatGPT");
   });
 
+  it("shows the unnamed source in Korean without changing what is stored", async () => {
+    localStorage.setItem("omb-locale", "ko");
+    const unnamed = [{ source: "another AI", facts: ["나는 서울에 산다."], date: "2026-11-30" }];
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you" && init?.method === "POST") return Response.json({ source: "another AI", found: 1, added: 1, duplicates: 0, hidden: 0, full: 0, sources: unnamed });
+      if (path === "/api/about-you") return Response.json({ sources: unnamed });
+      return Response.json({ sources: [] });
+    });
+    await render();
+    expect(host.textContent).toContain("출처: 다른 AI");
+    expect(host.textContent).not.toContain("another AI");
+    expect(host.querySelector("[data-about-you-source]")?.getAttribute("data-about-you-source")).toBe("another AI");
+    await click("제거");
+    expect(document.body.textContent).toContain("다른 AI에서 가져온 사실 1개를 제거할까요?");
+    expect(document.body.textContent).not.toContain("another AI");
+  });
+
   it("copies the prompt, then adds one paste for every bot with no bot to pick", async () => {
     await render();
     expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");

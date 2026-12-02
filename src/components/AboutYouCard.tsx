@@ -4,6 +4,7 @@ import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
+import { UNNAMED_SOURCE } from "../../shared/about-you-note";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { Fold } from "./Fold";
@@ -166,7 +167,7 @@ export function AboutYouCard() {
       if (seq === listSeq.current) setSources(body.sources);
       setImportDraft({ text: "", pending: null });
       setMore(false);
-      setNote(body.added ? { text: t("aboutYou.success", { source: body.source || t("importCard.anotherAi") }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
+      setNote(body.added ? { text: t("aboutYou.success", { source: named(body.source || UNNAMED_SOURCE) }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
     } catch (error) {
       setImportDraft({ text, pending: null });
       setNote({ text: (error as { status?: number }).status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"), ok: false });
@@ -184,10 +185,11 @@ export function AboutYouCard() {
     }
   };
 
+  const named = (source: string) => source === UNNAMED_SOURCE ? t("importCard.anotherAi") : source;
   const removeTitle = (each: Source) => {
     const count = each.facts.length;
     if (!each.source) return t(count === 1 ? "aboutYou.removeHandOne" : "aboutYou.removeHand", { count });
-    return t(count === 1 ? "aboutYou.removeOne" : "aboutYou.removeAll", { count, source: each.source });
+    return t(count === 1 ? "aboutYou.removeOne" : "aboutYou.removeAll", { count, source: named(each.source) });
   };
 
   const known = Boolean(sources?.length);
@@ -234,7 +236,7 @@ export function AboutYouCard() {
                 <div key={source} data-about-you-source={source} className="py-2.5 first:pt-0">
                   <div className={STEP}>
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-medium text-ink">{source ? t("aboutYou.from", { source }) : t("aboutYou.byHand")}</div>
+                      <div className="truncate text-[13px] font-medium text-ink">{source ? t("aboutYou.from", { source: named(source) }) : t("aboutYou.byHand")}</div>
                       <div className="text-[12px] text-ink-secondary">
                         {date ? t("aboutYou.imported", { date: day.format(new Date(`${date}T00:00`)) }) : facts.length === 1 ? t("aboutYou.factOne") : t("aboutYou.facts", { count: facts.length })}
                       </div>
