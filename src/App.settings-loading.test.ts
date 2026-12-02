@@ -65,14 +65,14 @@ describe("Settings while its view loads", () => {
 });
 
 describe.each([
-  { name: "bot Settings", open: { type: "toggleSettings", open: true }, z: "z-30", view: () => import("@/components/SettingsPanel") },
-  { name: "Room details", open: { type: "toggleSettings", open: true }, z: "z-30", view: () => import("@/components/RoomDetailsPanel"), room: true },
-  { name: "Inspector", open: { type: "toggleInspector", open: true }, z: "z-30", view: () => import("@/components/InspectorPanel") },
-  { name: "Connected apps", open: { type: "togglePlugins", open: true }, z: "z-50", view: () => import("@/components/PluginsPanel") },
+  { name: "bot Settings", open: { type: "toggleSettings", open: true }, z: "z-30", by: "tap", view: () => import("@/components/SettingsPanel") },
+  { name: "Room details", open: { type: "toggleSettings", open: true }, z: "z-30", by: "Escape", view: () => import("@/components/RoomDetailsPanel"), room: true },
+  { name: "Inspector", open: { type: "toggleInspector", open: true }, z: "z-30", by: "tap", view: () => import("@/components/InspectorPanel") },
+  { name: "Connected apps", open: { type: "togglePlugins", open: true }, z: "z-50", by: "Escape", view: () => import("@/components/PluginsPanel") },
   // hydrate warms the other views, so this case has to stay last
-  { name: "New bot sheet", open: { type: "newBot" }, z: "z-40", view: () => import("@/components/CreateBotSheet"), hydrated: true },
-] as const)("$name while its view loads", ({ open, z, view, ...rest }) => {
-  it("covers the chat it hides, and a tap on the cover closes it", async () => {
+  { name: "New bot sheet", open: { type: "newBot" }, z: "z-40", by: "Escape", view: () => import("@/components/CreateBotSheet"), hydrated: true },
+] as const)("$name while its view loads", ({ open, z, view, by, ...rest }) => {
+  it(`covers the chat it hides, and ${by === "tap" ? "a tap on the cover" : "Escape"} closes it`, async () => {
     if ("room" in rest) {
       await act(async () => root.unmount());
       localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
@@ -94,7 +94,9 @@ describe.each([
     expect(cover()?.className).toContain(`fixed inset-0 ${z}`);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await act(async () => cover()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await act(async () => by === "tap"
+      ? cover()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
+      : window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
     expect(cover()?.dataset.closing).toBe("true");
     await act(async () => vi.advanceTimersByTime(PRESENCE_EXIT_MS));
     expect(cover()).toBeNull();
@@ -102,19 +104,6 @@ describe.each([
     vi.useRealTimers();
     await view();
     await act(async () => dispatch(open));
-    expect(cover()).toBeNull();
-  });
-});
-
-describe("the cover while a view loads", () => {
-  it("closes on Escape for keyboard users", async () => {
-    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidebar-profile-row] button[aria-label="App settings"]')!.click());
-    expect(cover()).not.toBeNull();
-
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-    expect(cover()?.dataset.closing).toBe("true");
-    await act(async () => vi.advanceTimersByTime(PRESENCE_EXIT_MS));
     expect(cover()).toBeNull();
   });
 });
