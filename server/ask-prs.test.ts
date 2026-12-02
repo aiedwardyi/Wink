@@ -7,7 +7,7 @@ import * as askPrsModule from "./ask-prs.ts";
 import { askPr, createAskPrs } from "./ask-prs.ts";
 import { asksNudge, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { seedTaskResumePacket, stampTaskResumePacket } from "./task-state-fold.ts";
-import { taskRecordBlock } from "./turn-context.ts";
+import { taskPlanKey, taskRecordBlock } from "./turn-context.ts";
 import { UNLANDED_REFRESH_MS } from "./unlanded.ts";
 
 const ask = (id: number, overrides: Partial<TaskAsk> = {}): TaskAsk => ({ id: `A${id}`, ask: `ask ${id}`, status: "building", at: 1, changedAt: 1, ...overrides });
@@ -519,9 +519,9 @@ describe("a closing turn in index.ts", () => {
       storedTaskRecord: stored, closes: { ids: ["A1035"], shown, notes: () => [] }, taskRecord: shown(stored), durableTaskRecordText: "", recoveryLatestUserText: "go", sessionPrompt: undefined,
       taskPacketForWrite: () => structuredClone(stored),
       persistTaskPacket: (packet: typeof stored) => { persisted.push(packet); return packet; },
-      stampTaskResumePacket, taskRecordBlock,
+      stampTaskResumePacket, taskPlanKey, taskRecordBlock,
       lastUserInstruction: () => undefined, sessionPromptFor: () => undefined, store: { messagesFor: () => [] }, taskRows: (rows: unknown[]) => rows,
-      inlineSummarizer: () => undefined, summaryInstance: () => ({}), goalsOf: () => [], logSummaryCall: () => {}, inlineDeadlineMs: () => 0,
+      inlineSummarizer: () => undefined, summaryBuild: { inline: (_t: string, _m: string, s: unknown) => s }, summaryInstance: () => ({}), goalsOf: () => [], logSummaryCall: () => {}, inlineDeadlineMs: () => 0,
       prepareModelContext: async (input: { beforeSummarize?: () => void }) => { input.beforeSummarize?.(); return { status: "ready" }; },
     };
     return { scope, persisted, run: () => prepareContextIn(scope)([], 0) };

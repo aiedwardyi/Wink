@@ -1,6 +1,7 @@
 import { applicableCompaction, buildCompaction, nativeCycleMoved, planCompaction, planSummaryGrace, repairTarget, type CompactionNeeded, type NativePromptSize } from "./context-compaction.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import type { Message, Store } from "./store.ts";
+import { createSummaryAhead, type SummaryAhead } from "./summary-ahead.ts";
 import { abortable, logSummaryCall, type SummaryCallContext } from "./summary-repair.ts";
 import type { NativePrompt } from "./turn-context.ts";
 import { goalsOf } from "./workspace.ts";
@@ -30,6 +31,10 @@ export interface SendInputs {
   nativeAt?: number | null;
   /** the live session a job's captured prompt must still belong to */
   cursor?: unknown;
+  /** the chat's engine and model: an early text from another one is never used */
+  model: string;
+  /** the task record's goal and plan (taskPlanKey): an early text read with others is never used */
+  plan: string;
 }
 
 export interface SummaryBuildDeps {
@@ -60,8 +65,10 @@ export interface SummaryBuild {
     instance: Pick<ProviderInstance, "generateText" | "textTimeoutMs">,
     capMs: number,
     summarizes: () => boolean,
-    options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void },
+    options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void; rewound?: boolean },
   ): Promise<number>;
+  /** The send's own summarizer: an early text for this request answers it. */
+  inline: SummaryAhead["inline"];
   /** Resolves once no build is running; a parked one stays queued. */
   idle(): Promise<void>;
   dispose(): void;
@@ -136,6 +143,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
   const retries = new Set<ReturnType<typeof setTimeout>>();
   let active: ActiveRun | null = null;
   let disposed = false;
+  const ahead = createSummaryAhead(deps);
 
   const nativeCycleBuilt: SummaryBuild["nativeCycleBuilt"] = (threadId, nativePrompt, nativeAt) => {
     const builtAt = nativeBuiltAt.get(threadId);
@@ -310,6 +318,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
 
   const onSettled = (botId: string, threadId: string) => {
     if (disposed) return;
+    ahead.settled(botId, threadId);
     const pending = held.get(threadId);
     if (pending && land(pending)) return;
     const parked = queue.find((item) => item.threadId === threadId && item.parked);
@@ -334,6 +343,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     nativeCycleBuilt,
     markNativeBuilt: (threadId, last) => { nativeBuiltAt.set(threadId, last); },
     async settle(threadId, instance, capMs, summarizes, options) {
+      ahead.sent(threadId, options?.rewound === true);
       const queued = queue.findIndex((item) => item.threadId === threadId);
       const current = active?.threadId === threadId ? active : null;
       if (!current && queued < 0 && !held.has(threadId)) return 0;
@@ -372,11 +382,13 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       logWait({ threadId, sendId: options?.sendId, mode: "waited", waitedMs: waited, reason });
       return waited;
     },
+    inline: ahead.inline,
     async idle() {
       while (active) await active.done;
     },
     dispose() {
       disposed = true;
+      ahead.dispose();
       queue.length = 0;
       held.clear();
       graceThreads.clear();
