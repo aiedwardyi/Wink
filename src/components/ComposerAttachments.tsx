@@ -88,7 +88,7 @@ export function ComposerAttachments({
 
   return (
     <>
-      {dragging && <FileDropOverlay label={dropLabel ?? "Drop to attach \u2014 the bot gets the file path"} />}
+      {dragging && <FileDropOverlay label={dropLabel ?? t("composer.dropToAttach")} />}
       {quote && !row && <div className="mb-2 px-1">{quote}</div>}
 
       {notice && (
@@ -96,7 +96,7 @@ export function ComposerAttachments({
           <span className="min-w-0 flex-1">{notice}</span>
           <button
             onClick={() => onNotice(null)}
-            aria-label="Dismiss"
+            aria-label={t("chat.dismiss")}
             className="shrink-0 rounded p-0.5"
           >
             <X size={12} />
@@ -130,16 +130,16 @@ export function ComposerAttachments({
                   </pre>
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-b from-transparent to-raised" />
                 </div>
-                <div className="mt-1 text-[10.5px] text-ink-secondary/70">{pasteSummary(a)}</div>
+                <div className="mt-1 text-[10.5px] text-ink-secondary/70">{pasteSummary(a, t)}</div>
                 <button
                   type="button"
                   onClick={() => onDisplayInChatBox(a)}
                   className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-accent/25 bg-accent/5 px-2 py-1.5 text-[10.5px] font-medium text-accent-text hover:border-accent/50 hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/60"
-                  aria-label="Display pasted text in chat box"
-                  title="Display in chat box"
+                  aria-label={t("composer.pasteDisplayAria")}
+                  title={t("composer.pasteDisplay")}
                 >
                   <MessageSquareText size={12} aria-hidden="true" />
-                  <span>Display in chat box</span>
+                  <span>{t("composer.pasteDisplay")}</span>
                 </button>
               </Chip>
             ) : a.kind === "image" ? (
