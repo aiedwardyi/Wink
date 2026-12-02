@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
-import { useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
+import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
@@ -23,6 +23,7 @@ import { placeTooltip } from "@/lib/tooltip-position";
 import { PLAIN_TOOLTIP_CLASS } from "@/lib/tooltips";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { shownAnswer } from "@/lib/open-question";
+import { composerEnterIntent } from "@/lib/composer-enter";
 
 /** Long user messages collapse behind a fade so pasted walls of text don't
  * bury the conversation; bots get full markdown. */
@@ -38,14 +39,21 @@ export function userTextFolds(text: string): boolean {
 /** Hover/focus-revealed copy control shared by user + bot bubbles. */
 export function CopyButton({ text, className }: { text: string; className?: string }) {
   const { t } = useI18n();
+  const dispatch = useOptionalStoreDispatch();
   const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      dispatch?.({ type: "error", message: t("chat.copyFailed") });
+      return;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1200);
+  };
   return (
     <button
-      onClick={() => {
-        void navigator.clipboard?.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1200);
-      }}
+      onClick={() => void copy()}
       aria-label={t("chat.copyMessage")}
       title={t("chat.copyMessage")}
       className={cn(
@@ -59,7 +67,7 @@ export function CopyButton({ text, className }: { text: string; className?: stri
 }
 
 /** Inline editor a user bubble turns into: Enter sends (forking the
- * conversation), Esc cancels. Shift+Enter for a newline, like everywhere. */
+ * conversation), Esc cancels. Enter keys follow the message box's rules. */
 function BubbleEditor({
   initial,
   onCancel,
@@ -74,6 +82,8 @@ function BubbleEditor({
   const [files, setFiles] = useState(() => sentAttachments(initial));
   const tags = files.flatMap((file) => file.tags);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const compositionEndedAtRef = useRef(0);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -101,9 +111,21 @@ function BubbleEditor({
         ref={ref}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
+        onCompositionStart={() => {
+          composingRef.current = true;
+          compositionEndedAtRef.current = 0;
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false;
+          compositionEndedAtRef.current = Date.now();
+        }}
         onKeyDown={(e) => {
-          // isComposing: an IME confirm-Enter must not submit the edit
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          const enter = composerEnterIntent(e, {
+            composing: composingRef.current,
+            justEnded: Date.now() - compositionEndedAtRef.current < 50,
+            touch: window.matchMedia?.("(pointer: coarse)").matches,
+          });
+          if (enter === "send" || enter === "send-after") {
             e.preventDefault();
             submit();
           }

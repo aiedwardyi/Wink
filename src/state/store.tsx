@@ -4,7 +4,7 @@
 // pure; everything async lives in the wrapped dispatch + SSE fold.
 import { noteMemoryFrame, noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { forgetMemory } from "@/lib/memory-last";
-import { request } from "@/lib/api-request";
+import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale } from "@/lib/i18n";
 import {
@@ -96,7 +96,7 @@ import {
   type TurnStreamState,
 } from "@/lib/turn-stage";
 import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
-import type { OptionCardData, Message, Group, Bot, InstanceInfo, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
+import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
 export type { RoutineRunCardData } from "../../shared/routine-run";
@@ -1248,6 +1248,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const groupBulletinGeneration = useRef(new Map<string, number>());
   const groupPatchFallback = useRef(new Map<string, Group>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
+  // per bot: the newest pick, picks still saving, the newest pick that failed and the newest selection the server took
+  const modelPicks = useRef(new Map<string, { latest: number; saving: number; failed?: number; taken?: { generation: number; selection: ModelSelection } }>());
   const refreshGeneration = useRef(0);
   const instancesVersion = useRef(0);
   const taskSwitchGeneration = useRef(0);
@@ -1771,9 +1773,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }).catch(showError);
           } else if (!bot || canAnswerCard(visibleMessages(bot), action.messageId)) {
             const asked = bot?.messages.find((m) => m.id === action.messageId);
-            const body = JSON.stringify({ text: card?.askUser && asked ? answerText(bot!.messages, asked, action.answer) : action.answer, threadId: bot?.threadId, cardId: card?.askUser ? action.messageId : undefined, actedAt: Date.now() });
-            void holdReload(persistCard(action.botId, action.messageId, card?.askUser ? { answered: action.answer } : { answered: action.answer, dismissed: true })
-              .then((open) => open && api(`/api/bots/${action.botId}/messages`, { method: "POST", body }).catch(showError)));
+            const body = JSON.stringify({ text: card?.askUser && asked ? answerText(bot!.messages, asked, action.answer) : action.answer, threadId: bot?.threadId, cardId: card?.askUser ? action.messageId : undefined, answered: card?.askUser ? action.answer : undefined, actedAt: Date.now() });
+            if (card?.askUser) {
+              // the server records the choice only with the answer it accepts, so a lost send leaves the question open here too
+              const reopen = () => {
+                const now = stateRef.current.bots.find((b) => b.id === action.botId);
+                const row = now?.messages.find((m) => m.id === action.messageId);
+                if (now && row?.card?.answered === action.answer) rawDispatch({ type: "messagePatched", threadId: now.threadId, message: { ...row, card: { ...row.card, answered: undefined } } });
+              };
+              void holdReload(fetchResponse(`/api/bots/${action.botId}/messages`, { method: "POST", body })
+                .then(async (res) => {
+                  const receipt = await responseBody(res);
+                  // only a 409 with the question's row means it settled elsewhere; other refusals lost the answer
+                  if (res.status === 409 && receipt?.message) return bot && rawDispatch({ type: "messagePatched", threadId: bot.threadId, message: receipt.message });
+                  if (!res.ok) throw new Error(receipt?.error ?? `${res.status} ${res.statusText}`);
+                  if (receipt?.cancelled) reopen();
+                })
+                .catch((error) => {
+                  reopen();
+                  showError(error);
+                }));
+            } else {
+              void holdReload(persistCard(action.botId, action.messageId, { answered: action.answer, dismissed: true })
+                .then((open) => open && api(`/api/bots/${action.botId}/messages`, { method: "POST", body }).catch(showError)));
+            }
           }
           break;
         }
@@ -2061,15 +2084,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             body: JSON.stringify({ emoji: action.emoji, by: "user" }),
           }).catch(showError);
           break;
-        case "setModel":
+        case "setModel": {
+          const saved = stateRef.current.bots.find((bot) => bot.id === action.botId);
+          const picks = modelPicks.current.get(action.botId) ?? { latest: 0, saving: 0 };
+          modelPicks.current.set(action.botId, picks);
+          const generation = ++picks.latest;
+          // the chip already shows earlier picks still saving, so it is the rollback only while none is out
+          if (saved && !picks.saving) picks.taken = { generation: generation - 1, selection: saved.pendingModelSelection ?? saved.modelSelection };
+          picks.saving++;
+          const showTaken = () => {
+            if (picks.taken) rawDispatch({ type: "setModel", botId: action.botId, selection: picks.taken.selection });
+          };
           api(`/api/bots/${action.botId}`, {
             method: "PATCH",
             body: JSON.stringify({ modelSelection: action.selection, ...(action.holdForSwitch ? { holdForSwitch: true } : {}) }),
-          }).then((body) => action.onApplied?.(body.bot)).catch((error) => {
+          }).then((body) => {
+            if (body?.bot && generation > (picks.taken?.generation ?? 0)) {
+              picks.taken = { generation, selection: body.bot.pendingModelSelection ?? body.bot.modelSelection };
+              // the newest pick already failed back, so this one is what the server holds
+              if (picks.failed === picks.latest) showTaken();
+            }
+            action.onApplied?.(body.bot);
+          }).catch((error) => {
+            // a newer pick owns the chip now
+            if (picks.latest === generation) {
+              picks.failed = generation;
+              showTaken();
+            }
             if (action.onFailure) action.onFailure();
             else showError(error);
-          });
+          }).finally(() => { picks.saving--; });
           break;
+        }
         case "interrupt": {
           // Like the server's Stop: the bot's chat, the thread it is working on and a room it is busy in.
           const stopped = stateRef.current.bots.find((bot) => bot.id === action.botId);

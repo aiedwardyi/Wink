@@ -61,10 +61,10 @@ export function ChatFindBar({
     const request = ++requestRef.current;
     pagingRef.current = false;
     setFindCurrent(null);
+    setHits([]);
+    setMore(false);
     if (!trimmed) {
       hitsQueryRef.current = "";
-      setHits([]);
-      setMore(false);
       setIndex(0);
       setLoading(false);
       return;
