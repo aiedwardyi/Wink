@@ -54,43 +54,63 @@ const failedSends = new Map<string, FailedComposerSend[]>();
 const failedSendListeners = new Map<string, Set<(sends: FailedComposerSend[]) => void>>();
 const restoredSendIds = new Map<string, string>();
 let failedSendSequence = 0;
-// Which member each @ pick meant, per draft, so two members with one name stay apart.
-const mentionPickIds = new Map<string, string[]>();
+// Which member each @ pick meant, per draft, by where its tag sits in the text, so two members with one name stay apart.
+type MentionPick = { id: string; at: number | null };
+const mentionPickIds = new Map<string, { text?: string; picks: MentionPick[] }>();
 
-export function noteMentionPick(id: string, memberId: string): void {
-  mentionPickIds.set(id, [...(mentionPickIds.get(id) ?? []).filter((each) => each !== memberId), memberId]);
+export function noteMentionPick(id: string, memberId: string, at: number, text: string): void {
+  const picks = (mentionPickIds.get(id)?.picks ?? []).filter((pick) => pick.at !== at);
+  mentionPickIds.set(id, { text, picks: [...picks, { id: memberId, at }] });
 }
 
 export function mentionPicks(id: string): string[] | undefined {
-  return mentionPickIds.get(id);
+  const picks = mentionPickIds.get(id)?.picks;
+  return picks?.length ? [...new Set(picks.map((pick) => pick.id))] : undefined;
 }
 
-export function setMentionPicks(id: string, ids: readonly string[] | undefined): void {
-  if (ids?.length) mentionPickIds.set(id, [...ids]);
+/** Picks put back with a restored `text`; each takes the first free tag of its name there. */
+export function setMentionPicks(id: string, ids: readonly string[] | undefined, text?: string): void {
+  if (ids?.length) mentionPickIds.set(id, { text, picks: ids.map((each) => ({ id: each, at: null })) });
   else mentionPickIds.delete(id);
 }
 
-/** Keeps a pick only while its @Name tag is still in the text, the newest picks first, so an erased or replaced tag drops its pick. */
+/** Follows each pick's tag through an edit; a pick whose own tag was erased or changed is dropped. */
 export function keepMentionPicks(id: string, text: string, members: readonly { id: string; name: string }[]): void {
-  const picks = mentionPickIds.get(id);
-  if (!picks) return;
+  const entry = mentionPickIds.get(id);
+  if (!entry) return;
+  const prev = entry.text ?? text;
   const names = [...new Set(members.map((member) => member.name.trim().toLowerCase()).filter(Boolean))].sort((a, b) => b.length - a.length);
-  const tags = new Map<string, number>();
-  const lower = text.toLowerCase();
-  let at = -1;
-  while ((at = lower.indexOf("@", at + 1)) !== -1) {
-    if (at > 0 && !/\s/.test(text[at - 1]!)) continue;
-    const rest = lower.slice(at + 1);
-    const name = names.find((each) => rest.startsWith(each) && !/[a-z0-9]/i.test(rest[each.length] ?? ""));
-    if (name) tags.set(name, (tags.get(name) ?? 0) + 1);
+  const nameOf = (memberId: string) => members.find((member) => member.id === memberId)?.name.trim().toLowerCase() ?? "";
+  const tagsIn = (value: string) => {
+    const tags: Array<{ at: number; name: string }> = [];
+    const lower = value.toLowerCase();
+    let at = -1;
+    while ((at = lower.indexOf("@", at + 1)) !== -1) {
+      if (at > 0 && !/\s/.test(value[at - 1]!)) continue;
+      const rest = lower.slice(at + 1);
+      const name = names.find((each) => rest.startsWith(each) && !/[a-z0-9]/i.test(rest[each.length] ?? ""));
+      if (name) tags.push({ at, name });
+    }
+    return tags;
+  };
+  const prevTags = tagsIn(prev);
+  const placed: MentionPick[] = [];
+  for (const pick of entry.picks) {
+    const at = pick.at ?? prevTags.find((tag) => tag.name === nameOf(pick.id) && !placed.some((each) => each.at === tag.at) && !entry.picks.some((each) => each.at === tag.at))?.at;
+    if (at !== undefined) placed.push({ id: pick.id, at });
   }
-  const kept = [...picks].reverse().filter((pick) => {
-    const name = members.find((member) => member.id === pick)?.name.trim().toLowerCase() ?? "";
-    const left = tags.get(name) ?? 0;
-    if (left) tags.set(name, left - 1);
-    return left > 0;
+  // the edit sits between the unchanged start and the unchanged end
+  let start = 0;
+  while (start < prev.length && start < text.length && prev[start] === text[start]) start++;
+  let end = 0;
+  while (end < prev.length - start && end < text.length - start && prev[prev.length - 1 - end] === text[text.length - 1 - end]) end++;
+  const nextTags = tagsIn(text);
+  const kept = placed.flatMap((pick) => {
+    const at = pick.at! + 1 + nameOf(pick.id).length <= start ? pick.at! : pick.at! >= prev.length - end ? pick.at! + text.length - prev.length : -1;
+    return nextTags.some((tag) => tag.at === at && tag.name === nameOf(pick.id)) ? [{ id: pick.id, at }] : [];
   });
-  setMentionPicks(id, kept.reverse());
+  if (kept.length) mentionPickIds.set(id, { text, picks: kept });
+  else mentionPickIds.delete(id);
 }
 
 const isIdList = (value: unknown) => value === undefined || (Array.isArray(value) && value.every((each) => typeof each === "string"));
@@ -421,12 +441,10 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   const all = [first, { text: getDraft(store, id), attachments: getDraftAttachments(store, id) }];
   // a returned sendId is cancelled server-side, so the next Send needs a fresh one
   markDraftEdited(id);
-  restoreComposerDraft(id, {
-    text: all.filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n"),
-    attachments: all.flatMap((draft) => draft.attachments),
-  });
+  const text = all.filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n");
+  restoreComposerDraft(id, { text, attachments: all.flatMap((draft) => draft.attachments) });
   if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
-  setMentionPicks(id, [...(mentionPicks(id) ?? []), ...(first.mentionIds ?? [])]);
+  setMentionPicks(id, [...(first.mentionIds ?? []), ...(mentionPicks(id) ?? [])], text);
   for (const send of rest) {
     rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds });
   }
@@ -561,7 +579,7 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
     });
     return "outbox";
   }
-  setMentionPicks(sent.draftId, sent.mentionIds);
+  setMentionPicks(sent.draftId, sent.mentionIds, sent.text);
   markDraftEdited(sent.draftId);
   restoreComposerDraft(sent.draftId, {
     text: sent.text,

@@ -669,8 +669,8 @@ export function Composer({
     if (!mention) return;
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
-    if (peer.bot && group) noteMentionPick(draftId, peer.id);
     editText(next);
+    if (peer.bot && group) noteMentionPick(draftId, peer.id, mention.start, next);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends
