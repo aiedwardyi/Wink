@@ -19,7 +19,8 @@ import type { BotRecord, Message } from "./store.ts";
 import { sendClock } from "../shared/send-clock.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
-const source = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8");
+// a Windows checkout has CRLF, and the end marker spans two lines
+const source = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const start = source.indexOf('      const body = await readBody(req);', source.indexOf('    send: async ('));
 const tail = "        return json(res, 202, receipt);\n      });";
 const end = source.indexOf(tail, start) + tail.length;
