@@ -10,6 +10,7 @@ export function KeyboardShortcuts() {
   const workerPane: Array<[MessageKey, ...string[][]]> = terminal.length ? [["shortcuts.workerPane", shortcutKeys("workerPane")]] : [];
   const groups: Array<{ title: MessageKey; rows: Array<[MessageKey, ...string[][]]> }> = [
     { title: "shortcuts.navigation", rows: [
+      ["shortcuts.palette", shortcutKeys("palette")],
       ["shortcuts.jump", shortcutKeys("jump")],
       ...workerPane,
       ["shortcuts.themes", shortcutKeys("themes")],
@@ -21,6 +22,10 @@ export function KeyboardShortcuts() {
     { title: "shortcuts.chat", rows: [
       ["shortcuts.model", shortcutKeys("model")],
       ["shortcuts.workers", shortcutKeys("workers")],
+      ["shortcuts.media", shortcutKeys("media")],
+      ["shortcuts.check", shortcutKeys("check")],
+      ["shortcuts.map", shortcutKeys("map")],
+      ["shortcuts.timeline", shortcutKeys("timeline")],
       ...terminal,
       ["shortcuts.queue", shortcutKeys("queue"), [t("shortcuts.holdSend")]],
     ] },
