@@ -98,6 +98,17 @@ function isMissingUpdateConfig(message?: string): boolean {
   return message.includes("app-update.yml") || message.includes("dev-app-update.yml");
 }
 
+const TEAM_REFRESH_MS = 30_000;
+
+async function readTeamStats(): Promise<TeamView> {
+  const body = await api("/api/team");
+  const people = body?.people;
+  const days = body?.days;
+  const now = Number(body?.now);
+  if (!Array.isArray(people) || !Array.isArray(days) || !Number.isFinite(now)) throw new Error("team");
+  return { now, days, people };
+}
+
 export function UpdatesRow() {
   const { t } = useI18n();
   const s = useUpdaterState(true);
@@ -454,14 +465,10 @@ export function SettingsModal({
         const account = await api("/api/google-account");
         const email = account?.state === "signed-in" && account.email ? String(account.email) : "";
         if (!email) throw new Error("session");
-        const body = await api("/api/team");
-        const people = body?.people;
-        const days = body?.days;
-        const now = Number(body?.now);
-        if (!Array.isArray(people) || !Array.isArray(days) || !Number.isFinite(now)) throw new Error("team");
+        const stats = await readTeamStats();
         if (gone) return;
         setTeamOwner(true);
-        setTeamStats({ now, days, people });
+        setTeamStats(stats);
       } catch {
         if (gone) return;
         setTeamOwner(false);
@@ -472,6 +479,19 @@ export function SettingsModal({
       gone = true;
     };
   }, [accountEmail, closing]);
+
+  useEffect(() => {
+    if (closing || section !== "team" || !teamOwner) return;
+    let gone = false;
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") void readTeamStats().then((stats) => { if (!gone) setTeamStats(stats); }, () => {});
+    };
+    const timer = setInterval(refresh, TEAM_REFRESH_MS);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [closing, section, teamOwner]);
 
   useEffect(() => {
     if (closing) return;
