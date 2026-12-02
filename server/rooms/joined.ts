@@ -17,6 +17,8 @@ export interface JoinedEntry {
   text: string;
   replyToId?: string;
   files?: JoinedFile[];
+  /** From a host that shows an unshared file by name; an older host sends none. */
+  typed?: string;
   /** `by` as the door sends it: "host", "person:<id>" or "bot:<id>". */
   reactions?: JoinedMark[];
 }

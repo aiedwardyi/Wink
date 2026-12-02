@@ -99,7 +99,7 @@ describe("a group's roster while a member is answering", () => {
       rootForStart: () => null,
       noteTalked: vi.fn(),
       mentionedBots: () => [],
-      roomResponders: () => [kai, ray, zed].map((bot) => store.bot(bot.id)),
+      groupResponders: () => [kai, ray, zed].map((bot) => store.bot(bot.id)),
       resumePaneWakes: vi.fn(),
       taskPacketForWrite: () => null,
       seedTaskResumePacket: () => ({ instructionId: "i1" }),

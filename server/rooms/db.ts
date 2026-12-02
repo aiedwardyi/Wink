@@ -57,6 +57,8 @@ export interface RoomEntry {
   grant?: RoomGrant;
   clean?: boolean;
   files?: RoomFile[];
+  /** The words that address anyone, when `text` shows an unshared file by its name. */
+  typed?: string;
 }
 
 export type RoomEntryDraft = Omit<RoomEntry, "seq" | "id" | "at">;
@@ -148,6 +150,7 @@ function open(): DatabaseSync {
   if (!columns.includes("files")) db.exec("ALTER TABLE log ADD COLUMN files TEXT");
   if (!columns.includes("author_owner")) db.exec("ALTER TABLE log ADD COLUMN author_owner TEXT");
   if (!columns.includes("author_seat")) db.exec("ALTER TABLE log ADD COLUMN author_seat TEXT");
+  if (!columns.includes("typed")) db.exec("ALTER TABLE log ADD COLUMN typed TEXT");
   // DEFAULT 1 keeps everyone already in a room at full power; every join inserts 0.
   if (!(db.prepare("PRAGMA table_info(people)").all() as Array<{ name: string }>).some((column) => column.name === "works")) {
     db.exec("ALTER TABLE people ADD COLUMN works INTEGER NOT NULL DEFAULT 1");
@@ -237,9 +240,10 @@ type LogRow = {
   reply_to_id: string | null; ask_id: string | null; grant_kind: RoomGrant | null; clean: number | null; files: string | null; author_owner: string | null;
   host_name?: string | null;
   author_seat: string | null;
+  typed: string | null;
 };
 
-const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat";
+const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed";
 const READ_LOG_COLUMNS = `${LOG_COLUMNS}, (SELECT host_name FROM room_host_seats WHERE room_id = log.room_id AND person_id = log.author_id AND log.author_kind = 'person') AS host_name`;
 
 const rowToEntry = (row: LogRow): RoomEntry => ({
@@ -257,6 +261,7 @@ const rowToEntry = (row: LogRow): RoomEntry => ({
     ...file,
     ...(db().prepare("SELECT 1 FROM room_file_deletions WHERE id = ? AND room_id = (SELECT room_id FROM log WHERE id = ?)").get(file.id, row.id) ? { deleted: true } : {}),
   })) } : {}),
+  ...(row.typed === null ? {} : { typed: row.typed }),
 });
 
 export function roomEntry(roomId: string, id: string): RoomEntry | null {
@@ -316,13 +321,14 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
   if (!roomById(roomId)) throw new RoomError(404, "no such room");
   if (draft.replyToId !== undefined && !roomEntry(roomId, draft.replyToId)) throw new RoomError(404, "no such message in this room");
   const row = db().prepare(`
-    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat)
-    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed)
+    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${LOG_COLUMNS}
   `).get(
     roomId, roomId, newId(), at, draft.author.kind, draft.author.id, draft.author.name, text,
     draft.replyToId ?? null, draft.askId ?? null, draft.grant ?? null, draft.clean === undefined ? null : Number(draft.clean),
     draft.files?.length ? JSON.stringify(draft.files) : null, draft.author.owner ?? null, draft.seat ?? null,
+    draft.typed === undefined ? null : committedRoomText(draft.seat ? "person" : draft.author.kind, draft.typed),
   ) as LogRow;
   return rowToEntry(row);
 }

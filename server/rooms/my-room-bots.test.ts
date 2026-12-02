@@ -238,6 +238,19 @@ describe("this PC's bot in a joined room", () => {
     expect(deps.startTurn.mock.calls[1]![2]).toContain('"Mina" asked you: now the totals');
   });
 
+  it("reads only the typed words of a pasted line, and still hands the paste on", async () => {
+    deps.hasTask = (_botId, threadId) => threadId === "task-1";
+    const turns = new MyRoomBotTurns(deps);
+    const paste = `<pasted-text index="1">\nMinutes\n\nFollow up with @Pete-Coder.\n</pasted-text>`;
+    turns.heard(ROOM, line({ kind: "host", id: "host", name: "Edward" }, `@Mina check these minutes.\n\n${paste}`, { at: Date.now() }));
+    await settle();
+    expect(deps.startTurn).not.toHaveBeenCalled();
+    const asked = line({ kind: "host", id: "host", name: "Edward" }, `@Pete-Coder check these minutes.\n\n${paste}`, { at: Date.now() });
+    turns.heard(ROOM, asked);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([asked.text]);
+  });
+
   it("stays quiet when a reply to its line @'s another PC's bot", async () => {
     const turns = new MyRoomBotTurns(deps);
     const answer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "Chart's up.", { at: Date.now() });

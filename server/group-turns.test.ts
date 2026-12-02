@@ -7,6 +7,7 @@ import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { composeMessage, pasteAttachment } from "../src/lib/composer-attachments.ts";
+import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { mentionedBots, roomResponders, Store, type BotRecord, type GroupRecord } from "./store.ts";
@@ -55,6 +56,7 @@ const groupTurn = () => {
     noteTalked: vi.fn(),
     mentionedBots,
     roomResponders,
+    groupResponders,
     resumePaneWakes: vi.fn(),
     taskPacketForWrite: () => null,
     seedTaskResumePacket: () => ({ instructionId: "i1" }),
@@ -147,7 +149,7 @@ describe("a reply to a member's line", () => {
     const answer = reply(zed, "Zed's take");
     const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "why that one?", replyToId: answer.id });
     const queueRoomParticipation = vi.fn();
-    load("queueOwedRoomTurns", { store, owedRoomResponders, roomRepliers, roomResponders, queueRoomParticipation })(group.id, group.threadId, ray.id, line.id);
+    load("queueOwedRoomTurns", { store, owedRoomResponders, roomRepliers, groupResponders, queueRoomParticipation })(group.id, group.threadId, ray.id, line.id);
     expect(queueRoomParticipation.mock.calls.map((call) => call[0])).toEqual([zed.id]);
   });
 });
@@ -159,13 +161,14 @@ describe("a host's line to a person in a shared group", () => {
     const start = load("startGroupTurn", {
       store,
       hostSend: (_group: unknown, text: string) => ({ message: store.appendMessage(group.threadId, { role: "user", kind: "text", text }) }),
-      roomNonWaking: () => ["Mina", "Bolt"],
       peopleOnlyRoom: () => false,
       roomSetupPending: () => false,
       rootForStart: () => null,
       noteTalked: vi.fn(),
       mentionedBots,
       roomResponders,
+      groupResponders: (_group: unknown, text: string, members: BotRecord[], rule: GroupRecord["defaultResponder"], replyTo?: Parameters<typeof roomResponders>[3], picked?: readonly string[]) =>
+        roomResponders(text, members, rule, replyTo, picked, ["Mina", "Bolt"]),
       resumePaneWakes: vi.fn(),
       taskPacketForWrite: () => null,
       seedTaskResumePacket: () => ({ instructionId: "i1" }),
@@ -237,7 +240,7 @@ describe("two members with one name", () => {
   it("owes the picked member its answer after a restart", () => {
     const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "@Mira look", mentionIds: [ray.id] });
     const queueRoomParticipation = vi.fn();
-    load("queueOwedRoomTurns", { store, owedRoomResponders, roomRepliers, roomResponders, queueRoomParticipation })(group.id, group.threadId, zed.id, line.id);
+    load("queueOwedRoomTurns", { store, owedRoomResponders, roomRepliers, groupResponders, queueRoomParticipation })(group.id, group.threadId, zed.id, line.id);
     expect(queueRoomParticipation.mock.calls.map((call) => call[0])).toEqual([ray.id]);
   });
 });
@@ -411,7 +414,7 @@ describe("a room turn cut off mid-line", () => {
     store.patchGroup(group.id, { defaultResponder: { kind: "everyone" } });
     const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "plan this", ...(askedBy ? { askedBy } : {}) });
     const queueRoomParticipation = vi.fn();
-    const queue = load("queueOwedRoomTurns", { store, owedRoomResponders, roomRepliers, roomResponders, queueRoomParticipation });
+    const queue = load("queueOwedRoomTurns", { store, owedRoomResponders, roomRepliers, groupResponders, queueRoomParticipation });
     return { line, queueRoomParticipation, run: () => queue(group.id, group.threadId, ray.id, line.id) };
   };
 

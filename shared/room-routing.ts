@@ -5,6 +5,9 @@
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
+/** Only the typed words address anyone: not a pasted block or an attachment's name. */
+export const typedText = (text: string) => text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
+
 export function roomAuthorIsMine(author: { kind: string; id: string }, me?: { id: string; host?: boolean }): boolean {
   return me !== undefined && (me.host ? author.kind === "host" && author.id === "host" : author.kind === "person" && author.id === me.id);
 }
