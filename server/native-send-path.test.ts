@@ -197,13 +197,18 @@ describe("native send path", () => {
     expect(h.appended).toHaveLength(1);
   });
 
-  it("keeps what a rejected resume would replay inside the budget", async () => {
+  it("builds a summary covering the history a rejected resume cannot replay", async () => {
     const h = await afterClaudeCompacted();
-    const { prepared } = await h.send();
-    expect(compaction.estimateContextTokens(prepared.transcript)).toBeLessThanOrEqual(870_300);
-    expect(prepared.transcript[0].text).toContain("the harbor decisions");
-    expect(prepared.transcript.at(-2).text).toContain("the harbor lights");
-    expect(prepared.transcript.at(-1).text).toBe("noted");
+    const { prepared, prepareContext } = await h.send();
+    const fallbackBudget = 100_000;
+    expect(compaction.estimateContextTokens(prepared.transcript)).toBeGreaterThan(fallbackBudget);
+    const fallback = await prepareContext(h.store.activePath(), 0, undefined, undefined,
+      (history: Array<{ text: string }>) => compaction.estimateContextTokens(history) <= fallbackBudget);
+    expect(fallback.compaction).toMatchObject({ coveredThroughId: "fill14-b", firstKeptId: "fill15-u" });
+    expect(compaction.estimateContextTokens(fallback.transcript)).toBeLessThanOrEqual(fallbackBudget);
+    expect(fallback.transcript[0].text).toContain("the harbor decisions");
+    expect(fallback.transcript.at(-2).text).toContain("the harbor lights");
+    expect(fallback.transcript.at(-1).text).toBe("noted");
   });
 
   it("goes back to the estimate when a late recycle drops the session", async () => {
@@ -337,6 +342,8 @@ describe("native send path", () => {
       expect(prepared.status).toBe("ready");
       expect(prepared.compaction.summary).toContain("the harbor decisions");
       expect(compaction.estimateContextTokens(prepared.transcript)).toBeLessThanOrEqual(870_300);
+      expect(prepared.transcript.at(-2).text).toContain("the harbor lights");
+      expect(prepared.transcript.at(-1).text).toBe("noted");
     });
 
     it("leaves an estimate under budget alone, however near the real size", async () => {

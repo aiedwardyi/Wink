@@ -1218,16 +1218,20 @@ export function planCompaction(input: {
   const desiredValuesRoom = valuesRoomFor(typedLines, estimatedBudget);
   const desiredWordsRoom = Math.min(WORDS_ROOM_TOKENS, Math.floor(estimatedBudget * WORDS_ROOM_SHARE));
   const tailBudget = estimatedBudget - desiredSummaryBudget - desiredValuesRoom;
+  const latestStart = input.preserveLatestExchange ? latestExchangeStart(units) : units.length;
+  const latestTokens = estimateContextTokens(units.slice(latestStart));
+  if (!input.replayFits && latestTokens > tailBudget) return fits;
   const fitted = input.replayFits
     ? fitReplayTail(units, desiredSummaryBudget + desiredValuesRoom + (typedLines.some((line) => line.words) ? desiredWordsRoom : 0), input.replayFits)
     : null;
   if (input.replayFits && !fitted) return { needed: false, status: "failed", error: REPLAY_WINDOW_ERROR };
-  let { old, tail } = fitted ?? selectTail(units, near ? nativeTailBudget(units, tailBudget, currentTokens, near) : Math.floor(tailBudget * TAIL_FILL_SHARE));
+  const estimatedTail = near ? nativeTailBudget(units, tailBudget, currentTokens, near) : Math.floor(tailBudget * TAIL_FILL_SHARE);
+  let { old, tail } = fitted ?? selectTail(units, Math.max(estimatedTail, latestTokens));
   const summaryBudget = Math.min(desiredSummaryBudget, fitted?.summaryTokens ?? desiredSummaryBudget);
   const valuesRoom = fitted ? Math.min(desiredValuesRoom, fitted.summaryTokens - summaryBudget) : desiredValuesRoom;
   if (near && !old.length) return fits;
   // Leave an oversized estimated tail to the send's actual prompt budget.
-  if (input.preserveLatestExchange && !input.replayFits && old.length > latestExchangeStart(units)) return fits;
+  if (!input.replayFits && old.length > latestStart) return fits;
   if (!old.length && !previous && units.length) {
     old = units;
     tail = [];
