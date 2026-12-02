@@ -1247,15 +1247,16 @@ describe("summary build wiring", () => {
   it("builds first in the main fold, settles before prepare, and disposes on shutdown", () => {
     expect(index).toMatch(/summaryBuild\.onSettled\(bot\.id, event\.threadId\);\s*summaryRepair\.onSettled\(bot\.id, event\.threadId\);/);
     expect(index).toContain("const sessionResumes = planSummaryGrace(graceInputs).safe;");
-    expect(index).toContain("plan: grace ? planBeforeSummary : undefined,");
+    expect(index).toContain("let plan = grace ? planBeforeSummary :");
     expect(index).toContain("const summarySkipped = sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));");
+    expect(index).toContain("const summaryWaitMs = codexHistory || impossibleReplay ? 0 : await summaryBuild.settle(");
     expect(index).toContain("grace: graceInputs, onWait: onSummaryWait");
     expect(index.split("90_000, () => summarizesOnEstimate(planBeforeSummary), {")).toHaveLength(3);
-    const settle = index.indexOf("const summaryWaitMs = codexHistory ? 0 : await summaryBuild.settle(");
+    const settle = index.indexOf("await summaryBuild.settle(", index.indexOf("const summaryWaitMs ="));
     expect(settle).toBeGreaterThan(index.indexOf("async function startClaimedTurn("));
-    expect(settle).toBeLessThan(index.indexOf("  const prepared = nativeReplay ?? await prepareContext("));
+    expect(settle).toBeLessThan(index.indexOf("nativeReplay ?? await prepareContext("));
     expect(index).toContain("const usePlannedContext = summarySkipped || codexHistory;");
-    expect(index).toContain("const prepared = nativeReplay ?? await prepareContext(activeMessages, summaryWaitMs, usePlannedContext ? summaryGrace : undefined, sessionResumes ? nativeCycle : undefined);");
+    expect(index).toContain("nativeReplay ?? await prepareContext(activeMessages, summaryWaitMs, usePlannedContext ? summaryGrace : undefined, sessionResumes ? nativeCycle : undefined);");
     expect(index).toContain("requestText: systemUpdate + text, recycle: summaryGrace.recycle || systemRecycle");
     expect(index).toContain("const finalGrace = summarySkipped ? planSummaryGrace(finalGraceInputs) : null;");
     expect(index).toMatch(/summaryBuild\.dispose\(\);\s*summaryRepair\.dispose\(\);/);
@@ -1264,7 +1265,7 @@ describe("summary build wiring", () => {
   it("the 1:1 send's inline call runs on the deadline left after the wait; the room path is unchanged", () => {
     const sends = index.split("summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs),");
     expect(sends).toHaveLength(2);
-    expect(sends[0]!.lastIndexOf("const summaryWaitMs = codexHistory ? 0 : await summaryBuild.settle(")).toBeGreaterThan(sends[0]!.lastIndexOf("async function startClaimedTurn("));
+    expect(sends[0]!.lastIndexOf("await summaryBuild.settle(")).toBeGreaterThan(sends[0]!.lastIndexOf("async function startClaimedTurn("));
     expect(index).toContain("summarize: instance.generateText ? (prompt) => instance.generateText!(prompt) : undefined,");
   });
 

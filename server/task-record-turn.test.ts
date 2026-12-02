@@ -28,7 +28,7 @@ const compile = (result: string) => new Function(`${ts.transpileModule(`function
   return ${result};
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}\nreturn run;`)();
 const prepareTurn = compile("{ turnText, resume }");
-const prepareInputs = compile("{ turnText, resumeFallback, recycled: systemRecycleText() }");
+const prepareInputs = compile("{ turnText, resumeFallback: buildFallback(turnTranscript), recycled: systemRecycleText() }");
 
 const RECORD = "[Wink task record]\nGoal: ship the trim";
 
@@ -78,6 +78,7 @@ function summarizedChat() {
       currentTurnEpoch: () => 0, epoch: 1,
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
       opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
+      packagePlaybooks: "",
       taskRecord: undefined, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
       closes: { notes: () => [] },
     });

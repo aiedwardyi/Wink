@@ -200,6 +200,8 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 // becomes onEvent(listener) → unsubscribe; sessions start implicitly on
 // the first turn (the agentcal per-turn-process model) with resumeCursor
 // carrying the provider-native continuation (e.g. a claude session id).
+export const REPLAY_WINDOW_ERROR = "Context summarization could not fit the selected model window.";
+
 export interface SendTurnInput {
   trace?: TurnTrace;
   threadId: ThreadId;
@@ -209,8 +211,8 @@ export interface SendTurnInput {
   /** Claude only: launch with --setting-sources project. */
   leanStartup?: boolean;
   resumeCursor?: unknown;
-  /** Portable prompt used only when a remembered provider session cannot load. */
-  resumeFallback?: { text: string };
+  /** Portable prompt for a rejected resume. Null means the fresh prompt exceeds its window. */
+  resumeFallback?: { text: string } | null;
   /** Prefix also carried in text for Codex app-servers without native injection. */
   nativeReplayPrefix?: string;
   /** A room turn: its native session ends with the turn. */
@@ -517,6 +519,7 @@ export interface ProviderInstance {
   readonly displayName: string | undefined;
   readonly enabled: boolean;
   readonly models: ModelCatalog;
+  reportedContextWindow?(model: string): number | undefined;
   /** Completes when a background catalog discovery started during create(). */
   readonly modelsReady?: Promise<void>;
   /** Refresh a live catalog without recreating the provider instance. */

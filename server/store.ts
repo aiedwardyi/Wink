@@ -401,6 +401,8 @@ export interface TaskRecord {
   /** Prompt sizes the engine last reported, for the session named by its
    * cursor. Says nothing once `resumeCursors` no longer holds that cursor. */
   nativePrompt?: NativePrompt;
+  /** Context windows this task's turns reported, by instance then model; they outlive sessions. */
+  contextWindows?: Record<string, Record<string, number>>;
 }
 
 export interface TaskUsage {
@@ -2078,7 +2080,9 @@ export class Store {
     const cursor = task?.resumeCursors[instanceId];
     if (!task || cursor === undefined) return undefined;
     const same = task.nativePrompt?.cursor === cursor ? task.nativePrompt : undefined;
-    const window = contextWindow && task.lastModel ? { model: task.lastModel, tokens: contextWindow } : task.nativePrompt?.window;
+    const model = task.lastInstanceId === instanceId ? task.lastModel : undefined;
+    const window = contextWindow && model ? { instanceId, model, tokens: contextWindow } : task.nativePrompt?.window;
+    if (contextWindow && model) task.contextWindows = { ...task.contextWindows, [instanceId]: { ...task.contextWindows?.[instanceId], [model]: contextWindow } };
     task.nativePrompt = { cursor, first: same?.first ?? prompt.first, last: prompt.last, growth: prompt.last - (same?.last ?? prompt.first), window };
     this.saveBotsSoon();
     return task.nativePrompt;

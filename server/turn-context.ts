@@ -188,7 +188,7 @@ export interface NativePrompt {
   /** the latest call's rise over the one before; older records have none */
   growth?: number;
   /** the window the engine reported, and the model it was reported for */
-  window?: { model: string; tokens: number };
+  window?: { instanceId?: string; model: string; tokens: number };
 }
 
 export interface SessionPrompt {
@@ -213,6 +213,22 @@ export function sessionPromptFor(input: {
 /** The window the engine last reported for `model`. */
 export function reportedWindow(task: { nativePrompt?: NativePrompt }, model: string): number | null {
   return task.nativePrompt?.window?.model === model ? task.nativePrompt.window.tokens : null;
+}
+
+export function reportedCodexWindow(task: {
+  nativePrompt?: NativePrompt;
+  lastInstanceId?: string;
+  resumeCursors?: Record<string, unknown>;
+  contextWindows?: Record<string, Record<string, number>>;
+}, instanceId: string, model: string): number | null {
+  const measured = task.contextWindows?.[instanceId]?.[model];
+  if (measured) return measured;
+  const prompt = task.nativePrompt;
+  const source = prompt?.window?.instanceId;
+  const matches = source === undefined
+    ? task.lastInstanceId === instanceId && prompt?.cursor !== undefined && prompt.cursor === task.resumeCursors?.[instanceId]
+    : source === instanceId;
+  return matches ? reportedWindow(task, model) : null;
 }
 
 // A session must also outgrow its own first prompt, or a replay that alone
