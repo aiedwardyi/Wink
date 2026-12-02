@@ -1002,7 +1002,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       </Presence>
       <Presence open={state.appSettingsOpen}>
         {(closing) => (
-          <LazyView overlay>
+          // open Settings hides the chat, so a phone still fetching the view shows its backdrop, not a chat that ignores taps
+          <LazyView overlay fallback={<div aria-hidden="true" data-settings-cover="" data-closing={closing || undefined} inert={closing} className="animate-fade-in fixed inset-0 z-50 bg-black/50" onMouseDown={() => dispatch({ type: "toggleAppSettings", open: false })} />}>
             <SettingsModal closing={closing} />
           </LazyView>
         )}
