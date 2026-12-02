@@ -795,7 +795,13 @@ export function ModelIndexSection() {
       .replace(/ /g, "\u00a0");
   // A promo price shows the coming one with its start date; each part stays on one line.
   const priceText = (price: ModelPrice) =>
-    price.next
+    price.above && price.upToTokens
+      ? t("modelIndex.price.tier", {
+          now: formatPrice(price).replace(/ /g, "\u00a0"),
+          above: formatPrice(price.above).replace(/ /g, "\u00a0"),
+          limit: `${price.upToTokens / 1000}k`,
+        })
+      : price.next
       ? t("modelIndex.price.next", {
           now: formatPrice(price).replace(/ /g, "\u00a0"),
           next: formatPrice(price.next).replace(/ /g, "\u00a0"),

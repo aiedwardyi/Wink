@@ -255,6 +255,18 @@ describe("cost tab", () => {
     expect(host.textContent).toContain("List price per 1M tokens");
     expect(host.textContent).toContain("Ranked by the 7:2:1 blend");
   });
+
+  it("shows the price above the prompt-size step beside the first", async () => {
+    for (let i = 0; i < 6; i++) press(window);
+    const row = (model: string) => [...host.querySelectorAll('[tabindex="0"]')].find((el) => el.textContent?.includes(model))?.textContent;
+    expect(row("Claude Haiku 5.5")).toBe("Claude Haiku 5.5$0.10\u00a0/\u00a0$0.50, $0.50\u00a0/\u00a0$2.50 over 100k tokens");
+    expect(row("Muse Ember")).toContain("$0.30\u00a0/\u00a0$1.50 over 200k tokens");
+    vi.stubGlobal("localStorage", { getItem: () => "ko" });
+    await mount();
+    for (let i = 0; i < 6; i++) press(window);
+    expect(row("Claude Haiku 5.5")).toContain("100k 토큰 초과 $0.50\u00a0/\u00a0$2.50");
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("promo price on the cost tab", () => {
