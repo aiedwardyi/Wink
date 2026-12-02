@@ -519,6 +519,72 @@ describe("Phone setup steps", () => {
   });
 });
 
+describe("Pairing fold", () => {
+  async function openPairing(remove: (id: string) => Promise<unknown>) {
+    let issued = 0;
+    store.api.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/phone/devices") return { phones: [] };
+      if (path !== "/api/phone/pairing") return { url: null, setup: { state: "missing" } };
+      if (init?.method === "DELETE") return remove(JSON.parse(String(init.body)).id);
+      issued++;
+      return { id: String(issued), url: "https://fixture.invalid/pair", code: String(issued).repeat(6), expiresAt: Date.now() + 120_000 };
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(I18nProvider, null, createElement(PhoneLinkSettings))));
+    await press("Other ways to connect");
+    await press("Get Code");
+    expect(code()).toBe("111111");
+  }
+  const press = (label: string) => act(async () => button(label).click());
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(PRESENCE_EXIT_MS + 1); });
+  const code = () => host.querySelector("[data-pairing-code]")?.textContent;
+
+  it("keeps a reopened code when the previous cancel completes", async () => {
+    let finish!: () => void;
+    const remove = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await openPairing(remove);
+    await press("Cancel");
+    await press("Get Code");
+    await settle();
+    expect(host.querySelector("[data-phone-pairing]")).toBeNull();
+    await press("Get Code");
+    expect(code()).toBe("222222");
+    await act(async () => finish());
+    await settle();
+    expect(remove.mock.calls).toEqual([["1"]]);
+    expect(button("Get Code").getAttribute("aria-expanded")).toBe("true");
+    expect(code()).toBe("222222");
+  });
+
+  it("shows a fresh code when Get Code reopens during the cancel exit", async () => {
+    await openPairing(async () => ({}));
+    await press("Cancel");
+    expect(button("Get Code").getAttribute("aria-expanded")).toBe("false");
+    await press("Get Code");
+    await settle();
+    expect(button("Get Code").getAttribute("aria-expanded")).toBe("true");
+    expect((button("Cancel") as HTMLButtonElement).disabled).toBe(false);
+    expect(code()).toBe("222222");
+  });
+
+  it.each([390, 1440])("retries a failed cancel, then opens fresh at width %i", async (width) => {
+    vi.stubGlobal("innerWidth", width);
+    const remove = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ ok: true });
+    await openPairing(remove);
+    await press("Cancel");
+    expect(button("Get Code").getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    await press("Cancel");
+    expect(remove.mock.calls).toEqual([["1"], ["1"]]);
+    await settle();
+    expect(host.querySelector("[data-phone-pairing]")).toBeNull();
+    await press("Get Code");
+    expect(code()).toBe("222222");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
 describe("Reveal", () => {
   it("brings what each fold opened into view once it has landed, never while closing", async () => {
     await render({ url, setup: { state: "ready" } });
