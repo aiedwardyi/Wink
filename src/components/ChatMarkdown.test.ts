@@ -1566,6 +1566,7 @@ describe("relative file links", () => {
       });
       expect(host.textContent).toContain("clip.mp4");
       expect(host.textContent).toContain("Open on Home");
+      expect(host.querySelector("[data-open-on-pc]")?.getAttribute("target")).toBe("_blank");
     } finally {
       await act(async () => root.unmount());
       host.remove();
