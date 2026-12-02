@@ -133,7 +133,7 @@ export function SavedKeys() {
     }
   };
 
-  const open = chosen ?? saved.length < FOLD_KEYS_AT;
+  const open = saved.length === 0 || (chosen ?? saved.length < FOLD_KEYS_AT);
   const toggle = () => {
     setChosen(!open);
     try {
@@ -154,7 +154,7 @@ export function SavedKeys() {
         <ChevronDown size={16} className={cn("shrink-0 text-ink-secondary transition-transform motion-reduce:transition-none", open && "rotate-180")} />
       </button>
       <Fold open={open}>
-        <AccountGroup label={t("keys.title")} terminal={terminal}>
+        {saved.length === 0 ? <p className="pb-2 text-[12.5px] leading-relaxed text-ink-secondary">{t("keys.empty")}</p> : <AccountGroup label={t("keys.title")} terminal={terminal}>
           {rows.map((row) => {
             const { id, label, target, service } = row;
             const use = uses[id];
@@ -187,14 +187,14 @@ export function SavedKeys() {
               </Fold>
             );
           })}
-        </AccountGroup>
+        </AccountGroup>}
       </Fold>
     </>
   );
 
   return (
     <>
-      <Fold open={saved.length > 0} keep>{section}</Fold>
+      {section}
       {dialog.value && (
         <ConfirmDialog
           closing={dialog.closing}
