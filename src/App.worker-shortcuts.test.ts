@@ -87,11 +87,11 @@ it.each(["STALLED: no screen change for 2 min and no report.", "WAITING: this wo
     await f.press("Backquote", { ctrlKey: true });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     const rows = await f.list();
-    expect(rows.map((row) => row.title)).toEqual(["WORK-1 (Alt+1)", "WORK-2 (Alt+2)"]);
+    expect(rows.map((row) => [row.title, row.dataset.tipKey])).toEqual([["WORK-1", "Alt+1"], ["WORK-2", "Alt+2"]]);
     await act(async () => f.terminal()!.querySelector<HTMLButtonElement>("header [data-worker-strip]")!.click());
     for (const [index, row] of rows.entries()) {
       await f.press(`Digit${index + 1}`, { altKey: true });
-      await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain(row.title.split(" (")[0]));
+      await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain(row.title));
     }
   } finally { await f.unmount(); }
 });
@@ -119,7 +119,7 @@ it.each([[true, false], [false, false], [false, true]])("matches the mounted men
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     const rows = await f.list();
     expect(rows.map((row) => row.querySelector("span.truncate.font-medium")?.textContent)).toEqual(["WORK-2", "WORK-1"]);
-    if (!phone) expect(rows.map((row) => row.title)).toEqual(["WORK-2 (Alt+1)", "WORK-1 (Alt+2)"]);
+    if (!phone) expect(rows.map((row) => [row.title, row.dataset.tipKey])).toEqual([["WORK-2", "Alt+1"], ["WORK-1", "Alt+2"]]);
     await act(async () => {
       f.panes[1].changedAt = 41_000;
       window.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit1", altKey: true, bubbles: true, cancelable: true }));
@@ -131,16 +131,10 @@ it.each([[true, false], [false, false], [false, true]])("matches the mounted men
 it("keeps the remembered worker after opening Main and switching away and back", async () => {
   const f = await mount();
   try {
-    await act(async () => f.host.querySelector<HTMLButtonElement>("main [data-show-pane-button]")!.click());
-    const terminalRow = await vi.waitFor(() => {
-      const row = document.querySelector<HTMLButtonElement>("[data-side-panel] [data-worker-terminal]");
-      if (!row) throw new Error("no terminal row in the side pane");
-      return row;
-    });
-    await act(async () => terminalRow.click());
+    await f.press("Backquote", { ctrlKey: true });
     await vi.waitFor(() => expect(f.terminal()?.querySelector("header [data-worker-strip]")).toBeTruthy());
     const rows = await f.list();
-    await act(async () => rows.find((row) => row.title.startsWith("WORK-2 "))!.click());
+    await act(async () => rows.find((row) => row.title === "WORK-2")!.click());
     expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2");
     await f.press("Digit2", { ctrlKey: true });
     await f.press("Digit1", { ctrlKey: true });
@@ -158,17 +152,28 @@ const hostWithMain = (f: Awaited<ReturnType<typeof mount>>) => f.roster.mockImpl
   if (sessionId !== "main" && !f.panes.some((pane) => pane.sessionId === sessionId)) return new Response(JSON.stringify({ error: "Unknown terminal" }), { status: 404 });
   return new Response(JSON.stringify({ sessionId, generation: 1, screenText: "ready", panes: [{ sessionId: "main", label: null, main: true }, ...f.panes] }));
 });
-const startOn = async (f: Awaited<ReturnType<typeof mount>>, start: "worker" | "main" | "chat") => {
+const startOn = async (f: Awaited<ReturnType<typeof mount>>, start: "worker" | "main" | "chat", phone: boolean) => {
   if (start === "chat") return;
+  if (start === "main" && !phone) {
+    await f.press("Backquote", { ctrlKey: true });
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / Scout"));
+    return;
+  }
   await act(async () => f.host.querySelector<HTMLButtonElement>("main [data-show-pane-button]")!.click());
+  if (start === "main") {
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-side-panel] [data-pane-add]")!.click());
+    const terminal = await vi.waitFor(() => document.querySelector<HTMLButtonElement>('[data-pane-tools-menu] [data-pane-tool="terminal"]')!);
+    await act(async () => terminal.click());
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / Scout"));
+    return;
+  }
   const row = await vi.waitFor(() => {
-    const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-side-panel] li button, [data-side-panel] [data-worker-terminal]")];
-    const found = rows.find((item) => start === "main" ? item.hasAttribute("data-worker-terminal") : item.textContent?.includes("WORK-2"));
-    if (!found) throw new Error(`no ${start} row in the side pane`);
+    const found = [...document.querySelectorAll<HTMLButtonElement>("[data-side-panel] li button")].find((item) => item.textContent?.includes("WORK-2"));
+    if (!found) throw new Error("no worker row in the side pane");
     return found;
   });
   await act(async () => row.click());
-  await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe(`Terminal / ${start === "main" ? "Scout" : "WORK-2"}`));
+  await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toBe("Terminal / WORK-2"));
 };
 
 it.each([
@@ -179,7 +184,7 @@ it.each([
   const f = await mount(desktop, undefined, 41_000, phone);
   hostWithMain(f);
   try {
-    await startOn(f, start);
+    await startOn(f, start, phone);
     await openChat(f, "b2", phone);
     await vi.waitFor(() => expect(f.host.querySelector("[data-sidebar-row-id=\"b2\"]")).toBeTruthy());
     expect(f.terminal()).toBeNull();
@@ -196,7 +201,7 @@ it.each([false, true])("opens the chat, or Main on desktop, when the picked work
   const f = await mount(desktop, undefined, 41_000, phone);
   hostWithMain(f);
   try {
-    await startOn(f, "worker");
+    await startOn(f, "worker", phone);
     await openChat(f, "b2", phone);
     f.panes.splice(1, 1);
     await openChat(f, "b1", phone);

@@ -66,12 +66,12 @@ describe("modelChipText", () => {
     ).not.toMatch(/\(High\)/);
   });
 
-  it("shows an Argon selection as base name plus tier, same as Flash", () => {
-    const argon = { displayName: "Gemini (Antigravity)", models: STATIC_ANTIGRAVITY_MODELS };
-    expect(modelChipText({ instance: argon, model: "gemini-4-argon-low" }, t)).toBe("Gemini 4 Argon");
-    expect(displayedChipEffort(argon, "gemini-4-argon-low", undefined)).toBe("low");
-    expect(modelChipTitle({ mode: "pinned", instance: argon, model: "gemini-4-argon-low" }, t)).toContain(
-      "Gemini 4 Argon · Low",
+  it("shows a Neon selection as base name plus tier, same as Flash", () => {
+    const neon = { displayName: "Gemini (Antigravity)", models: STATIC_ANTIGRAVITY_MODELS };
+    expect(modelChipText({ instance: neon, model: "gemini-4-neon-low" }, t)).toBe("Gemini 4 Neon");
+    expect(displayedChipEffort(neon, "gemini-4-neon-low", undefined)).toBe("low");
+    expect(modelChipTitle({ mode: "pinned", instance: neon, model: "gemini-4-neon-low" }, t)).toContain(
+      "Gemini 4 Neon · Low",
     );
   });
 

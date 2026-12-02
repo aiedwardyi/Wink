@@ -192,7 +192,7 @@ describe("ModelPicker friends chip", () => {
     expect(html).not.toContain("Current model");
     expect(html).not.toContain("Switch engine");
     expect(html).not.toContain("data-model-picker-content");
-    expect(html).toContain(`title="Stay on this engine while it works. Currently Grok 4.6. (${shortcut}+M)"`);
+    expect(html).toContain(`title="Stay on this engine while it works. Currently Grok 4.6." data-tip-key="${shortcut}+M"`);
   });
 
   it("shows the full selected model at any width, never the bare engine name", () => {
@@ -301,13 +301,13 @@ describe("ModelPicker friends chip", () => {
     expect(chipText(html)).toContain("Gemini 4 Argon Low");
     const list = html.slice(html.indexOf("data-model-picker-content"));
     expect(list).not.toContain('model-cross-name">Gemini 4 Argon<');
+    expect(list).not.toContain('model-cross-name">Gemini 3.8 Flash<');
     expect(list).toContain('model-cross-name">Gemini 4 Hydrogen<');
     expect(list).toContain('model-cross-name">Gemini 4 Carbon<');
     expect(list).toContain('model-cross-name">Gemini 4 Neon<');
     expect(list.indexOf("Gemini 4 Carbon")).toBeLessThan(list.indexOf("Gemini 4 Neon"));
     expect(list.indexOf("Gemini 4 Neon")).toBeLessThan(list.indexOf("Gemini 4 Hydrogen"));
-    expect(list.indexOf("Gemini 4 Hydrogen")).toBeLessThan(list.indexOf("Gemini 3.8 Flash"));
-    expect(list.indexOf("Gemini 3.8 Flash")).toBeLessThan(list.indexOf("Gemini 4 Argon"));
+    expect(list.indexOf("Gemini 4 Hydrogen")).toBeLessThan(list.indexOf("Gemini 4 Argon"));
     expect(list.match(/model-cross-note/g)).toHaveLength(1);
     for (const tier of ["low", "medium", "high"]) {
       expect(list).toContain(`data-model-tier="gemini-4-argon-${tier}"`);
@@ -637,7 +637,7 @@ describe("ModelPicker friends chip", () => {
   });
 
   it.each([["MacIntel", "Option"], ["Win32", "Alt"]])("opens a modal with ordered model groups and %s keycap bindings", (platform, shortcut) => {
-    for (const [id, model] of [["antigravity", "gemini-3.8-flash-high"], ["codex", "gpt-6.2-astra"], ["muse", "muse-spark-1.3"]]) {
+    for (const [id, model] of [["antigravity", "gemini-4-hydrogen-high"], ["codex", "gpt-6.2-astra"], ["muse", "muse-spark-1.3"]]) {
       mockInstances.find((instance) => instance.instanceId === id)!.models = { default: model!, options: [{ id: model!, label: model! }] };
     }
     const html = platformMarkup(platform, true);
@@ -732,5 +732,19 @@ describe("ModelPicker look", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("ModelPicker held pick", () => {
+  const held = (pending: Bot["modelSelection"] | null) => renderToStaticMarkup(createElement(I18nProvider, null, createElement(ModelPicker, { bot: { ...bot, busy: true, pendingModelSelection: pending } as Bot })));
+
+  it("marks a mid-reply engine pick as waiting for the next reply", () => {
+    const html = held({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" });
+    expect(html).toContain("Claude Opus 5.5");
+    expect(html).toMatch(/data-model-next[^>]*>Next reply</);
+  });
+
+  it("marks nothing without a held pick", () => {
+    expect(held(null)).not.toContain("Next reply");
   });
 });

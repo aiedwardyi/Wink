@@ -138,4 +138,23 @@ describe("KeyboardShortcuts", () => {
     expect(html).not.toContain("Edit last message");
     expect(html).not.toContain("Close a dialog or menu");
   });
+
+  it.each([
+    ["en", "Win32", "Navigation", "Search and Jump", "Ctrl + K"],
+    ["en", "MacIntel", "Navigation", "Search and Jump", "Cmd + K"],
+    ["en", "Win32", "Chat", "Toggle Media", "Alt + P"],
+    ["en", "Win32", "Chat", "Toggle Check", "Alt + C"],
+    ["en", "Win32", "Chat", "Toggle Code", "Alt + G"],
+    ["en", "Win32", "Chat", "Toggle Timeline", "Alt + L"],
+    ["ko", "Win32", "이동", "검색하고 이동", "Ctrl + K"],
+  ] as const)("lists %s %s %s: %s", (locale, platform, group, label, keys) => {
+    persistPreference(locale);
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(I18nProvider, null, createElement(KeyboardShortcuts)));
+    const rows = [...host.querySelectorAll("dl > div")].filter((row) => row.querySelector("dt")?.textContent === label);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].querySelector("dd")?.getAttribute("aria-label")).toBe(keys);
+    expect(rows[0].closest("dl")?.parentElement?.previousElementSibling?.textContent).toBe(group);
+  });
 });

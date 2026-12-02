@@ -176,6 +176,8 @@ export function PhoneRanked({
   hint,
   chips,
   valueText,
+  tierText,
+  unit,
   t,
 }: {
   rows: PhoneModel[];
@@ -184,6 +186,8 @@ export function PhoneRanked({
   hint: string;
   chips: ReactNode;
   valueText: (point: ModelIndexPoint) => string;
+  tierText: (point: ModelIndexPoint) => string | null;
+  unit: string;
   t: Translate;
 }) {
   const [open, setOpen] = useState<string | null>(null);
@@ -235,10 +239,16 @@ export function PhoneRanked({
                     ))}
                   </span>
                 )}
+                {expanded && tierText(row.best) && (
+                  <span data-mi-tier className="mt-1.5 block text-[12px] text-ink-secondary">{tierText(row.best)}</span>
+                )}
+                {expanded && row.best.index === "cost" && (
+                  <span className="mt-1.5 block text-[12px] text-ink-secondary">{t("modelIndex.blendedLine", { value: `$${Number(row.best.score.toPrecision(3))}` })}</span>
+                )}
               </span>
-              <span className="self-start text-right tabular-nums">
+              <span data-mi-value className="self-start text-right tabular-nums">
                 <span className="block text-[18px] font-semibold leading-[22px] text-ink">{valueText(row.best)}</span>
-                {row.best.cost ? <span className="block whitespace-nowrap text-[12px] text-ink-secondary">{t("modelIndex.perTask", { cost: formatCost(row.best.cost) })}</span> : null}
+                {row.best.cost ? <span className="block whitespace-nowrap text-[12px] text-ink-secondary">{t("modelIndex.perUnit", { cost: formatCost(row.best.cost), unit })}</span> : null}
                 {row.model === value && <span className="block whitespace-nowrap text-[11.5px] font-semibold lowercase text-accent-text">{t("modelIndex.bestValue")}</span>}
               </span>
             </button>
@@ -407,6 +417,7 @@ export function PhoneChart({
   foot,
   valueText,
   onFull,
+  unit,
   t,
 }: {
   rows: PhoneModel[];
@@ -417,6 +428,7 @@ export function PhoneChart({
   chips: ReactNode;
   foot: ReactNode;
   valueText: (point: ModelIndexPoint) => string;
+  unit: string;
   onFull: () => void;
   t: Translate;
 }) {
@@ -546,7 +558,7 @@ export function PhoneChart({
             </g>
           ))}
           <text x={right} y={H - 4} textAnchor="end" className="fill-ink-secondary text-[11px]">
-            {t("modelIndex.axis.costLog")} →
+            {t("modelIndex.axis.costLog", { unit })} →
           </text>
           <rect x={0} y={0} width={W} height={H} fill="transparent" onClick={(e) => tap(e.clientX, e.clientY)} />
           {line && line.priced.length > 1 && (
@@ -620,7 +632,7 @@ export function PhoneChart({
             <div className="text-[12.5px] text-ink-secondary">
               #{chosen.rank}
               {chosen.dot.effort !== "all" && ` · ${t("modelIndex.chart.effort", { effort: chosen.dot.effort })}`}
-              {` · ${t("modelIndex.chart.perTask", { cost: formatCost(chosen.dot.cost!) })}`}
+              {` · ${t("modelIndex.chart.perUnit", { cost: formatCost(chosen.dot.cost!), unit })}`}
             </div>
           </div>
           <div className="text-right">

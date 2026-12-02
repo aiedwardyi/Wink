@@ -206,6 +206,7 @@ export class KeepGoing {
   /** Only a user-typed turn may approve; any turn may delay or turn off. */
   fromTool(botId: string, threadId: string, on: boolean, packet: TaskResumePacket | null, startAfter?: unknown): { ok: true } | { error: string } {
     if (!on) this.disable(botId);
+    else if (this.deps.botThreadId(botId) !== threadId) return { error: "Agentic Mode runs only in this bot's own chat, not in a group or another task. Tell the user to turn it on there." };
     else if (startAfter !== undefined) {
       const parsed = startAfterSchema.safeParse(startAfter);
       if (!parsed.success) return { error: "start_after must be RFC3339 with an offset" };

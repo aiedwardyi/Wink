@@ -13,7 +13,7 @@ import {
   DRAWER_HEADER_LEFT,
   DRAWER_HEADER_RIGHT,
 } from "@/lib/drawer-button";
-import { paneRoom } from "@/lib/pane-width";
+import { PANE_FLOOR, PANE_MIN, paneRoom } from "@/lib/pane-width";
 import { PHONE_HEADER_MENU_GAP, PHONE_MENU_BUTTON_PX } from "@/lib/phone-header";
 import { closeShow } from "@/lib/show-pane";
 import { CHAT_MIN_WIDTH } from "@/lib/sidebar-preferences";
@@ -148,24 +148,24 @@ describe("phone drawer menu button", () => {
 describe("settings section shortcuts", () => {
   it("opens Themes and Usage with Alt+T and Alt+U by physical key", () => {
     expect(app).toContain("e.altKey && !mod && !e.shiftKey");
-    expect(app).toContain('e.code === "KeyT"');
-    expect(app).toContain('e.code === "KeyU"');
+    expect(app).toContain('e.code === shortcutCode("themes")');
+    expect(app).toContain('e.code === shortcutCode("usage")');
     expect(app).toContain('section: "themes"');
     expect(app).toContain('section: "usage"');
     expect(app).toContain("toggleAppSettings");
   });
 
   it("opens Model index with Alt+I only", () => {
-    expect(app).toContain('e.altKey && !mod && !e.shiftKey && e.code === "KeyI"');
+    expect(app).toContain('e.altKey && !mod && !e.shiftKey && e.code === shortcutCode("modelsIndex")');
     expect(app).not.toContain('e.code === "KeyM"');
     expect(app).toContain('section: "models-index"');
-    const block = app.slice(app.indexOf('e.code === "KeyI"'), app.indexOf('section: "models-index"'));
+    const block = app.slice(app.indexOf('e.code === shortcutCode("modelsIndex")'), app.indexOf('section: "models-index"'));
     expect(block).toContain("e.stopPropagation()");
   });
 
   it("does not bind those jumps to Ctrl/Cmd", () => {
     const handler = app.slice(app.indexOf("const onKey = (e: KeyboardEvent)"), app.indexOf("window.addEventListener(\"keydown\", onKey)"));
-    expect(handler).toMatch(/e\.code === "KeyT"/);
+    expect(handler).toMatch(/e\.code === shortcutCode\("themes"\)/);
     expect(handler).toMatch(/e\.altKey && !mod/);
     expect(handler).not.toMatch(/mod && e\.key === "t"/);
   });
@@ -231,14 +231,14 @@ describe("worker list shortcut", () => {
     }
   });
 
-  it.each([false, true])("opens the list to its terminal row at 0 workers with phone=%s", async (phone) => {
+  it.each([false, true])("opens the list at 0 workers, with no terminal row, phone=%s", async (phone) => {
     const { host, press, unmount } = await mount(false, phone, false);
     try {
       expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("0 working, 0 waiting, 0 failed, 0 done. Show workers");
       expect((await press()).defaultPrevented).toBe(true);
       const list = await paneList();
       expect(list.querySelectorAll("li")).toHaveLength(0);
-      expect(list.lastElementChild?.hasAttribute("data-worker-terminal")).toBe(true);
+      expect(list.querySelector("[data-worker-terminal]")).toBeNull();
     } finally {
       await unmount();
     }
@@ -336,7 +336,7 @@ describe("worker list shortcut", () => {
     for (const box of [983, 1636]) expect([dock(pane, box, 4000), paneRoom(box)]).toEqual([box - CHAT_MIN_WIDTH, box - CHAT_MIN_WIDTH]);
   });
 
-  it("opens the Terminal tab in a 1046 px window as wide as the docked terminal was, never below it, and leaves the chat its minimum", async () => {
+  it("keeps the pane's dragged width when the Terminal tab opens, down to the 500 px floor, on every tab", async () => {
     const { press, unmount } = await mount();
     try {
       await press({ code: "Backquote", key: "`", ctrlKey: true, altKey: false });
@@ -344,10 +344,19 @@ describe("worker list shortcut", () => {
     } finally {
       await unmount();
     }
-    // 1046 px window: the chat column and pane share a 983 px box; the docked terminal opened at 511 and floored there
-    const terminal = rule("components/VerifyWatch.css", ".verify-watch[data-wide]:has(> [data-pane-terminal])");
-    expect(terminal).not.toBe("");
-    expect([dock(terminal, 983), dock(terminal, 983, 422), dock(terminal, 983, 4000)]).toEqual([511, 511, 983 - CHAT_MIN_WIDTH]);
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "components/VerifyWatch.css"), "utf8");
+    const docks = [...css.matchAll(/\.verify-watch\[data-wide\][^{]*\{ --dock: (clamp\(.*?\));/g)].map(([, expr]) => expr);
+    expect(docks.length).toBeGreaterThan(0);
+    for (const expr of docks) {
+      expect([dock(expr, 983, PANE_MIN), dock(expr, 983), dock(expr, 1636, 700), dock(expr, 983, 4000)]).toEqual([PANE_FLOOR, PANE_FLOOR, 700, 983 - CHAT_MIN_WIDTH]);
+      // A dock too narrow for the floor plus the chat's minimum keeps the chat's minimum, never overlapping it
+      expect([dock(expr, 800, PANE_MIN), dock(expr, 900, PANE_MIN)]).toEqual([PANE_MIN, 900 - CHAT_MIN_WIDTH]);
+    }
+  });
+
+  it("keeps the narrowest side pane wide enough for 58 terminal columns, where PowerShell ls still prints file names", () => {
+    // Measured in the Terminal tab at 13 px: columns = floor((pane px - 59) / 7.6)
+    expect(Math.floor((PANE_FLOOR - 59) / 7.6)).toBeGreaterThanOrEqual(58);
   });
 
   it("opens the phone's terminal with Ctrl+` after the window narrows with it closed", async () => {
@@ -477,7 +486,7 @@ describe("theme cycle shortcut", () => {
   });
 
   it("binds Alt+Shift+T to cycling the skin and ignores repeat or IME composition", () => {
-    expect(handler()).toContain('e.altKey && !mod && e.shiftKey && e.code === "KeyT"');
+    expect(handler()).toContain('e.altKey && !mod && e.shiftKey && e.code === shortcutCode("themeCycle")');
     expect(handler()).toContain("if (e.repeat || e.isComposing) return;");
     expect(handler()).toContain("nextSkin(current)");
     expect(handler()).toContain('applySkin(next, "hotkey")');
@@ -512,8 +521,7 @@ describe("bot number shortcuts", () => {
 
   it("jumps to the Nth visible bot with Ctrl+1..Ctrl+9 in sidebar display order", () => {
     expect(handler()).toContain('e.altKey && !mod && !e.shiftKey');
-    expect(handler()).toContain('data-sidebar-row-kind');
-    expect(handler()).toContain('data-sidebar-row-id');
+    expect(handler()).toContain("sidebarBotIds()[n - 1]");
     expect(handler()).toContain('type: "select"');
     expect(handler()).toContain("Digit1");
     expect(handler()).toContain("Digit9");
@@ -749,7 +757,7 @@ describe("terminal pane shortcuts", () => {
     app.slice(app.indexOf("const onKey = (e: KeyboardEvent)"), app.indexOf("window.addEventListener(\"keydown\", onKey)"));
 
   it("routes Alt+digit to a worker roster lookup before bot selection", () => {
-    const pane = handler().slice(handler().indexOf("if (n !== null && e.altKey)"), handler().indexOf('data-sidebar-row-kind'));
+    const pane = handler().slice(handler().indexOf("if (n !== null && e.altKey)"), handler().indexOf("sidebarBotIds()"));
     expect(pane).toContain("e.preventDefault()");
     expect(pane).toContain("e.stopPropagation()");
     expect(pane).toContain("workerPaneOrder(snapshot?.panes ?? [], workerRuns(visibleMessages(bot)))[n - 1]");

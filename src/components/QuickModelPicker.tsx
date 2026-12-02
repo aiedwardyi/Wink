@@ -24,6 +24,7 @@ import {
 import { EngineSetup, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { PickerStyleButton } from "./PickerStyleStrip";
+import { shortcutCode } from "@/lib/shortcuts";
 import "./QuickModelPicker.css";
 
 export type EffortFlowTier = "none" | "xhigh" | "max";
@@ -434,13 +435,13 @@ export function QuickModelPicker({
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (closing) return;
     if (event.nativeEvent.isComposing) return;
-    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyT") {
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("pickerStyle")) {
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) onToggleStyle();
       return;
     }
-    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyM") {
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("model")) {
       event.preventDefault();
       event.stopPropagation();
       return onClose("trigger");
@@ -744,6 +745,7 @@ export function QuickModelPicker({
         ) : (
           <div className="quick-fixed-effort">{t("model.quick.fixedEffort")}</div>
         )}
+        <div data-quick-saves className="quick-fixed-effort">{t("model.quick.saves")}</div>
       </div>
       </div>
     </div>

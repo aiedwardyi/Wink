@@ -12,11 +12,14 @@ import { useBackLayer } from "@/lib/use-back-layer";
 import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
 import type { Message } from "@/state/store";
+import type { PaneNote } from "../../shared/pane-note";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
+import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
 import { MENU_CLASS } from "./MessageMenu";
 import { trackScreen } from "@/lib/usage-stats";
+import { shortcutLabel } from "@/lib/shortcuts";
 
 // `ink` is the number on a count badge filled with `dot`. "" only where a .bg-x rule in styles.css already sets the color (it beats a text-x utility): bg-accent and bg-danger.
 export const WORKER_STATUS = {
@@ -102,6 +105,26 @@ function WorkerLine({ run, state, nickFirst = false }: ShownRun & { nickFirst?: 
   );
 }
 
+/** A pane note's words. A report with a plain sentence leads with it and folds the rest under Details. */
+export function NoteReport({ note, settled = false }: { note: PaneNote; settled?: boolean }) {
+  const { t } = useI18n();
+  const text = lateReportText(noteText(note, t, settled), t);
+  if (note.plain) {
+    return (
+      <>
+        <div className="text-ink">{note.plain}</div>
+        <ErrorDetails raw={text} />
+      </>
+    );
+  }
+  return (
+    <>
+      {note.status && <div className="font-medium text-ink">{t(NOTE_STATUS_KEY[note.status])}</div>}
+      {text}
+    </>
+  );
+}
+
 /** A worker run's one transcript row; its notes fold in and open on tap. */
 export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded, onToggle }: ShownRun & { live: boolean | null; onOpenTerminalPane?: (sessionId: string) => void; open?: boolean; onToggle?: () => void }) {
   const { t } = useI18n();
@@ -134,10 +157,9 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
           ) : (
             <div>{t(where, { folder: run.folder })}</div>
           ))}
-          {run.notes.map(({ id, note }) => (
+          {run.notes.map(({ id, note }, index) => (
             <div key={id} className="whitespace-pre-wrap break-words">
-              {note.status && <div className="font-medium text-ink">{t(NOTE_STATUS_KEY[note.status])}</div>}
-              {lateReportText(noteText(note, t), t)}
+              <NoteReport note={note} settled={state === "ended" || run.notes.slice(index + 1).some((later) => later.note.status)} />
             </div>
           ))}
         </div>
@@ -179,7 +201,8 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
           <li key={shown.run.id}>
             <button
               type="button"
-              title={hotkey ? `${shown.run.nick} (Alt+${hotkey})` : undefined}
+              title={hotkey ? shown.run.nick : undefined}
+              data-tip-key={hotkey ? shortcutLabel("workerPane", hotkey) : undefined}
               onClick={() => {
                 onOpenTerminalPane(sessionId);
                 onClose();
@@ -202,7 +225,8 @@ function TerminalEntry({ onOpenTerminal, onClose, inset, hotkey }: { onOpenTermi
     <button
       type="button"
       data-worker-terminal=""
-      title={hotkey ? `${t("terminal.open")} (Alt+${hotkey})` : undefined}
+      title={hotkey ? t("terminal.open") : undefined}
+      data-tip-key={hotkey ? shortcutLabel("workerPane", hotkey) : undefined}
       onClick={() => {
         onOpenTerminal();
         onClose();
@@ -356,7 +380,6 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
       {listed.length > 0
         ? <WorkerEntries inset nickFirst runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
         : source && <p className="px-3 py-4 text-[13px] text-ink-secondary">{t("terminal.workersEmpty", { name: source.name })}</p>}
-      {source?.onOpenTerminal && <TerminalEntry inset onOpenTerminal={source.onOpenTerminal} onClose={onClose} />}
     </div>
   );
 }
@@ -467,6 +490,7 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
         aria-haspopup="dialog"
         aria-label={t("workers.stripAria", counts)}
         title={t("workers.tooltip")}
+        data-tip-key={shortcutLabel("workers")}
         className={cn("relative flex shrink-0 items-center whitespace-nowrap", className)}
       >
         <span data-worker-chip-desktop className={cn("hidden items-center gap-1.5 rounded-md px-1.5 py-1 md:flex @max-4xl/chathead:!hidden", !className && "hover:bg-raised")}>

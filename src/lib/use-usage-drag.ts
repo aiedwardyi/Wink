@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, type KeyboardEvent, type PointerEvent }
 import { flushSync } from "react-dom";
 import { reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "./phone-swipe";
 import { LIFT_SCALE, LONG_PRESS_SLOP, soften, travel, useTouchDrag, type Travel } from "./use-touch-drag";
-import { saveUsageOrder, useUsageOrders } from "./usage-order";
+import { retryUsageOrder, saveUsageOrder, useUsageOrderFailed, useUsageOrders } from "./usage-order";
 
 const ROW = "[data-account-row]";
 const SECTION = "[data-usage-engine]";
@@ -33,6 +33,8 @@ function scrollParent(node: HTMLElement | null) {
 
 export function useUsageDrag(engines: { base: string; accounts: { id: string }[] }[]) {
   const orders = useUsageOrders();
+  const failedKey = useUsageOrderFailed();
+  const failed = failedKey !== null && (failedKey === "engines" || engines.some((engine) => engine.base === failedKey));
   const latest = useRef(orders);
   latest.current = orders;
   const active = useRef<Drag | null>(null);
@@ -224,5 +226,5 @@ export function useUsageDrag(engines: { base: string; accounts: { id: string }[]
     focus(drag);
   };
   useEffect(() => () => { unbind.current(); cancel(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return { orders, ref, onPointerDown, onKeyDown };
+  return { orders, failed, retry: retryUsageOrder, ref, onPointerDown, onKeyDown };
 }

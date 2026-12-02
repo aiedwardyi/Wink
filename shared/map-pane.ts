@@ -3,6 +3,7 @@ export interface MapFile {
   added: number;
   removed: number;
   binary?: boolean;
+  deleted?: boolean;
   ranges?: [number, number][];
 }
 
@@ -21,6 +22,7 @@ export interface MapWorker {
 export interface MapSnapshot {
   workers: MapWorker[];
   error?: boolean;
+  folder?: string;
 }
 
 export interface MapDiffLine {
@@ -39,4 +41,5 @@ export interface MapDiff {
 export interface MapRepo {
   name: string;
   paths: string[];
+  partial?: boolean;
 }

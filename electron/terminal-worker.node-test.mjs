@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createTerminalHost } from "./terminal-host.mjs";
-import { mailboxGrant } from "./terminal-mailbox.mjs";
+import { mailboxGrant, paneWebGrant } from "./terminal-mailbox.mjs";
 import { codexSessionArgs } from "./worker-session.mjs";
 
 const workers = await import("./terminal-worker.mjs").catch(() => null);
@@ -208,10 +208,10 @@ test("managed command serialization preserves prompt text and expands only pane 
 for (const platform of ["win32", "linux"]) {
   test(`managed ${platform} commands defer secret placeholders to the pane shell`, () => {
     const environment = { ORBIT_MSG_AUTH: mailboxGrant("test-token", "pane", "bot", "bot"), ORBIT_MSG_TOKEN: mailboxGrant("test-token", "legacy", "bot", "bot"),
-      ORBIT_PANE: "pane", ORBIT_BOT: "bot", ORBIT_TEACHER: "teacher", ORBIT_URL: "http://127.0.0.1:9" };
+      ORBIT_WEB_AUTH: paneWebGrant("test-token", "pane", "bot", "bot"), ORBIT_PANE: "pane", ORBIT_BOT: "bot", ORBIT_TEACHER: "teacher", ORBIT_URL: "http://127.0.0.1:9" };
     const args = Object.keys(environment).map((name) => `${name}=\u0000${name}\u0000`);
     const command = workers.managedWorkerCommand({ executable: "codex", args }, environment, platform);
-    for (const name of ["ORBIT_MSG_AUTH", "ORBIT_MSG_TOKEN"]) {
+    for (const name of ["ORBIT_MSG_AUTH", "ORBIT_MSG_TOKEN", "ORBIT_WEB_AUTH"]) {
       assert.ok(!command.includes(environment[name]));
       assert.ok(command.includes(platform === "win32" ? `$env:${name}` : `"$${name}"`));
     }

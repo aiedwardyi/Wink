@@ -3,11 +3,12 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
-import { parsePaneNote } from "../shared/pane-note.ts";
+import { BUILT_REMINDER, parsePaneNote } from "../shared/pane-note.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
 export const MAILBOX_GRANT_PREFIX = "orbit-mailbox-v1";
+export const PANE_WEB_GRANT_PREFIX = "orbit-web-v1";
 export const MAILBOX_SECRET_FILE = "mailbox-secret";
 export const MAILBOX_STALE_GRANT = "stale grant: Wink's mailbox key changed, restart this pane";
 const MAILBOX_SECRET_RE = /^[a-f0-9]{64}$/;
@@ -73,24 +74,29 @@ export function mailboxKeyId(secret: string): string {
   return createHash("sha256").update(`${MAILBOX_GRANT_PREFIX}:key:${secret}`).digest("hex").slice(0, 8);
 }
 
-export function mailboxGrant(token: string, pane: string, bot: string, teacher: string): string {
-  return `${mailboxKeyId(token)}.${createHmac("sha256", token).update(`${MAILBOX_GRANT_PREFIX}:${pane}:${bot}:${teacher}`).digest("base64url")}`;
-}
+type PaneGrant = (token: string, pane: string, bot: string, teacher: string) => string;
 
-export function mailboxGrantMatches(header: string | string[] | undefined, token: string, pane: string, bot: string, teacher: string): boolean {
+const paneGrant = (prefix: string): PaneGrant => (token, pane, bot, teacher) =>
+  `${mailboxKeyId(token)}.${createHmac("sha256", token).update(`${prefix}:${pane}:${bot}:${teacher}`).digest("base64url")}`;
+
+export const mailboxGrant = paneGrant(MAILBOX_GRANT_PREFIX);
+/** orbit-web's grant: same key and scope as the mailbox's, never valid there. */
+export const paneWebGrant = paneGrant(PANE_WEB_GRANT_PREFIX);
+
+export function mailboxGrantMatches(header: string | string[] | undefined, token: string, pane: string, bot: string, teacher: string, grant: PaneGrant = mailboxGrant): boolean {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- HTTP authorization is untyped request input.
   if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
   const got = Buffer.from(header.slice(7));
-  const expected = Buffer.from(mailboxGrant(token, pane, bot, teacher));
+  const expected = Buffer.from(grant(token, pane, bot, teacher));
   return got.length === expected.length && timingSafeEqual(got, expected);
 }
 
 /** Scope rides in headers so the grant is checked before any body byte is read. */
-export function mailboxScope(headers: IncomingHttpHeaders, token: string) {
+export function mailboxScope(headers: IncomingHttpHeaders, token: string, grant: PaneGrant = mailboxGrant) {
   const scope = mailboxScopeSchema.safeParse({ pane: headers["x-orbit-pane"], bot: headers["x-orbit-bot"], teacher: headers["x-orbit-teacher"] });
   if (!scope.success) return { ok: false, error: "unauthorized" } as const;
   const { pane, bot, teacher } = scope.data;
-  if (mailboxGrantMatches(headers.authorization, token, pane, bot, teacher)) return { ok: true, ...scope.data } as const;
+  if (mailboxGrantMatches(headers.authorization, token, pane, bot, teacher, grant)) return { ok: true, ...scope.data } as const;
   const keyId = /^Bearer ([a-f0-9]{8})\./.exec(String(headers.authorization))?.[1];
   return { ok: false, error: keyId && keyId !== mailboxKeyId(token) ? MAILBOX_STALE_GRANT : "unauthorized" } as const;
 }
@@ -138,8 +144,7 @@ export function mailboxRecipient<T extends { id: string }>(bots: readonly T[], s
   return bots.find((bot) => bot.id === scope.bot);
 }
 
-/** Deliverables that are not PRs (pages, sites, docs) never get a built.md line on merge. */
-export const BUILT_REMINDER = "Add or edit its built.md line now (PR or not).";
+export { BUILT_REMINDER };
 
 export function splitReportPath(text: string): { text: string; path: string } {
   const match = /\n\[truncated\]\nFull report: ([A-Za-z]:[\\/][^\n]+)$/.exec(text);

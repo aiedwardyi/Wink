@@ -6,9 +6,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import type { Message } from "@/state/store";
+import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
 import { SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
 
 import { DockCard, useDockFold } from "./DockCard";
+import { foldQuestion, PendingQuestionPanel } from "./PendingQuestion";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -23,6 +26,31 @@ function Folding({ start }: { start: boolean }) {
 }
 const renderFold = (start = false, id?: string) => act(async () => root.render(createElement(DockCard, { open: true, id, children: createElement(Folding, { start }) })));
 const folded = () => host.querySelector("[data-folded]")!.getAttribute("data-folded");
+const ask = (id: string): Message => ({ id, at: 1, role: "bot", kind: "options", card: { title: "Question", subtitle: "Ship to prod or staging?", options: ["Prod", "Staging"], askUser: true, staysOpen: true } });
+const renderQuestion = (id: string) => act(async () => root.render(createElement(DockCard, { open: true, id, children: createElement(PendingQuestionPanel, { message: ask(id), askerName: "Ada", count: 1, onPick: vi.fn(), onDismiss: vi.fn() }) })));
+const motionCss = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../motion.css"), "utf8");
+const token = (name: string): string => {
+  const value = motionCss.match(new RegExp(`--${name}: ([^;]+);`))![1]!;
+  const alias = value.match(/^var\(--(.+)\)$/);
+  return alias ? token(alias[1]!) : value;
+};
+// a CSS clock: the share of its way a motion of `ms` on `easing` has gone at t ms
+const clock = (ms: number, easing: string) => {
+  const [x1 = 0, y1 = 0, x2 = 1, y2 = 1] = easing.match(/[\d.]+/g)!.map(Number);
+  const curve = (a: number, b: number, s: number) => 3 * a * s * (1 - s) ** 2 + 3 * b * s * s * (1 - s) + s ** 3;
+  return (t: number) => {
+    if (t >= ms) return 1;
+    let [lo, hi] = [0, 1];
+    for (let i = 0; i < 40; i++) [lo, hi] = curve(x1, x2, (lo + hi) / 2) < t / ms ? [(lo + hi) / 2, hi] : [lo, (lo + hi) / 2];
+    return curve(y1, y2, (lo + hi) / 2);
+  };
+};
+// the clock motion.css runs a fold on
+const foldClock = (fold: Element) => {
+  const soft = fold.hasAttribute("data-fold-soft");
+  const ms = Number.parseFloat(token(soft ? "motion-large" : fold.getAttribute("data-fold") === "opening" ? "motion-moderate" : "motion-fast"));
+  return clock(ms, token(soft ? "ease-soft" : "ease-standard"));
+};
 const dock = () => host.querySelector<HTMLElement>("[data-dock-card]");
 const touch = (target: Element, type: string, y: number, at: number) => {
   const event = new Event(type, { bubbles: true, cancelable: true });
@@ -105,13 +133,13 @@ it("rides the finger over the message box, out of the tray's clip, while it is d
   expect(motion).toMatch(/\[data-dock-card\]\[data-sheet-moving\] \{\s*position: relative;\s*z-index: 1;/);
 });
 
-it("folds on a swipe down and springs home from where the finger let go, still open", async () => {
+it("folds on a swipe down and lands from where the finger let go on the large fold clock, still open", async () => {
   screen(true);
   await renderFold();
   await pull(dock()!, 200);
   expect(folded()).toBe("true");
   expect(dock()!.hasAttribute("data-closing")).toBe(false);
-  expect(dock()!.style.transition).toBe(`translate ${SWIPE_MOTION_MS}ms ${SWIPE_SPRING}`);
+  expect(dock()!.style.transition).toBe(`translate ${MOTION_LARGE_MS}ms ${EASE_STANDARD}`);
   expect(dock()!.style.translate).toBe("0 0");
   await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
   expect(dock()!.style.translate).toBe("");
@@ -255,4 +283,79 @@ it("never swipes on desktop", async () => {
   await pull(dock()!, 200);
   expect(folded()).toBe("false");
   expect(dock()!.style.translate).toBe("");
+});
+
+// the dock rests on the message box: its top edge is the folds' height (card 250px, row 55px) above it plus the landing's offset
+it.each([["card", 110], ["card", 200], ["row", -110]] as const)("lands a question %s let go %ipx along on one clock, never moving back toward where it started", async (start, dy) => {
+  screen(true);
+  const id = `land-${start}-${dy}`;
+  await renderQuestion(id);
+  if (start === "row") await act(async () => foldQuestion(id));
+  await vi.waitFor(() => expect(dock()!.querySelectorAll("[data-fold]")).toHaveLength(1));
+  await pull(dock()!, dy);
+  const folds = [...dock()!.querySelectorAll("[data-fold]")];
+  expect(folds.map((fold) => fold.getAttribute("data-fold")).sort()).toEqual(["closing", "opening"]);
+  const [, ms, easing] = dock()!.style.transition.match(/^translate (\d+)ms (.+)$/)!;
+  const land = clock(Number(ms), easing!);
+  const top = (t: number) => dy * (1 - land(t)) - folds.reduce((sum, fold) => {
+    const shown = foldClock(fold)(t);
+    return sum + (fold.querySelector("[data-question-row]") ? 55 : 250) * (fold.getAttribute("data-fold") === "opening" ? shown : 1 - shown);
+  }, 0);
+  const path = Array.from({ length: 400 }, (_, t) => top(t));
+  const way = Math.sign(path.at(-1)! - path[0]!);
+  const back = path.reduce((sum, y, t) => sum + (t && Math.sign(y - path[t - 1]!) === -way ? Math.abs(y - path[t - 1]!) : 0), 0);
+  expect(back).toBeLessThan(0.5);
+});
+
+it("squeezes a question a swipe opened into the room the composer has once it is at rest, though its fold landed while it moved", async () => {
+  screen(true);
+  // the tray is 200px short of the room the card's choices ask for
+  const tray = document.createElement("div");
+  tray.setAttribute("data-composer-tray", "");
+  document.body.append(tray);
+  tray.append(host);
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this === tray ? 600 : 0; });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this === tray ? 400 : 0; });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[role=region]") ? 300 : 0; });
+  await renderQuestion("refit");
+  await act(async () => foldQuestion("refit"));
+  await vi.waitFor(() => expect(dock()!.querySelectorAll("[data-fold]")).toHaveLength(1));
+  await pull(dock()!, -110);
+  const region = dock()!.querySelector<HTMLElement>("[role=region]")!;
+  await act(async () => { region.closest("[data-fold]")!.dispatchEvent(new AnimationEvent("animationend", { animationName: "fold-open" })); });
+  expect(dock()!.hasAttribute("data-sheet-moving")).toBe(true);
+  await vi.waitFor(() => expect(dock()!.hasAttribute("data-sheet-moving")).toBe(false));
+  expect(region.style.maxHeight).toBe("106px");
+  tray.remove();
+});
+
+it("opens a question a swipe brings up already squeezed into the room the composer's column gives, so its landing has nothing to pull back", async () => {
+  screen(true);
+  // the column caps at 400px and keeps 88px for the send row, so the tray has 312px; 100px of it is other notices
+  const column = document.createElement("div");
+  column.style.maxHeight = "400px";
+  const tray = document.createElement("div");
+  tray.setAttribute("data-composer-tray", "");
+  column.append(tray);
+  document.body.append(column);
+  tray.append(host);
+  const folds = () => [...dock()!.querySelectorAll<HTMLElement>("[data-fold]")];
+  const foldHeight = (fold: Element) => fold.querySelector("[data-question-row]") ? 55 : fold.getAttribute("data-fold") === "opening" ? 0 : 300;
+  const content = () => 100 + (dock() ? folds().reduce((sum, fold) => sum + foldHeight(fold), 0) : 0);
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this === tray ? content() : 0; });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this === tray ? Math.min(content(), 312) : 0; });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (this === tray) return Math.min(content(), 312);
+    if (this === column) return Math.min(content(), 312) + 88;
+    return this.matches("[data-fold]") ? foldHeight(this) : this.matches("[role=region]") ? 300 : 0;
+  });
+  await renderQuestion("squeezed-open");
+  await act(async () => foldQuestion("squeezed-open"));
+  await vi.waitFor(() => expect(folds()).toHaveLength(1));
+  await pull(dock()!, -110);
+  expect(dock()!.hasAttribute("data-sheet-moving")).toBe(true);
+  expect(folds().map((fold) => fold.getAttribute("data-fold")).sort()).toEqual(["closing", "opening"]);
+  // 300px of card in 212px of room, measured as it lands, not once it is at rest
+  expect(dock()!.querySelector<HTMLElement>("[role=region]")!.style.maxHeight).toBe("212px");
+  column.remove();
 });

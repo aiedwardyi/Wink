@@ -93,7 +93,7 @@ import {
   withoutManagedCompanionTunnelAccess,
 } from "./managed-companion-tunnel.mjs";
 import { createSecureCredentialState } from "./secure-credential-state.mjs";
-import { isKnownSkin, readPersistedSkin, skinChrome, skinThemeSource, writePersistedSkin } from "./skin-overlay.cjs";
+import { isKnownSkin, savedOrSystemSkin, skinChrome, skinThemeSource, writePersistedSkin } from "./skin-overlay.cjs";
 import { setModelPickerBackground } from "./picker-background.mjs";
 import {
   readPreference as readLocalePreference,
@@ -150,6 +150,11 @@ let pendingNotificationTarget = parseNotificationTargetFromCommandLine(process.a
 // Queued before any second-instance, so a later jump list click wins.
 const launchUpdateChannel = channelFromCommandLine(process.argv);
 if (launchUpdateChannel) void switchUpdateChannel(launchUpdateChannel);
+
+// The saved skin, or on a first run the one that follows the system setting.
+function startSkin() {
+  return savedOrSystemSkin(app.getPath("userData"), nativeTheme.shouldUseDarkColors);
+}
 
 function deliverNotificationTarget(win, target = pendingNotificationTarget) {
   if (!target || !win || win.isDestroyed()) return;
@@ -1165,7 +1170,7 @@ function buildErrorPage({ allPortsOccupied, keptStopping }) {
     : allPortsOccupied
       ? nativeText("packaged.bootPorts")
       : nativeText("packaged.bootTimeout");
-  const chrome = skinChrome(readPersistedSkin(app.getPath("userData")));
+  const chrome = skinChrome(startSkin());
   const caption = process.platform === "win32" ? WINDOWS_CAPTION_HEIGHT : 0;
   const drag = caption
     ? `<div style="position:fixed;top:0;left:0;right:0;height:${caption}px;-webkit-app-region:drag;background:${chrome.color}"></div>`
@@ -1269,7 +1274,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
   openOrFocus(deviceWindows, url.origin, () => {
     const title = deviceWindowTitle(rawName, url.hostname);
     const name = typeof rawName === "string" && rawName.trim() ? rawName.trim().slice(0, 64) : url.hostname;
-    const chrome = skinChrome(readPersistedSkin(app.getPath("userData")));
+    const chrome = skinChrome(startSkin());
     const win = new BrowserWindow({
       ...desktopViewerWindowOptions(),
       backgroundColor: chrome.color,
@@ -1489,7 +1494,7 @@ const closeGuard = createCloseGuard({
 });
 
 function createWindow() {
-  const persistedSkin = readPersistedSkin(app.getPath("userData"));
+  const persistedSkin = startSkin();
   nativeTheme.themeSource = skinThemeSource(persistedSkin);
   const chrome = skinChrome(persistedSkin);
   const primary = screen.getPrimaryDisplay();
@@ -1604,7 +1609,7 @@ function createWindow() {
 }
 
 function connectingPageHref(backgroundColor, key = "packaged.connecting") {
-  const persistedSkin = readPersistedSkin(app.getPath("userData"));
+  const persistedSkin = startSkin();
   const chrome = skinChrome(persistedSkin);
   return buildConnectingPage({
     locale: uiLocale(),
@@ -1619,7 +1624,7 @@ function connectingPageHref(backgroundColor, key = "packaged.connecting") {
 function packagedWindowHref(backgroundColor) {
   if (packagedBootPhase === BOOT_READY) return `http://127.0.0.1:${SERVER_PORT}`;
   if (packagedBootPhase === BOOT_FAILED) return buildErrorPage({ allPortsOccupied: serverStartConflictOnly, keptStopping: serverKeptStopping });
-  const persistedSkin = readPersistedSkin(app.getPath("userData"));
+  const persistedSkin = startSkin();
   return connectingPageHref(backgroundColor ?? skinChrome(persistedSkin).color);
 }
 
@@ -1839,8 +1844,8 @@ ipcMain.handle("desktop:export-diagnostics", async (event) => {
 // safe document and media types in their default app; anything that could
 // run is only revealed in its folder. The path is renderer-controlled, so
 // open-file.mjs resolves and checks it first.
-ipcMain.handle("desktop:open-file", async (_event, rawPath, rawBase) => {
-  await openLocalFile(rawPath, { base: rawBase, shell });
+ipcMain.handle("desktop:open-file", async (_event, rawPath, rawBase, copy) => {
+  await openLocalFile(rawPath, { base: rawBase, shell, copy });
 });
 
 // A chat link whose file is on another of the user's PCs, read with that PC's sign-in.
@@ -1887,9 +1892,9 @@ registerMediaImageIpc(ipcMain, {
   }),
 });
 
-ipcMain.handle("desktop:save-file", async (event, rawPath) => {
+ipcMain.handle("desktop:save-file", async (event, rawPath, copy) => {
   const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
-  await saveLocalFile(rawPath, { dialog, downloads: app.getPath("downloads"), window })
+  await saveLocalFile(rawPath, { dialog, downloads: app.getPath("downloads"), window, copy })
     .catch((error) => dialog.showErrorBox(nativeText("native.saveCopyFailed"), error?.message ?? String(error)));
 });
 

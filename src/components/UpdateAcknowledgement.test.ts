@@ -87,7 +87,7 @@ describe("manual update check acknowledgement", () => {
     await act(async () => {
       root.render(createElement(I18nProvider, null, createElement(UpdatesRow)));
     });
-    expect(host.textContent).toContain("Up to date.");
+    expect(host.textContent).toContain("Not checked yet.");
     await clickAndSettle(host);
     expect(host.textContent).toContain("You're up to date");
   });

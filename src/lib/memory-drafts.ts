@@ -24,7 +24,9 @@ export interface MemoryView {
 }
 
 const draftSchema = z.object({ text: z.string(), base: z.string().optional() });
-const latestSchema = z.object({ text: z.string(), revision: z.string() });
+const latestSchema = z.object({ text: z.string(), revision: z.string().min(1) });
+const savedSchema = z.object({ revision: z.string().min(1), truncated: z.boolean() });
+const readSchema = z.object({ text: z.string(), revision: z.string().min(1), truncated: z.boolean() });
 type Draft = z.infer<typeof draftSchema>;
 
 interface Slot {
@@ -32,6 +34,7 @@ interface Slot {
   draft: Draft | null;
   sending: boolean;
   saves: number;
+  edits: number;
   // a refused save waits for Load latest or Keep mine
   held: boolean;
   pause: ReturnType<typeof setTimeout> | null;
@@ -53,7 +56,7 @@ function readStored(botId: string): Draft | null {
 function slot(botId: string): Slot {
   let found = slots.get(botId);
   if (!found) {
-    found = { draft: readStored(botId), sending: false, saves: 0, held: false, pause: null, view: null };
+    found = { draft: readStored(botId), sending: false, saves: 0, edits: 0, held: false, pause: null, view: null };
     slots.set(botId, found);
   }
   return found;
@@ -76,6 +79,11 @@ export function memoryDraft(botId: string): string | null {
 /** Counts saves started, so a read sent before one can be told apart. */
 export function memorySaves(botId: string): number {
   return slot(botId).saves;
+}
+
+/** Counts draft changes, so an in-flight Load Latest never drops newer edits. */
+export function memoryEdits(botId: string): number {
+  return slot(botId).edits;
 }
 
 export function watchMemory(botId: string, view: MemoryView | null): void {
@@ -101,6 +109,7 @@ export function openMemory(botId: string, latest: MemoryLatest): { text: string;
 
 export function editMemory(botId: string, text: string): void {
   const s = slot(botId);
+  s.edits++;
   setDraft(botId, { text, base: s.draft ? s.draft.base : s.revision });
   if (s.held) return;
   if (s.pause !== null) clearTimeout(s.pause);
@@ -110,18 +119,44 @@ export function editMemory(botId: string, text: string): void {
 /** Keep mine: the draft goes over the newer file. */
 export function keepMemory(botId: string, latest: MemoryLatest): void {
   const s = slot(botId);
+  s.edits++;
   s.held = false;
   s.revision = latest.revision;
   if (s.draft) setDraft(botId, { text: s.draft.text, base: latest.revision });
   void flushMemory(botId);
 }
 
-/** Load latest: the draft is dropped. */
-export function dropMemory(botId: string, latest: MemoryLatest): void {
+/** Load latest: the draft is dropped unless a newer edit arrived first. */
+export function dropMemory(botId: string, latest: MemoryLatest, expectedEdits?: number): boolean {
   const s = slot(botId);
+  if (expectedEdits !== undefined && s.edits !== expectedEdits) return false;
+  s.edits++;
   s.held = false;
   s.revision = latest.revision;
   setDraft(botId, null);
+  return true;
+}
+
+function applySaved(botId: string, s: Slot, sent: Draft, revision: string, truncated: boolean): void {
+  s.revision = revision;
+  keepSaved(botId, sent.text, truncated);
+  if (s.draft?.text === sent.text) {
+    // another tab may have stored its own draft since
+    if (readStored(botId)?.text === sent.text) setDraft(botId, null);
+    else s.draft = null;
+  } else if (s.draft) setDraft(botId, { text: s.draft.text, base: revision });
+  s.view?.saved(truncated, s.draft !== null);
+}
+
+async function readLatest(botId: string): Promise<z.infer<typeof readSchema> | null> {
+  try {
+    const res = await fetchResponse(`/api/bots/${botId}/memory`);
+    if (!res.ok) return null;
+    const parsed = readSchema.safeParse(await responseBody(res));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function flushMemory(botId: string): Promise<void> {
@@ -154,14 +189,21 @@ export async function flushMemory(botId: string): Promise<void> {
       if (result.code === "INTERNAL_ERROR") throw new Error(t("errors.request"));
       throw new Error(/^memory is capped at 256KB/.test(result.error ?? "") ? t("errors.memoryLimit") : result.error ?? `${res.status} ${res.statusText}`);
     } else {
-      s.revision = result.revision;
-      keepSaved(botId, sent.text, result.truncated);
-      if (s.draft?.text === sent.text) {
-        // another tab may have stored its own draft since
-        if (readStored(botId)?.text === sent.text) setDraft(botId, null);
-        else s.draft = null;
-      } else if (s.draft) setDraft(botId, { text: s.draft.text, base: result.revision });
-      s.view?.saved(result.truncated, s.draft !== null);
+      const receipt = savedSchema.safeParse(result);
+      if (receipt.success) {
+        applySaved(botId, s, sent, receipt.data.revision, receipt.data.truncated);
+      } else {
+        const fresh = await readLatest(botId);
+        if (fresh && fresh.text === sent.text) {
+          applySaved(botId, s, sent, fresh.revision, fresh.truncated);
+        } else if (fresh && fresh.revision !== sent.base) {
+          s.held = true;
+          s.revision = fresh.revision;
+          s.view?.conflict({ text: fresh.text, revision: fresh.revision });
+        } else {
+          throw new Error(t("errors.request"));
+        }
+      }
     }
   } catch (e) {
     s.view?.failed(e instanceof Error ? e.message : String(e), s.draft?.text !== sent.text);

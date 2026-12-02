@@ -102,6 +102,19 @@ describe("ChatFindBar first hit", () => {
     expect(label()).toBe("find.of 1/99");
   });
 
+  it("does not step through the last query's hits while a new query is read", async () => {
+    const { answer } = await open();
+    await answer({ hits: [hit("m0"), hit("m1")], more: false });
+    expect(mock.landed).toEqual(["m0"]);
+    const input = document.querySelector<HTMLInputElement>("[data-chat-find] input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "other");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(mock.landed).toEqual(["m0"]);
+  });
+
   it("stays on the newest hit when the rest has it again", async () => {
     const { answer } = await open();
     await answer({ hits: [hit("m0")], more: true });

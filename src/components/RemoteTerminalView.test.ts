@@ -15,7 +15,7 @@ vi.mock("@/state/store", async () => {
   return { ...actual, api: store.api };
 });
 
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, translate } from "@/lib/i18n";
 import { ConnectionError } from "@/lib/error-text";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
@@ -26,6 +26,7 @@ const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "Ap
 
 afterEach(() => {
   lastViewedPanes.clear();
+  localStorage.clear();
   store.api.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -1118,6 +1119,31 @@ describe("RemoteTerminalView", () => {
     }
   });
 
+  it("keeps each pane's unsent line through a chat switch and never shows it in another pane", async () => {
+    const panes = [{ sessionId: "main", label: null, main: true, exited: false }, { sessionId: "worker", label: "build", main: false, exited: false }];
+    store.api.mockImplementation(async (path: string) =>
+      path.includes("sessionId=worker") ? { screenText: "worker$", sessionId: "worker", generation: 1, panes } : { screenText: "main$", sessionId: "main", generation: 1, panes });
+    const first = await renderView();
+    await pickPane(first.host, "build");
+    await act(async () => typeLine(composer(first.host)!, "git status\nnpm test"));
+    await act(async () => first.root.unmount());
+    const { host, root } = await renderView();
+    try {
+      await act(async () => {});
+      expect(title(host)).toBe("Terminal / build");
+      expect(composer(host)!.value).toBe("git status\nnpm test");
+      await pickMain(host);
+      expect(composer(host)!.value).toBe("");
+      await act(async () => typeLine(composer(host)!, "ls"));
+      await pickPane(host, "build");
+      expect(composer(host)!.value).toBe("git status\nnpm test");
+      await pickMain(host);
+      expect(composer(host)!.value).toBe("ls");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("keeps a Main draft on Main after Main restarts under a new id", async () => {
     let main = "main-1";
     const panes = () => [{ sessionId: main, label: null, main: true, exited: false }, { sessionId: "worker", label: "build", main: false, exited: false }];
@@ -1417,6 +1443,25 @@ describe("RemoteTerminalView", () => {
       expect(host.querySelector("pre")?.textContent).toBe("$ make deploy");
       expect(host.querySelector('[role="status"]')?.textContent).toBe("Send may have run. Check the screen before resending.");
       expect(composer(host)!.value).toBe("make deploy");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("warns in Korean and wraps the whole warning when the send may have run", async () => {
+    localStorage.setItem("omb-locale", "ko");
+    store.api.mockImplementation(async (path: string) => {
+      if (path.endsWith("/send")) throw new TypeError("Load failed");
+      return { screenText: "$", sessionId: "s1", generation: 2 };
+    });
+    const { host, root } = await renderView();
+    try {
+      await act(async () => typeLine(host.querySelector<HTMLTextAreaElement>("textarea")!, "make deploy"));
+      await act(async () => click(button(host, "보내기")));
+      const note = host.querySelector('[role="status"]')!;
+      expect(note.textContent).toBe(translate("ko", "terminal.sendMayHaveRun"));
+      expect(note.textContent).not.toContain("Send may have run");
+      expect(note.classList.contains("truncate")).toBe(false);
     } finally {
       await act(async () => root.unmount());
     }

@@ -371,7 +371,8 @@ describe("ModelPicker cross navigation", () => {
     mock.instances = [engine("grok", "grokAgent", ["grok-4.7"])];
     await mount({ instanceId: "grok", model: "grok-4.7", mode: "pinned" }, false, contained, selectedId);
     const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
-    expect(trigger.title.includes(" (Alt+M)")).toBe(enabled);
+    expect(trigger.dataset.tipKey).toBe(enabled ? "Alt+M" : undefined);
+    expect(trigger.title).not.toContain("Alt");
     expect(trigger.getAttribute("aria-keyshortcuts")).toBe(enabled ? "Alt+M" : null);
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM", altKey: true, bubbles: true })));
     expect(document.querySelector('[role="dialog"]') !== null).toBe(enabled);
@@ -597,17 +598,17 @@ describe("ModelPicker cross navigation", () => {
     const selection: ModelSelection = { instanceId: "old", model: "auto", mode: "automatic" };
     mock.instances = [
       engine("old", driverKind, ["auto"]),
-      engine("antigravity", "antigravityAgent", ["gemini-3.8-flash-high", "gemini-3.8-flash-low"]),
+      engine("antigravity", "antigravityAgent", ["gemini-4-hydrogen-high", "gemini-4-hydrogen-low"]),
     ];
     await mount(selection);
     const list = document.querySelector('[data-model-picker-content]')!;
     expect(list.querySelector('[data-model-row="old"]')).toBeNull();
     expect(list.textContent).toContain("Current (not in list)");
     expect(mock.dispatch).not.toHaveBeenCalled();
-    await act(async () => document.querySelector<HTMLButtonElement>('[data-model-cell="gemini-3.8-flash-high"]')!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-model-cell="gemini-4-hydrogen-high"]')!.click());
     await key("Enter");
     expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: "setModel", botId: "bot-1", selection: { instanceId: "antigravity", model: "gemini-3.8-flash-high", mode: "pinned" },
+      type: "setModel", botId: "bot-1", selection: { instanceId: "antigravity", model: "gemini-4-hydrogen-high", mode: "pinned" },
     });
   });
 

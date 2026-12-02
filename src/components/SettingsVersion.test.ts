@@ -12,13 +12,13 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 
 applyLocale("en");
 
-function installOgb(appVersion?: string) {
+function installOgb(appVersion?: string, state: UpdaterState = { status: "idle" }) {
   const updater = {
     check: () => Promise.resolve(),
     download: () => Promise.resolve(),
     install: () => Promise.resolve(),
     onState: (cb: (s: UpdaterState) => void) => {
-      cb({ status: "idle" });
+      cb(state);
       return () => {};
     },
   };
@@ -43,7 +43,7 @@ describe("settings version label", () => {
   });
 
   it("groups the installed version and status below Updates beside the button", async () => {
-    installOgb("1.0.41");
+    installOgb("1.0.41", { status: "idle", checked: true });
     await act(async () => {
       root.render(createElement(I18nProvider, null, createElement(UpdatesRow)));
     });
@@ -54,6 +54,15 @@ describe("settings version label", () => {
     expect(status?.parentElement?.nextElementSibling).toBe(host.querySelector("button"));
     expect(host.querySelector("button")!.textContent).toBe("Check for Updates");
     expect(host.querySelector("button")!.className).toBe(cn(ROW_BUTTON, "text-ink"));
+  });
+
+  it("says nothing was checked yet until a check finishes", async () => {
+    installOgb("1.0.41");
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(UpdatesRow)));
+    });
+    expect(host.textContent).toContain("v1.0.41 · Not checked yet.");
+    expect(host.textContent).not.toContain("Up to date");
   });
 
   it("renders the button alone when the bridge has no version", async () => {

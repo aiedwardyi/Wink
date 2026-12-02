@@ -220,6 +220,29 @@ export async function paneLabel(
   }
 }
 
+const openPanesSchema = z.object({ panes: z.array(z.object({ sessionId: z.string(), exited: z.boolean().optional() }).passthrough()) });
+
+/** Whether this bot's pane is still open with a running shell; false when the bridge can't say. */
+export async function paneOpen(
+  access: TerminalBridgeAccess | null,
+  botId: string,
+  paneId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  if (!access) return false;
+  try {
+    const res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal?panes=1`, {
+      headers: { authorization: `Bearer ${terminalReadGrant(access.token, botId)}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return false;
+    const parsed = openPanesSchema.safeParse(await res.json().catch(() => ({})));
+    return parsed.success && parsed.data.panes.some((pane) => pane.sessionId === paneId && pane.exited !== true);
+  } catch {
+    return false;
+  }
+}
+
 const closedPanesSchema = z.object({ closedPanes: z.array(z.string()) });
 
 /** Panes the bot closed with terminal_close; null when the bridge can't say. User closes are never listed. */

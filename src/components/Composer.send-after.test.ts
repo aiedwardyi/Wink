@@ -293,10 +293,19 @@ describe("send after this turn", () => {
     await act(async () => ui.sendButton().click());
     await vi.waitFor(() => expect(ui.bodies).toHaveLength(1));
     const stop = ui.host.querySelector<HTMLButtonElement>("button[aria-label='Stop this turn']")!;
-    await act(async () => stop.click());
+    await act(async () => stop.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })));
     expect(stops()).toHaveLength(0);
-    vi.advanceTimersByTime(1000);
-    await act(async () => stop.click());
+    await act(async () => stop.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
+    expect(stops()).toHaveLength(1);
+  });
+
+  it("stops the turn on one Stop click right after Enter sends", async () => {
+    const ui = await mount(bot("steers"));
+    const stops = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/interrupt"));
+    await ui.press({});
+    await vi.waitFor(() => expect(ui.bodies).toHaveLength(1));
+    const stop = ui.host.querySelector<HTMLButtonElement>("button[aria-label='Stop this turn']")!;
+    await act(async () => stop.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })));
     expect(stops()).toHaveLength(1);
   });
 });

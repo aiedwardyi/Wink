@@ -48,9 +48,12 @@ export function GroupWizard({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const closed = useRef(false);
 
   useEffect(() => {
+    closed.current = closing;
     if (!closing) nameRef.current?.focus();
+    return () => void (closed.current = true);
   }, [closing]);
 
   useEffect(() => {
@@ -76,9 +79,9 @@ export function GroupWizard({
   const patchRow = (key: number, patch: Partial<NewRow>) =>
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
-  const addBot = async (row: NewRow, pick: EnginePick) => {
+  const addBot = async (row: NewRow, pick: EnginePick): Promise<string | null> => {
     const name = row.name.trim();
-    if (!name || row.saving) return;
+    if (!name || row.saving) return null;
     patchRow(row.key, { saving: true, error: null });
     try {
       const selection = {
@@ -93,17 +96,34 @@ export function GroupWizard({
       setPicked((prev) => new Set(prev).add(result.bot.id));
       setAddedNew((n) => n + 1);
       setRows((prev) => prev.filter((r) => r.key !== row.key));
+      return result.bot.id;
     } catch (cause) {
       patchRow(row.key, { saving: false, error: cause instanceof Error ? cause.message : String(cause) });
+      return null;
     }
   };
 
   const saving = rows.some((row) => row.saving);
-  const createGroup = () => {
-    const memberIds = [...picked];
+  const createGroup = async () => {
     if (creating || saving) return;
+    const picks = rows.map((row, rowIndex) => (row.name.trim() ? rowPick(row, state.instances, preferKindsAt(addedNew + rowIndex)) : undefined));
+    if (picks.includes(null)) {
+      setCreateError(t("groupWizard.noEngine"));
+      return;
+    }
     setCreating(true);
     setCreateError(null);
+    // A typed bot that was never confirmed joins as if Add bot was pressed.
+    const added = await Promise.all(rows.map((row, rowIndex) => {
+      const pick = picks[rowIndex];
+      return pick ? addBot(row, pick) : undefined;
+    }));
+    if (closed.current) return;
+    if (added.includes(null)) {
+      setCreating(false);
+      return;
+    }
+    const memberIds = [...picked, ...added.filter((id): id is string => !!id)];
     const title = name.trim() || t("groupWizard.namePrefill");
     const failed = () => {
       setCreating(false);
@@ -157,7 +177,7 @@ export function GroupWizard({
             onKeyDown={(e) => {
               // An IME confirm-Enter is not a submit, and a phone's Go before any pick moves on to the bots.
               if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-              if (picked.size) return createGroup();
+              if (picked.size) return void createGroup();
               const fields = [...e.currentTarget.parentElement!.querySelectorAll<HTMLElement>("input, button")];
               fields[fields.indexOf(e.currentTarget) + 1]?.focus();
             }}
@@ -196,7 +216,7 @@ export function GroupWizard({
             {t("groupWizard.cancel")}
           </button>
           <button
-            onClick={createGroup}
+            onClick={() => void createGroup()}
             disabled={creating || saving}
             className="rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-40"
           >
@@ -226,11 +246,8 @@ export function NewBotRow({
   const { dispatch } = useStore();
   const nameRef = useRef<HTMLInputElement>(null);
   const [nameInvalid, setNameInvalid] = useState(false);
-  const preferKinds = PREFERS[Math.min(preferIndex, PREFERS.length - 1)]!;
-  const instance = pickerInstances(instances).find((x) => x.instanceId === row.instanceId);
-  const pick: EnginePick | null = instance
-    ? { instance, substituted: false }
-    : suggestEngine(instances, preferKinds);
+  const preferKinds = preferKindsAt(preferIndex);
+  const pick = rowPick(row, instances, preferKinds);
   const preferKind = preferKinds[0]!;
   const showSubstituted = !!pick?.substituted && instances.some((i) => i.driverKind === preferKind);
   const engineOptions = wizardEngineOptions(instances, pick?.instance ?? null);
@@ -260,7 +277,7 @@ export function NewBotRow({
           onPatch({ name: e.target.value });
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") submit();
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
         }}
         placeholder={t("groupWizard.botNamePlaceholder")}
         required
@@ -316,6 +333,13 @@ export function NewBotRow({
       {row.error && <div role="alert" className="mt-1.5 text-[12.5px] text-danger">{row.error}</div>}
     </div>
   );
+}
+
+const preferKindsAt = (index: number) => PREFERS[Math.min(index, PREFERS.length - 1)]!;
+
+function rowPick(row: NewRow, instances: ReturnType<typeof useStore>["state"]["instances"], preferKinds: string[]): EnginePick | null {
+  const instance = pickerInstances(instances).find((x) => x.instanceId === row.instanceId);
+  return instance ? { instance, substituted: false } : suggestEngine(instances, preferKinds);
 }
 
 /** Friendly engine name for the substitution notice; unknown kinds print raw. */

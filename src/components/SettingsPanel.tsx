@@ -14,6 +14,7 @@ import {
   flushMemory,
   keepMemory,
   memoryDraft,
+  memoryEdits,
   memorySaves,
   openMemory,
   watchMemory,
@@ -33,7 +34,8 @@ import { BotProfileAvatarCard } from "./BotProfileAvatarCard";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { currentTask, MemoryDoneButton, MemoryEmpty, MemoryFile, MemoryGroup, SaveState, type MemorySaveStatus, type MemoryTopic } from "./MemoryGroups";
 import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, DetailsSwitch, FitTextarea, SwitchRow } from "./BotDetailsRows";
-import { KeepGoingMark, keepGoingMarkState } from "./KeepGoingMark";
+import { KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
+import { useBotModel } from "./BotModelLine";
 import { SegmentedRow } from "./Segmented";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { MemoryCleanRow } from "./MemoryCleanRow";
@@ -121,6 +123,9 @@ function KeepGoingCard({ bot }: { bot: Bot }) {
   const [error, setError] = useState<string | null>(null);
   const on = Boolean(bot.keepGoing);
   const paused = bot.keepGoing?.paused;
+  const keepGoingState = keepGoingMarkState(bot);
+  const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoingState);
+  const botModel = useBotModel(bot);
 
   const toggle = async () => {
     setSaving(true);
@@ -147,7 +152,13 @@ function KeepGoingCard({ bot }: { bot: Bot }) {
       <div className={DETAILS_ROW}>
         <div className="flex items-center justify-between gap-4">
           <div className="flex min-w-0 items-center gap-2">
-            <KeepGoingMark state={keepGoingMarkState(bot) ?? "off"} size={14} />
+            <KeepGoingMark
+              state={keepGoingState ?? "off"}
+              size={14}
+              accent={botModel?.accent}
+              burstKey={keepGoingIgnite.burstKey}
+              onBurstDone={keepGoingIgnite.clearBurst}
+            />
             <div className="truncate text-[14px] font-medium text-ink">{t("bot.keepGoing")}</div>
           </div>
           <DetailsSwitch on={on} label={t("bot.keepGoing")} disabled={saving} className="disabled:cursor-wait" onToggle={() => void toggle()} />
@@ -281,6 +292,8 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
   // where the file opens is settled when it opens, so typing never jumps between the map and the fold
   const [inMap, setInMap] = useState(false);
   const [editing, setEditing] = useState(false);
+  // so is the empty layout, or the first key typed into an empty file mounts the map over the editor
+  const [editEmpty, setEditEmpty] = useState(false);
   const openFile = (next: boolean) => {
     if (next && !expanded) setInMap(wide);
     setOpen(next);
@@ -304,6 +317,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
   const focusFile = useRef(false);
   const startEdit = (next: boolean) => {
     focusFile.current = next;
+    if (next) setEditEmpty(empty);
     setEditing(next);
   };
   const editFile = (next: boolean) => {
@@ -406,9 +420,26 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
     keepMemory(botId, latest);
   };
 
-  const loadLatest = async (conflicted: MemoryLatest) => {
-    const latest = await read().catch(() => conflicted);
-    dropMemory(botId, latest);
+  const loadLatest = async () => {
+    const edits = memoryEdits(botId);
+    setError(null);
+    let latest: MemoryLatest & { truncated: boolean; topics: MemoryTopic[] };
+    try {
+      latest = await read();
+    } catch (e) {
+      if (memoryEdits(botId) === edits) setError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    if (!dropMemory(botId, latest, edits)) {
+      rememberMemory(botId, latest);
+      setTruncated(latest.truncated);
+      setTopics(latest.topics);
+      setConflict((current) => (current ? latest : null));
+      return;
+    }
+    rememberMemory(botId, latest);
+    setTruncated(latest.truncated);
+    setTopics(latest.topics);
     setConflict(null);
     setText(latest.text);
   };
@@ -472,7 +503,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
         <div role="alert" className="mb-3 rounded-lg border border-hairline/60 bg-inset px-3 py-2.5 text-[12px] leading-relaxed text-ink">
           <div>{t("bot.memoryConflict")}</div>
           <div className="mt-2 flex flex-wrap gap-2">
-            <button onClick={() => void loadLatest(conflict)} className={cn(ROW_BUTTON, "text-ink")}>
+            <button onClick={() => void loadLatest()} className={cn(ROW_BUTTON, "text-ink")}>
               {t("bot.memoryLoadLatest")}
             </button>
             <button onClick={() => keepMine(conflict)} className={cn(ROW_BUTTON, "text-ink")}>
@@ -503,11 +534,13 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
     </>
   );
   const done = editing && !loading && !loadFailed && !conflict ? () => startEdit(false) : undefined;
+  // the empty layout drops the map, and with it Long-Term Memory's Edit
+  const startFile = empty && !loading && !editing ? () => editFile(true) : undefined;
 
   return (
     <div ref={card} className="mm-wrap relative flex flex-col gap-3">
       {/* a phone's lazy map would suspend after its rows had shown, so there it still waits for the read */}
-      {empty && !(expanded && inMap) ? <MemoryEmpty /> : up && (mapReady || !loading || loadFailed) && (
+      {(editing ? editEmpty : empty) && !(expanded && inMap) ? <MemoryEmpty /> : up && (mapReady || !loading || loadFailed) && (
         <LazyView>
           <MapView bot={bot} text={text} topics={topics} target={target} active={up} loading={blank} failed={loadFailed} onRetry={() => void load()} editor={file} saveState={<SaveState status={status} />} fileAction={done && <MemoryDoneButton onDone={done} />} editing={expanded && inMap} onEditing={editFile} onStack={(stacked) => setWide(!stacked)} />
         </LazyView>
@@ -520,7 +553,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
           onToggle={() => dispatch({ type: "updateBot", botId: bot.id, patch: { memoryNotes: !autoNotes } })}
         />
       </MemoryGroup>
-      <MemoryFile ref={fileRow} text={text} loading={blank} save={inFold ? status : undefined} open={expanded} onDone={inFold ? done : undefined} onToggle={() => openFile(!expanded)}>
+      <MemoryFile ref={fileRow} text={text} loading={blank} save={inFold ? status : undefined} open={expanded} onEdit={startFile} onDone={inFold ? done : undefined} onToggle={() => openFile(!expanded)}>
         {run && <MemoryCleanRow run={run} onUndo={undo} nonce={target && "cleanup" in target.target ? target.nonce : undefined} className={expanded ? "mb-0 border-t-0" : undefined} />}
         <Fold open={inFold}>
           <div className="px-4 pb-4 pt-3">

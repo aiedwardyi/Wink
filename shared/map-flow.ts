@@ -27,6 +27,8 @@ export interface MapPr {
 export interface MapCommit {
   sha: string;
   subject: string;
+  /** Commit time in ms; rows cached before it was read have none. */
+  at?: number;
 }
 
 export interface MapFlow {

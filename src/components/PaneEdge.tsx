@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { useI18n } from "@/lib/i18n";
-import { PANE_MIN, paneRoom } from "@/lib/pane-width";
+import { PANE_FLOOR, PANE_MIN, paneRoom } from "@/lib/pane-width";
 import "./PaneEdge.css";
 
 const STEP = 24;
@@ -14,6 +14,7 @@ export function PaneEdge({ pane, width, onWidth, room: reach, floor }: { pane: R
   shown.current = width;
   const [held, setHeld] = useState(false);
   const room = reach ?? (() => paneRoom(pane.current?.closest<HTMLElement>(".verify-watch-dock")?.clientWidth ?? window.innerWidth));
+  const low = () => floor?.() ?? Math.min(PANE_FLOOR, room());
   const write = (px: number | undefined) => {
     if (px === undefined) pane.current?.style.removeProperty("--pane-width");
     else pane.current?.style.setProperty("--pane-width", `${px}px`);
@@ -58,7 +59,7 @@ export function PaneEdge({ pane, width, onWidth, room: reach, floor }: { pane: R
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
         const w0 = Math.round(pane.current.getBoundingClientRect().width);
-        drag.current = { id: event.pointerId, x0: event.clientX, w0, min: floor?.() ?? PANE_MIN, max: room(), px: w0, frame: 0 };
+        drag.current = { id: event.pointerId, x0: event.clientX, w0, min: low(), max: room(), px: w0, frame: 0 };
         setHeld(true);
         document.body.style.cursor = "col-resize";
         document.body.style.userSelect = "none";
@@ -80,7 +81,7 @@ export function PaneEdge({ pane, width, onWidth, room: reach, floor }: { pane: R
         const step = event.key === "ArrowLeft" ? STEP : event.key === "ArrowRight" ? -STEP : 0;
         if (!step || !pane.current) return;
         event.preventDefault();
-        const px = Math.round(Math.max(floor?.() ?? PANE_MIN, Math.min(room(), pane.current.getBoundingClientRect().width + step)));
+        const px = Math.round(Math.max(low(), Math.min(room(), pane.current.getBoundingClientRect().width + step)));
         write(px);
         onWidth(px);
       }}

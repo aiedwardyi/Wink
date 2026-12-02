@@ -408,8 +408,8 @@ describe("pinned ask_user question", () => {
     await mount({ bot: bot([question]) });
     await shrink();
     await act(async () => rowButton("Staging").click());
-    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ answered: "Staging" }]);
-    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Staging", threadId: "asker-thread", cardId: question.id, actedAt: expect.any(Number) }]);
+    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`)).toEqual([]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Staging", threadId: "asker-thread", cardId: question.id, answered: "Staging", actedAt: expect.any(Number) }]);
   });
 
   it("glows once when it arrives, then never again", async () => {
@@ -475,7 +475,7 @@ describe("pinned ask_user question", () => {
     expect(card()).toBeNull();
     expect(rowButton("Previous question").disabled).toBe(true);
     await act(async () => rowButton("Seoul").click());
-    expect(sent("PATCH", `/api/bots/asker/cards/${first.id}`).map((call) => call.body)).toEqual([{ answered: "Seoul" }]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([expect.objectContaining({ cardId: first.id, answered: "Seoul" })]);
     await rerender({ bot: bot([{ ...first, card: { ...first.card!, answered: "Seoul" } }, second]) });
     expect(row()!.textContent).toContain("Which plan?");
     expect(row()!.querySelector('[aria-label="Previous question"]')).toBeNull();
@@ -607,11 +607,11 @@ describe("pinned ask_user question", () => {
     expect(textarea()?.placeholder).toBe("Message Ada");
   });
 
-  it("sends a tapped choice as the answer and persists answered, not dismissed", async () => {
+  it("sends a tapped choice as the answer, answered with it, not dismissed", async () => {
     await mount({ bot: bot([question]) });
     await act(async () => pinButton("Prod").click());
-    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ answered: "Prod" }]);
-    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Prod", threadId: "asker-thread", cardId: question.id, actedAt: expect.any(Number) }]);
+    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`)).toEqual([]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([{ text: "Prod", threadId: "asker-thread", cardId: question.id, answered: "Prod", actedAt: expect.any(Number) }]);
   });
 
   it("sends a typed answer from the message box while the row shows", async () => {
@@ -700,8 +700,7 @@ describe("pinned ask_user question", () => {
     expect(row()).not.toBeNull();
     expect(row()!.querySelector("button[aria-expanded]")!.getAttribute("aria-label")).toContain("Ship to prod or staging?");
     expect(pin()!.closest("[data-dock-card]")!.hasAttribute("data-closing")).toBe(false);
-    await settle();
-    expect(card()).toBeNull();
+    await vi.waitFor(() => expect(card()).toBeNull());
     expect(dot()).toBeNull();
     expect(calls).toEqual([]);
   });
@@ -711,9 +710,8 @@ describe("pinned ask_user question", () => {
     await mount({ bot: bot([question]) });
     await shrink();
     await pull(row()!, -200);
-    await settle();
+    await vi.waitFor(() => expect(row()).toBeNull());
     expect(card()).not.toBeNull();
-    expect(row()).toBeNull();
     expect(calls).toEqual([]);
   });
 
@@ -766,7 +764,7 @@ describe("pinned ask_user question", () => {
     expect(calls).toEqual([]);
     expect(card()).not.toBeNull();
     await act(async () => pinButton("Prod").click());
-    expect(sent("PATCH", `/api/bots/asker/cards/${question.id}`).map((call) => call.body)).toEqual([{ answered: "Prod" }]);
+    expect(sent("POST", "/api/bots/asker/messages").map((call) => call.body)).toEqual([expect.objectContaining({ cardId: question.id, answered: "Prod" })]);
   });
 
   it("folds and opens at once on a swipe with reduced motion", async () => {
@@ -856,6 +854,23 @@ describe("one tray over the message box", () => {
     const together = tray?.querySelector('[data-attachment-tray="row"]');
     expect(together?.textContent).toContain("Replying to Ada");
     expect(together?.querySelectorAll('[aria-label="Remove image"]')).toHaveLength(2);
+  });
+});
+
+describe("the approval card over the message box", () => {
+  it("keeps its buttons on screen and lets only the detail box scroll", async () => {
+    await mount({ bot: bot([approval]) });
+    const tray = host!.querySelector("[data-composer-tray]")!;
+    const panel = tray.querySelector("[data-pending-approval]")!;
+    const detail = panel.querySelector("pre")!;
+    // the tray's own cap is shorter than the card, so with it on the buttons sit below the fold
+    expect(tray.classList).toContain("has-[[data-pending-approval]]:max-h-none");
+    expect(tray.classList).toContain("has-[[data-pending-approval]]:flex-col");
+    for (let box = detail.parentElement!; box !== tray; box = box.parentElement!) {
+      expect([...box.classList]).toEqual(expect.arrayContaining(["flex", "flex-col"]));
+      expect(box.className).toMatch(/\bmin-h-(0|32)\b/);
+    }
+    expect([...detail.classList]).toEqual(expect.arrayContaining(["min-h-[1lh]", "overflow-auto", "overscroll-contain"]));
   });
 });
 

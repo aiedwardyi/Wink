@@ -1,4 +1,7 @@
 import "./ProfileFields.test-dom.ts";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -407,6 +410,71 @@ it("moves a Gemini key user back to the Google login before Sign In starts", asy
   } finally {
     await act(async () => root.unmount());
     fetch.mockRestore();
+  }
+});
+
+it("switches a connected Gemini key back to Google login without touching the key", async () => {
+  const calls: string[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    calls.push(`${init?.method ?? "GET"} ${String(url)} ${init?.body ?? ""}`);
+    return Response.json({ gemini: { configured: true, chatAuth: "login" } });
+  });
+  dispatch.mockClear();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { keyMode: true,
+      instance: instance({ instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", install: { login: { args: ["login"] }, logout: ["logout"] },
+        snapshot: { state: "available", authenticated: true } }),
+    }))));
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Use Google login")!.click());
+    expect(calls).toEqual([`PUT /api/config ${JSON.stringify({ gemini: { chatAuth: "login" } })}`]);
+    expect(dispatch).toHaveBeenCalledWith({ type: "configStatus", config: { gemini: { configured: true, chatAuth: "login" } } });
+  } finally {
+    await act(async () => root.unmount());
+    fetch.mockRestore();
+  }
+});
+
+it("moves a signed-out Gemini login back onto its saved key without asking for it again", async () => {
+  const calls: string[] = [];
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    calls.push(`${init?.method ?? "GET"} ${String(url)} ${init?.body ?? ""}`);
+    return Response.json({ gemini: { configured: true, chatAuth: "key" } });
+  });
+  dispatch.mockClear();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { savedKey: true,
+      instance: instance({ instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", install: { login: { args: ["login"] }, logout: ["logout"] },
+        snapshot: { state: "available", authenticated: false } }),
+    }))));
+    const buttons = [...host.querySelectorAll("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Use saved key", "Sign In"]);
+    await act(async () => buttons[0]!.click());
+    expect(calls).toEqual([`PUT /api/config ${JSON.stringify({ gemini: { chatAuth: "key" } })}`]);
+    expect(dispatch).toHaveBeenCalledWith({ type: "configStatus", config: { gemini: { configured: true, chatAuth: "key" } } });
+  } finally {
+    await act(async () => root.unmount());
+    fetch.mockRestore();
+  }
+});
+
+it.each([false, true])("gives a phone Gemini key row's controls their own line (phone=%s)", async (phone) => {
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: phone, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList);
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, { keyMode: true,
+      instance: instance({ instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", snapshot: { state: "available", authenticated: true } }),
+    }))));
+    expect(host.querySelector(".usage-control")!.closest("[data-key-wrap]") !== null).toBe(phone);
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "UsageDesk.css"), "utf8");
+    expect(css).toMatch(/^\[data-key-wrap\] \.usage-control \{ grid-column: 1 \/ -1; grid-row: 2; \}$/m);
+  } finally {
+    await act(async () => root.unmount());
+    vi.restoreAllMocks();
   }
 });
 
@@ -902,4 +970,26 @@ it("rescans sign-in on opening Connections and after a real trip away", async ()
   }
   window.dispatchEvent(new Event("focus"));
   expect(refreshInstances).toHaveBeenCalledTimes(2);
+});
+
+it.each(["settings", "onboarding"])("copies the host's install command from a phone in %s", async (surface) => {
+  const previous = window.ogb;
+  window.ogb = undefined;
+  const phone = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari/537.36");
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    const props = { instance: instance({ snapshot: { state: "unavailable" }, installHost: "win32", install: { command: { win32: "irm https://x/install.ps1 | iex", linux: "curl -fsSL https://x/install.sh | bash" } } }) };
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
+    const button = [...host.querySelectorAll("button")].find((node) => /Install|Copy/.test(node.textContent!))!;
+    if (surface === "settings") expect(button.textContent).toBe("Copy Windows install command");
+    await act(async () => button.click());
+    expect(copy).toHaveBeenCalledWith("irm https://x/install.ps1 | iex");
+  } finally {
+    await act(async () => root.unmount());
+    copy.mockRestore();
+    phone.mockRestore();
+    window.ogb = previous;
+  }
 });

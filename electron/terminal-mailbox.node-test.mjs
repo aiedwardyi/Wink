@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { installOrbitMsg, mailboxGrant, maskMailboxGrants } from "./terminal-mailbox.mjs";
+import { installOrbitMsg, mailboxGrant, maskMailboxGrants, ORBIT_WEB_HINT, paneWebGrant } from "./terminal-mailbox.mjs";
 
 test("masks only complete mailbox grant shapes", () => {
   const grant = mailboxGrant("test-token", "pane", "bot", "bot");
@@ -18,6 +18,11 @@ test("masks only complete mailbox grant shapes", () => {
     const expected = split <= 9 ? `${masked.slice(0, split)}\n${masked.slice(split)}` : `${masked}\n`;
     assert.equal(maskMailboxGrants(wrapped), expected);
   }
+});
+
+test("masks the orbit-web grant too", () => {
+  const grant = paneWebGrant("test-token", "pane", "bot", "bot");
+  assert.equal(maskMailboxGrants(`Bearer ${grant}`), `Bearer ${grant.split(".")[0]}.***`);
 });
 
 const WIN32 = process.platform === "win32";
@@ -504,10 +509,10 @@ test("a dash inside text stays, and a lone dash still reads stdin", { skip: !WIN
   });
 });
 
-function runCompact(bin, part, input) {
+function runCompact(bin, part, input, web = "") {
   return new Promise((resolve) => {
     const child = execFile("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(bin, "orbit-compact.ps1"), part],
-      { encoding: "buffer", windowsHide: true, timeout: 60_000 },
+      { encoding: "buffer", windowsHide: true, timeout: 60_000, env: { ...process.env, ORBIT_WEB_AUTH: web } },
       (error, stdout) => resolve({ status: error?.code ?? 0, out: stdout.toString("utf8") }));
     child.stdin.end(input);
   });
@@ -540,6 +545,16 @@ test("compact hook prints the card, then the progress file", { skip: !WIN32, tim
   const progress = await runCompact(f.bin, "progress", f.hook);
   assert.equal(progress.status, 0);
   assert.equal(progress.out, `Context was just compacted. The follow-ups and progress file for ${f.cardPath} follow word for word.\n\nProgress: ${f.progressPath}\n## Done\n- step one\n`);
+});
+
+test("compact hook leads the card note with the orbit-web line, and sends it alone with no card", { skip: !WIN32, timeout: LIVE_TIMEOUT }, async (t) => {
+  const f = await compactFixture(t, { progress: "p" });
+  const card = await runCompact(f.bin, "card", f.hook, "grant");
+  assert.equal(card.out, `${ORBIT_WEB_HINT}\n\nContext was just compacted. Your card follows word for word; its follow-ups and progress file come in a second note.\n\nCard: ${f.cardPath}\n# TASK\nDo the thing.\n`);
+  assert.ok(!(await runCompact(f.bin, "progress", f.hook, "grant")).out.includes(ORBIT_WEB_HINT));
+  writeFileSync(f.transcript, "\n");
+  assert.equal((await runCompact(f.bin, "card", f.hook, "grant")).out, ORBIT_WEB_HINT);
+  assert.equal((await runCompact(f.bin, "card", f.hook)).out, "");
 });
 
 test("compact hook lists follow-ups in order and skips quoted prompts", { skip: !WIN32, timeout: LIVE_TIMEOUT }, async (t) => {

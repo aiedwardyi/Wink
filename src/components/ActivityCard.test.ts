@@ -41,7 +41,7 @@ it.each(["en", "ko"] as const)("puts the month labels and squares before the num
   persistPreference(locale);
   const { host, unmount } = await renderCard(weeks(() => 1));
   try {
-    const calendar = squaresOf(host)[0]!.closest<HTMLElement>("[aria-hidden]")!;
+    const calendar = squaresOf(host)[0]!.closest<HTMLElement>("[role=group]")!.parentElement!;
     const layout = calendar.parentElement!;
     expect(layout.classList.contains("flex-col")).toBe(true);
     expect(layout.classList.contains("flex-col-reverse")).toBe(false);
@@ -70,7 +70,7 @@ it("spreads small days across shades when one day spikes", async () => {
 it.each(["2026-05-10", "2026-05-03", "2026-05-17", "2026-04-26"])("labels the current month without overlap from %s", async (start) => {
   const { host, unmount } = await renderCard(weeks(() => 1), start);
   try {
-    const labels = [...host.querySelectorAll<HTMLElement>("[aria-hidden] > div:first-child > span")];
+    const labels = [...host.querySelectorAll<HTMLElement>("[aria-hidden]:first-child > span")];
     const spans = labels.map((label) => {
       const [from, span] = label.style.gridColumn.split(" / span ").map(Number);
       return { from: from!, to: from! + span!, text: label.textContent };
@@ -427,7 +427,7 @@ it("deepens pale squares on a light skin instead of washing them out", async () 
 
 it.each([
   ["en", "Since Jun 2025", ["Most workers at once", "Best Day", "Total Replies"]],
-  ["ko", "2025년 6월부터", ["최대 동시 작업자", "최고의 날", "총 답변"]],
+  ["ko", "2025년 6월부터", ["최대 동시 작업자", "가장 활발한 날", "총 답변"]],
 ] as const)("keeps the first day on the total's hover in %s", async (locale, title, labels) => {
   persistPreference(locale);
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...activityOf(weeks(() => 2)), since: "2025-06-03", total: 24317, engines: [{ engine: "claudeAgent", count: 24317 }] }))));
@@ -485,5 +485,72 @@ it("shows the top engine as a stat with every share on its hover, and none with 
     expect(empty.host.textContent).not.toContain("%");
   } finally {
     await empty.unmount();
+  }
+});
+
+it("shows the tip when the keyboard returns to the grid after a mouse click", async () => {
+  const { host, unmount } = await renderCard(weeks((day) => (day === 7 ? 5 : 0)));
+  try {
+    const squares = squaresOf(host);
+    await act(async () => {
+      squares[7]!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+      squares[7]!.focus();
+    });
+    expect(document.querySelector("[data-activity-tip]")).toBeNull();
+    await act(async () => squares[7]!.blur());
+    await act(async () => squares[7]!.focus());
+    expect(document.querySelector("[data-activity-tip]")?.textContent).toBe("May 17 · 5 replies");
+  } finally {
+    await unmount();
+  }
+});
+
+it("keeps one tab stop when a shorter grid replaces the one the keyboard was on", async () => {
+  localStorage.setItem("omb-activity", JSON.stringify(activityOf(weeks(() => 0))));
+  let answer!: (response: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+  const { host, unmount } = mount();
+  try {
+    await act(async () => squaresOf(host)[181]!.focus());
+    expect(squaresOf(host)[181]!.tabIndex).toBe(0);
+    await act(async () => answer(new Response(JSON.stringify(activityOf(Array.from({ length: 176 }, () => 0))))));
+    const squares = squaresOf(host);
+    expect(squares).toHaveLength(176);
+    expect(squares.filter((square) => square.tabIndex === 0)).toEqual([squares[175]]);
+  } finally {
+    await unmount();
+  }
+});
+
+it("gives the squares one tab stop, arrow keys between days, and a date and count label", async () => {
+  const { host, unmount } = await renderCard(weeks((day) => (day === 180 ? 3 : 0)));
+  try {
+    const squares = squaresOf(host);
+    expect(squares.filter((square) => square.tabIndex === 0)).toHaveLength(1);
+    expect(squares[181]!.tabIndex).toBe(0);
+    expect(squares[180]!.getAttribute("aria-label")).toBe("Nov 6 · 3 replies");
+    expect(squares[181]!.getAttribute("aria-label")).toMatch(/^Nov 7 · /);
+    const press = (key: string) => act(async () => { (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })); });
+    await act(async () => squares[181]!.focus());
+    await press("ArrowLeft");
+    expect(document.activeElement).toBe(squares[174]);
+    expect(squares[174]!.tabIndex).toBe(0);
+    expect(squares[181]!.tabIndex).toBe(-1);
+    await press("ArrowDown");
+    expect(document.activeElement).toBe(squares[175]);
+    await press("ArrowUp");
+    await press("ArrowUp");
+    expect(document.activeElement).toBe(squares[173]);
+    await press("ArrowRight");
+    expect(document.activeElement).toBe(squares[180]);
+    expect(document.querySelector("[data-activity-tip]")?.textContent).toBe("Nov 6 · 3 replies");
+    await press("End");
+    expect(document.activeElement).toBe(squares[181]);
+    await press("Home");
+    expect(document.activeElement).toBe(squares[0]);
+    await press("ArrowLeft");
+    expect(document.activeElement).toBe(squares[0]);
+  } finally {
+    await unmount();
   }
 });

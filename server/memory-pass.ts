@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import type { ProviderInstance } from "./contracts.ts";
-import { AGY_TEXT_MODEL, exhaustedWindow, usageLimitFromError } from "./drivers/rate-limits.ts";
+import { exhaustedWindow, isAgyTextModel, usageLimitFromError } from "./drivers/rate-limits.ts";
 import { isSignOut } from "./drivers/signout.ts";
 import { MEMORY_SAVE_TOOL } from "./memory-save.ts";
 import { labeledOptions, offersOption, QUOTE_LABEL, replyTurns, validatePickBinding, type PickBinding, type ReplyPictures } from "./pick-sources.ts";
@@ -124,7 +124,7 @@ export type NoteOut = { why: "usage"; until: number | null } | { why: "signed-ou
 export function noteOut(id: string | undefined, textModel: string | undefined, usage?: NoteLimits, now = Date.now()): NoteOut | null {
   const report = id && usage ? usage.limits.get(id) : undefined;
   // a window spent in one pool while the helper's own pool still has room: the helper's own rejection decides
-  const spent = report?.windows?.filter((w) => (!w.otherPoolLeft || (textModel ?? AGY_TEXT_MODEL) !== AGY_TEXT_MODEL) && exhaustedWindow([w], now)) ?? [];
+  const spent = report?.windows?.filter((w) => (!w.otherPoolLeft || !isAgyTextModel(textModel)) && exhaustedWindow([w], now)) ?? [];
   const held = report?.noteLimit?.resetsAt ?? 0;
   if (spent.length || held > now) return { why: "usage", until: Math.max(...spent.map((w) => w.resetsAt ?? 0), held > now ? held : 0) || null };
   return id && usage?.signedOut?.has(id) ? { why: "signed-out" } : null;

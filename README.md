@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe"><b>Download for Windows</b></a> (10 / 11, x64) · <a href="https://youtu.be/dBWTcXMwIsU">Watch the demo</a> · <a href="https://github.com/aiedwardyi/orbit-releases/releases">All releases</a> · <a href="https://getwink.dev">Website</a>
+  <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-setup.exe"><b>Download for Windows</b></a> (10 / 11, x64) · <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink.dmg"><b>Download for Mac</b></a> (Apple silicon, or <a href="https://github.com/aiedwardyi/orbit-releases/releases/latest/download/Wink-intel.dmg">Intel</a>) · <a href="https://youtu.be/dBWTcXMwIsU">Watch the demo</a> · <a href="https://github.com/aiedwardyi/orbit-releases/releases">All releases</a> · <a href="https://getwink.dev">Website</a>
   <br>
   Built by <a href="https://github.com/aiedwardyi">Edward Yi</a>
 </p>
@@ -204,7 +204,7 @@ This is everything Wink listens on, sends and stores, usage stats included.
 **Workers**
 
 - The built-in playbook tells bots to run each worker in its own git worktree, never your checkout. That is an instruction to the bot, not something Wink enforces.
-- Pane shells don't inherit Wink's tokens or secrets, except `ORBIT_MSG_AUTH`: a token that only lets that one pane post its report to the bot that opened it. Panes close when Wink quits.
+- Pane shells don't inherit Wink's tokens or secrets, except `ORBIT_MSG_AUTH`, a token that only lets that one pane post its report to the bot that opened it, and `ORBIT_WEB_AUTH`, which only lets that pane read public web pages through Wink's reader while it is open. Panes close when Wink quits.
 
 Report vulnerabilities through [SECURITY.md](SECURITY.md).
 

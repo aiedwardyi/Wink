@@ -120,6 +120,7 @@ export function TerminalWorkspace({
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [closeTarget, setCloseTarget] = useState<{ id: string; name: string } | null>(null);
+  const [closingPane, setClosingPane] = useState<string | null>(null);
   const [panes, setPanes] = useState<BotPane[]>([]);
   const [pane, setPane] = useState<string | null>(null);
   const [seeded, setSeeded] = useState(false);
@@ -778,15 +779,29 @@ export function TerminalWorkspace({
     }
   };
 
-  const closePane = (id: string) => {
-    setPanes((list) => list.filter((item) => item.id !== id));
-    if (pane === id) setPane(null);
-    void Promise.resolve().then(() => (webBridge ?? window.ogb?.terminal)?.close?.(id)).catch(() => {});
+  const closePane = async (id: string) => {
+    const close = (webBridge ?? window.ogb?.terminal)?.close;
+    if (!close || closingPane === id) return;
+    const targetBotId = bot.id;
+    setClosingPane(id);
+    setError("");
+    try {
+      await close(id);
+      if (botIdRef.current !== targetBotId) return;
+      if (lastViewedPanes.get(targetBotId) === id) lastViewedPanes.set(targetBotId, null);
+      setPanes((list) => list.filter((item) => item.id !== id));
+      setPane((current) => (current === id ? null : current));
+    } catch (cause) {
+      if (botIdRef.current !== targetBotId) return;
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setClosingPane((current) => (current === id ? null : current));
+    }
   };
   const requestClosePane = (id: string) => {
     const target = panes.find((item) => item.id === id);
     if (!target) return;
-    if (target.exited) closePane(id);
+    if (target.exited) void closePane(id);
     else {
       setCloseTarget({ id, name: parseWorkerLabel(target.label).nick ?? id.slice(0, 8) });
       setConfirmClose(true);
@@ -845,7 +860,7 @@ export function TerminalWorkspace({
         </div>
         {bot.busy && <span className="shrink-0 text-[11px] text-accent-text" role="status">{t("terminal.agentWorking")}</span>}
         {pane !== null && !webBridge && (
-          <button type="button" onClick={() => requestClosePane(pane)} aria-label={t("terminal.closePane")} title={t("terminal.closePane")} className={HEADER_ICON}>
+          <button type="button" onClick={() => requestClosePane(pane)} disabled={closingPane === pane} aria-label={t("terminal.closePane")} title={t("terminal.closePane")} className={HEADER_ICON}>
             <SquareX size={18} />
           </button>
         )}
@@ -933,7 +948,7 @@ export function TerminalWorkspace({
             confirmLabel={t("terminal.closePane")}
             onCancel={() => setConfirmClose(false)}
             onConfirm={() => {
-              closePane(closeTarget.id);
+              void closePane(closeTarget.id);
               setConfirmClose(false);
             }}
           />

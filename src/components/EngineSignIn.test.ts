@@ -320,7 +320,7 @@ describe("engine sign-in row", () => {
     const reasons = [
       ["login-busy", "Finish or cancel the other sign-in first.", "다른 로그인을 먼저 끝내거나 취소하세요."],
       ["account-busy", "Finish this account's work first.", "이 계정의 작업이 끝나면 로그인하세요."],
-      ["host-unknown", "Can't check workers. Try again soon.", "작업을 확인할 수 없어요. 잠시 후 다시 해보세요."],
+      ["host-unknown", "Can't check workers. Try again soon.", "작업자를 확인할 수 없어요. 잠시 후 다시 시도하세요."],
       [undefined, "Didn't finish. Try again.", "완료되지 않았어요. 다시 시도하세요."],
     ] as const;
     vi.stubGlobal("localStorage", window.localStorage);

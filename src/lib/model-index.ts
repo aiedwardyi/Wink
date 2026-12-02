@@ -1,6 +1,5 @@
 import type { InstanceInfo } from "@/state/store";
 import { MODEL_INDEX_ENTRIES, type ModelIndexEntry, type ModelIndexKey, type ModelPrice, type ModelRates } from "../../shared/model-index-data.ts";
-import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { PICKER_MODEL_IDS, pickerModels, pickerRows } from "./cross-model-picker";
 
 export const MODEL_INDEXES: readonly ModelIndexKey[] = ["intelligence", "coding", "agentic", "design", "security", "general", "legal", "cost"];
@@ -32,7 +31,7 @@ export interface ModelIndexPoint extends ModelIndexEntry {
   price?: ModelPrice;
 }
 
-const PICKER = new Set([...PICKER_MODEL_IDS, ...RETIRED_PICKER_MODEL_IDS]);
+const PICKER = new Set(PICKER_MODEL_IDS);
 
 export const formatUsd = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;
 
@@ -97,7 +96,8 @@ export function winkCatalog(instances: InstanceInfo[]): CatalogModel[] {
 
 /** Benchmarks with at least one published score; an empty one gets no tab. */
 export function scoredIndexes(entries: readonly ModelIndexEntry[] = MODEL_INDEX_ENTRIES): ModelIndexKey[] {
-  return MODEL_INDEXES.filter((index) => entries.some((entry) => entry.index === index));
+  const visible = ours(entries);
+  return MODEL_INDEXES.filter((index) => visible.some((entry) => entry.index === index));
 }
 
 /** Points no cheaper point beats, cheapest first. */

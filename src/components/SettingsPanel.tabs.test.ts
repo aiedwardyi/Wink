@@ -749,4 +749,65 @@ describe("Long-Term and Knowledge sheets", () => {
     await open();
     expect(panel().className).toContain("[&_:is(button:not(:disabled),summary)]:cursor-pointer");
   });
+
+  it("keeps words typed while Load Latest is in flight and does not drop the draft on a failed read", async () => {
+    let resolveReload: ((response: Response) => void) | null = null;
+    let rejectReload: ((error: unknown) => void) | null = null;
+    let getCount = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        return Promise.resolve(new Response(JSON.stringify({ error: "conflict", text: "- From PC", revision: "r2" }), { status: 409 }));
+      }
+      if (url.includes("/memory/topics/")) {
+        return Promise.resolve(new Response(JSON.stringify({ name: "prefs.md", text: "Likes tea" })));
+      }
+      getCount++;
+      if (getCount === 1) {
+        return Promise.resolve(new Response(JSON.stringify({ text: "- Initial", truncated: false, revision: "r1", topics: [] })));
+      }
+      return new Promise<Response>((resolve, reject) => {
+        resolveReload = resolve;
+        rejectReload = reject;
+      });
+    }));
+
+    const botA: Bot = { ...bot, id: "bot-load-latest" };
+    await open(botA);
+    await toMemory();
+    await startEditing();
+    await write("- Phone edit");
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    const loadLatestButton = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((each) => each.textContent === en["bot.memoryLoadLatest"])!;
+    expect(loadLatestButton()).toBeTruthy();
+
+    // Tap Load Latest, then type before the read settles
+    await act(async () => loadLatestButton().click());
+    await write("- Phone edit\n- Added after click");
+    await act(async () => {
+      resolveReload!(new Response(JSON.stringify({ text: "- From PC newer", truncated: false, revision: "r3", topics: [] })));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(box()!.value).toBe("- Phone edit\n- Added after click");
+    expect(JSON.parse(localStorage.getItem("omb-memory-draft:bot-load-latest") ?? "null")?.text).toBe("- Phone edit\n- Added after click");
+
+    // Tap Load Latest again and fail the read: must not fall back to the older conflict copy
+    await act(async () => loadLatestButton().click());
+    await act(async () => {
+      rejectReload!(new TypeError("Load failed"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(box()!.value).toBe("- Phone edit\n- Added after click");
+    expect(JSON.parse(localStorage.getItem("omb-memory-draft:bot-load-latest") ?? "null")?.text).toBe("- Phone edit\n- Added after click");
+    expect(loadLatestButton()).toBeTruthy();
+
+    // Tap Load Latest with no further edits and succeed: replaces text and drops draft
+    await act(async () => loadLatestButton().click());
+    await act(async () => {
+      resolveReload!(new Response(JSON.stringify({ text: "- From PC final", truncated: false, revision: "r4", topics: [] })));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(box()!.value).toBe("- From PC final");
+    expect(localStorage.getItem("omb-memory-draft:bot-load-latest")).toBeNull();
+    expect(loadLatestButton()).toBeUndefined();
+  });
 });

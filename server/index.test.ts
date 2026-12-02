@@ -22,6 +22,8 @@ import { spawnHarness as spawn, harnessFetch as fetch, harnessToken } from "./te
 import { agentsHeaders } from "./testing/agents-caller.ts";
 import { roomResponders } from "./store.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+import { MAP_ROUTES } from "./map-pane.ts";
+import { unknownRoute } from "./request-error.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
@@ -246,6 +248,12 @@ beforeAll(async () => {
   );
 
   boxStub = createServer(async (req, res) => {
+    if (req.url?.startsWith("/v1beta/models")) {
+      const refused = req.headers["x-goog-api-key"] === "hello";
+      if (req.headers["x-goog-api-key"] === "outage") { res.writeHead(503); return res.end(); }
+      res.writeHead(refused ? 400 : 200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(refused ? { error: { status: "INVALID_ARGUMENT", message: "API key not valid." } } : { models: [] }));
+    }
     if (req.url?.startsWith("/api/v3.1/tool_router/session")) {
       if (req.headers["x-api-key"] !== "ak_good") {
         res.writeHead(401, { "content-type": "application/json" });
@@ -278,6 +286,7 @@ beforeAll(async () => {
       OMB_PORT: String(PORT),
       OMB_BOX_API: `http://127.0.0.1:${boxStubPort}`,
       OMB_COMPOSIO_API: `http://127.0.0.1:${boxStubPort}/api/v3.1`,
+      OMB_GEMINI_API: `http://127.0.0.1:${boxStubPort}`,
       OMB_STATIC_DIR: staticDir,
       ORBIT_REMOTE_AUTO: "0",
       // Production uses 15s. Keep the real timer path while making the
@@ -4531,6 +4540,27 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("keeps a working Gemini key when Google refuses its replacement", async () => {
+    try {
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "gemini-secret" } })).status).toBe(200);
+      const put = await api("PUT", "/api/config", { gemini: { apiKey: "hello" } });
+      expect(put).toEqual({ status: 400, body: { error: "credential-rejected" } });
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "outage" } })).status).toBe(400);
+      expect(JSON.parse(readFileSync(join(home, ".orbit", "config.json"), "utf8")).gemini.apiKey).toBe("gemini-secret");
+    } finally {
+      await api("PUT", "/api/config", { gemini: { apiKey: "" } });
+    }
+  });
+
+  it("saves a pasted Gemini key without its surrounding spaces", async () => {
+    try {
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "  gemini-secret \n" } })).status).toBe(200);
+      expect(JSON.parse(readFileSync(join(home, ".orbit", "config.json"), "utf8")).gemini.apiKey).toBe("gemini-secret");
+    } finally {
+      await api("PUT", "/api/config", { gemini: { apiKey: "" } });
+    }
+  });
+
   it("stores the avatar image key as configured-only status", async () => {
     try {
       const put = await api("PUT", "/api/config", { imageGen: { key: "sk-image-secret" } });
@@ -5296,6 +5326,21 @@ describe("startTurn presence boundary", () => {
       await api("POST", `/api/bots/${target.id}/interrupt`, {}).catch(() => undefined);
       await api("DELETE", `/api/bots/${source.id}`).catch(() => undefined);
       await api("DELETE", `/api/bots/${target.id}`).catch(() => undefined);
+    }
+  });
+
+  it("routes every Code read to the worker map", async () => {
+    const bot = (await api("POST", "/api/bots", {})).body.bot;
+    try {
+      for (const route of MAP_ROUTES) {
+        const ask = new AbortController();
+        const res = await fetch(`${BASE}/api/bots/${bot.id}/map/${route}?worker=none`, { signal: ask.signal });
+        const body = res.headers.get("content-type")?.startsWith("application/json") ? await res.json() : null;
+        ask.abort();
+        expect(body, route).not.toEqual(unknownRoute);
+      }
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
     }
   });
 

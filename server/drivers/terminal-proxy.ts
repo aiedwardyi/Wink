@@ -49,7 +49,7 @@ const ORBIT_MSG_PS1 = join(homedir(), ".orbit", "bin", "orbit-msg.ps1").replace(
 // Installed beside orbit-msg; Claude Code refuses to start when --settings names a missing file.
 const CLAUDE_WORKER_SETTINGS = join(homedir(), ".orbit", "bin", "claude-worker.json").replace(/\\/g, "/");
 // shell_environment_policy inherit="core" strips these from Codex's shell; set them back from the pane.
-const ORBIT_PANE_VARS = ["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH"];
+const ORBIT_PANE_VARS = ["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH", "ORBIT_WEB_AUTH"];
 
 // orbit-msg is installed on Windows only, so elsewhere no report arrives on its own.
 export function workerReportText(platform: NodeJS.Platform, claudeSettings = existsSync(CLAUDE_WORKER_SETTINGS)) {
@@ -80,7 +80,6 @@ export const WORKER_GEMINI_FAMILIES = [
   { name: "Gemini 4 Carbon", id: "gemini-4-carbon" },
   { name: "Gemini 4 Neon", id: "gemini-4-neon" },
   { name: "Gemini 4 Hydrogen", id: "gemini-4-hydrogen" },
-  { name: "Gemini 3.8 Flash", id: "gemini-3.8-flash" },
 ];
 export const WORKER_GEMINI_EFFORTS = ["high", "medium", "low"];
 // Picker rows only; "Claude " and "Meta " prefixes are dropped to keep the list short.
@@ -93,7 +92,7 @@ export function workerModelsText(): string {
     line("Codex", STATIC_CODEX_MODELS),
     line("Muse", MSP_MUSE_MODELS, ` (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")})`),
     line("Grok", STATIC_GROK_MODELS, ` (effort ${grokSupport.effortLevels?.join("/")})`),
-    `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon also has xhigh).`,
+    `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon and Hydrogen also have xhigh).`,
   ].join(" ");
 }
 

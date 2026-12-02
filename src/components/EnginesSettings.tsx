@@ -7,9 +7,10 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
-import { engineChecking, installCommandFor, installSignsIn, openEngineInstallOrCopy } from "./EngineSetup";
+import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, openEngineInstallOrCopy } from "./EngineSetup";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
+import { useIsPhone } from "@/lib/use-phone-swipe";
 import { shownLogin } from "../../shared/usage-identity";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { Fold } from "./Fold";
@@ -20,8 +21,9 @@ export function isEngineConnected(instance: Pick<InstanceInfo, "snapshot">): boo
   return instance.snapshot.state === "available" && instance.snapshot.authenticated === true;
 }
 
-export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }: { instance: InstanceInfo; onConnected?: () => void; onUpdated?: (instance: InstanceInfo) => void; keyMode?: boolean }) {
+export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, savedKey = false }: { instance: InstanceInfo; onConnected?: () => void; onUpdated?: (instance: InstanceInfo) => void; keyMode?: boolean; savedKey?: boolean }) {
   const { t } = useI18n();
+  const phone = useIsPhone();
   const dispatch = useOptionalStoreDispatch();
   const terminal = isTerminalSkin(useSkin());
   const [current, setCurrent] = useState(instance);
@@ -57,11 +59,11 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }:
     finally { setBusy(false); }
   };
   const canSignOut = Boolean(current.install?.logout) && !keyMode;
-  // Sign In moves Gemini chat off the key and back onto the Google login
-  const toLogin = async () => {
+  // Sign In moves Gemini chat off the key and back onto the Google login; Use saved key moves it back without a sign-in
+  const chatOn = async (chatAuth: "login" | "key") => {
     setError(false);
     try {
-      const config: ConfigStatus = await api("/api/config", { method: "PUT", body: JSON.stringify({ gemini: { chatAuth: "login" } }) });
+      const config: ConfigStatus = await api("/api/config", { method: "PUT", body: JSON.stringify({ gemini: { chatAuth } }) });
       dispatch?.({ type: "configStatus", config });
       return true;
     } catch {
@@ -69,7 +71,7 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }:
       return false;
     }
   };
-  const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install) : null;
+  const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install, current.installHost) : null;
   const install = async () => {
     if (!installCommand || busy) return;
     setBusy(true);
@@ -93,7 +95,7 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }:
               : installStatus === "copied" ? t("engine.commandCopied")
                 : installStatus === "failed" && !current.install?.docsUrl ? t("engines.installFailed") : t("engines.notInstalled")}</span>
             {installCommand && !(installStatus === "failed" && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy}
-              className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</button>
+              className={cn(ROW_BUTTON, "text-ink")}>{!window.ogb && current.installHost ? t("engines.copyInstall", { os: HOST_OS_NAME[current.installHost] }) : t("engines.install")}</button>
               : current.install?.docsUrl && <a href={current.install.docsUrl} target="_blank" rel="noreferrer"
               className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</a>}
             {(installStatus === "opened" || installStatus === "running") && (
@@ -106,10 +108,11 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }:
       ) : isEngineConnected(current) ? <>
         <ConnectionRow mark={mark} label={name} />
         <AccountGroup label={current.displayName} terminal={terminal}>
-          <div data-account-row={current.instanceId} className={ACCOUNT_ROW}>
+          <div data-account-row={current.instanceId} data-key-wrap={phone && keyMode ? "" : undefined} className={ACCOUNT_ROW}>
             <AccountHead name={<span className="min-w-0 truncate">{current.displayName}</span>} email={current.snapshot.account}
               control={canSignOut ? <button type="button" onClick={() => void signOut()} disabled={busy} className={ROW_BUTTON}>{t("engines.signOut")}</button>
-                : keyMode ? <><span>{t("connections.keySaved")}</span>{addKey("connections.replaceKey")}</>
+                : keyMode ? <><span>{t("connections.keySaved")}</span>
+                  <button type="button" onClick={() => void chatOn("login")} className={ROW_BUTTON}>{t("connections.useGoogleLogin")}</button>{addKey("connections.replaceKey")}</>
                 : <span>{t("connections.connected")}</span>} />
           </div>
         </AccountGroup>
@@ -117,10 +120,11 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false }:
         {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
       </> : (
         <>
-          <SignInRow instance={current} mark={mark} name={name} beforeSignIn={keyMode ? toLogin : undefined} onUpdated={(next) => {
+          <SignInRow instance={current} mark={mark} name={name} beforeSignIn={keyMode ? () => chatOn("login") : undefined} onUpdated={(next) => {
             setCurrent(next);
             if (next.snapshot.authenticated === true) onConnected?.();
-          }} extra={gemini && addKey("connections.addKey")} />
+          }} extra={gemini && (savedKey && !keyMode ? <button type="button" onClick={() => void chatOn("key")} className={cn(ROW_BUTTON, "text-ink")}>{t("connections.useSavedKey")}</button>
+            : addKey("connections.addKey"))} />
           {gemini && <Fold open={addingKey}><GeminiKeyEntry className="pb-2 pl-6 pt-1" /></Fold>}
           {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
         </>
@@ -177,7 +181,8 @@ export function EnginesSettings() {
       {installed.map((instance) => {
         const accounts = groups.find((group) => group[0] === instance)!;
         return ["claudeAgent", "codex", "grokAgent"].includes(instance.driverKind) && !engineChecking(instance) ? <AccountConnections key={instance.instanceId} accounts={accounts} reload={reload} />
-          : <EngineRow key={instance.instanceId} instance={instance} keyMode={instance.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key"} />;
+          : <EngineRow key={instance.instanceId} instance={instance} keyMode={instance.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key"}
+            savedKey={instance.driverKind === "antigravityAgent" && state.config?.gemini?.configured} />;
       })}
       {missing.length > 0 && <>
         <button type="button" onClick={() => setShowAll(!showAll)} aria-expanded={showAll}

@@ -49,6 +49,7 @@ import { buildTerminalNotification, showNotification, type NotificationTarget } 
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
 import { ChatPeekParts, ChatPreviewContext } from "@/lib/chat-preview";
 import { altDigitSelectsPane, backquoteTogglesTerminal, workerPaneOrder } from "@/lib/terminal-hotkeys";
+import { shortcutCode, sidebarBotIds } from "@/lib/shortcuts";
 import { workerRuns } from "@/lib/worker-runs";
 import { useTerminalPanes } from "@/lib/terminal-panes";
 import { rememberTerminalOpened, schedulePrestart } from "@/lib/terminal-prestart";
@@ -64,7 +65,7 @@ import { SKINS, applySkin, nextSkin, readSkin, type SkinId } from "@/lib/skins";
 import { Presence, usePresence } from "@/lib/use-presence";
 import { lazyView, useStaleBuildReload } from "@/lib/stale-build";
 import { warmViews } from "@/lib/warm-views";
-import { watchDeadTaps } from "@/lib/chat-switch-diag";
+import { noteBackStack, watchDeadTaps } from "@/lib/chat-switch-diag";
 import { markColdOpen, noteCacheShown, noteChatShown, noteTerminalOpened, startWarmOpenTiming } from "@/lib/cold-open-timing";
 import { startIdleMotion } from "@/lib/idle-motion";
 import { useMonoHud } from "@/lib/use-mono-hud";
@@ -400,7 +401,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const onKey = (e: KeyboardEvent) => {
       if (document.querySelector("[data-media-viewer]")) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (e.altKey && !mod && !e.shiftKey && e.code === "KeyI") {
+      if (e.altKey && !mod && !e.shiftKey && e.code === shortcutCode("modelsIndex")) {
         e.preventDefault();
         e.stopPropagation();
         dispatch({
@@ -410,8 +411,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
         });
         return;
       }
-      if (e.altKey && !mod && e.code === "KeyT" && document.querySelector("[data-model-picker-content]")) return;
-      if (e.altKey && !mod && e.shiftKey && e.code === "KeyT") {
+      if (e.altKey && !mod && e.code === shortcutCode("pickerStyle") && document.querySelector("[data-model-picker-content]")) return;
+      if (e.altKey && !mod && e.shiftKey && e.code === shortcutCode("themeCycle")) {
         if (e.repeat || e.isComposing) return;
         e.preventDefault();
         const current = (document.documentElement.dataset.skin as SkinId) || readSkin();
@@ -428,7 +429,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           window.dispatchEvent(new Event("orbit:toggle-worker-menu"));
           return;
         }
-        if (e.code === "KeyT") {
+        if (e.code === shortcutCode("themes")) {
           e.preventDefault();
           dispatch({
             type: "toggleAppSettings",
@@ -437,7 +438,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           });
           return;
         }
-        if (e.code === "KeyU") {
+        if (e.code === shortcutCode("usage")) {
           if (e.repeat || e.isComposing) return;
           const usageOpen = state.appSettingsOpen && state.appSettingsSection === "usage";
           if (!usageOpen && (onboardingOpen || (nativeViewOverlayOpen && !state.appSettingsOpen))) return;
@@ -490,8 +491,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           return;
         }
         if (n !== null) {
-          const rows = document.querySelectorAll('[data-sidebar-row-kind="bot"]');
-          const id = rows[n - 1]?.getAttribute("data-sidebar-row-id");
+          const id = sidebarBotIds()[n - 1];
           if (!id) return;
           e.preventDefault();
           e.stopPropagation();
@@ -613,7 +613,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useEffect(() => {
     if (webPushSupported()) void closeReadAlerts(() => [...latestState.current.bots, ...latestState.current.groups, ...joinedReadState(latestJoined.current)]).catch(() => {});
   }, [readChats]);
-  useEffect(() => watchDeadTaps(() => conversationRef.current), []);
+  useEffect(() => watchDeadTaps(() => conversationRef.current, undefined, undefined, () => {
+    const { appSettingsOpen, appSettingsSection, settingsOpen, inspectorOpen, pluginsOpen } = latestState.current;
+    return [appSettingsOpen && `settings:${appSettingsSection ?? ""}`, settingsOpen && "details", inspectorOpen && "inspector", pluginsOpen && "plugins"].filter(Boolean).join(" ");
+  }), []);
   // The PC drops a subscription it can't tie to a signed-in phone, so every open sends this one again.
   useEffect(() => {
     if (webPushSupported()) void syncWebPushRooms().catch(() => {});
@@ -764,7 +767,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const openedLayers = useRef(new Set<string>());
   useLayoutEffect(() => {
     if (window.ogb) return;
-    const navigation = new BackNavigation(window.history);
+    const navigation = new BackNavigation(window.history, noteBackStack);
     backNavigation.current = navigation;
     const onPop = (event: PopStateEvent) => navigation.pop(backDepth(event.state));
     const onPicker = (event: Event) => {
@@ -838,7 +841,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     const toggleTerminal = (event: KeyboardEvent) => {
       if (document.querySelector("[data-media-viewer]")) return;
       if (event.repeat || event.isComposing) return;
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.code !== "Backquote") return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.code !== shortcutCode("terminal")) return;
       if (!backquoteTogglesTerminal(Boolean(window.ogb), Boolean(window.ogb?.terminal)) || !bot || group || nativeViewOverlayOpen) return;
       event.preventDefault();
       event.stopPropagation();
@@ -999,7 +1002,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       </Presence>
       <Presence open={state.appSettingsOpen}>
         {(closing) => (
-          <LazyView overlay>
+          // open Settings hides the chat, so a phone still fetching the view shows its backdrop, not a chat that ignores taps
+          <LazyView overlay fallback={<div aria-hidden="true" data-settings-cover="" data-closing={closing || undefined} inert={closing} className="animate-fade-in fixed inset-0 z-50 bg-black/50" onMouseDown={() => dispatch({ type: "toggleAppSettings", open: false })} />}>
             <SettingsModal closing={closing} />
           </LazyView>
         )}

@@ -9,11 +9,11 @@ import { revertHoldRow, revertHoldText, type RevertHit } from "./revert-index.ts
 
 // orbit-msg is installed on Windows only (electron/terminal-mailbox.mjs).
 const REPORTS_WIN32 = `A worker's final message reaches this thread as a pane note. Do not poll the
-pane for it; you are woken when it lands.
+pane; you are woken when it lands.
 
 - Every card, Claude and Codex included, ends with the line the worker must
-  run last: \`orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME> "<text>"\`.
-  It prefixes branch, sha and dirty state. That line is the guarantee.
+  run last: \`orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME> --plain "<sentence>" "<text>"\`.
+  It adds branch, sha, dirty. That line is the guarantee.
 - A Claude Stop hook or the Codex \`notify\` setting in its spawn command may
   also fire. They are extras, not the guarantee.`;
 

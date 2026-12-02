@@ -12,6 +12,9 @@ import { landOnSearchHit } from "@/lib/focus-message";
 import { useI18n } from "@/lib/i18n";
 import { usePresence } from "@/lib/use-presence";
 import { switchVia, trackFeature, trackScreen } from "@/lib/usage-stats";
+import { isPhone } from "@/lib/phone-swipe";
+import { KEY_CHIP, SHORTCUTS, shortcutLabel, sidebarBotIds } from "@/lib/shortcuts";
+import { composerEnterIntent } from "@/lib/composer-enter";
 
 type PaletteCommand = {
   kind: "command";
@@ -24,7 +27,8 @@ type PaletteEntry =
   | { kind: "bot"; bot: Bot }
   | { kind: "room"; group: Group }
   | PaletteCommand
-  | { kind: "message"; hit: SearchHit };
+  | { kind: "message"; hit: SearchHit }
+  | { kind: "more" };
 
 export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   const { t } = useI18n();
@@ -33,7 +37,11 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   useEffect(() => { if (open) trackScreen("palette"); }, [open]);
   const presence = usePresence(open);
   const [query, setQuery] = useState("");
-  const [messageHits, setMessageHits] = useState<SearchHit[]>([]);
+  // null: the message search for this query is still out
+  const [messageHits, setMessageHits] = useState<SearchHit[] | null>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [moreHits, setMoreHits] = useState(false);
+  const searchRun = useRef(0);
   const [cursor, setCursor] = useState(0);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -43,7 +51,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // modifier chord never collides with typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !e.shiftKey && !e.altKey) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === SHORTCUTS.palette[1].toLowerCase() && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         setOpen((o) => !o);
       }
@@ -79,18 +87,25 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // from local state, transcript hits arrive a beat later, and a stale
   // response for an outdated query is dropped.
   useEffect(() => {
+    searchRun.current++;
     if (!open || !q) {
       setMessageHits([]);
       return;
     }
     // Results for the previous query must not remain clickable while the
     // debounce and request for this query are pending.
-    setMessageHits([]);
+    setMessageHits(null);
+    setSearchError(null);
+    setMoreHits(false);
     let alive = true;
     const timer = setTimeout(() => {
       api(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
-        .then((result: { hits?: SearchHit[] }) => alive && setMessageHits(result.hits ?? []))
-        .catch(() => alive && setMessageHits([]));
+        .then((result: { hits?: SearchHit[]; more?: boolean }) => {
+          if (!alive) return;
+          setMessageHits(result.hits ?? []);
+          setMoreHits(Boolean(result.more));
+        })
+        .catch((error) => alive && setSearchError(error instanceof Error ? error.message : String(error)));
     }, 150);
     return () => {
       alive = false;
@@ -107,8 +122,11 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   if (!presence.mounted) return null;
 
   const bots = rankByName(state.bots.filter((b) => !b.hidden), q);
+  // Ctrl+1..9 open the sidebar's first nine bot rows; a phone shows no keys.
+  const botNumbers = isPhone() ? [] : sidebarBotIds().slice(0, 9);
   const rooms = rankByName(listedGroups(state.groups), q);
-  const hits = listedSearchHits(messageHits, state.groups);
+  const hits = listedSearchHits(messageHits ?? [], state.groups);
+  const moreRow = Boolean(q && moreHits);
   const activeBot = state.bots.find((bot) => bot.id === state.selectedId);
   const commands: PaletteCommand[] =
     activeBot && "inspector runtime events protocol debug".includes(q)
@@ -127,11 +145,28 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     ...commands,
     // message hits only make sense for a typed query; empty = switcher mode
     ...(q ? hits.map((hit): PaletteEntry => ({ kind: "message", hit })) : []),
+    ...(moreRow ? [{ kind: "more" } as const] : []),
   ];
   // hits arriving or rows filtering away can strand the cursor past the end
   const selected = entries.length ? Math.min(cursor, entries.length - 1) : 0;
 
+  const showMore = () => {
+    const run = searchRun.current;
+    setMoreHits(false);
+    setSearchError(null);
+    api(`/api/search?q=${encodeURIComponent(q)}&limit=100`)
+      .then((result: { hits?: SearchHit[] }) => {
+        if (searchRun.current === run) setMessageHits(result.hits ?? []);
+      })
+      .catch((error) => {
+        if (searchRun.current !== run) return;
+        setSearchError(error instanceof Error ? error.message : String(error));
+        setMoreHits(true);
+      });
+  };
+
   const activate = async (entry: PaletteEntry) => {
+    if (entry.kind === "more") return showMore();
     trackFeature("palette.run", { kind: entry.kind === "command" ? "inspector" : entry.kind });
     switchVia("palette");
     if (entry.kind === "command") {
@@ -162,6 +197,10 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
       e.preventDefault();
       setCursor(entries.length ? (selected - 1 + entries.length) % entries.length : 0);
     } else if (e.key === "Enter") {
+      // a Korean syllable's confirm-Enter is not a pick
+      if (composerEnterIntent(e, { composing: false, justEnded: false }) === "none") return;
+      // a tabbed-to button presses itself
+      if ((e.target as HTMLElement).closest("button")) return;
       e.preventDefault();
       const entry = entries[selected];
       if (entry) void activate(entry);
@@ -215,14 +254,14 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
             placeholder={t("palette.search")}
             className="w-full bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
           />
-          <kbd className="shrink-0 rounded-md border border-hairline/40 px-1.5 py-0.5 text-[11px] text-ink-secondary">
+          <kbd className={KEY_CHIP}>
             esc
           </kbd>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
-          {entries.length === 0 && (
+          {entries.length === 0 && !searchError && (
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">
-              {q ? t("palette.noMatch", { query }) : t("palette.emptyQuery")}
+              {!q ? t("palette.emptyQuery") : messageHits ? t("palette.noMatch", { query }) : t("find.searching")}
             </div>
           )}
           {bots.length > 0 && (
@@ -240,6 +279,9 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                 <span className="truncate text-[14px] text-ink">{bot.name}</span>
                 {bot.title && (
                   <span className="min-w-0 truncate text-[12.5px] text-ink-secondary">{bot.title}</span>
+                )}
+                {botNumbers.includes(bot.id) && (
+                  <kbd className={cn(KEY_CHIP, "-my-1 ml-auto")}>{shortcutLabel("jump", botNumbers.indexOf(bot.id) + 1)}</kbd>
                 )}
               </>,
             ),
@@ -307,7 +349,22 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                 true,
               );
             })}
+          {q && searchError && <div className="px-3 py-2 text-[12.5px] text-danger">{t("search.error", { error: searchError })}</div>}
         </div>
+        {moreRow && (
+          <button
+            type="button"
+            ref={selected === entries.length - 1 ? selectedRef : undefined}
+            onClick={showMore}
+            onMouseMove={() => setCursor(entries.length - 1)}
+            className={cn(
+              "w-full shrink-0 border-t border-hairline/40 px-5 py-2 text-left text-[12.5px] text-ink-secondary hover:text-ink",
+              selected === entries.length - 1 && "bg-raised text-ink",
+            )}
+          >
+            {t("palette.moreMessages")}
+          </button>
+        )}
       </div>
     </div>
   );

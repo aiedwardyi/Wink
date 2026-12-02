@@ -11,8 +11,8 @@ import { PHONE_QUERY, hapticTick, reducedMotion } from "@/lib/phone-swipe";
 import { useDialTouch } from "@/lib/use-dial-touch";
 import { useI18n } from "@/lib/i18n";
 import { ProviderMark } from "./ProviderIcons";
-import { EngineSignIn, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
-import { altKeyLabel } from "./PickerStyleStrip";
+import { EngineSetup, EngineSignIn, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { shortcutKeys } from "@/lib/shortcuts";
 import "./ModelDial.css";
 
 const DIAL_QUERY = "(pointer: fine)";
@@ -625,7 +625,9 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
         </div>
 
         <section className="dial-stats">
-          {labLocked && !needsCli(rows[lab]!.instance)
+          {labLocked && needsCli(rows[lab]!.instance)
+            ? <div data-dial-setup><EngineSetup instance={rows[lab]!.instance} /></div>
+            : labLocked
             ? <div data-dial-sign-in><EngineSignIn instance={rows[lab]!.instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName="dial-cta" /></div>
             : <button type="button" className="dial-cta" data-dial-pick disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}>{t("model.dial.pick")} <kbd>Enter</kbd></button>}
           <div className="dial-stat">
@@ -662,7 +664,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
             <span><kbd>←</kbd><kbd>→</kbd>{t("model.modelAxis")}</span>
             <span><kbd>Enter</kbd>{t("settings.profile.save")}</span>
             <span><kbd>Esc</kbd>{t("createBot.cancel")}</span>
-            <span><kbd>{altKeyLabel()}</kbd><kbd>T</kbd>{t("model.style")}</span>
+            <span>{shortcutKeys("pickerStyle").map((key) => <kbd key={key}>{key}</kbd>)}{t("model.style")}</span>
           </span>
           <span>{item?.label.toUpperCase()} · <b>{names[index]?.name.toUpperCase()}</b> · {String(index + 1).padStart(2, "0")}/{String(count).padStart(2, "0")}</span>
         </footer>

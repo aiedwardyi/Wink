@@ -1422,7 +1422,7 @@ async function closeList() {
 
 async function paneRows() {
   const rows = [...(await openList()).querySelectorAll<HTMLButtonElement>("li button")].map((row) => ({
-    nick: nickOf(row), state: row.querySelector("[data-worker-state]")?.getAttribute("data-worker-state"), title: row.title,
+    nick: nickOf(row), state: row.querySelector("[data-worker-state]")?.getAttribute("data-worker-state"), title: row.title, tipKey: row.dataset.tipKey,
   }));
   await closeList();
   return rows;
@@ -1452,7 +1452,7 @@ it("switches panes on a focus request and names the watched pane in a one-line h
   await act(async () => { await Promise.resolve(); });
 
   expect(host.querySelector("header h1")?.className).toContain("truncate");
-  expect((await paneRows()).map((row) => row.title)).toEqual(["worker-one-with-a-long-label (Alt+1)", "worker-two-with-a-long-label (Alt+2)"]);
+  expect((await paneRows()).map((row) => [row.title, row.tipKey])).toEqual([["worker-one-with-a-long-label", "Alt+1"], ["worker-two-with-a-long-label", "Alt+2"]]);
   await act(async () => root.render(createElement(TerminalWorkspace, { ...props, paneFocus: { sessionId: "pane-2" } })));
   expect(shownPane()).toBe("worker-two-with-a-long-label");
   await act(async () => root.render(createElement(TerminalWorkspace, { ...props, paneFocus: { sessionId: "missing" } })));
@@ -1641,6 +1641,27 @@ it("closes the watched pane from the header Close pane button while ignoring lat
   expect(f.close).toHaveBeenLastCalledWith("pane-two");
   expect(await f.names()).toEqual([]);
   expect(f.open.mock.calls.at(-1)?.[0].sessionId).toBeUndefined();
+});
+
+it("keeps a worker pane selected and listed and shows the error when Close pane fails", async () => {
+  const f = paneFixture();
+  let rejectClose!: (cause: Error) => void;
+  f.close.mockImplementation(() => new Promise<void>((_resolve, reject) => { rejectClose = reject; }));
+  await f.render();
+  await f.select("one");
+  await act(async () => { closePaneButton()!.click(); });
+  await act(async () => {
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent === "Close pane")!.click();
+  });
+  expect(f.close).toHaveBeenCalledWith("pane-one");
+  // While close is still pending, keep the pane in the picker and active
+  expect(shownPane()).toBe("one");
+  expect(await f.names()).toEqual(["one", "two"]);
+  // When close rejects, keep the pane and show the error
+  await act(async () => { rejectClose(new Error("Host busy")); });
+  expect(shownPane()).toBe("one");
+  expect(await f.names()).toEqual(["one", "two"]);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Host busy");
 });
 
 it("keeps an exited pane listed as an ended row that still opens until the host closes it", async () => {
@@ -2272,8 +2293,9 @@ it("shows Alt+N row titles only for workers 1 to 9 with 16 workers", async () =>
   expect(list.querySelector<HTMLButtonElement>("[data-worker-terminal]")?.title).toBe("");
   const rows = [...list.querySelectorAll<HTMLButtonElement>("li button")];
   expect(rows).toHaveLength(16);
-  expect(rows[0].title).toBe("worker-1 (Alt+1)");
-  expect(rows[8].title).toBe("worker-9 (Alt+9)");
+  expect([rows[0].title, rows[0].dataset.tipKey]).toEqual(["worker-1", "Alt+1"]);
+  expect([rows[8].title, rows[8].dataset.tipKey]).toEqual(["worker-9", "Alt+9"]);
+  expect(rows[9].dataset.tipKey).toBeUndefined();
   expect(rows[9].title).toBe("");
   expect(rows[15].title).toBe("");
 });
