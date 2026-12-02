@@ -23,6 +23,8 @@ export type SignInRequest = { owner?: string; generation?: number };
 export type MainChange = { base: string; engine: "claude" | "codex" | "grok"; from: Main; to: Main; seq: number };
 
 let mainSeq = 0;
+// As long as the install window is waited on.
+const INSTALL_MS = 10 * 60_000;
 
 export class AccountLifecycle {
   private queue: Promise<unknown> = Promise.resolve();
@@ -35,6 +37,8 @@ export class AccountLifecycle {
   private disposed = false;
   private stopProbed: () => void;
   private results = new Map<string, { state: "failed" | "cancelled"; error?: LoginCapture["error"] } | { state: "duplicate"; existingId: string }>();
+  private afterInstall = new Map<string, { owner: string; until: number }>();
+  private starting = new Set<Promise<unknown>>();
   readonly accounts: AccountService;
   private readonly registry: ProviderRegistry;
   private readonly hooks: Hooks;
@@ -50,6 +54,7 @@ export class AccountLifecycle {
     // Any confirmed login on a base ends its user Sign Out, also one made outside Wink: when it expires later its Sign In row stays.
     this.stopProbed = registry.onProbed((id) => {
       if (accounts.isBase(id) && registry.accountAvailable(id, true)) void accounts.markSignedOut(id, false).catch(() => { console.error("Signed-in base could not be saved"); });
+      this.signInInstalled(id);
     });
     for (const account of accounts.snapshot) if (account.state !== "ready") registry.blockAccount(account.id, true);
     for (const id of Object.keys(accounts.drains)) registry.blockAccount(id, true);
@@ -203,6 +208,33 @@ export class AccountLifecycle {
         throw error;
       }
     });
+  }
+
+  /** The install window only installs: the first check that finds the CLI starts the one sign-in, for the session that asked. */
+  signInAfterInstall(id: string, owner: string) {
+    if (!this.accounts.isBase(id) || !this.registry.signsIn(id)) throw new AccountError("Unknown engine sign-in", 404, "unknown-engine-sign-in");
+    this.afterInstall.set(id, { owner, until: Date.now() + INSTALL_MS });
+    this.signInInstalled(id);
+    return {};
+  }
+
+  /** Whether checks started a sign-in, once each has: their rows then read pending. */
+  async installSignIns() {
+    const started = [...this.starting];
+    await Promise.all(started);
+    return started.length > 0;
+  }
+
+  private signInInstalled(id: string) {
+    const wanted = this.afterInstall.get(id);
+    if (!wanted || !this.registry.cliFound(id)) return;
+    this.afterInstall.delete(id);
+    const main = this.accounts.defaultFor(id) ?? id;
+    if (wanted.until < Date.now() || this.registry.accountAvailable(main, true)) return;
+    const started: Promise<unknown> = this.signIn(main, false, wanted.owner)
+      .catch(() => { console.error("Sign-in after install did not start"); })
+      .finally(() => { this.starting.delete(started); });
+    this.starting.add(started);
   }
 
   // Clears only through a successful sign-in; sessions, generation and Main stay.

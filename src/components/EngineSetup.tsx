@@ -87,10 +87,12 @@ export function installSignsIn(install: EngineInstall | undefined): boolean {
   return Boolean(install?.signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(install.signInCommand));
 }
 
+/** Wink signs in once its engine check finds the CLI, so the window only installs; if Wink can't, the window signs in. */
 export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<"running" | "opened" | "copied"> {
   if (window.ogb?.openEngineInstall) {
+    const windowOnlyInstalls = installOnly || await api(`/api/accounts/${encodeURIComponent(instanceId)}/sign-in`, { method: "POST", body: JSON.stringify({ afterInstall: true }) }).then(() => true, () => false);
     try {
-      return await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
+      return await (windowOnlyInstalls ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);

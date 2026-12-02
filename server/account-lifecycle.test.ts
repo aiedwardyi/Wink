@@ -1521,3 +1521,45 @@ describe("a base sign-in that ends without signing in", () => {
     expect(f.registry.accountBlocked("claude")).toBe(false);
   });
 });
+
+describe("sign-in after an engine install", () => {
+  const logins = (f: Awaited<ReturnType<typeof fixture>>) => f.start.mock.calls.filter(([, , args]) => args.includes("login"));
+
+  it("starts one sign-in when its own check first runs the installed CLI, for the session that clicked Install", async () => {
+    const f = await fixture();
+    f.statuses.set("claude", { state: "unavailable" });
+    await f.registry.describe({ refresh: true });
+    expect(f.controller.signInAfterInstall("claude", "pc:tab")).toEqual({});
+    await f.registry.describe({ refresh: true });
+    expect(await f.controller.installSignIns()).toBe(false);
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await f.registry.describe({ refresh: true });
+    expect(await f.controller.installSignIns()).toBe(true);
+    await f.registry.describe({ refresh: true });
+    expect(await f.controller.installSignIns()).toBe(false);
+    expect(logins(f)).toHaveLength(1);
+    expect(logins(f)[0]![0]).toBe("claude");
+    expect(logins(f)[0]![5]).toMatchObject({ owner: "pc:tab", mode: "browser" });
+  });
+
+  it("leaves a CLI that installs already signed in alone", async () => {
+    const f = await fixture();
+    f.statuses.set("claude", { state: "unavailable" });
+    await f.registry.describe({ refresh: true });
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    f.statuses.set("claude", { state: "available", authenticated: true });
+    await f.registry.describe({ refresh: true });
+    expect(await f.controller.installSignIns()).toBe(false);
+    expect(logins(f)).toHaveLength(0);
+  });
+
+  it("takes the hand-off on the sign-in route without starting anything yet", async () => {
+    const f = await fixture();
+    f.statuses.set("claude", { state: "unavailable" });
+    await f.registry.describe({ refresh: true });
+    expect(await request(f, "POST", "/api/accounts/claude/sign-in", { afterInstall: true })).toMatchObject({ status: 200, body: {} });
+    expect((await request(f, "POST", "/api/accounts/claude/sign-in", { afterInstall: false })).status).toBe(400);
+    expect((await request(f, "POST", "/api/accounts/acct_00000000-0000-0000-0000-000000000000/sign-in", { afterInstall: true })).status).toBe(404);
+    expect(logins(f)).toHaveLength(0);
+  });
+});

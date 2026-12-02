@@ -342,6 +342,8 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
+  /** The last check ran the CLI: a snapshot is available only once its --version answers. */
+  cliFound(id: string) { return this.probed.get(id)?.snapshot.state === "available"; }
   cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
   async retryAccount(id: string) {
     const entry = this.byId.get(id);
@@ -408,6 +410,8 @@ export class ProviderRegistry {
       account,
     } : null;
   }
+
+  signsIn(instanceId: InstanceId) { return Boolean(this.loginConfig(instanceId)?.install?.login?.args); }
 
   /** Code when the CLI opens nothing on this PC: a device-flow request, or an engine whose only login is a device flow (Muse). */
   signInMode(instanceId: InstanceId, device: boolean): SignInMode {

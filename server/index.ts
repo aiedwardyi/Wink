@@ -9910,7 +9910,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // Windows never pushes PATH changes into a live process, so without
       // this a re-probe answers from the boot PATH.
       if (probe !== "cached") resetPathCache();
-      const instances = withRateLimits(await (probe === "cached" ? instanceChecks.describe() : describeInstances(probe)));
+      let described = await (probe === "cached" ? instanceChecks.describe() : describeInstances(probe));
+      // A sign-in this check started reads pending in the same answer, so no row offers a second one.
+      if (probe !== "cached" && await accountRuntime.installSignIns()) described = await registry.describeCached();
+      const instances = withRateLimits(described);
       rememberAutomaticAvailability(instances);
       return json(res, 200, { instances: botAccounts.pickerInstances(botAccounts.accountInstances(instances)) });
     }

@@ -11,6 +11,7 @@ import { shownLogin } from "../shared/usage-identity.ts";
 
 const signInSchema = z.object({ device: z.boolean().optional() }).strict();
 const addSchema = signInSchema.extend({ of: z.string().refine(isInstanceId) });
+const startSchema = signInSchema.extend({ afterInstall: z.literal(true).optional() });
 // `login` is the sign-in the client's row showed (shownLogin): a different one there now is not the client's to end.
 const removalSchema = z.object({ destinationId: z.string().refine(isInstanceId).optional(), login: z.string().nullable().optional() }).strict();
 const codeSchema = z.object({ generation: z.number().int().positive(), code: z.string().min(1).max(4096).refine((code) => !/[^!-~]/.test(code)) }).strict();
@@ -101,9 +102,9 @@ export function createAccountRoutes(lifecycle: AccountLifecycle, registry: Provi
           throw error;
         }));
       } else if (id && action === "sign-in" && method === "POST") {
-        const parsed = signInSchema.safeParse(await body(req));
+        const parsed = startSchema.safeParse(await body(req));
         if (!parsed.success) throw new AccountError("device must be a boolean", 400);
-        json(res, 200, await lifecycle.signIn(id, parsed.data.device === true, owner));
+        json(res, 200, parsed.data.afterInstall ? lifecycle.signInAfterInstall(id, owner) : await lifecycle.signIn(id, parsed.data.device === true, owner));
       } else if (id && action === "sign-in" && method === "DELETE") {
         json(res, 200, await lifecycle.cancel(id, { owner, generation: registry.logins.generation(id) }));
       }
