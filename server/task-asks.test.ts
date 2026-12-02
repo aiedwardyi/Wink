@@ -744,6 +744,8 @@ describe("ask parts", () => {
 
   it("keeps a ninth part inside the last, so a close settles every one", () => {
     const nine = Array.from({ length: 9 }, (_, index) => `step ${index + 1}`).join(" + ");
-    expect(saved(mergeTaskAsks(undefined, [{ ask: nine, status: "building" }], NOW)).asks[0]!.parts?.map((part) => part.ask)).toEqual([...Array.from({ length: 7 }, (_, index) => `step ${index + 1}`), "step 8 + step 9"]);
+    const filed = saved(mergeTaskAsks(undefined, [{ ask: nine, status: "building" }], NOW)).asks;
+    expect(filed[0]!.parts?.map((part) => part.ask)).toEqual([...Array.from({ length: 7 }, (_, index) => `step ${index + 1}`), "step 8 + step 9"]);
+    expect(mergeTaskAsks({ asks: filed }, [{ id: "A1", ask: "step 10 + step 11", status: "building" }], NOW)).toEqual({ error: "A1 holds at most 8 parts; add the rest as a new ask." });
   });
 });
