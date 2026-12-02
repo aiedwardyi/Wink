@@ -208,3 +208,140 @@ describe("CommandPalette offline", () => {
     }
   });
 });
+
+describe("CommandPalette older matches", () => {
+  const openWithMore = async (
+    run: (host: HTMLElement, seen: string[]) => Promise<void>,
+    opts: { groups?: unknown[]; hidden?: boolean; full?: (path: string) => Promise<Response>; ready?: string } = {},
+  ) => {
+    const hit = (n: number, hidden = false) => ({
+      messageId: `m${n}`, name: "Chat bot", role: "user", kind: "text", at: n,
+      snippet: `needle ${n}`, matchStart: 0, matchLength: 6, onActivePath: true,
+      ...(hidden ? { groupId: "dm-hidden", threadId: "dm-hidden-thread" } : { botId: "bot-1", threadId: "bot-1-thread" }),
+    });
+    const mirrored = { id: "m1", role: "bot", kind: "text", at: 1, text: "hi", from: { botId: "wink", name: "Wink", color: "blue" } };
+    const seen: string[] = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        if (path === "/api/bots?messages=200") {
+          const dm = { id: "dm-hidden", threadId: "dm-hidden-thread", name: "Career and Wink", memberIds: [], messages: [mirrored], dm: true };
+          return new Response(JSON.stringify({ bots: [{ id: "bot-1", name: "Chat bot", color: "#fff", messages: [] }], groups: opts.hidden ? [dm] : [] }));
+        }
+        if (path.startsWith("/api/search")) {
+          seen.push(path);
+          const full = path.includes("limit=100");
+          if (full && opts.full) return opts.full(path);
+          const hidden = Boolean(opts.hidden) && !full;
+          return new Response(JSON.stringify({ hits: Array.from({ length: full ? 15 : 12 }, (_, n) => hit(n, hidden)), more: !full }));
+        }
+        return new Response(JSON.stringify({ error: "not in this test" }), { status: 404 });
+      }),
+    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(StoreProvider, null, createElement(CommandPalette, {}))));
+      await act(async () => FakeEventSource.current!.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }), lastEventId: "" }));
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true })); });
+      const input = host.querySelector("input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "needle");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await vi.waitFor(() => expect(host.textContent).toContain(opts.ready ?? "needle 11"));
+      expect(host.textContent).not.toContain("needle 14");
+      await run(host, seen);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  };
+  const moreButton = (host: HTMLElement) => [...host.querySelectorAll("button")].find((button) => button.textContent === "Show more messages");
+
+  it("offers the rest of the matches when the first page is full", async () => {
+    await openWithMore(async (host, seen) => {
+      const more = moreButton(host)!;
+      expect(more).toBeDefined();
+      await act(async () => more.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
+      expect(host.textContent).not.toContain("Show more messages");
+      expect(seen.at(-1)).toContain("limit=100");
+    });
+  });
+
+  it("keeps the row outside the scrolling list and reaches it with the arrow keys", async () => {
+    await openWithMore(async (host) => {
+      const more = moreButton(host)!;
+      expect(more.closest(".overflow-y-auto")).toBeNull();
+      const input = host.querySelector("input")!;
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+      expect(more.className).toContain("bg-raised");
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+      expect(more.className).not.toContain("bg-raised");
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
+      expect(moreButton(host)).toBeUndefined();
+    });
+  });
+const type = (host: HTMLElement, value: string) => act(async () => {
+    const input = host.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it("lets Enter on the focused row press it instead of opening the highlighted result", async () => {
+    await openWithMore(async (host) => {
+      const more = moreButton(host)!;
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      await act(async () => { more.dispatchEvent(enter); });
+      expect(enter.defaultPrevented).toBe(false);
+      expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    });
+  });
+
+  it("brings the row back after the request fails, with the first matches kept", async () => {
+    let fail = true;
+    await openWithMore(async (host, seen) => {
+      await act(async () => moreButton(host)!.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("Couldn't search"));
+      expect(host.textContent).toContain("needle 11");
+      expect(moreButton(host)).toBeDefined();
+      fail = false;
+      await act(async () => moreButton(host)!.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
+      expect(host.textContent).not.toContain("Couldn't search");
+      expect(seen.filter((path) => path.includes("limit=100"))).toHaveLength(2);
+    }, { full: async () => (fail ? Promise.reject(new TypeError("Failed to fetch")) : new Response(JSON.stringify({ hits: Array.from({ length: 15 }, (_, n) => ({
+      threadId: "bot-1-thread", messageId: `m${n}`, name: "Chat bot", botId: "bot-1", role: "user", kind: "text", at: n,
+      snippet: `needle ${n}`, matchStart: 0, matchLength: 6, onActivePath: true,
+    })) }))) });
+  });
+
+  it("drops a late reply for a search the person has left and come back to", async () => {
+    let settle!: (response: Response) => void;
+    const late = new Promise<Response>((done) => { settle = done; });
+    await openWithMore(async (host) => {
+      await act(async () => moreButton(host)!.click());
+      await type(host, "other");
+      await type(host, "needle");
+      await vi.waitFor(() => expect(moreButton(host)).toBeDefined());
+      await act(async () => settle(Response.error()));
+      await act(async () => { await Promise.resolve(); });
+      expect(host.textContent).not.toContain("Couldn't search");
+      expect(host.textContent).not.toContain("needle 14");
+    }, { full: () => late });
+  });
+
+  it("offers the rest when every match on the first page is in a hidden channel", async () => {
+    await openWithMore(async (host) => {
+      expect(moreButton(host)).toBeDefined();
+      await act(async () => moreButton(host)!.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
+    }, { hidden: true, ready: "Show more messages" });
+  });
+});
+

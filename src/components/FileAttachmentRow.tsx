@@ -6,6 +6,7 @@ import { cn } from "@/lib/cn";
 import { attachmentBasename, attachmentImageUrl, formatSize, type AttachedFile } from "@/lib/composer-attachments";
 import { useI18n } from "@/lib/i18n";
 import { useThumb } from "@/lib/media-thumbs";
+import { openFile, fileOpen } from "@/lib/open-file";
 import { usePresence } from "@/lib/use-presence";
 import { AttachmentPreviewDialog, type PreviewImage } from "./AttachmentPreview";
 import { useMediaViewer } from "./MediaViewerProvider";
@@ -40,6 +41,13 @@ export function FileAttachmentRow({ file, threadId }: { file: AttachedFile; thre
     </>
   );
   const className = "flex min-w-0 items-center gap-2 rounded-lg border border-hairline/40 px-2.5 py-1.5 whitespace-nowrap";
+  if (!picture && threadId && fileOpen(file.path) === "pdf") {
+    return (
+      <button type="button" data-file-row aria-label={label} title={file.name} onClick={() => openFile({ path: file.path, threadId })} className={cn(className, "w-full text-left hover:bg-raised/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50")}>
+        {row}
+      </button>
+    );
+  }
   if (!picture) {
     return (
       <div data-file-row aria-label={label} className={className}>

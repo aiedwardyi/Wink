@@ -734,3 +734,17 @@ describe("ModelPicker look", () => {
     }
   });
 });
+
+describe("ModelPicker held pick", () => {
+  const held = (pending: Bot["modelSelection"] | null) => renderToStaticMarkup(createElement(I18nProvider, null, createElement(ModelPicker, { bot: { ...bot, busy: true, pendingModelSelection: pending } as Bot })));
+
+  it("marks a mid-reply engine pick as waiting for the next reply", () => {
+    const html = held({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" });
+    expect(html).toContain("Claude Opus 5.5");
+    expect(html).toMatch(/data-model-next[^>]*>Next reply</);
+  });
+
+  it("marks nothing without a held pick", () => {
+    expect(held(null)).not.toContain("Next reply");
+  });
+});
