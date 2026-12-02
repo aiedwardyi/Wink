@@ -93,6 +93,7 @@ const entrySchema = z.object({
   text: z.string().max(20_000),
   replyToId: id.optional(),
   files: z.array(fileSchema).max(MAX_FILES).optional(),
+  typed: z.string().max(20_000).optional(),
 });
 const marksSchema = z.array(z.object({ emoji: z.string().max(16), by: z.string().max(80) })).max(2_000);
 const stateSchema = z.object({

@@ -21,6 +21,7 @@ export interface DoorEntry {
   text: string;
   replyToId?: string;
   files?: RoomFile[];
+  typed?: string;
 }
 
 export interface DoorState {
@@ -85,6 +86,7 @@ export const doorEntry = (entry: RoomEntry, bots = true): DoorEntry => ({
   text: entry.text,
   ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
   ...(entry.files ? { files: entry.files } : {}),
+  ...(entry.typed === undefined ? {} : { typed: entry.typed }),
 });
 
 /** The only types builds before video and audio parse; any other fails their whole line or snapshot. */

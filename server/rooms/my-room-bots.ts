@@ -94,7 +94,7 @@ export class MyRoomBotTurns {
     if (room?.status !== "joined" || !state?.teamBots || entry.author.kind === "bot") return;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
     // resolve against every bot first so each PC picks the same one
-    const hit = roomResponder(typedText(entry.text), [...state.bots, ...state.teamBots], [state.host, ...state.people.map((person) => person.name)], quote?.author.kind === "bot" ? quote.author.id : undefined, false);
+    const hit = roomResponder(typedText(entry.typed ?? entry.text), [...state.bots, ...state.teamBots], [state.host, ...state.people.map((person) => person.name)], quote?.author.kind === "bot" ? quote.author.id : undefined, false);
     const own = hit && state.teamBots.some((bot) => bot.id === hit.id && bot.owner === room.me.id);
     this.queue(roomId, own ? myRoomBots(roomId).find((bot) => bot.id === hit.id) : undefined, entry);
   }

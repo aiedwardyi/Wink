@@ -579,6 +579,17 @@ describe("room alerts on a teammate", () => {
     expect(alert.mock.calls).toEqual([[{ chat: "joined:r1", threadId: "joined:r1", room: "Team", name: "스타줌", text: "Done: Sat 7:30. @Edward @JJ" }]]);
   });
 
+  it("keeps the host's typed words beside a file shown by name", async () => {
+    const shown = { seq: 1, id: "e1", at: 1, author: edward, text: "@Mina look\n\n[file: Minutes with @Pete.pdf]", typed: "@Mina look" };
+    route = stream([[0, `data: ${JSON.stringify({ kind: "entry", entry: shown })}\n\n`]]);
+    const onLine = vi.fn();
+    const c = guest({ onLine });
+    await c.join(CODE);
+    await until(() => onLine.mock.calls.length === 1);
+    expect(onLine.mock.calls[0]![1]).toEqual(shown);
+    expect(joinedEntries("r1", 1)[0]).toMatchObject({ typed: "@Mina look" });
+  });
+
   it("alerts for a picture caption naming a bot without starting a chain", async () => {
     const state = { ...STATE, bots: [{ id: "b1", name: "Wink", color: "blue" }] };
     const caption = {

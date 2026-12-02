@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 
 import { botChain, CHAIN_LINES, handoffTarget, republishWhenLapsed, type ChainLapses } from "../../shared/bot-chain.ts";
-import { roomMentionsHost, roomResponder } from "../../shared/room-routing.ts";
+import { roomMentionsHost, roomResponder, typedText } from "../../shared/room-routing.ts";
 import { sharableLocalFile } from "../attachments.ts";
 import type { BotRecord, Message, Store } from "../store.ts";
 import { alertWhenUnread, roomLineText, type RoomAlert } from "./alerts.ts";
@@ -31,7 +31,7 @@ const groupBots = (group: HostedGroup) => group.memberIds.flatMap((id) => {
   return bot && !bot.hidden ? [bot] : [];
 });
 
-export function hostedSend(group: HostedGroup, sender: RoomSender, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], local?: LocalRow) {
+export function hostedSend(group: HostedGroup, sender: RoomSender, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], local?: LocalRow, typed?: string) {
   const { store, hostName } = roomAskDeps();
   const roomId = group.hosted.roomId;
   const people = roomPeople(roomId, true);
@@ -48,7 +48,7 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
   const nonWaking = [hostName(), ...people.filter((candidate) => !candidate.host).map((candidate) => candidate.name)];
   const bot = !person || peopleOnlyRoom(roomId) ? null : roomResponder(committedRoomText("person", text), bots, nonWaking, quote?.author.kind === "bot" ? quote.author.id : undefined, !quotesRoomBot, roomBots.map((roomBot) => roomBot.name));
   const ended = author.kind === "host" && liveBotChain(group) > 0;
-  const { entry, message } = writeRoomEntry(store, group, { author, text, ...(person?.host ? { seat: person.id } : {}), ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}) }, sendId, local);
+  const { entry, message } = writeRoomEntry(store, group, { author, text, ...(person?.host ? { seat: person.id } : {}), ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}), ...(typed === undefined ? {} : { typed }) }, sendId, local);
   stopped.delete(roomId);
   // the host's line ends a handoff; republish the group so its strip clears
   if (ended) store.patchGroup(group.id, {});
@@ -239,7 +239,8 @@ export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "mess
 export function hostSend(group: HostedGroup, text: string, replyTo?: Pick<Message, "id" | "roomEntryId">, sendId?: string, fileIds: readonly string[] = []) {
   const full = !peopleOnlyRoom(group.hosted.roomId);
   const room = !full ? text : fileIds.length ? text.replace(LOCAL_TAG, (tag, _kind, path: string, rest: string) => (sharable(group, attribute(path), attribute(/\scopy="([^"]*)"/.exec(rest)?.[1])) ? "" : roomCopy(tag))).trim() : roomCopy(text);
-  return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, fileIds, { ...(full ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) });
+  // a file label is display only: teammates route on what the host typed
+  return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, fileIds, { ...(full ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, room === text ? undefined : typedText(text));
 }
 
 /** Every member's line counts like the host's; a bot's quote is clean when its answer was. */
