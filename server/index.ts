@@ -5794,7 +5794,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     ? paneNotesForTurn(activeMessages, skipTranscript, task.paneNotesDeliveredId ?? undefined, true, true, modelContextWindow)
     : null;
   const prepareContext = (messages: Message[], waitedMs: number, grace?: SummaryGrace, native?: typeof nativeCycle, replayFits?: (history: ReplayMessage[]) => boolean) => {
-    if (!grace && !replayFits) {
+    if (replayFits) {
+      storedTaskRecord = taskPacketForWrite(threadId);
+    } else if (!grace) {
       rewound = threadId === bot.threadId && Boolean(bot.rewound);
       storedTaskRecord = taskPacketForWrite(threadId);
       if (storedTaskRecord && selectionChanged) {
@@ -5812,7 +5814,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       sessionPrompt = sessionPromptFor({ report: task.nativePrompt, cursor: task.resumeCursors[instanceId], model, catalogWindow });
       reactions.delivered = task.reactionsDelivered;
     }
-    const taskRecordToFlush = replayFits ? taskPacketForWrite(threadId) : storedTaskRecord;
+    const taskRecordToFlush = storedTaskRecord;
     const planning = {
       messages: taskRows(messages),
       contextWindow: native ? modelContextWindow : replayWindow,
