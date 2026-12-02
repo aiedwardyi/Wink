@@ -52,6 +52,13 @@ describe("PhonePairing", () => {
     expect(host.querySelector("[data-pairing-code]")?.textContent).toBe("123456");
     expect(host.textContent).toMatch(/Expires in [12]:\d\d/);
     expect(host.textContent).not.toContain("wkp_");
+    expect(host.querySelector("[data-pairing-address]")?.textContent).toBe(`${HOST}/pair`);
+    const write = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: write } });
+    await act(async () => click(button(host, "Copy Link")));
+    expect(write).toHaveBeenCalledWith(`https://${HOST}/pair`);
+    expect(button(host, "Copied")).toBeDefined();
+    vi.unstubAllGlobals();
     await act(async () => click(button(host, "Cancel")));
     expect(cancel).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
