@@ -808,6 +808,19 @@ describe("full screen chart", () => {
     expect(svg().style.touchAction).not.toBe("none");
   });
 
+  it("names the benchmark's cost unit on the phone Design chart and list", async () => {
+    await rebuild(true, { width: 390, height: 700 });
+    press(window);
+    press(window);
+    expect(tab()).toBe("Design");
+    expect(host.textContent).toContain("Cost per page (log)");
+    act(() => host.querySelector<SVGCircleElement>("[data-mi-dot] circle")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(host.querySelector("[data-mi-callout]")?.textContent).toMatch(/\$[\d.]+ per page/);
+    pick(t("modelIndex.viewLabel"), t("modelIndex.view.bars"));
+    expect(host.querySelector("[data-mi-ranked]")?.textContent).toMatch(/\$[\d.]+\/page/);
+    expect(host.textContent).not.toMatch(/per task|\/task/);
+  });
+
   it("ignores cancelled and edge swipes", async () => {
     await rebuild(true, { width: 780, height: 330 });
     act(() => button("Full Screen")!.click());
