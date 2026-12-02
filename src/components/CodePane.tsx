@@ -321,8 +321,10 @@ function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: s
   const tree = useMemo(() => fileTree(paths), [paths]);
   const rows = useMemo(() => treeRows(tree, open, query, shut.paths), [tree, open, query, shut.paths]);
   const [top, setTop] = useState(0);
-  const first = Math.max(0, Math.floor(top / TREE_ROW) - TREE_OVERSCAN);
-  const last = Math.min(rows.length, Math.ceil((top + window.innerHeight) / TREE_ROW) + TREE_OVERSCAN);
+  // A narrowed filter shrinks the list before the browser pulls the scroll back in.
+  const at = Math.min(top, Math.max(0, rows.length * TREE_ROW - window.innerHeight));
+  const first = Math.max(0, Math.floor(at / TREE_ROW) - TREE_OVERSCAN);
+  const last = Math.min(rows.length, Math.ceil((at + window.innerHeight) / TREE_ROW) + TREE_OVERSCAN);
   const flip = (paths: ReadonlySet<string>, path: string) => {
     const next = new Set(paths);
     if (next.has(path)) next.delete(path);

@@ -222,6 +222,18 @@ it("mounts only the rows in view when a filter matches a huge tree", async () =>
   expect(rows()).not.toContain("src");
 });
 
+it("shows the matches at once when a filter narrows a tree scrolled deep", async () => {
+  await show();
+  const paths = Array.from({ length: 20_000 }, (_, i) => `src/m${i % 50}/f${i}.ts`);
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths }));
+  await click(named('[role="radio"]', "All files"));
+  await type("src/");
+  const tree = host.querySelector<HTMLElement>(".code-tree")!;
+  await act(async () => { tree.scrollTop = 26 * 10_000; tree.dispatchEvent(new Event("scroll")); });
+  await type("f19999.ts");
+  expect(rows()).toEqual(["src", "m49", "f19999.ts"]);
+});
+
 it("says a long diff was cut off and reads the next lines on Show more", async () => {
   const long = { lines: Array.from({ length: 500 }, (_, i) => ({ kind: "add", text: `row ${i}`, line: i + 1 })), capped: true };
   vi.mocked(fetch).mockImplementation(async (url: string | URL | Request) => String(url).includes("/file?") ? Response.json(String(url).includes("lines=1000") ? { ...long, lines: [...long.lines, { kind: "add", text: "row 500", line: 501 }], capped: false } : long) : Response.json(null));
