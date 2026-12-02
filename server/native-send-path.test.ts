@@ -561,6 +561,15 @@ describe("a room handoff", () => {
     expect(roomContext).toContain("Finished batch 19.");
   });
 
+  it("carries the task record once a bot has answered the request, not with the request alone", async () => {
+    const record = { ...PACKET, completed: [{ note: VERIFIED, at: 1 }] };
+    const asked = [message("u0", "Check the report")];
+    const options = { reported: 475_000, generateText: async () => "SUMMARY\nChecked the report." };
+    expect((await handoff(asked, record, options)).roomContext).not.toContain(VERIFIED);
+    const answered = [...asked, message("b0", "Checked it. @Pixel, please confirm.", { role: "bot" })];
+    expect((await handoff(answered, record, options)).roomContext).toContain(VERIFIED);
+  });
+
   it("keeps every row when the summary helper fails and they fit the window", async () => {
     const { roomContext, appended } = await handoff(batches(`${VERIFIED} ${CLOSED} `), PACKET, { catalog: 200_000, generateText: helperDown });
     expect(roomContext).toContain(VERIFIED);

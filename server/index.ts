@@ -7629,10 +7629,13 @@ async function runClaimedGroupMemberTurn(
     }
   }
   const roomMail = mailForTurn(store, threadId, [], modelContextWindow);
-  // goal, plan and verified work ride every handoff; uncompacted, the asks still ride as base's nudge
   const full = Boolean(prepared.compacted && durableTaskRecordText);
+  // a room turn always starts fresh: goal, plan and verified work ride once anything came before the request it answers,
+  // and uncompacted, the asks still ride as base's nudge
+  const earlier = recovering || store.activePath(threadId).some((row) => (row.role === "user" || row.role === "bot") && row.kind === "text" &&
+    Boolean(row.text?.trim()) && row.id !== latestUser?.messageId && !excludeIds?.has(row.id));
   const roomContext = [
-    full ? durableTaskRecordText : roomRecord(taskRecord && { ...taskRecord, asks: [] }) || null,
+    full ? durableTaskRecordText : (earlier && roomRecord(taskRecord && { ...taskRecord, asks: [] })) || null,
     full ? null : asksNudge(taskRecord?.asks, Date.now(), latestUser?.text ?? "", [], typed) || null,
     prepared.transcript.map((message) => replayMessageText(message, instance.driverKind, bot.id, selection.model)).join("\n"),
     ...roomMail.map((part) => inertMentions(part.text)),
