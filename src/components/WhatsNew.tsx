@@ -3,11 +3,22 @@ import { lazyView } from "@/lib/stale-build";
 import { CATCHING_UP_POLL_MS } from "@/lib/use-catching-up";
 import { usePresence } from "@/lib/use-presence";
 import { api, useStore } from "@/state/store";
+import { newerRelease } from "../../shared/release-order";
 import { useChatPreview } from "@/lib/chat-preview";
 import type { SceneId } from "./ChatScene";
 import { LazyView } from "./LazyView";
 
 const WhatsNewCard = lazyView(() => import("./WhatsNewCard"));
+
+// The release this PC closed that the server has not confirmed, so a missed acknowledgement is not asked for again.
+const ACK_KEY = "omb-whats-new-ack";
+const pendingAck = () => { try { return localStorage.getItem(ACK_KEY); } catch { return null; } };
+function acknowledge(shown: string) {
+  try { localStorage.setItem(ACK_KEY, shown); } catch { /* the server copy alone then */ }
+  void api("/api/whats-new/seen", { method: "POST", body: JSON.stringify({ release: shown }) })
+    .then(() => { if (pendingAck() === shown) localStorage.removeItem(ACK_KEY); })
+    .catch(() => {});
+}
 
 // Off the startup path: asked once per app session, well after the first paint.
 const ASK_AFTER_MS = 1500;
@@ -124,7 +135,12 @@ export function WhatsNewSlot({ hidden = false, last, thread }: { hidden?: boolea
       const ask = (asked ??= api("/api/whats-new")
         .then(async (body: { release?: string | null; seen?: string | null; anchor?: { release: string; id: string }; themes?: string[] }) => {
           themes = Array.isArray(body.themes) ? body.themes : [];
-          const shown = body.release ? (await import("@/lib/whats-new")).unseenRelease(body.release, body.seen ?? null) : null;
+          const acked = pendingAck();
+          const behind = acked !== null && (!body.seen || newerRelease(acked, body.seen));
+          if (behind) acknowledge(acked);
+          else if (acked) localStorage.removeItem(ACK_KEY);
+          const seen = behind ? acked : body.seen ?? null;
+          const shown = body.release ? (await import("@/lib/whats-new")).unseenRelease(body.release, seen) : null;
           return shown ? { release: shown, anchor: body.anchor?.release === shown ? body.anchor.id : undefined } : null;
         })
         .catch(() => null));
@@ -143,7 +159,7 @@ export function WhatsNewSlot({ hidden = false, last, thread }: { hidden?: boolea
     return () => clearTimeout(timer);
   }, [state.hydrated, preview]);
   const close = useCallback(() => {
-    if (release) void api("/api/whats-new/seen", { method: "POST", body: JSON.stringify({ release }) }).catch(() => {});
+    if (release) acknowledge(release);
     asked = Promise.resolve(null);
     release = null;
     anchor = undefined;
