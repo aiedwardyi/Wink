@@ -33,6 +33,8 @@ export interface SendInputs {
   cursor?: unknown;
   /** the chat's engine and model: an early text from another one is never used */
   model: string;
+  /** the task record's goal and plan (taskPlanKey): an early text read with others is never used */
+  plan: string;
 }
 
 export interface SummaryBuildDeps {
@@ -63,7 +65,7 @@ export interface SummaryBuild {
     instance: Pick<ProviderInstance, "generateText" | "textTimeoutMs">,
     capMs: number,
     summarizes: () => boolean,
-    options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void },
+    options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void; model?: string },
   ): Promise<number>;
   /** The send's own summarizer: an early text for this request answers it. */
   inline: SummaryAhead["inline"];
@@ -90,6 +92,7 @@ interface Ready {
   instance: BuildInstance;
   model: string;
   taskRecordText: string;
+  taskPlan: string;
   plan: CompactionNeeded;
   nativeLast?: number;
 }
@@ -245,7 +248,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
     });
-    return plan.needed ? { instance: inputs.instance, model: inputs.model, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last } : null;
+    return plan.needed ? { instance: inputs.instance, model: inputs.model, taskRecordText: inputs.taskRecordText, taskPlan: inputs.plan, plan, nativeLast: nativePrompt?.last } : null;
   };
 
   const run = async (job: BuildJob, controller: AbortController) => {
@@ -283,7 +286,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       taskRecordText: ready.taskRecordText,
       goals: () => goalsOf(botId),
       signal: controller.signal,
-      summarize: ahead.summarizer(threadId, ready.model, controller.signal, (prompt, signal) =>
+      summarize: ahead.summarizer(threadId, ready.model, ready.taskPlan, controller.signal, (prompt, signal) =>
         abortable(instance.generateText!(prompt, { timeoutMs: BUILD_CALL_TIMEOUT_MS, signal }), signal)),
       onSummaryCall: (record) => logSummaryCall(context, record),
     }).finally(() => clearTimeout(timer));
@@ -369,7 +372,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       }
       let waited = 0;
       if (current) {
-        ahead.answer(threadId);
+        ahead.answer(threadId, options?.model);
         const cap = setTimeout(() => current.controller.abort(), capMs);
         await current.done.finally(() => clearTimeout(cap));
         ahead.waited(threadId);

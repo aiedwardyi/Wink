@@ -683,6 +683,11 @@ function taskRecordProgressFields(record: TaskRecordContext): Array<readonly [st
   ];
 }
 
+/** The record fields the summary prompt makes authoritative. */
+export function taskPlanKey(record: TaskRecordContext | null | undefined): string {
+  return record ? JSON.stringify([record.goal, record.plan.map((item) => [item.status, item.step])]) : "";
+}
+
 export function taskRecordBlock(
   record: TaskRecordContext,
   maxCharacters = 6_000,

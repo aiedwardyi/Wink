@@ -122,7 +122,7 @@ describe("summary grace dispatch", () => {
       markPaneNotesDelivered: vi.fn(),
     };
     let busy = false;
-    const build = createSummaryBuild({ store, sendInputs: async () => ({ instance, contextWindow: 200_000, taskRecordText, model: "model" }), busy: () => busy, userName: () => "User" });
+    const build = createSummaryBuild({ store, sendInputs: async () => ({ instance, contextWindow: 200_000, taskRecordText, model: "model", plan: "" }), busy: () => busy, userName: () => "User" });
     try {
       build.onSettled("bot", "thread");
       await vi.advanceTimersByTimeAsync(20_000);

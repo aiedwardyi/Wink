@@ -32,6 +32,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
     nativePrompt: undefined as { cursor: string; first: number; last: number; growth?: number } | undefined,
     lastInput: undefined as number | undefined,
     record: "Goal: build",
+    plan: "build",
   };
   const store = {
     taskByThread: () => ({ nativePrompt: state.nativePrompt }) as never,
@@ -66,6 +67,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
       nativeAt: state.engine.nativeAt,
       cursor: state.cursor,
       model: state.engine.instanceId,
+      plan: state.plan,
     }),
     busy: () => state.busy,
     userName: () => "User",
@@ -116,7 +118,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
     const inflight = build.inflight(threadId);
     const summarySkipped = sessionResumes && (inflight || fitsOnNativePrompt(plan));
     const waits: Array<{ reason?: string; mode?: string }> = [];
-    const settleWaitMs = await build.settle(threadId, sendInstance, 90_000, () => summarizesOnEstimate(plan), { grace: graceInputs as never, onWait: (wait) => waits.push(wait) });
+    const settleWaitMs = await build.settle(threadId, sendInstance, 90_000, () => summarizesOnEstimate(plan), { grace: graceInputs as never, onWait: (wait) => waits.push(wait), model: instanceId });
     const active = summarySkipped ? messagesBefore : store.activePath(threadId);
     const inlineBefore = calls.inline;
     const prepared = await prepareModelContext({
@@ -125,7 +127,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
       summaryGrace: summarySkipped ? summaryGrace as never : undefined,
       plan: summarySkipped ? plan : undefined,
       userName: "User", referenceMessages: store.messagesFor(threadId),
-      summarize: build.inline(threadId, instanceId, inlineSummarizer(sendInstance, settleWaitMs)),
+      summarize: build.inline(threadId, instanceId, inlineSummarizer(sendInstance, settleWaitMs), state.plan),
     });
     if (prepared.status !== "ready") throw new Error("not ready: " + prepared.status);
     let latestCompactionId = prepared.compactionId ?? null;
@@ -250,6 +252,7 @@ describe("summary ahead", () => {
     ["a task record rewritten every turn", () => {}, [], [], [61]],
     ["an edited covered message", (w) => { w.threads.get("t")![4] = { ...w.threads.get("t")![4]!, text: mark("s2") + " request, edited" }; }, ["request-differs"], [78_000], [61]],
     ["another model with the same window", (w) => { w.state.engine = { ...GROK_500K, instanceId: "grok-fast" }; }, ["model-differs"], [78_000], [55, 61]],
+    ["a new plan in the task record", (w) => { w.state.plan = "ship"; }, ["record-differs"], [78_000], [61]],
   ])("with %s the early text is used only for base's own request", async (_name, change, unused, waits, recycles) => {
     const w = world(GROK_500K, 81_000, 27_000);
     w.threads.set("t", turn("a0", 50, 300));

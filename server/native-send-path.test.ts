@@ -44,6 +44,7 @@ vi.mock("./summary-ahead.ts", async (importOriginal) => {
 });
 
 const MODEL = "claude-opus-5-5";
+const SONNET = "claude-sonnet-5-5";
 const THREAD = "thread";
 const message = (id: string, text: string, patch: Partial<Message> = {}): Message => ({ id, at: 1_000, role: "user", kind: "text", text, ...patch });
 const turn = (id: string, text: string) => [message(`${id}-u`, text), message(`${id}-b`, "noted", { role: "bot" })];
@@ -107,6 +108,7 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
         nativeAt: compaction.nativeCompactAt(driverKind, model, contextWindow, env),
         cursor: task.resumeCursors.claude,
         model: `claude/${model}`,
+        plan: "",
       };
     },
     busy: () => false,
@@ -395,7 +397,8 @@ describe("native send path", () => {
 });
 
 // A native Claude 1M chat whose fat session recycles every send, 36.6 s summary calls (home median).
-async function recordedWalk({ ahead, paceMs, turns = 62 }: { ahead: boolean; paceMs: number; turns?: number }) {
+// `plans`: the bot's own goal and plan writes by turn. `last`: what changes just before the last send.
+async function recordedWalk({ ahead, paceMs, turns = 62, plans = { 1: "NORTH-DOCK" }, last }: { ahead: boolean; paceMs: number; turns?: number; plans?: Record<number, string>; last?: "model" | "branch" }) {
   aheadOff.on = !ahead;
   const rows: Message[] = [];
   const appended: Message[] = [];
@@ -404,11 +407,13 @@ async function recordedWalk({ ahead, paceMs, turns = 62 }: { ahead: boolean; pac
   const unused: unknown[] = [];
   let packet: TaskResumePacket | null = null;
   let busy = false;
+  // writes the plan it was given, so a stale record shows in the row; the digest names the exact request
   const generateText = vi.fn((prompt: string, opts?: { signal?: AbortSignal }) => {
     prompts.push(prompt);
-    const tag = `call-${prompts.length}`;
+    const plan = /<task_record>[\s\S]*?^(Plan: .*)$/m.exec(prompt)?.[1] ?? "Plan: none";
+    const tag = `prompt-${createHash("sha256").update(prompt).digest("hex").slice(0, 12)}`;
     return new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => resolve(`SUMMARY\n${tag}`), 36_600);
+      const timer = setTimeout(() => resolve(`SUMMARY\n${plan}\n${tag}`), 36_600);
       opts?.signal?.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); });
     });
   });
@@ -446,7 +451,7 @@ async function recordedWalk({ ahead, paceMs, turns = 62 }: { ahead: boolean; pac
   };
   const instance = {
     driverKind: "claudeAgent",
-    models: { options: [{ id: MODEL, contextWindow: 1_000_000 }] },
+    models: { options: [{ id: MODEL, contextWindow: 1_000_000 }, { id: SONNET, contextWindow: 1_000_000 }] },
     generateText,
     textModel: "claude-haiku-5-5",
     textTimeoutMs: 90_000,
@@ -464,6 +469,7 @@ async function recordedWalk({ ahead, paceMs, turns = 62 }: { ahead: boolean; pac
         nativeAt: compaction.nativeCompactAt("claudeAgent", MODEL, contextWindow, {}),
         cursor: task.resumeCursors.claude,
         model: `claude/${MODEL}`,
+        plan: turnContext.taskPlanKey(packet),
       };
     },
     busy: () => busy,
@@ -472,8 +478,19 @@ async function recordedWalk({ ahead, paceMs, turns = 62 }: { ahead: boolean; pac
   builds.push(build);
   const bot = { id: "bot", threadId: THREAD, rewound: false };
   const sends: Array<{ sendMs: number; summaryWaitMs: number; compactionId: string | null }> = [];
+  let model = MODEL;
   for (let index = 1; index <= turns; index++) {
     await vi.advanceTimersByTimeAsync(paceMs);
+    if (index === turns && last === "model") model = SONNET;
+    if (index === turns && last === "branch") {
+      // the switch route: another branch forked after turn 49's reply, written earlier
+      const fork = rows.findIndex((row) => row.text === "logged line 49") + 1;
+      rows.splice(fork, rows.length - fork, ...Array.from({ length: turns - 50 }, (_, at) => [
+        message(`branch-${at + 50}-u`, `request ${at + 50}: keep the harbor log line ${at + 50} on the other branch`, { at: Date.now() }),
+        message(`branch-${at + 50}-b`, `logged line ${at + 50} on the other branch`, { role: "bot", at: Date.now() }),
+      ]).flat());
+      bot.rewound = true;
+    }
     const text = `request ${index}: keep the harbor log line ${index} as written`;
     busy = true;
     const startedAt = Date.now();
@@ -482,7 +499,7 @@ async function recordedWalk({ ahead, paceMs, turns = 62 }: { ahead: boolean; pac
     const sending = runRecordedSend({
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
       decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(), isRecoveringPacket, recordTaskInstruction, seedTaskResumePacket,
-      store, task, instance, model: MODEL, instanceId: "claude", threadId: THREAD, bot, summaryBuild: build,
+      store, task, instance, model, instanceId: "claude", threadId: THREAD, bot, summaryBuild: build,
       cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ claude: { environment: {} } }),
       text, userMessage, opts: {}, commsDepth: 0, coldLoad: async () => {}, roomTaskThreads: () => new Set(), hasPeerWatch: () => false,
       latencySendId: "send", memoryLookup: { ready: () => undefined }, taskPacketForWrite: () => packet,
@@ -497,6 +514,13 @@ async function recordedWalk({ ahead, paceMs, turns = 62 }: { ahead: boolean; pac
     await vi.advanceTimersByTimeAsync(8_000);
     const reply = store.appendMessage(THREAD, { role: "bot", kind: "text", text: `logged line ${index}` });
     task.usage.turns = index;
+    const step = plans[index];
+    if (step) {
+      // the task-state route: a goal or plan write claims the field from the harness seed
+      packet = { ...packet!, goal: "keep the harbor log", plan: [{ step, status: "active" }] };
+      delete packet.instructionGoal;
+      delete packet.instructionStep;
+    }
     packet = recordTaskCompletion(packet!, { ok: true, reply: reply.text!, messageId: reply.id, now: Date.now(), lastEventId: `event-${index}`, turnsAtWrite: index });
     busy = false;
     build.onSettled("bot", THREAD);
@@ -505,10 +529,20 @@ async function recordedWalk({ ahead, paceMs, turns = 62 }: { ahead: boolean; pac
   const firstSendPerRow: Record<string, number> = {};
   sends.forEach((sent, at) => { if (sent.compactionId && !(sent.compactionId in firstSendPerRow)) firstSendPerRow[sent.compactionId] = at + 1; });
   const memory = appended.map((row) => ({ ...(row.compaction as ContextCompactionV1), summary: undefined }));
-  return { sends, prompts, appended, memory, firstSendPerRow, used, unused, generateText };
+  const summaries = appended.map((row) => (row.compaction as ContextCompactionV1).summary);
+  return { sends, prompts, appended, memory, summaries, firstSendPerRow, used, unused, generateText };
 }
 
 const withoutRecord = (prompt: string) => prompt.replace(/\n<task_record>\n[\s\S]*?\n<\/task_record>\n/, "");
+const tagOf = (prompt: string) => `prompt-${createHash("sha256").update(prompt).digest("hex").slice(0, 12)}`;
+const untagged = (summary: string | undefined) => summary?.replace(/prompt-[0-9a-f]+/, "prompt");
+
+async function bothWalks(options: Omit<Parameters<typeof recordedWalk>[0], "ahead">) {
+  vi.setSystemTime(new Date("2026-12-02T09:00:00Z"));
+  const base = await recordedWalk({ ...options, ahead: false });
+  vi.setSystemTime(new Date("2026-12-02T09:00:00Z"));
+  return { base, early: await recordedWalk({ ...options, ahead: true }) };
+}
 
 describe("early summary on the native send path", () => {
   it.each([
@@ -531,8 +565,43 @@ describe("early summary on the native send path", () => {
     expect(early.memory).toEqual(base.memory);
     expect(early.firstSendPerRow).toEqual(base.firstSendPerRow);
     expect(early.sends.map((sent) => sent.compactionId)).toEqual(base.sends.map((sent) => sent.compactionId));
-    expect((early.appended[0]!.compaction as ContextCompactionV1).summary).toContain("call-1");
+    expect(early.summaries[0]).toContain(tagOf(early.prompts[0]!));
+    expect(early.summaries.map(untagged)).toEqual(base.summaries.map(untagged));
+    expect(early.summaries[0]).toContain("active: NORTH-DOCK");
     expect(early.prompts[0]).not.toBe(base.prompts[0]);
     expect(withoutRecord(early.prompts[0]!)).toBe(withoutRecord(base.prompts[0]!));
+  });
+
+  it.each([
+    ["waits on base's build", 5_000],
+    ["summarizes inline", 1_000],
+  ])("a plan change after the early build saves base's new plan when the trigger send %s", async (_name, paceMs) => {
+    const { base, early } = await bothWalks({ paceMs, plans: { 1: "NORTH-DOCK", 54: "SOUTH-DOCK" } });
+    expect(early.summaries).toEqual(base.summaries);
+    expect(early.summaries[0]).toContain("active: SOUTH-DOCK");
+    expect(early.summaries[0]).not.toContain("NORTH-DOCK");
+    expect(early.unused).toEqual(["record-differs"]);
+    expect(early.used).toEqual([]);
+    expect(early.memory).toEqual(base.memory);
+    expect(early.sends).toEqual(base.sends);
+  });
+
+  it("a model switch on the send that waits on base's build saves base's row", async () => {
+    const { base, early } = await bothWalks({ paceMs: 5_000, last: "model" });
+    expect(early.summaries).toEqual(base.summaries);
+    expect(early.unused).toEqual(["model-differs"]);
+    expect(early.used).toEqual([]);
+    expect(early.memory).toEqual(base.memory);
+    expect(early.sends).toEqual(base.sends);
+  });
+
+  it("a switch to a branch that shares the early build's leaf saves base's row", async () => {
+    const { base, early } = await bothWalks({ paceMs: 1_000, last: "branch" });
+    expect(early.summaries).toHaveLength(1);
+    expect(early.summaries).toEqual(base.summaries);
+    expect(early.unused).toEqual(["leaf-moved"]);
+    expect(early.used).toEqual([]);
+    expect(early.memory).toEqual(base.memory);
+    expect(early.sends).toEqual(base.sends);
   });
 });

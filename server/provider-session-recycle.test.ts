@@ -647,7 +647,7 @@ describe("background summary before the next send", () => {
       const instance = { driverKind: "claude", generateText, textTimeoutMs: 90_000 };
       const { createSummaryBuild } = await import("./summary-build.ts");
       const build = createSummaryBuild({
-        store, sendInputs: async () => ({ instance, contextWindow: 200_000, taskRecordText: "Goal: ship", model: "model" }),
+        store, sendInputs: async () => ({ instance, contextWindow: 200_000, taskRecordText: "Goal: ship", model: "model", plan: "" }),
         busy: () => busy, userName: () => "User",
       });
       build.onSettled(bot.id, threadId);
@@ -732,6 +732,7 @@ describe("background summary before the next send", () => {
           contextWindow: 200_000,
           taskRecordText: "Goal: ship the shop",
           model: "model",
+          plan: "",
         }),
         busy: () => false,
         userName: () => "User",
