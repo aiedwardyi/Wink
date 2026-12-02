@@ -306,3 +306,17 @@ it("re-reads every file after a helper edit and keeps the last diff up while it 
   expect(text("a.ts")).toContain("A-v2");
   expect(text("b.ts")).toContain("B-v2");
 });
+
+it("lets Back close the helper picker without closing the pane", async () => {
+  const layers: WindowEventMap["orbit:back-layer"][] = [];
+  const record = (event: WindowEventMap["orbit:back-layer"]) => layers.push(event);
+  window.addEventListener("orbit:back-layer", record);
+  onTestFinished(() => window.removeEventListener("orbit:back-layer", record));
+  await show();
+  await click(host.querySelector<HTMLElement>(".code-pick"));
+  const layer = layers.at(-1)?.detail;
+  expect(layer?.close).toBeTypeOf("function");
+  await act(async () => layer!.close!());
+  expect(document.querySelector(".code-pop")).toBeNull();
+  expect(document.activeElement).toBe(host.querySelector(".code-pick"));
+});

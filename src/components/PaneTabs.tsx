@@ -10,6 +10,7 @@ import { moveTab, PANE_KEY, type PaneEntry, type PaneTool } from "@/lib/show-pan
 import { LIFT_SCALE, LONG_PRESS_MS, LONG_PRESS_SLOP, soften } from "@/lib/use-touch-drag";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import { shortcutLabel } from "@/lib/shortcuts";
+import { useBackLayer } from "@/lib/use-back-layer";
 
 export const FILE_ICON = { image: ImageIcon, pdf: FileText, page: Globe, text: FileText, folder: Folder };
 export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: CodeXml, timeline: History, terminal: TerminalSquare };
@@ -51,6 +52,10 @@ export function PaneToolMenu({ rows, onPick }: { rows: readonly ToolRow[]; onPic
     if (over > 0) box.style.left = `${at.left - over}px`;
     box.querySelector<HTMLElement>("button:not([aria-disabled])")?.focus();
   }, [at]);
+  useBackLayer(Boolean(at), () => {
+    setAt(null);
+    opener.current?.focus();
+  });
   useEffect(() => {
     if (!at) return;
     const away = (event: globalThis.PointerEvent) => {

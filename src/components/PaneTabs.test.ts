@@ -210,3 +210,21 @@ it("opens the + menu above the phone sheet", async () => {
   const menu = document.querySelector("[data-pane-tools-menu]")!;
   expect(Number(menu.className.match(/\bz-\[?(\d+)\]?/)![1])).toBeGreaterThan(sheet);
 });
+
+it("lets Back close the + menu without closing the pane", async () => {
+  const layers: WindowEventMap["orbit:back-layer"][] = [];
+  const record = (event: WindowEventMap["orbit:back-layer"]) => layers.push(event);
+  window.addEventListener("orbit:back-layer", record);
+  try {
+    await act(async () => root.render(createElement(PaneToolMenu, { rows: [{ tool: "media" }], onPick() {} })));
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-add]")!.click());
+    const layer = layers.at(-1)?.detail;
+    expect(layer?.close).toBeTypeOf("function");
+    await act(async () => layer!.close!());
+    expect(document.querySelector("[data-pane-tools-menu]")).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector("[data-pane-add]"));
+  } finally {
+    window.removeEventListener("orbit:back-layer", record);
+  }
+});
+
