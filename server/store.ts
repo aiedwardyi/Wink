@@ -19,6 +19,7 @@ import { syncPathChanged } from "./thread-sync-path.ts";
 import { THREAD_CACHE_CHARS, ThreadCache, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
+import { typedText } from "../shared/room-routing.ts";
 import { removeWorkspace } from "./workspace.ts";
 import { readSessionSystem, SESSION_SYSTEM_DIR, sessionSystemFile, writeSessionSystem } from "./session-system.ts";
 import { newId, type CloudBackend, type ModelSelection, type ThreadId } from "./contracts.ts";
@@ -778,8 +779,7 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   others: readonly string[] = [],
 ): T[] {
   const available = members.filter((member) => !member.hidden);
-  // only the typed words address anyone: not a pasted block or an attachment's name
-  const typed = text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
+  const typed = typedText(text);
   if (/(?:^|\s)@everyone\b/i.test(typed)) return available;
   const mentioned = mentionedBots(typed, available, picked);
   if (mentioned.length) return mentioned;
