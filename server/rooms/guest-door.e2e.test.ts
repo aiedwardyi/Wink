@@ -21,6 +21,7 @@ import { asksWork, closeAsksDb, configureRoomAsks, readOnlyAskTurn, roomAskHooks
 import { appendRoomEntry, closeRoomsDb, createRoom, PERSON_TEXT_MAX, recentRoomEntries, roomEntry, roomPeople, setPersonWorks } from "./db.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged, removeRoomPerson } from "./door.ts";
 import { ENDED_FLUSH_MS } from "./door-streams.ts";
+import { hostedRoomView } from "./guards.ts";
 import { listRoomFiles } from "./files.ts";
 import { roomFilesRoot } from "./files-folder.ts";
 import { GuestClient } from "./guest-client.ts";
@@ -934,7 +935,7 @@ describe("bots in two homes hand work to each other", () => {
       },
       readOnlyTurns: () => true,
       messagesFor: () => thread,
-      changed: () => {},
+      changed: (id) => c.botsWorking(id),
       interrupt: async () => {},
     });
     const c: GuestClient = (client = new GuestClient({
@@ -943,6 +944,7 @@ describe("bots in two homes hand work to each other", () => {
       https: { ca: caPem, lookup: loopbackLookup, port: hop.port },
       onLine: (id, entry) => setImmediate(() => turns.heard(id, entry)),
       onStop: (id) => turns.stop(id),
+      botTurn: (id, bot) => turns.turn(id, bot),
       timing: { retryMs: 50, maxRetryMs: 200 },
     }));
     c.start();
@@ -954,6 +956,32 @@ describe("bots in two homes hand work to each other", () => {
     const joinedLog = () => joinedEntries(roomId, 100).map((entry) => `${entry.author.name}: ${entry.text}`);
     return { roomId, group, answer, log, joinedLog, turns, thread, c };
   }
+
+  it("shows both PCs which bots are working and who has the room open", async () => {
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    const home = await homes(() => "", () => "Done.", () => held);
+    const rando = home.group.memberIds[0]!;
+    const starzoom = joinedRoom(home.roomId)!.state!.teamBots![0]!.id;
+    const jj = roomPeople(home.roomId)[0]!.id;
+    const joined = () => home.c.rooms().find((room) => room.roomId === home.roomId)!;
+    const hosted = () => hostedRoomView(home.group.hosted) as { online?: string[]; working?: Array<{ id: string }> };
+    await until(() => joined().online?.includes(jj) === true);
+    expect(hosted().online).toEqual([jj]);
+    store.patchGroup(home.group.id, { busyBotId: rando });
+    await until(() => joined().working?.some((bot) => bot.id === rando) === true);
+    store.patchGroup(home.group.id, { busyBotId: null });
+    await until(() => joined().working?.length === 0);
+    hostSays(home.group, "@스타줌 take a look");
+    await until(() => hosted().working?.some((bot) => bot.id === starzoom) === true);
+    // JJ's PC shows its own bot from its own turn, never twice
+    expect(joined().working).toEqual([]);
+    finish();
+    await until(() => home.log().includes("스타줌: Done."));
+    await until(() => !hosted().working);
+    home.c.stop();
+    await until(() => !hosted().online);
+  });
 
   /** JJ's own show_image route, as JJ's PC wires it for a room turn. */
   async function showOnJJ(home: Awaited<ReturnType<typeof homes>>, threadId: string, folder: string, path: string, caption: string) {

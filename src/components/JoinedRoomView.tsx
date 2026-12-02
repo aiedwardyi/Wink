@@ -86,6 +86,10 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle };
   });
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
+  const others = (status === null ? room?.working ?? [] : []).flatMap((work) => {
+    const bot = bots?.find((candidate) => candidate.id === work.id);
+    return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle }] : [];
+  });
   const chain = status === null ? room?.botChain : undefined;
   const skin = useSkin();
   const scene = sceneOf(skin);
@@ -142,7 +146,15 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
             label={t("teamRoom.botWorking", { name: bot.name })}
             since={bot.since}
           />
-        ))}
+        )).concat(others.map((bot) => (
+          <TurnPresence
+            key={bot.id}
+            avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
+            visible
+            label={t("teamRoom.botWorking", { name: bot.name })}
+            since={bot.since}
+          />
+        )))}
       />
       <div className={cn("w-full shrink-0", CHAT_COLUMN_CLASS)}>
         {joined ? (

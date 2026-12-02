@@ -30,6 +30,7 @@ export function HostPeople({ group }: { group: Group }) {
   const sharedHere = useRef(false);
   const people = roomPeople(group);
   const removed = roomRemoved(group);
+  const online = new Set(group.room && "online" in group.room ? group.room.online : []);
 
   const fetchCode = async (): Promise<Coded> => {
     if (teamRoom) {
@@ -118,6 +119,7 @@ export function HostPeople({ group }: { group: Group }) {
           <PersonRow
             key={person.id}
             name={person.name}
+            online={online.has(person.id)}
             below={
               <div className="mt-1 flex items-center justify-between gap-3 pl-[34px]">
                 <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
@@ -218,20 +220,24 @@ export function JoinedPeople({ room }: { room: JoinedView }) {
   return (
     <>
       <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")}>
-        <PersonRow name={room.state?.host ?? ""} below={canWork("host", room.state?.host ?? "")}>
+        <PersonRow name={room.state?.host ?? ""} online={room.link === "live"} below={canWork("host", room.state?.host ?? "")}>
           <span className="shrink-0 text-[12px] text-ink-secondary">{t("teamRoom.host")}</span>
         </PersonRow>
-        {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} below={canWork(person.id, person.name)} />)}
+        {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} online={room.online?.includes(person.id)} below={canWork(person.id, person.name)} />)}
       </ul>
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
     </>
   );
 }
 
-function PersonRow({ name, gone = false, below, children }: { name: string; gone?: boolean; below?: React.ReactNode; children?: React.ReactNode }) {
+function PersonRow({ name, gone = false, online = false, below, children }: { name: string; gone?: boolean; online?: boolean; below?: React.ReactNode; children?: React.ReactNode }) {
+  const { t } = useI18n();
   const row = (
     <>
-      <InitialsAvatar initials={profileInitials({ name })} size={24} tone="bg-control" />
+      <span data-room-online={online || undefined} className="relative shrink-0">
+        <InitialsAvatar initials={profileInitials({ name })} size={24} tone="bg-control" />
+        {online && <span role="img" aria-label={t("team.online")} className="absolute -bottom-px -right-px size-2 rounded-full bg-success shadow-[0_0_0_2px_var(--color-card)]" />}
+      </span>
       <span className={`min-w-0 flex-1 truncate text-[14px] ${gone ? "text-ink-secondary" : "text-ink"}`}>{name}</span>
       {children}
     </>

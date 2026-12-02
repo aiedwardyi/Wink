@@ -13,19 +13,25 @@ import { committedRoomText, noticeText, recentRoomEntries, renameRoomPerson, roo
 import {
   anyDoorStreams,
   broadcastDoorReactions,
+  broadcastDoorStatus,
   compatibleDoorEntry,
   doorEntry,
   doorStreamCount,
   endDoorRoom,
   goLive,
+  onDoorStreamsChanged,
+  onlinePeople,
   openDoorStream,
   sendDoorState,
+  setTeamBotsWorking,
+  teamBotsWorking,
   trackDoorSocket,
   writeCatchUp,
   type DoorEntry,
   type DoorFrame,
   type DoorState,
   type LineReactions,
+  type RoomWorking,
 } from "./door-streams.ts";
 import { FILE_PATH, fileAction, fileIdsOf, fileRoute, reply as replyRoomFile, sameFiles } from "./file-routes.ts";
 import { deletedRoomFiles, discardUnpostedRoomFile, saveRoomFile } from "./files.ts";
@@ -47,8 +53,8 @@ const REPLAY_ENTRIES = 1_000;
 const MAX_STREAMS = 2;
 /** Under the 256 KB frame cap guests read. */
 const REACTION_FRAME_BYTES = 192 * 1024;
-const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|leave|name|react|notice|bots|bot-send|bot-picture|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove)$/;
-const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", "remove-bot": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
+const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|leave|name|react|notice|bots|bot-send|bot-picture|status|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove)$/;
+const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", status: "POST", "remove-bot": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
 const CODE = /^wkr1:([a-z0-9.-]{1,253}):([\w-]{1,64})\.(wki_[A-Za-z0-9_-]{43})$/;
 const SHORT = /^[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?$/i;
 const JOIN_STATUS = {
@@ -80,9 +86,12 @@ let door: {
   names: RateLimiter;
   reacts: RateLimiter;
   notices: RateLimiter;
+  statuses: RateLimiter;
   versions: Map<string, { version: number; shared: string }>;
   /** Group id to room id, for rooms that had a stream. */
   watched: Map<string, string>;
+  /** The last status frame per room, and the host's own bot answering now. */
+  status: Map<string, { sent: string; host: string; speaking?: RoomWorking }>;
   unsubscribe: () => void;
 } | null = null;
 
@@ -101,8 +110,10 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     names: new RateLimiter(10, MINUTE, now),
     reacts: new RateLimiter(60, MINUTE, now),
     notices: new RateLimiter(10, MINUTE, now),
+    statuses: new RateLimiter(60, MINUTE, now),
     versions: new Map(),
     watched: new Map(),
+    status: new Map(),
     unsubscribe: deps.store.onChange((change) => {
       if (change.type === "message.patch") {
         if (!change.message.roomEntryId || !anyDoorStreams()) return;
@@ -117,12 +128,43 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
       }
       const roomId = (change.type === "group" || change.type === "group.deleted") && door?.watched.get(change.groupId);
       if (!roomId || !anyDoorStreams()) return;
-      if (doorGroup(roomId)) return pushRoomState(roomId);
+      if (doorGroup(roomId)) {
+        pushRoomStatus(roomId);
+        return pushRoomState(roomId);
+      }
       endDoorRoom(roomId);
       door!.versions.delete(roomId);
+      door!.status.delete(roomId);
       door!.watched.delete(change.groupId);
     }),
   };
+  onDoorStreamsChanged((roomId, personId) => {
+    // a PC that went away takes its bots' working line with it
+    if (!doorStreamCount(roomId, personId)) setTeamBotsWorking(roomId, personId, []);
+    pushRoomStatus(roomId);
+  });
+}
+
+/** Which bots answer now, on the host's PC or a teammate's, and who has the room open. */
+function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: string[] } {
+  const roomId = group.hosted.roomId;
+  const last = door!.status.get(roomId)?.speaking;
+  const busy = group.busyBotId && group.memberIds.includes(group.busyBotId) ? group.busyBotId : undefined;
+  const speaking = busy ? (last?.id === busy ? last : { id: busy, since: Date.now() }) : undefined;
+  return { working: [...(speaking ? [speaking] : []), ...teamBotsWorking(roomId)], online: onlinePeople(roomId) };
+}
+
+function pushRoomStatus(roomId: string): void {
+  const group = door && doorGroup(roomId);
+  if (!group) return;
+  const status = roomStatus(group);
+  const last = door!.status.get(roomId);
+  const sent = JSON.stringify(status);
+  const host = JSON.stringify([teamBotsWorking(roomId), status.online]);
+  door!.status.set(roomId, { sent, host, speaking: status.working[0]?.id === group.busyBotId ? status.working[0] : undefined });
+  if (last?.sent !== sent) broadcastDoorStatus(roomId, status);
+  // the host's own views read teammates' bots and who is on from the group frame
+  if ((last?.host ?? JSON.stringify([[], []])) !== host) tellHost(roomId);
 }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
@@ -286,6 +328,20 @@ async function addBot(req: IncomingMessage, res: ServerResponse, roomId: string,
     if (!(error instanceof RoomError)) throw error;
     send(res, error.status, { error: error.message });
   }
+}
+
+/** A teammate's PC says which of its own bots answer now. */
+async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
+  if (!door!.statuses.take(person.id)) return send(res, 429, { error: "rate-limited" });
+  const body = await readJson(req, JOIN_BODY_BYTES);
+  if (!body.ok) return bodyError(res, body.status);
+  const still = guestByKey(bearerOf(req) ?? "");
+  if (!doorGroup(roomId) || still?.roomId !== roomId || still.person.id !== person.id) return send(res, 401, { error: "unauthorized" });
+  const working = record(body.value)?.working;
+  if (!Array.isArray(working) || working.length > 50 || !working.every((id) => typeof id === "string")) return send(res, 400, { error: "bad request" });
+  setTeamBotsWorking(roomId, person.id, working.filter((id) => /^[\w-]{1,64}$/.test(id) && teamBot(roomId, id)?.owner === person.id));
+  pushRoomStatus(roomId);
+  send(res, 200, { ok: true });
 }
 
 async function removeBot(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson, botId: string): Promise<void> {
@@ -514,8 +570,13 @@ async function stream(res: ServerResponse, url: URL, group: HostedGroup, person:
   const after = Number(raw);
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
   door!.watched.set(group.id, roomId);
+  // versioned before the open, whose online change reaches the host and must not push this state again
+  const state = doorState(group, person);
+  setTeamBotsWorking(roomId, person.id, []);
   const open = openDoorStream(roomId, person.id, res, url.searchParams.get("with") === "bots", largeFiles, media);
-  const frames: DoorFrame[] = [{ kind: "state", state: doorState(group, person) }, ...reactionFrames(group)];
+  // a stream that changed who is online already holds the status frame its opening sent
+  const told = open.buffer?.some((frame) => frame.kind === "status");
+  const frames: DoorFrame[] = [{ kind: "state", state }, ...(told ? [] : [{ kind: "status" as const, ...roomStatus(group) }]), ...reactionFrames(group)];
   // A teammate who was away missed the deletions sent live.
   const seen = url.searchParams.get("deleted") ?? "";
   const deleted = deletedRoomFiles(roomId, /^\d{1,15}$/.test(seen) ? Number(seen) : 0);
@@ -614,6 +675,7 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (action === "bots") return addBot(req, res, guest.roomId, guest.person);
   if (action === "remove-bot") return removeBot(req, res, guest.roomId, guest.person, route![3]!);
   if (action === "bot-send" || action === "bot-picture") return botSend(req, res, guest.roomId, guest.person, action === "bot-picture");
+  if (action === "status") return botsWorking(req, res, guest.roomId, guest.person);
   if (action === "cancel") return send(res, 404, { error: "no such ask" });
   removeRoomPerson(guest.roomId, guest.person.id, req.socket);
   send(res, 200, { ok: true }, { connection: "close" });

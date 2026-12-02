@@ -7283,7 +7283,10 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
     return Boolean(bot && botAccounts.instance(bot, threadId)?.adapter.capabilities.readOnlyTurns === true);
   },
   messagesFor: (threadId) => store.messagesFor(threadId),
-  changed: (roomId) => broadcast({ kind: "joined", hosted: true, roomId }),
+  changed: (roomId) => {
+    broadcast({ kind: "joined", hosted: true, roomId });
+    guestClient.botsWorking(roomId);
+  },
   interrupt: async (botId, threadId) => {
     const bot = store.bot(botId);
     // a turn still preparing has no session to interrupt yet

@@ -120,6 +120,7 @@ const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reset") }),
   z.object({ kind: z.literal("stop") }),
   z.object({ kind: z.literal("ended") }),
+  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number() })).max(200), online: z.array(id).max(1_000) }),
 ]);
 
 /** `offline` covers a host that is off, unreachable or answering with errors. */
@@ -139,6 +140,10 @@ export interface JoinedView {
   works: string[];
   /** This PC's own bots the room still lists, by the host's id. */
   myBots: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: string }>;
+  /** Other bots answering now, on the host's PC or a teammate's; only while live. */
+  working: Array<{ id: string; since: number }>;
+  /** People with the room open now; empty from a host that does not say. */
+  online: string[];
   /** Bot lines in a live handoff, for the strip. */
   botChain: number;
   /** The host answered Leave with 404: the room was deleted. */
@@ -208,6 +213,10 @@ interface Sync {
   reacts: boolean;
   /** Set per live stream when a deleted file's copy stays, so the count holds and the next stream sends it again. */
   undropped: boolean;
+  /** The host's last status frame on this stream. */
+  status?: { working: Array<{ id: string; since: number }>; online: string[] };
+  /** The bots this PC last told the host were working, per live stream. */
+  said?: string;
 }
 
 export class GuestClient {
@@ -689,7 +698,9 @@ export class GuestClient {
     const myBots = room.status === "joined" && listed.size
       ? myRoomBots(room.roomId).filter((bot) => listed.has(bot.id)).map(({ id, botId }) => ({ id, botId, ...this.deps.botTurn?.(room.roomId, id) }))
       : [];
-    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
+    const status = link === "live" ? sync?.status : undefined;
+    const working = status?.working.filter((bot) => !listed.has(bot.id)) ?? [];
+    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, working, online: status?.online ?? [], botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
   }
 
   private alertLine(roomId: string, entry: JoinedEntry): void {
@@ -733,7 +744,24 @@ export class GuestClient {
   private setLink(roomId: string, sync: Sync, link: JoinedLink): void {
     if (sync.stopped || sync.link === link) return;
     sync.link = link;
+    sync.status = undefined;
+    // the host forgets this PC's working bots when its stream opens
+    sync.said = "";
+    if (link === "live") this.botsWorking(roomId);
     this.changed(roomId);
+  }
+
+  /** Tells the host which of this PC's bots answer now, so everyone in the room sees it. */
+  botsWorking(roomId: string): void {
+    const creds = joinedKey(roomId);
+    const sync = this.syncs.get(roomId);
+    if (!creds || sync?.link !== "live") return;
+    const working = myRoomBots(roomId).filter((bot) => this.deps.botTurn?.(roomId, bot.id)?.working).map((bot) => bot.id);
+    const said = working.join(",");
+    if (sync.said === said) return;
+    sync.said = said;
+    // an older host has no status route and answers 404
+    void this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working })).catch(() => {});
   }
 
   private retry(roomId: string, sync: Sync): void {
@@ -882,6 +910,9 @@ export class GuestClient {
       this.deps.onStop?.(roomId);
     } else if (parsed.kind === "ended") {
       this.end(roomId, key);
+    } else if (parsed.kind === "status") {
+      sync.status = { working: parsed.working, online: parsed.online };
+      this.changed(roomId);
     } else if (!sync.snapshotting) {
       // Live entries keep arriving on this stream while the snapshot loads; both are deduped by seq.
       sync.needsSnapshot = true;

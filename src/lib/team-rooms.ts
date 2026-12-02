@@ -84,6 +84,10 @@ export interface JoinedView {
   myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: "failed" }>;
   /** Bot lines in a live handoff, for the strip. */
   botChain?: number;
+  /** Other bots answering now, on the host's PC or a teammate's. */
+  working?: Array<{ id: string; since: number }>;
+  /** People with the room open now. */
+  online?: string[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
 }

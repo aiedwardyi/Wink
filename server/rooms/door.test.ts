@@ -153,7 +153,7 @@ function openStream(roomId: string, key: string, after: number | string, withRea
           if (block.startsWith(": ")) stream.pings += 1;
           else if (block.startsWith("data: ")) {
             const frame = JSON.parse(block.slice(6)) as DoorFrame;
-            if (withReactions || frame.kind !== "reactions") stream.frames.push(frame);
+            if ((withReactions || frame.kind !== "reactions") && frame.kind !== "status") stream.frames.push(frame);
           }
         }
       });
