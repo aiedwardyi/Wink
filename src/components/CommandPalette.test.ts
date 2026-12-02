@@ -208,3 +208,50 @@ describe("CommandPalette offline", () => {
     }
   });
 });
+
+describe("CommandPalette older matches", () => {
+  it("offers the rest of the matches when the first page is full", async () => {
+    const hit = (n: number) => ({
+      threadId: "bot-1-thread", messageId: `m${n}`, name: "Chat bot", botId: "bot-1", role: "user", kind: "text", at: n,
+      snippet: `needle ${n}`, matchStart: 0, matchLength: 6, onActivePath: true,
+    });
+    const seen: string[] = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (path: string) => {
+        if (path === "/api/bots?messages=200") return new Response(JSON.stringify({ bots: [{ id: "bot-1", name: "Chat bot", color: "#fff", messages: [] }], groups: [] }));
+        if (path.startsWith("/api/search")) {
+          seen.push(path);
+          const full = path.includes("limit=100");
+          return new Response(JSON.stringify({ hits: Array.from({ length: full ? 15 : 12 }, (_, n) => hit(n)), more: !full }));
+        }
+        return new Response(JSON.stringify({ error: "not in this test" }), { status: 404 });
+      }),
+    );
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(StoreProvider, null, createElement(CommandPalette, {}))));
+      await act(async () => FakeEventSource.current!.onmessage?.({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }), lastEventId: "" }));
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true })); });
+      const input = host.querySelector("input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "needle");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 11"));
+      expect(host.textContent).not.toContain("needle 14");
+      const more = [...host.querySelectorAll("button")].find((button) => button.textContent === "Show more messages")!;
+      expect(more).toBeDefined();
+      await act(async () => more.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
+      expect(host.textContent).not.toContain("Show more messages");
+      expect(seen.at(-1)).toContain("limit=100");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+});

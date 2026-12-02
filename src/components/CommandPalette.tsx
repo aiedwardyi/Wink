@@ -39,6 +39,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // null: the message search for this query is still out
   const [messageHits, setMessageHits] = useState<SearchHit[] | null>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [moreHits, setMoreHits] = useState(false);
+  const queryRef = useRef("");
   const [cursor, setCursor] = useState(0);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -92,10 +94,16 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     // debounce and request for this query are pending.
     setMessageHits(null);
     setSearchError(null);
+    setMoreHits(false);
+    queryRef.current = q;
     let alive = true;
     const timer = setTimeout(() => {
       api(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
-        .then((result: { hits?: SearchHit[] }) => alive && setMessageHits(result.hits ?? []))
+        .then((result: { hits?: SearchHit[]; more?: boolean }) => {
+          if (!alive) return;
+          setMessageHits(result.hits ?? []);
+          setMoreHits(Boolean(result.more));
+        })
         .catch((error) => alive && setSearchError(error instanceof Error ? error.message : String(error)));
     }, 150);
     return () => {
@@ -138,6 +146,13 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   ];
   // hits arriving or rows filtering away can strand the cursor past the end
   const selected = entries.length ? Math.min(cursor, entries.length - 1) : 0;
+
+  const showMore = () => {
+    setMoreHits(false);
+    api(`/api/search?q=${encodeURIComponent(q)}&limit=100`)
+      .then((result: { hits?: SearchHit[] }) => queryRef.current === q && setMessageHits(result.hits ?? []))
+      .catch((error) => queryRef.current === q && setSearchError(error instanceof Error ? error.message : String(error)));
+  };
 
   const activate = async (entry: PaletteEntry) => {
     trackFeature("palette.run", { kind: entry.kind === "command" ? "inspector" : entry.kind });
@@ -320,6 +335,9 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                 true,
               );
             })}
+          {q && moreHits && hits.length > 0 && (
+            <button type="button" onClick={showMore} className="w-full px-3 py-2 text-left text-[12.5px] text-ink-secondary hover:text-ink">{t("palette.moreMessages")}</button>
+          )}
           {q && searchError && <div className="px-3 py-2 text-[12.5px] text-danger">{t("search.error", { error: searchError })}</div>}
         </div>
       </div>

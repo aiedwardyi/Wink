@@ -1637,6 +1637,7 @@ export const en = {
   "palette.rooms": "Groups",
   "palette.commands": "Commands",
   "palette.messages": "Messages",
+  "palette.moreMessages": "Show more messages",
 
   "search.messagesCount": "Messages · {count}",
   "search.noMatch": "No messages match “{query}”",
@@ -3815,6 +3816,7 @@ export const ko = {
   "palette.rooms": "그룹",
   "palette.commands": "명령",
   "palette.messages": "메시지",
+  "palette.moreMessages": "메시지 더 보기",
 
   "search.messagesCount": "메시지 · {count}",
   "search.noMatch": "“{query}” 검색 결과에 메시지가 없습니다",
