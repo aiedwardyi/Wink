@@ -29,11 +29,12 @@ export function BotPickerList({
   const { t, locale } = useI18n();
   const [query, setQuery] = useState("");
   const order = ordered ? [...picked] : [];
-  const needle = query.trim().toLowerCase();
+  const filterable = bots.length >= FILTER_FROM;
+  const needle = filterable ? query.trim().toLowerCase() : "";
   const shown = needle ? bots.filter((b) => b.name.toLowerCase().includes(needle)) : bots;
   return (
     <>
-    {bots.length >= FILTER_FROM && (
+    {filterable && (
       <input
         data-bot-filter
         value={query}

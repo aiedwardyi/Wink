@@ -20,7 +20,11 @@ const bots = (count: number) => Array.from({ length: count }, (_, index) => ({
 
 let host: HTMLDivElement;
 let root: Root;
-const render = (count: number) => act(async () => root.render(createElement(I18nProvider, null, createElement(BotPickerList, { bots: bots(count), picked: new Set<string>(), onToggle: () => {}, emptyHint: "" }))));
+const render = (count: number, picked = new Set<string>(), onToggle: (id: string) => void = () => {}) => act(async () => root.render(createElement(I18nProvider, null, createElement(BotPickerList, { bots: bots(count), picked, onToggle, emptyHint: "" }))));
+const typeFilter = (value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(filter(), value);
+  filter()!.dispatchEvent(new Event("input", { bubbles: true }));
+});
 const names = () => [...host.querySelectorAll('[role="checkbox"]')].map((row) => row.textContent);
 const filter = () => host.querySelector<HTMLInputElement>("[data-bot-filter]");
 
@@ -38,10 +42,7 @@ describe("BotPickerList filter", () => {
   it("offers a name filter once the list is long, and narrows the rows as you type", async () => {
     await render(12);
     expect(filter()).not.toBeNull();
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(filter(), "bot 11");
-      filter()!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await typeFilter("bot 11");
     expect(names()).toHaveLength(1);
     expect(names()[0]).toContain("Bot 11");
   });
@@ -50,5 +51,29 @@ describe("BotPickerList filter", () => {
     await render(4);
     expect(filter()).toBeNull();
     expect(names()).toHaveLength(4);
+  });
+
+  it("lists every bot when the list shrinks below the filter with a query typed", async () => {
+    await render(8);
+    await typeFilter("bot 7");
+    expect(names()).toHaveLength(1);
+    await render(7);
+    expect(filter()).toBeNull();
+    expect(names()).toHaveLength(7);
+  });
+
+  it("gives picked and unpicked bots the shared hover and keyboard focus surface", async () => {
+    const onToggle = vi.fn();
+    await render(2, new Set(["b0"]), onToggle);
+    const rows = [...host.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.className).toContain("hover:bg-control");
+      expect(row.className).toContain("focus-visible:bg-control");
+    }
+    await act(async () => rows[1]!.click());
+    expect(onToggle).toHaveBeenCalledWith("b1");
+    expect(rows[0]!.getAttribute("aria-checked")).toBe("true");
+    expect(rows[1]!.getAttribute("aria-checked")).toBe("false");
   });
 });
