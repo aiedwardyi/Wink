@@ -16,6 +16,7 @@ describe("room previews share message handling with bot previews", () => {
     { name: "screen", message: { id: "s", role: "bot", kind: "screen", at: 2, from }, expected: "Screen frame", showTools: true },
     { name: "note", message: { id: "n", role: "bot", kind: "note", text: "[pane abcdef12] [BUILD] from Wink (bot): FAIL BUILD branch=fix/build sha=123 dirty=no\nThe build broke.", at: 2, from }, expected: "Failed: The build broke." },
     { name: "Korean note", message: { id: "n", role: "bot", kind: "note", text: "[pane abcdef12] FAIL BUILD branch=fix/build sha=123 dirty=no\nThe build broke.", at: 2, from }, expected: "실패: The build broke.", translate: ko },
+    { name: "no-bot notice, in plain words", message: { id: "x", role: "bot", kind: "activity", tool: { name: "error: No active room members can respond — restore an archived bot or add an active member.", ok: false }, at: 2, from }, expected: "No bot in this group can answer. Add one in Details." },
     { name: "launch", message: { id: "l", role: "bot", kind: "launch", text: "Launched BUILD\nWorking folder: C:/repo", at: 2, from }, expected: "Launched BUILD" },
   ];
   it.each(previews)("previews $name with the speaker", ({ message, expected, showTools = false, translate = t }) => {
