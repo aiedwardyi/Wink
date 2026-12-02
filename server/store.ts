@@ -1272,6 +1272,7 @@ export class Store {
     const group = this.group(id);
     if (!group) return false;
     this.groups = this.groups.filter((g) => g.id !== id);
+    this.removedLeads.delete(id);
     this.saveGroups();
     for (const threadId of new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)])) {
       this.deleteThreadRecord(threadId);
