@@ -164,6 +164,12 @@ describe("Quick picker style", () => {
     expect(quickCard()?.hasAttribute("data-model-picker-content")).toBe(false);
   });
 
+  it("says a pick saves at once, so Esc cannot undo it", async () => {
+    await mountPicker(atHigh, [claude, codex]);
+    await act(async () => triggerBtn().click());
+    expect(quickCard()!.querySelector("[data-quick-saves]")?.textContent).toBe("Saves as you pick");
+  });
+
   it("keeps model rows free of lab icons and every gradient in the model's own color", async () => {
     await mountPicker(atHigh, [claude, codex]);
     await act(async () => triggerBtn().click());
