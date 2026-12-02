@@ -21,7 +21,7 @@ type RepairInstance = Pick<ProviderInstance, "driverKind" | "generateText" | "te
 export interface SummaryCallContext {
   botId: string;
   threadId: string;
-  phase: "compact" | "repair" | "build" | "ahead";
+  phase: "compact" | "repair" | "build";
   engine: string;
   model: string | null;
   run: number;

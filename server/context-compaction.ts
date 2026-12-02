@@ -38,8 +38,6 @@ const MAX_CONTEXT_MESSAGES = 60;
 const MAX_TAIL_MESSAGES = 24;
 // The token trigger's gap, as 24 of 60 is the turn trigger's: a full tail put the next summary one long turn away.
 const TAIL_FILL_SHARE = 0.4;
-// An aimed build starts at 48 of 60 turns, half the gap a full tail leaves, so it is done before the trigger.
-const AIM_SHARE = 1 - TAIL_FILL_SHARE / 2;
 const MAX_SUMMARY_TOKENS = 8_192;
 // Haiku overshoots a token ask by 6-18%, so the prompt asks for words well under the budget.
 const SUMMARY_ASK_SHARE = 0.7;
@@ -845,11 +843,11 @@ function nativeTailBudget(units: ReplayUnit[], tailBudget: number, estimate: num
   return Math.max(lastTurn, Math.floor(tailBudget * Math.min(1, estimate / nextPromptSize(prompt))));
 }
 
-function selectTail(units: ReplayUnit[], budgetTokens: number, maxTurns = MAX_TAIL_MESSAGES): TailSelection {
+function selectTail(units: ReplayUnit[], budgetTokens: number): TailSelection {
   let used = 0;
   let kept = 0;
   let start = units.length;
-  while (start > 0 && kept < maxTurns) {
+  while (start > 0 && kept < MAX_TAIL_MESSAGES) {
     const candidate = units[start - 1]!;
     const tokens = messageTokens(candidate);
     if (used + tokens > budgetTokens) {
@@ -865,14 +863,6 @@ function selectTail(units: ReplayUnit[], budgetTokens: number, maxTurns = MAX_TA
   // A reply is never split from its question.
   while (start < units.length && !units[start]!.turn) start++;
   return { old: units.slice(0, start), tail: units.slice(start) };
-}
-
-/** Today's part of the tail the send's trigger will keep: the trigger that fires first leaves the longer one. */
-function aimedTail(units: ReplayUnit[], fillTokens: number, tokensToGo: number, turnsToGo: number): TailSelection {
-  const byTokens = selectTail(units, fillTokens - Math.max(0, tokensToGo), Number.POSITIVE_INFINITY);
-  const turns = MAX_TAIL_MESSAGES - Math.max(0, turnsToGo);
-  const byTurns = turns > 0 ? selectTail(units, Number.POSITIVE_INFINITY, turns) : { old: units, tail: [] };
-  return byTokens.old.length <= byTurns.old.length ? byTokens : byTurns;
 }
 
 function summaryBatches(units: ReplayUnit[], contextWindow: number): ReplayUnit[][] {
@@ -980,8 +970,7 @@ async function summarizeSegment(input: {
   taskRecordText: string;
   contextWindow: number;
   summaryBudget: number;
-  /** `key` is the same request with no task record */
-  summarize: (prompt: string, key: string) => Promise<string>;
+  summarize: (prompt: string) => Promise<string>;
   maxBatches?: number;
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;
@@ -1010,7 +999,7 @@ async function summarizeSegment(input: {
       ? Math.floor(textTokens(current) * SUMMARY_FLOOR_SHARE)
       : 0;
   let lastResult: SummaryCallResult = "error";
-  const summarizeValid = async (prompt: string, key: string, minTokens: number, batch: number): Promise<string> => {
+  const summarizeValid = async (prompt: string, minTokens: number, batch: number): Promise<string> => {
     for (const attempt of [1, 2] as const) {
       const started = Date.now();
       const record = (outTokens: number, result: SummaryCallResult) => {
@@ -1028,7 +1017,7 @@ async function summarizeSegment(input: {
       };
       let raw: string;
       try {
-        raw = await input.summarize(prompt, key);
+        raw = await input.summarize(prompt);
       } catch (error) {
         record(0, callResult(error instanceof Error ? error.message : String(error), input.signal));
         throw error;
@@ -1042,15 +1031,14 @@ async function summarizeSegment(input: {
   };
   try {
     for (const [index, batch] of batches.entries()) {
-      const request = {
+      const generated = await summarizeValid(summaryPrompt({
         previousSummary: summary,
         history: batch,
         taskRecordText: input.taskRecordText,
         contextWindow,
         summaryTokens: summaryBudget,
         coveredAt: input.messages[batch.at(-1)!.pathIndex]?.at ?? Number.NaN,
-      };
-      const generated = await summarizeValid(summaryPrompt(request), summaryPrompt({ ...request, taskRecordText: "" }), floorFor(summary), index + 1);
+      }), floorFor(summary), index + 1);
       summary = generated;
     }
   } catch (error) {
@@ -1115,8 +1103,6 @@ export function planCompaction(input: {
   /** this native cycle already has its summary */
   nativeCycleBuilt?: boolean;
   resumeNativeReplay?: { compactionId: string | null; budgetTokens: number };
-  /** from AIM_SHARE of the trigger, plan the cut the send's trigger will make */
-  aim?: boolean;
 }): CompactionPlan {
   const window = Number.isSafeInteger(input.contextWindow) && input.contextWindow > 0
     ? input.contextWindow
@@ -1159,8 +1145,7 @@ export function planCompaction(input: {
   const real = input.nativeAt ? input.nativePrompt : undefined;
   const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null }) ? real : undefined;
   const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens };
-  const share = input.aim ? AIM_SHARE : 1;
-  if ((real ? !near : currentTokens <= Math.floor(budgetTokens * share)) && currentTurns <= Math.floor(MAX_CONTEXT_MESSAGES * share)) return fits;
+  if ((real ? !near : currentTokens <= budgetTokens) && currentTurns <= MAX_CONTEXT_MESSAGES) return fits;
   const typedLines = typedValueLines(input.messages, input.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {
@@ -1175,13 +1160,8 @@ export function planCompaction(input: {
   );
   const valuesRoom = valuesRoomFor(typedLines, budgetTokens);
   const tailBudget = budgetTokens - summaryBudget - valuesRoom;
-  const fillTokens = Math.floor(tailBudget * TAIL_FILL_SHARE);
-  let { old, tail } = near
-    ? selectTail(units, nativeTailBudget(units, tailBudget, currentTokens, near))
-    : input.aim
-      ? aimedTail(units, fillTokens, budgetTokens - currentTokens, MAX_CONTEXT_MESSAGES + 1 - currentTurns)
-      : selectTail(units, fillTokens);
-  if ((near || input.aim) && !old.length) return fits;
+  let { old, tail } = selectTail(units, near ? nativeTailBudget(units, tailBudget, currentTokens, near) : Math.floor(tailBudget * TAIL_FILL_SHARE));
+  if (near && !old.length) return fits;
   if (!old.length && !previous && units.length) {
     old = units;
     tail = [];
@@ -1384,7 +1364,7 @@ export async function prepareModelContext(input: {
   messages: Message[];
   contextWindow: number;
   taskRecordText: string;
-  summarize?: (prompt: string, key: string) => Promise<string>;
+  summarize?: (prompt: string) => Promise<string>;
   beforeSummarize?: () => void | Promise<void>;
   excludeIds?: ReadonlySet<string>;
   userName?: string;
@@ -1523,7 +1503,7 @@ export async function buildCompaction(input: {
   plan: CompactionNeeded;
   messages: Message[];
   taskRecordText: string;
-  summarize: (prompt: string, key: string) => Promise<string>;
+  summarize: (prompt: string) => Promise<string>;
   goals?: () => readonly PinnedGoal[];
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;
