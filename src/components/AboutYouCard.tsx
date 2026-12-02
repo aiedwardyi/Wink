@@ -170,7 +170,17 @@ export function AboutYouCard() {
       setNote(body.added ? { text: t("aboutYou.success", { source: named(body.source || UNNAMED_SOURCE) }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
     } catch (error) {
       setImportDraft({ text, pending: null });
-      setNote({ text: (error as { status?: number }).status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"), ok: false });
+      const status = (error as { status?: number }).status;
+      if (status === undefined) {
+        // no answer from Wink: the save may have landed, so the list is read again instead of claiming nothing changed
+        setNote({ text: t("aboutYou.unconfirmed"), ok: false });
+        const reread = ++listSeq.current;
+        void api("/api/about-you").then((body) => {
+          if (reread === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
+        }).catch(() => {});
+        return;
+      }
+      setNote({ text: status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"), ok: false });
     }
   };
 

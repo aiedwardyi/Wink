@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { aboutYouFacts, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, factsOf, removeAboutYouSource } from "./about-you.ts";
+import { aboutYouFacts, aboutYouPastTheCut, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, factsOf, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { buildBrief } from "./live-call.ts";
 import { createMemoryLookup } from "./memory-lookup.ts";
@@ -149,12 +149,83 @@ describe("About You dates", () => {
 });
 
 describe("About You dedupe", () => {
-  it("adds nothing twice, across pastes, sources, case and punctuation", () => {
+  it("adds nothing twice from one source, across pastes, case and punctuation", () => {
     addToAboutYou(paste, "2026-11-16");
+    expect(addToAboutYou(paste, "2026-11-17")).toMatchObject({ added: 0, duplicates: 4 });
     const again = addToAboutYou(`${paste}\n- speaks korean and english!!\n- Speaks Korean and English.\n- Plays tennis on Sundays.`.replace("ChatGPT", "Claude"), "2026-11-17");
-    expect(again).toMatchObject({ source: "Claude", found: 7, added: 1, duplicates: 6 });
-    expect(readFileSync(file, "utf8").split("\n").filter(Boolean)).toHaveLength(5);
-    expect(aboutYouSources().map((group) => [group.source, group.facts.length])).toEqual([["ChatGPT", 4], ["Claude", 1]]);
+    expect(again).toMatchObject({ source: "Claude", found: 7, added: 5, duplicates: 2 });
+    expect(readFileSync(file, "utf8").split("\n").filter(Boolean)).toHaveLength(9);
+    expect(aboutYouSources().map((group) => [group.source, group.facts.length])).toEqual([["ChatGPT", 4], ["Claude", 5]]);
+    expect(aboutYouFacts().split("\n")).toHaveLength(5);
+  });
+
+  it("keeps a fact two sources gave until the last of them is removed", () => {
+    addToAboutYou("- I live in Seoul\nSource: Claude", "2026-12-01");
+    addToAboutYou("- i live in seoul!\n- I cycle to work\nSource: ChatGPT", "2026-12-02");
+    expect(aboutYouSources()).toEqual([
+      { source: "Claude", facts: ["I live in Seoul"], date: "2026-12-01" },
+      { source: "ChatGPT", facts: ["i live in seoul!", "I cycle to work"], date: "2026-12-02" },
+    ]);
+    expect(aboutYouPrompt().match(/I live in Seoul/gi)).toHaveLength(1);
+    removeAboutYouSource("Claude");
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ["i live in seoul!", "I cycle to work"], date: "2026-12-02" }]);
+    expect(aboutYouFacts()).toBe("- i live in seoul! (noted 2026-12-02)\n- I cycle to work (noted 2026-12-02)");
+    removeAboutYouSource("ChatGPT");
+    expect(aboutYouFacts()).toBe("");
+  });
+
+  it("keeps a hand-added fact when a source that also gave it is removed", () => {
+    mkdirSync(join(DATA_DIR, "about-you"), { recursive: true });
+    writeFileSync(file, "- I live in Seoul\n");
+    expect(addToAboutYou("- I live in Seoul\n- I cycle to work\nSource: ChatGPT", "2026-12-02")).toMatchObject({ added: 2 });
+    expect(aboutYouFacts()).toBe("- I live in Seoul\n- I live in Seoul (noted 2026-12-02)\n- I cycle to work (noted 2026-12-02)");
+    removeAboutYouSource("ChatGPT");
+    expect(aboutYouSources()).toEqual([{ source: "", facts: ["I live in Seoul"] }]);
+  });
+
+  it("an Only this bot import lists a fact two sources gave once", () => {
+    const bot = new Store(() => ({ instanceId: "claude", model: "m" })).createBot();
+    addToBotMemory(bot.id, "- I live in Seoul\nSource: Claude", "2026-12-01");
+    expect(addToBotMemory(bot.id, "- I live in Seoul\nSource: ChatGPT", "2026-12-02")).toMatchObject({ added: 1 });
+    expect(aboutYouPrompt(bot.id).match(/I live in Seoul/g)).toHaveLength(1);
+  });
+
+  it("saves each source's own wording of a fact, so the one left after a removal is its own", () => {
+    addToAboutYou('- My exact sample label is "Co".\nSource: Claude', "2026-12-01");
+    expect(addToAboutYou('- My exact sample label is "CO".\nSource: ChatGPT', "2026-12-02")).toMatchObject({ added: 1 });
+    removeAboutYouSource("Claude");
+    expect(readFileSync(file, "utf8")).toBe('- My exact sample label is "CO". (from ChatGPT, 2026-12-02)\n');
+    expect(aboutYouSources()).toEqual([{ source: "ChatGPT", facts: ['My exact sample label is "CO".'], date: "2026-12-02" }]);
+    expect(aboutYouPrompt()).toContain('"CO"');
+    expect(aboutYouPrompt()).not.toContain('"Co"');
+  });
+
+  it("never lets a heading or hand-added row hide a fact or move the cut", async () => {
+    const filler = Array.from({ length: 196 }, (_, i) => `- Filler row ${i + 1} (from Gemini, 2026-11-22)`);
+    const tea = "The user's favorite tea shop is Moonbrew in Daejeon.";
+    const lines = ["## Notes", "## Notes", "- Co", "- CO", ...filler, `# ${tea}`, `- ${tea} (from Claude, 2026-11-22)`];
+    mkdirSync(join(DATA_DIR, "about-you"), { recursive: true });
+    writeFileSync(file, `${lines.join("\n")}\n`);
+    expect(aboutYouFacts().split("\n")).toEqual(["- Notes", "- Notes", "- Co", "- CO", ...filler.map((line) => line.replace("(from Gemini,", "(noted"))]);
+    expect(aboutYouPastTheCut()).toBe(lines.slice(200).join("\n"));
+    const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => undefined });
+    await lookup.refresh("unflagged-bot");
+    expect(lookup.take("unflagged-bot", "t1", "s1", "Moonbrew Daejeon").join("\n")).toContain(`${tea} (from Claude`);
+  });
+
+  it("dates a fact two sources gave by its newest copy, so an older value never wins recall", async () => {
+    addToAboutYou(`${Array.from({ length: 200 }, (_, i) => `- Filler row ${i + 1}`).join("\n")}\nSource: Gemini`, "2026-11-22");
+    addToAboutYou("- Favorite tea shop: Moonbrew in Daejeon\nSource: Claude", "2026-11-30");
+    addToAboutYou("- Favorite tea shop: Pinecup in Busan\nSource: Claude", "2026-12-01");
+    addToAboutYou("- Favorite tea shop: Moonbrew in Daejeon\nSource: ChatGPT", "2026-12-02");
+    expect(aboutYouPastTheCut().split("\n")).toEqual([
+      "- Favorite tea shop: Moonbrew in Daejeon (from Claude, 2026-12-02)",
+      "- Favorite tea shop: Pinecup in Busan (from Claude, 2026-12-01)",
+    ]);
+    const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => undefined });
+    await lookup.refresh("unflagged-bot");
+    expect(lookup.take("unflagged-bot", "t1", "s1", "Moonbrew Daejeon").join("\n")).toContain("Moonbrew in Daejeon");
+    expect(lookup.take("unflagged-bot", "t2", "s1", "Pinecup Busan").join("\n")).not.toContain("Pinecup");
   });
 });
 

@@ -81,6 +81,23 @@ describe("room files", () => {
     expect(host.textContent).toContain("The current folder is still in use.");
   });
 
+it("warns before leaving files on an unplugged drive, and switches only on confirm", async () => {
+    const pickFolder = vi.fn(async () => "D:\\New files");
+    vi.stubGlobal("ogb", { pickFolder });
+    mock.request.mockResolvedValueOnce({ path: "E:\\Room files", error: "unavailable" });
+    await render(createElement(RoomFilesFolderRow));
+    const change = () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Change")!;
+    const dialogButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button, [role="alertdialog"] button')].find((button) => button.textContent === label)!;
+    await act(async () => change().click());
+    expect(pickFolder).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Files in the current folder stay on that drive. To bring them along, reconnect it and choose Change again.");
+    await act(async () => dialogButton("Cancel").click());
+    expect(pickFolder).not.toHaveBeenCalled();
+    await act(async () => change().click());
+    await act(async () => dialogButton("Change").click());
+    expect(pickFolder).toHaveBeenCalledWith("E:\\Room files");
+  });
+
   it("hides folder settings in a browser and on a phone", async () => {
     vi.stubGlobal("ogb", undefined);
     await render(createElement(RoomFilesFolderRow));

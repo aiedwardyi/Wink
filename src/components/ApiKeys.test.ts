@@ -39,6 +39,7 @@ describe("SavedKeys", () => {
   it("folds the keys into one counted row and remembers the fold", async () => {
     mockState.config = { imageGen: { configured: true }, customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
     localStorage.removeItem("omb-keys-open");
+    mockApi.mockImplementation(async () => ({ uses: {} }));
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const host = document.body.appendChild(document.createElement("div"));
     let root = createRoot(host);
@@ -78,6 +79,7 @@ describe("SavedKeys", () => {
       await act(async () => root.unmount());
       host.remove();
       vi.unstubAllGlobals();
+      mockApi.mockReset().mockImplementation(() => new Promise(() => {}));
     }
   });
 
@@ -265,7 +267,7 @@ describe("SavedKeys", () => {
     const html = render();
     expect(html).toContain("OpenAI API Key");
     expect(html).toContain("Claude API Key");
-    expect(html).toContain("Not used yet");
+    expect(html).not.toContain("Not used yet");
     expect(html).toContain('aria-label="Remove the Saved Key"');
     expect(html).toContain(`class="${ROW_BUTTON}">Remove</button>`);
     expect(html).not.toContain("xAI API Key");
@@ -273,9 +275,29 @@ describe("SavedKeys", () => {
     expect(html).not.toContain("type=\"password\"");
   });
 
+  it.each([
+    ["a failed lookup", () => Promise.reject(new Error("offline")), "api.acme.dev · Usage unavailable"],
+    ["an empty history", () => Promise.resolve({ uses: {} }), "api.acme.dev · Not used yet"],
+  ])("labels a key's use only after %s answers", async (_name, lookup, line) => {
+    mockState.config = { customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
+    mockApi.mockImplementation(lookup);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(SavedKeys))));
+      expect(host.querySelector("[data-account-email]")?.textContent).toBe(line);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.unstubAllGlobals();
+      mockApi.mockReset().mockImplementation(() => new Promise(() => {}));
+    }
+  });
+
   it("lists a custom key as name and host", () => {
     mockState.config = { customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
-    expect(render()).toContain("api.acme.dev · Not used yet");
+    expect(render()).toContain(">api.acme.dev</span>");
   });
 
   it("keeps a phone row's second line out of its ... button's column", () => {

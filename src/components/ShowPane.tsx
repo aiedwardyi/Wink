@@ -79,9 +79,20 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const there = (entry: PaneEntry) => entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
   if (activeEntry && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
+  const parts = (entry: ShowItem) => entry.path.replace(/[\\/]+$/, "").split(/[\\/]/);
+  const files = shown.flatMap((entry) => typeof entry === "string" ? [] : [parts(entry)]);
+  // Two files with one name get the fewest parent folders that tell them apart.
+  const fileLabel = (entry: ShowItem) => {
+    const mine = parts(entry);
+    const same = files.filter((other) => other !== mine && other.at(-1) === mine.at(-1) && other.join("/") !== mine.join("/"));
+    if (!same.length) return showName(entry.path.replace(/[\\/]+$/, ""));
+    let depth = 2;
+    while (depth < mine.length && same.some((other) => other.slice(-depth).join("/") === mine.slice(-depth).join("/"))) depth++;
+    return mine.slice(-depth).join("/");
+  };
   const views: TabView[] = shown.map((entry) => typeof entry === "string"
     ? { key: entry, entry, name: t(TOOL_LABEL[entry]), icon: TOOL_ICON[entry] }
-    : { key: tabKey(entry), entry, name: showName(entry.path.replace(/[\\/]+$/, "")), icon: FILE_ICON[entry.kind] });
+    : { key: tabKey(entry), entry, name: fileLabel(entry), icon: FILE_ICON[entry.kind] });
   // A tool this chat kind never has is left out; one it can have but has nothing for yet is dim, so the list keeps one shape.
   const rows: ToolRow[] = PANE_TOOLS.flatMap((tool): ToolRow[] =>
     tool === "workers" ? (source && !source.roomId ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
@@ -238,10 +249,18 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const [loads, setLoads] = useState(0);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [pageSrc, setPageSrc] = useState<string>();
   const [kit, setKit] = useState(false);
   const [text, setText] = useState<string>();
+  const actionRef = useRef(0);
   const skin = useSkin();
+
+  useEffect(() => {
+    actionRef.current += 1;
+    setActionError(null);
+    return () => { actionRef.current += 1; };
+  }, [src]);
 
   useEffect(() => {
     if (item.kind !== "text") return;
@@ -281,8 +300,16 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
 
   // Only a kit page differs from its file, so only it needs the fresh grant.
   const kitSrc = kit ? pageSrc : undefined;
-  const open = () => openOutside(src, item.src ? undefined : item.path, kitSrc);
-  const reload = () => { setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
+  const runAction = (run: (onError: (message: string) => void) => void) => {
+    const token = ++actionRef.current;
+    setActionError(null);
+    run((message) => {
+      if (actionRef.current === token) setActionError(message);
+    });
+  };
+  const open = () => runAction((onError) => openOutside(src, item.src ? undefined : item.path, kitSrc, onError));
+  const save = () => runAction((onError) => saveFile(src, name, item.src ? undefined : item.path, kitSrc, onError));
+  const reload = () => { actionRef.current += 1; setActionError(null); setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
 
   return (
     <div className="verify-watch-frame show-frame" data-kind={item.kind} data-maximized={maximized || undefined} data-kept={kept}>
@@ -290,9 +317,10 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         <Icon size={14} aria-hidden="true" className="show-frame-icon" />
         <span className="show-frame-name" title={item.path}>{name}</span>
         {item.kind === "page" && <button type="button" className="verify-watch-icon" onClick={reload} aria-label={t("show.reload")} title={t("show.reload")}><RefreshCw size={14} /></button>}
-        <button type="button" className="verify-watch-icon" onClick={() => saveFile(src, name, item.src ? undefined : item.path, kitSrc)} aria-label={t("show.save")} title={t("show.save")}><Download size={14} /></button>
+        <button type="button" className="verify-watch-icon" onClick={save} aria-label={t("show.save")} title={t("show.save")}><Download size={14} /></button>
         <button type="button" className="verify-watch-icon" onClick={open} aria-label={t("show.open")} title={t("show.open")}><ExternalLink size={14} /></button>
       </div>
+      {actionError && <p role="alert" data-show-action-error className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">{actionError}</p>}
       <div className="show-stage" data-ready={ready || undefined}>
         {failed
           ? <div className="verify-watch-banner" role="status">{t("show.failed")} <button type="button" data-show-fallback className="ml-1 underline" onClick={open}>{t("show.open")}</button></div>

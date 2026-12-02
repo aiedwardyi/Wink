@@ -150,6 +150,25 @@ describe("About You card", () => {
     return { gate: new Promise<void>((resolve) => { release = resolve; }), release: () => act(async () => release()) };
   };
 
+  it("a save whose answer is lost says it couldn't confirm, then shows the list as saved", async () => {
+    await render();
+    const box = host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- Speaks Korean and English.\nSource: ChatGPT");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const answer = request.getMockImplementation()!;
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return answer(path, init);
+      saved = sources;
+      throw new TypeError("Failed to fetch");
+    });
+    await click("Add to Memory");
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("Couldn't confirm the save. Check the list before adding it again.");
+    expect(host.textContent).not.toContain("Nothing was changed");
+    expect(host.querySelector("[data-about-you-source]")?.textContent).toContain("From ChatGPT");
+  });
+
   it("keeps an import when the first list answers after it", async () => {
     const first = later();
     const served = request.getMockImplementation()!;

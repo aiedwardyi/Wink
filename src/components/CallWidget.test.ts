@@ -236,11 +236,19 @@ describe("call follows you", () => {
     expect(corner().getAttribute("aria-label")).toBe("Send message");
   });
 
-  it("switches to another bot's call on one press", async () => {
+  it("switches to another bot's call once the switch is confirmed", async () => {
     await mount(atlas);
     const first = await call();
     await render(juno);
     await act(async () => button(host, "Call Juno")!.click());
+    expect(fakes.engines).toHaveLength(1);
+    expect(first.closed).toBe(false);
+    const confirm = await vi.waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((btn) => btn.textContent === "Switch call");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    await act(async () => confirm.click());
     await vi.waitFor(() => expect(fakes.engines).toHaveLength(2));
     expect(first.closed).toBe(true);
     await act(async () => fakes.engines[1]!.events.ready());

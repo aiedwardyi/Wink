@@ -1452,7 +1452,7 @@ export function Sidebar({
     const itemOrder = currentItemOrder();
     const priority = priorityByKey[item.key];
     const keys = (itemOrder[item.sectionId] ?? []).filter((candidateKey) =>
-      !priority || priorityByKey[candidateKey] === priority,
+      (priorityByKey[candidateKey] ?? null) === (priority ?? null),
     );
     const index = keys.indexOf(key);
     if (index < 0) return;

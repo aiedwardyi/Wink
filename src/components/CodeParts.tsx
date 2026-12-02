@@ -7,6 +7,8 @@ import { useI18n } from "@/lib/i18n";
 import { useLineTokens, useMapTokens, type MapTokens } from "@/lib/map-highlight";
 
 const DIFFS_MAX = 300;
+// MAP_LINE_LIMIT in server/map-git.ts: each Show more reads this many lines further.
+const DIFF_LINES = 500;
 const READS_MAX = 4;
 const diffs = new Map<string, MapDiff>();
 const waiting: Array<() => void> = [];
@@ -68,8 +70,11 @@ const CodeRow = memo(function CodeRow({ line, source }: { line: MapDiffLine; sou
   return <div className="map-code-row" data-kind={line.kind}><u>{line.line}</u><b>{line.kind === "add" ? "+" : line.kind === "remove" ? "-" : ""}</b><code>{tokens?.length ? tokens.map((token, i) => token.color ? <span key={i} style={{ color: token.color }}>{token.content}</span> : token.content) : line.text || " "}</code></div>;
 });
 
-function Diff({ file, url, cacheKey }: { file: MapFile; url: string; cacheKey: string }) {
+function Diff({ file, url: first, cacheKey: firstKey }: { file: MapFile; url: string; cacheKey: string }) {
   const { t } = useI18n();
+  const [more, setMore] = useState(0);
+  const url = more ? `${first}&lines=${more}` : first;
+  const cacheKey = more ? `${firstKey}\0${more}` : firstKey;
   const [got, setGot] = useState<{ key: string; diff?: MapDiff; failed?: boolean }>(() => ({ key: cacheKey, diff: diffs.get(cacheKey) }));
   const [tries, setTries] = useState(0);
   const now = got.key === cacheKey ? got : { key: cacheKey, diff: diffs.get(cacheKey) ?? got.diff };
@@ -91,7 +96,12 @@ function Diff({ file, url, cacheKey }: { file: MapFile; url: string; cacheKey: s
         : now.failed ? <p className="code-empty">{t("code.failed")} <button type="button" className="underline" onClick={() => setTries(tries + 1)}>{t("code.retry")}</button></p>
           : !diff ? <p className="code-empty">{t("code.loading")}</p>
             : diff.lines.map((line, i) => line.kind === "fold" ? <div key={i} className="map-gap">{t("code.unchanged", { count: line.count ?? 0 })}</div> : <CodeRow key={i} line={line} source={source} />)}
-      {diff?.capped && <div className="map-gap">{t("code.capped")}</div>}
+      {diff?.capped && (
+        <div className="map-gap">
+          {t("code.capped")}
+          {diff.lines.length >= (more || DIFF_LINES) && <button type="button" className="underline" onClick={() => setMore((more || DIFF_LINES) + DIFF_LINES)}>{t("code.moreLines")}</button>}
+        </div>
+      )}
     </div>
   );
 }

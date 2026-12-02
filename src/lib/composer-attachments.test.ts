@@ -14,8 +14,10 @@ import {
   intakeFiles,
   isAttachment,
   isImageFile,
+  movePasteAnchors,
   pasteAttachment,
   pasteImageAttachment,
+  sentAttachments,
   shrunkImagePath,
   splitAttachedImages,
   visibleComposerNotice,
@@ -84,6 +86,18 @@ describe("composeMessage with pastes", () => {
     const attachment = pasteAttachment(text);
     expect(composeMessage("", [attachment])).toBe(`<pasted-text index="1">\n${text}\n</pasted-text>`);
     expect(attachment.text).toBe(text);
+  });
+
+  it("keeps both tags whole when two pastes land in one blank run", () => {
+    const text = "Intro:\n\n\n\nOutro";
+    const first = { ...pasteAttachment("AAA"), at: 9 };
+    const second = { ...pasteAttachment("BBB"), at: 9 };
+    expect(composeMessage(text, [first, second])).toBe(
+      'Intro:\n\n<pasted-text index="1">\nAAA\n</pasted-text>\n\n<pasted-text index="2">\nBBB\n</pasted-text>\n\nOutro',
+    );
+    expect(composeMessage(text, [first, { ...second, at: 8 }])).toBe(
+      'Intro:\n\n<pasted-text index="2">\nBBB\n</pasted-text>\n\n<pasted-text index="1">\nAAA\n</pasted-text>\n\nOutro',
+    );
   });
 });
 
@@ -164,6 +178,30 @@ describe("splitAttachedImages", () => {
     const { display, images } = splitAttachedImages(composeMessage("", [pasteAttachment(inner)]));
     expect(display).toBe(inner);
     expect(images).toEqual([]);
+  });
+});
+
+describe("movePasteAnchors", () => {
+  const chip = (at?: number) => ({ ...pasteAttachment("x".repeat(900)), id: "p", at });
+  it("follows typing before the paste and ignores typing after it", () => {
+    const items = [chip(8)];
+    expect(movePasteAnchors(items, "Before: . After", "Hi Before: . After")[0]).toMatchObject({ at: 11 });
+    expect(movePasteAnchors(items, "Before: . After", "Before: . After!")).toBe(items);
+    expect(movePasteAnchors(items, "Before: . After", "Before:. After")[0]).toMatchObject({ at: 7 });
+    expect(movePasteAnchors([chip()], "a", "ba")).toEqual([chip()]);
+  });
+});
+
+describe("sentAttachments", () => {
+  it("gives a big picture and its smaller copy one chip, and removing it drops both tags", () => {
+    const copy = '<attached-image path="/a/small.png" />';
+    const big = '<attached-file path="/a/big.png" name="big.png" size="9" type="image/png" preview="/a/small.png" />';
+    const other = '<attached-image path="/a/other.png" />';
+    const initial = `look\n\n${copy}\n\n${big}\n\n${other}`;
+    const chips = sentAttachments(initial);
+    expect(chips.map((chip) => [chip.attachment.name, chip.tags])).toEqual([["other.png", [other]], ["big.png", [copy, big]]]);
+    expect(editedMessageText(initial, "look", chips[0]!.tags)).toBe(`look\n\n${other}`);
+    expect(editedMessageText(initial, "look", chips.flatMap((chip) => chip.tags))).toBe(initial);
   });
 });
 

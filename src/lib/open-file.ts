@@ -79,9 +79,13 @@ async function kitCopy(src: string, page?: string): Promise<Uint8Array | undefin
 }
 
 /** The desktop app copies a bot's file through its save dialog; elsewhere the browser downloads it. `page` is the themed address of a page the pane shows. */
-export function saveFile(src: string, name: string, path?: string, page?: string) {
+export function saveFile(src: string, name: string, path?: string, page?: string, onError?: (message: string) => void) {
   const save = path ? window.ogb?.saveFile : undefined;
-  if (save) return void kitCopy(src, page).then((copy) => (copy ? save(path!, copy) : save(path!))).catch(() => {});
+  if (save) {
+    return void kitCopy(src, page)
+      .then((copy) => (copy ? save(path!, copy) : save(path!)))
+      .catch((error) => onError?.(error instanceof Error ? error.message : String(error)));
+  }
   // An empty link would download this page instead.
   if (!src) return;
   const download = (href: string) => {
@@ -107,9 +111,13 @@ export function openInApp(path: string, base?: string): Promise<void> {
 export const openOnPc = (host: string, threadId: string, path: string): Promise<void> | null => window.ogb?.openPeerFile?.(host, threadId, path) ?? null;
 
 /** The pane's Open: the desktop hands its own file to its app, anything else opens in a new tab. */
-export function openOutside(src: string, path?: string, page?: string) {
+export function openOutside(src: string, path?: string, page?: string, onError?: (message: string) => void) {
   const open = window.ogb?.openFile;
-  if (open && path) void kitCopy(src, page).then((copy) => (copy ? open(path, undefined, copy) : open(path))).catch(() => {});
+  if (open && path) {
+    void kitCopy(src, page)
+      .then((copy) => (copy ? open(path, undefined, copy) : open(path)))
+      .catch((error) => onError?.(error instanceof Error ? error.message : String(error)));
+  }
   else if (page) {
     // The tab opens inside the tap: a popup opened after the grant's round trip is no longer a tap's and gets blocked.
     const tab = window.open("", "_blank");

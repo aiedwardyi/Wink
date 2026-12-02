@@ -262,6 +262,14 @@ it("hosts the checker with its Maximize and pane toggle in the header", async ()
   expect(host.querySelector(".verify-watch-frame")!.hasAttribute("data-maximized")).toBe(true);
 });
 
+it("names two same-named file tabs by their folders and titles each with its full path", async () => {
+  await act(async () => { showItem(item("C:\\w\\src\\config.json", "text")); showItem(item("C:\\w\\tests\\config.json", "text")); showItem(item("C:\\w\\notes.md", "text")); });
+  await render({ item: item("C:\\w\\notes.md", "text"), hidden: false });
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  expect(tabs.map((tab) => tab.textContent)).toEqual(["src/config.json", "tests/config.json", "notes.md"]);
+  expect(tabs.map((tab) => tab.title)).toEqual(["C:\\w\\src\\config.json", "C:\\w\\tests\\config.json", "C:\\w\\notes.md"]);
+});
+
 it("docks files wide and closes from the header", async () => {
   await act(async () => showItem(item("C:\\w\\a.png", "image")));
   await render({ item: item("C:\\w\\a.png", "image"), hidden: false });
@@ -855,8 +863,8 @@ it("opens at the newest pick at the bottom, and keeps it there as picks land unl
 
   const search = host.querySelector<HTMLInputElement>(".timeline-search input")!;
   await type(search, "forum");
-  // one result is shorter than the pane, so it rests at the top padding
-  expect(y()).toBe(44);
+  // the one result opens the replaced pick its words came from, so both rest at the bottom
+  expect(y()).toBeCloseTo(bottom(2));
   await type(search, "");
   expect(y()).toBeCloseTo(bottom(5));
 
@@ -1441,4 +1449,31 @@ it.each([
   expect(sampled()).toHaveLength(0);
   expect(host.querySelector(".timeline-sample")).toBeNull();
   expect(host.querySelector(".timeline-search")).not.toBeNull();
+});
+
+it("shows the native error under the filename when Open, Save a copy, or fallback Open fails", async () => {
+  const openFile = vi.fn(async () => { throw new Error("That file no longer exists"); });
+  const saveFile = vi.fn(async () => { throw new Error("That file could not be saved"); });
+  window.ogb = { openFile, saveFile } as unknown as typeof window.ogb;
+  try {
+    await render({ item: item("C:\\w\\moved.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    await until(() => Boolean(host.querySelector('[role="alert"]')));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file no longer exists");
+
+    await act(async () => button("Save a copy")!.click());
+    await until(() => host.querySelector('[role="alert"]')?.textContent === "That file could not be saved");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file could not be saved");
+
+    // Failed preview's fallback Open button also surfaces the native error
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await act(async () => button("Reload")!.click());
+    await until(() => Boolean(host.querySelector("[data-show-fallback]")));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-show-fallback]")!.click());
+    await until(() => Boolean(host.querySelector('[role="alert"]')));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file no longer exists");
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
 });

@@ -62,6 +62,18 @@ function type(input: HTMLInputElement, value: string) {
 }
 
 describe("PhoneAccessSettings", () => {
+  it.each([
+    ["reconnecting", status({ state: "reconnecting" }), false],
+    ["enrolling", status({ state: "enrolling", host: null }), false],
+    ["connected", status(), true],
+  ])("lets a code be made only once this PC is connected with a host: %s", async (_name, relay, ready) => {
+    serve({ "GET /api/phone-relay/status": () => relay, "GET /api/google-account": () => ({ state: "signed-in" }), "GET /api/phone/devices": () => ({ phones: [] }) });
+    const onPairable = vi.fn();
+    const { root } = await renderView({ onPairable });
+    expect(onPairable).toHaveBeenLastCalledWith(ready);
+    await act(async () => root.unmount());
+  });
+
   it("says not available without a relay this PC can set up, or when the PC refuses the status", async () => {
     serve({ "GET /api/phone-relay/status": () => status({ configured: false, enabled: false, state: "off", host: null }) });
     const off = await renderView();

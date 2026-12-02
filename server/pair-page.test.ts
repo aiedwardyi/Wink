@@ -4,7 +4,23 @@ import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 
 const source = readFileSync(new URL("../public/pair.html", import.meta.url), "utf8");
+const offlineSource = readFileSync(new URL("../public/offline.html", import.meta.url), "utf8");
 const body = /const phoneName = (\(\) => \{[\s\S]*?\n {8}\});/.exec(source)?.[1];
+
+function resolvePageLang(html: string, navigatorLanguage: string, saved: string | null | "throw"): string {
+  const snippet = /((?:const systemLang[\s\S]*?)?let lang =[\s\S]*?catch \{\})/.exec(html)?.[1];
+  expect(snippet, "language resolver not found").toBeTruthy();
+  const sandbox = {
+    navigator: { language: navigatorLanguage },
+    localStorage: {
+      getItem: () => {
+        if (saved === "throw") throw new Error("blocked");
+        return saved;
+      },
+    },
+  };
+  return vm.runInNewContext(`(() => { ${snippet}\n return lang; })()`, sandbox);
+}
 
 const WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
@@ -36,5 +52,18 @@ describe("pair page", () => {
     expect(nameFor(MAC, "en", 5)).toBe("iPad");
     expect(nameFor(ANDROID)).toBe("Android phone");
     expect(nameFor(ANDROID, "ko")).toBe("Android 휴대폰");
+  });
+
+  it.each([
+    ["pair.html", source],
+    ["offline.html", offlineSource],
+  ])("%s defaults an absent preference to system language (Korean phones get Korean)", (_name, html) => {
+    expect(resolvePageLang(html, "ko-KR", null)).toBe("ko");
+    expect(resolvePageLang(html, "ko", null)).toBe("ko");
+    expect(resolvePageLang(html, "ko-KR", "throw")).toBe("ko");
+    expect(resolvePageLang(html, "ko-KR", "system")).toBe("ko");
+    expect(resolvePageLang(html, "ko-KR", "en")).toBe("en");
+    expect(resolvePageLang(html, "en-US", "ko")).toBe("ko");
+    expect(resolvePageLang(html, "en-US", null)).toBe("en");
   });
 });

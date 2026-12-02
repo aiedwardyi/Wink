@@ -116,8 +116,8 @@ export function resetRelay(): void {
   pending = null;
 }
 
-/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in while it shows one, else null. */
-export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onEnabled?: (on: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
+/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in while it shows one, else null. `onPairable` hears whether Wink can issue a pairing code now: connected with a host. */
+export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onPairable?: (ready: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
   const { t, locale } = useI18n();
   const [status, setStatus] = useState<RelayStatus | null>(() => saved().status);
   const [refused, setRefused] = useState(false);
@@ -183,7 +183,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
   }, []);
 
   const enabled = status?.enabled === true;
-  useEffect(() => onEnabled?.(enabled), [enabled, onEnabled]);
+  const pairable = enabled && status?.state === "connected" && Boolean(status.host);
+  useEffect(() => onPairable?.(pairable), [pairable, onPairable]);
   useEffect(() => {
     if (!enabled) return;
     const load = () => void request("/api/phone/devices").then((body: { phones: Phone[] }) => {

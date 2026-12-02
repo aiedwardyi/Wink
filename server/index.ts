@@ -519,7 +519,7 @@ import { importRooms, joinTeamRooms, publishRooms, roomEdited, roomRemoved, type
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { syncHold } from "./sync-hold.ts";
 import { callLinesSinceLastUserTurn, createLiveCallRoutes, isCallKeyCard } from "./live-call.ts";
-import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns, savedKeyChatAuth } from "./gemini-key-mode.ts";
+import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyAccepted, geminiKeyRuns, savedKeyChatAuth } from "./gemini-key-mode.ts";
 import { antigravityCredentialStore, readAntigravityLogSignIn } from "./drivers/antigravity-auth.ts";
 import { roomTail } from "./rooms/voice-tail.ts";
 import { isVoiceLine, LIVE_VOICE, type CallTag } from "../shared/live-call.ts";
@@ -10025,6 +10025,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const check = await tts.verifyKey(newTts.key.trim());
         if (!check.ok) return json(res, 400, { error: check.message });
       }
+      const newGeminiKey = patch.gemini?.apiKey?.trim();
+      if (patch.gemini && newGeminiKey !== undefined) patch.gemini = { ...patch.gemini, apiKey: newGeminiKey };
+      if (newGeminiKey && !await geminiKeyAccepted(newGeminiKey)) return json(res, 400, { error: "credential-rejected" });
       const previousPerson = (cfg.profile?.name ?? "").trim();
       validateAccountSettings(accounts, cfg, patch);
       const keyAuth = patch.gemini?.apiKey !== undefined && await savedKeyChatAuth({ ...cfg.gemini, ...patch.gemini }, googleSignedIn);

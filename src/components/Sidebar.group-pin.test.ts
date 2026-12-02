@@ -190,4 +190,11 @@ describe("group pins in the sidebar", () => {
     await search("team");
     expect(host.querySelector('[data-sidebar-row-id="team"]')).not.toBeNull();
   });
+it("Alt+Down moves a regular row past the next visible regular row, not a pinned one's old spot", async () => {
+    const order = { "section:Work": ["bot:a", "bot:p", "bot:b"] };
+    localStorage.setItem(SIDEBAR_ORDER_KEY, JSON.stringify({ sectionOrder: ["section:Work"], itemOrder: order }));
+    const { host, row } = await mount([], [bot("a"), bot("p", "Work", true), bot("b")]);
+    await act(async () => row("a").querySelector('[role="button"]')!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowDown", altKey: true })));
+    expect([...host.querySelectorAll('[data-sidebar-section-id="section:Work"] [data-sidebar-row]')].map((r) => r.getAttribute("data-sidebar-row-id"))).toEqual(["b", "a"]);
+  });
 });

@@ -24,6 +24,9 @@ interface Dir { name: string; path: string; dirs: Dir[]; files: string[] }
 type Row = { dir: Dir; depth: number; open: boolean } | { path: string; depth: number };
 
 const RECONNECT = 5_000;
+// .code-tree-row's height: All files mounts only the rows in view.
+const TREE_ROW = 26;
+const TREE_OVERSCAN = 20;
 const FLOW_POLL = 30_000;
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
@@ -46,13 +49,15 @@ function fileTree(paths: readonly string[]): Dir {
   return top;
 }
 
-function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, depth = 0, out: Row[] = []): Row[] {
+// While filtering, every folder with a match is open unless it is in `shut`.
+function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, shut: ReadonlySet<string>, depth = 0, out: Row[] = []): Row[] {
   for (const sub of dir.dirs) {
     const at = out.length;
-    const shown = Boolean(query) || open.has(sub.path);
+    const shown = query ? !shut.has(sub.path) : open.has(sub.path);
     out.push({ dir: sub, depth, open: shown });
-    if (shown) treeRows(sub, open, query, depth + 1, out);
+    if (shown || query) treeRows(sub, open, query, shut, depth + 1, out);
     if (query && out.length === at + 1) out.pop();
+    else if (!shown) out.length = at + 1;
   }
   for (const path of dir.files) if (!query || path.toLowerCase().includes(query)) out.push({ path, depth });
   return out;
@@ -82,8 +87,9 @@ function useSnapshot(base: string, active: boolean) {
       stream = new EventSource(`${base}/live`);
       stream.onmessage = event => {
         try {
-          setSnapshot(JSON.parse(event.data));
-          setFailed(false);
+          const data: MapSnapshot = JSON.parse(event.data);
+          setSnapshot(data);
+          setFailed(Boolean(data.error));
           setLive(true);
         } catch { setFailed(true); }
       };
@@ -174,7 +180,8 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   if (!helper) {
     return frame(
       <p className="code-empty">
-        {snapshot ? t("code.noHelpers") : failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></> : t("code.loading")}
+        {failed ? <>{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></>
+          : snapshot ? <>{t("code.noHelpers")}<br />{t("code.noHelpersHint")}{snapshot.folder && <><br /><span title={snapshot.folder}>{t("chat.launchFolder", { folder: snapshot.folder })}</span></>}</> : t("code.loading")}
       </p>,
     );
   }
@@ -213,8 +220,8 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     pinned.current = true;
     if (phone) setFiles(false);
   };
-  const tap = (path: string) => {
-    const src = `${base}/raw?${new URLSearchParams({ worker: helper.id, path })}`;
+  const tap = (path: string, at?: string | null) => {
+    const src = `${base}/raw?${new URLSearchParams({ worker: helper.id, path, ...at && { sha: at } })}`;
     const open = fileOpen(path);
     if (open !== "download" && open !== "page") return openFile({ threadId, path, src });
     void readsAsText(src).then(text => openFile({ threadId, path, src, text }));
@@ -233,7 +240,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
       <div className="code-body">
         {!(phone && files) && (
           <div ref={stream} className="code-stream" onScroll={follow}>
-            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={tap} />}
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={path => tap(path, sha)} />}
           </div>
         )}
         {files && (
@@ -241,9 +248,10 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} changed={helper.files} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
+                  {phone && note && <p className="code-empty">{note}</p>}
                   {listed.map(({ file, also }) => (
                     <button key={file.path} type="button" className="code-rail-file hover:bg-raised/50" aria-current={on === file.path || undefined} title={file.path} onClick={() => pickFile(file.path)}>
                       <span className="code-name">{fileName(file.path)}</span>
@@ -254,6 +262,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
                       <span className="code-dir">{folder(file.path)}</span>
                     </button>
                   ))}
+                  {!sha && helper.more ? <p className="code-empty">{t(helper.more === 1 ? "chat.folder.moreOne" : "chat.folder.more", { count: helper.more })} <button type="button" className="underline" onClick={() => setView("all")}>{t("code.allFiles")}</button></p> : null}
                 </div>
                 {flow?.commits.length ? <Commits flow={flow} sha={sha} onCommit={pick => { setCommitPick(pick ? { worker: helper.id, sha: pick } : null); toTop(); }} /> : null}
               </>
@@ -261,6 +270,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
           </nav>
         )}
       </div>
+      {failed && <div className="verify-watch-pill" role="status">{t("code.failed")} <button type="button" className="ml-1 underline" onClick={retry}>{t("code.retry")}</button></div>}
     </>,
   );
 }
@@ -293,30 +303,45 @@ function Commits({ flow, sha, onCommit }: { flow: MapFlow; sha: string | null; o
   );
 }
 
-function AllFiles({ url, active, marks, color, nick, onOpen }: { url: string; active: boolean; marks: ReadonlyMap<string, string[]>; color: (id: string) => string; nick: ReadonlyMap<string, string>; onOpen: (path: string) => void }) {
+function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: string; active: boolean; changed: readonly MapFile[]; marks: ReadonlyMap<string, string[]>; color: (id: string) => string; nick: ReadonlyMap<string, string>; onOpen: (path: string) => void }) {
   const { t } = useI18n();
   const { got, retry } = useRead<MapRepo>(url, active);
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const query = filter.trim().toLowerCase();
-  const paths = got?.data?.paths;
-  const tree = useMemo(() => fileTree(Array.isArray(paths) ? paths : []), [paths]);
-  const rows = useMemo(() => treeRows(tree, open, query), [tree, open, query]);
-  const toggle = (path: string) => setOpen(current => {
-    const next = new Set(current);
+  const [shut, setShut] = useState<{ query: string; paths: ReadonlySet<string> }>(() => ({ query, paths: new Set() }));
+  if (shut.query !== query) setShut({ query, paths: new Set() });
+  const listed = got?.data?.paths;
+  // The list is read once per open; the live changes keep it current after that.
+  const paths = useMemo(() => {
+    const all = new Set(Array.isArray(listed) ? listed : []);
+    for (const file of changed) if (file.deleted) all.delete(file.path); else all.add(file.path);
+    return [...all];
+  }, [listed, changed]);
+  const tree = useMemo(() => fileTree(paths), [paths]);
+  const rows = useMemo(() => treeRows(tree, open, query, shut.paths), [tree, open, query, shut.paths]);
+  const [top, setTop] = useState(0);
+  // A narrowed filter shrinks the list before the browser pulls the scroll back in.
+  const at = Math.min(top, Math.max(0, rows.length * TREE_ROW - window.innerHeight));
+  const first = Math.max(0, Math.floor(at / TREE_ROW) - TREE_OVERSCAN);
+  const last = Math.min(rows.length, Math.ceil((at + window.innerHeight) / TREE_ROW) + TREE_OVERSCAN);
+  const flip = (paths: ReadonlySet<string>, path: string) => {
+    const next = new Set(paths);
     if (next.has(path)) next.delete(path);
     else next.add(path);
     return next;
-  });
+  };
+  const toggle = (path: string) => query ? setShut(at => ({ ...at, paths: flip(at.paths, path) })) : setOpen(current => flip(current, path));
   return (
     <>
       <label className="code-filter">
         <Search size={14} aria-hidden />
         <input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder={t("code.filter")} aria-label={t("code.filter")} spellCheck={false} />
       </label>
-      <div className="code-scroll code-tree">
-        {rows.map(row => "dir" in row ? (
-          <button key={row.dir.path} type="button" className="code-tree-row hover:bg-raised/50" aria-expanded={row.open} style={{ paddingLeft: 10 + row.depth * 14 }} onClick={() => !query && toggle(row.dir.path)}>
+      <div className="code-scroll code-tree" onScroll={event => setTop(event.currentTarget.scrollTop)}>
+        {first > 0 && <div style={{ height: first * TREE_ROW }} />}
+        {rows.slice(first, last).map(row => "dir" in row ? (
+          <button key={row.dir.path} type="button" className="code-tree-row hover:bg-raised/50" aria-expanded={row.open} style={{ paddingLeft: 10 + row.depth * 14 }} onClick={() => toggle(row.dir.path)}>
             {row.open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
             <span>{row.dir.name}</span>
           </button>
@@ -326,8 +351,10 @@ function AllFiles({ url, active, marks, color, nick, onOpen }: { url: string; ac
             {marks.get(row.path)?.map(id => <i key={id} style={{ background: color(id) }} title={nick.get(id)} />)}
           </button>
         ))}
+        {last < rows.length && <div style={{ height: (rows.length - last) * TREE_ROW }} />}
         {got?.failed ? <p className="code-empty">{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></p>
           : query && !rows.length && <p className="code-empty">{t("code.noMatch")}</p>}
+        {got?.data?.partial && <p className="code-empty">{t("code.partial")}</p>}
       </div>
     </>
   );

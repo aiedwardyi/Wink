@@ -68,17 +68,48 @@ describe("PhonePairing", () => {
   it("names the phone that used the code and refreshes the list", async () => {
     vi.useFakeTimers();
     let phones: { id: string; name: string }[] = [{ id: "p1", name: "Pixel" }];
+    let paired: { id: string; phone: { id: string; name: string } } | null = null;
     const onPaired = vi.fn();
     serve({
-      "GET /api/phone/devices": () => ({ phones }),
-      "POST /api/phone/pairing": () => ({ url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + 120_000 }),
+      "GET /api/phone/devices": () => ({ phones, paired }),
+      "POST /api/phone/pairing": () => ({ id: "pair-1", url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + 120_000 }),
     });
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
     const { host, root } = await renderView(onPaired);
     phones = [...phones, { id: "p2", name: "iPhone" }];
+    paired = { id: "pair-1", phone: { id: "p2", name: "iPhone" } };
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(host.textContent).toContain("iPhone is paired.");
     expect(onPaired).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+  });
+
+  it("keeps the code open when another phone signs in through Google", async () => {
+    vi.useFakeTimers();
+    let phones: { id: string; name: string }[] = [{ id: "p1", name: "Pixel" }];
+    let paired: { id: string; phone: { id: string; name: string } } | null = null;
+    const onPaired = vi.fn();
+    serve({
+      "GET /api/phone/devices": () => ({ phones, paired }),
+      "POST /api/phone/pairing": () => ({ id: "pair-1", url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + 120_000 }),
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView(onPaired);
+
+    // Phone B signs in via Google: appears in device list, but has no receipt for pair-1
+    phones = [...phones, { id: "p2", name: "Galaxy S25" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(host.querySelector("[data-pairing-code]")?.textContent).toBe("123456");
+    expect(host.textContent).not.toContain("Galaxy S25 is paired.");
+    expect(onPaired).toHaveBeenCalledTimes(1);
+
+    // Phone A then redeems pair-1
+    phones = [...phones, { id: "p3", name: "iPhone" }];
+    paired = { id: "pair-1", phone: { id: "p3", name: "iPhone" } };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(host.textContent).toContain("iPhone is paired.");
+    expect(host.querySelector("[data-pairing-code]")).toBeNull();
+    expect(onPaired).toHaveBeenCalledTimes(2);
     await act(async () => root.unmount());
   });
 
