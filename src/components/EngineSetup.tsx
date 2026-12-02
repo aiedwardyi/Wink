@@ -3,7 +3,7 @@
 // unusable model lists stay out of the way until the engine is ready.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
-import { api, useEngineLoginRefresh, type EngineInstall, type InstanceInfo } from "@/state/store";
+import { api, ENGINE_INSTALLED, useEngineLoginRefresh, type EngineInstall, type InstanceInfo } from "@/state/store";
 import { engineSignInFlow, signsInElsewhere } from "@/lib/devices-setup";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -87,10 +87,36 @@ export function installSignsIn(install: EngineInstall | undefined): boolean {
   return Boolean(install?.signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(install.signInCommand));
 }
 
-export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<"running" | "opened" | "copied"> {
+export type EngineInstallResult = "running" | "opened" | "copied" | "installed" | "sign-in" | "failed";
+
+/** A Mac installs inside Wink, with no window: its tile shows the progress and the answer comes when it ends. */
+export function installsInWink(): boolean {
+  return Boolean(window.ogb?.openEngineInstall) && window.ogb?.platform === "darwin";
+}
+
+// When an install inside Wink ends, the engine's own Sign In starts once, on whichever row shows it first.
+const SIGN_IN_AFTER_INSTALL_MS = 2 * 60_000;
+const signInsAfterInstall = new Map<string, number>();
+const afterInstallListeners = new Set<() => void>();
+
+function signInAfterInstall(instanceId: string) {
+  signInsAfterInstall.set(instanceId, Date.now() + SIGN_IN_AFTER_INSTALL_MS);
+  for (const listener of afterInstallListeners) listener();
+}
+
+function takeSignInAfterInstall(instanceId: string): boolean {
+  const until = signInsAfterInstall.get(instanceId);
+  signInsAfterInstall.delete(instanceId);
+  return until !== undefined && until > Date.now();
+}
+
+export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<EngineInstallResult> {
   if (window.ogb?.openEngineInstall) {
     try {
-      return await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
+      const result = await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
+      if (result === "sign-in") signInAfterInstall(instanceId);
+      if (result === "installed" || result === "sign-in") window.dispatchEvent(new Event(ENGINE_INSTALLED));
+      return result;
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);
@@ -113,16 +139,17 @@ export function setupErrorAction(
 
 export function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, installOnly, signsIn, docsUrl, quiet = false }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean }) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<"copied" | "opened" | "running" | null>(null);
+  const [status, setStatus] = useState<EngineInstallResult | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const oneClickInstall = Boolean(installInstanceId && window.ogb?.openEngineInstall);
   const canOpen = Boolean(signInInstanceId ? window.ogb?.openEngineSignIn : (installInstanceId && window.ogb?.openEngineInstall) || window.ogb?.openInstallTerminal);
   const automaticSignIn = Boolean(signInInstanceId && !/\bYOUR_[A-Z0-9_]+\b/.test(command));
 
-  const settle = (next: "copied" | "opened" | "running") => {
+  const inWink = Boolean(installInstanceId) && installsInWink();
+  const settle = (next: EngineInstallResult) => {
     setStatus(next);
-    window.setTimeout(() => setStatus(null), 2200);
+    if (next !== "failed") window.setTimeout(() => setStatus(null), 2200);
   };
 
   const copy = async () => {
@@ -149,6 +176,7 @@ export function CommandRow({ command, actionLabel, signInInstanceId, installInst
         return;
       }
       if (installInstanceId) {
+        setStatus(null);
         settle(await openEngineInstallOrCopy(installInstanceId, command, installOnly));
         return;
       }
@@ -201,11 +229,14 @@ export function CommandRow({ command, actionLabel, signInInstanceId, installInst
             className={cn("mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold",
               quiet ? "bg-control text-ink hover:bg-raised-hover" : "whitespace-nowrap bg-accent text-accent-ink hover:brightness-110", "disabled:opacity-50")}
           >
-            {status === "opened" || status === "running" ? <Check size={14} /> : <TerminalSquare size={14} />}
-            {status === "opened" || status === "running" ? t("engine.terminalOpened") : actionLabel}
+            {status === "opened" || status === "running" ? <Check size={14} /> : inWink ? <Download size={14} /> : <TerminalSquare size={14} />}
+            {status === "opened" || status === "running" ? t("engine.terminalOpened") : inWink ? busy ? t("engine.installing") : t("engines.install") : actionLabel}
           </button>
           <p aria-live="polite" className="mt-1.5 text-center text-[11px] text-ink-secondary/70">
-            {status === "copied" ? t("engine.commandCopied")
+            {inWink && busy ? t("engine.installWait")
+              : status === "failed" ? t("engines.installFailed")
+              : status === "installed" || status === "sign-in" ? null
+              : status === "copied" ? t("engine.commandCopied")
               : status === "opened" ? t("engine.pasteAndEnter")
                 : status === "running" && !signInInstanceId && !signsIn ? t("engine.installRunning")
                   : status === "running" || automaticSignIn ? t("engine.followSignIn") : !oneClickInstall ? t("engine.copiedWhenOpens") : null}
@@ -299,6 +330,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
 
   const start = async () => {
     if (waiting || busy) return;
+    signInsAfterInstall.delete(instance.instanceId);
     trackOnboard("signin", instance.driverKind);
     trackFeature("engine.signin", { kind: instance.driverKind });
     const request = ++generation.current;
@@ -362,6 +394,18 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     finally { if (request === generation.current) setBusy(false); }
   };
   const loading = !waiting && current.snapshot.authenticated === undefined && !current.snapshot.authChecked && !current.loginState;
+  const [installEnded, setInstallEnded] = useState(0);
+  useEffect(() => {
+    const listener = () => setInstallEnded((count) => count + 1);
+    afterInstallListeners.add(listener);
+    return () => { afterInstallListeners.delete(listener); };
+  }, []);
+  // The install's one sign-in, as if Sign In was pressed: waits for the engine's check, and is dropped once it is signed in.
+  useEffect(() => {
+    if (!signInsAfterInstall.has(instance.instanceId)) return;
+    if (connected) signInsAfterInstall.delete(instance.instanceId);
+    else if (!loading && !computerOnly && !waiting && !busy && current.snapshot.state === "available" && takeSignInAfterInstall(instance.instanceId)) void start();
+  }, [installEnded, current, connected, loading, waiting, busy]);
   return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
 }
 

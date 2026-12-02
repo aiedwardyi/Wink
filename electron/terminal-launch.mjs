@@ -154,7 +154,8 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
       ...(signIn ? [`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`] : []),
     ].join("\n");
   }
-  return `echo '${installingLine(driverKind)}'\n${signIn ? `{\n${command}\n} && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : command}`;
+  // A Mac installs inside Wink (mac-install.mjs), with no window to write a script for.
+  return null;
 }
 
 export async function openInstallTerminal(install, platform = process.platform, run = execFile, deps = {}) {
@@ -166,9 +167,6 @@ export async function openInstallTerminal(install, platform = process.platform, 
       existsSync: deps.existsSync ?? defaultExistsSync,
     });
     return launch("cmd.exe", ["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand", Buffer.from(buildInstallScript({ ...install, needsGit }, platform), "utf16le").toString("base64")], { windowsHide: true }, run);
-  }
-  if (platform === "darwin") {
-    return openMacTerminal(buildInstallScript(install, platform), run);
   }
   return false;
 }

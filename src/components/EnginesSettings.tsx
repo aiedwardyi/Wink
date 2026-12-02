@@ -7,7 +7,7 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
-import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, openEngineInstallOrCopy } from "./EngineSetup";
+import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, installsInWink, openEngineInstallOrCopy, type EngineInstallResult } from "./EngineSetup";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -29,7 +29,7 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
   const [current, setCurrent] = useState(instance);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
-  const [installStatus, setInstallStatus] = useState<"running" | "opened" | "copied" | "failed" | null>(null);
+  const [installStatus, setInstallStatus] = useState<EngineInstallResult | null>(null);
   const [addingKey, setAddingKey] = useState(false);
   const gemini = current.driverKind === "antigravityAgent";
   useEffect(() => { setCurrent(instance); }, [instance]);
@@ -91,13 +91,15 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
       : current.snapshot.state !== "available" ? (
         <ConnectionRow mark={mark} label={name} actions={
           <div className="flex flex-wrap items-center justify-end gap-x-3">
-            <span aria-live="polite">{installStatus === "opened" || installStatus === "running" ? t("engine.terminalOpened")
+            <span aria-live="polite">{busy && installsInWink() ? t("engine.installing")
+              : installStatus === "opened" || installStatus === "running" ? t("engine.terminalOpened")
               : installStatus === "copied" ? t("engine.commandCopied")
                 : installStatus === "failed" && !current.install?.docsUrl ? t("engines.installFailed") : t("engines.notInstalled")}</span>
             {installCommand && !(installStatus === "failed" && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy}
               className={cn(ROW_BUTTON, "text-ink")}>{!window.ogb && current.installHost ? t("engines.copyInstall", { os: HOST_OS_NAME[current.installHost] }) : t("engines.install")}</button>
               : current.install?.docsUrl && <a href={current.install.docsUrl} target="_blank" rel="noreferrer"
               className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</a>}
+            {busy && installsInWink() && <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t("engine.installWait")}</p>}
             {(installStatus === "opened" || installStatus === "running") && (
               <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t(installStatus !== "running" ? "engine.pasteAndEnter" : installSignsIn(current.install) ? "engine.followSignIn" : "engine.installRunning")}</p>
             )}

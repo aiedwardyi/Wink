@@ -6,7 +6,7 @@ import { baseInstances } from "@/lib/cross-model-picker";
 import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installsInWink, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -28,6 +28,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
 }) {
   const { t } = useI18n();
   const canInstall = Boolean(window.ogb?.openEngineInstall);
+  // A Mac installs inside Wink: no window opens, and the row says so while it runs.
+  const inWink = installsInWink();
   const commandsId = useId();
   const commandList = useRef<HTMLDivElement>(null);
   const [commands, setCommands] = useState(!canInstall);
@@ -60,7 +62,9 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     setBusy((current) => ({ ...current, [id]: true }));
     try {
       const result = await openEngineInstallOrCopy(id, command);
-      if (result === "copied") fail(id);
+      if (result === "copied" || result === "failed") fail(id);
+      // Ended inside Wink: check now, so the row turns to its sign-in without waiting for the next poll.
+      if (result === "installed" || result === "sign-in") void Promise.resolve().then(onRefresh).catch(() => {});
       if (result === "opened") {
         setOpened((current) => ({ ...current, [id]: true }));
         setCommands(true);
@@ -87,13 +91,13 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const paste = working && opened[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
       : installed ? t("engineConnect.signIn", { name: instance.displayName })
-        : working ? t("engineConnect.openAgain")
+        : working ? t(inWink ? "engineConnect.installing" : "engineConnect.openAgain", { name: instance.displayName })
           : failed ? t("engineConnect.tryAgain")
             : t("engineConnect.install", { name: instance.displayName });
     const accountKey = ACCOUNTS[instance.driverKind as keyof typeof ACCOUNTS];
     const buttonClassName = "flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink hover:bg-control disabled:cursor-default";
     const mark = <ProviderBrandMark driverKind={instance.driverKind} size={16} />;
-    const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{installed ? t("engines.signIn") : working || failed ? label : t("engines.install")}</span>;
+    const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{installed ? t("engines.signIn") : working && inWink ? t("engine.installing") : working || failed ? label : t("engines.install")}</span>;
     const content = featured ? <>{mark}{instance.displayName}{action}</> : <>
       {mark}{label}
       <span className="ml-auto flex items-center gap-1.5 text-[11.5px] font-normal text-ink-secondary">{accountKey && t(accountKey)}{ready && <Check size={14} strokeWidth={2.5} className="text-success" />}</span>
@@ -103,7 +107,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
       {mark}<span className="min-w-0 truncate">{instance.displayName}</span>
       <span className="ml-auto flex shrink-0 items-center gap-3 text-[12.5px] font-semibold text-accent">{end}</span>
     </div>;
-    const help = featured && t(installed ? "chat.signInHelp" : "engineConnect.note", { name: instance.displayName });
+    const help = featured && t(installed ? "chat.signInHelp" : inWink ? "engineConnect.noteHere" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
     const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
@@ -114,7 +118,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     return <div key={instance.instanceId} data-engine-connect={instance.instanceId} data-onboarding-ready={ready ? "" : undefined}>
       {button}
       {!installed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
-      {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(paste ? "engine.pasteAndEnter" : "engineConnect.finish")}</p>}
+      {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(paste ? "engine.pasteAndEnter" : inWink ? "engine.installWait" : "engineConnect.finish")}</p>}
       {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
       {failed && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t("engineConnect.didntFinish")}</p>}
     </div>;

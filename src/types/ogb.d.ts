@@ -159,7 +159,9 @@ declare global {
        * when no terminal could be launched; the clipboard still has it. */
       openInstallTerminal?(command: string): Promise<boolean>;
       openEngineSignIn?(instanceId: string): Promise<"running" | "opened" | "copied">;
-      openEngineInstall?(instanceId: string, installOnly?: true): Promise<"running" | "opened" | "copied">;
+      /** "running": a window installs. A Mac installs inside Wink and answers when it ends: "installed",
+       * "sign-in" (installed, and the page starts Wink's own sign-in) or "failed". */
+      openEngineInstall?(instanceId: string, installOnly?: true): Promise<"running" | "opened" | "copied" | "installed" | "sign-in" | "failed">;
       /** Opens an http(s) link in the user's default browser. */
       openExternal?(url: string): Promise<boolean>;
       /** Recolor the native window chrome for a skin; absent on older builds. */
