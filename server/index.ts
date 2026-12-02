@@ -5793,6 +5793,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   let inlineNotes = usePlannedContext ? notesBeforeSummary : instance.adapter.capabilities.transcriptReplay !== true
     ? paneNotesForTurn(activeMessages, skipTranscript, task.paneNotesDeliveredId ?? undefined, true, true, modelContextWindow)
     : null;
+  let unsummarized = false;
   const prepareContext = (messages: Message[], waitedMs: number, grace?: SummaryGrace, native?: typeof nativeCycle, replayFits?: (history: ReplayMessage[]) => boolean) => {
     if (replayFits) {
       storedTaskRecord = taskPacketForWrite(threadId);
@@ -5838,6 +5839,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       summaryGrace: grace,
       plan,
       summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs),
+      keepRows: Boolean(replayFits || summaryInstance(instance, model).generateText),
       goals: () => goalsOf(bot.id),
       onSummaryCall: (record) => logSummaryCall({
         botId: bot.id,
@@ -5857,6 +5859,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         storedTaskRecord = saved;
         taskRecord = closes.shown(saved);
       } : undefined,
+    }).then((context) => {
+      // the helper failed once this send: later fits keep these rows rather than call it again
+      if (context.status === "ready" && context.unsummarized) unsummarized = true;
+      return context;
     });
   };
   const prepared = impossibleReplay ? { status: "failed" as const, error: REPLAY_WINDOW_ERROR } :
@@ -6609,6 +6615,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const finalGraceInputs = { ...graceInputs, grace: { ...summaryGrace, requestText: systemUpdate + text, recycle: summaryGrace.recycle || systemRecycle } };
         const finalGrace = summarySkipped ? planSummaryGrace(finalGraceInputs) : null;
         const replayRoomTokens = replayWindow - replayOverhead(replayWindow, system, hostedClaude);
+        const keptRoomTokens = modelContextWindow - replayOverhead(modelContextWindow, system, hostedClaude, 0);
         const optimizedReplayLimit = Math.min(replayRoomTokens, nativeReplayBudget(replayWindow));
         const deliveredText = (value: string) => readOnly ? inertMentions(value) : value;
         // Native history was sized before late sends folded in; past its room the turn summarizes like base.
@@ -6672,12 +6679,14 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           role: message.role, text: replaysNatively ? replayMessageText(message, instance.driverKind, undefined, model) : message.text,
         }));
         const fitReplay = async (render: (history: ReplayMessage[]) => string, separateHistory = false) => {
-          const fits = (history: ReplayMessage[]) => {
+          // rows no model summarized go whole within the model's window, or not at all
+          const fits = (history: ReplayMessage[], whole = false) => {
             const rows = separateHistory ? wireTranscript(history).map(({ text }) => ({ text: deliveredText(text) })) : [];
-            return estimateContextTokens(history) <= replayHistoryLimit &&
-              estimateContextTokens([{ text: deliveredText(withLate(render(history))) }, ...rows]) <= replayRoomTokens;
+            return (whole || estimateContextTokens(history) <= replayHistoryLimit) &&
+              estimateContextTokens([{ text: deliveredText(withLate(render(history))) }, ...rows]) <= (whole ? keptRoomTokens : replayRoomTokens);
           };
           if (fits(turnTranscript)) return turnTranscript;
+          if (unsummarized) return fits(turnTranscript, true) ? turnTranscript : null;
           const pathIds = new Set(replayMessages.map((row) => row.id));
           const messages = store.activePath(threadId).filter((row) => row.kind === "compaction" || pathIds.has(row.id));
           const compacted = await prepareContext(messages, summaryWaitMs, undefined, undefined, (history) => fits(withoutTurnNotes(history, paneNotes)));
@@ -6687,7 +6696,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           }
           if (compacted.status !== "ready") return null;
           const history = withoutTurnNotes(compacted.transcript, paneNotes);
-          if (!fits(history)) return null;
+          if (!fits(history, compacted.unsummarized)) return null;
           const compactionId = compacted.compaction ? store.appendCompaction(threadId, compacted.compaction).id : compacted.compactionId ?? null;
           if (latestCompactionId !== compactionId) {
             latestCompactionId = compactionId;
@@ -7552,14 +7561,15 @@ async function runClaimedGroupMemberTurn(
   const modelContextWindow = nativeCompactAt(instance.driverKind, selection.model, catalogWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[selection.instanceId]?.environment }) ? Math.min(catalogWindow, NATIVE_SUMMARY_WINDOW) : catalogWindow;
   const recovering = isRecoveringPacket(taskRecord);
   const latestUser = lastUserInstruction(store.activePath(threadId));
-  const durableTaskRecordText = taskRecord
+  const roomRecord = (record: typeof taskRecord) => record
     ? taskRecordBlock(
-      taskRecord,
+      record,
       Math.max(512, Math.floor(modelContextWindow * 0.15) * 3),
       { recovering, latestUserText: latestUser?.text ?? "", allAsks: isStatusTurn(latestUser?.text ?? "") },
     )
     : "";
-  const prepared = await prepareModelContext({
+  const durableTaskRecordText = roomRecord(taskRecord);
+  const context = await prepareModelContext({
     messages: await roomTurnMessages(group.hosted?.roomId, store.activePath(threadId)),
     referenceMessages: store.messagesFor(threadId),
     contextWindow: modelContextWindow,
@@ -7568,6 +7578,7 @@ async function runClaimedGroupMemberTurn(
     userName,
     includeSpeakers: true,
     summarize: instance.generateText ? (prompt) => instance.generateText!(prompt) : undefined,
+    keepRows: Boolean(instance.generateText),
     onSummaryCall: (record) => logSummaryCall({
       botId: bot.id,
       threadId,
@@ -7585,6 +7596,10 @@ async function runClaimedGroupMemberTurn(
       if (!saved) throw new Error("the durable room task record could not be flushed");
     } : undefined,
   });
+  const keptRoom = catalogWindow - replayOverhead(catalogWindow, "", instance.driverKind === "claudeAgent" && !decodeInjectId(selection.model), 0);
+  const prepared = context.status === "ready" && context.unsummarized && estimateContextTokens([{ text: durableTaskRecordText }, ...context.transcript]) > keptRoom
+    ? { status: "failed" as const, error: REPLAY_WINDOW_ERROR }
+    : context;
   if (prepared.status !== "ready") {
     const detail = prepared.status === "unsupported"
       ? `This room uses context summary version ${String(prepared.version)}. Update Wink before continuing.`
@@ -7614,12 +7629,15 @@ async function runClaimedGroupMemberTurn(
     }
   }
   const roomMail = mailForTurn(store, threadId, [], modelContextWindow);
+  // goal, plan and verified work ride every handoff; uncompacted, the asks still ride as base's nudge
+  const full = Boolean(prepared.compacted && durableTaskRecordText);
   const roomContext = [
-    prepared.compacted && durableTaskRecordText ? durableTaskRecordText : asksNudge(taskRecord?.asks, Date.now(), latestUser?.text ?? "", [], typed) || null,
+    full ? durableTaskRecordText : roomRecord(taskRecord && { ...taskRecord, asks: [] }) || null,
+    full ? null : asksNudge(taskRecord?.asks, Date.now(), latestUser?.text ?? "", [], typed) || null,
     prepared.transcript.map((message) => replayMessageText(message, instance.driverKind, bot.id, selection.model)).join("\n"),
     ...roomMail.map((part) => inertMentions(part.text)),
     ...memberClosedAskNotes(store.activePath(threadId), bot.id),
-    ...closes.notes(Boolean(prepared.compacted && durableTaskRecordText)),
+    ...closes.notes(full),
   ].filter((value) => value !== null).join("\n\n");
   // One turn per bot at a time, across BOTH engines. Without this a bot
   // could run its 1:1 turn and a room turn concurrently, creating two provider

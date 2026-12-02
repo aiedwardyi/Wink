@@ -112,6 +112,8 @@ export type PreparedModelContext =
       replaySummary?: ReplaySummaryPatch;
       /** the window grew past the summary's, so the original history replaced it */
       expanded?: boolean;
+      /** no model summary was available, so the rows stay verbatim for the caller to fit */
+      unsummarized?: true;
     }
   | PreparedModelContextFailure
   | { status: "unsupported"; messageId: string; version: number };
@@ -221,9 +223,9 @@ export function estimateContextTokens(messages: Array<{ text: string }>): number
   return messages.reduce((total, message) => total + messageTokens(message), 0);
 }
 
-export function replayOverhead(window: number, system: string, hostedClaude: boolean): number {
+export function replayOverhead(window: number, system: string, hostedClaude: boolean, margin = Math.min(2_000, Math.ceil(window * 0.04))): number {
   const visible = estimateContextTokens([{ text: system }]);
-  return Math.max(visible + Math.min(2_000, Math.ceil(window * 0.04)), hostedClaude && window >= NATIVE_SUMMARY_WINDOW ? 45_000 : 0);
+  return Math.max(visible + margin, hostedClaude && window >= NATIVE_SUMMARY_WINDOW ? 45_000 : 0);
 }
 
 export function nativeReplayBudget(contextWindow: number): number {
@@ -1337,8 +1339,9 @@ export function summarizesOnEstimate(plan: CompactionPlan): boolean {
   return plan.needed || fitsOnNativePrompt(plan);
 }
 
+/** `wire`: values the summary row has no room for still ride this send, unsaved; a room's summary shows mentions inert. */
 function replayWithTypedValues(
-  transcript: ModelContextMessage[], estimatedTokens: number, previous: ApplicableCompaction | null, lines: readonly TypedLine[],
+  transcript: ModelContextMessage[], estimatedTokens: number, previous: ApplicableCompaction | null, lines: readonly TypedLine[], wire?: { group: boolean },
 ): { transcript: ModelContextMessage[]; estimatedTokens: number; replaySummary?: ReplaySummaryPatch } | undefined {
   // Rooms skip fallback rows and older Wink reads only the summary field, so skipping the summarizer needs a model summary that holds the values.
   if (!previous || isFallbackSummary(previous.value.summary)) return undefined;
@@ -1347,7 +1350,8 @@ function replayWithTypedValues(
   const text = withoutTypedValues(stored);
   const room = Math.min(VALUES_CAP_TOKENS * 3, SUMMARY_MAX_CHARS - text.length - 2);
   const covered = typedValuesBlock(lines.filter(({ index }) => index <= previous.coveredIndex), VALUES_CAP_TOKENS * 3);
-  if (covered && Buffer.byteLength(covered, "utf8") > room) return undefined;
+  const saves = !covered || Buffer.byteLength(covered, "utf8") <= room;
+  if (!saves && !wire) return undefined;
   const head = covered || TYPED_VALUES_HEADER;
   const kept = new Set(head.split("\n"));
   const newer = lines.filter(({ index }) => index > previous.coveredIndex);
@@ -1358,11 +1362,12 @@ function replayWithTypedValues(
   const block = later.length ? [head, ...later].join("\n") : covered;
   const next = `${text}\n\n${block}`;
   if (!summary || !block || next === stored) return { transcript, estimatedTokens };
-  const enriched = { ...summary, text: summary.text.slice(0, summary.text.length - stored.length) + next };
+  const shown = (value: string) => (wire?.group ? inertMentions(value) : value);
+  const enriched = { ...summary, text: summary.text.slice(0, summary.text.length - shown(stored).length) + shown(next) };
   return {
     transcript: [enriched, ...transcript.slice(1)],
     estimatedTokens: estimatedTokens + messageTokens(enriched) - messageTokens(summary),
-    replaySummary: { compaction: { ...previous.value, summary: next } },
+    ...(saves ? { replaySummary: { compaction: { ...previous.value, summary: next } } } : {}),
   };
 }
 
@@ -1442,6 +1447,8 @@ export async function prepareModelContext(input: {
   plan?: CompactionPlan;
   /** the bot's open goals, put back in a new summary that lost them */
   goals?: () => readonly PinnedGoal[];
+  /** a failed or missing summary keeps the rows instead of a stand-in that hides them */
+  keepRows?: boolean;
   onSummaryCall?: (record: SummaryCallRecord) => void;
 }): Promise<PreparedModelContext> {
   const plan = input.plan ?? planCompaction(input);
@@ -1471,6 +1478,21 @@ export async function prepareModelContext(input: {
     };
   }
   const { previous, previousSummary, old, tail, coveredThrough, budgetTokens, summaryBudget, contextWindow, typedLines, valuesRoom } = plan;
+  const kept = (): PreparedModelContext => {
+    // a stand-in carried the values its summary covers; rows kept whole carry them too
+    const values = replayWithTypedValues(plan.transcript, plan.estimatedTokensBefore, previous, typedLines.filter(({ index }) => index <= (previous?.coveredIndex ?? -1)), { group: input.includeSpeakers ?? false });
+    return {
+      status: "ready",
+      transcript: values?.transcript ?? plan.transcript,
+      budgetTokens,
+      estimatedTokens: values?.estimatedTokens ?? plan.estimatedTokensBefore,
+      compacted: Boolean(previous),
+      ...(previous ? { compactionId: previous.messageId } : {}),
+      ...(values?.replaySummary ? { replaySummary: values.replaySummary } : {}),
+      unsummarized: true,
+    };
+  };
+  if (!input.summarize && input.keepRows) return kept();
   let summary = previousSummary;
   try {
     await input.beforeSummarize?.();
@@ -1524,8 +1546,9 @@ export async function prepareModelContext(input: {
     if (segment.status === "ok") summary = segment.summary;
     else if (segment.status === "error") {
       console.warn(
-        `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); using deterministic fallback`,
+        `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); ${input.keepRows ? "keeping the rows" : "using deterministic fallback"}`,
       );
+      if (input.keepRows) return kept();
       try {
         summary = fallbackFrom(segment.summary || previousSummary, segment.result);
       } catch (error) {

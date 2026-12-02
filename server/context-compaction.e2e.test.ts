@@ -8,7 +8,7 @@ import { z } from "zod";
 
 import { readTaskResumePacket } from "./task-state.ts";
 import { waitForExit } from "./testing/cleanup.ts";
-import { estimateContextTokens } from "./context-compaction.ts";
+import { applicableCompaction, estimateContextTokens } from "./context-compaction.ts";
 import { NATIVE_PROMPT_BUDGET_CAP, PRE_COMPACT_TOOL_ROUND_LIMIT } from "./turn-context.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -85,6 +85,7 @@ const PLAYBOOK = {
 };
 const REPLAY_VERIFICATION = "Verified all 41 ferry fixtures.";
 const REPLAY_CLOSURE = "The harbor map request is done.";
+// base-fits is a preservation control: base 39090eab0 sends it whole and passes; 52ae950df dropped both facts and failed it.
 const TIGHT_REPLAYS = ["cold", "fallback", "base-fits", "stale", "oversized-answer", "oversized-fallback"].map((mode) => ({
   mode, botId: `tight-${mode}-bot`, threadId: `tight-${mode}-thread`, probeThreadId: `tight-${mode}-probe`,
   fallback: mode.endsWith("fallback"), oversized: mode.startsWith("oversized"),
@@ -119,7 +120,9 @@ function claudeResumeBot(input: {
   previousSelection?: { instanceId: string; model: string };
   /** a spare task whose fresh turn shows the system text the server sends this bot */
   probeThreadId?: string;
+  instanceId?: string;
 }) {
+  const instanceId = input.instanceId ?? "claude";
   return {
     id: input.id,
     threadId: input.threadId,
@@ -129,18 +132,18 @@ function claudeResumeBot(input: {
     notifications: true,
     color: input.color,
     unread: false,
-    modelSelection: { instanceId: "claude", model: "claude-fake" },
-    resumeCursors: { claude: input.session },
+    modelSelection: { instanceId, model: "claude-fake" },
+    resumeCursors: { [instanceId]: input.session },
     createdAt: 1,
     tasks: [{
       threadId: input.threadId,
       title: "Release",
       cwd: input.cwd,
       createdAt: 1,
-      resumeCursors: { claude: input.session },
+      resumeCursors: { [instanceId]: input.session },
       // a prior turn certified this session with no summary
-      resumeSeed: { instanceId: "claude", cursor: input.session, compactionId: null },
-      lastInstanceId: input.previousSelection?.instanceId ?? "claude",
+      resumeSeed: { instanceId, cursor: input.session, compactionId: null },
+      lastInstanceId: input.previousSelection?.instanceId ?? instanceId,
       lastModel: input.previousSelection?.model ?? "claude-fake",
     }, ...(input.probeThreadId
       ? [{ threadId: input.probeThreadId, title: "Probe", createdAt: 2, resumeCursors: {} }]
@@ -354,6 +357,11 @@ describe("context compaction e2e", () => {
           },
           config: { cli: FAKE_CLAUDE_CLI },
         },
+        "claude-summary": {
+          driver: "claudeAgent",
+          environment: { FAKE_CLAUDE_DUMP: claudeDumpPath, FAKE_CLAUDE_PROMPT_LOG: claudePromptLogPath, FAKE_CLAUDE_SUMMARY_LINES: JSON.stringify(["Done with step 0."]) },
+          config: { cli: FAKE_CLAUDE_CLI },
+        },
         "claude-missing": { driver: "claudeAgent", config: { cli: join(home, "missing-claude") } },
       },
     }));
@@ -404,7 +412,7 @@ describe("context compaction e2e", () => {
       },
       {
         ...claudeResumeBot({ id: LARGE_SWITCH.botId, threadId: LARGE_SWITCH.threadId, name: "Large switch", color: "blue", session: "switch-old", previousSelection: { instanceId: "codex", model: "gpt-fake-default" } }),
-        modelSelection: { mode: "pinned", instanceId: "claude", model: "claude-opus-5-5" },
+        modelSelection: { mode: "pinned", instanceId: "claude-summary", model: "claude-opus-5-5" },
       },
       {
         id: PLAYBOOK_BOT.botId, threadId: PLAYBOOK_BOT.threadId, name: "Playbook", title: "Release owner",
@@ -427,6 +435,7 @@ describe("context compaction e2e", () => {
         name: "Resume recycle",
         color: "teal",
         session: CLAUDE_RESUME.fatSession,
+        instanceId: "claude-summary",
       }),
       claudeResumeBot({
         id: CLAUDE_FAT.botId,
@@ -825,9 +834,9 @@ describe("context compaction e2e", () => {
       if (mode === "stale") {
         const path = join(dataDir, `messages-${threadId}.json`);
         const history = JSON.parse(readFileSync(path, "utf8"));
-        history.messages[2].parentId = "saved";
-        history.messages.splice(2, 0, {
-          id: "saved", at: 2, parentId: "r1", role: "bot", kind: "compaction", compaction: {
+        history.messages[3].parentId = "saved";
+        history.messages.splice(3, 0, {
+          id: "saved", at: 3, parentId: "r2", role: "bot", kind: "compaction", compaction: {
             v: 1, summary: "A1 open: Prepare the harbor map.", coveredThroughId: "r1", firstKeptId: "r2",
             contextWindow: 16_384, estimatedTokensBefore: 2_200, sourceMessageCount: 2,
           },
@@ -1107,12 +1116,14 @@ describe("context compaction e2e", () => {
     console.info(`Claude switch replay: ${tokens} estimated user tokens`);
     expect(tokens + 45_000, `switch replay ${tokens} estimated tokens plus startup`).toBeLessThanOrEqual(NATIVE_PROMPT_BUDGET_CAP);
     expect(sent.text).toContain("Wink durable context summary");
+    expect(sent.text).toContain("Done with step 0.");
     expect(sent.text).toContain("Done with step 39.");
   }, 40_000);
 
   it.each(TIGHT_REPLAYS.filter(({ oversized }) => !oversized))("fits the complete $mode prompt inside an injected 16,384-token window", async (bot) => {
     if (bot.fallback) await seedSessionSystem(bot, "tight-missing-session", "claude-tight");
     const request = `Verify the ${bot.mode} release.\n` + "Compare this release with the signed manifest and report every mismatch. ".repeat(bot.mode === "base-fits" ? 155 : 432).trim() + " Check the logs and include the checksum and signer names too.";
+    if (bot.mode === "stale") expect(applicableCompaction((await botById(bot.botId)).messages)).toMatchObject({ messageId: "saved" });
     const sent = await sendClaudePrompt(bot.botId, request);
     const tokens = estimateContextTokens([{ text: sent.text }]);
     const systemTokens = estimateContextTokens([{ text: sent.systemPrompt }]);
@@ -1168,7 +1179,9 @@ describe("context compaction e2e", () => {
     const sentFirst = codexTurn(calls, first);
     expect(sentFirst?.history ?? sentFirst?.prompt).toContain(COVERED_CONTACT);
     const saved = (await botById(id))?.messages.findLast((message: { kind: string }) => message.kind === "compaction");
-    expect(saved?.compaction.summary, "covered contact in the summary field older Wink reads").toContain(COVERED_CONTACT);
+    // a full row has no room for the value, and a failed summarizer saves no stand-in over the rows
+    if (id === "restored-switch-full") expect(saved?.id).toBe("saved");
+    else expect(saved?.compaction.summary, "covered contact in the summary field older Wink reads").toContain(COVERED_CONTACT);
 
     const stopped = waitForExit(child);
     child.send({ type: "openmausbot:shutdown" });
@@ -1189,7 +1202,7 @@ describe("context compaction e2e", () => {
     const roomText = `Who is handling the release in the ${id} room?`;
     expect((await api("POST", `/api/groups/${switchRoom(id)}/messages`, { text: roomText })).status).toBe(202);
     await waitFor(async () => Boolean(providerInput(roomText)) && (await botById(id))?.busy === false);
-    // The full summary takes the summarizer path; this fake engine's summarizer only yields a fallback row, which rooms skip on base too.
+    // The full summary takes the summarizer path; rooms read only the summary field, which has no room for the value.
     if (id === "restored-switch") {
       expect.soft(providerInput(roomText).includes(COVERED_CONTACT), "covered contact in room handoff").toBe(true);
       expect.soft(providerInput(roomText).includes(LATER_CONTACT), "later contact in room handoff").toBe(true);
@@ -1201,7 +1214,9 @@ describe("context compaction e2e", () => {
     const prompt = providerInput(text);
     expect(prompt).toContain(LATER_CONTACT);
     expect(prompt).toContain(RECENT_MILESTONE);
-    expect(prompt.includes(COVERED_CONTACT), "covered contact in switched Claude input").toBe(true);
+    // nothing was saved over the full row, so a replay that fits sends it as stored, with every later row
+    if (id === "restored-switch-full") expect(prompt).toContain("Second archived log");
+    else expect(prompt.includes(COVERED_CONTACT), "covered contact in switched Claude input").toBe(true);
   }, 45_000);
 
   it.each(CODEX_RESTORED)("keeps covered values on the fresh provider thread for $id", async ({ id, cursor, hasSessionSystem }) => {
@@ -1222,7 +1237,7 @@ describe("context compaction e2e", () => {
     expect(prompt).toContain(COVERED_CONTACT);
   });
 
-  it("dispatches a long thread through a driver without generateText", async () => {
+  it("keeps a long thread's rows whole when the summary helper fails", async () => {
     const sent = await api("POST", `/api/bots/${BOT_ID}/messages`, { text: "Continue with final QA" });
     expect(sent.status).toBe(202);
 
@@ -1246,7 +1261,7 @@ describe("context compaction e2e", () => {
     const bot = (await api("GET", "/api/bots")).body.bots.find(
       (candidate: { id: string }) => candidate.id === BOT_ID,
     );
-    expect(bot.messages.filter((message: { kind: string }) => message.kind === "compaction")).toHaveLength(1);
+    expect(bot.messages.filter((message: { kind: string }) => message.kind === "compaction")).toHaveLength(0);
     expect(bot.messages.some((message: { text?: string }) => message.text === "history 0")).toBe(true);
     expect(JSON.stringify(bot.messages)).not.toContain("cannot summarize it");
   }, 30_000);
@@ -1738,11 +1753,13 @@ describe("context compaction e2e", () => {
       "Goal: Ship the room release",
       "active: Verify the room package",
       "Done recently: 1 total; Built the room installer",
-      "file: reports/room-green.json (room checks passed)",
+      // the current record: the first turn's checks joined room-green, which stays saved past the newest three
+      "Evidence: 5 total; ",
       "Room installer: dist/room-orbit.exe",
       "Blockers: 1 total; Awaiting release approval",
       "Next action: @Survivor continue after the packet owner was deleted",
     ]) expect(afterOwnerDeletionPrompt).toContain(preserved);
+    expect(storedTaskPacket(ROOM_TASK.roomThreadId).evidence).toContainEqual(expect.objectContaining({ ref: "reports/room-green.json" }));
     expect(storedTaskPacket(ROOM_TASK.roomThreadId)).toMatchObject({
       botId: ROOM_TASK_SURVIVOR.botId,
       threadId: ROOM_TASK.roomThreadId,

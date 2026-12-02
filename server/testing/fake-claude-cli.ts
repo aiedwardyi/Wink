@@ -202,9 +202,11 @@ if (argAfter("--output-format") === "json") {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
   const summaryLines: string[] = JSON.parse(process.env.FAKE_CLAUDE_SUMMARY_LINES ?? "[]");
-  const summaryInput = prompt.slice(prompt.indexOf("<previous_summary>\n"));
-  const retained = summaryLines.filter((line) => summaryInput.includes(line));
-  const result = { type: "result", subtype: "success", is_error: false, result: retained.length ? `SUMMARY\n${retained.join("\n")}` : "fake generated text", usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
+  const summaryInput = prompt.includes("<previous_summary>\n") ? prompt.slice(prompt.indexOf("<previous_summary>\n")) : null;
+  const retained = summaryLines.filter((line) => summaryInput?.includes(line));
+  // a working summarizer: history without the planted lines still gets a valid summary
+  const summary = summaryLines.length && summaryInput !== null ? ["SUMMARY", "Reviewed the release history.", ...retained].join("\n") : null;
+  const result = { type: "result", subtype: "success", is_error: false, result: summary ?? "fake generated text", usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
   const reply = process.env.FAKE_CLAUDE_VERBOSE === "1"
     ? [{ type: "system", subtype: "init", model: "claude-haiku-5-5" }, { type: "assistant", message: { content: [{ type: "text", text: "fake generated text" }] } }, result]
     : result;
