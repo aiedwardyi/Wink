@@ -10,6 +10,7 @@ import { SavedKeys } from "./ApiKeys";
 import { BackButton } from "./BackButton";
 import { updaterActions, useManualCheck, useUpdaterState } from "@/lib/updater";
 import { EnginesSettings } from "./EnginesSettings";
+import { useDevices } from "./DeviceSwitcher";
 import { ProfileFields } from "./ProfileFields";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 import { SegmentedRow } from "./Segmented";
@@ -113,6 +114,8 @@ export function UpdatesRow() {
   const { t } = useI18n();
   const s = useUpdaterState(true);
   const { acknowledged, check } = useManualCheck(s?.status ?? "idle");
+  const [devices] = useDevices(!window.ogb?.updater);
+  const pcName = window.ogb?.updater ? undefined : devices.find((device) => device.current)?.name;
   const [appVersion, setAppVersion] = useState<string | null>(null);
   useEffect(() => {
     void window.ogb?.getAppVersion?.().then(setAppVersion, () => {});
@@ -161,7 +164,7 @@ export function UpdatesRow() {
           {s?.status === "available"
             ? t("settings.updates.download")
             : s?.status === "downloaded"
-              ? t("settings.updates.restart")
+              ? pcName ? t("settings.updates.restartOn", { name: pcName }) : t("settings.updates.restart")
               : t("settings.updates.check")}
         </button>
       </div>
