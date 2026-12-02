@@ -558,6 +558,16 @@ describe("GroupWizard members", () => {
     }
   });
 
+  it("says a new bot is saved right away, even if the group is cancelled", async () => {
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "+ New bot").click());
+      expect(host.querySelector("[data-bot-kept]")!.textContent).toBe("The bot is saved now, even if you cancel the group.");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("adds two inline bots on suggested engines and counts them", async () => {
     apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "New bot" } });
     const { host, root } = await renderWizard();

@@ -197,6 +197,7 @@ export function GroupWizard({
               onPatch={(patch) => patchRow(row.key, patch)}
               onAdd={(pick) => void addBot(row, pick)}
               taken={bots.map((bot) => bot.name)}
+              keptOnCancel
             />
           ))}
 
@@ -237,6 +238,7 @@ export function NewBotRow({
   onPatch,
   onAdd,
   taken = [],
+  keptOnCancel = false,
 }: {
   row: NewRow;
   preferIndex: number;
@@ -245,6 +247,7 @@ export function NewBotRow({
   onAdd: (pick: EnginePick) => void;
   /** Names of the bots you already have. */
   taken?: readonly string[];
+  keptOnCancel?: boolean;
 }) {
   const { t } = useI18n();
   const { dispatch } = useStore();
@@ -337,6 +340,7 @@ export function NewBotRow({
           })}
         </p>
       )}
+      {pick && keptOnCancel && <p data-bot-kept className="mt-1 text-[12px] text-ink-secondary">{t("groupWizard.botKept")}</p>}
       {row.error && <div role="alert" className="mt-1.5 text-[12.5px] text-danger">{row.error}</div>}
     </div>
   );
