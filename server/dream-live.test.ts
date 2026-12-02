@@ -259,6 +259,18 @@ describe("dreaming, dry", () => {
     expect(plans()[0]!.asks.items.map(({ op, target }) => [op, target])).toEqual([["close", "ask:t1:A2"]]);
   });
 
+  it("plans no close for a captured bundle the bot took by id nor one with a one-word part, and one for a shortcut ask", async () => {
+    gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
+    const question = "Can you fix tall cards + smooth release?";
+    const taken = mergeTaskAsks(fileLeftovers(undefined, [{ ask: question }], NOW - 5 * DAY)!, [
+      { id: "A1", status: "building", ref: "PR 10" }, { ask: "Ship dark mode + documentation", status: "building", ref: "PR 10" }, { ask: "Fix Ctrl + Enter shortcut", status: "building", ref: "PR 10" },
+    ], NOW - 5 * DAY);
+    if ("error" in taken) throw new Error(taken.error);
+    packets.set("t1", packet("t1", [...taken.asks, ask(4, { ask: question, ref: "PR 10", key: "a".repeat(64) })]));
+    await quiet();
+    expect(plans()[0]!.asks.items.map(({ op, target }) => [op, target])).toEqual([["close", "ask:t1:A3"]]);
+  });
+
   it("reads asks the way the next write would, pending buffer included", async () => {
     gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
     packets.set("t1", packet("t1", [ask(1, { status: "open" })]));

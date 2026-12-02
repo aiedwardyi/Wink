@@ -673,7 +673,7 @@ describe("ask parts", () => {
     const filed = ask(2, { ask: "Can you do A + B?", key: "a".repeat(64) });
     expect(saved(mergeTaskAsks({ asks: [filed] }, [{ id: "A2", status: "done" }], NOW)).asks[0]).toEqual({ ...filed, status: "done", changedAt: NOW });
     expect(saved(mergeTaskAsks({ asks: [bundled({ status: "done" })] }, [{ id: "A1965", status: "done" }], NOW)).asks[0]).toEqual(bundled({ status: "done", changedAt: NOW }));
-    expect(saved(mergeTaskAsks(undefined, [{ ask: "Explain tall + release", status: "done" }], NOW)).asks[0]).not.toHaveProperty("parts");
+    expect(saved(mergeTaskAsks(undefined, [{ ask: "Explain Cmd + K", status: "done" }], NOW)).asks[0]).not.toHaveProperty("parts");
   });
 
   it("splits the parts a bot files onto a captured question, so the release PR alone cannot close it", () => {
@@ -735,7 +735,7 @@ describe("ask parts", () => {
   });
 
   it("closes a shortcut or semicolon ask in one call, as one ask", () => {
-    for (const words of ["Fix Ctrl + Enter", "Fix the login; it fails on Safari"]) {
+    for (const words of ["Fix Ctrl + Enter", "Fix Ctrl + Enter shortcut", "Fix the + button", "Fix the login; it fails on Safari"]) {
       const legacy = ask(1, { ask: words, status: "building", ref: "PR #12" });
       expect(saved(mergeTaskAsks({ asks: [legacy] }, [{ id: "A1", status: "done", ref: "PR #12" }], NOW)).asks[0]).toEqual({ ...legacy, status: "done", changedAt: NOW });
       expect(saved(mergeTaskAsks(undefined, [{ ask: words, status: "building" }], NOW)).asks[0]).not.toHaveProperty("parts");
@@ -747,5 +747,170 @@ describe("ask parts", () => {
     const filed = saved(mergeTaskAsks(undefined, [{ ask: nine, status: "building" }], NOW)).asks;
     expect(filed[0]!.parts?.map((part) => part.ask)).toEqual([...Array.from({ length: 7 }, (_, index) => `step ${index + 1}`), "step 8 + step 9"]);
     expect(mergeTaskAsks({ asks: filed }, [{ id: "A1", ask: "step 10 + step 11", status: "building" }], NOW)).toEqual({ error: "A1 holds at most 8 parts; add the rest as a new ask." });
+  });
+
+  it("joins parts at a spaced + outside a key chord, a sum of two numbers or letters, and a mention of the sign", () => {
+    const cases: Array<[string, string[]]> = [
+      ["Ship dark mode + documentation", ["Ship dark mode", "documentation"]],
+      ["Polish the settings tab + home tab", ["Polish the settings tab", "home tab"]],
+      ["Add a dark mode option + update docs", ["Add a dark mode option", "update docs"]],
+      ["Fix Ctrl + Enter shortcut + update the docs", ["Fix Ctrl + Enter shortcut", "update the docs"]],
+      ["Add a deploy command + a dry-run flag", ["Add a deploy command", "a dry-run flag"]],
+      ["Support Windows + a Linux build", ["Support Windows", "a Linux build"]],
+      ["Support Windows + command line tools", ["Support Windows", "command line tools"]],
+      ["Add an export option + delete old exports", ["Add an export option", "delete old exports"]],
+      ["Add an Export Option + Delete Old Exports", ["Add an Export Option", "Delete Old Exports"]],
+      ["Support Windows + scroll restoration", ["Support Windows", "scroll restoration"]],
+      ["Support Windows + mouse input", ["Support Windows", "mouse input"]],
+      ["Can you fix this + deploy it?", ["Can you fix this", "deploy it?"]],
+      ["Alt + Enter + update docs", ["Alt + Enter", "update docs"]],
+      ["Fix Ctrl + Enter shortcut", []],
+      ["Map Ctrl + Shift + K and Cmd + K", []],
+      ["fix ctrl + shift + k", []],
+      ["Fix Ctrl/Cmd + Enter to send", []],
+      ["Fix Option + Delete", []],
+      ["Shift + click selects a range", []],
+      ["Fix (Alt + F4) on Windows", []],
+      ["Fix Ctrl + Page Up switching tabs", []],
+      ["Fix Cmd + right-click menu", []],
+      ["Fix Ctrl + mouse wheel zoom", []],
+      ["Fix Win + PrtScn screenshots", []],
+      ["Fix Ctrl + Enter—it sends twice", []],
+      ["Fix **Ctrl + Enter** handling", []],
+      ["Fix Ctrl + Enter's handling", []],
+      ["Map Ctrl + J/K to move", []],
+      ["Fix the + button", []],
+      ["Show + and - zoom buttons", []],
+      ["Use + / - to zoom", []],
+      ["Can you do A + B?", []],
+      ["What's 15 + 27?", []],
+    ];
+    for (const [words, parts] of cases) {
+      const filed = saved(mergeTaskAsks(undefined, [{ ask: words, status: "building" }], NOW)).asks[0]!;
+      expect(filed.parts?.map((part) => part.ask) ?? [], words).toEqual(parts);
+    }
+  });
+
+  it("fixes the parts of a question or promise Wink captures, and of a question card once the bot takes it on", () => {
+    const left = fileLeftovers(undefined, [{ ask: "Can you fix tall cards + smooth release?" }, { ask: "add docs + tests", promise: true }], NOW)!;
+    expect(left.asks.map((item) => item.parts?.map((part) => [part.ask, part.status]))).toEqual([[["Can you fix tall cards", "open"], ["smooth release?", "open"]], [["add docs", "open"], ["tests", "open"]]]);
+    const card = addQuestionAsk(undefined, "Should I fix tall cards + smooth release?", ["Yes", "No"], NOW)!;
+    expect(card.asks[0]).not.toHaveProperty("parts");
+    expect(saved(mergeTaskAsks(card, [{ id: "A1", status: "done" }], NOW)).asks[0]).toMatchObject({ status: "done" });
+    // taken on by id, the card is the bot's work: its words name its parts whether or when the person answers it
+    const taken = saved(mergeTaskAsks(card, [{ id: "A1", status: "building", ref: "PR 5" }], NOW)).asks;
+    expect(taken[0]).toMatchObject({ status: "building", ref: "PR 5", parts: [{ ask: "Should I fix tall cards", status: "building" }, { ask: "smooth release?", status: "building" }] });
+    expect(taken[0]).not.toHaveProperty("kind");
+    expect(answerQuestionAsk(taken, "Should I fix tall cards + smooth release?", NOW, NOW + HOUR)).toBeNull();
+    // taken on and renamed in one update, it holds what the card's words named before the rename
+    const renamed = saved(mergeTaskAsks(addQuestionAsk(undefined, "Should I add dark mode + update the docs?", ["Yes", "No"], NOW)!, [{ id: "A1", ask: "Add dark mode", status: "building", ref: "PR 5" }], NOW)).asks;
+    expect(renamed[0]).toMatchObject({ ask: "Add dark mode", parts: [{ ask: "Should I add dark mode", status: "building" }, { ask: "update the docs?", status: "building" }] });
+    expect(mergeTaskAsks({ asks: renamed }, [{ id: "A1", status: "done", ref: "PR 5" }], NOW)).toEqual({ error: expect.stringContaining("A1 has parts not settled") });
+  });
+
+  it("names parts from the full words, never from words cut to fit", () => {
+    // a long question cut beside its shortcut is one ask, closed in one call
+    const chord = fileLeftovers(undefined, [{ ask: "Hey, when you get a chance could you check why the composer ignores Ctrl + Enter when I type fast?" }], NOW)!;
+    expect(chord.asks[0]!.ask).toMatch(/Ctrl \+ Ent…\?$/);
+    expect(chord.asks[0]).not.toHaveProperty("parts");
+    expect(saved(mergeTaskAsks(chord, [{ id: "A1", status: "done", ref: "PR 9" }], NOW)).asks[0]).toMatchObject({ status: "done", ref: "PR 9" });
+    // a long bundle keeps each part its full words name, captured or filed
+    const long = "Could you fix the tall cards on the board view and the list view + smooth the release animation + update the changelog?";
+    const parts = ["Could you fix the tall cards on the board view and the list view", "smooth the release animation", "update the changelog?"];
+    expect(fileLeftovers(undefined, [{ ask: long }], NOW)!.asks[0]!.parts?.map((part) => part.ask)).toEqual(parts);
+    expect(saved(mergeTaskAsks(undefined, [{ ask: `${long.slice(0, 79)}…`, said: long, status: "building" }], NOW)).asks[0]!.parts?.map((part) => part.ask)).toEqual(parts);
+    // a row saved before parts were, cut to fit, reads none from its words
+    const older: TaskAsk = { ...chord.asks[0]!, status: "building", ref: "PR 9" };
+    expect(listed(asksBlock([older], NOW))).toEqual([`- A1 building: ${older.ask} (PR 9)`]);
+    expect(saved(mergeTaskAsks({ asks: [older] }, [{ id: "A1", status: "done", ref: "PR 9" }], NOW)).asks[0]).toMatchObject({ status: "done" });
+  });
+
+  it("renames an ask without adding a part, and adds only the parts its new words name that it does not hold", () => {
+    const filed = saved(mergeTaskAsks(undefined, [{ ask: "Fix tall cards + smooth release", status: "building" }], NOW)).asks;
+    const renamed = saved(mergeTaskAsks({ asks: filed }, [{ id: "A1", ask: "Improve card swiping", status: "building" }], NOW)).asks;
+    expect(renamed[0]).toMatchObject({ ask: "Improve card swiping", parts: filed[0]!.parts });
+    const grown = saved(mergeTaskAsks({ asks: renamed }, [{ id: "A1", ask: "Fix tall cards + smooth release + card shadows", status: "building" }], NOW)).asks;
+    expect(grown[0]!.parts?.map((part) => part.ask)).toEqual(["Fix tall cards", "smooth release", "card shadows"]);
+    // a captured question the bot words as its own task, or echoes clipped, keeps its two parts with no copies
+    const captured = fileLeftovers(undefined, [{ ask: "Can you fix tall cards + smooth release?" }], NOW)!;
+    for (const words of ["Fix tall cards + smooth release", "Fix the tall cards + Smooth release!", "Can you fix tall cards + smooth rel…"]) {
+      const owned = saved(mergeTaskAsks(captured, [{ id: "A1", ask: words, status: "building", ref: "PR 7" }], NOW)).asks[0]!;
+      expect(owned.parts?.map((part) => part.ask), words).toEqual(["Can you fix tall cards", "smooth release?"]);
+    }
+    // however the person opened or closed the request, the bot's own wording of it holds no copy
+    for (const [said, promise] of [["Can you also fix tall cards + smooth release?"], ["Hey, can you fix tall cards + smooth release?"], ["Would you mind fixing tall cards + smooth release?"], ["I'd like you to fix tall cards + smooth release"], ["could you fix the tall cards + the smooth release please?"], ["I'm going to fix tall cards + smooth release", true]] as const) {
+      const left = fileLeftovers(undefined, [{ ask: said, ...(promise ? { promise } : {}) }], NOW)!;
+      expect(saved(mergeTaskAsks(left, [{ id: "A1", ask: "Fix tall cards + smooth release", status: "building", ref: "PR 7" }], NOW)).asks[0]!.parts, said).toHaveLength(2);
+    }
+    const single = saved(mergeTaskAsks(undefined, [{ ask: "Fix login", status: "building" }], NOW)).asks;
+    expect(saved(mergeTaskAsks({ asks: single }, [{ id: "A1", ask: "Fix login + add tests", status: "building" }], NOW)).asks[0]!.parts?.map((part) => part.ask)).toEqual(["Fix login", "add tests"]);
+    // a repeat of the filing after a part's rename names no part again
+    const moved = saved(mergeTaskAsks({ asks: filed }, [{ id: "A1.1", ask: "Fix tall card height", status: "building" }], NOW)).asks;
+    expect(saved(mergeTaskAsks({ asks: moved }, [{ ask: "Fix tall cards + smooth release", status: "building" }], NOW)).asks).toEqual(moved);
+  });
+
+  it("parks each owed part with the ask, a sooner part keeping its date, and brings the ask back with the first", () => {
+    const sooner = new Date(2026, 11, 3).getTime();
+    const later = new Date(2026, 11, 9).getTime();
+    expect(saved(mergeTaskAsks(undefined, [{ ask: "Fix tall cards + smooth release", status: "parked", until: "2026-12-09" }], NOW)).asks[0]).toMatchObject({
+      until: later, parts: [{ status: "open", until: later }, { status: "open", until: later }],
+    });
+    const filed = saved(mergeTaskAsks(undefined, [{ ask: "Fix tall cards + smooth release + card shadows", status: "building" }, { id: "A1.1", status: "parked", until: "2026-12-03" }, { id: "A1.3", status: "done", ref: "PR 7" }], NOW)).asks;
+    const parked = saved(mergeTaskAsks({ asks: filed }, [{ id: "A1", status: "parked", until: "2026-12-09" }], NOW));
+    expect(parked.asks[0]).toMatchObject({ status: "open", until: sooner, parts: [{ status: "open", until: sooner }, { status: "open", until: later }, { status: "done", ref: "PR 7" }] });
+    expect(parked.note).toBe("Asks saved; 0 open, 1 parked. A1 stays parked until its parked parts come back 12-03.");
+    expect(listed(asksBlock(parked.asks, sooner))).toEqual(["- A1 open: Fix tall cards + smooth release + card shadows", "- A1.1 open: Fix tall cards", "- A1.2 parked back 12-09: smooth release", "- A1.3 done: card shadows (PR 7)"]);
+    const working = saved(mergeTaskAsks({ asks: filed }, [{ id: "A1", status: "parked", until: "2026-12-09" }, { id: "A1.2", status: "building" }], NOW));
+    expect(working.asks[0]).toMatchObject({ status: "open", parts: [{ until: sooner }, { status: "building" }, { status: "done" }] });
+    expect(working.asks[0]).not.toHaveProperty("until");
+    expect(working.note).toBe("Asks saved; 1 open. A1 is back on the list: A1.2 is owed.");
+  });
+
+  it("closes a parked ask once each part settles, done unless each was declined, and leaves one on the list for the bot or its PR", () => {
+    const filed = saved(mergeTaskAsks(undefined, [{ ask: "Fix tall cards + smooth release", status: "building", ref: "PR 7" }], NOW)).asks;
+    const settled = saved(mergeTaskAsks({ asks: filed }, [{ id: "A1.1", status: "done", ref: "PR 7" }, { id: "A1.2", status: "declined" }], NOW));
+    expect(settled.asks[0]).toMatchObject({ status: "building", ref: "PR 7" });
+    expect(settled.note).toBe("Asks saved; 1 open.");
+    expect(saved(mergeTaskAsks({ asks: settled.asks }, [{ id: "A1", status: "done" }], NOW)).asks[0]).toMatchObject({ status: "done" });
+    const parked = saved(mergeTaskAsks({ asks: filed }, [{ id: "A1", status: "parked", until: "2026-12-09" }], NOW)).asks;
+    const done = saved(mergeTaskAsks({ asks: parked }, [{ id: "A1.1", status: "done", ref: "PR 7" }, { id: "A1.2", status: "declined" }], NOW));
+    expect(done.asks[0]).toMatchObject({ status: "done", ref: "PR 7" });
+    expect(done.asks[0]).not.toHaveProperty("until");
+    expect(done.note).toBe("Asks saved; 0 open. A1 closed done: each part is settled.");
+    expect(saved(mergeTaskAsks({ asks: parked }, [{ id: "A1.1", status: "declined" }, { id: "A1.2", status: "declined" }], NOW)).asks[0]!.status).toBe("declined");
+    const kept = saved(mergeTaskAsks({ asks: filed }, [{ id: "A1.1", status: "done", ref: "PR 7" }, { id: "A1.2", status: "parked", until: "2026-12-09" }, { id: "A1", status: "building" }], NOW));
+    expect(kept.asks[0]).toMatchObject({ status: "building" });
+    expect(kept.asks[0]).not.toHaveProperty("until");
+    expect(kept.note).toBe("Asks saved; 1 open.");
+  });
+
+  it("makes a question card the bot takes on its work, which the card's answer leaves, and settles the rest as before", () => {
+    const question = "Should I fix tall cards + smooth release?";
+    const card = addQuestionAsk(undefined, question, ["Yes", "No"], NOW)!;
+    const work = saved(mergeTaskAsks(card, [{ ask: question, status: "open" }], NOW));
+    expect(work.note).toBe("Asks saved: merged into A1; 1 open.");
+    expect(work.asks[0]).toEqual({ id: "A1", ask: question, status: "open", at: NOW, changedAt: NOW, parts: [{ ask: "Should I fix tall cards", status: "open", changedAt: NOW }, { ask: "smooth release?", status: "open", changedAt: NOW }] });
+    expect(answerQuestionAsk(work.asks, question, NOW, NOW + HOUR)).toBeNull();
+    for (const update of [{ id: "A1", status: "building" }, { id: "A1", status: "open", ref: "PR 9" }, { ask: question, status: "building" }] as const) {
+      expect(saved(mergeTaskAsks(card, [update], NOW)).asks[0]).not.toHaveProperty("kind");
+    }
+    // a card the bot only waits on or parks stays a question, settled by its answer
+    for (const update of [{ ask: question, status: "waiting-for-user" }, { id: "A1", status: "parked", until: "2026-12-09" }] as const) {
+      const waiting = saved(mergeTaskAsks(card, [update], NOW)).asks;
+      expect(waiting[0]).toMatchObject({ kind: "question" });
+      expect(waiting[0]).not.toHaveProperty("parts");
+      expect(answerQuestionAsk(waiting, question, NOW, NOW + HOUR)).toEqual([]);
+    }
+    // one saved with work on it while still a question stays as that work
+    const held: TaskAsk = { id: "A1", ask: "Should I ship it?", status: "building", ref: "PR 9", kind: "question", choices: "Yes / No", at: NOW, changedAt: NOW };
+    expect(answerQuestionAsk([held], "Should I ship it?", NOW, NOW + HOUR)).toEqual([{ id: "A1", ask: "Should I ship it?", status: "building", ref: "PR 9", at: NOW, changedAt: NOW + HOUR }]);
+    // and holds the parts its words name the same before the answer as after it
+    const older: TaskAsk = { ...held, ask: question };
+    const refusal = mergeTaskAsks({ asks: [older] }, [{ id: "A1", status: "done", ref: "PR 9" }], NOW);
+    expect(refusal).toEqual({ error: expect.stringContaining("A1 has parts not settled: A1.1 Should I fix tall cards; A1.2 smooth release?.") });
+    expect(mergeTaskAsks({ asks: answerQuestionAsk([older], question, NOW, NOW + HOUR)! }, [{ id: "A1", status: "done", ref: "PR 9" }], NOW)).toEqual(refusal);
+    const bare = addQuestionAsk(undefined, "Should I ship it?", ["Yes", "No"], NOW)!.asks;
+    expect(answerQuestionAsk(bare, "Should I ship it?", NOW, NOW + HOUR)).toEqual([]);
+    expect(answerQuestionAsk(bare, "Should I ship it?", NOW + HOUR, NOW + HOUR)).toMatchObject([{ status: "done", kind: "question" }]);
   });
 });

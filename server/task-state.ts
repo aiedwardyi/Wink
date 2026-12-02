@@ -8,7 +8,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ThreadId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, askPartSchema, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, askPartSchema, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk, type TaskAskUpdate } from "./task-asks.ts";
 
 export const TASK_STATE_DIR = join(DATA_DIR, "task-state");
 export const TASK_STATE_MAX_BYTES = 16_384;
@@ -295,12 +295,11 @@ function writeMarks(path: string, saved: TaskResumePacket): void {
   if (saved.asks?.some((ask) => ask.parts)) setParts(path, (old) => ({ ...old, ...partsFileOf(saved.asks) }));
 }
 
-/** Once a packet is on disk: only its own asks' marks. */
+/** Once a packet is on disk: only its own asks' marks and parts, so a save that drops an ask drops its words beside it too. */
 function pruneMarks(path: string, packet: TaskResumePacket): void {
   const kept = Object.entries(readMarks(path)).filter(([id, mark]) => packet.asks?.some((ask) => ask.id === id && ask.at === mark.at));
   setMarks(path, Object.fromEntries(kept.map(([id, mark]) => [id, rawMark(mark)])));
-  // a packet with no parts skips the file: an entry left for a gone ask matches no later ask, since ids are never reused
-  if (packet.asks?.some((ask) => ask.parts)) setParts(path, (old) => Object.fromEntries(Object.entries(old).filter(([id, owned]) => packet.asks?.some((ask) => ask.id === id && ask.at === owned.at))));
+  setParts(path, (old) => Object.fromEntries(Object.entries(old).filter(([id, owned]) => packet.asks?.some((ask) => ask.id === id && ask.at === owned.at))));
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
@@ -483,11 +482,16 @@ export function taskStateUpdateSchema(clipped: string[]) {
     ref: z.string().refine((value) => value === "" || /\S/.test(value)).trim().optional(),
     until: z.string().trim().min(1).max(40).optional(),
   }).strict()).transform((items) =>
-    items.map((item, index) => ({
-      ...item,
-      ...(item.ask === undefined ? {} : { ask: clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask) }),
-      ...(item.ref === undefined ? {} : { ref: clip(`asks.${index}.ref`, item.ref, ASK_LIMITS.ref) }),
-    })),
+    items.map((item, index) => {
+      const update: TaskAskUpdate = {
+        ...item,
+        ...(item.ask === undefined ? {} : { ask: clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask) }),
+        ...(item.ref === undefined ? {} : { ref: clip(`asks.${index}.ref`, item.ref, ASK_LIMITS.ref) }),
+      };
+      // an ask cut to fit keeps its full words beside it, so each part they name is still kept
+      if (item.ask !== undefined && item.ask.length > ASK_LIMITS.ask) update.said = item.ask;
+      return update;
+    }),
   );
   return z.object({
     fromBotId: z.string().min(1).max(128),
