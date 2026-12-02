@@ -83,6 +83,7 @@ async function closesWithFade() {
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  localStorage.setItem("omb-model-picker-view", "dial");
   // A saved dark skin, so Auto reads the same on a light or a dark PC.
   localStorage.setItem("omb-skin", "precision");
   media();

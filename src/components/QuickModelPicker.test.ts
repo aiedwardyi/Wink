@@ -123,6 +123,7 @@ const altKey = (target: Element, code: "KeyM" | "KeyT") => act(async () => {
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  localStorage.setItem("omb-model-picker-view", "dial");
   mockMedia();
 });
 

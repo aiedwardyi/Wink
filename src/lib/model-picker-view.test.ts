@@ -4,8 +4,15 @@ import { loadModelPickerView, nextPickerStyle, saveModelPickerView } from "./mod
 afterEach(() => vi.unstubAllGlobals());
 
 describe("model picker view", () => {
-  it("defaults to the dial for missing and invalid preferences", () => {
-    for (const value of [null, "unknown", "dial", "machine"]) {
+  it("defaults to the quick picker for missing and invalid preferences", () => {
+    for (const value of [null, "unknown", "quick"]) {
+      vi.stubGlobal("localStorage", { getItem: () => value });
+      expect(loadModelPickerView()).toBe("quick");
+    }
+  });
+
+  it("keeps a saved dial, and a saved Machine opens the dial", () => {
+    for (const value of ["dial", "machine"]) {
       vi.stubGlobal("localStorage", { getItem: () => value });
       expect(loadModelPickerView()).toBe("dial");
     }
