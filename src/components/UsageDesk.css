@@ -35,6 +35,8 @@
 [data-engine-row] .usage-email { white-space: normal; }
 /* A phone key row's second line stops before its ... button. */
 [data-key-menu] .usage-email { grid-column: 1; }
+/* A phone Gemini key row puts its controls on their own line, so the name reads in full. */
+[data-key-wrap] .usage-control { grid-column: 1 / -1; grid-row: 2; }
 .usage-name-button { display: inline-flex; justify-self: start; align-items: center; gap: 5px; max-width: 100%; border-radius: 3px; font-weight: 500; }
 .usage-name-button svg { flex: none; opacity: 0; color: var(--color-ink-secondary); }
 .usage-name-button:focus-visible svg { opacity: 1; }

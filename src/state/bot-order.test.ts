@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { descriptionSaveStatus } from "./description-save-status";
 import { StoreProvider, useStore, type Action, type AppState } from "./store";
 
 type LiveFrame = { kind: "hello"; resumed: false; cursor: string } | { kind: "bots.order"; botIds: string[] };
@@ -237,6 +238,21 @@ describe("group patches", () => {
       await settle();
       store.answerPatch(1, new Response(JSON.stringify({ error: "conflict" }), { status: 409 }));
       await vi.waitFor(() => expect(store.current().state.groups[0]?.name).toBe("first"));
+    } finally {
+      await store.unmount();
+    }
+  });
+it("shows instructions Saved when a later setting answers last", async () => {
+    const store = await mountGroupPatchStore();
+    try {
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { bulletin: "Cite sources." } });
+      await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { defaultResponder: { kind: "mentions" } } });
+      expect(descriptionSaveStatus("g1")).toBe("saving");
+      store.answerPatch(0, new Response(JSON.stringify({ group: { id: "g1", name: "before", bulletin: "Cite sources." } }), { status: 200 }));
+      await settle();
+      store.answerPatch(1, new Response(JSON.stringify({ group: { id: "g1", name: "before", bulletin: "Cite sources." } }), { status: 200 }));
+      await settle();
+      expect(descriptionSaveStatus("g1")).toEqual(expect.any(Number));
     } finally {
       await store.unmount();
     }

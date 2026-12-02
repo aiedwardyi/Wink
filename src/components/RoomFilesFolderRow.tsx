@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
 
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 
 type Folder = { path: string; error: string | null };
@@ -15,6 +17,7 @@ export function RoomFilesFolderRow() {
   const [folder, setFolder] = useState<Folder | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
+  const [stranding, setStranding] = useState(false);
   useEffect(() => {
     if (!visible) return;
     let alive = true;
@@ -41,11 +44,26 @@ export function RoomFilesFolderRow() {
           <div className="text-[14px] font-medium text-ink">{t("teamRoom.filesFolder")}</div>
           <div className="mt-1 break-all text-[12px] text-ink-secondary">{folder?.path ?? t("teamRoom.loadingFiles")}</div>
         </div>
-        <button type="button" disabled={busy || !folder} onClick={() => void change()} className={ROW_BUTTON}>
+        <button type="button" disabled={busy || !folder} onClick={() => (folder?.error ? setStranding(true) : void change())} className={ROW_BUTTON}>
           {t(busy ? "teamRoom.movingFiles" : "teamRoom.changeFolder")}
         </button>
       </div>
       {(problem || folder?.error) && <p role="alert" className="mt-2 text-[12px] text-danger">{t(problem ?? "teamRoom.folderError")}</p>}
+      <Presence open={stranding}>
+        {(closing) => (
+          <ConfirmDialog
+            closing={closing}
+            title={t("teamRoom.strandFilesTitle")}
+            body={t("teamRoom.strandFilesBody")}
+            confirmLabel={t("teamRoom.changeFolder")}
+            onCancel={() => setStranding(false)}
+            onConfirm={() => {
+              setStranding(false);
+              void change();
+            }}
+          />
+        )}
+      </Presence>
     </Card>
   );
 }

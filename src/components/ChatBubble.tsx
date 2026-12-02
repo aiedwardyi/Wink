@@ -8,6 +8,7 @@ import { LinkedText } from "./LinkedText";
 import { ReplyQuote } from "./ReplyQuote";
 import { AttachedImageGallery } from "./AttachmentPreview";
 import { FileAttachmentRows } from "./FileAttachmentRow";
+import { ComposerAttachments } from "./ComposerAttachments";
 import { ReactionBar, ReactionChips } from "./Reactions";
 import { messageMenuProps, type MessageMenuRequest, type MessageMenuTarget } from "./MessageMenu";
 import { cn } from "@/lib/cn";
@@ -17,7 +18,7 @@ import { ChatOptionChips } from "./ChatOptionChips";
 import { PeerMessageBody } from "./PeerMessage";
 import { FOLD_FADE, FoldClip, FoldToggle } from "./FoldClip";
 import { webhookMessageView } from "@/lib/webhook-message";
-import { editedMessageText, splitAttachedImages } from "@/lib/composer-attachments";
+import { editedMessageText, sentAttachments, splitAttachedImages } from "@/lib/composer-attachments";
 import { placeTooltip } from "@/lib/tooltip-position";
 import { PLAIN_TOOLTIP_CLASS } from "@/lib/tooltips";
 import { localeTag, useI18n } from "@/lib/i18n";
@@ -69,8 +70,9 @@ function BubbleEditor({
   onSubmit: (text: string) => void;
 }) {
   const { t } = useI18n();
-  const attached = useMemo(() => splitAttachedImages(initial), [initial]);
-  const [draft, setDraft] = useState(attached.display);
+  const [draft, setDraft] = useState(() => splitAttachedImages(initial).display);
+  const [files, setFiles] = useState(() => sentAttachments(initial));
+  const tags = files.flatMap((file) => file.tags);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -79,11 +81,22 @@ function BubbleEditor({
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
   const submit = () => {
-    const text = editedMessageText(initial, draft);
+    const text = editedMessageText(initial, draft, tags);
     if (text) onSubmit(text);
   };
   return (
     <div className="w-full max-w-[min(42rem,78%)] rounded-2xl border border-hairline/40 bg-bubble-user px-4 py-3">
+      {files.length > 0 && (
+        <ComposerAttachments
+          disabled
+          items={files.map((file) => file.attachment)}
+          onRemove={(id) => setFiles((current) => current.filter((file) => file.attachment.id !== id))}
+          onAdd={() => {}}
+          onDisplayInChatBox={() => {}}
+          notice={null}
+          onNotice={() => {}}
+        />
+      )}
       <textarea
         ref={ref}
         value={draft}
@@ -112,7 +125,7 @@ function BubbleEditor({
         </button>
         <button
           onClick={submit}
-          disabled={!draft.trim() && !attached.tags.length}
+          disabled={!draft.trim() && !tags.length}
           className="rounded-full bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink disabled:opacity-40"
         >
           {t("composer.send")}

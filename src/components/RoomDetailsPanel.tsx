@@ -5,7 +5,7 @@ import { LogOut, Pencil, X } from "lucide-react";
 import { request } from "@/lib/api-request";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
+import { noteJoinedRoom, useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { hapticTick } from "@/lib/phone-swipe";
 import { nextRename } from "@/lib/rename";
 import { BULLETIN_LIMIT, heldBulletin, holdBulletin, nextBulletin } from "@/lib/room-bulletin";
@@ -224,10 +224,27 @@ function JoinedRoom({ roomId, name, picture, retry, canLeave }: { roomId: string
 function LeaveRoom({ roomId, name }: { roomId: string; name: string }) {
   const { t } = useI18n();
   const [leaving, setLeaving] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const leave = async () => {
+    if (busy) return;
+    trackFeature("room.leave");
+    setBusy(true);
+    setFailed(false);
+    try {
+      const { room } = await request(`${joinedRoomBase(roomId)}/leave`, { method: "POST" });
+      noteJoinedRoom(room);
+      setLeaving(false);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <>
       <div className={DETAILS_BOX}>
-        <button type="button" onClick={() => setLeaving(true)} className={cn(DETAILS_ROW, "flex w-full items-center gap-2 text-left text-[14px] text-danger hover:bg-danger/5")}>
+        <button type="button" onClick={() => { setFailed(false); setLeaving(true); }} className={cn(DETAILS_ROW, "flex w-full items-center gap-2 text-left text-[14px] text-danger hover:bg-danger/5")}>
           <LogOut size={16} />
           {t("teamRoom.leave")}
         </button>
@@ -239,13 +256,12 @@ function LeaveRoom({ roomId, name }: { roomId: string; name: string }) {
             title={t("teamRoom.leaveTitle", { name })}
             body={t("teamRoom.leaveBody")}
             confirmLabel={t("teamRoom.leave")}
+            confirmDisabled={busy}
             onCancel={() => setLeaving(false)}
-            onConfirm={() => {
-              setLeaving(false);
-              trackFeature("room.leave");
-              void request(`${joinedRoomBase(roomId)}/leave`, { method: "POST" }).catch(() => {});
-            }}
-          />
+            onConfirm={() => void leave()}
+          >
+            {failed && <div role="alert" className="mt-2 text-[12.5px] text-danger">{t("errors.request")}</div>}
+          </ConfirmDialog>
         )}
       </Presence>
     </>

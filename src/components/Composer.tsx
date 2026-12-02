@@ -16,6 +16,7 @@ import {
   recoverFailedComposerSend,
   restoreComposerDraft,
   rememberFailedComposerSend,
+  setDraftAttachments,
   rememberQueuedDraft,
   returnSendsToComposer,
   setMentionPicks,
@@ -38,11 +39,13 @@ import {
   attachmentBasename,
   composeMessage,
   fileAttachment,
+  fitsOneSend,
   imageSupportForTargets,
   imageSupportNotice,
   intakeFiles,
   isImageFile,
   isLongPaste,
+  movePasteAnchors,
   pasteAttachment,
   rereadEmptyImages,
   roomCopyPath,
@@ -329,13 +332,22 @@ export function Composer({
     !group && bot ? `bot:${bot.id}` : undefined,
   );
   const failedSends = useFailedComposerSends(draftId);
+  const textRef = useRef(text);
+  textRef.current = text;
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
       if (group) keepMentionPicks(draftId, next, members ?? []);
+      const before = textRef.current;
+      textRef.current = next;
       setText(next);
+      // only a moved anchor rewrites the stored chips, never every keystroke
+      const moved = movePasteAnchors(attachmentsRef.current, before, next);
+      if (moved === attachmentsRef.current) return;
+      attachmentsRef.current = moved;
+      setAttachments(moved);
     },
-    [draftId, setText, group, members],
+    [draftId, setText, setAttachments, group, members],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -466,25 +478,34 @@ export function Composer({
   const displayPasteInChatBox = useCallback(
     /** Moves one pasted attachment into the editable draft and restores focus. */
     function displayPasteInChatBox(attachment: PasteAttachment) {
-      const nextText = appendPastedText(text, attachment.text);
+      const at = attachment.at !== undefined && attachment.at < text.length ? attachment.at : undefined;
+      const nextText = at === undefined ? appendPastedText(text, attachment.text) : `${text.slice(0, at)}${attachment.text}${text.slice(at)}`;
+      const caretAt = at === undefined ? nextText.length : at + attachment.text.length;
       const index = attachments.findIndex((a) => a.id === attachment.id);
       pasteUndo.current = {
         text,
         shown: nextText,
         restore: (prev) => [...prev.slice(0, index), attachment, ...prev.slice(index)],
       };
-      editText(nextText);
-      editAttachments((prev) => prev.filter((a) => a.id !== attachment.id));
-      setCaret(nextText.length);
+      markDraftEdited(draftId);
+      textRef.current = nextText;
+      setText(nextText);
+      // a paste anchored at the same spot but listed later stays after this one
+      setAttachments((prev) => prev.flatMap((a, i) => {
+        if (a.id === attachment.id) return [];
+        if (at === undefined || a.kind !== "paste" || a.at === undefined || a.at < at || (a.at === at && i < index)) return [a];
+        return [{ ...a, at: a.at + attachment.text.length }];
+      }));
+      setCaret(caretAt);
       setDismissedAt(null);
       requestAnimationFrame(() => {
         const input = inputRef.current;
         if (!input) return;
         input.focus();
-        input.setSelectionRange(nextText.length, nextText.length);
+        input.setSelectionRange(caretAt, caretAt);
       });
     },
-    [text, attachments, editText, editAttachments],
+    [text, attachments, draftId, setText, setAttachments],
   );
   const undoPasteDisplay = () => {
     const undo = pasteUndo.current;
@@ -741,6 +762,8 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const showRoomProblem = (problem: RoomProblem | null) =>
     setImageNotice(problem ? { threadId, text: t(problem.key, problem.vars) } : null);
+  // a picked file has no chip until its intake ends, so Send waits on the count
+  const [preparing, setPreparing] = useState(0);
   const pickFiles = async (picked: readonly File[], startedAt = performance.now()) => {
     if (!picked.length || room?.offline) return;
     if (room) {
@@ -750,17 +773,22 @@ export function Composer({
       if (!problem) editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
       return;
     }
-    const { attachments: added, uploads, notice } = await intakeFiles(picked, {
-      t,
-      allowImages: engineSupportsImages,
-      getPath: pathForFile,
-      shrunkPath: shrunkPicture,
-      roomCopy: group?.hosted ? roomCopyPath : undefined,
-    });
-    if (added.length) addAttachments(added, uploads, startedAt);
-    // Keep file-specific failures beside the attachments. A successful
-    // overlapping intake must not erase an earlier failure before it is read.
-    if (notice) showNotice(notice);
+    setPreparing((count) => count + 1);
+    try {
+      const { attachments: added, uploads, notice } = await intakeFiles(picked, {
+        t,
+        allowImages: engineSupportsImages,
+        getPath: pathForFile,
+        shrunkPath: shrunkPicture,
+        roomCopy: group?.hosted ? roomCopyPath : undefined,
+      });
+      if (added.length) addAttachments(added, uploads, startedAt);
+      // Keep file-specific failures beside the attachments. A successful
+      // overlapping intake must not erase an earlier failure before it is read.
+      if (notice) showNotice(notice);
+    } finally {
+      setPreparing((count) => count - 1);
+    }
   };
   const pasteImages = async (pasted: readonly File[]) => {
     const startedAt = performance.now();
@@ -773,11 +801,12 @@ export function Composer({
     : group
     ? groupComposerHint(group, members ?? [], t)
     : t("composer.placeholder", { name: bot?.name ?? "" });
+  const tooLongNotice = t("composer.tooLongToSend");
   const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
   const uploading = room
     ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
-    : attachments.some((attachment) => attachment.kind === "upload");
+    : preparing > 0 || attachments.some((attachment) => attachment.kind === "upload");
   // The text leaves the box at send like a bot chat; file chips stay as the upload's sign until the room accepts it.
   const sendRoom = async (target: ComposerRoom) => {
     const liveText = composerSendSourceText(inputRef.current?.value, text).trim();
@@ -866,6 +895,10 @@ export function Composer({
     }
     const t = composeMessage(liveText, attachments);
     if (!t) return;
+    if (!fitsOneSend(t)) {
+      showNotice(tooLongNotice);
+      return;
+    }
     hapticTick();
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
@@ -1329,7 +1362,7 @@ export function Composer({
           notice={attachmentNotice}
           onNotice={showNotice}
           localFile={room ? roomPicture : undefined}
-          onDropFiles={room ? (files) => void pickFiles(files) : undefined}
+          onDropFiles={(files) => void holdReload(pickFiles(files))}
           dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
           roomCopy={group?.hosted ? roomCopyPath : undefined}
           quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply} />}
@@ -1429,6 +1462,16 @@ export function Composer({
             const end = e.currentTarget.selectionEnd;
             const nextText = start === end ? text : `${text.slice(0, start)}${text.slice(end)}`;
             const added = pasteAttachment(pasted);
+            if (text.slice(end).trim()) added.at = start;
+            // too big to send inline or to keep in the saved draft, so it goes as a file
+            if (!fitsOneSend(composeMessage(nextText, [...attachmentsRef.current, added])) || !setDraftAttachments(composerDraftStore(), draftId, [...attachmentsRef.current, added])) {
+              if (start !== end) {
+                editText(nextText);
+                setCaret(start);
+              }
+              void holdReload(pickFiles([new File([pasted], "pasted.txt", { type: "text/plain" })]));
+              return;
+            }
             pasteUndo.current = { text, shown: nextText, restore: (prev) => prev.filter((a) => a.id !== added.id) };
             if (start !== end) {
               editText(nextText);

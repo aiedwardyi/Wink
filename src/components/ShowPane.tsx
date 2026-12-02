@@ -238,10 +238,18 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const [loads, setLoads] = useState(0);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [pageSrc, setPageSrc] = useState<string>();
   const [kit, setKit] = useState(false);
   const [text, setText] = useState<string>();
+  const actionRef = useRef(0);
   const skin = useSkin();
+
+  useEffect(() => {
+    actionRef.current += 1;
+    setActionError(null);
+    return () => { actionRef.current += 1; };
+  }, [src]);
 
   useEffect(() => {
     if (item.kind !== "text") return;
@@ -281,8 +289,16 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
 
   // Only a kit page differs from its file, so only it needs the fresh grant.
   const kitSrc = kit ? pageSrc : undefined;
-  const open = () => openOutside(src, item.src ? undefined : item.path, kitSrc);
-  const reload = () => { setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
+  const runAction = (run: (onError: (message: string) => void) => void) => {
+    const token = ++actionRef.current;
+    setActionError(null);
+    run((message) => {
+      if (actionRef.current === token) setActionError(message);
+    });
+  };
+  const open = () => runAction((onError) => openOutside(src, item.src ? undefined : item.path, kitSrc, onError));
+  const save = () => runAction((onError) => saveFile(src, name, item.src ? undefined : item.path, kitSrc, onError));
+  const reload = () => { actionRef.current += 1; setActionError(null); setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
 
   return (
     <div className="verify-watch-frame show-frame" data-kind={item.kind} data-maximized={maximized || undefined} data-kept={kept}>
@@ -290,9 +306,10 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         <Icon size={14} aria-hidden="true" className="show-frame-icon" />
         <span className="show-frame-name" title={item.path}>{name}</span>
         {item.kind === "page" && <button type="button" className="verify-watch-icon" onClick={reload} aria-label={t("show.reload")} title={t("show.reload")}><RefreshCw size={14} /></button>}
-        <button type="button" className="verify-watch-icon" onClick={() => saveFile(src, name, item.src ? undefined : item.path, kitSrc)} aria-label={t("show.save")} title={t("show.save")}><Download size={14} /></button>
+        <button type="button" className="verify-watch-icon" onClick={save} aria-label={t("show.save")} title={t("show.save")}><Download size={14} /></button>
         <button type="button" className="verify-watch-icon" onClick={open} aria-label={t("show.open")} title={t("show.open")}><ExternalLink size={14} /></button>
       </div>
+      {actionError && <p role="alert" data-show-action-error className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">{actionError}</p>}
       <div className="show-stage" data-ready={ready || undefined}>
         {failed
           ? <div className="verify-watch-banner" role="status">{t("show.failed")} <button type="button" data-show-fallback className="ml-1 underline" onClick={open}>{t("show.open")}</button></div>

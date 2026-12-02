@@ -6,11 +6,15 @@ import { api } from "@/state/store";
 import { trackFeature } from "@/lib/usage-stats";
 
 interface Pairing {
+  id: string;
   url: string;
   code: string;
   expiresAt: number;
-  /** Phones paired before this code, so a new one can be noticed. */
-  known: string[];
+}
+
+interface DevicesBody {
+  phones: { id: string; name: string }[];
+  paired?: { id: string; phone: { id: string; name: string } } | null;
 }
 
 const PAIRING_POLL_MS = 2_000;
@@ -31,24 +35,25 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   const [error, setError] = useState(false);
   const qrRef = useRef<HTMLDivElement>(null);
   const live = useRef(true);
-  const loadPhones = useCallback(() => request("/api/phone/devices").then((body: { phones: { id: string; name: string }[] }) => body.phones), [request]);
+  const knownRef = useRef<Set<string>>(new Set());
+  const loadDevices = useCallback((): Promise<DevicesBody> => request("/api/phone/devices"), [request]);
 
   const make = useCallback(async () => {
     setBusy(true);
     setError(false);
     try {
-      const known = (await loadPhones()).map((phone) => phone.id);
-      const body: Omit<Pairing, "known"> = await request("/api/phone/pairing", { method: "POST" });
+      knownRef.current = new Set((await loadDevices()).phones.map((phone) => phone.id));
+      const body: Pairing = await request("/api/phone/pairing", { method: "POST" });
       if (!live.current) return;
       setPaired(null);
       setNow(Date.now());
-      setPairing({ ...body, known });
+      setPairing(body);
     } catch {
       if (live.current) setError(true);
     } finally {
       if (live.current) setBusy(false);
     }
-  }, [loadPhones, request]);
+  }, [loadDevices, request]);
 
   useEffect(() => {
     live.current = true;
@@ -58,19 +63,24 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
     };
   }, [make]);
 
-  // While a code is up: tick its countdown and notice the phone that used it.
+  // While a code is up: tick its countdown and notice the phone that used this code.
   useEffect(() => {
     if (!pairing) return;
     const tick = window.setInterval(() => setNow(Date.now()), 1_000);
     const poll = window.setInterval(() => {
-      void loadPhones()
-        .then((list) => {
-          const added = list.find((phone) => !pairing.known.includes(phone.id));
-          if (!added || !live.current) return;
-          setPairing(null);
-          trackFeature("phone.pair");
-          setPaired(added.name);
-          onPaired();
+      void loadDevices()
+        .then(({ phones, paired: receipt }) => {
+          if (!live.current) return;
+          const added = phones.some((phone) => !knownRef.current.has(phone.id));
+          if (added) knownRef.current = new Set(phones.map((phone) => phone.id));
+          if (receipt && receipt.id === pairing.id) {
+            setPairing(null);
+            trackFeature("phone.pair");
+            setPaired(receipt.phone.name);
+            onPaired();
+          } else if (added) {
+            onPaired();
+          }
         })
         .catch(() => {});
     }, PAIRING_POLL_MS);
@@ -78,7 +88,7 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
       window.clearInterval(tick);
       window.clearInterval(poll);
     };
-  }, [pairing, loadPhones, onPaired]);
+  }, [pairing, loadDevices, onPaired]);
 
   useEffect(() => {
     if (pairing) qrRef.current?.scrollIntoView({ block: "nearest" });
