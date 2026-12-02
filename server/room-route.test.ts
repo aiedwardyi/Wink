@@ -1,0 +1,130 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import ts from "typescript";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { composeMessage, fileAttachment } from "../src/lib/composer-attachments.ts";
+import { ATTACHMENTS_DIR } from "./attachments.ts";
+import { DATA_DIR } from "./config.ts";
+import type { ProviderInstance } from "./contracts.ts";
+import { groupResponders } from "./group-responders.ts";
+import { createGroupRoutes } from "./group-routes.ts";
+import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./rooms/asks.ts";
+import { addPerson, closeRoomsDb, createRoom } from "./rooms/db.ts";
+import { peopleOnlyRoom } from "./rooms/people-only.ts";
+import { hostSend } from "./rooms/send.ts";
+import { SendSequencer } from "./send-idempotency.ts";
+import { mentionedBots, roomResponders, Store, type BotRecord } from "./store.ts";
+import { removeTestData } from "./testing/test-home.ts";
+
+const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
+
+function load(name: string, deps: Record<string, unknown>) {
+  const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name);
+  const code = ts.transpileModule(node!.getText(index), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  return new Function(...Object.keys(deps), `${code}\nreturn ${name};`)(...Object.values(deps));
+}
+
+let store: Store;
+let group: HostedGroup;
+let lead: BotRecord;
+let sends = 0;
+
+beforeEach(() => {
+  closeRoomsDb();
+  closeAsksDb();
+  removeTestData(DATA_DIR);
+  store = new Store(() => ({ instanceId: "fake", model: "m" }));
+  lead = store.patchBot(store.createBot().id, { name: "Lead" })!;
+  const helper = store.patchBot(store.createBot().id, { name: "Helper" })!;
+  group = store.createGroup("Team", [lead.id, helper.id], false, undefined, undefined, { roomId: createRoom("Team").id }) as HostedGroup;
+  store.patchGroup(group.id, { defaultResponder: { kind: "member", botId: lead.id } });
+  addPerson(group.hosted.roomId, "민지", ["Lead", "Helper"]);
+  configureRoomAsks({ store, hostName: () => "Edward", instance: () => null, dispatch: vi.fn(), stopTurn: vi.fn(async () => {}), endSession: vi.fn(async () => {}) });
+});
+afterEach(() => {
+  configureRoomAsks(null);
+  closeAsksDb();
+  closeRoomsDb();
+});
+
+/** The host's Send through the room route, with a recording adapter on the lead. */
+function room(busy: boolean) {
+  if (busy) {
+    store.patchBot(lead.id, { busy: true });
+    store.patchGroup(group.id, { busyBotId: lead.id });
+  }
+  const steer = vi.fn(async () => true);
+  const groupQueues = new Map<string, Promise<void>>();
+  const runGroupMemberTurn = vi.fn(async (_group: string, _thread: string, _botId: string) => true);
+  const startGroupTurn = vi.fn(load("startGroupTurn", {
+    store,
+    hostSend,
+    peopleOnlyRoom,
+    roomSetupPending: () => false,
+    rootForStart: () => null,
+    noteTalked: vi.fn(),
+    mentionedBots,
+    roomResponders,
+    groupResponders,
+    resumePaneWakes: vi.fn(),
+    taskPacketForWrite: () => null,
+    seedTaskResumePacket: () => ({ instructionId: "i1" }),
+    persistTaskPacket: vi.fn(),
+    beginGroupTurnOperation: () => ({ cancelled: false, instructionId: "i1" }),
+    finishGroupTurnOperation: vi.fn(),
+    groupQueues,
+    runGroupMemberTurn,
+    roomTurnStillAssigned: () => true,
+  }));
+  const routes = createGroupRoutes({
+    store,
+    instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer } }) as unknown as ProviderInstance,
+    sendSequencer: new SendSequencer(),
+    resolveReplyTarget: () => undefined,
+    startGroupTurn,
+    groupIsWorking: () => busy,
+    broadcast: vi.fn(),
+    userName: () => "Edward",
+  } as unknown as Parameters<typeof createGroupRoutes>[0]);
+  const send = async (text: string) => {
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    await routes.postMessage(Readable.from([JSON.stringify({ text, sendId: `send-${String(++sends).padStart(16, "0")}` })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
+    await groupQueues.get(group.id);
+    expect(res.writeHead.mock.calls[0]?.[0]).toBe(202);
+    return {
+      woke: runGroupMemberTurn.mock.calls.map((call) => call[2]),
+      steered: store.messagesFor(group.threadId).filter((message) => message.steered),
+    };
+  };
+  return { send, steer, startGroupTurn };
+}
+
+describe("a host's line in a shared group with a person", () => {
+  it("wakes the lead for a file whose name tags the person, and the file goes with the line", async () => {
+    mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+    const path = join(ATTACHMENTS_DIR, "minutes.pdf");
+    writeFileSync(path, "%PDF-1.4\n");
+    const text = composeMessage("Summarize this PDF.", [fileAttachment("Minutes with @민지.pdf", path, 9, "application/pdf")]);
+    const { send, startGroupTurn } = room(false);
+    expect((await send(text)).woke).toEqual([lead.id]);
+    expect(startGroupTurn.mock.calls[0]?.[1]).toBe(text);
+    expect(startGroupTurn.mock.calls[0]?.[6]).toHaveLength(1);
+  });
+
+  it("wakes no bot for a line to the person, idle or busy, and steers nothing", async () => {
+    const idle = room(false);
+    expect(await idle.send("@민지 다음 회의는 몇 시예요?")).toEqual({ woke: [], steered: [] });
+    const busy = room(true);
+    expect(await busy.send("@민지 다음 회의는 몇 시예요?")).toEqual({ woke: [], steered: [] });
+    expect(busy.steer).not.toHaveBeenCalled();
+  });
+
+  it("still steers a plain line into the busy lead", async () => {
+    const { send, steer } = room(true);
+    expect((await send("also the tests")).steered).toHaveLength(1);
+    expect(steer).toHaveBeenCalledTimes(1);
+  });
+});

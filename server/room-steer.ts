@@ -2,11 +2,12 @@
 import { scanQuestion } from "../shared/open-question.ts";
 import { closedAskNotes } from "./ask-user.ts";
 import type { ProviderInstance } from "./contracts.ts";
+import { groupResponders } from "./group-responders.ts";
 import { promptWithReply } from "./replies.ts";
 import type { HostedGroup } from "./rooms/asks.ts";
 import { hostSend } from "./rooms/send.ts";
 import { steersSend } from "./send-deliver.ts";
-import { roomResponders, type BotRecord, type GroupRecord, type Message, type Store } from "./store.ts";
+import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 
 export type RoomSteerDeps = {
   store: Pick<Store, "bot" | "group" | "appendMessage" | "patchMessage" | "activePath">;
@@ -37,7 +38,7 @@ export async function steerRoomSend(
   // a typed line answers the open question, so its asker takes it; a mention still wins
   const askerId = scanQuestion(path)?.from?.botId;
   const asker = members.find((member) => !member.hidden && member.id === askerId) ?? busy;
-  const [only, ...others] = roomResponders(text, members, { kind: "member", botId: asker.id }, replyTo, mentionIds);
+  const [only, ...others] = groupResponders(group, text, members, { kind: "member", botId: asker.id }, replyTo, mentionIds);
   if (only?.id !== busy.id || others.length) return null;
   const adapter = instanceForBot?.(busy, threadId)?.adapter;
   if (!steersSend(adapter, busy.busy, false)) return null;

@@ -778,14 +778,15 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   others: readonly string[] = [],
 ): T[] {
   const available = members.filter((member) => !member.hidden);
-  if (/(?:^|\s)@everyone\b/i.test(text)) return available;
-  const mentioned = mentionedBots(text, available, picked);
+  // only the typed words address anyone: not a pasted block or an attachment's name
+  const typed = text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
+  if (/(?:^|\s)@everyone\b/i.test(typed)) return available;
+  const mentioned = mentionedBots(typed, available, picked);
   if (mentioned.length) return mentioned;
   const replied = members.find((member) => member.id === replyTo?.from?.botId);
   if (replied) return replied.hidden ? [] : [replied];
   if (replyTo?.author?.owner) return [];
   // a line to a person or a teammate's bot is not for this PC's bots
-  const typed = text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)/gi, "");
   if (mentionedBots(typed, others.map((name) => ({ name }))).length) return [];
   if (defaultResponder.kind === "everyone") return available;
   if (defaultResponder.kind === "member") {
