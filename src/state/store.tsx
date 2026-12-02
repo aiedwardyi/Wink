@@ -96,7 +96,7 @@ import {
   type TurnStreamState,
 } from "@/lib/turn-stage";
 import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
-import type { OptionCardData, Message, Group, Bot, InstanceInfo, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
+import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
 export type { RoutineRunCardData } from "../../shared/routine-run";
@@ -1247,7 +1247,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const groupPatchSettledGeneration = useRef(new Map<string, number>());
   const groupPatchFallback = useRef(new Map<string, Group>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
-  const modelPickGeneration = useRef(new Map<string, number>());
+  // per bot: the newest pick, picks still saving, the newest pick that failed and the newest selection the server took
+  const modelPicks = useRef(new Map<string, { latest: number; saving: number; failed?: number; taken?: { generation: number; selection: ModelSelection } }>());
   const refreshGeneration = useRef(0);
   const instancesVersion = useRef(0);
   const taskSwitchGeneration = useRef(0);
@@ -2080,19 +2081,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "setModel": {
           const saved = stateRef.current.bots.find((bot) => bot.id === action.botId);
-          const generation = (modelPickGeneration.current.get(action.botId) ?? 0) + 1;
-          modelPickGeneration.current.set(action.botId, generation);
+          const picks = modelPicks.current.get(action.botId) ?? { latest: 0, saving: 0 };
+          modelPicks.current.set(action.botId, picks);
+          const generation = ++picks.latest;
+          // the chip already shows earlier picks still saving, so it is the rollback only while none is out
+          if (saved && !picks.saving) picks.taken = { generation: generation - 1, selection: saved.pendingModelSelection ?? saved.modelSelection };
+          picks.saving++;
+          const showTaken = () => {
+            if (picks.taken) rawDispatch({ type: "setModel", botId: action.botId, selection: picks.taken.selection });
+          };
           api(`/api/bots/${action.botId}`, {
             method: "PATCH",
             body: JSON.stringify({ modelSelection: action.selection, ...(action.holdForSwitch ? { holdForSwitch: true } : {}) }),
-          }).then((body) => action.onApplied?.(body.bot)).catch((error) => {
+          }).then((body) => {
+            if (body?.bot && generation > (picks.taken?.generation ?? 0)) {
+              picks.taken = { generation, selection: body.bot.pendingModelSelection ?? body.bot.modelSelection };
+              // the newest pick already failed back, so this one is what the server holds
+              if (picks.failed === picks.latest) showTaken();
+            }
+            action.onApplied?.(body.bot);
+          }).catch((error) => {
             // a newer pick owns the chip now
-            if (saved && modelPickGeneration.current.get(action.botId) === generation) {
-              rawDispatch({ type: "setModel", botId: action.botId, selection: saved.pendingModelSelection ?? saved.modelSelection });
+            if (picks.latest === generation) {
+              picks.failed = generation;
+              showTaken();
             }
             if (action.onFailure) action.onFailure();
             else showError(error);
-          });
+          }).finally(() => { picks.saving--; });
           break;
         }
         case "interrupt": {
