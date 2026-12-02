@@ -499,7 +499,9 @@ import { createRevertIndex } from "./revert-index.ts";
 import { CREDENTIAL_PROMPT } from "./wink-guide.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import "./package-export.ts";
-import { localVmTurnPlan, shouldMountLocalComputer } from "./local-routing.ts";
+import { localVmTurnPlan, shouldMountLocalComputer, shouldMountWindowsHost } from "./local-routing.ts";
+import { createAppGate } from "./computer-apps.ts";
+import { createWindowsHost, windowsComputerMcp, type CuaHostMessage } from "./windows-computer.ts";
 import { webManifestForUserAgent } from "./web-manifest.ts";
 import { createTeamRoutes } from "./team-routes.ts";
 import { createGroupRoutes, roomSetupPending } from "./group-routes.ts";
@@ -590,9 +592,10 @@ const availableSkills = () => mergeSkills(bundledSkills, loadUserSkills(join(DAT
 // restarting the embedded server. Plain Node/dev launches have no parentPort.
 type UtilityParentPort = {
   on(event: "message", listener: (event: { data?: unknown }) => void): void;
-  postMessage(message: { type: string; token: string } | PhoneKeepAwakeMessage): void;
+  postMessage(message: { type: string; token: string } | PhoneKeepAwakeMessage | CuaHostMessage): void;
 };
 const utilityParentPort = (process as NodeJS.Process & { parentPort?: UtilityParentPort }).parentPort;
+const windowsHost = createWindowsHost(utilityParentPort);
 // Packaged: pending until the desktop push. Standalone and dev start signed out; dev desktop pushes again when the server restarts.
 const googleAccount = new GoogleAccount(googleEnv.client, null, { awaitSession: Boolean(utilityParentPort) });
 let hostShutdown = () => {};
@@ -603,6 +606,7 @@ utilityParentPort?.on("message", (event) => {
     hostShutdown();
     return;
   }
+  if (windowsHost.handleMessage(message)) return;
   const updateState = updateStateFromMessage(message);
   if (updateState) {
     broadcast({ kind: "update.state", state: updateState });
@@ -811,6 +815,25 @@ function controlIntegration(botId: string) {
     url: `http://127.0.0.1:${PORT}/api/internal/computer-control?botId=${encodeURIComponent(botId)}`,
     token: COMMS_TOKEN,
   };
+}
+
+// Threads whose turn mounted Windows host control, so their Stop also ends the daemon.
+const windowsHostThreads = new Set<string>();
+const computerApps = createAppGate({
+  remembered: (botId) => store.bot(botId)?.computerApps ?? [],
+  remember: (botId, app) => {
+    const bot = store.bot(botId);
+    if (bot) store.patchBot(botId, { computerApps: [...new Set([...(bot.computerApps ?? []), app])] });
+  },
+  asked: (ask) => broadcast({ kind: "computer.app-ask", ask }),
+});
+function windowsComputer(botId: string, threadId: string) {
+  return windowsComputerMcp({ url: `http://127.0.0.1:${PORT}`, token: COMMS_TOKEN, botId, threadId });
+}
+function stopWindowsComputer(threadId: string): void {
+  if (!windowsHostThreads.delete(threadId)) return;
+  computerApps.endTurn(threadId);
+  windowsHost.stop();
 }
 
 /** target thread → the thread that asked for this peer turn. A card raised
@@ -3016,6 +3039,7 @@ async function answerRequest(
  * be answered. Routine proposals are harness-owned and durable, so they stay
  * actionable even after the proposing turn has stopped. */
 function closeOpenApprovals(threadId: string): void {
+  stopWindowsComputer(threadId);
   // Peer approvals also hold an in-memory promise. Resolve those first; merely
   // patching their cards would leave the delegation queue waiting 15 minutes.
   cancelPeerApprovalsForThread(threadId);
@@ -4067,6 +4091,7 @@ bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed") {
     settlePendingToolMessages(event.threadId, event.turnId);
     releaseLocalVmThread(event.threadId);
+    if (windowsHostThreads.delete(event.threadId)) computerApps.endTurn(event.threadId);
   }
   // a stopped, disowned or settled turn's late output is nobody's reply
   if (
@@ -5503,6 +5528,9 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
     const cua = readCuaConnection();
     if (cua) integrations.localComputer = cua;
   }
+  if (bot.computer === undefined && shouldMountWindowsHost({ requested: undefined, hostPlatform: process.platform, providerSupportsLocal: instance.adapter.capabilities.localComputerMcp === true })) {
+    integrations.localComputer = windowsComputer(bot.id, bot.threadId);
+  }
   const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, false, false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;
   if (agents) integrations.agents = agents;
   const cwd = task.cwd !== undefined
@@ -6308,6 +6336,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           );
           computerKind = "vm";
         }
+      } else if (wants === "local" && shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer })) {
+        integrations.localComputer = windowsComputer(bot.id, threadId);
+        windowsHostThreads.add(threadId);
+        computerKind = "local";
       } else if (wants === "local") {
         if (!shouldMountLocalComputer({
           requested: "local",
@@ -6413,6 +6445,15 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           integrations.localComputer = cua;
           computerKind = "local";
         }
+      }
+      if (
+        !integrations.computer &&
+        !integrations.localComputer &&
+        shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer })
+      ) {
+        integrations.localComputer = windowsComputer(bot.id, threadId);
+        windowsHostThreads.add(threadId);
+        computerKind = "local";
       }
       if (
         wants === undefined &&
@@ -9024,6 +9065,22 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === "/api/internal/connectors/mcp") {
         return await internalRoutes.connectorMcp(req, res);
       }
+      // ── Windows host control: the guard proxy's per-app ask and lazy daemon start ──
+      if (method === "POST" && path === "/api/internal/computer-app") {
+        if (!bootToken(req.headers.authorization)) return json(res, 401, { error: "unauthorized" });
+        const body = await readBody(req);
+        const fields = [body.botId, body.threadId, body.app, body.label];
+        if (!fields.every((value) => typeof value === "string" && value) || !store.bot(body.botId)) return json(res, 400, { error: "botId, threadId, app and label are required" });
+        return json(res, 200, { allowed: await computerApps.ask({ botId: body.botId, threadId: body.threadId, app: body.app, label: body.label }) });
+      }
+      if (method === "POST" && path === "/api/internal/computer-host") {
+        if (!bootToken(req.headers.authorization)) return json(res, 401, { error: "unauthorized" });
+        try {
+          return json(res, 200, await windowsHost.ensure());
+        } catch (error) {
+          return json(res, 503, { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
       // ── computer control: proxies read the hold, bots plead for help ──
       if (path === "/api/internal/computer-control") {
         return await internalRoutes.computerControlRoute(req, res, url, method);
@@ -9032,6 +9089,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return await internalRoutes.connectorRequest(req, res);
       }
       return json(res, 404, { error: "unknown internal endpoint" });
+    }
+
+    if (path === "/api/computer-apps" && method === "GET") return json(res, 200, { asks: computerApps.pending() });
+    if (path === "/api/computer-apps/answer" && method === "POST") {
+      const body = await readBody(req);
+      if (!["allow", "once", "deny"].includes(body.decision)) return json(res, 400, { error: "decision must be allow, once or deny" });
+      return json(res, computerApps.answer(String(body.id ?? ""), body.decision) ? 200 : 404, {});
     }
 
     // ── routines calendar ────────────────────────────────────────────────

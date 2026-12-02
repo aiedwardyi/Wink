@@ -22,6 +22,8 @@ import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { createWindowsCuaHost } from "./cua-windows.mjs";
+
 const require = createRequire(import.meta.url);
 const { createCuaConnectionStore } = require("./cua-connection.cjs");
 const {
@@ -46,6 +48,7 @@ const CUA_ENV = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0" };
 process.env.CUA_DRIVER_RS_TELEMETRY_ENABLED ??= "0";
 
 let embeddedHost = null; // EmbeddedCuaDriverHost | null
+let windowsHost = null;
 let linuxRuntime = null;
 let linuxBundleStage = null;
 let stateListener = () => {};
@@ -113,7 +116,7 @@ function persistAndNotify(next) {
 export function resolveDriverBinary() {
   if (process.env.CUA_DRIVER_PATH) return process.env.CUA_DRIVER_PATH;
   if (app.isPackaged) {
-    const bundled = path.join(process.resourcesPath, "cua-driver");
+    const bundled = path.join(process.resourcesPath, process.platform === "win32" ? "cua-driver.exe" : "cua-driver");
     if (fs.existsSync(bundled)) return bundled;
   }
   if (fs.existsSync(INSTALLED_DRIVER)) return INSTALLED_DRIVER;
@@ -135,6 +138,7 @@ function socketAlive(sockPath) {
 }
 
 async function loadEmbeddedSdk() {
+  if (!app.isPackaged && process.platform === "win32") return import("@trycua/cua-driver/embedded");
   if (!app.isPackaged) {
     const [embedded, permissions] = await Promise.all([
       import("@trycua/cua-driver/embedded"),
@@ -146,7 +150,7 @@ async function loadEmbeddedSdk() {
     process.resourcesPath,
     "cua-sdk",
     "native",
-    "libcua_driver_sdk.dylib",
+    process.platform === "win32" ? "cua_driver_sdk.dll" : "libcua_driver_sdk.dylib",
   );
   return import(pathToFileURL(path.join(process.resourcesPath, "cua-sdk", "cua-sdk.mjs")).href);
 }
@@ -273,7 +277,45 @@ export function cuaPermissionsStatus() {
   }
 }
 
+function ensureWindowsHost() {
+  const binary = resolveDriverBinary();
+  if (!binary) throw new Error("cua-driver binary not found");
+  windowsHost ??= createWindowsCuaHost({ loadSdk: loadEmbeddedSdk, binary, userData: app.getPath("userData") });
+  return windowsHost;
+}
+
+// Windows starts the daemon only when the harness asks on a bot's first
+// computer call, and stops it on the turn's Stop.
+export function attachCuaServer(child) {
+  if (process.platform !== "win32") return;
+  child.on("message", async (message) => {
+    if (typeof message?.id !== "string") return;
+    let connection;
+    if (message.type === "wink:cua-start") {
+      try {
+        connection = await ensureWindowsHost().ensure();
+      } catch (error) {
+        connection = { mode: "unavailable", reason: error instanceof Error ? error.message : String(error) };
+      }
+    } else if (message.type === "wink:cua-stop") {
+      await windowsHost?.stop().catch((error) => console.error("[cua] Windows stop failed:", error));
+      connection = { mode: "unavailable", reason: "stopped" };
+    } else {
+      return;
+    }
+    try {
+      child.postMessage({ type: "wink:cua-state", id: message.id, connection });
+    } catch {
+      // the harness exited while the daemon started
+    }
+  });
+}
+
 export async function stopCua() {
+  if (windowsHost) {
+    await windowsHost.stop().catch(() => {});
+    return;
+  }
   if (linuxRuntime) {
     await linuxRuntime.shutdown();
     if (linuxBundleStage) {

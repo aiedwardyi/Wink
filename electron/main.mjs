@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { localMediaFile, registerMediaImageIpc } from "./media-file.mjs";
-import { startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
+import { attachCuaServer, startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
 import { assemblyAICredential, mintAssemblyAIStreamingToken } from "./assemblyai.mjs";
 import { finishSpeech, startSpeech, stopSpeech } from "./speech.mjs";
 import { openBlankTerminal } from "./terminal-launch.mjs";
@@ -998,6 +998,7 @@ async function startServerOn(port) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   keepAwake.setPhoneServer(proc);
+  attachCuaServer(proc);
   const tokenReady = waitForAppToken(proc, SERVER_BOOT_TIMEOUT_MS);
   proc.stdout?.on("data", (d) => slog(`[out] ${String(d).trimEnd()}`));
   proc.stderr?.on("data", (d) => slog(`[err] ${String(d).trimEnd()}`));

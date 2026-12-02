@@ -41,6 +41,7 @@ export const SPAWNED_PROXIES = {
   agents: resolveProxy("drivers/agents-proxy"),
   dweb: resolveProxy("drivers/dweb-proxy"),
   connectors: resolveProxy("connector-proxy"),
+  cuaGuard: resolveProxy("cua-guard-proxy"),
   phone: resolveProxy("drivers/phone-proxy"),
   terminal: resolveProxy("drivers/terminal-proxy"),
   antigravityAuth: resolveProxy("drivers/antigravity-auth-cli"),

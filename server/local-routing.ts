@@ -14,6 +14,20 @@ export function shouldMountLocalComputer({
   return requested === undefined && hostPlatform === "darwin";
 }
 
+/** Windows host control mounts the guarded proxy for Auto and explicit
+ * Local; the per-app ask, not a bot setting, is the gate. */
+export function shouldMountWindowsHost({
+  requested,
+  hostPlatform = process.platform,
+  providerSupportsLocal,
+}: {
+  requested: "cloud" | "vm" | "local" | "off" | undefined;
+  hostPlatform?: NodeJS.Platform;
+  providerSupportsLocal: boolean;
+}): boolean {
+  return providerSupportsLocal && hostPlatform === "win32" && (requested === undefined || requested === "local");
+}
+
 /** Packaged Electron sets `OMB_PACKAGED=1` on the forked harness. */
 export function packagedOrbitServer(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.OMB_PACKAGED === "1";
