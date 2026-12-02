@@ -38,7 +38,7 @@ import { WEB_PUSH_SUBS_FILE, addPushSubscription, loadPushSubscriptions } from "
 
 const COMMS = "c".repeat(48);
 const BOT_BEARER = "Bearer bot-caller";
-const pairingSchema = z.object({ url: z.string(), code: z.string() });
+const pairingSchema = z.object({ id: z.string(), url: z.string(), code: z.string() });
 const phonesSchema = z.object({ phones: z.array(z.object({ id: z.string(), name: z.string() })) });
 const REMOTE_KEY = "a".repeat(64);
 const CLIP = Buffer.from("linked-clip-bytes");
@@ -711,6 +711,20 @@ describe("phone pairing through the relay", () => {
     const res = await redeem(w, code);
     expect(res.status).toBe(200);
     expect(res.headers["set-cookie"]?.[0]).toMatch(/^__Host-wink_phone=wkd_/);
+  });
+
+  it("refuses a code once the PC confirms its cancel, and keeps a newer code open", async () => {
+    const w = await world();
+    const stale = await mint(w);
+    const { code: open } = await mint(w);
+    expect((await w.local("/api/phone/pairing", { method: "DELETE", body: { id: stale.id } })).status).toBe(200);
+    expect((await redeem(w, open)).status).toBe(200);
+    const cancelled = await mint(w);
+    expect((await w.local("/api/phone/pairing", { method: "DELETE" })).status).toBe(400);
+    expect((await w.local("/api/phone/pairing", { method: "DELETE", body: { id: cancelled.id } })).status).toBe(200);
+    const res = await redeem(w, cancelled.code);
+    expect(res.status).toBe(409);
+    expect(JSON.parse(res.body)).toEqual({ error: "no-pairing" });
   });
 
   it("refuses an expired QR at exactly two minutes", async () => {

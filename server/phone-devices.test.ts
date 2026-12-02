@@ -63,6 +63,17 @@ describe("phone devices", () => {
     expect(result.ok).toBe(true);
   });
 
+  it("cancels only the named window", () => {
+    const { phones } = registry();
+    const stale = phones.openPairing();
+    const open = phones.openPairing();
+    phones.closePairing(stale.id);
+    expect(phones.redeem(open.code, "iPhone", undefined).ok).toBe(true);
+    const next = phones.openPairing();
+    phones.closePairing(next.id);
+    expect(phones.redeem(next.code, "x", undefined)).toEqual({ ok: false, error: "no-pairing" });
+  });
+
   it("expires the window at exactly 120 seconds", () => {
     const { phones, clock } = registry();
     const window = phones.openPairing();

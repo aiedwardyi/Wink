@@ -73,6 +73,7 @@ const GOOGLE_STATUS = {
 const DEVICE_ROUTE = /^\/api\/phone\/devices\/([\w-]{1,64})$/;
 const MANAGEMENT_ROUTES = new Set(["/api/phone-relay", "/api/phone-relay/status", "/api/phone-relay/enroll", "/api/phone-relay/setup", "/api/phone-relay/google-enroll", "/api/phone-relay/code", "/api/phone/pairing", "/api/phone/devices"]);
 
+const cancelPairingSchema = z.object({ id: z.string().max(200) });
 const pairBodySchema = z.object({
   credential: z.string(),
   name: z.string().max(200).optional(),
@@ -747,7 +748,9 @@ export class PhoneAccess {
     }
     if (path === "/api/phone/pairing") {
       if (method === "DELETE") {
-        this.registry?.closePairing();
+        const body = await readBody(req, cancelPairingSchema);
+        if (!body) return reply(400, { error: "id must be a string" });
+        this.registry?.closePairing(body.id);
         return reply(200, { ok: true });
       }
       if (method !== "POST") return reply(405, { error: "method not allowed" });

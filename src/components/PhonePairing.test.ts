@@ -38,11 +38,11 @@ const button = (host: Element, name: string) => [...host.querySelectorAll("butto
 describe("PhonePairing", () => {
   it("opens on a QR and a 6 digit code, and cancels it", async () => {
     const url = `https://${HOST}/pair#k=wkp_${"x".repeat(43)}`;
-    const cancel = vi.fn(() => ({ ok: true }));
+    const cancel = vi.fn((_init?: RequestInit) => ({ ok: true }));
     const onClose = vi.fn();
     serve({
       "GET /api/phone/devices": () => ({ phones: [] }),
-      "POST /api/phone/pairing": () => ({ url, code: "123456", expiresAt: Date.now() + 120_000 }),
+      "POST /api/phone/pairing": () => ({ id: "pair-1", url, code: "123456", expiresAt: Date.now() + 120_000 }),
       "DELETE /api/phone/pairing": cancel,
     });
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
@@ -60,8 +60,35 @@ describe("PhonePairing", () => {
     expect(button(host, "Copied")).toBeDefined();
     vi.unstubAllGlobals();
     await act(async () => click(button(host, "Cancel")));
-    expect(cancel).toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(cancel.mock.calls[0]![0]?.body))).toEqual({ id: "pair-1" });
     expect(onClose).toHaveBeenCalled();
+    await act(async () => root.unmount());
+  });
+
+  it("stays open with an error until the PC confirms the cancel", async () => {
+    let reachable = false;
+    const cancel = vi.fn(() => {
+      if (!reachable) throw new Error("offline");
+      return { ok: true };
+    });
+    const onClose = vi.fn();
+    serve({
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "POST /api/phone/pairing": () => ({ id: "pair-1", url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + 120_000 }),
+      "DELETE /api/phone/pairing": cancel,
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView(vi.fn(), onClose);
+    await act(async () => click(button(host, "Cancel")));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Could not cancel the code on this PC. Try again.");
+    expect(host.querySelector("[data-pairing-code]")?.textContent).toBe("123456");
+    reachable = true;
+    await act(async () => click(button(host, "Cancel")));
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
   });
 
@@ -81,6 +108,21 @@ describe("PhonePairing", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(host.textContent).toContain("iPhone is paired.");
     expect(onPaired).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+  });
+
+  it("never calls a phone removed before the next poll paired", async () => {
+    vi.useFakeTimers();
+    let paired: { id: string; phone: { id: string; name: string } } | null = null;
+    serve({
+      "GET /api/phone/devices": () => ({ phones: [{ id: "p1", name: "Pixel" }], paired }),
+      "POST /api/phone/pairing": () => ({ id: "pair-1", url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + 120_000 }),
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView();
+    paired = { id: "pair-1", phone: { id: "p2", name: "iPhone" } };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(host.textContent).not.toContain("iPhone is paired.");
     await act(async () => root.unmount());
   });
 

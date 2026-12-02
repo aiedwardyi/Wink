@@ -36,6 +36,8 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelFailed, setCancelFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const qrRef = useRef<HTMLDivElement>(null);
   const live = useRef(true);
@@ -77,7 +79,7 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
           if (!live.current) return;
           const added = phones.some((phone) => !knownRef.current.has(phone.id));
           if (added) knownRef.current = new Set(phones.map((phone) => phone.id));
-          if (receipt && receipt.id === pairing.id) {
+          if (receipt && receipt.id === pairing.id && phones.some((phone) => phone.id === receipt.phone.id)) {
             setPairing(null);
             trackFeature("phone.pair");
             setPaired(receipt.phone.name);
@@ -98,8 +100,21 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
     if (pairing) qrRef.current?.scrollIntoView({ block: "nearest" });
   }, [pairing]);
 
-  const cancel = () => {
-    if (pairing) void request("/api/phone/pairing", { method: "DELETE" }).catch(() => {});
+  // A shared code stays redeemable until the PC confirms it closed, so only that closes the dialog.
+  const cancel = async () => {
+    if (pairing) {
+      setCancelling(true);
+      setCancelFailed(false);
+      try {
+        await request("/api/phone/pairing", { method: "DELETE", body: JSON.stringify({ id: pairing.id }) });
+      } catch {
+        if (live.current) {
+          setCancelFailed(true);
+          setCancelling(false);
+        }
+        return;
+      }
+    }
     // The fold keeps this mounted while it closes; a poll already in flight must not report a pair.
     live.current = false;
     setPairing(null);
@@ -142,13 +157,14 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
       ) : pairing ? (
         <p className="text-[13px] text-ink-secondary">{t("settings.phoneAccess.expired")}</p>
       ) : null}
+      {cancelFailed && <p role="alert" className="mt-2 text-[12.5px] text-danger">{t("settings.phoneAccess.cancelError")}</p>}
       <div className="mt-3 flex gap-2">
         {(error || (pairing && left <= 0) || paired) && (
           <button type="button" disabled={busy} onClick={() => void make()} className={button}>
             {t("settings.phoneAccess.newCode")}
           </button>
         )}
-        <button type="button" onClick={cancel} className={button}>
+        <button type="button" disabled={cancelling} onClick={() => void cancel()} className={button}>
           {t("settings.phoneAccess.cancel")}
         </button>
       </div>
