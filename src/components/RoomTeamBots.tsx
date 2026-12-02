@@ -1,7 +1,7 @@
 // Teammates' own bots in Room details' Bots: everyone's for the host, the room's and this PC's own on a joined room.
 import { useState } from "react";
 
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { addMyBot, removeMyBot, removeTeamBot, type JoinedPerson, type JoinedView } from "@/lib/team-rooms";
 import type { TeamBot } from "@/state/store-types";
@@ -49,13 +49,14 @@ export function JoinedBots({ room }: { room: JoinedView }) {
   const { t } = useI18n();
   const { state } = useStore();
   const [picking, setPicking] = useState(false);
-  const [problem, setProblem] = useState(false);
+  const [problem, setProblem] = useState<MessageKey | null>(null);
   const people = room.state?.people ?? [];
   const mine = room.myBots ?? [];
   const choices = state.bots.filter((bot) => !bot.hidden && !mine.some((added) => added.botId === bot.id));
-  const onProblem = () => setProblem(true);
+  const onProblem = (cause?: unknown) => setProblem(cause instanceof Error && cause.message === "someone in this room already has that name" ? "teamRoom.botNameTaken" : "errors.request");
   const add = (botId: string) => {
     setPicking(false);
+    setProblem(null);
     void addMyBot(room.roomId, botId).catch(onProblem);
   };
   return (
@@ -74,7 +75,7 @@ export function JoinedBots({ room }: { room: JoinedView }) {
         )}
       </ul>
       {picking && <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}><BotPickerList bots={choices} picked={NONE} onToggle={add} emptyHint={t("teamRoom.noBotsToAdd")} /></div>}
-      {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
+      {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
     </>
   );
 }

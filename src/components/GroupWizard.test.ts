@@ -849,4 +849,69 @@ describe("GroupWizard members", () => {
       });
     }
   });
+it("never adds a bot on an IME confirm Enter in its name", async () => {
+    apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "미라" } });
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "미라 연구");
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { name!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true })); });
+      await flush();
+      expect(apiCalls).toEqual([]);
+      expect(nameInputs(host)).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("makes no group when the wizard closes while Create is adding a typed bot", async () => {
+    let finish: (value: { bot: Pick<Bot, "id" | "name"> }) => void = () => undefined;
+    apiImpl = () => new Promise((resolve) => { finish = resolve; });
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => pickRow(host, "Ada").click());
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "Mira");
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => button(host, "Create").click());
+      await act(async () => root.render(createElement(GroupWizard, { onClose: () => undefined, closing: true })));
+      await act(async () => finish({ bot: { id: "nb1", name: "Mira" } }));
+      await flush();
+      expect(dispatched.some((action) => action.type === "createGroup")).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it.each([
+    ["en", "+ New bot", "Create", "No engine is connected yet."],
+    ["ko", "+ 새 봇", "만들기", "연결된 엔진이 없습니다."],
+  ] as const)("keeps the wizard open and says so when a typed bot has no engine (%s)", async (locale, newBot, create, hint) => {
+    applyLocale(locale);
+    instances = [];
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => pickRow(host, "Ada").click());
+      await act(async () => button(host, newBot).click());
+      const [name] = nameInputs(host);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "Mira");
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => button(host, create).click());
+      await flush();
+      expect(dispatched.some((action) => action.type === "createGroup")).toBe(false);
+      expect([...host.querySelectorAll('[role="alert"].text-danger')].map((each) => each.textContent)).toContain(hint);
+      expect(nameInputs(host)[0]!.value).toBe("Mira");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
 });
