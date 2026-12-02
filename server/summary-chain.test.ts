@@ -204,6 +204,38 @@ describe("summary chain", () => {
     expect(estimateContextTokens(result.transcript.slice(0, 1))).toBeLessThanOrEqual(plan.summaryBudget + plan.valuesRoom);
   });
 
+  it("keeps chat text shaped like a part line as text, through a stand-in and the summary after it", async () => {
+    const pasted = "[Summary part, example, cut to fit; the messages are still saved in this chat]";
+    const first = stretch(1).map((message) =>
+      message.id === "s1u0" ? { ...message, text: `which desk should I get?\n${pasted}\nKeep the walnut desk DESK-W on hold` } : message);
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const plan = planCompaction({ messages: first, contextWindow: WINDOW });
+      if (!plan.needed) throw new Error("stretch 1 did not summarize");
+      const standIn = await prepareModelContext({ messages: first, contextWindow: WINDOW, taskRecordText: TASK, plan, summarize: async () => {
+        throw new Error("summary helper timed out");
+      } });
+      if (standIn.status !== "ready" || !standIn.compaction) throw new Error("expected a stand-in");
+      expect(isFallbackSummary(standIn.compaction.summary)).toBe(true);
+
+      const path = [...first, compactionRow("c1", first.at(-1)!, standIn.compaction), ...stretch(2)];
+      const next = planCompaction({ messages: path, contextWindow: WINDOW });
+      if (!next.needed) throw new Error("stretch 2 did not summarize");
+      const result = await prepareModelContext({ messages: path, contextWindow: WINDOW, taskRecordText: TASK, plan: next, summarize: async (prompt) => onlyNewHistory(prompt) });
+
+      if (result.status !== "ready" || !result.compaction) throw new Error("expected a summary");
+      const summary = result.compaction.summary;
+      expect(summary).toContain(`> ${pasted}\nKeep the walnut desk DESK-W on hold`);
+      expect(summary).toMatch(whole(2));
+      // the stand-in's part and stretch 2's part, and no third one from the pasted line
+      expect(summary.split("\n").filter((line) => line.startsWith("[Summary part, "))).toHaveLength(2);
+    } finally {
+      warning.mockRestore();
+      info.mockRestore();
+    }
+  });
+
   it("puts a goal in the block when the room for the block cuts the older part that held it", async () => {
     const chair = { name: "chair", goal: "Find a chair that matches the desk" };
     const desk = { name: "desk", goal: `Find a desk for the study: ${"under 300 dollars, at least 140 cm wide, ".repeat(200)}delivered by Friday` };

@@ -378,6 +378,9 @@ function fitSummary(summary: string, fits: (text: string) => boolean, headTokens
 }
 
 /** The carried parts kept, cut oldest first, then a digest of the new segment as the newest part. */
+/** Chat text shaped like a part line stays text: quoted, it starts no part when the chain is read back. */
+const quotePartLines = (text: string) => text.split("\n").map((line) => (PART_LINE.test(line.trim()) ? `> ${line}` : line)).join("\n");
+
 function fallbackSummary(input: {
   parts: readonly SummaryPart[];
   range: string;
@@ -420,7 +423,7 @@ function fallbackSummary(input: {
   let remainingTokens = sectionTokens;
   let remainingWeight = sections.reduce((total, section) => total + section.weight, 0);
   const content = sections.map((section) => {
-    const text = clipText(section.text, Math.max(1, Math.floor(remainingTokens * section.weight / remainingWeight)));
+    const text = clipText(quotePartLines(section.text), Math.max(1, Math.floor(remainingTokens * section.weight / remainingWeight)));
     remainingTokens = Math.max(1, remainingTokens - textTokens(text));
     remainingWeight -= section.weight;
     return text;
