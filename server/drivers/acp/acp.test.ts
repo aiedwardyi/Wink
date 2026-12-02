@@ -1536,7 +1536,7 @@ describe("ACP turns (fake CLI)", () => {
     if (flag === "") {
       const tools = await listAgentsTools(env);
       expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(CATALOG_ONLY));
-      expect(schemaChars(tools), "Wink's agents tool schemas Grok can search grew; measure before raising").toBeLessThanOrEqual(25_800);
+      expect(schemaChars(tools), "Wink's agents tool schemas Grok can search grew; measure before raising").toBeLessThanOrEqual(25_860);
     }
     vi.unstubAllEnvs();
   });

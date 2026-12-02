@@ -345,7 +345,7 @@ const TOOLS = [
         },
         asks: {
           type: "array",
-          description: "The user's asks. Add each new ask without an id in the turn the user makes it; one that matches an open ask merges into it. Send its id with a new status to update it. Close with done or declined, never drop one; park one with until to bring it back on that date. Join parts that ship apart with +: each gets an id like A3.1, and done waits until each is done with its ref, declined or parked. Asks you leave out stay as they are.",
+          description: "The user's asks. Add each new ask without an id in the turn the user makes it; one that matches an open ask merges into it. Send its id with a new status to update it. Close with done or declined, never drop one; park one with until to bring it back on that date. Join parts that ship apart with +. Asks you leave out stay as they are.",
           items: {
             type: "object",
             additionalProperties: false,
