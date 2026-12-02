@@ -4,6 +4,7 @@ import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
+import { UNNAMED_SOURCE } from "../../shared/about-you-note";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { Fold } from "./Fold";
@@ -130,17 +131,33 @@ export function AboutYouCard() {
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   // only the newest request's list lands: an older answer would undo a newer change
   const listSeq = useRef(0);
+  const gone = useRef(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
-  useEffect(() => {
-    let gone = false;
+  const replaceSources = (list: Source[]) => {
+    setSources(list);
+    setLoadFailed(false);
+  };
+
+  const load = () => {
     const seq = ++listSeq.current;
     const pending = readImportDraft().pending;
     const list = () => api("/api/about-you");
+    setLoadFailed(false);
     void (pending ? pending.then(list, list) : list()).then((body) => {
-      if (!gone && seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
-    }).catch(() => {});
+      if (gone.current || seq !== listSeq.current) return;
+      if (Array.isArray(body?.sources)) replaceSources(body.sources);
+      else setLoadFailed(true);
+    }).catch(() => {
+      if (!gone.current && seq === listSeq.current) setLoadFailed(true);
+    });
+  };
+
+  useEffect(() => {
+    gone.current = false;
+    load();
     return () => {
-      gone = true;
+      gone.current = true;
     };
   }, []);
 
@@ -152,10 +169,10 @@ export function AboutYouCard() {
     setImportDraft({ text, pending: adding });
     try {
       const body = await adding;
-      if (seq === listSeq.current) setSources(body.sources);
+      if (seq === listSeq.current) replaceSources(body.sources);
       setImportDraft({ text: "", pending: null });
       setMore(false);
-      setNote(body.added ? { text: t("aboutYou.success", { source: body.source || t("importCard.anotherAi") }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
+      setNote(body.added ? { text: t("aboutYou.success", { source: named(body.source || UNNAMED_SOURCE) }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
     } catch (error) {
       setImportDraft({ text, pending: null });
       const status = (error as { status?: number }).status;
@@ -164,7 +181,7 @@ export function AboutYouCard() {
         setNote({ text: t("aboutYou.unconfirmed"), ok: false });
         const reread = ++listSeq.current;
         void api("/api/about-you").then((body) => {
-          if (reread === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
+          if (reread === listSeq.current && Array.isArray(body?.sources)) replaceSources(body.sources);
         }).catch(() => {});
         return;
       }
@@ -176,17 +193,18 @@ export function AboutYouCard() {
     const seq = ++listSeq.current;
     try {
       const body = await api(`/api/about-you/sources/${encodeURIComponent(source)}`, { method: "DELETE" });
-      if (seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
+      if (seq === listSeq.current && Array.isArray(body?.sources)) replaceSources(body.sources);
       setNote(null);
     } catch {
       setNote({ text: t("aboutYou.failed"), ok: false });
     }
   };
 
+  const named = (source: string) => source === UNNAMED_SOURCE ? t("importCard.anotherAi") : source;
   const removeTitle = (each: Source) => {
     const count = each.facts.length;
     if (!each.source) return t(count === 1 ? "aboutYou.removeHandOne" : "aboutYou.removeHand", { count });
-    return t(count === 1 ? "aboutYou.removeOne" : "aboutYou.removeAll", { count, source: each.source });
+    return t(count === 1 ? "aboutYou.removeOne" : "aboutYou.removeAll", { count, source: named(each.source) });
   };
 
   const known = Boolean(sources?.length);
@@ -217,7 +235,13 @@ export function AboutYouCard() {
   );
 
   return (
-    <Card subtitle={known ? undefined : t("aboutYou.empty")}>
+    <Card subtitle={known || loadFailed ? undefined : t("aboutYou.empty")}>
+      {loadFailed && !known && (
+        <div role="status" className="mb-3 flex items-center justify-between gap-3 text-[13px] text-ink">
+          <span>{t("aboutYou.loadFailed")}</span>
+          <button onClick={load} className={cn(ROW_BUTTON, "text-ink")}>{t("viewer.retry")}</button>
+        </div>
+      )}
       {note && <div role="status" className={cn("text-[13px]", note.ok ? "mb-5 text-success" : "mb-3 text-ink")}>{note.text}</div>}
       {known ? (
         <>
@@ -227,7 +251,7 @@ export function AboutYouCard() {
                 <div key={source} data-about-you-source={source} className="py-2.5 first:pt-0">
                   <div className={STEP}>
                     <div className="min-w-0">
-                      <div className="truncate text-[13px] font-medium text-ink">{source ? t("aboutYou.from", { source }) : t("aboutYou.byHand")}</div>
+                      <div className="truncate text-[13px] font-medium text-ink">{source ? t("aboutYou.from", { source: named(source) }) : t("aboutYou.byHand")}</div>
                       <div className="text-[12px] text-ink-secondary">
                         {date ? t("aboutYou.imported", { date: day.format(new Date(`${date}T00:00`)) }) : facts.length === 1 ? t("aboutYou.factOne") : t("aboutYou.facts", { count: facts.length })}
                       </div>

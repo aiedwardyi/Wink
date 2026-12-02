@@ -498,6 +498,8 @@ export interface InstanceInfo {
    * until a turn or refresh reports one (server keeps it in memory only) */
   rateLimits?: RateLimitReport;
   install?: EngineInstall;
+  /** The PC the install commands run on; a phone cannot tell from its own browser. */
+  installHost?: "darwin" | "win32" | "linux";
   /** Configured CLI path override - set ONLY when the user overrode it;
    * absent means the driver default is in effect. */
   cli?: string;

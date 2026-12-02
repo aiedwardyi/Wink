@@ -48,6 +48,58 @@ describe("About You card", () => {
   const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label || node.getAttribute("aria-label") === label)!;
   const click = (label: string) => act(async () => button(label).click());
 
+  it("says a failed read failed, and Retry brings the saved memories back", async () => {
+    saved = sources;
+    let down = true;
+    const base = request.getMockImplementation()!;
+    request.mockImplementation(async (path: string, init?: RequestInit) =>
+      down && path === "/api/about-you" && !init?.method ? Response.json({ error: "down" }, { status: 503 }) : base(path, init));
+    await render();
+    expect(host.textContent).toContain("Couldn't load your memories.");
+    expect(host.textContent).not.toContain("Bring what ChatGPT");
+    down = false;
+    await click("Retry");
+    expect(host.textContent).not.toContain("Couldn't load your memories.");
+    expect(host.textContent).toContain("ChatGPT");
+  });
+
+  it("a failed first read does not bring its error back after the list was replaced", async () => {
+    const base = request.getMockImplementation()!;
+    let lists = 0;
+    request.mockImplementation(async (path: string, init?: RequestInit) =>
+      path === "/api/about-you" && !init?.method && !lists++ ? Response.json({ error: "down" }, { status: 503 }) : base(path, init));
+    await render();
+    expect(host.textContent).toContain("Couldn't load your memories.");
+    await act(async () => {
+      const box = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- Speaks Korean and English.\nSource: ChatGPT");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Add to Memory");
+    expect(host.querySelector("[data-about-you-source]")).not.toBeNull();
+    await click("Remove");
+    await act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((node) => node.textContent === "Remove")!.click());
+    expect(host.querySelector("[data-about-you-source]")).toBeNull();
+    expect(host.textContent).not.toContain("Couldn't load your memories.");
+  });
+
+  it("shows the unnamed source in Korean without changing what is stored", async () => {
+    localStorage.setItem("omb-locale", "ko");
+    const unnamed = [{ source: "another AI", facts: ["나는 서울에 산다."], date: "2026-11-30" }];
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you" && init?.method === "POST") return Response.json({ source: "another AI", found: 1, added: 1, duplicates: 0, hidden: 0, full: 0, sources: unnamed });
+      if (path === "/api/about-you") return Response.json({ sources: unnamed });
+      return Response.json({ sources: [] });
+    });
+    await render();
+    expect(host.textContent).toContain("출처: 다른 AI");
+    expect(host.textContent).not.toContain("another AI");
+    expect(host.querySelector("[data-about-you-source]")?.getAttribute("data-about-you-source")).toBe("another AI");
+    await click("제거");
+    expect(document.body.textContent).toContain("다른 AI에서 가져온 사실 1개를 제거할까요?");
+    expect(document.body.textContent).not.toContain("another AI");
+  });
+
   it("copies the prompt, then adds one paste for every bot with no bot to pick", async () => {
     await render();
     expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");

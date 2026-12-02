@@ -7,7 +7,7 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
-import { engineChecking, installCommandFor, installSignsIn, openEngineInstallOrCopy } from "./EngineSetup";
+import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, openEngineInstallOrCopy } from "./EngineSetup";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -71,7 +71,7 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
       return false;
     }
   };
-  const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install) : null;
+  const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install, current.installHost) : null;
   const install = async () => {
     if (!installCommand || busy) return;
     setBusy(true);
@@ -95,7 +95,7 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
               : installStatus === "copied" ? t("engine.commandCopied")
                 : installStatus === "failed" && !current.install?.docsUrl ? t("engines.installFailed") : t("engines.notInstalled")}</span>
             {installCommand && !(installStatus === "failed" && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy}
-              className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</button>
+              className={cn(ROW_BUTTON, "text-ink")}>{!window.ogb && current.installHost ? t("engines.copyInstall", { os: HOST_OS_NAME[current.installHost] }) : t("engines.install")}</button>
               : current.install?.docsUrl && <a href={current.install.docsUrl} target="_blank" rel="noreferrer"
               className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</a>}
             {(installStatus === "opened" || installStatus === "running") && (

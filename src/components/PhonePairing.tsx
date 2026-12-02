@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import { Check, Copy } from "lucide-react";
 
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/state/store";
 import { trackFeature } from "@/lib/usage-stats";
+import { cn } from "@/lib/cn";
+import { ROW_BUTTON } from "./SettingsPrimitives";
 
 interface Pairing {
   id: string;
@@ -33,6 +36,7 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [copied, setCopied] = useState(false);
   const qrRef = useRef<HTMLDivElement>(null);
   const live = useRef(true);
   const knownRef = useRef<Set<string>>(new Set());
@@ -102,6 +106,14 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
     onClose();
   };
   const left = pairing ? Math.max(0, pairing.expiresAt - now) : 0;
+  const page = pairing ? new URL("pair", new URL(pairing.url).origin + "/") : null;
+  const copyPage = async () => {
+    try {
+      await navigator.clipboard.writeText(page!.href);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch {}
+  };
 
   return (
     <div data-phone-pairing ref={qrRef} className="flex flex-col items-center rounded-xl bg-inset px-4 py-4 text-center">
@@ -118,6 +130,13 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
             {pairing.code}
           </div>
           <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("settings.phoneAccess.scan")}</p>
+          <div className="mt-1.5 flex max-w-full min-w-0 items-center gap-2">
+            <span data-pairing-address title={page!.href} className="min-w-0 truncate text-[12px] text-ink">{page!.host}{page!.pathname}</span>
+            <button type="button" onClick={() => void copyPage()} className={cn(ROW_BUTTON, "gap-1.5")}>
+              {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
+              {copied ? t("settings.phoneLink.copied") : t("settings.phoneLink.copy")}
+            </button>
+          </div>
           <p className="mt-1 text-[11.5px] text-ink-secondary">{t("settings.phoneAccess.expiresIn", { time: countdown(left) })}</p>
         </>
       ) : pairing ? (

@@ -133,8 +133,9 @@ export function SavedKeys() {
     }
   };
 
-  const open = chosen ?? saved.length < FOLD_KEYS_AT;
+  const open = saved.length === 0 || (chosen ?? saved.length < FOLD_KEYS_AT);
   const toggle = () => {
+    if (saved.length === 0) return;
     setChosen(!open);
     try {
       localStorage.setItem(OPEN_KEY, open ? "0" : "1");
@@ -147,14 +148,14 @@ export function SavedKeys() {
   useEffect(() => { shown.current = rows; });
   const section = (
     <>
-      <button type="button" aria-expanded={open} onClick={toggle} className="flex min-h-[44px] w-full items-center gap-2 text-left">
+      <button type="button" aria-expanded={open} disabled={saved.length === 0} onClick={toggle} className="flex min-h-[44px] w-full items-center gap-2 text-left">
         <KeyRound size={16} aria-hidden="true" className="shrink-0 text-ink-secondary" />
         <span className="flex-1 text-[14px] font-semibold text-ink">{t("keys.title")}</span>
         <span className="text-[12px] text-ink-secondary">{t("keys.saved", { count: saved.length })}</span>
         <ChevronDown size={16} className={cn("shrink-0 text-ink-secondary transition-transform motion-reduce:transition-none", open && "rotate-180")} />
       </button>
       <Fold open={open}>
-        <AccountGroup label={t("keys.title")} terminal={terminal}>
+        {saved.length === 0 ? (config && <p className="pb-2 text-[12.5px] leading-relaxed text-ink-secondary">{t("keys.empty")}</p>) : <AccountGroup label={t("keys.title")} terminal={terminal}>
           {rows.map((row) => {
             const { id, label, target, service } = row;
             const use = uses && uses !== "failed" ? uses[id] : undefined;
@@ -187,14 +188,14 @@ export function SavedKeys() {
               </Fold>
             );
           })}
-        </AccountGroup>
+        </AccountGroup>}
       </Fold>
     </>
   );
 
   return (
     <>
-      <Fold open={saved.length > 0} keep>{section}</Fold>
+      {section}
       {dialog.value && (
         <ConfirmDialog
           closing={dialog.closing}

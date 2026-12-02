@@ -86,6 +86,9 @@ const COST_KEY = new Map<ModelIndexKey, MessageKey>([
   ["legal", "modelIndex.tooltip.runCost"],
 ]);
 
+// The run-cost unit each benchmark prices in; the rest are per task.
+const COST_UNIT_KEY: Partial<Record<ModelIndexKey, MessageKey>> = { design: "modelIndex.unit.page", security: "modelIndex.unit.test" };
+
 const BENCH_KEY = {
   agentic: "modelIndex.bench.terminalBench",
   coding: "modelIndex.bench.frontierCode",
@@ -794,7 +797,7 @@ export function ModelIndexSection() {
       .toLocaleDateString(localeTag(locale), { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" })
       .replace(/ /g, "\u00a0");
   // A promo price shows the coming one with its start date; each part stays on one line.
-  const priceText = (price: ModelPrice) =>
+  const basePriceText = (price: ModelPrice) =>
     price.next
       ? t("modelIndex.price.next", {
           now: formatPrice(price).replace(/ /g, "\u00a0"),
@@ -804,12 +807,25 @@ export function ModelIndexSection() {
             .replace(/ /g, "\u00a0"),
         })
       : formatPrice(price);
+  const tierText = (price: ModelPrice) =>
+    price.above && price.upToTokens
+      ? t("modelIndex.price.tier", {
+          now: formatPrice(price).replace(/ /g, "\u00a0"),
+          above: formatPrice(price.above).replace(/ /g, "\u00a0"),
+          limit: `${price.upToTokens / 1000}k`,
+        })
+      : null;
+  const priceText = (price: ModelPrice) => tierText(price) ?? basePriceText(price);
   const ranked = rankModels(points, index === "cost");
   // A filter left over from another benchmark that lacks the lab shows everyone.
   const lab = only && providers.includes(only) ? only : null;
   const phoneRows = lab ? ranked.filter((row) => row.provider === lab) : ranked;
   const chips = <ProviderChips providers={providers} value={lab} onChange={setOnly} t={t} />;
   const valueText = (point: ModelIndexPoint) => formatValue(index, point, priceText);
+  // The phone value column is narrow: the tier line moves into the opened row.
+  const phoneValueText = (point: ModelIndexPoint) => formatValue(index, point, basePriceText);
+  const phoneTierText = (point: ModelIndexPoint) => (index === "cost" && point.price ? tierText(point.price) : null);
+  const costUnit = t(COST_UNIT_KEY[index] ?? "modelIndex.unit.task");
   const stale = (date: string) => {
     const now = new Date();
     return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.parse(date.slice(0, 10)) > STALE_DAYS * DAY_MS;
@@ -1012,6 +1028,7 @@ export function ModelIndexSection() {
                       </>
                     }
                     valueText={valueText}
+                    unit={costUnit}
                     onFull={() => {
                       setHover(null);
                       setFull(true);
@@ -1045,7 +1062,9 @@ export function ModelIndexSection() {
                     title={t(index === "cost" ? "modelIndex.tooltip.cost" : AXIS_KEY[index])}
                     hint={t(index === "cost" ? "modelIndex.cheapestFirst" : "modelIndex.higherBetter")}
                     chips={chips}
-                    valueText={valueText}
+                    valueText={phoneValueText}
+                    tierText={phoneTierText}
+                    unit={costUnit}
                     t={t}
                   />
                 ) : (

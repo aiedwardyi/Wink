@@ -318,9 +318,20 @@ describe("SavedKeys", () => {
     expect(css).toMatch(/^\[data-key-menu\] \.usage-email \{ grid-column: 1; \}$/m);
   });
 
-  it("hides the card when no key is saved", () => {
+  it("shows an empty Keys section that says how a key gets added", () => {
     mockState.config = { imageGen: { configured: false } };
-    expect(render()).toBe("");
+    const html = render();
+    expect(html).toContain("Keys");
+    expect(html).toContain("0 saved");
+    expect(html).toContain("No keys saved. Ask a bot to use a service and it will ask for the key.");
+  });
+});
+
+describe("SavedKeys before the settings load", () => {
+  beforeEach(() => localStorage.setItem("omb-keys-open", "1"));
+  it("does not say no keys are saved before the settings have loaded", () => {
+    mockState.config = undefined;
+    expect(render()).not.toContain("No keys saved.");
   });
 });
 
@@ -367,6 +378,17 @@ describe("SavedKeys motion", () => {
     expect(document.querySelector("[data-closing]")).toBeNull();
   });
 
+  it("keeps the list open for a first key whatever was clicked while it was empty", async () => {
+    mockState.config = {};
+    await show();
+    const head = () => host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(async () => head().click());
+    mockState.config = { imageGen: { configured: true } };
+    await show();
+    expect(head().getAttribute("aria-expanded")).toBe("true");
+    expect(host.textContent).toContain("OpenAI");
+  });
+
   it("folds a removed key's row away, then the whole section with the last key", async () => {
     mockState.config = { imageGen: { configured: true }, customKeys: [{ host: "api.acme.dev", name: "Acme" }] };
     await show();
@@ -380,9 +402,9 @@ describe("SavedKeys motion", () => {
     expect(host.textContent).toContain("api.acme.dev · Not used yet");
     mockState.config = {};
     await show();
-    expect(host.querySelector('[data-fold="closing"] button[aria-expanded]')).not.toBeNull();
-    expect(host.textContent).toContain("api.acme.dev · Not used yet");
+    expect(host.textContent).toContain("No keys saved.");
     await pass();
-    expect(host.textContent).toBe("");
+    expect(host.textContent).toContain("No keys saved.");
+    expect(host.textContent).not.toContain("api.acme.dev");
   });
 });

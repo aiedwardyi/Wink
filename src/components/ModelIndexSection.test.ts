@@ -255,6 +255,18 @@ describe("cost tab", () => {
     expect(host.textContent).toContain("List price per 1M tokens");
     expect(host.textContent).toContain("Ranked by the 7:2:1 blend");
   });
+
+  it("shows the price above the prompt-size step beside the first", async () => {
+    for (let i = 0; i < 6; i++) press(window);
+    const row = (model: string) => [...host.querySelectorAll('[tabindex="0"]')].find((el) => el.textContent?.includes(model))?.textContent;
+    expect(row("Claude Haiku 5.5")).toBe("Claude Haiku 5.5$0.10\u00a0/\u00a0$0.50, $0.50\u00a0/\u00a0$2.50 over 100k tokens");
+    expect(row("Muse Ember")).toContain("$0.30\u00a0/\u00a0$1.50 over 200k tokens");
+    vi.stubGlobal("localStorage", { getItem: () => "ko" });
+    await mount();
+    for (let i = 0; i < 6; i++) press(window);
+    expect(row("Claude Haiku 5.5")).toContain("100k 토큰 초과 $0.50\u00a0/\u00a0$2.50");
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("promo price on the cost tab", () => {
@@ -794,6 +806,45 @@ describe("full screen chart", () => {
     act(() => button("Exit Full Screen")!.click());
     expect(svg().getAttribute("data-mi-zoom")).toBeNull();
     expect(svg().style.touchAction).not.toBe("none");
+  });
+
+  it("names the benchmark's cost unit on the phone Design chart and list", async () => {
+    await rebuild(true, { width: 390, height: 700 });
+    press(window);
+    press(window);
+    expect(tab()).toBe("Design");
+    expect(host.textContent).toContain("Cost per page (log)");
+    act(() => host.querySelector<SVGCircleElement>("[data-mi-dot] circle")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(host.querySelector("[data-mi-callout]")?.textContent).toMatch(/\$[\d.]+ per page/);
+    pick(t("modelIndex.viewLabel"), t("modelIndex.view.bars"));
+    expect(host.querySelector("[data-mi-ranked]")?.textContent).toMatch(/\$[\d.]+\/page/);
+    expect(host.textContent).not.toMatch(/per task|\/task/);
+  });
+
+  it("shows the blended price and its 7:2:1 formula in an opened phone cost row", async () => {
+    await rebuild(true, { width: 390, height: 700 });
+    for (let i = 0; i < 6; i++) press(window);
+    expect(tab()).toBe("Cost");
+    const open = (model: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-mi-row="${model}"]`)!.click());
+    open("muse-ember-1.0");
+    expect(host.querySelector('[data-mi-row="muse-ember-1.0"]')?.textContent).toContain("Blended $0.0728 per 1M (7 cache hit : 2 input : 1 output)");
+    open("claude-haiku-5-5");
+    expect(host.querySelector('[data-mi-row="claude-haiku-5-5"]')?.textContent).toContain("Blended $0.077 per 1M");
+  });
+
+  it("keeps the phone cost value to the base pair and puts the tier line in the opened row", async () => {
+    await rebuild(true, { width: 390, height: 700 });
+    for (let i = 0; i < 6; i++) press(window);
+    const row = (model: string) => host.querySelector<HTMLButtonElement>(`[data-mi-row="${model}"]`)!;
+    const value = (model: string) => row(model).querySelector("[data-mi-value]")!.textContent;
+    const tier = "$0.30\u00a0/\u00a0$1.50 over 200k tokens";
+    expect(value("muse-ember-1.0")).toBe("$0.10 / $0.50");
+    expect(value("muse-ember-1.0")).not.toContain("over");
+    expect(row("muse-ember-1.0").textContent).not.toContain(tier);
+    act(() => row("muse-ember-1.0").click());
+    expect(value("muse-ember-1.0")).not.toContain("over");
+    expect(row("muse-ember-1.0").querySelector("[data-mi-tier]")?.textContent).toContain(tier);
+    expect(row("muse-ember-1.0").querySelector("[data-mi-tier]")?.textContent).toContain("over 200k tokens");
   });
 
   it("ignores cancelled and edge swipes", async () => {

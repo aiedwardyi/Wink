@@ -319,8 +319,10 @@ test("available, not-available, progress, and downloaded events preserve success
     notAvailable.updater.emit("update-not-available");
     return Promise.resolve({ isUpdateAvailable: false });
   };
+  assert.equal(notAvailable.getState().checked, undefined);
   await notAvailable.coordinator.check();
   assert.equal(notAvailable.getState().status, "idle");
+  assert.equal(notAvailable.getState().checked, true);
 });
 
 test("an updater error event and rejected promise produce one deterministic state", async () => {
@@ -617,6 +619,27 @@ for (const withdrawnBy of ["download", "install"]) {
     assert.deepEqual(feed.downloads, ["1.0.98"]);
   });
 }
+
+for (const withdrawnBy of ["download", "install"]) {
+  test(`a release withdrawn during ${withdrawnBy} still counts as a completed check`, async () => {
+    const { updater, coordinator, getState } = harness({ quitForInstall: () => {} });
+    const feed = versionedFeed(updater, "1.0.97", "1.0.98");
+    await coordinator.download();
+    feed.live = "1.0.97";
+    await coordinator[withdrawnBy]();
+    assert.equal(getState().status, "idle");
+    assert.equal(getState().checked, true);
+  });
+}
+
+test("dropping the staged release for a channel switch is not a completed check", async () => {
+  const { updater, coordinator, getState } = harness();
+  versionedFeed(updater, "1.0.97", "1.0.98");
+  await coordinator.download();
+  assert.equal(coordinator.reset(), true);
+  assert.equal(getState().status, "idle");
+  assert.equal(getState().checked, undefined);
+});
 
 test("an older release never replaces the staged one", async () => {
   let quitCalls = 0;
