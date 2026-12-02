@@ -207,6 +207,15 @@ export async function inviteToRoom(roomId: string): Promise<RoomInviteCode | Ref
   }
 }
 
+/** Invite's one tap: Phone Access on, as its Settings switch does. False when this PC has to be set up there first. */
+export async function turnOnPhoneAccess(): Promise<boolean> {
+  try {
+    return (await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) })).ok;
+  } catch {
+    return false;
+  }
+}
+
 export const inviteErrorKey = (status: number): MessageKey => (status === 409 ? "teamRoom.phoneOff" : "errors.request");
 
 /** Invite in a group: the first press shares it, later ones hand back the same code. */

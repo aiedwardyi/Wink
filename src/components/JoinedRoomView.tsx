@@ -81,6 +81,9 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   // an older host sends neither the switch nor Who answers
   const readOnly = room?.state && !meHost && room.state.people.find((person) => person.id === me)?.works === false ? { host: room.state.host, rule: room.state.answers ?? { kind: "mentions" as const } } : undefined;
   const joined = phase === "connecting" || phase === "live" || phase === "offline";
+  // a teammate's first look: what they can do here, until they say something
+  const myWorks = room?.state?.people.find((person) => person.id === me)?.works;
+  const firstLook = status === null && !meHost && myWorks !== undefined && !entries?.some((entry) => roomAuthorIsMine(entry.author, room?.me));
   const myTurns = (status === null ? myBots ?? [] : []).map((bot) => {
     const listed = teamBots?.find((candidate) => candidate.id === bot.id);
     return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle };
@@ -160,6 +163,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         {joined ? (
           <>
             {status !== null && <div role="status" className="mb-2 px-5 text-center text-[13px] text-ink-secondary">{status}</div>}
+            {firstLook && <div data-room-can role="status" className="mb-2 px-5 text-center text-[13px] text-ink-secondary">{t(myWorks ? "teamRoom.joinedCanWork" : "teamRoom.joinedReadOnly", { host: host ?? "" })}</div>}
             <TeamRoomComposer
               key={roomId}
               name={name}

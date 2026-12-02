@@ -106,6 +106,19 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   expect(hint()).toBeNull();
 });
 
+it("tells a teammate what they can do here until they say something", async () => {
+  const can = () => host.querySelector("[data-room-can]")?.textContent ?? null;
+  joined.view!.state = { roomName: "Design team", host: "Edward", people: [{ id: "p1", name: "Mina", works: false }], bots: [{ id: "b1", name: "Wink", color: "blue" }] };
+  await render("joined");
+  expect(can()).toBe('You can talk with everyone here. Edward\'s bots read and answer you until Edward turns on "Can make bots work" for you.');
+  joined.view!.state!.people[0] = { id: "p1", name: "Mina", works: true };
+  await render("joined");
+  expect(can()).toBe("You can talk with everyone here and ask Edward's bots to work.");
+  Object.assign(joined.view!, { entries: [{ seq: 1, id: "e1", at: 1, author: { kind: "person", id: "p1", name: "Mina" }, text: "hi all" }] });
+  await render("joined");
+  expect(can()).toBeNull();
+});
+
 async function drag(type: string, files: File[], types = ["Files"], target: EventTarget = host.querySelector("[data-team-room-transcript]")!) {
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", { value: { types, files } });
