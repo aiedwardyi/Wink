@@ -5,10 +5,12 @@ import { newBotPayload, resolveWizardModel, type EnginePick } from "@/lib/group-
 import { useI18n } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { roomPeople, roomTeamBots } from "@/lib/team-rooms";
+import { usePresence } from "@/lib/use-presence";
 import { api, useStore, type Bot, type Group } from "@/state/store";
 
 import { BotAvatar } from "./Avatar";
-import { BotModelLine } from "./BotModelLine";
+import { BotModelLine, useBotModel } from "./BotModelLine";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
 import { NewBotRow, type NewRow } from "./GroupWizard";
@@ -22,6 +24,8 @@ export function RoomDetailsBots({ group }: { group: Group }) {
   const [addedNew, setAddedNew] = useState(0);
   const [adding, setAdding] = useState(false);
   const [problem, setProblem] = useState(false);
+  const [removing, setRemoving] = useState<Bot | null>(null);
+  const confirm = usePresence(removing);
   const nextRowKey = useRef(1);
   const memberIds = useRef(group.memberIds);
   memberIds.current = group.memberIds;
@@ -89,14 +93,7 @@ export function RoomDetailsBots({ group }: { group: Group }) {
               <span className="block truncate text-[14px] text-ink">{b.name}</span>
               <BotModelLine bot={b} />
             </span>
-            <button
-              type="button"
-              onClick={() => setMember(b.id, false)}
-              aria-label={t("room.removeBot", { name: b.name })}
-              className="shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
-            >
-              {t("teamRoom.remove")}
-            </button>
+            <RemoveBotButton bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} onClick={() => setRemoving(b)} />
           </li>
         ))}
         {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={roomTeamBots(group)} people={roomPeople(group)} onProblem={() => setProblem(true)} />}
@@ -106,6 +103,19 @@ export function RoomDetailsBots({ group }: { group: Group }) {
           </button>
         </li>
       </ul>
+      {confirm.mounted && confirm.value && (
+        <ConfirmDialog
+          closing={confirm.closing}
+          title={t("teamRoom.removeTitle", { name: confirm.value.name })}
+          body={t("room.removeBotBody")}
+          confirmLabel={t("teamRoom.remove")}
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => {
+            setRemoving(null);
+            setMember(confirm.value!.id, false);
+          }}
+        />
+      )}
       {problem && <p role="alert" className="mt-1 px-1 text-[12.5px] text-danger">{t("errors.request")}</p>}
       {adding && (
         <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}>
@@ -140,5 +150,20 @@ export function RoomDetailsBots({ group }: { group: Group }) {
       )}
       {group.memberIds.length > 0 && <div className={`${DETAILS_BOX} mt-2`}><WhoAnswersRow group={group} bots={inRoom} /></div>}
     </>
+  );
+}
+
+function RemoveBotButton({ bot, sameName, onClick }: { bot: Bot; sameName: boolean; onClick: () => void }) {
+  const { t } = useI18n();
+  const model = useBotModel(bot)?.label;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={sameName && model ? t("room.removeBotModel", { name: bot.name, model }) : t("room.removeBot", { name: bot.name })}
+      className="shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
+    >
+      {t("teamRoom.remove")}
+    </button>
   );
 }

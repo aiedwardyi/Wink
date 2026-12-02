@@ -236,7 +236,37 @@ describe("Bots", () => {
     await act(async () => picks[1]!.click());
     expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1", "b3", "b2"] } });
     await act(async () => removeButtons()[1]!.click());
-    expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1", "b2"] } });
+    await confirm("Remove");
+    expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1"] } });
+  });
+
+  it("asks before taking a bot out, and Cancel keeps it", async () => {
+    mock.state.bots = [bot("b1", "Wink"), bot("b2", "Ada")];
+    await open({ group: { ...group, memberIds: ["b1", "b2"] } });
+    const removals = () => mock.dispatched.filter((action) => action.type === "patchGroup");
+    await act(async () => button("Remove Ada").click());
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain("Remove Ada?");
+    expect(removals()).toEqual([]);
+    await act(async () => button("Cancel").click());
+    expect(removals()).toEqual([]);
+    await act(async () => button("Remove Ada").click());
+    await confirm("Remove");
+    expect(removals()).toEqual([{ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1"] } }]);
+  });
+
+  it("tells two bots with the same name apart by their model", async () => {
+    mock.state.bots = [
+      { ...bot("b1", "Mira"), modelSelection: { instanceId: "codex-1", model: "codex-pro" } },
+      { ...bot("b2", "Mira"), modelSelection: { instanceId: "codex-1", model: "codex-default" } },
+    ];
+    mock.state.instances = [{
+      instanceId: "codex-1", driverKind: "codex", displayName: "Codex", snapshot: { state: "available", authenticated: true },
+      models: { default: "codex-default", options: [{ id: "codex-default", label: "Codex Default" }, { id: "codex-pro", label: "Codex Pro" }] },
+    }];
+    await open({ group: { ...group, memberIds: ["b1", "b2"] } });
+    const labels = removeButtons().map((each) => each.getAttribute("aria-label"));
+    expect(new Set(labels).size).toBe(2);
+    expect(labels[0]).toContain("Codex Pro");
   });
 
   it("closes the open Add bot list on the first Escape and the panel on the next", async () => {
@@ -298,6 +328,7 @@ describe("Bots", () => {
     expect(toggle.disabled).toBe(false);
     expect(section("bots").textContent!.includes("A group needs at least one bot.")).toBe(false);
     await act(async () => toggle.click());
+    await confirm("Remove");
     expect(mock.dispatched.filter((action) => action.type === "patchGroup")).toEqual([{ type: "patchGroup", groupId: "group-1", patch: { memberIds: [] } }]);
   });
 
