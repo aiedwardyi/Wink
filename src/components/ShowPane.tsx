@@ -317,7 +317,7 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         <Icon size={14} aria-hidden="true" className="show-frame-icon" />
         <span className="show-frame-name" title={item.path}>{name}</span>
         {item.kind === "page" && <button type="button" className="verify-watch-icon" onClick={reload} aria-label={t("show.reload")} title={t("show.reload")}><RefreshCw size={14} /></button>}
-        <button type="button" className="verify-watch-icon" onClick={save} aria-label={t("show.save")} title={t("show.save")}><Download size={14} /></button>
+        <button type="button" className="verify-watch-icon" onClick={save} aria-label={t(item.kind === "page" ? "show.saveHtml" : "show.save")} title={t(item.kind === "page" ? "show.saveHtml" : "show.save")}><Download size={14} /></button>
         <button type="button" className="verify-watch-icon" onClick={open} aria-label={t("show.open")} title={t("show.open")}><ExternalLink size={14} /></button>
       </div>
       {actionError && <p role="alert" data-show-action-error className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">{actionError}</p>}
