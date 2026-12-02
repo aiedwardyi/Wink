@@ -2,6 +2,29 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.315] - 2026-12-02
+
+### Added
+- Editing a sent message shows its files, and you can remove them before you save.
+- Ctrl+K and chat search offer "Show more messages" when there are more matches.
+
+### Changed
+- Teammates' bots on a joined PC get the group's instructions, the same as the host's bots.
+- A second Call asks before it replaces a call that is still on.
+
+### Fixed
+- Chat: a Reply target survives a restart, a paste too big to send attaches as a file, a tapped answer to a bot question is kept, a failed model pick puts the saved model back, and Copy only shows its check once the text is copied.
+- Settings: Keys, usage order, Import Memory, Devices, Connections, Updates and crash reports say plainly when something fails and offer Retry.
+- Groups: New group, group details, invites, Join and bot delete Undo work as expected, with plain warnings for same or long names and folder errors.
+- Code tab and side pane: Open File from a commit shows that commit's file, long diffs offer Show more, and a failed read shows Retry instead of old changes.
+- Phone: Settings and other panels cover the chat while they load, so a tap closes them; Back closes the + menu first; Enter in the edit box adds a line.
+- Memory edits are kept when a save fails, and phone pairing names only the phone that used the code.
+- Pasted text no longer trims the text you typed beside it.
+- Group routing reads only what you typed, so a name in pasted text or a file name no longer wakes or silences bots.
+- A fact two AIs gave stays until both are removed.
+- The Open on PC file link opens in a new tab.
+- Swipe up makes the phone question card tall again.
+
 ## [1.0.314] - 2026-12-02
 
 ### Added
