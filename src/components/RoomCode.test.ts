@@ -16,7 +16,7 @@ afterEach(async () => {
   document.body.innerHTML = "";
 });
 
-async function mount(props: { code: string; short?: string }) {
+async function mount(props: { code: string; short?: string; shortExpires?: number }) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => root!.render(createElement(RoomCode, props)));
@@ -31,6 +31,13 @@ describe("RoomCode", () => {
     const text = row.querySelector("[data-room-code-text]")!;
     expect(text.textContent).toBe("6LD5N6");
     expect(text.className).toContain("select-all");
+  });
+
+  it("names the day the short code ends, not a fixed seven days", async () => {
+    await mount({ code: LONG, short: "6LD5N6", shortExpires: Date.UTC(2026, 11, 9, 12) });
+    const hint = document.querySelector("[data-room-code-hint]")!.textContent!;
+    expect(hint).toContain("It works until Dec 9.");
+    expect(hint).not.toContain("7 days");
   });
 
   it("never lets the short code shrink to nothing in a narrow row", async () => {

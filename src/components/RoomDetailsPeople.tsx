@@ -40,7 +40,7 @@ export function HostPeople({ group }: { group: Group }) {
     if (!("code" in result)) return { problem: shareErrorKey(result) };
     sharedHere.current = !shared;
     dispatch({ type: "groupPatched", group: result.group });
-    return { code: result.code, short: result.short };
+    return { code: result.code, short: result.short, shortExpires: result.shortExpires };
   };
 
   // Phone Access off says so only after a tap on Invite, never on open.
@@ -51,7 +51,7 @@ export function HostPeople({ group }: { group: Group }) {
     if (!alive.current) return;
     setBusy(false);
     if ("problem" in result) return void (tapped && setProblem(result.problem));
-    setCode({ code: result.code, short: result.short });
+    setCode({ code: result.code, short: result.short, shortExpires: result.shortExpires });
   };
 
   useEffect(() => {

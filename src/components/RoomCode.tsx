@@ -5,8 +5,8 @@ import { Check, Copy } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 
 /** Shows `short` when the relay minted one, else the long code. `label` and `hint` replace the group wording. */
-export function RoomCode({ code, short, label, hint }: { code: string; short?: string; label?: string; hint?: string }) {
-  const { t } = useI18n();
+export function RoomCode({ code, short, shortExpires, label, hint }: { code: string; short?: string; shortExpires?: number; label?: string; hint?: string }) {
+  const { t, locale } = useI18n();
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const resetTimer = useRef<number | null>(null);
@@ -40,7 +40,7 @@ export function RoomCode({ code, short, label, hint }: { code: string; short?: s
           {copied ? t("teamRoom.copied") : t("teamRoom.copy")}
         </button>
       </div>
-      <p data-room-code-hint className="px-3 text-[12px] text-ink-secondary">{hint ?? t(short ? "teamRoom.shortCodeHint" : "teamRoom.codeHint")}</p>
+      <p data-room-code-hint className="px-3 text-[12px] text-ink-secondary">{hint ?? (short && shortExpires ? t("teamRoom.shortCodeHintUntil", { date: new Date(shortExpires).toLocaleDateString(locale, { month: "short", day: "numeric" }) }) : t(short ? "teamRoom.shortCodeHint" : "teamRoom.codeHint"))}</p>
     </div>
   );
 }

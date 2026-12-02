@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { addPerson, closeRoomsDb, createRoom } from "./db.ts";
-import { barRoomPerson, closeInvitesDb, joinRoom, roomCode, shortCodeTarget, shortRoomCode } from "./invites.ts";
+import { barRoomPerson, closeInvitesDb, joinRoom, roomCode, shortCodeExpiry, shortCodeTarget, shortRoomCode } from "./invites.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const DAY = 24 * 60 * 60_000;
@@ -43,6 +43,15 @@ describe("short room codes", () => {
     vi.setSystemTime(clock + 6.5 * DAY);
     expect(await shortRoomCode(roomId, mint)).toBe("GHJKLM");
     expect(shortCodeTarget("ABCDEF")).toEqual(roomCode(roomId));
+  });
+
+  it("reports when the shown code ends, not when it was first made", async () => {
+    const mint = minter("ABCDEF");
+    expect(shortCodeExpiry(roomId)).toBeNull();
+    await shortRoomCode(roomId, mint);
+    vi.setSystemTime(clock + 5 * DAY);
+    await shortRoomCode(roomId, mint);
+    expect(shortCodeExpiry(roomId)).toBe(clock + 7 * DAY);
   });
 
   it("falls back to null when the relay mints nothing", async () => {

@@ -188,9 +188,9 @@ const refused = (status: number, body: any): Refused => ({
 });
 
 /** `short` is the 8-character code (6 if minted before), missing while this PC's relay can't mint one. */
-export type RoomInviteCode = { code: string; short?: string };
+export type RoomInviteCode = { code: string; short?: string; shortExpires?: number };
 
-const shortOf = (body: any) => (typeof body?.short === "string" ? { short: body.short } : {});
+const shortOf = (body: any) => (typeof body?.short === "string" ? { short: body.short, ...(typeof body.shortExpires === "number" ? { shortExpires: body.shortExpires } : {}) } : {});
 
 export async function inviteToRoom(roomId: string): Promise<RoomInviteCode | Refused> {
   try {
