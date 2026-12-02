@@ -826,6 +826,19 @@ describe("install on a Mac", () => {
     expect(signIns()).toHaveLength(1);
   });
 
+  it("signs in the Main account copy after the install, not the base", async () => {
+    const mainId = "acct_22222222-2222-2222-2222-222222222222";
+    const base = { ...instances[0]!, accountOf: "claude", accountState: "ready" as const };
+    instances = [base, { ...base, instanceId: mainId, accountMain: true }, ...instances.slice(1)];
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    await press(row("claude"));
+    instances = instances.map((instance) => instance.accountOf === "claude" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await act(async () => finish("sign-in"));
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    await advance(0);
+    expect(signIns()).toEqual([[`/api/instances/${mainId}/sign-in`, expect.objectContaining({ method: "POST" })]]);
+  });
+
   it("leaves the sign-in alone when Wink already holds it", async () => {
     await connect();
     await click("ClaudeInstall");

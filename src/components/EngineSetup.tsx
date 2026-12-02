@@ -284,6 +284,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const [loginCode, setLoginCode] = useState("");
   const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
   const connected = accountReady(current);
+  // An install is asked for on the engine's base row; its sign-in belongs to the Main account, a copy when Main is one.
+  const installKey = instance.accountMain && instance.accountOf ? instance.accountOf : instance.instanceId;
   const path = `/api/instances/${encodeURIComponent(instance.instanceId)}/sign-in`;
   // Shared rows never carry a sign-in's link, code or paste prompt: the server hands them only to the tab that started it.
   const loadCapture = () => {
@@ -330,7 +332,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
 
   const start = async () => {
     if (waiting || busy) return;
-    signInsAfterInstall.delete(instance.instanceId);
+    signInsAfterInstall.delete(installKey);
     trackOnboard("signin", instance.driverKind);
     trackFeature("engine.signin", { kind: instance.driverKind });
     const request = ++generation.current;
@@ -402,10 +404,10 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   }, []);
   // The install's one sign-in, as if Sign In was pressed: waits for the engine's check, and is dropped once it is signed in.
   useEffect(() => {
-    if (!signInsAfterInstall.has(instance.instanceId)) return;
-    if (connected) signInsAfterInstall.delete(instance.instanceId);
-    else if (!loading && !computerOnly && !waiting && !busy && current.snapshot.state === "available" && takeSignInAfterInstall(instance.instanceId)) void start();
-  }, [installEnded, current, connected, loading, waiting, busy]);
+    if (!signInsAfterInstall.has(installKey)) return;
+    if (connected) signInsAfterInstall.delete(installKey);
+    else if (!loading && !computerOnly && !waiting && !busy && current.snapshot.state === "available" && takeSignInAfterInstall(installKey)) void start();
+  }, [installEnded, installKey, current, connected, loading, computerOnly, waiting, busy]);
   return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
 }
 

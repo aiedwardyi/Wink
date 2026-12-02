@@ -48,7 +48,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const signInAs = (instance: InstanceInfo) => {
     const main = !engineReady(instance) ? usageAccount(instances, instance.instanceId) : undefined;
     return main && main.instanceId !== instance.instanceId
-      ? { ...instance, instanceId: main.instanceId, loginState: main.loginState, loginOpensBrowser: main.loginOpensBrowser, loginError: main.loginError } : instance;
+      ? { ...instance, instanceId: main.instanceId, accountMain: main.accountMain, loginState: main.loginState, loginOpensBrowser: main.loginOpensBrowser, loginError: main.loginError } : instance;
   };
 
   const install = async (instance: InstanceInfo) => {

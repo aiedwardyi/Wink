@@ -350,7 +350,7 @@ const INSTALLERS = {
 // The Codex installer's own last step: it asks "Start Codex now?" and, on a yes, runs Codex.
 const CODEX_PROMPT = readFileSync(new URL("../test/fixtures/codex-install-prompt.sh", import.meta.url), "utf8");
 const posixShells = process.platform === "win32"
-  ? [join(process.env.ProgramFiles ?? "C:\Program Files", "Git", "usr", "bin", "bash.exe")]
+  ? [join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "bash.exe")]
   : ["/bin/bash", "/bin/zsh"];
 const posixInstalls = BUILT_IN_DRIVERS.filter((driver) => driver.install?.command?.darwin)
   .map((driver) => [driver.driverKind, { ...driver.install, command: driver.install.command.darwin, driverKind: driver.driverKind }]);
