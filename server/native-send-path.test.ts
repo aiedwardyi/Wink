@@ -145,19 +145,27 @@ afterEach(() => {
 
 describe("native send path", () => {
   it("matches the base summary and replay prompt for a settled fixture chat", async () => {
-    vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
-    const h = setup({ messages: [
-      ...turn("memory", "Remember that the blue crate stays at the harbor."),
-      ...Array.from({ length: 69 }, (_, index) => turn(`t${index}`, `request ${index}`)).flat(),
-    ] });
-    h.build.onSettled("bot", THREAD);
-    await h.build.idle();
-    const { prepared } = await h.send();
-    expect(h.generateText).toHaveBeenCalledOnce();
-    expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
-    const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
-    const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
-    expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"a8f021bb10dfcd158e80ba8a49840dd851d1d4317f8ea2efd120511a50fb1efa"`);
+    // a summary part is dated in local time, so the pinned output is read in one zone
+    const zone = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
+      const h = setup({ messages: [
+        ...turn("memory", "Remember that the blue crate stays at the harbor."),
+        ...Array.from({ length: 69 }, (_, index) => turn(`t${index}`, `request ${index}`)).flat(),
+      ] });
+      h.build.onSettled("bot", THREAD);
+      await h.build.idle();
+      const { prepared } = await h.send();
+      expect(h.generateText).toHaveBeenCalledOnce();
+      expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
+      const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
+      const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
+      expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"09a08e266c0197aed04803ccde60e18c94fdfa594a06563fbfa4bce3945e29f4"`);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it.each([false, true])("shares a projection per send revision (mid-send edit: %s)", async (edit) => {
