@@ -15,17 +15,20 @@ export function shouldMountLocalComputer({
 }
 
 /** Windows host control mounts the guarded proxy for Auto and explicit
- * Local; the per-app ask, not a bot setting, is the gate. */
+ * Local; the per-app ask, not a bot setting, is the gate. Only a turn this
+ * PC's person asked for gets it, never a room teammate's. */
 export function shouldMountWindowsHost({
   requested,
   hostPlatform = process.platform,
   providerSupportsLocal,
+  guest,
 }: {
   requested: "cloud" | "vm" | "local" | "off" | undefined;
   hostPlatform?: NodeJS.Platform;
   providerSupportsLocal: boolean;
+  guest: boolean;
 }): boolean {
-  return providerSupportsLocal && hostPlatform === "win32" && (requested === undefined || requested === "local");
+  return !guest && providerSupportsLocal && hostPlatform === "win32" && (requested === undefined || requested === "local");
 }
 
 /** Packaged Electron sets `OMB_PACKAGED=1` on the forked harness. */

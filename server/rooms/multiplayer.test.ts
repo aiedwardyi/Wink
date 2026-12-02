@@ -22,6 +22,9 @@ import { hostedSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { createWebReader, webReadRoute } from "../web-read.ts";
+import { createAppGate } from "../computer-apps.ts";
+import { shouldMountWindowsHost } from "../local-routing.ts";
+import { createComputerBroker } from "../windows-computer.ts";
 import type { Transport } from "../web-read-net.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
@@ -364,6 +367,36 @@ describe("a teammate's request under the host's setting for the bot", () => {
     await vi.waitFor(() => expect(respondToRequest).toHaveBeenCalledWith(group.threadId, "r1", { behavior: "allow" }));
     expect(startAsk(rider.id)).toBe(true);
     expect(teammateAskTurn(roomId, group.threadId, wink)).toBe(true);
+  });
+
+  it("never mounts or runs this PC's apps for a teammate's turn, even one with Can make bots work", async () => {
+    store.patchBot(wink, { autoApprove: true });
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    running("@Wink open my spreadsheet and fill it in");
+    const joinedGuestThreads = new Set<string>();
+    const readOnlyRoomTurn = load("readOnlyRoomTurn", { store, readOnlyTurnThreads, readOnlyAskTurn, teammateAskTurn });
+    const guestRoomTurn = load("guestRoomTurn", { store, readOnlyRoomTurn, joinedGuestThreads, teammateAskTurn });
+    expect({ readOnly: readOnlyRoomTurn(wink, group.threadId), guest: guestRoomTurn(wink, group.threadId) }).toEqual({ readOnly: false, guest: true });
+    expect(shouldMountWindowsHost({ requested: undefined, hostPlatform: "win32", providerSupportsLocal: true, guest: guestRoomTurn(wink, group.threadId) })).toBe(false);
+
+    const connect = vi.fn();
+    const computer = createComputerBroker({
+      host: { ensure: async () => ({ command: "cua-driver.exe", args: [], env: {} }), stop: async () => {} },
+      gate: createAppGate({ remembered: () => ["c:\\apps\\excel.exe"], remember: () => {}, asked: () => {} }),
+      processPath: async () => "C:\\Apps\\excel.exe",
+      exePath: (path) => path,
+      ownerTurn: (botId, threadId) => !guestRoomTurn(botId, threadId),
+      connect,
+    });
+    // the room session an earlier owner turn mounted and armed
+    const token = computer.mount(wink, group.threadId, "http://127.0.0.1:1").env.OMB_CUA_TOKEN;
+    computer.arm(wink, group.threadId, true);
+    const result = await computer.call(`Bearer ${token}`, { name: "click", arguments: { pid: 4, window_id: 1, x: 1, y: 1 } });
+    expect(result.body).toMatchObject({ isError: true });
+    expect(connect).not.toHaveBeenCalled();
+
+    joinedGuestThreads.add("joined-room-task");
+    expect(guestRoomTurn(wink, "joined-room-task")).toBe(true);
   });
 
   it("decides by who asked: off for a new member, on once the host flips their switch, off if any rider is off", () => {

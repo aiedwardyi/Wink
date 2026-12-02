@@ -28,6 +28,7 @@ export const WINDOWS_POLICY = [
   "    - tool: launch_app",
   "      constraints:",
   "        urls: { optional: true, allowed: [] }",
+  ...["name", "aumid", "bundle_id", "launch_path"].map((field) => `        ${field}: { optional: true, allowed: [] }`),
   "deny:",
   "  tools:",
   "    - bring_to_front",

@@ -501,7 +501,8 @@ import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import "./package-export.ts";
 import { localVmTurnPlan, shouldMountLocalComputer, shouldMountWindowsHost } from "./local-routing.ts";
 import { createAppGate } from "./computer-apps.ts";
-import { createWindowsHost, windowsComputerMcp, type CuaHostMessage } from "./windows-computer.ts";
+import { COMPUTER_CALL_ROUTE, createComputerBroker, createWindowsHost, type CuaHostMessage } from "./windows-computer.ts";
+import { createProcessPaths, desktopExe } from "./windows-process.ts";
 import { webManifestForUserAgent } from "./web-manifest.ts";
 import { createTeamRoutes } from "./team-routes.ts";
 import { createGroupRoutes, roomSetupPending } from "./group-routes.ts";
@@ -817,8 +818,6 @@ function controlIntegration(botId: string) {
   };
 }
 
-// Threads whose turn mounted Windows host control, so their Stop also ends the daemon.
-const windowsHostThreads = new Set<string>();
 const computerApps = createAppGate({
   remembered: (botId) => store.bot(botId)?.computerApps ?? [],
   remember: (botId, app) => {
@@ -827,13 +826,16 @@ const computerApps = createAppGate({
   },
   asked: (ask) => broadcast({ kind: "computer.app-ask", ask }),
 });
+const processPaths = createProcessPaths();
+const computerBroker = createComputerBroker({
+  host: windowsHost,
+  gate: computerApps,
+  processPath: (pid) => processPaths.path(pid),
+  exePath: desktopExe,
+  ownerTurn: (botId, threadId) => !guestRoomTurn(botId, threadId),
+});
 function windowsComputer(botId: string, threadId: string) {
-  return windowsComputerMcp({ url: `http://127.0.0.1:${PORT}`, token: COMMS_TOKEN, botId, threadId });
-}
-function stopWindowsComputer(threadId: string): void {
-  if (!windowsHostThreads.delete(threadId)) return;
-  computerApps.endTurn(threadId);
-  windowsHost.stop();
+  return computerBroker.mount(botId, threadId, `http://127.0.0.1:${PORT}`);
 }
 
 /** target thread → the thread that asked for this peer turn. A card raised
@@ -3039,7 +3041,7 @@ async function answerRequest(
  * be answered. Routine proposals are harness-owned and durable, so they stay
  * actionable even after the proposing turn has stopped. */
 function closeOpenApprovals(threadId: string): void {
-  stopWindowsComputer(threadId);
+  void computerBroker.stop(threadId);
   // Peer approvals also hold an in-memory promise. Resolve those first; merely
   // patching their cards would leave the delegation queue waiting 15 minutes.
   cancelPeerApprovalsForThread(threadId);
@@ -4091,7 +4093,7 @@ bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed") {
     settlePendingToolMessages(event.threadId, event.turnId);
     releaseLocalVmThread(event.threadId);
-    if (windowsHostThreads.delete(event.threadId)) computerApps.endTurn(event.threadId);
+    computerBroker.end(event.threadId);
   }
   // a stopped, disowned or settled turn's late output is nobody's reply
   if (
@@ -5528,7 +5530,7 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
     const cua = readCuaConnection();
     if (cua) integrations.localComputer = cua;
   }
-  if (bot.computer === undefined && shouldMountWindowsHost({ requested: undefined, hostPlatform: process.platform, providerSupportsLocal: instance.adapter.capabilities.localComputerMcp === true })) {
+  if (bot.computer === undefined && shouldMountWindowsHost({ requested: undefined, hostPlatform: process.platform, providerSupportsLocal: instance.adapter.capabilities.localComputerMcp === true, guest: false })) {
     integrations.localComputer = windowsComputer(bot.id, bot.threadId);
   }
   const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, false, false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;
@@ -6300,6 +6302,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       let previewCapture: (() => Promise<{ png: string; format: string }>) | null = null;
       let computerKind: "box" | "vps" | "vm" | "local" | null = null;
       let autoVpsProblem: string | null = null;
+      const guestTurn = opts?.guest === true || guestRoomTurn(bot.id, threadId);
+      let windowsHostTurn = false;
 
       // Explicit destinations are strict. In particular, Local VM must never
       // fall through to host CUA and accidentally click on the user's Mac.
@@ -6336,9 +6340,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           );
           computerKind = "vm";
         }
-      } else if (wants === "local" && shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer })) {
+      } else if (wants === "local" && shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn })) {
         integrations.localComputer = windowsComputer(bot.id, threadId);
-        windowsHostThreads.add(threadId);
+        windowsHostTurn = true;
         computerKind = "local";
       } else if (wants === "local") {
         if (!shouldMountLocalComputer({
@@ -6449,12 +6453,14 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (
         !integrations.computer &&
         !integrations.localComputer &&
-        shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer })
+        shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn })
       ) {
         integrations.localComputer = windowsComputer(bot.id, threadId);
-        windowsHostThreads.add(threadId);
+        windowsHostTurn = true;
         computerKind = "local";
       }
+      // a session mounted by an earlier owner turn keeps its proxy, so a teammate's turn disarms it
+      computerBroker.arm(bot.id, threadId, windowsHostTurn);
       if (
         wants === undefined &&
         cloudBackend === "vps" &&
@@ -8521,6 +8527,7 @@ startupTiming.mark("boot.routes");
 const teamRoutes = createTeamRoutes({ cfg, store, routines: routines!, defaultSelection, publicBot, publicGroupState, broadcast });
 const groupRoutes = createGroupRoutes({
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
+  stopComputer: (botId, threadId) => computerBroker.stop(threadId, botId),
   store,
   clientMessage,
   registry,
@@ -8720,6 +8727,7 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
+  stopComputer: (botId, threadId) => computerBroker.stop(threadId, botId),
   prepareLaunch,
   afterStartup: () => startupTiming.settled(),
   cancelUsageWait: (botId, waitId, preserveTurn) => limitWaits.cancel(botId, waitId, preserveTurn),
@@ -8844,6 +8852,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         notify: (source, text) => phonePing(source.id, pingForMailbox(source.name || source.id, text, botNotifyIconPath(source)), { botId: source.id, threadId: source.threadId }),
         arrived: (scope, source) => { void noteSteer.noteArrived(source.id, source.threadId, scope.pane); },
       });
+      return json(res, result.status, result.body);
+    }
+    // A Windows turn's computer proxy holds only its mount token, which opens this route and nothing else.
+    if (!relay && method === "POST" && path === COMPUTER_CALL_ROUTE) {
+      const result = await computerBroker.call(req.headers.authorization, await readBody(req));
       return json(res, result.status, result.body);
     }
     // Same pane-grant scheme as the mailbox; only panes on this PC call it.
@@ -9065,22 +9078,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === "/api/internal/connectors/mcp") {
         return await internalRoutes.connectorMcp(req, res);
       }
-      // ── Windows host control: the guard proxy's per-app ask and lazy daemon start ──
-      if (method === "POST" && path === "/api/internal/computer-app") {
-        if (!bootToken(req.headers.authorization)) return json(res, 401, { error: "unauthorized" });
-        const body = await readBody(req);
-        const fields = [body.botId, body.threadId, body.app, body.label];
-        if (!fields.every((value) => typeof value === "string" && value) || !store.bot(body.botId)) return json(res, 400, { error: "botId, threadId, app and label are required" });
-        return json(res, 200, { allowed: await computerApps.ask({ botId: body.botId, threadId: body.threadId, app: body.app, label: body.label }) });
-      }
-      if (method === "POST" && path === "/api/internal/computer-host") {
-        if (!bootToken(req.headers.authorization)) return json(res, 401, { error: "unauthorized" });
-        try {
-          return json(res, 200, await windowsHost.ensure());
-        } catch (error) {
-          return json(res, 503, { error: error instanceof Error ? error.message : String(error) });
-        }
-      }
       // ── computer control: proxies read the hold, bots plead for help ──
       if (path === "/api/internal/computer-control") {
         return await internalRoutes.computerControlRoute(req, res, url, method);
@@ -9093,6 +9090,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 
     if (path === "/api/computer-apps" && method === "GET") return json(res, 200, { asks: computerApps.pending() });
     if (path === "/api/computer-apps/answer" && method === "POST") {
+      // the person's answer: a bot's own token never decides its own ask
+      if (commsCallers.resolve(req.headers.authorization) || computerBroker.caller(req.headers.authorization)) return json(res, 403, { error: "forbidden" });
       const body = await readBody(req);
       if (!["allow", "once", "deny"].includes(body.decision)) return json(res, 400, { error: "decision must be allow, once or deny" });
       return json(res, computerApps.answer(String(body.id ?? ""), body.decision) ? 200 : 404, {});

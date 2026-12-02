@@ -66,6 +66,8 @@ type BotChatRouteDeps = {
   broadcast: (payload: Record<string, unknown>) => void;
   answerRequest: (threadId: string, instanceId: string, requestId: string, behavior: "allow" | "deny" | "answer", message?: string, decidedFor?: { id: string; name: string }) => Promise<RequestOutcome>;
   closeOpenApprovals: (threadId: string) => void;
+  /** Ends the bot's Windows computer work on a thread; resolves once nothing of it still runs. */
+  stopComputer?: (botId: string, threadId: string) => Promise<void>;
   requestBehavior: (value: unknown) => "allow" | "deny" | "answer" | null;
   taskPacketForWrite: (threadId: string) => TaskResumePacket | null;
   persistTaskPacket: (packet: TaskResumePacket) => TaskResumePacket | null;
@@ -654,6 +656,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         store.patchBot(bot.id, { paneWakePaused: true });
         // a turn still preparing has no session to interrupt yet
         bumpTurnEpoch(bot.id);
+        await deps.stopComputer?.(bot.id, runThread(routineRun) ?? bot.threadId);
         await routines!.cancelRun(routineRun.id);
         if (inFlight) releaseInterruptedBot(bot.id, runThread(routineRun) ?? bot.threadId);
         if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
@@ -688,6 +691,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         markThreadInterrupted(stoppedThreadId, bot.id, epoch);
         flushInterruptedTask(stoppedThreadId, bot.id, "stop");
       }
+      // before the engine is interrupted: a turn that completes while it stops cannot skip this
+      for (const threadId of new Set([busyGroup?.threadId, bot.threadId, stoppedThreadId])) if (threadId) await deps.stopComputer?.(bot.id, threadId);
       if (busyGroup) {
         await instance?.adapter.interruptTurn(busyGroup.threadId).catch(() => {});
         closeOpenApprovals(busyGroup.threadId);

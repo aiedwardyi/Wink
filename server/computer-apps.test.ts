@@ -37,7 +37,7 @@ describe("per-app computer consent", () => {
     apps.answer(asks[0]!.id, "once");
     expect(await first).toBe(true);
     expect(await apps.ask(notepad)).toBe(true);
-    apps.endTurn("t1");
+    apps.endTurn("b1", "t1");
     const next = apps.ask(notepad);
     expect(asks).toHaveLength(2);
     apps.answer(asks[1]!.id, "deny");
@@ -50,7 +50,7 @@ describe("per-app computer consent", () => {
     apps.answer(asks[0]!.id, "deny");
     expect(await denied).toBe(false);
     const stopped = apps.ask(notepad);
-    apps.endTurn("t1");
+    apps.endTurn("b1", "t1");
     expect(await stopped).toBe(false);
     expect(await apps.ask(notepad)).toBe(false);
     expect(apps.pending()).toEqual([]);

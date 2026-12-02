@@ -55,6 +55,8 @@ type GroupRouteDeps = {
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => void;
   closeOpenApprovals: (threadId: string) => void;
+  /** Ends the bot's Windows computer work on a thread; resolves once nothing of it still runs. */
+  stopComputer?: (botId: string, threadId: string) => Promise<void>;
   releaseInterruptedBot: (botId: string, threadId: string, lane?: boolean) => void;
   /** Profile sync hears each user edit; `edited` runs before the patch lands. */
   rooms?: {
@@ -114,6 +116,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       markThreadInterrupted(threadId, key, epoch);
       flushInterruptedTask(threadId, busy.id, "stop");
     }
+    await deps.stopComputer?.(botId, threadId);
     await instance?.adapter.interruptTurn(threadId).catch(() => {});
     closeOpenApprovals(threadId);
     if (ended) await ended().catch(() => {});
