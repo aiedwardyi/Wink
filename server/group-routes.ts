@@ -206,7 +206,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const patch: Partial<Pick<GroupRecord, "cwd" | "defaultResponder" | "bulletin" | "setupCompletedAt" | "setupSkippedAt">> = {};
       if (body.action === "complete") {
         const checked = validateBotCwd(body.cwd ?? null);
-        if (!checked.ok) return json(res, 400, { error: checked.error });
+        if (!checked.ok) return json(res, 400, { error: checked.error, code: checked.code });
         if (typeof body.bulletin !== "string") return json(res, 400, { error: "bulletin must be a string" });
         if (body.bulletin.length > 12_000) return json(res, 400, { error: "Group instructions must be 12,000 characters or fewer." });
         const value = body.defaultResponder as { kind?: unknown; botId?: unknown } | null;
@@ -359,7 +359,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           return json(res, 409, { error: "the room's working folder is fixed after its first turn" });
         }
         const checked = validateBotCwd(body.cwd);
-        if (!checked.ok) return json(res, 400, { error: checked.error });
+        if (!checked.ok) return json(res, 400, { error: checked.error, code: checked.code });
         patch.cwd = checked.cwd ?? undefined;
       }
       if (body.picture !== undefined) {

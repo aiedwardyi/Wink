@@ -22,6 +22,7 @@ import {
 } from "@/lib/memory-drafts";
 import { lastMemory, rememberMemory } from "@/lib/memory-last";
 import { requestNotificationPermission } from "@/lib/notify";
+import { folderProblem } from "@/lib/folder-error";
 import { shortPath } from "@/lib/short-path";
 import { MOTION_MODERATE_MS } from "@/lib/motion";
 import { hapticTick, reducedMotion } from "@/lib/phone-swipe";
@@ -197,7 +198,7 @@ function WorkingFolder({ bot }: { bot: Bot }) {
       if (result.bot) dispatch({ type: "botPatched", bot: result.bot });
       setDraft(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(folderProblem(e, t));
     } finally {
       setSaving(false);
     }
