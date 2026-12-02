@@ -67,6 +67,7 @@ describe("TaskRecoveryStrip", () => {
     const asked = { ...packet, goal: "What is a monad?", nextAction: "What is a monad?", plan: [{ step: "What is a monad?", status: "active" as const }], flushReason: "stop" as const };
     const html = renderStrip({ packet: asked });
     expect(html).toContain('aria-label="Reply stopped"');
+    expect(html).toContain(">Reply stopped</p>");
     expect(html).not.toContain("Next:");
     expect(html).toContain("Resume");
     expect(renderStrip({ packet: { ...asked, plan: [...asked.plan, { step: "Draft", status: "pending" as const }] } })).toContain("Task paused");

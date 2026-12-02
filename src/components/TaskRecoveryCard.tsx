@@ -58,6 +58,7 @@ export function TaskRecoveryStrip({
             </span>
             <span className="shrink-0">{savedAge(packet.updatedAt, t, packet.updatedBy === "bot")}</span>
           </div>
+          {asked && <p className="mt-0.5 text-[13px] leading-snug text-ink-secondary">{t("chat.replyStopped")}</p>}
           {!completed && !asked && (
             <p className="mt-0.5 whitespace-normal break-words text-[13px] leading-snug text-ink">
               <span className="text-ink-secondary">{t("chat.next")} </span>
