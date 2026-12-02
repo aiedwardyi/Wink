@@ -254,3 +254,32 @@ it.each(["reports", "usage"])("preserves enabled %s consent while its opt-out an
     expect(toggle.getAttribute("aria-checked")).toBe("false");
   } finally { await act(async () => root.unmount()); }
 });
+
+it("says which choice did not save and retries only that one", async () => {
+  let reports = false;
+  let usage = false;
+  let fail = true;
+  request.mockImplementation(async (_path: string, init?: RequestInit) => {
+    if (init?.body) {
+      if (fail) throw new Error("offline");
+      usage = JSON.parse(String(init.body)).enabled;
+    }
+    return { enabled: usage };
+  });
+  const setErrorReportConsent = vi.fn(async (value: boolean) => { reports = value; return value; });
+  Object.defineProperty(window, "ogb", { value: { errorReportConsent: async () => reports, setErrorReportConsent }, configurable: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(ErrorReportsRow))));
+    await act(async () => host.querySelector("button")!.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Only part of that saved.");
+    fail = false;
+    const retry = [...host.querySelectorAll("button")].find((node) => node.textContent === "Retry")!;
+    await act(async () => retry.click());
+    expect(setErrorReportConsent).toHaveBeenCalledTimes(1);
+    expect(usage).toBe(true);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.querySelector("button")!.getAttribute("aria-checked")).toBe("true");
+  } finally { await act(async () => root.unmount()); }
+});

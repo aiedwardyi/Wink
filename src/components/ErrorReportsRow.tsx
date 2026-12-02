@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/state/store";
-import { Card } from "./SettingsPrimitives";
+import { Card, ROW_BUTTON } from "./SettingsPrimitives";
+import { cn } from "@/lib/cn";
 import { usageStatsSwitched } from "@/lib/usage-stats";
 
 export function ErrorReportsRow() {
@@ -9,6 +10,7 @@ export function ErrorReportsRow() {
   const [enabled, setEnabled] = useState(false);
   const [ready, setReady] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [unsaved, setUnsaved] = useState<boolean | null>(null);
   const consent = useRef<{ reports?: boolean; usage?: boolean }>({});
   const read = async () => {
     const [reports, usage] = await Promise.allSettled([window.ogb?.errorReportConsent?.(), api("/api/analytics")]);
@@ -32,22 +34,24 @@ export function ErrorReportsRow() {
     return () => { gone = true; clearTimeout(retry); };
   }, [ready]);
   if (!window.ogb?.setErrorReportConsent) return null;
-  const toggle = async () => {
+  const save = async (want: boolean, missingOnly: boolean) => {
     if (saving || !ready) return;
     setSaving(true);
+    setUnsaved(null);
     try {
       const results = await Promise.allSettled([
-        window.ogb?.setErrorReportConsent?.(!enabled),
-        api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: !enabled }) }),
+        !missingOnly || consent.current.reports !== want ? window.ogb?.setErrorReportConsent?.(want) : undefined,
+        !missingOnly || consent.current.usage !== want ? api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: want }) }) : undefined,
       ]);
-      if (results[0].status === "fulfilled") consent.current.reports = !enabled;
+      if (results[0].status === "fulfilled") consent.current.reports = want;
       if (results[1].status === "fulfilled") {
-        consent.current.usage = !enabled;
-        usageStatsSwitched(results[1].value?.capture === true, results[1].value?.period);
+        consent.current.usage = want;
+        if (results[1].value) usageStatsSwitched(results[1].value.capture === true, results[1].value.period);
       }
       if (results.some((result) => result.status === "rejected")) throw new Error("Consent update failed");
-      setEnabled(!enabled);
+      setEnabled(want);
     } catch {
+      setUnsaved(want);
       const value = await read();
       if (value !== undefined) setEnabled(value);
       setReady(value !== undefined);
@@ -61,11 +65,17 @@ export function ErrorReportsRow() {
           <div className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{t("settings.errorReports.help")}</div>
         </div>
         <button type="button" role="switch" aria-label={t("settings.errorReports.title")} aria-checked={enabled}
-          disabled={!ready || saving} onClick={() => void toggle()}
+          disabled={!ready || saving} onClick={() => void save(!enabled, false)}
           className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${enabled ? "bg-accent" : "bg-control"} disabled:opacity-50`}>
           <span className={`absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white transition-all ${enabled ? "left-[21px]" : "left-[3px]"}`} />
         </button>
       </div>
+      {unsaved !== null && (
+        <div role="alert" className="mt-2 flex items-center justify-between gap-3 text-[12px] text-danger">
+          <span>{t("settings.errorReports.partial")}</span>
+          <button type="button" disabled={saving} onClick={() => void save(unsaved, true)} className={cn(ROW_BUTTON, "text-ink")}>{t("viewer.retry")}</button>
+        </div>
+      )}
     </Card>
   );
 }
