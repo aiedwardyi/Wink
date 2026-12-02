@@ -5,11 +5,13 @@ import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { mediaFile, type MediaSource } from "@/lib/show-media";
+import { pageTheme } from "@/lib/page-theme";
 import { openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
 import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, tabKey, takeFolder, usePanePulse, usePaneTabs, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { useSkin } from "@/lib/skins";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { canWatch, closePane, closeVerifyWatch, openPaneTool } from "@/lib/verify-watch";
 import { edgeFade } from "./Segmented";
@@ -25,7 +27,7 @@ import "./VerifyWatch.css";
 import "./ShowPane.css";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
-const MapPane = lazy(() => import("./MapPane").then(module => ({ default: module.MapPane })));
+const CodePane = lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
 // Matches Segmented's fade: the open tab keeps clear of it.
 const TAB_FADE = 24;
 // Past this a text file is a log to open in an editor, not something to read in the pane.
@@ -77,19 +79,33 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const there = (entry: PaneEntry) => entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
   if (activeEntry && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
+  const parts = (entry: ShowItem) => entry.path.replace(/[\\/]+$/, "").split(/[\\/]/);
+  const files = shown.flatMap((entry) => typeof entry === "string" ? [] : [parts(entry)]);
+  // Two files with one name get the fewest parent folders that tell them apart.
+  const fileLabel = (entry: ShowItem) => {
+    const mine = parts(entry);
+    const same = files.filter((other) => other !== mine && other.at(-1) === mine.at(-1) && other.join("/") !== mine.join("/"));
+    if (!same.length) return showName(entry.path.replace(/[\\/]+$/, ""));
+    let depth = 2;
+    while (depth < mine.length && same.some((other) => other.slice(-depth).join("/") === mine.slice(-depth).join("/"))) depth++;
+    return mine.slice(-depth).join("/");
+  };
   const views: TabView[] = shown.map((entry) => typeof entry === "string"
     ? { key: entry, entry, name: t(TOOL_LABEL[entry]), icon: TOOL_ICON[entry] }
-    : { key: tabKey(entry), entry, name: showName(entry.path.replace(/[\\/]+$/, "")), icon: FILE_ICON[entry.kind] });
+    : { key: tabKey(entry), entry, name: fileLabel(entry), icon: FILE_ICON[entry.kind] });
   // A tool this chat kind never has is left out; one it can have but has nothing for yet is dim, so the list keeps one shape.
   const rows: ToolRow[] = PANE_TOOLS.flatMap((tool): ToolRow[] =>
     tool === "workers" ? (source && !source.roomId ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
     : tool === "check" ? [{ tool, off: checkable ? undefined : t("show.toolOff.check") }]
     : tool === "media" ? (source ? [{ tool }] : [])
-    : tool === "terminal" ? (source && botId && !phone ? [{ tool }] : [])
+    : tool === "terminal" ? (source && botId && (!phone || crew?.onOpenTerminal) ? [{ tool }] : [])
     : source && botId ? [{ tool }] : []);
   const open = (entry: PaneEntry) => {
     if (!threadId) return;
-    if (typeof entry === "string") openPaneTool(entry, threadId, card, phone);
+    if (phone && entry === "terminal") {
+      crew?.onOpenTerminal?.();
+      closePane();
+    } else if (typeof entry === "string") openPaneTool(entry, threadId, card, phone);
     else showItem(entry);
   };
   const close = (view: TabView, index: number) => {
@@ -197,7 +213,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {tab === "tools" && <PaneToolList rows={rows} onPick={open} />}
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
-      {keep.includes("map") && botId && <Suspense fallback={null}><MapPane key={botId} botId={botId} maximized={expanded} active={tab === "map" && !hidden && !closing} kept={hides("map")} /></Suspense>}
+      {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !hidden && !closing} kept={hides("map")} /></Suspense>}
       {keep.includes("timeline") && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
     </aside>
@@ -233,8 +249,18 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
   const [loads, setLoads] = useState(0);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [pageSrc, setPageSrc] = useState<string>();
+  const [kit, setKit] = useState(false);
   const [text, setText] = useState<string>();
+  const actionRef = useRef(0);
+  const skin = useSkin();
+
+  useEffect(() => {
+    actionRef.current += 1;
+    setActionError(null);
+    return () => { actionRef.current += 1; };
+  }, [src]);
 
   useEffect(() => {
     if (item.kind !== "text") return;
@@ -255,21 +281,35 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
     return () => { alive = false; };
   }, [item.kind, src]);
 
-  // Resolve the page's grant in the app; the opaque frame cannot authenticate itself.
+  // Resolve the page's grant in the app; the opaque frame cannot authenticate itself. A page kit takes the skin's colors from the URL, so a new skin reloads it.
   useEffect(() => {
     if (item.kind !== "page") return;
     let alive = true;
     fetch(src, { headers: { Range: "bytes=0-0" } })
       .then((res) => {
         if (!alive) return;
+        const theme = pageTheme(getComputedStyle(document.documentElement));
         if (!res.ok && res.status !== 416) setFailed(true);
-        else setPageSrc(res.url);
+        else {
+          setKit(res.headers.has("x-page-kit"));
+          setPageSrc(theme ? `${res.url}?${theme}` : res.url);
+        }
       }, () => { if (alive) setFailed(true); });
     return () => { alive = false; };
-  }, [item.kind, src, loads]);
+  }, [item.kind, src, loads, skin]);
 
-  const open = () => openOutside(src, item.src ? undefined : item.path);
-  const reload = () => { setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
+  // Only a kit page differs from its file, so only it needs the fresh grant.
+  const kitSrc = kit ? pageSrc : undefined;
+  const runAction = (run: (onError: (message: string) => void) => void) => {
+    const token = ++actionRef.current;
+    setActionError(null);
+    run((message) => {
+      if (actionRef.current === token) setActionError(message);
+    });
+  };
+  const open = () => runAction((onError) => openOutside(src, item.src ? undefined : item.path, kitSrc, onError));
+  const save = () => runAction((onError) => saveFile(src, name, item.src ? undefined : item.path, kitSrc, onError));
+  const reload = () => { actionRef.current += 1; setActionError(null); setReady(false); setFailed(false); setPageSrc(undefined); setLoads(loads + 1); };
 
   return (
     <div className="verify-watch-frame show-frame" data-kind={item.kind} data-maximized={maximized || undefined} data-kept={kept}>
@@ -277,9 +317,10 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         <Icon size={14} aria-hidden="true" className="show-frame-icon" />
         <span className="show-frame-name" title={item.path}>{name}</span>
         {item.kind === "page" && <button type="button" className="verify-watch-icon" onClick={reload} aria-label={t("show.reload")} title={t("show.reload")}><RefreshCw size={14} /></button>}
-        <button type="button" className="verify-watch-icon" onClick={() => saveFile(src, name, item.src ? undefined : item.path)} aria-label={t("show.save")} title={t("show.save")}><Download size={14} /></button>
+        <button type="button" className="verify-watch-icon" onClick={save} aria-label={t(item.kind === "page" ? "show.saveHtml" : "show.save")} title={t(item.kind === "page" ? "show.saveHtml" : "show.save")}><Download size={14} /></button>
         <button type="button" className="verify-watch-icon" onClick={open} aria-label={t("show.open")} title={t("show.open")}><ExternalLink size={14} /></button>
       </div>
+      {actionError && <p role="alert" data-show-action-error className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">{actionError}</p>}
       <div className="show-stage" data-ready={ready || undefined}>
         {failed
           ? <div className="verify-watch-banner" role="status">{t("show.failed")} <button type="button" data-show-fallback className="ml-1 underline" onClick={open}>{t("show.open")}</button></div>

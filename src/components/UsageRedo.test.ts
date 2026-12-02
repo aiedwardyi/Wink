@@ -398,7 +398,7 @@ it.each(["en", "ko"] as const)("refreshes the open quick view's accounts on Alt+
   await click("[data-usage-meter]");
   const button = document.querySelector("[data-usage-quick] [data-usage-refresh]")!;
   expect(button.getAttribute("aria-keyshortcuts")).toBe("Alt+R");
-  expect(button.getAttribute("title")).toBe(locale === "en" ? "Refresh (Alt R)" : "새로고침 (Alt R)");
+  expect(button.getAttribute("title")).toBe(locale === "en" ? "Refresh" : "새로고침");
   for (const init of [{ repeat: true }, { isComposing: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: false }, { code: "AltRight", key: "Alt" }]) {
     expect(await altR(init), JSON.stringify(init)).toBe(false);
   }

@@ -16,9 +16,9 @@ function enter(gate, take) {
   }
 }
 
-/** Any number of terminals start together; a waiting launch goes before the next one. */
+/** One terminal starts at a time, since concurrent ConPTY starts crash the host; a waiting launch goes before the next one. */
 export function startTerminal(gate, run) {
-  const entered = gate && enter(gate, (count) => count >= 0 && !Atomics.load(gate, LAUNCHES) && Atomics.compareExchange(gate, TERMINALS, count, count + 1) === count);
+  const entered = gate && enter(gate, (count) => count === 0 && !Atomics.load(gate, LAUNCHES) && Atomics.compareExchange(gate, TERMINALS, count, count + 1) === count);
   try {
     return run();
   } finally {

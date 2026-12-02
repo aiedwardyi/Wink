@@ -171,7 +171,7 @@ describe("bot trash", () => {
     expect(store.trash.entries).toEqual([]);
     expect(onDisk(TRASH_FILE).bots).toEqual([]);
     expect(chatRows(restored)).toBe(rows);
-    expect(store.group(kept.id)!.memberIds).toEqual([other.id, bot.id]);
+    expect(store.group(kept.id)!.memberIds).toEqual([bot.id, other.id]);
     expect(store.group(gone.id)).toBeUndefined();
     const after = routines.listRoutines();
     expect(after.find((routine) => routine.id === on.id)!.enabled).toBe(true);
@@ -181,6 +181,22 @@ describe("bot trash", () => {
     expect(readFileSync(join(workspaceDir(bot.id), "MEMORY.md"), "utf8")).toContain("likes tea");
     expect(existsSync(trashedWorkspaceDir(bot.id))).toBe(false);
     projectUntouched();
+  });
+
+  it("gives a restored bot back its place and its job in a group nobody changed", () => {
+    const { store, trash } = open();
+    const bot = store.createBot({ name: "Atlas" }, { seedMessages: false });
+    const other = store.createBot({ name: "Mira" }, { seedMessages: false });
+    const lead = { kind: "member" as const, botId: bot.id };
+    const untouched = store.createGroup("Pair", [bot.id, other.id], false, undefined, { defaultResponder: lead });
+    const changed = store.createGroup("Changed", [bot.id, other.id], false, undefined, { defaultResponder: lead });
+
+    trash.trash(bot.id);
+    store.patchGroup(changed.id, { defaultResponder: { kind: "everyone" } });
+    trash.restore(bot.id);
+
+    expect(store.group(untouched.id)).toMatchObject({ memberIds: [bot.id, other.id], defaultResponder: lead });
+    expect(store.group(changed.id)).toMatchObject({ memberIds: [other.id, bot.id], defaultResponder: { kind: "everyone" } });
   });
 
   it("sends the restored bot with its transcript", () => {

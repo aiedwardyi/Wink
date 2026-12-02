@@ -1,0 +1,233 @@
+# Signed and notarized Mac dmgs (Apple silicon + Intel), plus the zips and
+# latest-mac.yml that in-app updates read, uploaded as a workflow artifact.
+# Never publishes anything. The Release workflow calls this for its Mac job.
+#
+# Gates carried over from the hand-cut Mac releases:
+#   - clean output dirs        -> stale dist/ broke the seal ("app is damaged")
+#   - codesign gate BEFORE     -> notarization ACCEPTS invalid signatures
+#   - staple, THEN hash        -> stapling rewrites the dmg's bytes; a zip of
+#                                 the unstapled app fails Gatekeeper offline
+name: Mac signed build
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/mac-signed.yml
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit/tag/branch to build (defaults to the branch this is run from)"
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: macOS arm64 + x64 (sign, notarize, staple)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Clean generated output
+        run: rm -rf dist dist-server dist-companion dist-native release
+      - name: Bake the Google sign-in client
+        env:
+          WINK_GOOGLE_CLIENT_ID: ${{ secrets.WINK_GOOGLE_CLIENT_ID }}
+          WINK_GOOGLE_CLIENT_SECRET: ${{ secrets.WINK_GOOGLE_CLIENT_SECRET }}
+          WINK_GOOGLE_WEB_CLIENT_ID: ${{ vars.WINK_GOOGLE_WEB_CLIENT_ID }}
+          WINK_TEAM_RELAY: ${{ vars.WINK_TEAM_RELAY }}
+          WINK_TEAM_OWNER: ${{ secrets.WINK_TEAM_OWNER }}
+        run: node scripts/write-google-client.mjs
+      - name: Bake the error report destination
+        env:
+          ERROR_REPORT_DSN: ${{ vars.ERROR_REPORT_DSN }}
+          WINK_STATS_URL: ${{ vars.WINK_STATS_URL }}
+        run: node scripts/write-error-report-config.mjs
+
+      - name: Import the Developer ID certificate into a throwaway keychain
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          # a secret pasted on Windows can carry CR/LF; neither belongs in base64 or the password
+          printf '%s' "$MAC_CSC_LINK" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          P12_PASSWORD="$(printf '%s' "$MAC_CSC_KEY_PASSWORD" | tr -d '\r\n')"
+          echo "p12 sha256: $(shasum -a 256 "$RUNNER_TEMP/cert.p12" | cut -d' ' -f1)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          if ! security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A \
+            -t cert -f pkcs12 -k "$KEYCHAIN"; then
+            # tells a wrong MAC_CSC_KEY_PASSWORD apart from an unreadable MAC_CSC_LINK
+            PW="$P12_PASSWORD" openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -info -noout -passin env:PW 2>&1 | grep -v -- "-----" || true
+            exit 1
+          fi
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain
+          rm "$RUNNER_TEMP/cert.p12"
+          security find-identity -v -p codesigning "$KEYCHAIN" | grep -q "Developer ID Application" \
+            || { echo "::error::MAC_CSC_LINK holds no Developer ID Application identity"; exit 1; }
+
+      - name: Package both architectures
+        env:
+          # tsc -b outgrows Node's default 2 GB heap on the 7 GB macOS runner
+          NODE_OPTIONS: --max-old-space-size=6144
+          # electron-builder skips signing on pull_request builds unless told to
+          CSC_FOR_PULL_REQUEST: "true"
+        run: |
+          pnpm package:prepare
+          pnpm build:speech
+          pnpm build:cua
+          pnpm exec electron-builder --mac dmg zip --arm64 --x64 --publish never
+          ls -lh release/*.dmg release/*.zip
+
+      - name: "Gate: the signature must verify BEFORE notarization"
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          team="$(printf '%s' "$APPLE_TEAM_ID" | tr -d '\r\n ')"
+          for app in release/mac-arm64/Wink.app release/mac/Wink.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            info=$(codesign -dv --verbose=2 "$app" 2>&1)
+            echo "$info" | grep -q "^Authority=Developer ID Application" \
+              || { echo "::error::$app is not signed with a Developer ID"; exit 1; }
+            echo "$info" | grep -qx "TeamIdentifier=$team" \
+              || { echo "::error::$app is signed by a different team than APPLE_TEAM_ID"; exit 1; }
+            echo "$info" | grep -q "flags=.*runtime" \
+              || { echo "::error::$app lacks the hardened runtime"; exit 1; }
+          done
+          for dmg in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
+            codesign --verify --strict --verbose=2 "$dmg"
+          done
+
+      - name: "Gate: the packaged server starts"
+        run: |
+          # a copy, so nothing the server writes can touch the signed bundle
+          ditto release/mac-arm64/Wink.app "$RUNNER_TEMP/smoke-app/Wink.app"
+          res="$RUNNER_TEMP/smoke-app/Wink.app/Contents/Resources"
+          grep -q "owner: aiedwardyi" "$res/app-update.yml" && grep -q "repo: orbit-releases" "$res/app-update.yml" \
+            || { echo "::error::app-update.yml does not point at orbit-releases"; exit 1; }
+          HOME="$RUNNER_TEMP/smoke" OMB_PORT=21987 node "$res/server/index.js" > "$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 1 90); do
+            curl -fsS --max-time 2 http://127.0.0.1:21987/api/health >/dev/null 2>&1 && { kill $pid; exit 0; }
+            kill -0 $pid 2>/dev/null || break
+            sleep 1
+          done
+          echo "::error::the packaged server never served /api/health"
+          cat "$RUNNER_TEMP/server.log" || true
+          exit 1
+
+      - name: Notarize both dmgs
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          key="$RUNNER_TEMP/notary.p8"
+          if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          else
+            printf '%s' "$APPLE_API_KEY_P8" | tr -d '\r\n ' | base64 --decode > "$key"
+          fi
+          key_id="$(printf '%s' "$APPLE_API_KEY_ID" | tr -d '\r\n ')"
+          issuer="$(printf '%s' "$APPLE_API_ISSUER" | tr -d '\r\n ')"
+          auth=(--key "$key" --key-id "$key_id" --issuer "$issuer")
+          fail=0
+          for f in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
+            out=$(xcrun notarytool submit "$f" "${auth[@]}" --wait 2>&1) || true
+            echo "$out" | grep -E "^[[:space:]]*(id|status):" || echo "$out"
+            if ! echo "$out" | grep -q "status: Accepted"; then
+              echo "::error::notarization not Accepted for $f"
+              id=$(echo "$out" | awk '/^ *id:/ {print $2; exit}')
+              [ -n "$id" ] && xcrun notarytool log "$id" "${auth[@]}" || true
+              fail=1
+            fi
+          done
+          rm -f "$key"
+          exit $fail
+
+      - name: Staple the dmgs and apps
+        run: |
+          for f in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg release/mac-arm64/Wink.app release/mac/Wink.app; do
+            xcrun stapler staple "$f"
+          done
+
+      - name: Re-zip the stapled apps, then refresh blockmaps and the update feed
+        run: |
+          v=$(node -p "require('./package.json').version")
+          # no -f: a zip electron-builder named differently must fail here, not ship unstapled
+          rm "release/Wink-$v-arm64.zip" "release/Wink-$v-x64.zip"
+          ditto -c -k --sequesterRsrc --keepParent release/mac-arm64/Wink.app "release/Wink-$v-arm64.zip"
+          ditto -c -k --sequesterRsrc --keepParent release/mac/Wink.app "release/Wink-$v-x64.zip"
+          node scripts/regenerate-blockmaps.mjs "release/Wink-$v-arm64.zip" "release/Wink-$v-x64.zip"
+          # refreshes every hash from the post-staple bytes and refuses to
+          # finish unless the feed matches the files on disk
+          node scripts/regenerate-mac-feed.mjs
+          # the Mac updater installs only a zip, one per arch
+          for z in "Wink-$v-arm64.zip" "Wink-$v-x64.zip"; do
+            grep -q "url: $z" release/latest-mac.yml || { echo "::error::latest-mac.yml does not list $z"; exit 1; }
+          done
+          cat release/latest-mac.yml
+
+      - name: Hash the stapled dmgs
+        run: |
+          cd release
+          shasum -a 256 Wink-*.dmg | tee SHA256SUMS-mac.txt
+
+      # uploaded before the last gate so a failed check can still be inspected;
+      # the job (and any Release draft that needs it) still fails
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mac-signed-dmg
+          path: |
+            release/Wink-*-arm64.dmg
+            release/Wink-*-x64.dmg
+            release/Wink-*-arm64.zip
+            release/Wink-*-x64.zip
+            release/Wink-*.zip.blockmap
+            release/latest-mac.yml
+            release/SHA256SUMS-mac.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: "Gate: Gatekeeper accepts what a user downloads"
+        run: |
+          fail=0
+          check() { echo "\$ $*"; "$@" 2>&1 || fail=1; echo; }
+          for dmg in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
+            check spctl -a -vvv -t install "$dmg"
+            echo "(info, not gated) \$ spctl -a -vvv -t open --context context:primary-signature $dmg"
+            spctl -a -vvv -t open --context context:primary-signature "$dmg" 2>&1 || true; echo
+            check xcrun stapler validate "$dmg"
+          done
+          for app in release/mac-arm64/Wink.app release/mac/Wink.app; do
+            check codesign --verify --deep --strict --verbose=2 "$app"
+            check spctl -a -vvv "$app"
+            check xcrun stapler validate "$app"
+          done
+          for zip in release/Wink-*-arm64.zip release/Wink-*-x64.zip; do
+            out="$RUNNER_TEMP/unzipped/$(basename "$zip" .zip)"
+            ditto -x -k "$zip" "$out"
+            check spctl -a -vvv "$out/Wink.app"
+            check xcrun stapler validate "$out/Wink.app"
+          done
+          [ $fail = 0 ] || { echo "::error::a Gatekeeper check failed (see above)"; exit 1; }

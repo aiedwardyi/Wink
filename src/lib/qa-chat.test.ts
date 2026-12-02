@@ -10,10 +10,8 @@ const read = (path: string) => readFileSync(join(root, path), "utf8");
 
 describe("qa chat copy", () => {
   it("explains memory and work steps in place", () => {
-    expect(en["bot.memoryPlaceholder"]).toBe(
-      "What it learns. The bot writes this.",
-    );
-    expect(ko["bot.memoryPlaceholder"]).toBe("봇이 배운 것. 봇이 직접 적어요.");
+    expect(en["bot.memoryPlaceholder"]).toBe("What it learns. You can add to it too.");
+    expect(ko["bot.memoryPlaceholder"]).toBe("봇이 배운 것. 직접 덧붙여도 돼요.");
     expect(ko["bot.name"]).toBe("이름");
     expect(ko["bot.memory"]).toBe("메모리");
     expect(en["settings.toolCalls.toggle"]).toBe("Work Steps");

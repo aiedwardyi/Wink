@@ -354,12 +354,12 @@ export class GuestClient {
     return answered ? failed(404, "no-invite") : unavailable();
   }
 
-  private async joinNow(code: string, expectedRoomId?: string): Promise<GuestResult<JoinedView>> {
+  private async joinNow(code: string, expectedRoomId?: string, shortHost?: string): Promise<GuestResult<JoinedView>> {
     const pasted = code.trim();
-    const short = !expectedRoomId && ROOM_CODE_RE.test(pasted.toUpperCase()) ? pasted.toUpperCase() : null;
-    const found = short ? await this.shortCodeHost(short) : null;
+    const short = (!expectedRoomId || shortHost) && ROOM_CODE_RE.test(pasted.toUpperCase()) ? pasted.toUpperCase() : null;
+    const found = short && !shortHost ? await this.shortCodeHost(short) : null;
     if (found && !found.ok) return found;
-    const relayHost = found ? found.value : roomCodeHost(pasted, this.deps.bases());
+    const relayHost = shortHost ?? (found ? found.value : roomCodeHost(pasted, this.deps.bases()));
     if (!relayHost) return failed(400, "bad-code");
     const { name, device } = this.deps.joiner();
     // The door refuses join bodies over 1 KB, and a profile name has no cap.
@@ -447,11 +447,14 @@ export class GuestClient {
     if (suppliedCode !== undefined && typeof suppliedCode !== "string") return failed(400, "bad-code");
     const code = typeof suppliedCode === "string" ? suppliedCode : joinedCode(roomId);
     if (!code) return failed(409, "no-saved-code");
-    const host = roomCodeHost(code.trim(), this.deps.bases());
-    if (!host || (host !== room.relayHost && !movedHosts(room.relayHost, this.deps.bases()).includes(host))) return failed(400, "bad-code");
+    const short = ROOM_CODE_RE.test(code.trim().toUpperCase());
     this.changing.add(roomId);
     try {
-      return await this.joinNow(code, roomId);
+      const found = short ? await this.shortCodeHost(code.trim().toUpperCase()) : null;
+      if (found && !found.ok) return found;
+      const host = found ? found.value : roomCodeHost(code.trim(), this.deps.bases());
+      if (!host || (host !== room.relayHost && !movedHosts(room.relayHost, this.deps.bases()).includes(host))) return failed(400, "bad-code");
+      return await this.joinNow(code, roomId, found?.value);
     } finally {
       this.changing.delete(roomId);
     }

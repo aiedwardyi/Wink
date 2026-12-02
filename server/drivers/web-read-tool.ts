@@ -1,7 +1,6 @@
 // The web_read tool inside the agents proxy: the harness runs steps 0-2; step 4
 // borrows a Codex or Grok bot through the same ask_bot call a bot makes itself.
-import { markPage, WEB_READ_FIRST_MARK, WEB_READ_ROUTE, WEB_READ_STOP, WEB_READ_TOOL_NAME, type WebReadResult } from "../../shared/web-read.ts";
-import { capText } from "../web-read-text.ts";
+import { WEB_READ_FIRST_MARK, WEB_READ_KINDS, WEB_READ_LOOKUP, WEB_READ_ROUTE, WEB_READ_STOP, WEB_READ_TOOL_NAME, type WebReadResult } from "../../shared/web-read.ts";
 
 type Json = Record<string, unknown>;
 type Api = (path: string, init?: RequestInit) => Promise<Json>;
@@ -12,7 +11,7 @@ export const WEB_READ_CALL_MS = 120_000;
 
 export const WEB_READ_TOOL = {
   name: WEB_READ_TOOL_NAME,
-  description: "Read a public web page, PDF, post or video as text. Follow next when present.",
+  description: `Read ${WEB_READ_KINDS} as text. Follow next when present.`,
   inputSchema: {
     type: "object",
     properties: { url: { type: "string" }, own_tool_failed: { type: "boolean" } },
@@ -29,7 +28,7 @@ export function readerPrompt(url: string, searchOnly = false): string {
 }
 
 const shown = (r: Pick<WebReadResult, "status" | "route" | "tried" | "text" | "next">) =>
-  JSON.stringify({ status: r.status, route: r.route, tried: r.tried, ...(r.next ? { next: r.next } : {}), text: r.text });
+  JSON.stringify({ status: r.status, route: r.route, tried: r.tried, ...(r.next ? { next: r.next } : {}), ...(r.status === "ok" ? { note: WEB_READ_LOOKUP } : {}), text: r.text });
 
 const LATE = Symbol("late");
 
@@ -64,11 +63,14 @@ export async function webRead(args: Json, api: Api, askBot: AskBot, guestTurn = 
     const first = r.text ? `${WEB_READ_FIRST_MARK}${r.text}` : "";
     if (search) tried.push(`step 4 ${who}: could not open the page`, `step 5 search snippets via ${who}: ok`);
     else tried.push(`step 4 ${who}: ok`);
-    await within(api(WEB_READ_ROUTE, { method: "POST", signal: deadline, body: JSON.stringify({ url: r.url, remember: { route, text, ...(first ? { first } : {}) } }) }).catch(() => undefined));
-    return { text: shown({ status: "ok", route, tried, text: capText(markPage(text)) + first }) };
+    // The server remembers the answer and hands back what the bot may see of it, counted against this reply.
+    const kept = (await within(api(WEB_READ_ROUTE, { method: "POST", signal: deadline, body: JSON.stringify({ url: r.url, remember: { route, text, ...(first ? { first } : {}) } }) }).catch((error: Error) => ({ error: error.message })))) as unknown as WebReadResult | { error?: unknown } | typeof LATE;
+    if (kept !== LATE && "status" in kept) return { text: shown({ ...kept, tried: kept.status === "ok" ? tried : [...tried, ...kept.tried] }) };
+    tried.push(`step 4 ${who}: answer not counted against this reply, so not shown (${kept === LATE ? late : String(kept.error ?? "no reply")})`);
+  } else {
+    const why = failed ? String(failed) : answer.replace(/^BLOCKED:?\s*/i, "").split("\n")[0] || "no reply";
+    tried.push(`step 4-5 ${who}: ${why}`);
   }
-  const why = failed ? String(failed) : answer.replace(/^BLOCKED:?\s*/i, "").split("\n")[0] || "no reply";
-  tried.push(`step 4-5 ${who}: ${why}`);
   // The partial text Wink's own read found stays in the final answer.
   return { text: shown({ status: "blocked", route: "stop", tried, text: r.text ? `${r.text}\n\n${WEB_READ_STOP}` : WEB_READ_STOP }) };
 }

@@ -116,8 +116,8 @@ export function resetRelay(): void {
   pending = null;
 }
 
-/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in while it shows one, else null. */
-export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onEnabled?: (on: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
+/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in while it shows one, else null. `onPairable` hears whether Wink can issue a pairing code now: connected with a host. */
+export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onPairable?: (ready: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
   const { t, locale } = useI18n();
   const [status, setStatus] = useState<RelayStatus | null>(() => saved().status);
   const [refused, setRefused] = useState(false);
@@ -183,7 +183,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
   }, []);
 
   const enabled = status?.enabled === true;
-  useEffect(() => onEnabled?.(enabled), [enabled, onEnabled]);
+  const pairable = enabled && status?.state === "connected" && Boolean(status.host);
+  useEffect(() => onPairable?.(pairable), [pairable, onPairable]);
   useEffect(() => {
     if (!enabled) return;
     const load = () => void request("/api/phone/devices").then((body: { phones: Phone[] }) => {
@@ -389,6 +390,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
 
   const tag = localeTag(locale);
   const day = (ms: number) => new Date(ms).toLocaleDateString(tag, { month: "short", day: "numeric" });
+  const moment = (ms: number) => new Date(ms).toLocaleString(tag, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const retryIn = status?.nextRetryAt ? Math.max(1, Math.ceil((status.nextRetryAt - now) / 1000)) : null;
   const state = status?.state ?? "off";
   const stateText =
@@ -473,18 +475,22 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
 
       {enabled ? (
         <DevicesSection title={t("settings.devices.signedInHere")} data-signed-in="">
-          {!phones ? <PendingRow sub /> : phones.length ? phones.map((phone) => (
-            <DeviceRow
-              key={phone.id}
-              name={phone.name}
-              sub={t("settings.phoneAccess.phoneMeta", { paired: day(phone.createdAt), seen: day(phone.lastSeenAt) })}
-              control={
-                <button type="button" disabled={busy} onClick={() => void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: phone.name })} className={ROW_BUTTON}>
-                  {t("settings.phoneAccess.remove")}
-                </button>
-              }
-            />
-          )) : <DeviceRow name={t("settings.devices.noneSignedIn")} />}
+          {!phones ? <PendingRow sub /> : phones.length ? phones.map((phone) => {
+            const twin = phones.some((other) => other.id !== phone.id && other.name === phone.name);
+            const when = twin ? moment : day;
+            return (
+              <DeviceRow
+                key={phone.id}
+                name={phone.name}
+                sub={t("settings.phoneAccess.phoneMeta", { paired: when(phone.createdAt), seen: when(phone.lastSeenAt) })}
+                control={
+                  <button type="button" disabled={busy} onClick={() => void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: twin ? `${phone.name} (${moment(phone.createdAt)})` : phone.name })} className={ROW_BUTTON}>
+                    {t("settings.phoneAccess.remove")}
+                  </button>
+                }
+              />
+            );
+          }) : <DeviceRow name={t("settings.devices.noneSignedIn")} />}
         </DevicesSection>
       ) : null}
 

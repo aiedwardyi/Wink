@@ -28,6 +28,8 @@ import { ModelChart } from "./ModelChart";
 import { PickerStyleButton, PickerStyleStrip } from "./PickerStyleStrip";
 import "./ModelPicker.css";
 import { switchVia, trackScreen } from "@/lib/usage-stats";
+import { switchHeld } from "../../server/pending-model.ts";
+import { SHORTCUTS, shortcutCode, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 const EFFORT_EDGE_CLEARANCE = 130 / 2 + 38; // Half the horizontal step plus chevron clearance.
 
@@ -164,7 +166,6 @@ export function ModelPickerControl({
   };
   const families = new Map([["codex", "gpt"], ["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["geminiAgent", "gemini"], ["claudeAgent", "claude"], ["museAgent", "metamuse"]]);
   const family = families.get((instance ?? active)?.driverKind ?? "") ?? "grok";
-  const shortcut = /Mac/i.test(globalThis.navigator?.platform ?? "") ? "Option" : "Alt";
   const custom = instance?.models.options.filter((option) => option.custom) ?? [];
   const filteredCustom = filterCustomModels(custom, query);
   const price = pickerPrice(draft.model);
@@ -270,7 +271,7 @@ export function ModelPickerControl({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.code !== "KeyM") return;
+      if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.code !== shortcutCode("model")) return;
       // Only picker and trapping dialogs block Alt+M (prevents a second
       // picker over its own dialog, and keeps the Team Library's
       // capture-phase focus trap intact). Compatible dialogs such as
@@ -376,6 +377,7 @@ export function ModelPickerControl({
   const effortFull = chipEffort ? t("model.effortChip", { level: chipEffortLabel(chipEffort, t) }) : "";
   const effortShort = chipEffort ? chipEffortShortLabel(chipEffort, t) : "";
   const chipName = modelChipText({ instance: active, model: selection.model, effort: selection.effort }, t);
+  const nextReply = switchHeld({ modelSelection: bot.modelSelection, pendingModelSelection: bot.pendingModelSelection ?? undefined });
   const phoneName = chipPhoneName(active?.driverKind, chipName);
   const glowStyle: (CSSProperties & { "--quick-accent": string }) | undefined = maxStillGlow ? { "--quick-accent": modelFamilyAccent(active?.driverKind) } : undefined;
   const stripHostStyle: CSSProperties & { "--picker-accent": string } = { "--picker-accent": modelFamilyAccent(active?.driverKind) };
@@ -387,11 +389,12 @@ export function ModelPickerControl({
       aria-expanded={open}
       aria-haspopup="dialog"
       aria-controls={quickView && open ? quickDialogId : undefined}
-      aria-keyshortcuts={shortcutEnabled ? "Alt+M" : undefined}
+      aria-keyshortcuts={shortcutEnabled ? SHORTCUTS.model.join("+") : undefined}
       data-light={(maxStillGlow && LIGHT_SKIN_IDS.has(skin)) || undefined}
       className={cn("flex min-w-0 max-w-full items-center gap-1.5 whitespace-nowrap rounded-[3px] [corner-shape:bevel] border border-hairline/40 bg-control/60 py-1 pl-2 pr-2.5 text-[13px] text-ink hover:bg-raised-hover", maxStillGlow && "relative quick-header-max")}
       style={glowStyle}
-      title={modelChipTitle({ mode: selection.mode, instance: active, model: selection.model, effort: selection.effort }, t) + (shortcutEnabled ? ` (${shortcut}+M)` : "")}
+      title={modelChipTitle({ mode: selection.mode, instance: active, model: selection.model, effort: selection.effort }, t)}
+      data-tip-key={shortcutEnabled ? shortcutLabel("model") : undefined}
     >
       {maxStillGlow && flourishId > 0 && <QuickMaxFlourish key={flourishId} onDone={() => setFlourishId(0)} />}
       {active ? <ProviderBrandMark driverKind={active.driverKind} size={14} className="shrink-0" /> : <Sparkles size={14} className="shrink-0 text-accent" />}
@@ -415,6 +418,7 @@ export function ModelPickerControl({
           <><span className="max-md:hidden">{effortFull}</span><span className="md:hidden">{effortShort}</span></>
         )}</span>
       )}
+      {nextReply && <span data-model-next className="shrink-0 whitespace-nowrap text-[12px] text-ink-secondary">{t("model.nextReply")}</span>}
       <ChevronDown size={14} className={cn("shrink-0 text-ink-secondary transition-transform", open && "rotate-180", !contained && active && "@max-4xl/chathead:hidden")} />
     </button>
   );
@@ -459,14 +463,14 @@ export function ModelPickerControl({
           if (presence.closing) return;
           event.stopPropagation();
           if (event.nativeEvent.isComposing) return;
-          if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyT") {
+          if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("pickerStyle")) {
             event.preventDefault();
             if (event.repeat) return;
             toggleStrip();
             return;
           }
           if ((dialView || chartView) && dialRef.current?.key(event)) return;
-          if (event.key === "Escape" || (event.altKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyM")) {
+          if (event.key === "Escape" || (event.altKey && !event.ctrlKey && !event.shiftKey && event.code === shortcutCode("model"))) {
             event.preventDefault();
             close();
           } else if (event.key === "Enter") {
@@ -597,8 +601,8 @@ export function ModelPickerControl({
           {setup}
         </div>
         <footer className="model-cross-footer" id={bindingsId}>
-          <span data-picker-key-legend className="model-cross-binding"><kbd>{shortcut}</kbd><kbd>M</kbd>{t("model.close")}</span>
-          {dial && <span data-picker-key-legend className="model-cross-binding"><kbd>{shortcut}</kbd><kbd>T</kbd>{t("model.style")}</span>}
+          <span data-picker-key-legend className="model-cross-binding">{shortcutKeys("model").map((key) => <kbd key={key}>{key}</kbd>)}{t("model.close")}</span>
+          {dial && <span data-picker-key-legend className="model-cross-binding">{shortcutKeys("pickerStyle").map((key) => <kbd key={key}>{key}</kbd>)}{t("model.style")}</span>}
           <span data-picker-key-legend className="model-cross-binding"><kbd>↑</kbd><kbd>↓</kbd>{t("model.engineAxis")}</span>
           <span data-picker-key-legend className="model-cross-binding"><kbd>←</kbd><kbd>→</kbd>{t("model.modelAxis")}</span>
           <button type="button" disabled={!canSave} className="model-cross-binding" onClick={() => save()}><kbd>Enter</kbd>{t("settings.profile.save")}</button>
@@ -654,11 +658,11 @@ export function ModelPickerControl({
                     event.preventDefault();
                     event.stopPropagation();
                     closeStrip();
-                  } else if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyT") {
+                  } else if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("pickerStyle")) {
                     event.preventDefault();
                     event.stopPropagation();
                     if (!event.repeat) closeStrip();
-                  } else if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "KeyM") {
+                  } else if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("model")) {
                     event.preventDefault();
                     event.stopPropagation();
                     closeQuick("trigger");

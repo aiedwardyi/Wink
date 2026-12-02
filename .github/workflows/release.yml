@@ -1,5 +1,6 @@
-# One-button Windows releases from one pinned commit, with a verified feed
-# assembled on aiedwardyi/orbit-releases.
+# One-button Windows + Mac releases from one pinned commit, with verified
+# feeds assembled on aiedwardyi/orbit-releases. The Mac job (mac-signed.yml)
+# signs, notarizes and staples both arches; publish needs it.
 #
 # Every gate below exists because its absence shipped (or nearly shipped) a
 # broken build from a laptop:
@@ -16,7 +17,8 @@
 #   - blockmap regeneration    -> stale differential maps waste every updater's
 #                                 bandwidth silently
 #   - assemble-then-publish    -> 0.1.24 sat as an invisible draft; a mac-only
-#                                 publish 404s the README's other buttons
+#                                 publish 404s the README's other buttons, and
+#                                 a Windows-only one 404s its Mac buttons
 #
 # One-time setup (repo secrets) is documented in docs/releasing.md.
 name: Release
@@ -33,6 +35,11 @@ on:
         required: false
         type: boolean
         default: false
+      mac:
+        description: "Build the signed Mac dmgs and update feed (publish needs it)"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -54,6 +61,11 @@ jobs:
         run: |
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Publish needs the Mac files
+        if: ${{ inputs.publish && !inputs.mac }}
+        run: |
+          echo "::error::a Windows-only release 404s the README's Mac buttons - run with mac on"
+          exit 1
       - name: Refuse a release whose What's New is older
         run: node scripts/check-whats-new.mjs
       - name: Refuse to overwrite a published release
@@ -147,17 +159,43 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  mac:
+    name: macOS
+    needs: prepare
+    if: ${{ inputs.mac }}
+    uses: ./.github/workflows/mac-signed.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+    secrets: inherit
+
   assemble:
-    name: Assemble the Windows draft and verify its feed
-    needs: [prepare, windows]
+    name: Assemble the draft and verify every feed
+    needs: [prepare, windows, mac]
+    # all or nothing: with mac on, a failed Mac job leaves no draft to publish
+    if: ${{ !cancelled() && needs.windows.result == 'success' && ((inputs.mac && needs.mac.result == 'success') || (!inputs.mac && needs.mac.result == 'skipped')) }}
+    # one run per version touches the draft at a time; an overlapping Windows-only run stripped the Mac files right before publish
+    concurrency:
+      group: release-v${{ needs.prepare.outputs.version }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Refuse to touch a release published while this run waited
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_PAT }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" --repo aiedwardyi/orbit-releases --json isDraft --jq .isDraft 2>/dev/null | grep -q false; then
+            echo "::error::v$VERSION is already published on orbit-releases - bump the version first"
+            exit 1
+          fi
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: assets
           merge-multiple: true
-      - name: Verify the Windows feed hash against the actual bytes
+      - name: Verify every feed hash against the actual bytes
+        env:
+          MAC: ${{ inputs.mac }}
         run: |
           cd assets
           node --input-type=module - <<'EOF'
@@ -165,32 +203,40 @@ jobs:
           import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
           const sha512 = (f) => createHash("sha512").update(readFileSync(f)).digest("base64");
           let bad = 0;
-          let entries = 0;
-          const feed = "latest.yml";
-          if (!existsSync(feed)) { console.error(`MISSING ${feed}`); process.exit(1); }
-          const text = readFileSync(feed, "utf8");
-          for (const [, url, hash, size] of text.matchAll(/url:\s+(\S+)[\s\S]*?sha512:\s+(\S+)\n\s+size:\s+(\d+)/g)) {
-            entries++;
-            if (!existsSync(url)) { console.error(`MISSING ${url} (listed in ${feed})`); bad++; continue; }
-            const okHash = sha512(url) === hash;
-            const okSize = statSync(url).size === Number(size);
-            if (!okHash || !okSize) { console.error(`MISMATCH ${url} in ${feed}`); bad++; }
-            else console.log(`ok ${url}`);
+          const feeds = process.env.MAC === "true" ? ["latest.yml", "latest-mac.yml"] : ["latest.yml"];
+          for (const feed of feeds) {
+            if (!existsSync(feed)) { console.error(`MISSING ${feed}`); process.exit(1); }
+            const text = readFileSync(feed, "utf8");
+            let entries = 0;
+            for (const [, url, hash, size] of text.matchAll(/url:\s+(\S+)[\s\S]*?sha512:\s+(\S+)\n\s+size:\s+(\d+)/g)) {
+              entries++;
+              if (!existsSync(url)) { console.error(`MISSING ${url} (listed in ${feed})`); bad++; continue; }
+              const okHash = sha512(url) === hash;
+              const okSize = statSync(url).size === Number(size);
+              if (!okHash || !okSize) { console.error(`MISMATCH ${url} in ${feed}`); bad++; }
+              else console.log(`ok ${url}`);
+            }
+            if (!entries) { console.error(`NO ASSETS listed in ${feed}`); process.exit(1); }
           }
-          if (!entries) { console.error(`NO ASSETS listed in ${feed}`); process.exit(1); }
           if (bad) process.exit(1);
-          console.log(`\nWindows feed verified; ${readdirSync(".").length} assets staged`);
+          console.log(`\n${feeds.join(" + ")} verified; ${readdirSync(".").length} assets staged`);
           EOF
       - name: Create or update the draft with the complete asset set
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PAT }}
           VERSION: ${{ needs.prepare.outputs.version }}
           SHA: ${{ needs.prepare.outputs.sha }}
+          MAC: ${{ inputs.mac }}
         run: |
           cd assets
           cp "Wink-$VERSION-setup.exe" Wink-setup.exe
           # Old links point at the Orbit name, so keep it as a second identical alias.
           cp "Wink-$VERSION-setup.exe" Orbit-setup.exe
+          # stable names for the README's /latest/download/ Mac buttons
+          if [ "$MAC" = true ]; then
+            cp "Wink-$VERSION-arm64.dmg" Wink.dmg
+            cp "Wink-$VERSION-x64.dmg" Wink-intel.dmg
+          fi
           tag="v$VERSION"
           if ! gh release view "$tag" --repo aiedwardyi/orbit-releases > /dev/null 2>&1; then
             gh release create "$tag" --repo aiedwardyi/orbit-releases \

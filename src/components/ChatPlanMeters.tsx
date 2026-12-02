@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { RateLimitWindow } from "../../server/contracts.ts";
 import { useI18n, type Translate } from "@/lib/i18n";
+import { shortcutLabel } from "@/lib/shortcuts";
 import { usageAccount } from "@/lib/accounts";
 import { planMeterWindows, windowExpired, windowKind } from "@/lib/usage";
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngine, UsageBoardWindow } from "@/lib/usage-board";
@@ -128,6 +129,7 @@ function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board,
     <div className="px-5 pb-1">
       <button ref={button} type="button" data-usage-meter="" onClick={quick ? () => { if (!open) trackScreen("usage-quick"); setOpen(!open); } : onOpen}
         aria-expanded={quick ? open : undefined} aria-haspopup={quick ? "dialog" : undefined}
+        title={open ? undefined : t("settings.section.usage")} data-tip-key={open ? undefined : shortcutLabel("usage")}
         aria-label={quick && target ? t("usage.chat.openAria", { name: engineName(target.engine.engine) }) : t("usage.limits.openAria")} className="usage-chat-button w-full cursor-pointer text-left">
         {off && target ? <span className="flex min-w-0 items-center gap-2 px-4 text-[12px]">
           <span data-meter-name="" className="min-w-0 truncate text-ink-secondary">{target.engine.accounts.length > 1 ? target.account.name : engineName(target.engine.engine)}</span>

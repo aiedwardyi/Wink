@@ -60,9 +60,15 @@ export interface PublicPhone {
 }
 
 export interface PairingWindow {
+  id: string;
   code: string;
   token: string;
   expiresAt: number;
+}
+
+export interface PairingReceipt {
+  id: string;
+  phone: PublicPhone;
 }
 
 export type PairError = "no-pairing" | "wrong-credential" | "too-many-attempts" | "save-failed";
@@ -110,6 +116,7 @@ export class PhoneDevices {
   private readonly clock: Clock;
   private phones: PhoneRecord[] = [];
   private window: (PairingWindow & { attemptsLeft: number }) | null = null;
+  private receipt: PairingReceipt | null = null;
   private replay: Replay | null = null;
   private replayTimer: Cancel | null = null;
   private readonly lastSeenWrites = new Map<string, number>();
@@ -150,19 +157,27 @@ export class PhoneDevices {
   /** Opens a fresh window, replacing any open one. */
   openPairing(): PairingWindow {
     this.clearReplay();
+    this.receipt = null;
     const window = {
+      id: randomUUID(),
       code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
       token: `${PAIRING_PREFIX}${randomBytes(32).toString("base64url")}`,
       expiresAt: this.clock.now() + PAIRING_TTL_MS,
       attemptsLeft: MAX_PAIRING_ATTEMPTS,
     };
     this.window = window;
-    return { code: window.code, token: window.token, expiresAt: window.expiresAt };
+    return { id: window.id, code: window.code, token: window.token, expiresAt: window.expiresAt };
   }
 
   closePairing(): void {
     this.window = null;
+    this.receipt = null;
     this.clearReplay();
+  }
+
+  /** Phone admitted by the last code/QR pairing window, if any; Google sign-ins never set this. */
+  pairingReceipt(): PairingReceipt | null {
+    return this.receipt;
   }
 
   private clearReplay(): void {
@@ -194,6 +209,7 @@ export class PhoneDevices {
     this.window = null;
     const result = this.admit(name, "code");
     if (!result.ok) return result;
+    this.receipt = { id: window.id, phone: result.phone };
     if (id) {
       this.replay = { requestId: id, credentialHash: sha256(presented), expiresAt: window.expiresAt, result };
       this.replayTimer = this.clock.schedule(window.expiresAt - now, () => this.clearReplay());

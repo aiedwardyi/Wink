@@ -2,6 +2,74 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.314] - 2026-12-02
+
+### Added
+- Agentic Mode has a new infinity mark, the same on every AI, and its line reads "On: keeps working 24/7. Off: answers, then waits for you."
+- Animated tiles show the model picker, bots talking and the Code tab while an AI installs on the connect screen.
+- Model watch spots the models each AI tool added or dropped.
+- Scheduled jobs on this PC can read web pages.
+
+### Changed
+- Worker cards lead with one plain sentence, and the details fold under it.
+- Retired Gemini models (3.8 Flash, Argon, 3.1 Pro) leave the pickers and Model Index, and bots on them move to the new models.
+- On the phone, Terminal moves into the + menu.
+- The chat box hint reads "Message" and the bot's name.
+- Import Memory asks before it removes facts, and an empty Memory File can be edited.
+- Bot instructions stay light as picks and asks pile up.
+
+### Fixed
+- First-run sign-in shows a box for the sign-in code, finds an AI right after it installs, and keeps install progress on a refresh.
+- Approval buttons stay on screen while the details scroll.
+- On the phone, Reply's quote and the message box stay above the keyboard.
+- Stop and Regenerate act on the right message.
+- Deleting a group asks first, a failed edit keeps its words, and the phone terminal keeps an unsent line.
+- The Import Memory draft stays when you switch Settings tabs.
+- The Memory File header fills its card.
+- A half-dragged question card lands where you let go.
+- New group adds a bot you typed but did not add yet.
+- The side pane badge hides when no worker is running.
+- Gemini keeps a known model list when a refresh fails.
+- A second Gemini chat stays quick after another one finishes a turn.
+- Each routine and wake-up gets its own full turn budget.
+
+## [1.0.313] - 2026-12-01
+
+### Added
+- Wink runs on Mac: signed and notarized downloads for Apple silicon and Intel.
+- The Code tab replaces Map and shows every file your bots and workers changed, each diff one click away.
+- Every shortcut shows when you hover the control it opens, and in the Ctrl+K list.
+- Bots show schedules, tables and timelines as a page in a side tab, and the page keeps its look in Save and Open.
+- Bots and worker panes read whole web pages, PDFs, GitHub and arXiv.
+- Gemini chat runs on a saved AI Studio key.
+- Live Verify saves each try as expected and got rows.
+
+### Changed
+- Saved keys sit in one card, folded at 5 or more, and a key can be replaced in place.
+- The first-run theme follows your PC or phone light/dark setting.
+- The Precision look uses the roomier Geist font.
+- First-run AI setup uses plain words, waits for one ready AI with a skip link, shows ready checks in green and lists only the AIs left to install.
+- Import shows a simple success line, and imported lines sit under an Imported Memories heading.
+- Korean text reads in one voice and keeps product names in English.
+- The first send after a restart is as fast as the ones after it.
+- The message box hint teaches typing @ to ask another bot.
+- The desktop Workers list no longer has an Open terminal row.
+
+### Fixed
+- Pages a bot makes open when you click them, not by themselves.
+- The side pane drags narrower again.
+- A stopped reply keeps the text written so far.
+- Terminals no longer crash when several open at once.
+- Phone sign-in says when a known PC is asleep, and opens a PC only once it is ready.
+- A phone send survives the page closing before the PC answers.
+- Phone sheets keep a phone's width in narrow desktop windows.
+- A question answered in chat closes its card, and a card answer shows only the answer.
+- The pane toggle shows the close arrow on the Terminal tab.
+- The usage stats hint sits under its checkbox on the finish screen.
+- A chat's terminal stays open past 10 minutes.
+- Auto Notes writes a held overflow note again.
+- Dreaming keeps bots whose base was lost, and names a judge that is out.
+
 ## [1.0.312] - 2026-11-30
 
 ### Changed

@@ -25,7 +25,7 @@ import { useUsageSwitch } from "@/lib/use-usage-switch";
 import { EngineSignIn } from "./EngineSetup";
 import { Fold } from "./Fold";
 import { ProviderBrandMark } from "./ProviderIcons";
-import { EmptyState } from "./SettingsPrimitives";
+import { EmptyState, ROW_BUTTON } from "./SettingsPrimitives";
 import { AccountPicker, EditableAccountName } from "./UsageAccounts";
 import { AccountBars, barSlots, WindowBar } from "./UsageBars";
 import { PagedAccounts, type RowSlots } from "./UsagePaged";
@@ -34,6 +34,7 @@ import { useCappedAccounts } from "./usage-cap";
 import { UsageChart, UsageSpark, type ChartTone } from "./UsageChart";
 import "./UsageDesk.css";
 import { trackFeature } from "@/lib/usage-stats";
+import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -136,6 +137,16 @@ const MAIN_REFUSED: Record<string, MessageKey> = { "main-model": "usage.desk.mai
 export function mainFailedText(state: UsageBoardState, base: string, t: Translate) {
   const why = state.refused?.[base];
   return t(MAIN_REFUSED[why?.code ?? ""] ?? "usage.desk.mainFailed", { bot: why?.bot ?? "" });
+}
+
+export function OrderFailed({ retry }: { retry: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-[12px] text-danger">
+      {t("usage.desk.orderFailed")}
+      <button type="button" onClick={retry} className={cn(ROW_BUTTON, "text-ink")}>{t("usage.desk.retry")}</button>
+    </div>
+  );
 }
 
 /** One grey line per kind, newest only, last 24 h; wording only from the event's own names and labels. */
@@ -571,11 +582,12 @@ export function UsageDesk({ closing = false }: { closing?: boolean }) {
           for (const each of board.engines) fold(each.base, !allFolded);
         }}>{t(allFolded ? "usage.desk.expandAll" : "usage.desk.collapseAll")}</button>
         <button type="button" data-usage-refresh="" disabled={pending.size > 0} aria-busy={pending.size > 0}
-          aria-label={t("usage.desk.refresh")} title={t("usage.desk.refreshKey")} aria-keyshortcuts="Alt+R" onClick={() => void refresh(board)}>
+          aria-label={t("usage.desk.refresh")} title={t("usage.desk.refresh")} data-tip-key={shortcutLabel("usageRefresh")} aria-keyshortcuts={SHORTCUTS.usageRefresh.join("+")} onClick={() => void refresh(board)}>
           <RefreshCw size={14} aria-hidden="true" className={cn(spin.spinning && "motion-safe:animate-spin")} onAnimationIteration={spin.onAnimationIteration} />
         </button>
       </div>
       {refreshFailed && <div role="alert" className="text-[12px] text-danger">{t(museAuthFailed ? "usage.desk.museSignIn" : "usage.desk.refreshFailed")}</div>}
+      {drag.failed && <OrderFailed retry={drag.retry} />}
       <div data-usage-sections="" ref={drag.ref} onPointerDown={drag.onPointerDown} onKeyDown={drag.onKeyDown} className="usage-sections">
       {state.status === "error" && <div role="status" data-board-status="" className="text-[12px] text-ink-secondary">{t("usage.desk.stale")}</div>}
       {ordered(board.engines.filter((each) => each.accounts.length), drag.orders.engines, (each) => each.base).map((each) => <EngineSection key={each.base} engine={each} board={board} state={state} stacked={phone}

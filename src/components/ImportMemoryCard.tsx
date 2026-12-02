@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { aboutYouNote, UNNAMED_SOURCE } from "../../shared/about-you-note";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
+import { isImportPrompt } from "@/lib/import-links";
 import { useI18n } from "@/lib/i18n";
 import { importOffer } from "@/lib/import-offer";
 import { api, useStore, type Bot } from "@/state/store";
@@ -66,6 +67,7 @@ export function ImportMemoryCard({ botId, threadId, startOpen = false }: { botId
 
   const add = async () => {
     if (busy || !text.trim()) return;
+    if (isImportPrompt(text.trim())) return setNote(t("importCard.pasteReply"));
     setBusy(true);
     setNote("");
     try {

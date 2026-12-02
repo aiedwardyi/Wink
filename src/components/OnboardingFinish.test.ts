@@ -25,7 +25,8 @@ it.each([[false, true], [true, false]])("saves the first-run box and tells this 
     await act(async () => root.render(createElement(I18nProvider, null, createElement(OnboardingFinish, { onDone: done }))));
     const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     expect(box.checked).toBe(true);
-    expect(host.textContent).toContain("Speed, crashes, features. Never chats, files or names.");
+    expect(host.textContent).toContain("Never sends chats, files, or names.");
+    expect(host.textContent).not.toContain("·");
     expect(request).not.toHaveBeenCalled();
     if (untick) await act(async () => box.click());
     await act(async () => host.querySelector("button")!.click());

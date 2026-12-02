@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Action } from "@/state/store-types";
 import { scrollToFollowBottom } from "./bottom-follow";
-import { noteDispatch, reportChatSwitch, watchDeadTaps } from "./chat-switch-diag";
+import { BackNavigation } from "./back-navigation";
+import { noteBackStack, noteDispatch, reportChatSwitch, watchDeadTaps } from "./chat-switch-diag";
 
 function someNonUserPath(action: Action) {
   noteDispatch(action);
@@ -230,6 +231,179 @@ describe("dead tap catcher", () => {
     const { menu, drawerRow } = drawer();
     for (let i = 0; i < 7; i++) drawerSwitch(menu, drawerRow);
     expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+});
+
+describe("back unfreeze catcher", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+    Reflect.deleteProperty(document, "visibilityState");
+  });
+
+  function leave() {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+
+  function frozen() {
+    vi.useFakeTimers();
+    const zone = document.createElement("div");
+    const page = document.createElement("div");
+    page.dataset.phoneChatPage = "wink";
+    const row = document.createElement("button");
+    page.append(row);
+    zone.append(page);
+    const sheet = document.createElement("div");
+    sheet.dataset.usageQuick = "";
+    sheet.dataset.closing = "";
+    sheet.inert = true;
+    document.body.append(zone, sheet);
+    zone.getBoundingClientRect = () => new DOMRect(0, 0, 390, 600);
+    const send = vi.fn();
+    const stop = watchDeadTaps(() => zone, send, () => true, () => sheet.isConnected ? "settings:usage" : "");
+    const under = vi.spyOn(document, "elementFromPoint").mockReturnValue(sheet);
+    return { row, sheet, send, stop, under };
+  }
+
+  // 200 ms apart: the next finger lands before the last tap settles
+  function burst(target: Element, taps: number) {
+    for (let i = 0; i < taps; i++) {
+      touch("touchstart", target);
+      touch("touchend", target);
+      target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      vi.advanceTimersByTime(200);
+      now += 200;
+    }
+  }
+
+  function settled() {
+    vi.advanceTimersByTime(700);
+    now += 700;
+  }
+
+  it("logs one line when Back follows a fast burst of taps that opened and closed nothing", () => {
+    const { row, sheet, send, stop } = frozen();
+    burst(row, 5);
+    noteBackStack(["popup:usage"]);
+    sheet.remove();
+    settled();
+    expect(send).toHaveBeenCalledTimes(1);
+    const line = send.mock.calls[0]![0];
+    expect(line).toMatchObject({ kind: "back-unfreeze", cause: "back", closing: ["popup:usage"], before: { view: "settings:usage" }, after: { view: "", layers: [] } });
+    expect(line.taps).toHaveLength(5);
+    expect(line.taps[0]).toMatchObject({ clicked: true, target: "button" });
+    expect(line.taps[0].path[0]).toMatch(/^div.* \{closing,inert/);
+    expect(line.before.layers).toEqual([expect.stringMatching(/^div.* \{closing,inert/)]);
+    stop();
+  });
+
+  it("logs a layer that got stuck with no tap", () => {
+    const { row, sheet, send, stop } = frozen();
+    sheet.remove();
+    burst(row, 1);
+    noteBackStack();
+    document.body.append(sheet);
+    burst(row, 5);
+    noteBackStack(["popup:usage"]);
+    settled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0].taps).toHaveLength(5);
+    stop();
+  });
+
+  it("logs nothing when the app closes the layer, whose history rewind fires popstate", () => {
+    const { row, send, stop } = frozen();
+    burst(row, 5);
+    noteBackStack();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    settled();
+    noteBackStack(["drawer"]);
+    settled();
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("names the layer a real Back closes, and stays quiet when its own UI closes it", () => {
+    const { row, sheet, send, stop } = frozen();
+    const navigation = new BackNavigation({ pushState: vi.fn(), go: vi.fn() }, noteBackStack);
+    const usage = { key: "popup:usage", close: () => sheet.remove() };
+    navigation.sync([usage]);
+    burst(row, 4);
+    navigation.sync([]);
+    navigation.pop();
+    settled();
+    expect(send).not.toHaveBeenCalled();
+    navigation.sync([usage]);
+    burst(row, 4);
+    navigation.pop();
+    settled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0]).toMatchObject({ closing: ["popup:usage"], before: { layers: [expect.stringMatching(/closing,inert/)] }, after: { layers: [] } });
+    stop();
+  });
+
+  it("logs nothing for taps in the open media viewer", () => {
+    const { row, sheet, send, stop } = frozen();
+    delete sheet.dataset.closing;
+    sheet.dataset.mediaViewer = "";
+    burst(row, 5);
+    noteBackStack(["popup:viewer"]);
+    settled();
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("logs nothing for two taps, or for taps older than 10 s", () => {
+    const { row, send, stop } = frozen();
+    burst(row, 2);
+    noteBackStack(["popup:usage"]);
+    settled();
+    burst(row, 5);
+    vi.advanceTimersByTime(10_000);
+    noteBackStack(["popup:usage"]);
+    settled();
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("logs one line when the app is left after a fast burst of taps, and not again at Back", () => {
+    const { row, send, stop } = frozen();
+    burst(row, 5);
+    leave();
+    noteBackStack(["popup:usage"]);
+    settled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0]).toMatchObject({ kind: "back-unfreeze", cause: "hidden", closing: [], before: { view: "settings:usage" }, visibility: "hidden" });
+    expect(send.mock.calls[0]![0].taps).toHaveLength(5);
+    stop();
+  });
+
+  it("logs nothing when the app is left after two taps, with the viewer open, or when it comes back", () => {
+    const { row, sheet, send, stop } = frozen();
+    burst(row, 2);
+    leave();
+    settled();
+    delete sheet.dataset.closing;
+    sheet.dataset.mediaViewer = "";
+    burst(row, 5);
+    leave();
+    settled();
+    Reflect.deleteProperty(document, "visibilityState");
+    burst(row, 5);
+    document.dispatchEvent(new Event("visibilitychange"));
+    settled();
+    expect(send).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("reads nothing off the page while taps land", () => {
+    const { row, stop, under } = frozen();
+    const reads = [under, vi.spyOn(document, "querySelectorAll"), vi.spyOn(document, "querySelector"), vi.spyOn(window, "getComputedStyle")];
+    burst(row, 8);
+    expect(reads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0, 0]);
     stop();
   });
 });

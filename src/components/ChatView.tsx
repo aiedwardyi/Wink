@@ -1,5 +1,4 @@
 import { chatErrorText } from "@/lib/error-text";
-import { lateReportText } from "@/lib/late-report";
 import { ErrorDetails } from "./ErrorDetails";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { Fold } from "./Fold";
@@ -74,8 +73,9 @@ import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { paneWorkers, ShowPaneButton } from "./ShowPaneButton";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
-import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
-import { KeepGoingMark, keepGoingMarkState } from "./KeepGoingMark";
+import { NoteReport, WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
+import { KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
+import { useBotModel } from "./BotModelLine";
 import { ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { ModelPicker } from "./ModelPicker";
@@ -129,8 +129,8 @@ import { activeRunForBot, routineThreadReturn, routineWorkingElsewhere } from ".
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
-import { parsePaneNote, type PaneNote } from "../../shared/pane-note";
-import { NOTE_STATUS_KEY, noteText, noteTitle } from "@/lib/pane-note";
+import { parsePaneNote } from "../../shared/pane-note";
+import { noteTitle } from "@/lib/pane-note";
 import { listedRuns, shownState, waitingOnScreen, workerRuns, type WorkerRun } from "@/lib/worker-runs";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
@@ -368,16 +368,6 @@ function ScreenFrame({ src, caption }: { src: string; caption?: string }) {
   );
 }
 
-function NoteReport({ note }: { note: PaneNote }) {
-  const { t } = useI18n();
-  return (
-    <>
-      {note.status && <div className="font-medium text-ink">{t(NOTE_STATUS_KEY[note.status])}</div>}
-      {lateReportText(noteText(note, t), t)}
-    </>
-  );
-}
-
 export const NoteMessage = memo(function NoteMessage({ message }: { message: Message }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -610,6 +600,7 @@ const MessagesList = memo(function MessagesList({
   onCancelEdit,
   onSubmitEdit,
   onRegenerate,
+  onRetryLast,
   onReply,
   onMessageMenu,
   onOpenTerminalPane,
@@ -637,7 +628,8 @@ const MessagesList = memo(function MessagesList({
   onStartEdit: (id: string) => void;
   onCancelEdit: () => void;
   onSubmitEdit: (id: string, text: string) => void;
-  onRegenerate: () => void;
+  onRegenerate: (() => void) | undefined;
+  onRetryLast: () => void;
   onReply: (message: Message) => void;
   onMessageMenu: (menu: MessageMenuRequest) => void;
   onOpenTerminalPane?: (sessionId: string) => void;
@@ -872,7 +864,7 @@ const MessagesList = memo(function MessagesList({
                     botName={bot.name}
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
-                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRegenerate : undefined}
+                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined}
                     setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
                     bound={Boolean(accountId)}
                     usageLimit={m.tool.usageLimit}
@@ -1265,19 +1257,30 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const { close: closeJump } = jump;
   // latest closure behind a stable identity: every row would re-render on each append otherwise
   const submitEditLatest = useRef((_messageId: string, _text: string) => {});
-  submitEditLatest.current = (messageId: string, text: string) => {
-    setEditingId(null); // closes the editor first - a double Enter can't fork twice
-    const edited = jump.messages?.find((message) => message.id === messageId);
-    if (edited) {
-      closeJump();
-      setBottomFollow(true);
-      setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
-      if (edited.parentId) {
-        joinFails.current = 0;
-        setEditJoin({ key: transcriptKey, parentId: edited.parentId });
-      }
+  const editTakenLatest = useRef((_botId: string, _edited: Message | undefined) => {});
+  // the editor stays open until the edit is taken, so a failed one keeps its words
+  const editSending = useRef(false);
+  editTakenLatest.current = (botId: string, edited: Message | undefined) => {
+    if (botId !== bot.id || !edited) return;
+    closeJump();
+    setBottomFollow(true);
+    setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
+    if (edited.parentId) {
+      joinFails.current = 0;
+      setEditJoin({ key: transcriptKey, parentId: edited.parentId });
     }
-    dispatch({ type: "editMessage", botId: bot.id, messageId, text });
+  };
+  submitEditLatest.current = (messageId: string, text: string) => {
+    if (editSending.current) return; // a double Enter can't fork twice
+    editSending.current = true;
+    const botId = bot.id;
+    const edited = jump.messages?.find((message) => message.id === messageId);
+    dispatch({ type: "editMessage", botId, messageId, text, onSettled: (error) => {
+      editSending.current = false;
+      if (error) return;
+      setEditingId((current) => (current === messageId ? null : current));
+      editTakenLatest.current(botId, edited);
+    } });
   };
   const submitEdit = useCallback((messageId: string, text: string) => submitEditLatest.current(messageId, text), []);
   const lastUserMessage = useMemo(
@@ -1287,7 +1290,16 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // The selected leaf, or the prompt behind a long tool run, can sit on an
   // older page. Page back until the leaf lands; the prompt gets a few pages.
   const leafPaging = !preview && Boolean(bot.hasMore) && canonicalMessages.length === 0 && !jump.messages && !jump.pending;
-  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && !lastUserMessage;
+  // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
+  const answeredMessage = useMemo(() => {
+    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
+    return at < 0 ? undefined : canonicalMessages.slice(0, at).reverse().find((m) => m.role === "user" && m.kind === "text");
+  }, [canonicalMessages, lastBotTextId]);
+  const answerUnprompted = useMemo(
+    () => !answeredMessage && canonicalMessages.some((m) => m.id === lastBotTextId),
+    [answeredMessage, canonicalMessages, lastBotTextId],
+  );
+  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && (!lastUserMessage || answerUnprompted);
   const joinPaging = editJoin?.key === transcriptKey && Boolean(bot.hasMore) && !bot.messages.some((message) => message.id === editJoin.parentId);
   // another view's join is kept; it resumes when its conversation is shown again
   if (editJoin?.key === transcriptKey && !joinPaging) setEditJoin(null);
@@ -1393,13 +1405,15 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     ),
   } : null, [dockSlot, dockLive, activityLabel, since, bot, toolInFlight, noReply, modelSwitch.active, modelSwitch.open]);
 
-  // regenerate = fork the last user message with the same text — reuses the
+  // rerun = fork a user message with the same text — reuses the
   // existing branch machinery, so the old answer stays reachable via ‹ ›
-  const regenerate = useCallback(() => {
-    if (lastUserMessage?.text && !bot.busy) {
-      dispatch({ type: "editMessage", botId: bot.id, messageId: lastUserMessage.id, text: lastUserMessage.text });
+  const rerun = useCallback((message: Message | undefined) => {
+    if (message?.text && !bot.busy) {
+      dispatch({ type: "editMessage", botId: bot.id, messageId: message.id, text: message.text });
     }
-  }, [lastUserMessage, bot.busy, bot.id, dispatch]);
+  }, [bot.busy, bot.id, dispatch]);
+  const regenerate = useCallback(() => rerun(answeredMessage), [rerun, answeredMessage]);
+  const retryLast = useCallback(() => rerun(lastUserMessage), [rerun, lastUserMessage]);
 
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
 
@@ -1619,6 +1633,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const railShown = tall || hiddenCount > 0 || Boolean(bot.hasMore) || Boolean(jump.messages);
   const keepGoing = keepGoingMarkState(bot);
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
+  const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
+  const keepGoingAccent = useBotModel(bot)?.accent;
 
   return (
     <MediaViewerProvider threadId={bot.threadId} messages={shown}>
@@ -1696,7 +1712,14 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
               title={keepGoingLabel}
               className="shrink-0 rounded-md p-2 hover:bg-control"
             >
-              <KeepGoingMark state={keepGoing} size={14} />
+              <KeepGoingMark
+                state={keepGoing}
+                size={14}
+                accent={keepGoingAccent}
+                surface="header"
+                burstKey={keepGoingIgnite.burstKey}
+                onBurstDone={keepGoingIgnite.clearBurst}
+              />
             </button>
           )}
           <VerifyWatchIcon messages={messages} threadId={bot.threadId} />
@@ -1908,7 +1931,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onStartEdit={startEdit}
             onCancelEdit={cancelEdit}
             onSubmitEdit={submitEdit}
-            onRegenerate={regenerate}
+            onRegenerate={answeredMessage ? regenerate : undefined}
+            onRetryLast={retryLast}
             onReply={selectReply}
             onMessageMenu={setMenu}
             onOpenTerminalPane={onOpenTerminalPane}
@@ -2018,7 +2042,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
         <DockCard open={Boolean(signInEngine && !bot.busy && (signInEngine.snapshot.authenticated === false || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
           {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
-            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? regenerate : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
+            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? retryLast : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}

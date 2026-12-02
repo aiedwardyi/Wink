@@ -120,6 +120,7 @@ import { t, useI18n } from "@/lib/i18n";
 import { collapsedUnreadCount, formatCollapsedUnreadBadge, unreadConversationCount } from "@/lib/unread";
 import { useJoinedRooms } from "@/lib/joined-rooms";
 import { trackFeature, trackScreen } from "@/lib/usage-stats";
+import { KEY_CHIP, shortcutLabel } from "@/lib/shortcuts";
 
 // Effect-level easing: getComputedTiming().progress is then the eased edge position.
 const SIDEBAR_MOTION = { duration: MOTION_LARGE_MS, easing: EASE_STANDARD };
@@ -1451,7 +1452,7 @@ export function Sidebar({
     const itemOrder = currentItemOrder();
     const priority = priorityByKey[item.key];
     const keys = (itemOrder[item.sectionId] ?? []).filter((candidateKey) =>
-      !priority || priorityByKey[candidateKey] === priority,
+      (priorityByKey[candidateKey] ?? null) === (priority ?? null),
     );
     const index = keys.indexOf(key);
     if (index < 0) return;
@@ -1580,6 +1581,8 @@ export function Sidebar({
   });
   const pendingTeamUndo = toast.value?.undo;
   const pendingRestore = toast.value?.restoreBotId;
+  // Rows render in sidebar order, so this count is the Ctrl+number App's handler reads off the same rows.
+  let botNumber = 0;
   const renderItem = (item: SidebarItem) => item.kind === "group" ? (
     <GroupListItem
       key={item.key}
@@ -1598,6 +1601,7 @@ export function Sidebar({
       drag={rowsReorderable ? rowDrag(item) : undefined}
       onTerminalAttention={onTerminalAttention}
       onReselect={open ? onClose : undefined}
+      hotkey={!phone && ++botNumber <= 9 ? botNumber : undefined}
     />
   );
 
@@ -1819,6 +1823,7 @@ export function Sidebar({
             }}
             aria-label={t("chrome.searchBotsAria")}
             title={t("chrome.search")}
+            data-tip-key={phone ? undefined : shortcutLabel("palette")}
             className="flex size-10 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink"
           >
             <Search size={16} />
@@ -1826,7 +1831,7 @@ export function Sidebar({
         </div>
       ) : (
         <div className="px-3 pt-2 pb-3">
-          <div data-sidebar-search className="flex items-center gap-2 rounded-lg bg-raised/70 px-3 py-2">
+          <div data-sidebar-search className="relative flex items-center gap-2 rounded-lg bg-raised/70 px-3 py-2">
             <Search size={16} className="text-ink-secondary" />
             <input
               ref={searchInputRef}
@@ -1837,6 +1842,8 @@ export function Sidebar({
               aria-label={t("chrome.searchBotsAria")}
               className="w-full bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
             />
+            {/* Laid over the input: it takes no room, and a click on it lands in the box. */}
+            {!phone && !query && <kbd aria-hidden="true" className={cn(KEY_CHIP, "pointer-events-none absolute inset-y-0 right-3 my-auto h-fit")}>{shortcutLabel("palette")}</kbd>}
           </div>
         </div>
       )}
@@ -1992,8 +1999,8 @@ export function Sidebar({
           confirmLabel={t("chrome.delete")}
           onConfirm={() => {
             if (deleteTarget) {
-              dispatch({ type: "deleteBot", botId: deleteTarget.id });
-              setTeamFeedback({ error: false, text: t("chrome.botTrashed", { name: deleteTarget.name }), restoreBotId: deleteTarget.id });
+              const { id, name } = deleteTarget;
+              dispatch({ type: "deleteBot", botId: id, onDeleted: () => setTeamFeedback({ error: false, text: t("chrome.botTrashed", { name }), restoreBotId: id }) });
             }
             setDeleteTarget(null);
           }}

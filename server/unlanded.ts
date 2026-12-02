@@ -59,8 +59,9 @@ export function reportedPrs(newestFirst: Iterable<ReportRow>): ReportedPr[] {
     const note = parsePaneNote(message.text!);
     const at = message.at!;
     const found: ReportedPr[] = [];
-    for (const match of note.body.matchAll(PR_URL)) found.push({ at, repo: match[1]!.toLowerCase(), number: Number(match[2]) });
-    for (const match of note.body.replace(PR_URL, "").matchAll(PR_REF)) found.push({ at, number: Number(match[1]) });
+    const text = note.plain ? `${note.plain}\n${note.body}` : note.body;
+    for (const match of text.matchAll(PR_URL)) found.push({ at, repo: match[1]!.toLowerCase(), number: Number(match[2]) });
+    for (const match of text.replace(PR_URL, "").matchAll(PR_REF)) found.push({ at, number: Number(match[1]) });
     const branch = BRANCH.exec(message.text!.split("\n", 1)[0]!)?.[1];
     if (!found.length && branch && !NOT_PR_BRANCH.has(branch)) found.push({ at, branch, sha: SHA.exec(message.text!.split("\n", 1)[0]!)?.[1] });
     refs.push(...found);

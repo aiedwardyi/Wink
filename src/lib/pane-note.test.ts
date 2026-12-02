@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { t, translate } from "@/lib/i18n";
-import { newestPaneLines, paneLines, paneReason, parsePaneNote } from "../../shared/pane-note";
+import { BUILT_REMINDER, newestPaneLines, paneLines, paneReason, parsePaneNote } from "../../shared/pane-note";
 import { notePreview, noteText, noteTitle } from "./pane-note";
 
 const BOT = "61902933-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -11,7 +11,7 @@ const stored = (text: string, label: string | null = "QCARD-FIX | Opus 5.5 | hig
 describe("parsePaneNote", () => {
   it("localizes the worker's API credit promo notice", () => {
     const note = parsePaneNote(stored("This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account."));
-    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("이 OpenAI 키의 조직은 API 크레딧 프로모션을 사용 중이라 Codex를 쓸 수 없어요. 다른 Codex 계정을 선택하세요.");
+    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("이 OpenAI 키의 조직은 API 크레딧을 쓰고 있는데, Codex는 이 크레딧을 쓸 수 없어요. 다른 Codex 계정을 선택하세요.");
   });
 
   it("splits a DONE report into status and the worker's words", () => {
@@ -23,6 +23,23 @@ describe("parsePaneNote", () => {
       alert: null,
       body: "The card is fixed. Tests pass.",
     });
+  });
+
+  it("reads the plain sentence under a report header and keeps the codes as the body", () => {
+    const note = parsePaneNote(stored("DONE QCARD-FIX branch=fix/q sha=3623665c dirty=no\nPlain: Review passed. 1 thing to fix.\npr 12 | 3623665 | tsc y"));
+    expect(note).toMatchObject({ status: "done", plain: "Review passed. 1 thing to fix.", body: "pr 12 | 3623665 | tsc y" });
+    expect(noteText(note, t)).toBe("pr 12 | 3623665 | tsc y");
+    expect(parsePaneNote(stored("FAIL N branch=x sha=y dirty=no\nPlain: The build broke."))).toMatchObject({ status: "failed", plain: "The build broke.", body: "" });
+    expect(parsePaneNote(stored("DONE N branch=x sha=y dirty=no\npr 12 | tsc y")).plain).toBeUndefined();
+    expect(parsePaneNote(stored("Plain: not a report")).plain).toBeUndefined();
+  });
+
+  it("hides the built.md line Wink adds to a DONE report for the bot", () => {
+    expect(parsePaneNote(stored(`DONE N branch=x sha=y dirty=no\npage live\n${BUILT_REMINDER}`)).body).toBe("page live");
+    expect(parsePaneNote(stored(`DONE N branch=x sha=y dirty=no\n${BUILT_REMINDER}`)).body).toBe("");
+    expect(parsePaneNote(stored(`DONE N branch=x sha=y dirty=no\nlong\n${BUILT_REMINDER}\n[truncated]\nFull report: C:\\r.txt`)).body).toBe("long…");
+    expect(parsePaneNote(stored(`DONE N branch=x sha=y dirty=no\nok\n${BUILT_REMINDER}\n(sent 09:15 while Wink was closed)`)).body).toBe("ok\n(sent 09:15 while Wink was closed)");
+    expect(parsePaneNote(stored(`FAIL N branch=x sha=y dirty=no\n${BUILT_REMINDER}`)).body).toBe(BUILT_REMINDER);
   });
 
   it("reads FAIL and BLOCKED reports", () => {
@@ -41,6 +58,9 @@ describe("parsePaneNote", () => {
     expect(note).toMatchObject({ status: null, alert: { kind: "stalled", minutes: 2 }, body: "" });
     expect(noteText(note, t)).toBe("No screen change for 2 minutes. It may be stuck.");
     expect(noteText({ ...note, alert: { kind: "stalled", minutes: 1 } }, t)).toBe("No screen change for 1 minute. It may be stuck.");
+    expect(noteText(note, t, true)).toBe("No screen change for 2 minutes.");
+    expect(noteText({ ...note, alert: { kind: "stalled", minutes: 1 } }, t, true)).toBe("No screen change for 1 minute.");
+    expect(noteText(note, (key, vars) => translate("ko", key, vars), true)).toBe("2분 동안 화면 변화가 없었습니다.");
   });
 
   it("turns a LIMIT watcher note into an alert with the reset time as shown", () => {
@@ -110,6 +130,13 @@ describe("notePreview", () => {
     expect(notePreview(parsePaneNote(stored("DONE N branch=x sha=y dirty=no\nAll green.\nShipped.")), t)).toBe("Finished: All green. Shipped.");
     expect(notePreview(parsePaneNote(stored("BLOCKED N branch=x sha=y dirty=no")), t)).toBe("Needs an answer");
   });
+
+  it("shows the plain sentence, not the codes under it", () => {
+    const asked = "BLOCKED N branch=x sha=y dirty=no\nPlain: Which account should I deploy to?";
+    for (const text of [asked, `${asked}\ntsc n | 3 errors`]) {
+      expect(notePreview(parsePaneNote(stored(text)), t)).toBe("Needs an answer: Which account should I deploy to?");
+    }
+  });
 });
 
 describe("team snag notes", () => {
@@ -170,6 +197,11 @@ describe("paneReason", () => {
     expect(paneReason(paneLines(notes, 0), "aa11bb22ffff", 0)).toBe("first line");
     expect(paneReason(paneLines(notes, 301), "aa11bb22ffff", 301)).toBe("first line");
     expect(paneReason(paneLines(notes, 0), "cc33ffff", 0)).toBe("only cc");
+  });
+
+  it("gives the plain sentence as the reason", () => {
+    const notes = [{ kind: "note", at: 1, text: "[pane aa11] FAIL N branch=x sha=y dirty=no\nPlain: The build broke.\ntsc n" }];
+    expect(paneReason(paneLines(notes, 0), "aa11ffff", 0)).toBe("The build broke.");
   });
 
   it("builds only the asked pane's lines", () => {

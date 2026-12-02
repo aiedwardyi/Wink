@@ -287,6 +287,20 @@ describe("chat usage meter, quick view and wait card", () => {
     expect(scans).toHaveLength(4 * 8);
   });
 
+  it("hints Alt+U on the usage bar, and not while its quick view is open", async () => {
+    await mount(makeBot("bot-atlas", "Atlas", "claude"));
+    expect([meter()!.title, meter()!.dataset.tipKey]).toEqual(["Usage", "Alt+U"]);
+    await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
+    await settle();
+    expect(quick(), "quick view").not.toBeNull();
+    expect([meter()!.getAttribute("title"), meter()!.getAttribute("data-tip-key")]).toEqual([null, null]);
+    expect(text(quick()!.querySelector("[data-all-usage]"))).toContain("Alt");
+    await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await settle();
+    expect(quick()).toBeNull();
+    expect([meter()!.title, meter()!.dataset.tipKey]).toEqual(["Usage", "Alt+U"]);
+  });
+
   it("puts the binding fact first and paints today's values before the first board read", async () => {
     const read = deferred<UsageBoard>();
     server.read = () => read.promise;

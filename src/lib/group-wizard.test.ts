@@ -78,6 +78,12 @@ describe("wizard engine suggestion", () => {
     expect(pick.substituted).toBe(true);
   });
 
+  it("falls back to Hydrogen High, then Medium, before other Hydrogen tiers", () => {
+    const ag = (ids: string[]): InstanceInfo => ({ ...engine("ag-1", "antigravityAgent"), models: { default: ids[0]!, options: ids.map((id) => ({ id, label: id })) } });
+    expect(resolveWizardModel(ag(["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high"]), "gemini-4-argon-high")).toBe("gemini-4-hydrogen-high");
+    expect(resolveWizardModel(ag(["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"]), "gemini-4-argon-high")).toBe("gemini-4-hydrogen-medium");
+  });
+
   it("returns null when nothing is connected", () => {
     expect(suggestEngine([engine("gem-1", "geminiAgent", "unavailable")], ["geminiAgent"])).toBeNull();
     expect(suggestEngine([], ["codex"])).toBeNull();

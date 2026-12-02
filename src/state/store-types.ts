@@ -498,6 +498,8 @@ export interface InstanceInfo {
    * until a turn or refresh reports one (server keeps it in memory only) */
   rateLimits?: RateLimitReport;
   install?: EngineInstall;
+  /** The PC the install commands run on; a phone cannot tell from its own browser. */
+  installHost?: "darwin" | "win32" | "linux";
   /** Configured CLI path override - set ONLY when the user overrode it;
    * absent means the driver default is in effect. */
   cli?: string;
@@ -655,6 +657,8 @@ export type Action =
       sendId?: string;
       replyToId?: string;
       threadId?: string;
+      /** Members picked from the @ menu, so a tag shared by two names wakes the picked one. */
+      mentionIds?: string[];
       /** The question card this line answers: its asker replies, not the room's default. */
       cardId?: string;
       keep?: KeptSend;
@@ -734,7 +738,7 @@ export type Action =
   | { type: "closeCreateBot" }
   | { type: "botAdded"; bot: Bot; focusComposer?: boolean; activate?: boolean }
   | { type: "composerFocused"; botId: string }
-  | { type: "deleteBot"; botId: string }
+  | { type: "deleteBot"; botId: string; onDeleted?: () => void }
   | { type: "reorderBots"; botIds: string[] }
   | { type: "reorderGroups"; groupIds: string[] }
   | { type: "duplicateBot"; botId: string }

@@ -180,6 +180,7 @@ jobs:
       - run: pnpm test:server-boot-probe
       - run: pnpm test:packaged-server
       - run: pnpm test:terminal
+      - run: pnpm test:model-watch
 
   test:
     name: typecheck + test (Windows)

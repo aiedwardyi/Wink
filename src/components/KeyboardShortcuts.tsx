@@ -1,30 +1,33 @@
 import { Fragment } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
+import { shortcutKeys } from "@/lib/shortcuts";
 import { Card } from "./SettingsPrimitives";
 
 export function KeyboardShortcuts() {
   const { t } = useI18n();
-  const mac = /Mac/i.test(globalThis.navigator?.platform ?? "");
-  const mod = mac ? "Cmd" : "Ctrl";
-  const alt = mac ? "Option" : "Alt";
-  const terminal: Array<[MessageKey, ...string[][]]> = !window.ogb || window.ogb.terminal ? [["shortcuts.terminal", [mod, "`"]]] : [];
-  const workerPane: Array<[MessageKey, ...string[][]]> = terminal.length ? [["shortcuts.workerPane", [alt, "1–9"]]] : [];
+  const terminal: Array<[MessageKey, ...string[][]]> = !window.ogb || window.ogb.terminal ? [["shortcuts.terminal", shortcutKeys("terminal")]] : [];
+  const workerPane: Array<[MessageKey, ...string[][]]> = terminal.length ? [["shortcuts.workerPane", shortcutKeys("workerPane")]] : [];
   const groups: Array<{ title: MessageKey; rows: Array<[MessageKey, ...string[][]]> }> = [
     { title: "shortcuts.navigation", rows: [
-      ["shortcuts.jump", ["Ctrl", "1–9"]],
+      ["shortcuts.palette", shortcutKeys("palette")],
+      ["shortcuts.jump", shortcutKeys("jump")],
       ...workerPane,
-      ["shortcuts.themes", [alt, "T"]],
-      ["shortcuts.themeCycle", [alt, "Shift", "T"]],
-      ["shortcuts.usage", [alt, "U"]],
-      ["shortcuts.usageRefresh", [alt, "R"]],
-      ["shortcuts.modelsIndex", [alt, "I"]],
+      ["shortcuts.themes", shortcutKeys("themes")],
+      ["shortcuts.themeCycle", shortcutKeys("themeCycle")],
+      ["shortcuts.usage", shortcutKeys("usage")],
+      ["shortcuts.usageRefresh", shortcutKeys("usageRefresh")],
+      ["shortcuts.modelsIndex", shortcutKeys("modelsIndex")],
     ] },
     { title: "shortcuts.chat", rows: [
-      ["shortcuts.model", [alt, "M"]],
-      ["shortcuts.workers", [alt, "W"]],
+      ["shortcuts.model", shortcutKeys("model")],
+      ["shortcuts.workers", shortcutKeys("workers")],
+      ["shortcuts.media", shortcutKeys("media")],
+      ["shortcuts.check", shortcutKeys("check")],
+      ["shortcuts.map", shortcutKeys("map")],
+      ["shortcuts.timeline", shortcutKeys("timeline")],
       ...terminal,
-      ["shortcuts.queue", [mod, "Enter"], [t("shortcuts.holdSend")]],
+      ["shortcuts.queue", shortcutKeys("queue"), [t("shortcuts.holdSend")]],
     ] },
   ];
   return (

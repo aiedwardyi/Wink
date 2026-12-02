@@ -337,6 +337,7 @@
             submit: "Pair",
             pairing: "Pairing...",
             paired: "Paired. Opening Wink...",
+            "code-short": "Enter all 6 digits. {n} missing.",
             "wrong-credential": "That code is not right. Check the code on your PC.",
             "too-many-attempts": "Too many wrong codes. Get a new code on your PC: Settings, Devices, Code instead of Google.",
             "no-pairing": "That code expired or was already used. Get a new code on your PC: Settings, Devices, Code instead of Google.",
@@ -358,6 +359,7 @@
             submit: "연결",
             pairing: "연결하는 중...",
             paired: "연결되었습니다. Wink를 여는 중...",
+            "code-short": "6자리를 모두 입력하세요. {n}자리 부족합니다.",
             "wrong-credential": "코드가 맞지 않습니다. PC에 표시된 코드를 확인하세요.",
             "too-many-attempts": "잘못된 코드를 너무 많이 입력했습니다. PC의 설정 > 기기 > Google 대신 코드로 연결에서 새 코드를 받으세요.",
             "no-pairing": "코드가 만료되었거나 이미 사용되었습니다. PC의 설정 > 기기 > Google 대신 코드로 연결에서 새 코드를 받으세요.",
@@ -372,11 +374,11 @@
             phone: "휴대폰",
           },
         };
-        let lang = "en";
+        const systemLang = /^(?:ko|kor)(?:$|[-_])/i.test(String(navigator.language || "").trim()) ? "ko" : "en";
+        let lang = systemLang;
         try {
           const saved = localStorage.getItem("omb-locale");
-          const system = /^ko\b/i.test(navigator.language || "") ? "ko" : "en";
-          lang = saved === "ko" ? "ko" : saved === "system" ? system : "en";
+          lang = saved === "ko" ? "ko" : saved === "en" ? "en" : systemLang;
         } catch {}
         const t = (key) => COPY[lang][key] || COPY.en[key] || COPY[lang].failed;
         const GLASS = {
@@ -545,12 +547,17 @@
           else showForm();
         }
 
+        const codeProblem = (value) => (/^\d{6}$/.test(value) ? "" : t("code-short").replace("{n}", () => String(6 - value.length)));
         input.addEventListener("input", () => {
           input.value = input.value.replace(/\D/g, "").slice(0, 6);
+          if (status.classList.contains("hint")) say("");
         });
         form.addEventListener("submit", (event) => {
           event.preventDefault();
-          if (/^\d{6}$/.test(input.value)) void run(input.value);
+          const problem = codeProblem(input.value);
+          if (!problem) return void run(input.value);
+          say(problem, "error hint");
+          input.focus();
         });
 
         google.addEventListener("click", startGoogle);

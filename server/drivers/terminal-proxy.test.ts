@@ -135,7 +135,7 @@ describe("terminal proxy", () => {
     expect(description).toContain(workerModelsText());
     expect(description).toContain("Muse Ember = muse-ember-1.0");
     expect(workerModelsText().length).toBeLessThan(1100);
-    expect(description).toContain("Gemini: Gemini 4 Carbon = gemini-4-carbon-<effort>, Gemini 4 Neon = gemini-4-neon-<effort>, Gemini 4 Hydrogen = gemini-4-hydrogen-<effort>, Gemini 3.8 Flash = gemini-3.8-flash-<effort> (effort high/medium/low, part of the id; Neon also has xhigh).");
+    expect(description).toContain("Gemini: Gemini 4 Carbon = gemini-4-carbon-<effort>, Gemini 4 Neon = gemini-4-neon-<effort>, Gemini 4 Hydrogen = gemini-4-hydrogen-<effort> (effort high/medium/low, part of the id; Neon and Hydrogen also have xhigh).");
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
     for (const family of WORKER_GEMINI_FAMILIES) {
       for (const effort of WORKER_GEMINI_EFFORTS) expect(ids).toContain(`${family.id}-${effort}`);
@@ -161,7 +161,7 @@ describe("terminal proxy", () => {
   it("adds Codex pane env, notify and orbit-msg reports on Windows only", () => {
     const orbitMsg = join(DATA_DIR, "bin", "orbit-msg.ps1").replace(/\\/g, "/");
     const win = workerReportText("win32");
-    expect(win.env).toBe(["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH"].map((name) => `-c "shell_environment_policy.set.${name}='$env:${name}'" `).join(""));
+    expect(win.env).toBe(["ORBIT_PANE", "ORBIT_BOT", "ORBIT_TEACHER", "ORBIT_URL", "ORBIT_MSG_AUTH", "ORBIT_WEB_AUTH"].map((name) => `-c "shell_environment_policy.set.${name}='$env:${name}'" `).join(""));
     expect(win.env).not.toContain("inherit");
     expect(win.notify).toBe(`-c 'notify=[''powershell.exe'',''-NoProfile'',''-ExecutionPolicy'',''Bypass'',''-File'',''''''${orbitMsg}'''''',''--notify'',''last-assistant-message'']' `);
     expect(win.spawn).toContain("orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME>");

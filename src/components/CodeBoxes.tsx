@@ -21,6 +21,12 @@ const keyOf = (ch: string) => {
 
 export const shortCodeChars = (text: string) => [...text.normalize("NFKD")].map(keyOf).join("").toUpperCase().replace(KEEP, "");
 
+/** The short code to send once spaces and dashes are dropped, or null: a typed 6 could be the start of an 8, so it goes only when `whole` (a paste or Enter). */
+export const sendableShortCode = (text: string, whole: boolean): string | null => {
+  const code = text.trim().toUpperCase().replace(/[\s-]/g, "");
+  return /^[2-9A-HJ-NP-Z]{8}$/.test(code) || (whole && /^[2-9A-HJ-NP-Z]{6}$/.test(code)) ? code : null;
+};
+
 export const BOX = "h-11 min-w-0 flex-1 rounded-lg border border-hairline/60 bg-inset text-center font-mono text-[18px] font-semibold text-ink";
 
 export function CodeBoxes({ value, onChange, onDone, onOther, label, disabled }: {

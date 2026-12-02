@@ -33,7 +33,7 @@ it("keeps account confirmation in Korean and owns focus above the Connected Apps
     disconnect.focus();
     api.mockClear();
     await act(async () => disconnect.click());
-    expect(confirmation()?.textContent).toContain("다른 Gmail 계정은 연결된 상태로 유지됩니다.");
+    expect(confirmation()?.textContent).toContain("다른 Gmail 계정은 계속 연결된 상태로 남아요.");
     expect(document.activeElement).toBe(button("취소"));
     expect(api).not.toHaveBeenCalled();
 

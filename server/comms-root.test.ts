@@ -146,18 +146,18 @@ it("adopts a human fold before the provider announces its turn", () => {
   expect(callerSnapshot(from.id, from.threadId)?.rootId).toBe(folded);
 });
 
-it.each(["routine", "card resume", "keep-going", "pane-note", "limit resume", "control steer"])("never mints a root for %s", () => {
-  expect(rootForStart(from.threadId, { kind: "automatic" })).toBeNull();
+it.each(["card resume", "keep-going", "limit resume", "control steer"])("never mints a root for %s", () => {
+  expect(rootForStart(from.threadId, { kind: "inherit-thread" })).toBeNull();
   const root = start();
   turnRegistry.settle("caller");
-  expect(rootForStart(from.threadId, { kind: "automatic" })).toBe(root);
-  expect(rootForStart("detached", { kind: "automatic" })).toBeNull();
+  expect(rootForStart(from.threadId, { kind: "inherit-thread" })).toBe(root);
+  expect(rootForStart("detached", { kind: "inherit-thread" })).toBeNull();
   expect(rootForStart("peer", { kind: "inherit", rootId: root })).toBe(root);
   expect(rootForStart("peer", { kind: "inherit", rootId: null })).toBeNull();
-  expect(rootForStart("peer", { kind: "automatic" })).toBeNull();
+  expect(rootForStart("peer", { kind: "inherit-thread" })).toBeNull();
 });
 
-it.each(["inherit", "automatic", "snapshot"] as const)("expires idle roots on %s without another human start", (kind) => {
+it.each(["inherit", "inherit-thread", "snapshot"] as const)("expires idle roots on %s without another human start", (kind) => {
   const idle = 48 * 60 * 60 * 1_000;
   let touched = 1_000;
   const now = vi.spyOn(Date, "now").mockReturnValue(touched);
@@ -175,20 +175,32 @@ it.each(["inherit", "automatic", "snapshot"] as const)("expires idle roots on %s
   expect(rootForStart("peer", { kind: "inherit", rootId: root })).toBeNull();
 });
 
+it("mints one root per scheduled fire, reused by its retry", () => {
+  const human = start();
+  turnRegistry.settle("caller");
+  const fire = rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-1" });
+  expect(fire).not.toBeNull();
+  expect(fire).not.toBe(human);
+  expect(rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-1" })).toBe(fire);
+  expect(rootForStart(from.threadId, { kind: "scheduled", fireKey: "run-2" })).not.toBe(fire);
+  expect(rootForStart(from.threadId, { kind: "human", messageKey: "run-1" })).not.toBe(fire);
+  expect(rootThreadOf(fire!)).toBe(from.threadId);
+});
+
 it("drops idle roots on a human start and forgets all roots on restart", () => {
   const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
   const idle = rootForStart("idle", { kind: "human", messageKey: "old" });
   const active = rootForStart("active", { kind: "human", messageKey: "active" });
   now.mockReturnValue(1_000 + 47 * 60 * 60 * 1_000);
-  expect(rootForStart("active", { kind: "automatic" })).toBe(active);
+  expect(rootForStart("active", { kind: "inherit-thread" })).toBe(active);
   now.mockReturnValue(1_000 + 49 * 60 * 60 * 1_000);
   rootForStart("new", { kind: "human", messageKey: "new" });
-  expect(rootForStart("idle", { kind: "automatic" })).toBeNull();
+  expect(rootForStart("idle", { kind: "inherit-thread" })).toBeNull();
   expect(rootForStart("peer", { kind: "inherit", rootId: idle })).toBeNull();
-  expect(rootForStart("active", { kind: "automatic" })).toBe(active);
+  expect(rootForStart("active", { kind: "inherit-thread" })).toBe(active);
   expect(rootForStart("idle", { kind: "human", messageKey: "old" })).not.toBe(idle);
   _resetCommsRoots();
-  expect(rootForStart("active", { kind: "automatic" })).toBeNull();
+  expect(rootForStart("active", { kind: "inherit-thread" })).toBeNull();
   expect(rootForStart("peer", { kind: "inherit", rootId: active })).toBeNull();
 });
 
@@ -359,15 +371,20 @@ it("reserves, commits and releases each credit once", () => {
   expect(rootThreadOf("forged-root")).toBeNull();
 });
 
-it("autonomous starts never refill the human root", () => {
+it("never refills a spent human root: inherit-thread starts share it, scheduled fires get their own", () => {
   const root = start()!;
   for (let index = 0; index < ROOT_TURNS; index++) commit((reserve(root, "ask") as { reservation: Parameters<typeof commit>[0] }).reservation);
-  // routine, card resume, keep-going and pane note starts all take the automatic kind (comms-root-index.test.ts)
-  for (const start of ["routine", "card resume", "keep-going", "pane note"]) {
-    const rootId = rootForStart(from.threadId, { kind: "automatic" });
+  for (const start of ["provider continuation", "keep-going", "limit wait", "card resume", "verify fix"]) {
+    const rootId = rootForStart(from.threadId, { kind: "inherit-thread" });
     expect(rootId, start).toBe(root);
     expect(reserve(rootId, "wake"), start).toEqual({ ok: false, reason: "exhausted" });
   }
+  for (const fireKey of ["routine-run", "pane:note"]) {
+    const rootId = rootForStart(from.threadId, { kind: "scheduled", fireKey })!;
+    expect(rootId, fireKey).not.toBe(root);
+    expect(reserve(rootId, "wake").ok, fireKey).toBe(true);
+  }
+  expect(reserve(root, "wake")).toEqual({ ok: false, reason: "exhausted" });
   expect(rootForStart(from.threadId, { kind: "inherit", rootId: root })).toBe(root);
   const next = rootForStart(from.threadId, { kind: "human", messageKey: "second" })!;
   expect(next).not.toBe(root);

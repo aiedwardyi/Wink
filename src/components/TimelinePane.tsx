@@ -72,6 +72,8 @@ function crossedOf({ over, overPictures }: Entry): { label: string; picture?: Pi
   return over.map((label, i) => ({ label, picture: named[i] ?? (paired ? loose[next++] : undefined) }));
 }
 
+const hayOf = (each: Entry) => [each.key, each.picked, each.said ?? "", ...each.over, ...each.tweaks.map((tweak) => tweak.said)].join("\n").toLowerCase();
+
 function timelineDays(entries: readonly Entry[]): { day: string; rows: Row[] }[] {
   const byId = new Map(entries.map((each) => [each.id, each]));
   const headOf = (each: Entry) => {
@@ -94,7 +96,7 @@ function timelineDays(entries: readonly Entry[]): { day: string; rows: Row[] }[]
   for (const each of ordered) {
     const row = rows.get(each);
     if (!row) continue;
-    row.hay = [row, ...row.older].flatMap((each) => [each.key, each.picked, each.said ?? "", ...each.over, ...each.tweaks.map((tweak) => tweak.said)]).join("\n").toLowerCase();
+    row.hay = [row, ...row.older].map(hayOf).join("\n");
     const key = dayOf(entryStamp(row) || row.id);
     const day = days.get(key);
     if (day) day.push(row);
@@ -402,6 +404,25 @@ function Canvas({ days, needle, botId, threadId, you, closing }: { days: { day: 
     folds.set(`${botId}:${id}`, next.has(id));
     return next;
   }), [botId]);
+  // A replaced pick holding the searched words opens while searching, over the user's own folds.
+  const matched = useMemo(() => new Set(needle ? days.flatMap((day) => day.rows.flatMap((row) => row.older.filter((each) => hayOf(each).includes(needle)).map((each) => each.id))) : []), [days, needle]);
+  const [shut, setShut] = useState<{ needle: string; ids: ReadonlySet<string> }>(() => ({ needle, ids: new Set() }));
+  if (shut.needle !== needle) setShut({ needle, ids: new Set() });
+  const open = useMemo(() => {
+    if (!matched.size) return opened;
+    const next = new Set(opened);
+    for (const id of matched) if (shut.ids.has(id)) next.delete(id); else next.add(id);
+    return next;
+  }, [matched, opened, shut]);
+  const flip = useCallback((id: string) => {
+    if (!matched.has(id)) return toggle(id);
+    setShut((at) => {
+      const ids = new Set(at.ids);
+      if (ids.has(id)) ids.delete(id);
+      else ids.add(id);
+      return { ...at, ids };
+    });
+  }, [matched, toggle]);
   const [grow, setGrow] = useState(() => ({ needle, limit: FIRST }));
   if (grow.needle !== needle) setGrow({ needle, limit: FIRST });
   const total = days.reduce((sum, day) => sum + day.rows.length, 0);
@@ -502,15 +523,15 @@ function Canvas({ days, needle, botId, threadId, you, closing }: { days: { day: 
       const scale = !at || reopened || !needle ? fit : at.scale;
       next = { x: PAD.x, y: floor(scale), scale };
     // the same picks keep the view, unless one grew (a tweak landed) while it sat on the newest pick
-    } else if (was.rows === rows && (was.height === height || was.opened !== opened)) next = at;
+    } else if (was.rows === rows && (was.height === height || was.opened !== open)) next = at;
     else if (pinned.current) next = { ...at, y: floor(at.scale) };
     // older picks mounting above keep a scrolled-up view on what it shows
     else next = first === was.first ? at : { ...at, y: at.y - (height - was.height) * at.scale };
-    laid.current = { rows, first, height, opened };
+    laid.current = { rows, first, height, opened: open };
     wasClosing.current = closing;
     searched.current = needle;
     show(next, true);
-  }, [closing, drawn, needle, opened, redraw, show, stopGlide]);
+  }, [closing, drawn, needle, open, redraw, show, stopGlide]);
 
   useEffect(() => {
     const box = frame.current!;
@@ -637,7 +658,7 @@ function Canvas({ days, needle, botId, threadId, you, closing }: { days: { day: 
             return (
               <section key={day}>
                 {day && <h3 data-timeline-day={day} className="timeline-day"><b>{name}</b> · {date}</h3>}
-                {rows.map((row) => <Decision key={row.id} row={row} opened={opened} toggle={toggle} threadId={threadId} you={you} />)}
+                {rows.map((row) => <Decision key={row.id} row={row} opened={open} toggle={flip} threadId={threadId} you={you} />)}
               </section>
             );
           })}

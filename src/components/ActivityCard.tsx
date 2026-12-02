@@ -110,6 +110,7 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
   const glints = useRef<HTMLCanvasElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const pointer = useRef("");
+  const [stop, setStop] = useState<number | null>(null);
   useEffect(() => {
     let gone = false;
     void warmActivity().then((body) => {
@@ -188,12 +189,13 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
     </div>
   );
   const top = shares[0];
+  const tabStop = Math.min(stop ?? activity.counts.length - 1, activity.counts.length - 1);
   return (
     <Card title={t("settings.activity.title")}>
       <div className="@container/activity">
         <div className="flex flex-col gap-4 @[30rem]/activity:flex-row @[30rem]/activity:items-center @[30rem]/activity:gap-7">
-          <div aria-hidden className="min-w-0 flex-1 @[30rem]/activity:max-w-[23rem]">
-            <div className={cn(WEEK_GRID, "mb-1.5 text-[10px] leading-none text-ink-secondary")}>
+          <div className="min-w-0 flex-1 @[30rem]/activity:max-w-[23rem]">
+            <div aria-hidden className={cn(WEEK_GRID, "mb-1.5 text-[10px] leading-none text-ink-secondary")}>
               {months.map(({ week, label }) => {
                 const column = Math.min(week, 24);
                 return <span key={week} className="whitespace-nowrap" style={{ gridColumn: `${column + 1} / span ${Math.min(3, 26 - column)}` }}>{label}</span>;
@@ -202,6 +204,8 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
             <div
               ref={grid}
               data-no-swipe
+              role="group"
+              aria-label={t("settings.activity.title")}
               className={cn(WEEK_GRID, "relative touch-pan-y touch-pinch-zoom grid-flow-col grid-rows-7 gap-y-[2px] @[30rem]/activity:gap-y-[3px]")}
               onPointerOver={(event) => {
                 const square = squareAt(event.target);
@@ -209,6 +213,30 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
                 if (event.pointerType === "mouse" && square && fetched) setTip(tipFor(square));
               }}
               onPointerLeave={(event) => { if (event.pointerType === "mouse") setTip(null); }}
+              onKeyDown={(event) => {
+                const square = squareAt(event.target);
+                if (!square) return;
+                const last = activity.counts.length - 1;
+                const day = Number(square.dataset.day);
+                const to = { ArrowLeft: day - 7, ArrowRight: day + 7, ArrowUp: day - 1, ArrowDown: day + 1, Home: 0, End: last }[event.key];
+                if (to === undefined) return;
+                event.preventDefault();
+                pointer.current = "";
+                const next = grid.current?.querySelector<HTMLElement>(`[data-day="${Math.min(Math.max(to, 0), last)}"]`);
+                next?.focus();
+                if (next && fetched) setTip(tipFor(next));
+              }}
+              onFocus={(event) => {
+                const square = squareAt(event.target);
+                if (!square) return;
+                setStop(Number(square.dataset.day));
+                if (!pointer.current && fetched) setTip(tipFor(square));
+              }}
+              onBlur={(event) => {
+                if (event.relatedTarget instanceof Node && grid.current?.contains(event.relatedTarget)) return;
+                pointer.current = "";
+                setTip(null);
+              }}
               onPointerDown={(event) => {
                 pointer.current = event.pointerType;
                 // A touch holds the square it landed on, so a drag would never reach the next one.
@@ -224,8 +252,10 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
                 <span
                   key={day}
                   data-day={day}
+                  tabIndex={day === tabStop ? 0 : -1}
+                  aria-label={tipText(day)}
                   className={cn(
-                    "aspect-square rounded-[2px] transition-transform",
+                    "aspect-square rounded-[2px] outline-none transition-transform focus-visible:relative focus-visible:z-10 focus-visible:scale-125 focus-visible:ring-1 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-card",
                     SHADES[shade(count)],
                     tip?.day === day && "relative z-10 scale-125 ring-1 ring-accent ring-offset-1 ring-offset-card",
                   )}

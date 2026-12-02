@@ -1,6 +1,6 @@
 // Page bytes to readable text, and the bot-check pages that must count as blocked.
-import { promisify } from "node:util";
-import { inflate } from "node:zlib";
+import { existsSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 
 export const TEXT_CAP = 8_000;
 
@@ -57,6 +57,51 @@ function tidy(raw: string): string {
 
 export type PageText = { title: string; description: string; text: string };
 
+// Link text is wrapped in these while the page is read, so the menu skip can tell a link list from prose.
+const LINK_OPEN = "\u0001";
+const LINK_CLOSE = "\u0002";
+/** A line with this many non-link, non-space chars, more than its link chars, is prose: the main text starts there. */
+const PROSE_CHARS = 40;
+/** Link text before the first prose line that counts as a menu worth skipping: a quarter of a part. */
+const MENU_LINK_CHARS = 2_000;
+
+/**
+ * The text with a leading menu or table of contents dropped: the link lines before the first prose line, when they
+ * are long and the page has more text after them than before (a page that is all links, like a board list, stays).
+ */
+function skipMenu(marked: string): string {
+  const lines = marked.split("\n");
+  const clean = (line: string) => (line.includes(LINK_OPEN) || line.includes(LINK_CLOSE) ? line.replace(/[\u0001\u0002]/g, "").replace(/ +/g, " ").trim() : line);
+  const links: boolean[] = [];
+  let menu = 0;
+  let lead = 0;
+  let prose = -1;
+  for (let index = 0; index < lines.length && prose < 0; index++) {
+    let link = 0;
+    let plain = 0;
+    let inLink = false;
+    for (const ch of lines[index]!) {
+      if (ch === LINK_OPEN) inLink = true;
+      else if (ch === LINK_CLOSE) inLink = false;
+      else if (ch !== " " && ch !== "-" && ch !== "|" && ch !== "#") inLink ? link++ : plain++;
+    }
+    if (plain >= PROSE_CHARS && plain > link) prose = index;
+    else {
+      links.push(link > 0 && link >= plain);
+      lead += link + plain;
+      if (link >= plain) menu += link;
+    }
+  }
+  const after = prose < 0 ? 0 : clean(lines.slice(prose).join("\n")).length;
+  const kept = menu >= MENU_LINK_CHARS && after >= lead ? lines.filter((line, index) => index >= prose || !(links[index] || line.trim() === "-")) : lines;
+  // tidy's blank-line rule again, so a page with no menu reads exactly as before.
+  return kept
+    .map(clean)
+    .filter((line, index, all) => line || (index > 0 && all[index - 1]))
+    .join("\n")
+    .trim();
+}
+
 /**
  * The page's main text: the biggest <article> or <main>, else the body, minus navigation chrome.
  * One left-to-right pass with indexOf, so hostile markup (unclosed tags, comments) stays linear.
@@ -69,6 +114,7 @@ export function htmlToText(html: string): PageText {
   let region: string[] | null = null;
   let regionDepth = 0;
   let hidden = 0;
+  if (html.includes(LINK_OPEN) || html.includes(LINK_CLOSE)) html = html.replace(/[\u0001\u0002]/g, "");
   const emit = (piece: string) => {
     if (hidden) return;
     body.push(piece);
@@ -130,16 +176,17 @@ export function htmlToText(html: string): PageText {
     const heading = /^h([1-6])$/.exec(tag);
     if (heading) emit(closing ? "\n" : `\n\n${"#".repeat(Number(heading[1]))} `);
     else if (tag === "li" && !closing) emit("\n- ");
+    else if (tag === "a") emit(closing ? LINK_CLOSE : LINK_OPEN);
     else if (tag === "br" || tag === "hr") emit("\n");
     else if (BLOCK.has(tag)) emit("\n");
     else if (closing && (tag === "td" || tag === "th")) emit(" | ");
   }
   const meta = (key: string) => decodeEntities(metas.get(key) ?? "").trim();
-  const best = regions.map((parts) => tidy(parts.join(""))).sort((a, b) => b.length - a.length)[0] ?? "";
+  const best = regions.map((parts) => skipMenu(tidy(parts.join("")))).sort((a, b) => b.length - a.length)[0] ?? "";
   return {
     title: decodeEntities(title).replace(/\s+/g, " ").trim() || meta("og:title"),
     description: meta("og:description") || meta("description") || meta("twitter:description"),
-    text: best.length >= 300 ? best : tidy(body.join("")),
+    text: best.length >= 300 ? best : skipMenu(tidy(body.join(""))),
   };
 }
 
@@ -176,174 +223,44 @@ export function challengeReason(html: string, finalUrl: URL, text: string, asked
   return null;
 }
 
-// PDF text: inflate each content stream and keep the strings its text operators draw. Enough for most text PDFs; scanned or CID-font PDFs come back empty.
-// Every scan is a hand loop over the bytes (no regex on untrusted PDF data), inflate runs off the main thread, and the work yields to the event loop.
-const PDF_STREAM_BYTES = 8_000_000;
-/** Inflated bytes read from one PDF in all; the rest of a bigger PDF is skipped. */
-const PDF_TOTAL_BYTES = 24_000_000;
-/** Text kept from one PDF; a read shows far less (TEXT_CAP), so more is wasted work. */
-const PDF_TEXT_CHARS = 64_000;
-const YIELD_EVERY = 256_000;
-const inflateAsync = promisify(inflate);
-const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
-const ESCAPES: Record<string, string> = { n: "\n", r: "", t: " ", b: "", f: "", "(": "(", ")": ")", "\\": "\\" };
-const WIN_ANSI: Record<number, string> = { 0x85: "...", 0x91: "'", 0x92: "'", 0x93: '"', 0x94: '"', 0x95: "*", 0x96: "-", 0x97: "-" };
+// PDF text: pdf.js in a worker thread, started for one PDF and ended after it, so the server never holds pdf.js or blocks on a parse.
+const PDF_HEAP_MB = 512;
 const isSpace = (c: string) => c === " " || c === "\n" || c === "\r" || c === "\t" || c === "\f" || c === "\0";
-const isDelimiter = (c: string) => isSpace(c) || "()<>[]{}/%".includes(c);
 
-/** Text drawn by one content stream: Tj, TJ, ' and " strings, a space for a word-sized TJ kerning gap and between text moves, a new line for a line move. */
-async function contentText(content: string, room: number): Promise<string> {
-  let out = "";
-  let pending = "";
-  let numbers: number[] = [];
-  let inText = false;
-  let inArray = false;
-  let nextYield = YIELD_EVERY;
-  const breathe = (at: number) => {
-    nextYield = at + YIELD_EVERY;
-    return tick();
-  };
-  const flush = (separator: string) => {
-    if (separator && out && !out.endsWith(separator) && !out.endsWith("\n")) out += separator;
-  };
-  let i = 0;
-  while (i < content.length && out.length < room) {
-    if (i >= nextYield) await breathe(i);
-    const c = content[i]!;
-    if (c === "(") {
-      // A literal string: balanced parentheses nest, a backslash escapes the next char.
-      let depth = 1;
-      let text = "";
-      i++;
-      while (i < content.length && depth > 0) {
-        if (i >= nextYield) await breathe(i);
-        const d = content[i]!;
-        if (d === "\\") {
-          const e = content[i + 1] ?? "";
-          if (e >= "0" && e <= "7") {
-            let digits = "";
-            let j = i + 1;
-            while (j < content.length && digits.length < 3 && content[j]! >= "0" && content[j]! <= "7") digits += content[j++];
-            text += String.fromCharCode(parseInt(digits, 8) & 255);
-            i = j;
-            continue;
-          }
-          if (e === "\r" || e === "\n") {
-            i += content[i + 1] === "\r" && content[i + 2] === "\n" ? 3 : 2;
-            continue;
-          }
-          text += ESCAPES[e] ?? e;
-          i += 2;
-          continue;
-        }
-        if (d === "(") depth++;
-        else if (d === ")" && --depth === 0) break;
-        // Past what this stream may still add, a string is only scanned to its end.
-        if (text.length < room) text += d;
-        i++;
-      }
-      i++;
-      if (inText) pending += text;
-      continue;
-    }
-    if (c === "[") {
-      inArray = true;
-      i++;
-      continue;
-    }
-    if (c === "]") {
-      inArray = false;
-      i++;
-      continue;
-    }
-    if (c === "<" && content[i + 1] !== "<") {
-      // Hex strings draw glyph ids this reader can't map to text: skip them.
-      const close = content.indexOf(">", i + 1);
-      i = close < 0 ? content.length : close + 1;
-      continue;
-    }
-    if (c === "%") {
-      while (i < content.length && content[i] !== "\n" && content[i] !== "\r") if (++i >= nextYield) await breathe(i);
-      continue;
-    }
-    if (isSpace(c) || isDelimiter(c)) {
-      i++;
-      continue;
-    }
-    let j = i;
-    while (j < content.length && !isDelimiter(content[j]!)) if (++j >= nextYield) await breathe(j);
-    const token = content.slice(i, j);
-    i = j;
-    const value = Number(token);
-    if (token && Number.isFinite(value) && /[0-9]/.test(token[0] === "-" || token[0] === "+" || token[0] === "." ? token.slice(1, 2) || "0" : token[0]!)) {
-      // A gap wider than about a fifth of an em inside TJ is a word space (LaTeX writes no space characters).
-      if (inArray && inText && value < -200 && pending && !pending.endsWith(" ")) pending += " ";
-      numbers.push(value);
-      if (numbers.length > 6) numbers = numbers.slice(-6);
-      continue;
-    }
-    if (token === "BT") inText = true;
-    else if (token === "ET") {
-      inText = false;
-      flush("\n");
-    } else if (token === "Tj" || token === "TJ" || token === "'" || token === '"') {
-      if (token !== "Tj" && token !== "TJ") flush("\n");
-      out += pending;
-      pending = "";
-    } else if (token === "Td" || token === "TD") {
-      flush(numbers.at(-1) ? "\n" : " ");
-    } else if (token === "T*") flush("\n");
-    else if (token === "Tm") flush(" ");
-    numbers = [];
-  }
-  return out;
+function pdfWorker(): URL {
+  const source = new URL("./web-read-pdf-worker.ts", import.meta.url);
+  return existsSync(source) ? source : new URL("./web-read-pdf-worker.js", import.meta.url);
 }
 
-/** Text drawn with Tj/TJ in a PDF's content streams; "" when it looks scanned or garbled. Linear scans, bounded inflate, yields to the event loop. */
-export async function pdfToText(buffer: Buffer): Promise<string> {
-  const source = buffer.toString("latin1");
-  const parts: string[] = [];
-  let size = 0;
-  let inflated = 0;
-  let pos = 0;
-  let previousEnd = 0;
-  while (pos < source.length && size < PDF_TEXT_CHARS && inflated < PDF_TOTAL_BYTES) {
-    const keyword = source.indexOf("stream", pos);
-    if (keyword < 0) break;
-    pos = keyword + 6;
-    if (source.startsWith("end", keyword - 3)) continue;
-    let back = keyword - 1;
-    while (back > previousEnd && isSpace(source[back]!)) back--;
-    if (source[back] !== ">" || source[back - 1] !== ">") continue;
-    const start = pos + (source.startsWith("\r\n", pos) ? 2 : source[pos] === "\n" ? 1 : 0);
-    const end = source.indexOf("endstream", start);
-    if (end < 0) break;
-    const dict = source.slice(Math.max(previousEnd, keyword - 4096), keyword);
-    pos = previousEnd = end + 9;
-    let content = source.slice(start, end);
-    if (dict.includes("FlateDecode")) {
-      try {
-        const room = Math.min(PDF_STREAM_BYTES, PDF_TOTAL_BYTES - inflated);
-        content = (await inflateAsync(Buffer.from(content, "latin1"), { maxOutputLength: room })).toString("latin1");
-      } catch {
-        continue;
-      }
-    } else if (dict.includes("Filter")) continue;
-    inflated += content.length;
-    const text = (await contentText(content, PDF_TEXT_CHARS - size)).trim();
-    if (text) {
-      parts.push(text);
-      size += text.length;
-    }
-    await tick();
+/** Every page's text in a PDF; "" when it looks scanned or garbled, or the parse failed (`error`) or ran past `signal`. */
+export async function pdfToText(buffer: Buffer, signal: AbortSignal): Promise<{ text: string; error?: string }> {
+  if (signal.aborted) return { text: "" };
+  // A hostile PDF runs its own worker out of memory, not the server.
+  const worker = new Worker(pdfWorker(), { workerData: buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.length), resourceLimits: { maxOldGenerationSizeMb: PDF_HEAP_MB } });
+  let reply: { text: string; error?: string };
+  try {
+    reply = await new Promise((resolve) => {
+      const done = (got: { text: string; error?: string }) => {
+        signal.removeEventListener("abort", stop);
+        resolve(got);
+      };
+      const stop = () => done({ text: "" });
+      signal.addEventListener("abort", stop, { once: true });
+      worker.once("message", (got: { text?: unknown; error?: unknown }) => done({ text: typeof got.text === "string" ? got.text : "", ...(typeof got.error === "string" ? { error: got.error.slice(0, 200) } : {}) }));
+      worker.once("error", (error: Error) => done({ text: "", error: error.message.slice(0, 200) }));
+      worker.once("exit", stop);
+    });
+  } finally {
+    await worker.terminate();
   }
-  // Control bytes are font codes this reader can't map (ligatures, symbols); they are not text. 0x80-0x9f are WinAnsi punctuation.
+  const raw = reply.text;
+  // Control chars are glyph codes with no Unicode mapping, not text.
   let text = "";
-  for (const ch of parts.join("\n")) {
+  for (const ch of raw) {
     const code = ch.charCodeAt(0);
-    if (code >= 0x80 && code <= 0x9f) text += WIN_ANSI[code] ?? "";
-    else text += code < 32 && ch !== "\n" ? (code === 9 ? " " : "") : code === 127 ? "" : ch;
+    text += code < 32 && ch !== "\n" ? (code === 9 ? " " : "") : code === 127 ? "" : ch;
   }
+  text = text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   let letters = 0;
   let visible = 0;
   let run = 0;
@@ -354,7 +271,7 @@ export async function pdfToText(buffer: Buffer): Promise<string> {
     if (run === 2) letters += 2;
     else if (run > 2) letters++;
   }
-  return letters >= Math.max(40, visible * 0.5) ? text : "";
+  return { text: letters >= Math.max(40, visible * 0.5) ? text : "", ...(reply.error ? { error: reply.error } : {}) };
 }
 
 /** The body as text in the charset the server or the page declares; UTF-8 when none or unknown. */
@@ -370,4 +287,83 @@ export function bodyText(body: Buffer, contentType = ""): string {
 
 export function capText(text: string, cap = TEXT_CAP): string {
   return text.length <= cap ? text : `${text.slice(0, cap)}\n[truncated: showing ${cap.toLocaleString("en-US")} of ${text.length.toLocaleString("en-US")} chars]`;
+}
+
+/** What one read shows of a page; later parts are opt-in by address: url#p2, or url#find=words. */
+export const PART_CHARS = TEXT_CAP;
+
+/** Where each part starts: every PART_CHARS chars, one earlier when the cut would split a surrogate pair. */
+export function partStarts(text: string): number[] {
+  const starts = [0];
+  for (let at = PART_CHARS; at < text.length; at = starts.at(-1)! + PART_CHARS) {
+    const code = text.charCodeAt(at - 1);
+    starts.push(code >= 0xd800 && code <= 0xdbff ? at - 1 : at);
+  }
+  return starts;
+}
+
+/** Which part a read asks for, from its address's hash: #p3 or #find=some words; null for the first part. */
+export type PartAsk = { part: number } | { find: string };
+
+export function partAsk(hash: string): PartAsk | null {
+  const part = /^#p(\d{1,7})$/i.exec(hash);
+  if (part) return { part: Number(part[1]) };
+  const find = /^#find=(.+)$/is.exec(hash);
+  if (!find) return null;
+  let words = find[1]!.replace(/\+/g, " ");
+  try {
+    words = decodeURIComponent(words);
+  } catch {}
+  words = words.replace(/\s+/g, " ").trim().slice(0, 200);
+  return words ? { find: words } : null;
+}
+
+const n = (value: number) => value.toLocaleString("en-US");
+
+/**
+ * One part of a page and the line under it that says how to open the others. `later` is true for a part past the
+ * first or a find, the reads a bot chose to make.
+ */
+export function pageView(text: string, ask: PartAsk | null, url: string): { text: string; line: string; later: boolean } {
+  const starts = partStarts(text);
+  const count = starts.length;
+  const range = `${url}#p1 to #p${count}`;
+  let part = 1;
+  let found = "";
+  if (ask && "part" in ask) {
+    if (ask.part < 1 || ask.part > count) return { text: "", line: `[This page has ${count} part${count === 1 ? "" : "s"}: ${range}.]`, later: true };
+    part = ask.part;
+  } else if (ask) {
+    const lower = text.toLowerCase();
+    const phrase = new RegExp(ask.find.toLowerCase().split(" ").map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"), "g");
+    const hits = new Set<number>();
+    for (const match of lower.matchAll(phrase)) hits.add(partOf(starts, match.index));
+    if (hits.size) {
+      [part] = hits;
+      const more = [...hits].slice(1, 6);
+      found = `Found "${ask.find}" in part ${part}${more.length ? ` (also in part${more.length > 1 ? "s" : ""} ${more.join(", ")}${hits.size > 6 ? ", ..." : ""})` : ""}. `;
+    } else {
+      // No exact phrase: the part holding the most of its words.
+      const words = [...new Set(ask.find.toLowerCase().split(" ").filter((word) => word.length > 1))];
+      const scores = starts.map((start, index) => {
+        const slice = lower.slice(start, starts[index + 1] ?? lower.length);
+        return words.filter((word) => slice.includes(word)).length;
+      });
+      const best = Math.max(0, ...scores);
+      if (!best) return { text: "", line: `[No part of this page has "${ask.find}". It has ${count} part${count === 1 ? "" : "s"}: ${range}.]`, later: true };
+      part = scores.indexOf(best) + 1;
+      found = `No exact "${ask.find}"; part ${part} has ${best} of its ${words.length} words. `;
+    }
+  }
+  const start = starts[part - 1]!;
+  const end = starts[part] ?? text.length;
+  const later = ask !== null;
+  if (count === 1) return { text, line: found ? `\n[${found.trim()}]` : "", later };
+  return { text: text.slice(start, end), line: `\n[${found}Part ${part} of ${count} (chars ${n(start + 1)}-${n(end)} of ${n(text.length)}). Other parts: ${range}; ${url}#find=words opens the part with those words.]`, later };
+}
+
+function partOf(starts: number[], at: number): number {
+  let part = 1;
+  while (part < starts.length && starts[part]! <= at) part++;
+  return part;
 }

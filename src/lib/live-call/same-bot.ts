@@ -127,8 +127,8 @@ export class SameBotCall {
       }
       return null;
     }, (error) => error ?? new Error("mic failed"));
-    const session = await this.token();
-    if (!session) {
+    const granted = await this.token();
+    if (!granted) {
       void mic.then(() => { if (attempt === this.attempts && !this.connected) this.deps.audio.stopMic(); });
       return;
     }
@@ -136,11 +136,11 @@ export class SameBotCall {
     if (this.ended) return;
     if (error) return this.fail((error instanceof Error && MIC_ERRORS[error.name]) || String(error));
     this.set({ startedAt: this.now() });
-    this.connect(session);
+    this.connect(granted.session, granted.language);
   }
 
   /** A swap that cannot be had leaves the live session as it is. */
-  private async token(swap = false): Promise<LiveSession | null> {
+  private async token(swap = false): Promise<{ session: LiveSession; language: string } | null> {
     const lose = (error: string) => {
       if (!swap) this.fail(error);
       return null;
@@ -160,14 +160,17 @@ export class SameBotCall {
     if (posted.status === 429) return lose(VOICE_OUT);
     if (posted.status !== 200) return lose(String(posted.data.error ?? `call failed (${posted.status})`));
     this.callId = posted.data.callId;
-    this.voice = posted.data.voice;
-    this.language = posted.data.locale === "ko" ? "ko" : "en";
-    return { url: posted.data.url, token: posted.data.token, model: posted.data.model, voice: posted.data.voice, ...(this.handle ? { handle: this.handle } : {}) };
+    return {
+      session: { url: posted.data.url, token: posted.data.token, model: posted.data.model, voice: posted.data.voice, ...(this.handle ? { handle: this.handle } : {}) },
+      language: posted.data.locale === "ko" ? "ko" : "en",
+    };
   }
 
-  private connect(session: LiveSession) {
+  private connect(session: LiveSession, language: string) {
     const engine = this.deps.engine();
     this.engine = engine;
+    this.voice = session.voice;
+    this.language = language;
     clearTimeout(this.readyTimer);
     this.readyTimer = setTimeout(() => { if (this.engine === engine && !this.ended) void this.reconnect(); }, READY_MS);
     engine.connect(session, this.events(engine));
@@ -243,6 +246,7 @@ export class SameBotCall {
         }
         this.turn = null;
         this.refresh();
+        this.restyle();
       },
       toolCall: () => {},
       toolCancel: () => {},
@@ -400,18 +404,22 @@ export class SameBotCall {
     if (!prefs || !this.connected || this.ended || this.swapping || this.turn || this.asked || spokenText(this.heard)) return;
     if ((prefs.voice ?? this.voice) === this.voice && (prefs.language ?? (activeLocale() === "ko" ? "ko" : "en")) === this.language) return;
     this.swapping = true;
-    void this.swap().finally(() => { this.swapping = false; });
+    void this.swap();
   }
 
   private async swap() {
-    const session = await this.token(true);
-    if (!session || !this.connected || this.ended || this.turn || this.asked || spokenText(this.heard)) return;
-    const old = this.engine;
-    this.engine = null;
-    this.connected = false;
-    this.handle = undefined;
-    old?.close();
-    this.connect(session);
+    try {
+      const granted = await this.token(true);
+      if (!granted || !this.connected || this.ended || this.turn || this.asked || spokenText(this.heard)) return;
+      const old = this.engine;
+      this.engine = null;
+      this.connected = false;
+      this.handle = undefined;
+      old?.close();
+      this.connect(granted.session, granted.language);
+    } finally {
+      this.swapping = false;
+    }
   }
 
   mute(muted: boolean) {
@@ -449,8 +457,8 @@ export class SameBotCall {
     if (this.ended) return;
     if (!this.handle || this.reconnects >= MAX_RECONNECTS) return this.fail("The call dropped");
     this.reconnects += 1;
-    const session = await this.token();
-    if (session && !this.ended) this.connect(session);
+    const granted = await this.token();
+    if (granted && !this.ended) this.connect(granted.session, granted.language);
   }
 
   private fail(error: string) {

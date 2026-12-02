@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { JoinedView } from "@/lib/team-rooms";
+import { bulletinSaved } from "@/lib/room-bulletin";
 import { setSaveStatus } from "@/state/description-save-status";
 import type { Action, Bot, Group, InstanceInfo } from "@/state/store";
 
@@ -126,6 +127,39 @@ describe("Room details", () => {
     await act(async () => root.unmount());
     root = createRoot(host);
     expect(bulletins()).toEqual(["Cite sources."]);
+  });
+
+  it("holds back instructions over the limit, says so plainly, and keeps them after a close", async () => {
+    const long = "a".repeat(12_001);
+    const over = { ...group, id: "group-long" };
+    await open({ group: over });
+    const box = section("room").querySelector("textarea")!;
+    await act(async () => box.focus());
+    await type(box, long);
+    await act(async () => box.blur());
+    expect(bulletins()).toEqual([]);
+    expect(section("room").textContent).toContain("Use 12,000 characters or fewer");
+    expect(section("room").textContent).not.toMatch(/bulletin/i);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await open({ group: over });
+    expect(section("room").querySelector("textarea")!.value).toBe(long);
+  });
+
+  it("keeps refused instructions after a close until a save lands", async () => {
+    const refused = { ...group, id: "group-refused", bulletin: "Old" };
+    await open({ group: refused });
+    await type(section("room").querySelector("textarea")!, "New plan");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    expect(bulletins()).toEqual(["New plan"]);
+    await open({ group: refused });
+    expect(section("room").querySelector("textarea")!.value).toBe("New plan");
+    await act(async () => bulletinSaved(refused.id, "New plan"));
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await open({ group: { ...refused, bulletin: "Newer from elsewhere" } });
+    expect(section("room").querySelector("textarea")!.value).toBe("Newer from elsewhere");
   });
 
   it("sends nothing when the instructions are only focused and left", async () => {
@@ -477,7 +511,6 @@ describe("room settings", () => {
   });
 
   it.each([
-    ["in the app", true, {}],
     ["in a browser", false, {}],
     ["once its folder is fixed", true, { pinnedCwd: null }],
   ] as const)("has no folder row without a shared folder %s", async (_, picker, patch) => {
@@ -603,5 +636,53 @@ describe("a joined room", () => {
     await settle();
     expect(flip.getAttribute("aria-checked")).toBe("false");
     expect(section("people").querySelector('[role="alert"]')).not.toBeNull();
+  });
+it("keeps Leave open with an error when this PC can't leave", async () => {
+    mock.joined = [joined];
+    await open({ joinedId: "j1" }, (path) => path.endsWith("/leave") ? json({ error: "relay down" }, 500) : json({}));
+    await act(async () => button("Leave").click());
+    await confirm("Leave");
+    await settle();
+    const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.querySelector('[role="alert"]')!.textContent).toBe("Wink couldn't finish that. Try again.");
+  });
+
+  it.each([
+    ["en", "Someone in this group already has that name."],
+    ["ko", "이 그룹에 같은 이름이 이미 있어요."],
+  ] as const)("says why a bot add was refused and clears it on the next add (%s)", async (locale, taken) => {
+    mock.state.bots = [bot("b1", "Mina"), bot("b2", "Ada")];
+    mock.joined = [{ ...joined, state: { ...joined.state!, teamBots: [] } }];
+    let refuse = true;
+    await open({ joinedId: "j1" }, (path, method) => method === "POST" && path.endsWith("/bots")
+      ? (refuse ? json({ error: "someone in this room already has that name" }, 409) : json({ bot: { id: "tb-A" } }))
+      : json({}), locale);
+    const add = () => act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
+    const pickBot = (name: string) => act(async () => [...section("bots").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((each) => each.textContent === name)!.click());
+    await add();
+    await pickBot("Mina");
+    await settle();
+    expect(section("bots").querySelector('[role="alert"]')!.textContent).toBe(taken);
+    refuse = false;
+    await add();
+    await pickBot("Ada");
+    await settle();
+    expect(section("bots").querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+describe("a new bot group's folder", () => {
+  afterEach(() => void Reflect.deleteProperty(window, "ogb"));
+
+  it("offers Choose before the first turn when no folder is set", async () => {
+    Object.defineProperty(window, "ogb", { configurable: true, writable: true, value: { pickFolder: vi.fn(async () => "D:\\work") } });
+    mock.state.bots = [bot("b1", "Wink")];
+    await open({ group: { ...group, memberIds: ["b1"] } });
+    const row = section("room").querySelector("[data-room-folder]");
+    expect(row?.textContent).toBe("Folder Choose…");
+    await act(async () => row!.querySelector("button")!.click());
+    await settle();
+    expect(calls).toContainEqual({ method: "PATCH", path: "/api/groups/group-1" });
   });
 });

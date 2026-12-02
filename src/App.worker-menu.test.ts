@@ -121,7 +121,7 @@ describe("the workers menu follows the view", () => {
     expect(menu()).toBeNull();
   });
 
-  it("opens the terminal on Main from the list's terminal row", async () => {
+  it("shows no terminal row in the desktop workers list", async () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => url.startsWith("/api/bots/b1/terminal")
       ? Promise.resolve(new Response(JSON.stringify({ panes: [{ sessionId: "b1000000-0000-4000-8000-000000000000", label: "ONE | Opus 5.5 | high" }] }), { headers: { "Content-Type": "application/json" } }))
       : new Promise<Response>(() => {})));
@@ -134,12 +134,7 @@ describe("the workers menu follows the view", () => {
     await key({ key: "`", code: "Backquote", ctrlKey: true });
     expect(paneTab()).toBeUndefined();
     await openList();
-    const row = menu()!.lastElementChild as HTMLButtonElement;
-    expect(row.hasAttribute("data-worker-terminal")).toBe(true);
-    await act(async () => row.click());
-    expect(menu()).toBeNull();
-    expect(paneTab()).toBe("terminal");
-    expect(title()?.textContent).toBe("Terminal / Scout");
+    expect(menu()!.querySelector("[data-worker-terminal]")).toBeNull();
   });
 
   it("closes when a hotkey switches to another bot", async () => {
@@ -199,13 +194,28 @@ describe("phone Back with the workers list", () => {
     await selectPilot();
     await openList();
     expect(menu()?.querySelector("h2")?.textContent).toBe("Pilot's workers");
-    expect(menu()?.querySelector("[data-worker-terminal]")?.textContent).toBe("Open terminal");
+    expect(menu()?.querySelector("[data-worker-terminal]")).toBeNull();
     await back();
     expect(menu()).toBeNull();
     expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Pilot");
     await back();
     expect(document.querySelector("textarea[data-orbit-composer]")?.getAttribute("placeholder")).toBe("Message Scout");
     expect(index).toBe(0);
+  });
+
+  it("opens the terminal from Terminal in the + menu, with no row in the workers list", async () => {
+    await selectPilot();
+    await openList();
+    expect(menu()?.querySelector("[data-worker-terminal]")).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-side-panel] [data-pane-add]")!.click());
+    const items = [...document.querySelectorAll("[data-pane-tools-menu] [data-pane-tool]")].map((item) => item.getAttribute("data-pane-tool"));
+    expect(items).toEqual(["workers", "media", "check", "map", "timeline", "terminal"]);
+    const row = document.querySelector<HTMLButtonElement>('[data-pane-tools-menu] [data-pane-tool="terminal"]')!;
+    expect(row.querySelector(".lucide-square-terminal, .lucide-terminal-square")).not.toBeNull();
+    expect(row.textContent).toContain("Terminal");
+    await act(async () => row.click());
+    expect(document.querySelector("[data-side-panel]:not([data-closing])")).toBeNull();
+    expect(document.querySelector(".orbit-terminal-overlay")?.getAttribute("data-open")).toBe("true");
   });
 
   it.each(["chat", "group"])("ends text selection before leaving the %s on Back", async (view) => {

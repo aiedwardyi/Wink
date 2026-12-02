@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
+import { BUILT_REMINDER } from "../../shared/pane-note";
 import { workerRuns, type WorkerShownState } from "@/lib/worker-runs";
 import { ProviderMark } from "./ProviderIcons";
 import { applyLocale } from "@/lib/i18n";
@@ -185,6 +186,46 @@ describe("WorkerRow", () => {
   });
 });
 
+describe("WorkerRow notes", () => {
+  const LABEL = "GATE | Opus 5.5 | high";
+  const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", text: `Launched ${LABEL}\nLabel: ${LABEL}\nSession: aaaaaaaa-1` };
+  const note = (id: string, at: number, text: string): Message => ({ id, at, role: "bot", kind: "note", text: `[pane aaaaaaaa] [${LABEL}] from Wink (b1): ${text}` });
+  const stall = note("n1", 2, "STALLED: no screen change for 4 min and no report. It may be stuck on a usage limit, a menu or an error. terminal_read its pane, then act or tell the user. Last lines:\n> pnpm test");
+  const opened = (messages: Message[], state: WorkerShownState) => {
+    const page = document.createElement("div");
+    page.innerHTML = renderToStaticMarkup(createElement(WorkerRow, { run: workerRuns(messages)[0]!, state, live: null, open: true }));
+    return page.querySelector<HTMLElement>("[data-orbit-worker]")!;
+  };
+
+  it("leads a report with its plain sentence and folds the codes under a closed Details", () => {
+    const body = opened([launch, note("n2", 3, `DONE GATE branch=fix/x sha=f0fddea dirty=no\nPlain: Review passed. 1 thing to fix.\npr 2399 | f0fddea | gate y\n${BUILT_REMINDER}`)], "done");
+    const details = body.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")!.textContent).toBe("Details");
+    expect(details.textContent).toContain("pr 2399 | f0fddea | gate y");
+    expect(details.previousElementSibling!.textContent).toBe("Review passed. 1 thing to fix.");
+    expect(body.textContent).not.toContain("Plain:");
+    expect(body.textContent).not.toContain(BUILT_REMINDER);
+  });
+
+  it("keeps a report with no plain sentence as its status and text", () => {
+    const body = opened([launch, note("n2", 3, `DONE GATE branch=fix/x sha=f0fddea dirty=no\npr 2402 | 0373f7f | green y\n${BUILT_REMINDER}`)], "done");
+    expect(body.querySelector("details")).toBeNull();
+    expect(body.textContent).toContain("Finishedpr 2402 | 0373f7f | green y");
+    expect(body.textContent).not.toContain(BUILT_REMINDER);
+  });
+
+  it("stops calling a stall stuck once the pane reports or closes", () => {
+    expect(opened([launch, stall], "waiting").textContent).toContain("No screen change for 4 minutes. It may be stuck.");
+    for (const [messages, state] of [[[launch, stall, note("n2", 3, "DONE GATE branch=x sha=y dirty=no\nshipped")], "done"], [[launch, stall], "ended"]] as const) {
+      const text = opened([...messages], state).textContent!;
+      expect(text).toContain("No screen change for 4 minutes.");
+      expect(text).not.toContain("stuck");
+      expect(text).not.toContain("terminal_read");
+    }
+  });
+});
+
 describe("WorkerChip", () => {
   const realMatchMedia = window.matchMedia.bind(window);
   afterEach(() => {
@@ -307,7 +348,7 @@ describe("WorkerChip", () => {
       expect(phone.querySelector(".bg-accent")).not.toBeNull();
       expect(phone.textContent).toBe(count === 1 ? "" : String(count));
       expect(host.querySelector("[data-worker-strip]")?.getAttribute("aria-label")).toBe(`${count} working, 0 waiting, 0 failed, 0 done. Show workers`);
-      expect(host.querySelector("[data-worker-strip]")?.getAttribute("title")).toBe("Workers (Alt+W)");
+      expect(host.querySelector("[data-worker-strip]")?.getAttribute("title")).toBe("Workers");
     } finally {
       await unmount();
     }
@@ -409,7 +450,7 @@ describe("WorkerChip", () => {
       await act(async () => chip()!.click());
       const list = host.querySelector("[data-worker-list]")!;
       const [work, late] = [...list.querySelectorAll("li button")];
-      expect(work.getAttribute("title")).toBe("WORK (Alt+1)");
+      expect([work.getAttribute("title"), work.getAttribute("data-tip-key")]).toEqual(["WORK", "Alt+1"]);
       expect(work.textContent).not.toContain("Alt");
       expect(late.hasAttribute("title")).toBe(false);
       expect(list.querySelector("[data-worker-terminal]")?.hasAttribute("title")).toBe(false);
@@ -643,7 +684,7 @@ describe("WorkerChip", () => {
         expect(chip.textContent).toBe("");
         expect(chip.querySelector(".rounded-full")).toBeNull();
       }
-      expect(host.querySelector("[data-worker-strip]")?.getAttribute("title")).toBe("Workers (Alt+W)");
+      expect(host.querySelector("[data-worker-strip]")?.getAttribute("title")).toBe("Workers");
     } finally {
       await unmount();
     }

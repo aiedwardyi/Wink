@@ -44,7 +44,7 @@ export function RoomFolderRow({ group }: { group: Group }) {
     if (chosen) void save(chosen);
   };
 
-  if (!folder) return null;
+  if (!folder && (locked || !canPick)) return null;
   return (
     <div data-room-folder className={DETAILS_ROW}>
       <div className="flex items-center justify-between gap-3">
@@ -63,9 +63,11 @@ export function RoomFolderRow({ group }: { group: Group }) {
         )}
       </div>
       {locked || canPick ? (
-        <div className="mt-1 truncate text-[13px] text-ink" title={folder}>
-          {shortPath(folder, home)}
-        </div>
+        folder && (
+          <div className="mt-1 truncate text-[13px] text-ink" title={folder}>
+            {shortPath(folder, home)}
+          </div>
+        )
       ) : (
         <form
           className="mt-2 flex items-center gap-2"

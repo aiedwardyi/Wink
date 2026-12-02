@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MapSnapshot } from "../shared/map-pane.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
-import { mapFileDiff, mapFiles as mapChanges, mapFork, mapGit, mapHead, mapDiffLines, mapRepoFiles, mapWalkFiles, MAP_LINE_LIMIT } from "./map-git.ts";
+import { mapCommitDiff, mapFileDiff, mapFiles as mapChanges, mapFork, mapGit, mapHead, mapDiffLines, mapRepoFiles, mapWalkFiles, MAP_LINE_LIMIT } from "./map-git.ts";
 import { createMapPane, type MapPaneRecord } from "./map-pane.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { watchMapPanes } from "./map-events.ts";
@@ -58,7 +58,8 @@ it("handles literal unusual paths, deleted files, binary files and large new fil
   writeFileSync(join(root, "image.bin"), Buffer.from([0, 1, 2]));
   writeFileSync(join(root, "large.ts"), "x".repeat(2200) + "\n" + "line\n".repeat(1200));
   const files = await mapFiles(root, base);
-  expect(files.find(file => file.path === "file.ts")).toMatchObject({ added: 0, removed: 1 });
+  expect(files.find(file => file.path === "file.ts")).toMatchObject({ added: 0, removed: 1, deleted: true });
+  expect(files.find(file => file.path === "[hello] space.ts")?.deleted).toBeUndefined();
   expect(files.find(file => file.path === "[hello] space.ts")?.added).toBe(2);
   expect(files.find(file => file.path === "large.ts")?.added).toBe(1201);
   expect(await mapFileDiff(root, base, files.find(file => file.path === "image.bin")!)).toEqual({ lines: [], binary: true });
@@ -218,7 +219,34 @@ it("walks a folder without Git for its file names, skipping dependencies and cap
   const listed = await fetch(`${url}/repo?worker=pane-a`).then(res => res.json());
   abort.abort();
   expect(listed).toEqual({ name: expect.stringMatching(/^wink-map-plain-/), paths: ["a.txt", "b.txt", "notes/c.md"] });
-  expect(await mapWalkFiles(folder, 3)).toEqual(["a.txt", "b.txt"]);
+  expect(await mapWalkFiles(folder, 3)).toEqual({ paths: ["a.txt", "b.txt"], partial: true });
+  expect(await mapWalkFiles(folder, 6)).toEqual({ paths: ["a.txt", "b.txt", "notes/c.md"] });
+});
+
+it("says a folder without Git was listed only in part", async () => {
+  const { root } = plain();
+  for (let i = 0; i < 5_001; i++) writeFileSync(join(root, `f${String(i).padStart(4, "0")}.txt`), "");
+  const map = await open([{ sessionId: "pane-p", cwd: root, label: "PLAIN" }]);
+  await map.until(() => true);
+  const listed = await fetch(`${map.url}/repo?worker=pane-p`).then(res => res.json() as Promise<{ paths: string[]; partial?: boolean }>);
+  map.close();
+  expect(listed.paths).toHaveLength(5_000);
+  expect(listed.partial).toBe(true);
+}, 60_000);
+
+it("reads further into a cut-off diff when asked for more lines", async () => {
+  const { root, git, base } = repo();
+  writeFileSync(join(root, "long.ts"), "line\n".repeat(1200));
+  const file = (await mapFiles(root, base)).find(each => each.path === "long.ts")!;
+  expect((await mapFileDiff(root, base, file)).lines).toHaveLength(MAP_LINE_LIMIT);
+  const more = await mapFileDiff(root, base, file, false, 1000);
+  expect([more.lines.length, more.capped]).toEqual([1000, true]);
+  expect((await mapFileDiff(root, base, file, false, 5000)).capped).toBe(false);
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "long");
+  const sha = git("rev-parse", "HEAD");
+  expect((await mapCommitDiff(root, sha, "long.ts")).lines).toHaveLength(MAP_LINE_LIMIT);
+  expect((await mapCommitDiff(root, sha, "long.ts", 1000)).lines).toHaveLength(1000);
 });
 
 it("shows the whole file when only its mode changed", async () => {
@@ -339,9 +367,9 @@ it("opens with every live worker in its first snapshot instead of adding them on
   expect(first.workers.map(worker => [worker.nick, worker.files.length])).toEqual([["PANE-A", 1], ["PANE-B", 1], ["PANE-C", 1]]);
 });
 
-async function open(workers: MapPaneRecord[], flows?: string) {
+async function open(workers: MapPaneRecord[], flows?: string, folder?: string) {
   let listener = () => {};
-  const feature = createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows });
+  const feature = createMapPane({ panes: async () => workers, subscribe: (_bot, next) => { listener = next; return () => {}; }, flows, folder: folder ? () => folder : undefined });
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
     if (url.pathname === "/live") streams.push(res);
@@ -514,6 +542,12 @@ it("never walks a remote pane's local folder", async () => {
   expect(listed).toEqual({ name: "", paths: [] });
 });
 
+it("names the bot's project folder while it has no helpers", async () => {
+  const map = await open([], undefined, "D:/work/app");
+  expect(await map.until(() => true)).toEqual({ workers: [], folder: "D:/work/app" });
+  map.close();
+});
+
 it("recognizes non-git folders", async () => {
   const folder = mkdtempSync(join(tmpdir(), "wink-map-plain-"));
   roots.push(folder);
@@ -613,3 +647,46 @@ it("lists every file of a repo whose file list runs past the usual git output ca
   expect(paths).toHaveLength(4501);
   expect(paths.join("").length).toBeGreaterThan(512 * 1024);
 }, 60_000);
+
+it("reads one commit's files and diff, and serves a worker's own file to a file tab after the stream closes", async () => {
+  const { root, git, base } = repo();
+  writeFileSync(join(root, "file.ts"), "const after = 2;\n");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", "edit");
+  const sha = git("rev-parse", "HEAD");
+  const map = await open([{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }]);
+  await map.until(data => data.workers.length > 0);
+  expect(await fetch(`${map.url}/commit?worker=pane-a&sha=${sha}`).then(res => res.json())).toEqual({ files: [{ path: "file.ts", added: 1, removed: 1 }] });
+  expect(await fetch(`${map.url}/commit?worker=pane-a&sha=${base}`).then(res => res.json())).toEqual({ files: [{ path: "file.ts", added: 1, removed: 0 }] });
+  const diff = await fetch(`${map.url}/file?worker=pane-a&path=file.ts&sha=${sha}`).then(res => res.json());
+  expect(diff).toMatchObject({ lines: [{ kind: "remove", text: "const before = 1;" }, { kind: "add", text: "const after = 2;" }] });
+  expect((await fetch(`${map.url}/commit?worker=pane-a&sha=--output=x`)).status).toBe(404);
+  writeFileSync(join(root, "gone.ts"), "soon gone\n");
+  git("add", "gone.ts");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "add");
+  git("rm", "-q", "gone.ts");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "drop");
+  expect(await fetch(`${map.url}/commit?worker=pane-a&sha=${git("rev-parse", "HEAD")}`).then(res => res.json())).toEqual({ files: [{ path: "gone.ts", added: 0, removed: 1, deleted: true }] });
+  map.close();
+  const raw = await fetch(`${map.url}/raw?worker=pane-a&path=file.ts`);
+  expect([raw.status, raw.headers.get("content-type"), raw.headers.get("content-security-policy"), await raw.text()]).toEqual([200, "text/plain; charset=utf-8", "sandbox", "const after = 2;\n"]);
+  for (const path of ["../outside.ts", ".git/config", "missing.ts"]) expect((await fetch(`${map.url}/raw?worker=pane-a&path=${encodeURIComponent(path)}`)).status).toBe(404);
+  expect((await fetch(`${map.url}/raw?worker=pane-z&path=file.ts`)).status).toBe(404);
+});
+
+it("serves a file as it was in the picked commit, even one gone from disk since", async () => {
+  const { root, git, base } = repo();
+  writeFileSync(join(root, "notes.md"), "one\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "one");
+  const sha = git("rev-parse", "HEAD");
+  writeFileSync(join(root, "notes.md"), "two\n");
+  git("rm", "-q", "file.ts");
+  const map = await open([{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }]);
+  await map.until(data => data.workers.length > 0);
+  const raw = (path: string, at = sha) => fetch(`${map.url}/raw?worker=pane-a&path=${encodeURIComponent(path)}&sha=${at}`);
+  expect(await raw("notes.md").then(res => res.text())).toBe("one\n");
+  expect(await raw("file.ts").then(res => res.text())).toBe("const before = 1;\n");
+  expect(await fetch(`${map.url}/raw?worker=pane-a&path=notes.md`).then(res => res.text())).toBe("two\n");
+  for (const [path, at] of [["missing.md", sha], ["notes.md", "--output=x"], ["../outside.ts", sha]]) expect((await raw(path, at)).status).toBe(404);
+  map.close();
+});

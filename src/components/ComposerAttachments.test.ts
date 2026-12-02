@@ -4,7 +4,12 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { intakeFiles } from "@/lib/composer-attachments";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { I18nProvider, persistPreference } from "@/lib/i18n";
+import { intakeFiles, pasteAttachment } from "@/lib/composer-attachments";
 import { forgetTrayMedia, trayMedia } from "@/lib/tray-media";
 
 import { ComposerAttachments } from "./ComposerAttachments";
@@ -122,5 +127,36 @@ describe("ComposerAttachments media previews", () => {
     expect(markup).not.toMatch(/\d KB|IMAGE|>FILE</);
     expect(markup).toContain("w-[76px]");
     expect(markup).not.toContain("w-[172px] px-2.5 py-2");
+  });
+});
+
+describe("ComposerAttachments paste chip language", () => {
+  const chip = (locale: "en" | "ko", lines: number) => {
+    persistPreference(locale);
+    try {
+      const text = Array.from({ length: lines }, (_, n) => `line ${n}`).join("\n");
+      return renderToStaticMarkup(createElement(I18nProvider, null, createElement(ComposerAttachments, {
+        items: [pasteAttachment(text)], onAdd: () => {}, onRemove: () => {}, onDisplayInChatBox: () => {}, notice: null, onNotice: () => {},
+      })));
+    } finally {
+      persistPreference("en");
+    }
+  };
+
+  it("counts lines and names the display button in Korean", () => {
+    const html = chip("ko", 12);
+    expect(html).toContain("12줄");
+    expect(html).not.toMatch(/12 lines|Display in chat box|Display pasted text/);
+  });
+
+  it("keeps the English words, with one line singular", () => {
+    expect(chip("en", 12)).toContain("12 lines");
+    expect(chip("en", 1)).toContain("1 line,");
+    expect(chip("en", 12)).toContain("Display in chat box");
+  });
+
+  it("keeps the drop hint out of the component source", () => {
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ComposerAttachments.tsx"), "utf8");
+    expect(source).not.toContain("Drop to attach");
   });
 });

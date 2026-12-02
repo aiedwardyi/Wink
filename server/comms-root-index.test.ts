@@ -3,6 +3,7 @@ import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { isVoiceLine } from "../shared/live-call.ts";
 import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart, type RootStart } from "./comms-root.ts";
+import { PANE_WAKE_PROMPT, paneWakeStart } from "./pane-wake.ts";
 import { Store } from "./store.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark, queueSteeredMessage } from "./steer-queue.ts";
 import { turnRegistry } from "./turn-registry.ts";
@@ -18,6 +19,15 @@ const nodes = <T extends ts.Node>(guard: (node: ts.Node) => node is T): T[] => {
   visit(source);
   return found;
 };
+
+/** startClaimedTurn's own rootId expression, run outside index.ts. */
+function acceptedRoot() {
+  const root = nodes(ts.isVariableDeclaration).find((node) => node.name.getText(source) === "rootId" && node.initializer?.getText(source).includes("turnStartedByUser(opts)"))!;
+  const predicate = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "turnStartedByUser")!;
+  const unnamed = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "unnamedRootStart")!;
+  const script = ts.transpileModule(`${predicate.getText(source)}\n${unnamed.getText(source)}\nreturn ${root.initializer!.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("rootForStart", "threadId", "opts", "commsDepth", "userMessage", script);
+}
 
 afterEach(() => {
   const turn = turnRegistry.current("root-index-thread");
@@ -65,34 +75,39 @@ it("inherits the thread root on provider continuation without minting one", () =
 it("lists every startTurn caller with its RootStart kind", () => {
   const starts: Array<{ call: string; kind: RootStart["kind"]; marker: string }> = [
     { call: "targetBotId, message", kind: "inherit", marker: "commsRoot: peer?.commsRoot ?? null" },
-    { call: "botId, prompt", kind: "automatic", marker: "options" },
-    { call: "row.botId, prompt", kind: "automatic", marker: "cardContinuation: true" },
+    { call: "botId, prompt", kind: "inherit-thread", marker: "...options" },
+    { call: "row.botId, prompt", kind: "inherit-thread", marker: "limitWaitId: row.id" },
     { call: "toBotId, text", kind: "inherit", marker: "commsRoot: root ?? null" },
-    { call: "botId, PANE_WAKE_PROMPT", kind: "automatic", marker: "paneNoteWake: true" },
+    { call: "botId, PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store.activePath(threadId)), ...credit" },
     { call: "botId, prompt", kind: "human", marker: "userMessage: userMessage ?? undefined" },
-    { call: "bot.id, TASK_RESUME_PROMPT", kind: "automatic", marker: "cardContinuation: true" },
-    { call: "botId, prompt", kind: "automatic", marker: "automationSource: triggerSource" },
-    { call: "source.bot.id, line", kind: "automatic", marker: "automationSource" },
+    { call: "bot.id, TASK_RESUME_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
+    { call: "botId, prompt", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: runId }' },
+    { call: "source.bot.id, line", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: run.id }' },
     { call: "botId, prompt", kind: "human", marker: "transcriptText: typed" },
-    { call: "entry.botId, prompt", kind: "automatic", marker: "cardContinuation: true" },
-    { call: "entry.botId, prompt", kind: "automatic", marker: "cardContinuation: true" },
-    { call: "botId, prompt", kind: "automatic", marker: "cardContinuation: true" },
+    { call: "entry.botId, prompt", kind: "inherit-thread", marker: "markConnectorResumeFailed" },
+    { call: "entry.botId, prompt", kind: "inherit-thread", marker: "markSecretResumeFailed" },
+    { call: "botId, prompt", kind: "inherit-thread", marker: "onDispatchError: failed" },
   ];
+  const named = (text: string) => text.includes("rootStart: paneWakeStart(") ? "scheduled" : /rootStart: \{ kind: "([a-z-]+)"/.exec(text)?.[1];
   const calls = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "startTurn");
   expect(calls.map((node) => node.arguments.slice(0, 2).map((arg) => compact(arg.getText(source))).join(", "))).toEqual(starts.map((row) => row.call));
-  for (const [index, row] of starts.entries()) expect(compact(calls[index].arguments[2].getText(source)), row.kind).toContain(row.marker);
+  for (const [index, row] of starts.entries()) {
+    const options = compact(calls[index].arguments[2].getText(source));
+    expect(options, row.kind).toContain(row.marker);
+    expect(named(options), row.call).toBe(row.kind === "scheduled" || row.kind === "inherit-thread" ? row.kind : undefined);
+  }
   expect(source.text).toContain("startTurn,");
 });
 
 it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
   const starts: Array<{ call: string; kind: RootStart["kind"]; root: string; tail?: string[] }> = [
-    { call: "group.id, threadId, botId", kind: "automatic", root: 'rootForStart(threadId, { kind: "automatic" })' },
-    { call: "source.group.id, source.threadId, source.bot.id", kind: "automatic", root: 'rootForStart(source.threadId, { kind: "automatic" })' },
+    { call: "group.id, threadId, botId", kind: "inherit-thread", root: 'rootForStart(threadId, { kind: "inherit-thread" })' },
+    { call: "source.group.id, source.threadId, source.bot.id", kind: "scheduled", root: 'rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id })' },
     { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.hands", "room.chainAsk"] },
     { call: "groupId, threadId, next.id", kind: "inherit", root: "rootId", tail: ["undefined", "undefined", "asked"] },
     { call: "groupId, threadId, responder.id", kind: "human", root: "rootId" },
-    { call: "current.group.id, entry.threadId, entry.botId", kind: "automatic", root: 'rootForStart(entry.threadId, { kind: "automatic" })' },
-    { call: "current.group.id, entry.threadId, entry.botId", kind: "automatic", root: 'rootForStart(entry.threadId, { kind: "automatic" })' },
+    { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
+    { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
   ];
   const calls = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "runGroupMemberTurn");
   expect(calls.map((node) => node.arguments.slice(0, 3).map((arg) => compact(arg.getText(source))).join(", "))).toEqual(starts.map((row) => row.call));
@@ -106,22 +121,43 @@ it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
 });
 
 it("classifies accepted starts using server options and the accepted message key", () => {
-  const root = nodes(ts.isVariableDeclaration).find((node) => node.name.getText(source) === "rootId" && node.initializer?.getText(source).includes("turnStartedByUser(opts)"))!;
-  const predicate = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "turnStartedByUser")!;
-  const script = ts.transpileModule(`${predicate.getText(source)}\nreturn ${root.initializer!.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const run = new Function("rootForStart", "threadId", "opts", "commsDepth", "userMessage", script);
+  const run = acceptedRoot();
   const message = { id: "accepted", sendId: "send" };
   const human = run(rootForStart, "root-index-thread", {}, 0, message);
   expect(human).toBe(rootForStart("root-index-thread", { kind: "human", messageKey: "send" }));
   expect(run(rootForStart, "root-index-thread", {}, 0, message)).toBe(human);
   const fallback = run(rootForStart, "fallback", {}, 0, { id: "without-send" });
   expect(fallback).toBe(rootForStart("fallback", { kind: "human", messageKey: "without-send" }));
-  for (const opts of [{ automationSource: "schedule" }, { cardContinuation: true }, { cardContinuation: true, keepGoingWake: true }, { cardContinuation: true, paneNoteWake: true }, { cardContinuation: true, limitWaitId: "wait" }]) {
+  const thread = { kind: "inherit-thread" };
+  for (const opts of [{ cardContinuation: true, rootStart: thread }, { cardContinuation: true, keepGoingWake: true, rootStart: thread }, { cardContinuation: true, limitWaitId: "wait", rootStart: thread }]) {
     expect(run(rootForStart, "root-index-thread", opts, 0, { id: "control" })).toBe(human);
     expect(run(rootForStart, "detached", opts, 0, { id: "control" })).toBeNull();
   }
+  for (const opts of [{ automationSource: "schedule" }, { cardContinuation: true, paneNoteWake: true }]) {
+    expect(() => run(rootForStart, "root-index-thread", opts, 0, { id: "control" })).toThrow(/needs rootStart/);
+    const scheduled = { ...opts, rootStart: { kind: "scheduled", fireKey: JSON.stringify(opts) } };
+    const fired = run(rootForStart, "detached", scheduled, 0, { id: "control" });
+    expect(fired).toBeTruthy();
+    expect(fired).not.toBe(human);
+    expect(run(rootForStart, "detached", scheduled, 0, { id: "control" })).toBe(fired);
+  }
   expect(run(rootForStart, "peer", { commsDepth: 1, commsRoot: human }, 1, message)).toBe(human);
   expect(run(rootForStart, "peer", { commsDepth: 1 }, 1, message)).toBeNull();
+});
+
+it("lets a credited reply wake inherit the reply's root instead of minting its own", () => {
+  const threadId = "root-index-thread";
+  const rootId = rootForStart(threadId, { kind: "human", messageKey: "original" })!;
+  const wake = nodes(ts.isPropertyAssignment).find((node) => node.name.getText(source) === "wake" && node.initializer.getText(source).includes("PANE_WAKE_PROMPT"))!;
+  const script = ts.transpileModule(`return (${wake.initializer.getText(source)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const startTurn = vi.fn(async (..._args: unknown[]) => {});
+  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [] });
+  dispatch("bot", threadId, { rootId, reservation: { id: "credit", rootId, kind: "wake" } });
+  dispatch("bot", threadId, { rootId: null, reservation: null });
+  const [credited, uncredited] = startTurn.mock.calls.map((call) => call[2]);
+  const run = acceptedRoot();
+  expect(run(rootForStart, "detached", credited, 0, { id: "control" })).toBe(rootId);
+  expect(run(rootForStart, "detached", uncredited, 0, { id: "control" })).not.toBe(rootId);
 });
 
 it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queued", "store.pathTail(threadId, queued.length)"]])("adopts every human at the production %s fold and keeps captured roots", (_name, expression) => {

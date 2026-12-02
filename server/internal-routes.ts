@@ -22,7 +22,7 @@ import type { ComputerControl } from "./computer-control.ts";
 import { newId, type ModelSelection } from "./contracts.ts";
 import { DATA_DIR, type AppConfig } from "./config.ts";
 import { appendDecision } from "./decision-log.ts";
-import { acceptPeerTask, drainWaitingOn, finishDelegatedTurn, pollDelegation, queueDelegation, resolveDelegationId, type DelegatedTurn, type QueueResult, type drainDelegations } from "./delegations.ts";
+import { acceptPeerTask, drainWaitingOn, finishDelegatedTurn, pollDelegation, queueDelegation, resolveBotId, resolveDelegationId, type DelegatedTurn, type QueueResult, type drainDelegations } from "./delegations.ts";
 import { handMail, recentDelegations, toolMailResult } from "./mail.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { generateImageFile, generateImageRequestSchema } from "./generate-image.ts";
@@ -355,22 +355,24 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!source) return json(res, 403, { error: "unknown sender" });
       const snapshot = deps.resolveCommsCaller ? captured : callerSnapshot(source.botId, source.threadId);
       const fromBotId = source.botId;
-      const toBotId = String(body.toBotId ?? "");
+      const requestedId = String(body.toBotId ?? "");
       const message = String(body.message ?? "").trim();
       const reader = body.reader === true;
       const depth = snapshot?.depth ?? 0;
       if (deps.readOnlyTurn(fromBotId, source.threadId)) return json(res, 403, { error: readOnlyRefusal("ask_bot") });
-      if (!toBotId || !message) return json(res, 400, { error: "toBotId and message required" });
-      if (toBotId === fromBotId) return json(res, 400, { error: "a bot cannot message itself" });
+      if (!requestedId || !message) return json(res, 400, { error: "toBotId and message required" });
+      if (requestedId === fromBotId) return json(res, 400, { error: "a bot cannot message itself" });
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
-      const target = store.bot(toBotId);
-      if (!target) return json(res, 404, { error: "no such bot" });
       // An unknown sender used to fall through: no mirroring AND no
       // approval, while still running the peer turn. That made an
       // unresolvable id the cheapest way past the gate, so it is now a
       // hard refusal - every peer turn has an accountable sender.
       const from = store.bot(fromBotId);
       if (!from) return json(res, 403, { error: "unknown sender" });
+      const found = resolveBotId(requestedId, store.bots, from);
+      if ("error" in found) return json(res, found.status, { error: found.error });
+      const target = found.bot;
+      const toBotId = target.id;
       const fromThreadId = source.threadId || from.threadId;
       const requestingTurn = snapshot?.turnId;
       if (!connectorThread(from.id, fromThreadId)) {
@@ -693,15 +695,17 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!source) return json(res, 403, { error: "unknown sender" });
       const snapshot = deps.resolveCommsCaller ? captured : callerSnapshot(source.botId, source.threadId);
       const fromBotId = source.botId;
-      const toBotId = String(body.toBotId ?? "");
+      const requestedId = String(body.toBotId ?? "");
       const message = String(body.message ?? "").trim();
       const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : undefined;
       const depth = snapshot?.depth ?? 0;
-      if (!toBotId || !message) return json(res, 400, { error: "toBotId and message required" });
+      if (!requestedId || !message) return json(res, 400, { error: "toBotId and message required" });
       const from = store.bot(fromBotId);
       if (!from) return json(res, 404, { error: "no such bot" });
-      const target = store.bot(toBotId);
-      if (!target) return json(res, 404, { error: "no such bot" });
+      const found = resolveBotId(requestedId, store.bots, from);
+      if ("error" in found) return json(res, found.status, { error: found.error });
+      const target = found.bot;
+      const toBotId = target.id;
       const fromThreadId = source.threadId || from.threadId;
       if (!connectorThread(from.id, fromThreadId)) {
         return json(res, 403, { error: "source thread does not belong to sender" });

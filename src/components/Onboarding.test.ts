@@ -45,6 +45,10 @@ describe("onboarding empty-engine path", () => {
     expect(source).toContain("open: finish");
   });
 
+  it("hangs the connect step from the top, so tiles that grow it below never move its rows", () => {
+    expect(source).toContain('step === 1 ? "items-start pt-[8vh]" : "items-center"');
+  });
+
   it("keeps Shift+Tab from the focused last-step dialog inside the trap", () => {
     expect(source).toContain("document.activeElement === first || document.activeElement === dialog");
   });

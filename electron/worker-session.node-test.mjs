@@ -112,7 +112,7 @@ for (const engine of ["claude", "codex"]) {
     capture = true;
     await f.host.openForBot("bot", { command });
     const [before, after] = f.children.map((child) => {
-      const swap = (value) => value.replaceAll(child.options.env.ORBIT_PANE, "<pane>").replaceAll(child.options.env.ORBIT_MSG_AUTH, "<grant>");
+      const swap = (value) => value.replaceAll(child.options.env.ORBIT_PANE, "<pane>").replaceAll(child.options.env.ORBIT_MSG_AUTH, "<grant>").replaceAll(child.options.env.ORBIT_WEB_AUTH, "<web grant>");
       const args = child.args.map((arg, index) => swap(child.args[index - 1] === "-EncodedCommand" ? Buffer.from(arg, "base64").toString("utf16le") : arg));
       return { shell: child.shell, args, cwd: child.options.cwd, typed: child.writes[0],
         env: Object.fromEntries(Object.entries(child.options.env).map(([key, value]) => [key, swap(value)])) };
