@@ -145,7 +145,7 @@ export function ImportMemoryCard({ botId, threadId, startOpen = false }: { botId
             {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           </span>
         </button>
-        <button type="button" onClick={() => importOffer.hide(threadId)} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
+        <button type="button" onClick={() => importOffer.hide(threadId, botId)} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
           <X size={16} aria-hidden />
         </button>
       </div>
@@ -225,16 +225,16 @@ export function ImportOfferMessage({ bot, opened }: { bot: Bot; opened: boolean 
 }
 
 /** After the chat's first message, the offer waits here, one line above the message box. */
-export function ImportSlimRow({ threadId }: { threadId: string }) {
+export function ImportSlimRow({ botId, threadId }: { botId: string; threadId: string }) {
   const { t } = useI18n();
   return (
     <div data-import-slim className="px-5 pb-2">
       <div className="flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] py-0.5 pl-3 pr-0.5">
         <Import size={13} aria-hidden className="shrink-0 text-accent" />
-        <button type="button" onClick={() => importOffer.open(threadId)} className={cn(LINK, "min-w-0 flex-1 truncate text-left text-[12.5px] text-ink")}>
+        <button type="button" onClick={() => importOffer.open(threadId, botId)} className={cn(LINK, "min-w-0 flex-1 truncate text-left text-[12.5px] text-ink")}>
           {t("importCard.title")}
         </button>
-        <button type="button" onClick={() => importOffer.hide(threadId)} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
+        <button type="button" onClick={() => importOffer.hide(threadId, botId)} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
           <X size={14} aria-hidden />
         </button>
       </div>

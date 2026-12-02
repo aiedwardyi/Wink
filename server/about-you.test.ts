@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { aboutYouFacts, aboutYouPastTheCut, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, factsOf, removeAboutYouSource } from "./about-you.ts";
+import { aboutYouFacts, aboutYouPastTheCut, aboutYouPrompt, aboutYouRoutes, aboutYouSources, addToAboutYou, addToBotMemory, dismissImport, factsOf, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { buildBrief } from "./live-call.ts";
 import { createMemoryLookup } from "./memory-lookup.ts";
@@ -298,6 +298,13 @@ describe("every bot reads About You", () => {
 });
 
 describe("Import Memory scope", () => {
+  const answer = (botId?: string) => {
+    let raw = "";
+    const res = { writeHead: () => {}, setHeader: () => {}, end: (text: string) => { raw = text; } } as unknown as ServerResponse;
+    aboutYouRoutes.get(res, botId);
+    return JSON.parse(raw);
+  };
+
   it("All my bots saves to the shared file, Only this bot to that bot's own import file and never the shared file", () => {
     const store = new Store(() => ({ instanceId: "claude", model: "m" }));
     const bot = store.createBot();
@@ -321,17 +328,25 @@ describe("Import Memory scope", () => {
     const store = new Store(() => ({ instanceId: "claude", model: "m" }));
     const bot = store.createBot();
     const other = store.createBot();
-    const answer = (botId?: string) => {
-      let raw = "";
-      const res = { writeHead: () => {}, setHeader: () => {}, end: (text: string) => { raw = text; } } as unknown as ServerResponse;
-      aboutYouRoutes.get(res, botId);
-      return JSON.parse(raw);
-    };
     expect(answer(bot.id)).toMatchObject({ sources: [], declined: false, imported: false });
     addToBotMemory(bot.id, "- Plays cello on Sundays.\nSource: Claude", "2026-11-22");
     expect(answer(bot.id)).toMatchObject({ sources: [], imported: true });
     expect(answer(other.id)).toMatchObject({ sources: [], imported: false });
     expect(answer()).toMatchObject({ sources: [], imported: false });
+  });
+
+  it("keeps the X per bot for every PC until Import memory brings the offer back", () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "m" }));
+    const bot = store.createBot();
+    const other = store.createBot();
+    expect(answer(bot.id)).toMatchObject({ dismissed: false });
+    dismissImport(bot.id, true);
+    dismissImport(bot.id, true);
+    expect(answer(bot.id)).toMatchObject({ declined: false, dismissed: true });
+    expect(answer(other.id)).toMatchObject({ dismissed: false });
+    expect(readFileSync(join(DATA_DIR, "about-you", "dismissed"), "utf8")).toBe(`${bot.id}\n`);
+    dismissImport(bot.id, false);
+    expect(answer(bot.id)).toMatchObject({ dismissed: false });
   });
 });
 

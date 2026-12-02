@@ -2,10 +2,10 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
 import { api } from "@/state/store";
 
-// on this PC: whether an import ever saved something, the chats whose offer showed, the chats it was hidden in
+// on this PC: whether an import ever saved something, the chats it was hidden in; Wink keeps each bot's X for every PC
 const KEY = "wink.importOffer";
 const KEEP = 200;
-const savedSchema = z.object({ done: z.boolean().optional(), shown: z.array(z.string()).optional(), hidden: z.array(z.string()).optional() });
+const savedSchema = z.object({ done: z.boolean().optional(), hidden: z.array(z.string()).optional() });
 type Saved = z.infer<typeof savedSchema>;
 
 function read(): Saved {
@@ -49,17 +49,23 @@ const closed = new Set<string>();
 // the last answers, so a chat opened after them paints without waiting
 let offered: boolean | null = null;
 const ownImport = new Set<string>();
+// each bot's last X or Import memory sent to Wink, so the check after it reads it
+const told = new Map<string, Promise<unknown>>();
+const tell = (botId: string, on: boolean) =>
+  told.set(botId, api(`/api/about-you/decline/${encodeURIComponent(botId)}`, { method: on ? "POST" : "DELETE" }).catch(() => {}));
 
 export const importOffer = {
-  /** The X: gone from this chat only. */
-  hide(threadId: string) {
+  /** The X: gone from this bot's chat, on every PC. */
+  hide(threadId: string, botId: string) {
     opened.delete(threadId);
+    tell(botId, true);
     save((saved) => ({ ...saved, hidden: withThread(saved.hidden, threadId, true) }));
   },
   /** The slim row or the bot's Import memory item: the full card, open, in this chat. */
-  open(threadId: string) {
+  open(threadId: string, botId: string) {
     opened.add(threadId);
     closed.delete(threadId);
+    tell(botId, false);
     save((saved) => ({ ...saved, hidden: withThread(saved.hidden, threadId, false) }));
   },
   /** A send puts a card brought back below the messages back in its slim row. */
@@ -76,6 +82,10 @@ export const importOffer = {
   imported(threadId: string, botId: string) {
     opened.add(threadId);
     ownImport.add(botId);
+    importOffer.saved();
+  },
+  /** Import Memory in Settings saved something: no chat offers it again. */
+  saved() {
     save((saved) => ({ ...saved, done: true }));
   },
 };
@@ -89,31 +99,29 @@ export type ImportOfferView = {
   opened: boolean;
 };
 
-/** A 1:1 chat offers the import before its first message, and once it has, keeps a slim row after it, until an import saves something on this PC or the X hides it here. */
+/** A 1:1 chat offers the import before its first message and keeps a slim row after it, while Wink still offers it for the bot, until an import saves something on this PC or the X hides it. */
 export function useImportOffer(botId: string, threadId: string, empty: boolean): ImportOfferView {
   useSyncExternalStore(subscribe, () => version, () => version);
   const saved = read();
-  const shown = has(saved.shown, threadId);
-  const ask = saved.done !== true && !has(saved.hidden, threadId) && !closed.has(threadId) && (empty || shown);
+  const ask = saved.done !== true && !has(saved.hidden, threadId) && !closed.has(threadId);
+  const after = told.get(botId);
   const [offer, setOffer] = useState(offered && !ownImport.has(botId));
   useEffect(() => {
     if (!ask) return;
     let gone = false;
-    void api(`/api/about-you?bot=${encodeURIComponent(botId)}`).then((body) => {
+    const check = () => api(`/api/about-you?bot=${encodeURIComponent(botId)}`);
+    void (after ? after.then(check) : check()).then((body) => {
       offered = Array.isArray(body?.sources) && !body.sources.length && body.declined !== true;
       if (body?.imported === true) ownImport.add(botId);
-      if (!gone) setOffer(offered && !ownImport.has(botId));
+      if (!gone) setOffer(offered && !ownImport.has(botId) && body.dismissed !== true);
     }).catch(() => {
       if (!gone) setOffer(false);
     });
     return () => {
       gone = true;
     };
-  }, [botId, ask]);
+  }, [botId, ask, after]);
   const auto = ask ? offer : false;
-  useEffect(() => {
-    if (empty && auto && !shown) save((before) => ({ ...before, shown: withThread(before.shown, threadId, true) }));
-  }, [empty, auto, shown, threadId]);
   // brought back or holding a saved result for this visit to the chat only
   useEffect(() => () => {
     opened.delete(threadId);

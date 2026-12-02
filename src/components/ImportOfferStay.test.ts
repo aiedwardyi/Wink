@@ -132,7 +132,7 @@ it("the X hides the offer in this chat only, and nothing is declined for good", 
   const { host, show } = await chat(bot([]));
   await click(host.querySelector("[data-import-card] button[aria-label=\"Don't import\"]"));
   expect(host.querySelector("[data-import-offer]")).toBeNull();
-  expect(posts).toEqual([]);
+  expect(posts).not.toContain("/api/about-you/decline");
   await show(bot([hi, reply]));
   expect(host.querySelector("[data-import-slim]")).toBeNull();
   expect((await again(bot([hi, reply]))).host.querySelector("[data-import-slim]")).toBeNull();
@@ -144,7 +144,7 @@ it("the X hides the offer in this chat only, and nothing is declined for good", 
   await click(writer.host.querySelector("[data-import-slim] button[aria-label=\"Don't import\"]"));
   expect(writer.host.querySelector("[data-import-slim]")).toBeNull();
   expect((await again(bot([hi, reply], "writer"))).host.querySelector("[data-import-slim]")).toBeNull();
-  expect(posts).toEqual([]);
+  expect(posts).not.toContain("/api/about-you/decline");
 });
 
 it("Import memory in the bot's details brings the card back in that chat", async () => {

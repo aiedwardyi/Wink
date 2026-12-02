@@ -553,7 +553,7 @@ function MemoryCard({ bot, active, warm }: { bot: Bot; active: boolean; warm: bo
           data-import-memory-item
           onClick={() => {
             dispatch({ type: "toggleSettings", open: false });
-            importOffer.open(bot.threadId);
+            importOffer.open(bot.threadId, bot.id);
           }}
           className={cn(DETAILS_ROW, "flex w-full items-center gap-3 text-left text-[14px] font-medium text-ink hover:bg-raised/50")}
         >

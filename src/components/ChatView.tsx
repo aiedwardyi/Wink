@@ -2062,7 +2062,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
           />
         )}
-        {importRow.slim && <ImportSlimRow threadId={bot.threadId} />}
+        {importRow.slim && <ImportSlimRow botId={bot.id} threadId={bot.threadId} />}
         <Composer
           key={bot.threadId}
           bot={bot}
