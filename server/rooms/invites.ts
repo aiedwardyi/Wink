@@ -201,14 +201,6 @@ export async function shortRoomCode(roomId: string, mint: () => Promise<{ code: 
   return minted.code;
 }
 
-/** When the room's shown short code stops working, or null with none live. */
-export function shortCodeExpiry(roomId: string): number | null {
-  const { id } = roomCode(roomId);
-  const row = db().prepare("SELECT expires_at FROM short_codes WHERE room_id = ? AND code_id = ? AND expires_at > ? ORDER BY expires_at DESC")
-    .get(roomId, id, Date.now()) as { expires_at: number } | undefined;
-  return row?.expires_at ?? null;
-}
-
 /** The room code a live short code stands for. Gone once Remove retires that room code. */
 export function shortCodeTarget(text: string): { id: string; secret: string } | null {
   const code = text.trim().toUpperCase();

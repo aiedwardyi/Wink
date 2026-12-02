@@ -7,7 +7,7 @@ import { json, readBody } from "../http-helpers.ts";
 import type { Store } from "../store.ts";
 import { setPersonWorks } from "./db.ts";
 import { removeRoomPerson, removeRoomTeamBot } from "./door.ts";
-import { barRoomPerson, roomCode, shortCodeExpiry, shortRoomCode, unbarRoomPerson } from "./invites.ts";
+import { barRoomPerson, roomCode, shortRoomCode, unbarRoomPerson } from "./invites.ts";
 
 const ROUTE = /^\/api\/rooms\/([\w-]{1,64})\/(?:invites|people\/([\w-]{1,64})\/(back|works)|people\/([\w-]{1,64})|bots\/([\w-]{1,64}))$/;
 
@@ -56,7 +56,7 @@ export async function peopleRoute(req: IncomingMessage, res: ServerResponse, met
     else {
       const code = roomCode(roomId);
       const short = deps.mintRoomCode ? await shortRoomCode(roomId, deps.mintRoomCode) : null;
-      json(res, 200, { code: `wkr1:${relayHost}:${code.id}.${code.secret}`, ...(short ? { short, shortExpires: shortCodeExpiry(roomId) } : {}) });
+      json(res, 200, { code: `wkr1:${relayHost}:${code.id}.${code.secret}`, ...(short ? { short } : {}) });
     }
   }
   return true;

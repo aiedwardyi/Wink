@@ -48,6 +48,7 @@ export const KEPT_LIMITS: Limits = {
   "server/group-routes.ts": {
     "channel name must be at most": BODY,
     "context must be at most": BODY,
+    "bulletin must be at most": BODY,
     "room name must be at most": BODY,
     "section must be at most": BODY,
   },
