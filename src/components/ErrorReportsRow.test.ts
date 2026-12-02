@@ -283,3 +283,49 @@ it("says which choice did not save and retries only that one", async () => {
     expect(host.querySelector("button")!.getAttribute("aria-checked")).toBe("true");
   } finally { await act(async () => root.unmount()); }
 });
+
+it("turns renderer collection off when the opt-out landed but its answer was lost", async () => {
+  let usage = true;
+  request.mockImplementation(async (_path: string, init?: RequestInit) => {
+    if (init?.body) {
+      usage = JSON.parse(String(init.body)).enabled;
+      throw new Error("answer lost");
+    }
+    return { enabled: usage };
+  });
+  Object.defineProperty(window, "ogb", { value: { errorReportConsent: async () => true, setErrorReportConsent: vi.fn(async (value: boolean) => value) }, configurable: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(ErrorReportsRow))));
+    vi.mocked(usageStatsSwitched).mockClear();
+    await act(async () => host.querySelector("button")!.click());
+    expect(usageStatsSwitched).toHaveBeenCalledWith(false);
+  } finally { await act(async () => root.unmount()); }
+});
+
+it("turns renderer collection off when Retry has nothing left to write for usage", async () => {
+  let usage = true;
+  let fail = true;
+  request.mockImplementation(async (_path: string, init?: RequestInit) => {
+    if (init?.body) {
+      usage = JSON.parse(String(init.body)).enabled;
+      if (fail) throw new Error("answer lost");
+    }
+    return { enabled: usage };
+  });
+  let reports = true;
+  Object.defineProperty(window, "ogb", { value: { errorReportConsent: async () => reports, setErrorReportConsent: vi.fn(async (value: boolean) => { reports = value; return value; }) }, configurable: true });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(ErrorReportsRow))));
+    await act(async () => host.querySelector("button")!.click());
+    fail = false;
+    vi.mocked(usageStatsSwitched).mockClear();
+    const retry = [...host.querySelectorAll("button")].find((node) => node.textContent === "Retry");
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    expect(usageStatsSwitched).toHaveBeenCalledWith(false);
+  } finally { await act(async () => root.unmount()); }
+});

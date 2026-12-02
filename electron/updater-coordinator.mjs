@@ -153,10 +153,11 @@ export function createUpdaterCoordinator(updater, setState, {
     return operation.promise;
   }
 
-  function withdraw() {
+  // `checked`: the feed answered that nothing is available, which is a completed check.
+  function withdraw(checked = false) {
     downloadedVersion = null;
     withdrawn = true;
-    setState({ status: "idle" });
+    setState(checked ? { status: "idle", checked: true } : { status: "idle" });
   }
 
   // install runs whatever downloaded last, so a channel switch drops it first.
@@ -199,7 +200,7 @@ export function createUpdaterCoordinator(updater, setState, {
       .then((check) => {
         if (check && !check.isUpdateAvailable) {
           // The feed withdrew the release: the updater's cached metadata must not be downloaded.
-          withdraw();
+          withdraw(true);
           return undefined;
         }
         const latest = check?.updateInfo?.version;
@@ -231,7 +232,7 @@ export function createUpdaterCoordinator(updater, setState, {
       if (installOperation !== operation) return;
       if (result ? !result.isUpdateAvailable : withdrawn) {
         installOperation = null;
-        withdraw();
+        withdraw(Boolean(result));
         return;
       }
       const latest = result?.isUpdateAvailable ? result.updateInfo?.version : undefined;

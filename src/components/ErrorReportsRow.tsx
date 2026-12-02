@@ -47,12 +47,15 @@ export function ErrorReportsRow() {
       if (results[1].status === "fulfilled") {
         consent.current.usage = want;
         if (results[1].value) usageStatsSwitched(results[1].value.capture === true, results[1].value.period);
+        else if (!want) usageStatsSwitched(false);
       }
       if (results.some((result) => result.status === "rejected")) throw new Error("Consent update failed");
       setEnabled(want);
     } catch {
       setUnsaved(want);
       const value = await read();
+      // The opt-out may have landed with its answer lost: collection still has to stop here.
+      if (consent.current.usage === false) usageStatsSwitched(false);
       if (value !== undefined) setEnabled(value);
       setReady(value !== undefined);
     } finally { setSaving(false); }

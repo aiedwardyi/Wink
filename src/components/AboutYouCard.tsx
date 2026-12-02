@@ -134,6 +134,11 @@ export function AboutYouCard() {
   const gone = useRef(false);
   const [loadFailed, setLoadFailed] = useState(false);
 
+  const replaceSources = (list: Source[]) => {
+    setSources(list);
+    setLoadFailed(false);
+  };
+
   const load = () => {
     const seq = ++listSeq.current;
     const pending = readImportDraft().pending;
@@ -141,7 +146,7 @@ export function AboutYouCard() {
     setLoadFailed(false);
     void (pending ? pending.then(list, list) : list()).then((body) => {
       if (gone.current || seq !== listSeq.current) return;
-      if (Array.isArray(body?.sources)) setSources(body.sources);
+      if (Array.isArray(body?.sources)) replaceSources(body.sources);
       else setLoadFailed(true);
     }).catch(() => {
       if (!gone.current && seq === listSeq.current) setLoadFailed(true);
@@ -164,7 +169,7 @@ export function AboutYouCard() {
     setImportDraft({ text, pending: adding });
     try {
       const body = await adding;
-      if (seq === listSeq.current) setSources(body.sources);
+      if (seq === listSeq.current) replaceSources(body.sources);
       setImportDraft({ text: "", pending: null });
       setMore(false);
       setNote(body.added ? { text: t("aboutYou.success", { source: named(body.source || UNNAMED_SOURCE) }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
@@ -176,7 +181,7 @@ export function AboutYouCard() {
         setNote({ text: t("aboutYou.unconfirmed"), ok: false });
         const reread = ++listSeq.current;
         void api("/api/about-you").then((body) => {
-          if (reread === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
+          if (reread === listSeq.current && Array.isArray(body?.sources)) replaceSources(body.sources);
         }).catch(() => {});
         return;
       }
@@ -188,7 +193,7 @@ export function AboutYouCard() {
     const seq = ++listSeq.current;
     try {
       const body = await api(`/api/about-you/sources/${encodeURIComponent(source)}`, { method: "DELETE" });
-      if (seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
+      if (seq === listSeq.current && Array.isArray(body?.sources)) replaceSources(body.sources);
       setNote(null);
     } catch {
       setNote({ text: t("aboutYou.failed"), ok: false });

@@ -488,6 +488,40 @@ it("shows the top engine as a stat with every share on its hover, and none with 
   }
 });
 
+it("shows the tip when the keyboard returns to the grid after a mouse click", async () => {
+  const { host, unmount } = await renderCard(weeks((day) => (day === 7 ? 5 : 0)));
+  try {
+    const squares = squaresOf(host);
+    await act(async () => {
+      squares[7]!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+      squares[7]!.focus();
+    });
+    expect(document.querySelector("[data-activity-tip]")).toBeNull();
+    await act(async () => squares[7]!.blur());
+    await act(async () => squares[7]!.focus());
+    expect(document.querySelector("[data-activity-tip]")?.textContent).toBe("May 17 · 5 replies");
+  } finally {
+    await unmount();
+  }
+});
+
+it("keeps one tab stop when a shorter grid replaces the one the keyboard was on", async () => {
+  localStorage.setItem("omb-activity", JSON.stringify(activityOf(weeks(() => 0))));
+  let answer!: (response: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+  const { host, unmount } = mount();
+  try {
+    await act(async () => squaresOf(host)[181]!.focus());
+    expect(squaresOf(host)[181]!.tabIndex).toBe(0);
+    await act(async () => answer(new Response(JSON.stringify(activityOf(Array.from({ length: 176 }, () => 0))))));
+    const squares = squaresOf(host);
+    expect(squares).toHaveLength(176);
+    expect(squares.filter((square) => square.tabIndex === 0)).toEqual([squares[175]]);
+  } finally {
+    await unmount();
+  }
+});
+
 it("gives the squares one tab stop, arrow keys between days, and a date and count label", async () => {
   const { host, unmount } = await renderCard(weeks((day) => (day === 180 ? 3 : 0)));
   try {

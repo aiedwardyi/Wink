@@ -327,6 +327,14 @@ describe("SavedKeys", () => {
   });
 });
 
+describe("SavedKeys before the settings load", () => {
+  beforeEach(() => localStorage.setItem("omb-keys-open", "1"));
+  it("does not say no keys are saved before the settings have loaded", () => {
+    mockState.config = undefined;
+    expect(render()).not.toContain("No keys saved.");
+  });
+});
+
 describe("relativeTimeLabel", () => {
   it("formats the last use relative to now", () => {
     const now = Date.parse("2026-09-27T12:00:00Z");
@@ -368,6 +376,17 @@ describe("SavedKeys motion", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await pass();
     expect(document.querySelector("[data-closing]")).toBeNull();
+  });
+
+  it("keeps the list open for a first key whatever was clicked while it was empty", async () => {
+    mockState.config = {};
+    await show();
+    const head = () => host.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(async () => head().click());
+    mockState.config = { imageGen: { configured: true } };
+    await show();
+    expect(head().getAttribute("aria-expanded")).toBe("true");
+    expect(host.textContent).toContain("OpenAI");
   });
 
   it("folds a removed key's row away, then the whole section with the last key", async () => {

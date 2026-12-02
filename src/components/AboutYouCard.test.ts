@@ -63,6 +63,26 @@ describe("About You card", () => {
     expect(host.textContent).toContain("ChatGPT");
   });
 
+  it("a failed first read does not bring its error back after the list was replaced", async () => {
+    const base = request.getMockImplementation()!;
+    let lists = 0;
+    request.mockImplementation(async (path: string, init?: RequestInit) =>
+      path === "/api/about-you" && !init?.method && !lists++ ? Response.json({ error: "down" }, { status: 503 }) : base(path, init));
+    await render();
+    expect(host.textContent).toContain("Couldn't load your memories.");
+    await act(async () => {
+      const box = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- Speaks Korean and English.\nSource: ChatGPT");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Add to Memory");
+    expect(host.querySelector("[data-about-you-source]")).not.toBeNull();
+    await click("Remove");
+    await act(async () => [...document.body.querySelectorAll<HTMLElement>('[role="dialog"] button')].find((node) => node.textContent === "Remove")!.click());
+    expect(host.querySelector("[data-about-you-source]")).toBeNull();
+    expect(host.textContent).not.toContain("Couldn't load your memories.");
+  });
+
   it("shows the unnamed source in Korean without changing what is stored", async () => {
     localStorage.setItem("omb-locale", "ko");
     const unnamed = [{ source: "another AI", facts: ["나는 서울에 산다."], date: "2026-11-30" }];

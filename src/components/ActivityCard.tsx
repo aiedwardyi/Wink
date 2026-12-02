@@ -189,6 +189,7 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
     </div>
   );
   const top = shares[0];
+  const tabStop = Math.min(stop ?? activity.counts.length - 1, activity.counts.length - 1);
   return (
     <Card title={t("settings.activity.title")}>
       <div className="@container/activity">
@@ -232,7 +233,9 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
                 if (!pointer.current && fetched) setTip(tipFor(square));
               }}
               onBlur={(event) => {
-                if (!(event.relatedTarget instanceof Node && grid.current?.contains(event.relatedTarget))) setTip(null);
+                if (event.relatedTarget instanceof Node && grid.current?.contains(event.relatedTarget)) return;
+                pointer.current = "";
+                setTip(null);
               }}
               onPointerDown={(event) => {
                 pointer.current = event.pointerType;
@@ -249,7 +252,7 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
                 <span
                   key={day}
                   data-day={day}
-                  tabIndex={day === (stop ?? activity.counts.length - 1) ? 0 : -1}
+                  tabIndex={day === tabStop ? 0 : -1}
                   aria-label={tipText(day)}
                   className={cn(
                     "aspect-square rounded-[2px] outline-none transition-transform focus-visible:relative focus-visible:z-10 focus-visible:scale-125 focus-visible:ring-1 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-card",
