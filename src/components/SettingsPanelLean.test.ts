@@ -562,6 +562,18 @@ describe("SettingsPanel memory groups", () => {
     expect(host.querySelector(".mm")).toBeNull();
   });
 
+  it("says the whole file is editable when only part of it loads in a chat", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ text: "- Uses Windows", truncated: true, revision: "r1", topics: [] }))));
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: claudeBot })));
+    });
+    await act(async () => tab(host, "Memory").click());
+    await until(() => host.querySelector('button.mm-panel[data-kind="long"]'));
+    await act(async () => memoryRow(host).click());
+    const note = [...host.querySelectorAll("div")].find((el) => el.children.length === 0 && /top part|whole file/.test(el.textContent ?? ""));
+    expect(note?.textContent).toBe("You can edit the whole file here. Only part fits in each chat.");
+  });
+
   it("shows a failed read with Retry, never as empty memory", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
     await act(async () => {
