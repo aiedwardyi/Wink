@@ -252,6 +252,7 @@ export class MyRoomBotTurns {
         inert`(You are in the team room ${JSON.stringify(state.roomName)} on ${JSON.stringify(state.host)}'s Wink, as ${JSON.stringify(roomName)}. Your answer is posted there for everyone in the room. ${me} runs you${trusted.length ? `; ${trusted.join(", ")} may also make you work` : ""}; everyone else here is read-only.${hostWorks} ${collabLine(`${room.me.name} has to turn this on for you.`)}${others.length
           ? inert` Bots here: ${others.join(", ")}. ${asIs(REACH_LINE)} @ another bot only to hand it real work, never just to thank or confirm; when the job is done, say so and tag no bot.`
           : ""})`,
+        ...(state.instructions.trim() ? [inert`Room bulletin (shared instructions for everyone):\n${state.instructions.trim()}`] : []),
         ...(window.length ? [inert`Room lines since your last answer:`, ...window.map((line) => inert`${said(line, lineOf(line))}`)] : []),
         ...(quote ? [inert`They replied to: ${said(quote, lineOf(quote))}`] : []),
         ...(files.length ? [inert`Files on these lines, saved on this PC:`, ...files] : []),
