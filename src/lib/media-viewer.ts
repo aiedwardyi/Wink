@@ -28,6 +28,14 @@ export function previewImage(path: string): PreviewImage | null {
   return src ? { src, name: attachmentBasename(path) } : null;
 }
 
+const STORED_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\.[a-z0-9]+)$/i;
+
+/** An upload is saved under a random id, so a plain word stands in for it. */
+export function shownName(name: string, word: string): string {
+  const stored = STORED_NAME.exec(name);
+  return stored ? `${word}${stored[1]}` : name;
+}
+
 export function markdownImage(src: string | undefined, alt = ""): PreviewImage | null {
   if (!src || defaultUrlTransform(src) !== src || (/^[a-z][a-z\d+.-]*:/i.test(src) && !/^https?:\/\//i.test(src))) return null;
   const [path, query] = src.split(/[?#]/);
