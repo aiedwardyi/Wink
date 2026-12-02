@@ -4,13 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
-import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
 let host: HTMLDivElement;
 let root: Root;
 
-const wait = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
 const cover = () => document.querySelector<HTMLElement>("[data-settings-cover]");
 
 beforeEach(async () => {
@@ -49,8 +47,7 @@ describe("Settings while its view loads", () => {
     expect(cover()?.className).toContain("fixed inset-0 z-50");
 
     await act(async () => cover()!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
-    await wait(PRESENCE_EXIT_MS + 40);
-    expect(cover()).toBeNull();
+    await vi.waitFor(() => expect(cover()).toBeNull());
     expect(document.querySelector('[aria-labelledby="app-settings-title"]')).toBeNull();
   });
 });
