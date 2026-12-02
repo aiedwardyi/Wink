@@ -175,7 +175,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           return json(res, 400, { error: "setup.bulletin must be a string" });
         }
         if (requested.bulletin.length > 12_000) {
-          return json(res, 400, { error: "setup.bulletin must be at most 12000 characters" });
+          return json(res, 400, { error: "Group instructions must be 12,000 characters or fewer." });
         }
         const responder = checkedGroupResponder(requested.defaultResponder, memberIds);
         if (!responder) return json(res, 400, { error: "invalid setup.defaultResponder" });
@@ -208,7 +208,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         const checked = validateBotCwd(body.cwd ?? null);
         if (!checked.ok) return json(res, 400, { error: checked.error });
         if (typeof body.bulletin !== "string") return json(res, 400, { error: "bulletin must be a string" });
-        if (body.bulletin.length > 12_000) return json(res, 400, { error: "bulletin must be at most 12000 characters" });
+        if (body.bulletin.length > 12_000) return json(res, 400, { error: "Group instructions must be 12,000 characters or fewer." });
         const value = body.defaultResponder as { kind?: unknown; botId?: unknown } | null;
         let responder: GroupDefaultResponder | null = null;
         if (value?.kind === "everyone") responder = { kind: "everyone" };
@@ -325,7 +325,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       if (body.bulletin !== undefined) {
         if (typeof body.bulletin !== "string") return json(res, 400, { error: "bulletin must be a string" });
         if (body.bulletin.length > 12_000) {
-          return json(res, 400, { error: "bulletin must be at most 12000 characters" });
+          return json(res, 400, { error: "Group instructions must be 12,000 characters or fewer." });
         }
         patch.bulletin = body.bulletin;
       }
