@@ -208,6 +208,21 @@ describe("bot reply look", () => {
       applySkin("precision");
     }
   });
+
+  it("switches one mounted message between compact and roomy without changing its hook order", () => {
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      act(() => root.render(createElement(ChatMarkdown, { text, reply: false })));
+      act(() => root.render(createElement(ChatMarkdown, { text, reply: true })));
+      expect(host.querySelector(".chat-md")!.className).toContain("[&>*+*]:mt-3.5");
+      expect(errors.mock.calls.flat().join(" ")).not.toMatch(/order of Hooks|more hooks/i);
+    } finally {
+      act(() => root.unmount());
+      errors.mockRestore();
+    }
+  });
 });
 
 // whitespace between blocks aside

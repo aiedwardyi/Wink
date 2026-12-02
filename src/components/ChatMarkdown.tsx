@@ -771,7 +771,8 @@ function ChatMarkdownComponent({
   }, [source, importOffer]);
   const style = useReplyStyle();
   // the terminal skins keep their dense transcript
-  const roomy = reply && !isTerminalSkin(useSkin());
+  const skin = useSkin();
+  const roomy = reply && !isTerminalSkin(skin);
   const root = useRef<HTMLDivElement>(null);
   const seen = useRef(new WeakSet<Element>());
   const previousWhole = useRef(0);
