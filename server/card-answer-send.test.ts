@@ -75,6 +75,35 @@ it("records a tap's choice on its card only with the accepted answer", async () 
   expect(h.store.activePath(h.bot.threadId).find((row) => row.id === h.card.id)?.card?.answered).toBe("Sure");
 });
 
+it("takes one answer when two screens tap the same question at once", async () => {
+  const h = harness();
+  h.busy();
+  let accept!: () => void;
+  h.steer.mockImplementationOnce(() => new Promise<boolean>((resolve) => { accept = () => resolve(true); }));
+  const first = h.call("send", { text: "Sure", cardId: h.card.id, answered: "Sure" });
+  const second = h.call("send", { text: "Can't tonight", cardId: h.card.id, answered: "Can't tonight" });
+  await vi.waitFor(() => expect(h.steer).toHaveBeenCalledOnce());
+  accept();
+  expect((await first).status).toBe(202);
+  const refused = await second;
+  expect(refused.status).toBe(409);
+  expect(refused.data.message.card.answered).toBe("Sure");
+  expect(h.steer).toHaveBeenCalledOnce();
+});
+
+it("lets a second screen answer once the first answer fails", async () => {
+  const h = harness();
+  let fail!: () => void;
+  h.startTurn.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = () => reject(Object.assign(new Error("engine offline"), { status: 503 })); }));
+  const first = h.call("send", { text: "Sure", cardId: h.card.id, answered: "Sure" }).catch((error: Error) => error);
+  const second = h.call("send", { text: "Can't tonight", cardId: h.card.id, answered: "Can't tonight" });
+  await vi.waitFor(() => expect(h.startTurn).toHaveBeenCalledOnce());
+  fail();
+  expect(await first).toBeInstanceOf(Error);
+  expect((await second).status).toBe(202);
+  expect(h.store.activePath(h.bot.threadId).find((row) => row.id === h.card.id)?.card?.answered).toBe("Can't tonight");
+});
+
 it("a tap on a settled question is refused with its stored row", async () => {
   const h = harness();
   h.store.patchMessage(h.bot.threadId, h.card.id, { card: { ...h.card.card!, answered: "Answered in chat" } });

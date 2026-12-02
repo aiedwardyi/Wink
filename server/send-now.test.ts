@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { acceptedSendMatch, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
+import { acceptedSendMatch, KeyedTurns, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
 import { steersSend } from "./send-deliver.ts";
 import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
@@ -21,7 +21,8 @@ import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
 const source = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8");
 const start = source.indexOf('      const body = await readBody(req);', source.indexOf('    send: async ('));
-const end = source.indexOf('      return json(res, 202, receipt);', start) + '      return json(res, 202, receipt);'.length;
+const tail = "        return json(res, 202, receipt);\n      });";
+const end = source.indexOf(tail, start) + tail.length;
 const busy = source.slice(source.indexOf("  const deliverBusy = async ("), source.indexOf("  const startQuick = "));
 const route = ts.transpileModule(busy + source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 // Run only the POST body; importing the server would boot its listeners.
@@ -49,7 +50,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const busyResumeThreads = new Set<string>();
   const scope = {
     ...queue, askUserCardPatchSchema, settledAsk, acceptedSendMatch, parseSendId, sendFingerprint, steersSend, switchHeld, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
-    store, startTurn, sendSequencer: new SendSequencer(), m: ["", bot.id], req: {}, res: {},
+    store, startTurn, sendSequencer: new SendSequencer(), cardAnswers: new KeyedTurns(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
