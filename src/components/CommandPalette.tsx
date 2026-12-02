@@ -27,7 +27,8 @@ type PaletteEntry =
   | { kind: "bot"; bot: Bot }
   | { kind: "room"; group: Group }
   | PaletteCommand
-  | { kind: "message"; hit: SearchHit };
+  | { kind: "message"; hit: SearchHit }
+  | { kind: "more" };
 
 export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   const { t } = useI18n();
@@ -125,6 +126,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   const botNumbers = isPhone() ? [] : sidebarBotIds().slice(0, 9);
   const rooms = rankByName(listedGroups(state.groups), q);
   const hits = listedSearchHits(messageHits ?? [], state.groups);
+  const moreRow = Boolean(q && moreHits && hits.length > 0);
   const activeBot = state.bots.find((bot) => bot.id === state.selectedId);
   const commands: PaletteCommand[] =
     activeBot && "inspector runtime events protocol debug".includes(q)
@@ -143,6 +145,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     ...commands,
     // message hits only make sense for a typed query; empty = switcher mode
     ...(q ? hits.map((hit): PaletteEntry => ({ kind: "message", hit })) : []),
+    ...(moreRow ? [{ kind: "more" } as const] : []),
   ];
   // hits arriving or rows filtering away can strand the cursor past the end
   const selected = entries.length ? Math.min(cursor, entries.length - 1) : 0;
@@ -155,6 +158,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   };
 
   const activate = async (entry: PaletteEntry) => {
+    if (entry.kind === "more") return showMore();
     trackFeature("palette.run", { kind: entry.kind === "command" ? "inspector" : entry.kind });
     switchVia("palette");
     if (entry.kind === "command") {
@@ -335,11 +339,22 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
                 true,
               );
             })}
-          {q && moreHits && hits.length > 0 && (
-            <button type="button" onClick={showMore} className="w-full px-3 py-2 text-left text-[12.5px] text-ink-secondary hover:text-ink">{t("palette.moreMessages")}</button>
-          )}
           {q && searchError && <div className="px-3 py-2 text-[12.5px] text-danger">{t("search.error", { error: searchError })}</div>}
         </div>
+        {moreRow && (
+          <button
+            type="button"
+            ref={selected === entries.length - 1 ? selectedRef : undefined}
+            onClick={showMore}
+            onMouseMove={() => setCursor(entries.length - 1)}
+            className={cn(
+              "w-full shrink-0 border-t border-hairline/40 px-5 py-2 text-left text-[12.5px] text-ink-secondary hover:text-ink",
+              selected === entries.length - 1 && "bg-raised text-ink",
+            )}
+          >
+            {t("palette.moreMessages")}
+          </button>
+        )}
       </div>
     </div>
   );

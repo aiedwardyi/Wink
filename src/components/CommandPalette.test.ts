@@ -210,7 +210,7 @@ describe("CommandPalette offline", () => {
 });
 
 describe("CommandPalette older matches", () => {
-  it("offers the rest of the matches when the first page is full", async () => {
+  const openWithMore = async (run: (host: HTMLElement, seen: string[]) => Promise<void>) => {
     const hit = (n: number) => ({
       threadId: "bot-1-thread", messageId: `m${n}`, name: "Chat bot", botId: "bot-1", role: "user", kind: "text", at: n,
       snippet: `needle ${n}`, matchStart: 0, matchLength: 6, onActivePath: true,
@@ -243,15 +243,38 @@ describe("CommandPalette older matches", () => {
       });
       await vi.waitFor(() => expect(host.textContent).toContain("needle 11"));
       expect(host.textContent).not.toContain("needle 14");
-      const more = [...host.querySelectorAll("button")].find((button) => button.textContent === "Show more messages")!;
+      await run(host, seen);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  };
+  const moreButton = (host: HTMLElement) => [...host.querySelectorAll("button")].find((button) => button.textContent === "Show more messages");
+
+  it("offers the rest of the matches when the first page is full", async () => {
+    await openWithMore(async (host, seen) => {
+      const more = moreButton(host)!;
       expect(more).toBeDefined();
       await act(async () => more.click());
       await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
       expect(host.textContent).not.toContain("Show more messages");
       expect(seen.at(-1)).toContain("limit=100");
-    } finally {
-      await act(async () => root.unmount());
-      host.remove();
-    }
+    });
+  });
+
+  it("keeps the row outside the scrolling list and reaches it with the arrow keys", async () => {
+    await openWithMore(async (host) => {
+      const more = moreButton(host)!;
+      expect(more.closest(".overflow-y-auto")).toBeNull();
+      const input = host.querySelector("input")!;
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+      expect(more.className).toContain("bg-raised");
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+      expect(more.className).not.toContain("bg-raised");
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+      await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+      await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
+      expect(moreButton(host)).toBeUndefined();
+    });
   });
 });
