@@ -7,6 +7,7 @@ import { engineSignInFlow } from "@/lib/devices-setup";
 import { afterFold } from "@/lib/fold-press";
 import { useI18n } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
+import { usePresence } from "@/lib/use-presence";
 import { safeProviderText } from "@/lib/safe-provider-text";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import type { UsageBoardAccount } from "@/lib/usage-board";
@@ -15,11 +16,12 @@ import { shownLogin } from "../../shared/usage-identity";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { ordered, reorderable, useUsageDrag } from "@/lib/use-usage-drag";
 import { AccountNameEditor, type SavedAccountName } from "./AccountNameEditor";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Fold } from "./Fold";
 import { engineChecking, useEngineSignIn } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ROW_BUTTON } from "./SettingsPrimitives";
-import { ACCOUNT_ROW, AccountGroup } from "./UsageDesk";
+import { ACCOUNT_ROW, AccountGroup, OrderFailed } from "./UsageDesk";
 
 const LINE = "flex min-h-7 items-center";
 const STRONG_BUTTON = cn(ROW_BUTTON, "text-ink");
@@ -202,6 +204,9 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
   const [adding, setAdding] = useState<string | null>(() => pendingAdds.get(base) ?? null);
   const [existingId, setExistingId] = useState<string | null>(null);
   const [error, setError] = useState<{ message: string; signInIds: string[] } | null>(null);
+  // Main's sign-out waits here, holding the server's destination, until the user confirms where the bots go
+  const [moving, setMoving] = useState<{ path: string; body: object; to: string } | null>(null);
+  const moveDialog = usePresence(moving);
   useEffect(() => {
     if (!adding) { pendingAdds.delete(base); return; }
     pendingAdds.set(base, adding);
@@ -250,7 +255,11 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
     setError(null);
     setExistingId(null);
     try {
-      if (sourceId) body = { ...await api(`/api/accounts/${encodeURIComponent(sourceId)}/destination`), ...body };
+      if (sourceId) {
+        const destination = await api(`/api/accounts/${encodeURIComponent(sourceId)}/destination`);
+        setMoving({ path, body: { ...destination, ...body }, to: destination.destinationId });
+        return;
+      }
       const result = await api(path, { method: "POST", body: JSON.stringify(body) });
       if (path === "/api/accounts" && typeof result.id === "string") setAdding(result.id);
       await reload();
@@ -265,9 +274,13 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
     finally { setBusy(false); }
   };
   const addable = accounts.length < 8 && accounts.some(accountReady);
+  const accountName = (id: string | null) => {
+    const instance = state.instances.find((account) => account.instanceId === id);
+    return board?.engines.flatMap((engine) => engine.accounts).find((account) => account.id === id)?.name
+      ?? instance?.snapshot.account ?? instance?.displayName;
+  };
   const existing = state.instances.find((account) => account.instanceId === existingId);
-  const existingName = board?.engines.flatMap((engine) => engine.accounts).find((account) => account.id === existingId)?.name
-    ?? existing?.snapshot.account ?? existing?.displayName;
+  const existingName = accountName(existingId);
   const add = addable && (computerOnly ? <span data-computer-only="">{t("connections.addOnComputer")}</span>
     : <button type="button" disabled={busy} onClick={() => void mutate("/api/accounts", { of: base, device })}
       className={STRONG_BUTTON}>{t("accounts.add")}</button>);
@@ -298,6 +311,10 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
         }}>{t("accounts.alreadyAdded", { account: existingName ?? "" })}</button>
       </div>}
       {error && <div role="alert" className="mt-2 text-[12px] text-danger">{error.message}</div>}
+      {drag.failed && <div className="mt-2"><OrderFailed retry={drag.retry} /></div>}
+      {moveDialog.value && <ConfirmDialog closing={moveDialog.closing} title={t("accounts.moveTitle", { account: accountName(moveDialog.value.to) ?? "" })}
+        confirmLabel={t("engines.signOut")} onCancel={() => setMoving(null)}
+        onConfirm={() => { const { path, body } = moveDialog.value!; setMoving(null); void mutate(path, body); }} />}
     </div>
   );
 }

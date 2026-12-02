@@ -73,7 +73,7 @@ export function SavedKeys() {
   const { state, dispatch } = useStore();
   const terminal = isTerminalSkin(useSkin());
   const phone = useIsPhone();
-  const [uses, setUses] = useState<Record<string, { botId: string; at: string }>>({});
+  const [uses, setUses] = useState<Record<string, { botId: string; at: string }> | "failed" | null>(null);
   const [removing, setRemoving] = useState<SavedKey | null>(null);
   const dialog = usePresence(removing);
   const shown = useRef<SavedKey[]>([]);
@@ -94,8 +94,8 @@ export function SavedKeys() {
   useEffect(() => {
     let live = true;
     api("/api/key-uses")
-      .then((body: { uses?: typeof uses }) => live && setUses(body.uses ?? {}))
-      .catch(() => {});
+      .then((body: { uses?: Record<string, { botId: string; at: string }> }) => live && setUses(body.uses ?? {}))
+      .catch(() => live && setUses("failed"));
     return () => {
       live = false;
     };
@@ -157,9 +157,9 @@ export function SavedKeys() {
         <AccountGroup label={t("keys.title")} terminal={terminal}>
           {rows.map((row) => {
             const { id, label, target, service } = row;
-            const use = uses[id];
+            const use = uses && uses !== "failed" ? uses[id] : undefined;
             const bot = use && state.bots.find((b) => b.id === use.botId);
-            const used = use
+            const used = !uses ? "" : uses === "failed" ? t("keys.usageUnavailable") : use
               ? t("keys.lastUsed", { bot: bot?.name ?? use.botId, time: relativeTimeLabel(use.at, locale) })
               : t("keys.notUsed");
             const actionsId = `keys-${id}-actions`;
@@ -174,7 +174,7 @@ export function SavedKeys() {
               <Fold key={id} open={saved.some((each) => each.id === id)} className={ACCOUNT_ROW}>
                 <div data-account-row={id} data-key-menu={phone ? "" : undefined}>
                   <AccountHead name={<span className="min-w-0 [overflow-wrap:anywhere]">{service?.name ?? label}</span>}
-                    email={service ? `${service.host} · ${used}` : used}
+                    email={service ? [service.host, used].filter(Boolean).join(" · ") : used}
                     control={phone ? <button type="button" aria-label={t("keys.actions")} aria-expanded={menu === id} aria-controls={actionsId}
                       onClick={() => afterFold(actionsId, () => setMenu((open) => open === id ? null : id))} className={ROW_BUTTON}><Ellipsis size={14} aria-hidden="true" /></button>
                       : actions} />
