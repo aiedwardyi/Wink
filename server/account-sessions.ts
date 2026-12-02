@@ -9,6 +9,7 @@ export function clearAccountSessions(bots: BotRecord[], instanceId: string): str
       const cursor = task.resumeCursors[instanceId];
       if (Object.hasOwn(task.resumeCursors, instanceId)) { delete task.resumeCursors[instanceId]; touched = true; }
       if (task.resumeSeed?.instanceId === instanceId) { delete task.resumeSeed; touched = true; }
+      if (task.contextWindows?.[instanceId]) { delete task.contextWindows[instanceId]; touched = true; }
       if (task.lastInstanceId === instanceId || (task.lastInstanceId === undefined && cursor !== undefined && task.nativePrompt?.cursor === cursor)) {
         delete task.nativePrompt;
         if (task.usage) delete task.usage.lastInput;

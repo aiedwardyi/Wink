@@ -219,7 +219,10 @@ export function reportedCodexWindow(task: {
   nativePrompt?: NativePrompt;
   lastInstanceId?: string;
   resumeCursors?: Record<string, unknown>;
+  contextWindows?: Record<string, Record<string, number>>;
 }, instanceId: string, model: string): number | null {
+  const measured = task.contextWindows?.[instanceId]?.[model];
+  if (measured) return measured;
   const prompt = task.nativePrompt;
   const source = prompt?.window?.instanceId;
   const matches = source === undefined

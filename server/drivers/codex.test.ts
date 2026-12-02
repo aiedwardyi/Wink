@@ -14,10 +14,11 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../config.ts";
+import { providerReportedWindow } from "../context-compaction.ts";
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
 import * as procs from "../procs.ts";
 import { createQuietEnd } from "../quiet-end.ts";
-import type { Message } from "../store.ts";
+import { Store, type BotRecord, type Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { withSystemChanges } from "../turn-context.ts";
 import { CodexDriver } from "./codex.ts";
@@ -1007,6 +1008,28 @@ describe("CodexDriver turns (fake app-server)", () => {
     });
     expect(instance.reportedContextWindow?.(model)).toBe(258_400);
     expect(instance.reportedContextWindow?.("gpt-5.4")).toBeUndefined();
+  });
+
+  it("keeps a chat's measured window for each model, past another chat's report and a model switch", async () => {
+    await create();
+    const store = new Store(() => ({ instanceId: "codex-test", model: "gpt-5.5" }));
+    const [small, large] = [store.createBot({}, { seedMessages: false }), store.createBot({}, { seedMessages: false })];
+    const report = async (bot: BotRecord, model: string, modelContextWindow: number) => {
+      store.setResumeCursor(bot.id, "codex-test", `${bot.id}-session`, bot.threadId);
+      store.markTaskDispatched(bot.id, bot.threadId, "codex-test", model);
+      process.env.FAKE_CODEX_USAGE = JSON.stringify([{ last: tokens([12_000, 0, 10]), total: tokens([12_000, 0, 10]), modelContextWindow }]);
+      const { turnId } = await instance.adapter.sendTurn({ threadId: `${bot.id}-${model}`, text: "go", model });
+      const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      if (done.type !== "turn.completed") throw new Error("expected turn.completed");
+      store.recordNativePrompt(bot.id, bot.threadId, "codex-test", done.prompt!, done.contextWindow);
+    };
+    const window = (bot: BotRecord, model: string) => providerReportedWindow(instance, store.taskByThread(bot.id, bot.threadId)!, "codex-test", model);
+    await report(small, "gpt-5.5", 32_000);
+    await report(large, "gpt-5.5", 475_000);
+    await report(small, "gpt-5.4", 96_000);
+    expect(window(small, "gpt-5.5")).toBe(32_000);
+    expect(window(small, "gpt-5.4")).toBe(96_000);
+    expect(window(large, "gpt-5.5")).toBe(475_000);
   });
 
   it("sums the turn's calls when the app-server sends no thread total", async () => {
