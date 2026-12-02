@@ -11,12 +11,10 @@ import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
 import { trackOnboard } from "@/lib/usage-stats";
-import { lazyView } from "@/lib/stale-build";
-import { LazyView } from "./LazyView";
+import { InstallTilesFold } from "./InstallTilesFold";
 
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
 const ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
-const InstallTiles = lazyView(() => import("./InstallTiles"));
 
 export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, tiles = false, footer }: {
   instances: InstanceInfo[];
@@ -119,7 +117,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
       {button}
       {!installed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
       {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(paste ? "engine.pasteAndEnter" : inWink ? "engine.installWait" : "engineConnect.finish")}</p>}
-      {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
+      {tiles && <InstallTilesFold open={instance.instanceId === tilesRow} />}
       {failed && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t("engineConnect.didntFinish")}</p>}
     </div>;
   };

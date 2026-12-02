@@ -11,6 +11,7 @@ import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
+import { InstallTilesFold } from "./InstallTilesFold";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -241,6 +242,7 @@ export function CommandRow({ command, actionLabel, signInInstanceId, installInst
                 : status === "running" && !signInInstanceId && !signsIn ? t("engine.installRunning")
                   : status === "running" || automaticSignIn ? t("engine.followSignIn") : !oneClickInstall ? t("engine.copiedWhenOpens") : null}
           </p>
+          {inWink && <InstallTilesFold open={busy} />}
         </>
       ) : (
         <button

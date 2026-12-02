@@ -14,6 +14,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { shownLogin } from "../../shared/usage-identity";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { Fold } from "./Fold";
+import { InstallTilesFold } from "./InstallTilesFold";
 import { GeminiKeyEntry } from "./GeminiKey";
 import { ACCOUNT_ROW, AccountGroup } from "./UsageDesk";
 
@@ -88,7 +89,7 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
   return (
     <div data-engine-row={current.instanceId} className="min-w-0">
       {engineChecking(current) ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.checking")}</span>} />
-      : current.snapshot.state !== "available" ? (
+      : current.snapshot.state !== "available" ? <>
         <ConnectionRow mark={mark} label={name} actions={
           <div className="flex flex-wrap items-center justify-end gap-x-3">
             <span aria-live="polite">{busy && installsInWink() ? t("engine.installing")
@@ -107,7 +108,8 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
               <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t("engine.needsNode")}</p>
             )}
           </div>} />
-      ) : isEngineConnected(current) ? <>
+        {installsInWink() && <InstallTilesFold open={busy} />}
+      </> : isEngineConnected(current) ? <>
         <ConnectionRow mark={mark} label={name} />
         <AccountGroup label={current.displayName} terminal={terminal}>
           <div data-account-row={current.instanceId} data-key-wrap={phone && keyMode ? "" : undefined} className={ACCOUNT_ROW}>
