@@ -306,7 +306,6 @@ import {
   shouldRecycleProviderSession,
   systemTurnInput,
   TASK_RESUME_PROMPT,
-  taskPlanKey,
   taskRecordBlock,
   TurnSeeds,
   turnSeedCompactionId,
@@ -3211,8 +3210,6 @@ const summaryBuild = createSummaryBuild({
       reserveTokens: inlineNotes?.tokens,
       nativeAt: nativeCompactAt(instance.driverKind, selection.model, contextWindow, { ...process.env, ...instanceConfigs(cfg, accounts.snapshot)[selection.instanceId]?.environment }),
       cursor: task.resumeCursors[selection.instanceId],
-      model: `${selection.instanceId}/${selection.model}`,
-      plan: taskPlanKey(record),
     };
   },
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
@@ -5780,7 +5777,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     if (summaryWait) console.info(`[summary-wait] ${JSON.stringify(summaryWait)}`);
     summaryWait = undefined;
   };
-  const summaryWaitMs = codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait, rewound });
+  const summaryWaitMs = codexHistory ? 0 : await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), { sendId: latencySendId, grace: graceInputs, onWait: onSummaryWait });
   const activeMessages = usePlannedContext ? messagesBeforeSummary : store.activePath(threadId);
   holdNotes?.(activeMessages);
   // Inline replay carries this turn's notes after the reply marker, so they leave history and claim their room first.
@@ -5819,7 +5816,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       plan: grace ? planBeforeSummary : undefined,
       userName: cfg.profile?.name?.trim() || "User",
       referenceMessages: taskRows(store.messagesFor(threadId)),
-      summarize: summaryBuild.inline(threadId, `${instanceId}/${model}`, inlineSummarizer(summaryInstance(instance, model), waitedMs), recovering || unsettled ? undefined : taskPlanKey(taskRecord)),
+      summarize: inlineSummarizer(summaryInstance(instance, model), waitedMs),
       goals: () => goalsOf(bot.id),
       onSummaryCall: (record) => logSummaryCall({
         botId: bot.id,
@@ -6596,7 +6593,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           if (summarySkipped || replayOverflow) {
             onSummaryWait({ threadId, sendId: latencySendId, mode: "waited", waitedMs: 0, reason: finalGrace && !finalGrace.safe ? finalGrace.reason : replayOverflow ? "headroom" : "session-recycle" });
             const waitedMs = await summaryBuild.settle(threadId, instance, 90_000, () => summarizesOnEstimate(planBeforeSummary), {
-              sendId: latencySendId, grace: finalGraceInputs, onWait: onSummaryWait, rewound,
+              sendId: latencySendId, grace: finalGraceInputs, onWait: onSummaryWait,
             });
             // the context below reads the whole chat, which Map may still be loading off the server thread
             const load = coldLoading(threadId);
