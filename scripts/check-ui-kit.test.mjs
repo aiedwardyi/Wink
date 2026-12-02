@@ -30,6 +30,8 @@ describe("ui kit gate", () => {
     ["press", 'export const A = () => <button className="rounded-md px-2 hover:bg-raised active:scale-95">Save</button>;', tsx],
     ["press", 'export const A = ({ go }) => <div onClick={go} className="rounded-lg px-3 hover:bg-raised">Open</div>;', tsx],
     ["row", 'export const A = ({ go }) => <button onClick={go} className="w-full px-6 text-left hover:bg-raised/40">Post</button>;', tsx],
+    ["link", "export const A = ({ url }) => <a href={url}>Docs</a>;", tsx],
+    ["link", 'export const A = ({ url }) => <a href={url} target="_self">Docs</a>;', tsx],
   ])("rejects a hand-rolled %s: %s", (rule, source, file) => {
     expect(uiKitHits(file, source).map((hit) => hit.rule)).toEqual([rule]);
   });
@@ -54,6 +56,7 @@ describe("ui kit gate", () => {
     ['import { PRIMARY_BUTTON } from "@/lib/button-style"; export const A = () => <button className={cn("rounded-lg px-3 py-2", PRIMARY_BUTTON)}>Save</button>;', tsx],
     ['import { SwitchRow } from "./BotDetailsRows"; export const A = ({ on, flip }) => <SwitchRow label="Alerts" on={on} onToggle={flip} />;', tsx],
     ['import { SegmentedRow } from "./Segmented"; export const A = ({ value, pick }) => <SegmentedRow label="Style" value={value} options={[{ id: "a", label: "A" }, { id: "b", label: "B" }]} onChange={pick} />;', tsx],
+    ['export const A = ({ url }) => <a href={url} target="_blank" rel="noreferrer">Docs</a>;', tsx],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
   });

@@ -610,6 +610,8 @@ function PhoneFile({
     return (
       <a
         href={`https://${remote.host}${src}`}
+        target="_blank"
+        rel="noreferrer"
         data-open-on-pc={remote.name}
         className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent"
       >

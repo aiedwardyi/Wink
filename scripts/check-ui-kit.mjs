@@ -6,7 +6,7 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
 const uiFile = /^src\/.+\.(?:tsx?|css)$/;
-const rules = ["motion", "back", "menu", "button", "switch", "segmented", "press", "row"];
+const rules = ["motion", "back", "menu", "button", "switch", "segmented", "press", "row", "link"];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
 
 const fix = {
@@ -17,6 +17,7 @@ const fix = {
   switch: "use <DetailsSwitch> or <SwitchRow> from src/components/BotDetailsRows.tsx (docs/ui-kit.md#settings-row)",
   segmented: "use <Segmented> or <SegmentedRow> from src/components/Segmented.tsx (docs/ui-kit.md#settings-row)",
   row: "a list row hovers with hover:bg-raised/50 (docs/ui-kit.md#hover-and-press)",
+  link: 'add target="_blank" rel="noreferrer": a link without it replaces the Wink page, in the app window and in a browser tab',
   press: "buttons get the shared press and hover fade from src/motion.css; drop the button's own transition-* (bare transition if it also moves) and active: classes, and make a clickable element a <button> (docs/ui-kit.md#hover-and-press)",
 };
 
@@ -197,6 +198,8 @@ function tsHits(file, text) {
     const tag = nameOf(node.tagName);
     if (/^(?:div|span|li|img|p|td|tr|section|article)$/.test(tag) && attr("onClick") && role !== "separator" && role !== "button" && [...classes].some((name) => /(?:^|:)hover:/.test(name))) hit("press", node, `clickable <${tag}> with a hover`);
     if ((tag === "button" || role === "button") && [...classes].some((name) => !name.startsWith("motion-reduce:") && /^transition-(?:colors|opacity|shadow|transform|none|\[.+\])$/.test(utility(name)))) hit("press", node, "own transition class on a button");
+    const target = literal(attr("target"));
+    if (tag === "a" && attr("href") && !(target && ts.isStringLiteralLike(target) && target.text === "_blank")) hit("link", node, "link that opens in place");
     if (tag !== "button") return;
     const element = ts.isJsxOpeningElement(node) ? node.parent : undefined;
     const label = ["aria-label", "title", "onClick"].map((name) => attr(name)?.getText() ?? "").join(" ");
