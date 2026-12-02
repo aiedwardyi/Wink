@@ -42,9 +42,14 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   const qrRef = useRef<HTMLDivElement>(null);
   const live = useRef(true);
   const knownRef = useRef<Set<string>>(new Set());
+  const pairingRef = useRef<Pairing | null>(null);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  // Mint and cancel run one at a time, so a cancel always names the code on screen.
+  const serial = useCallback((task: () => Promise<void>) => (queue.current = queue.current.then(task)), []);
   const loadDevices = useCallback((): Promise<DevicesBody> => request("/api/phone/devices"), [request]);
 
-  const make = useCallback(async () => {
+  const make = useCallback(() => serial(async () => {
+    if (!live.current) return;
     setBusy(true);
     setError(false);
     try {
@@ -52,14 +57,16 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
       const body: Pairing = await request("/api/phone/pairing", { method: "POST" });
       if (!live.current) return;
       setPaired(null);
+      setCancelFailed(false);
       setNow(Date.now());
+      pairingRef.current = body;
       setPairing(body);
     } catch {
       if (live.current) setError(true);
     } finally {
       if (live.current) setBusy(false);
     }
-  }, [loadDevices, request]);
+  }), [serial, loadDevices, request]);
 
   useEffect(() => {
     live.current = true;
@@ -80,6 +87,7 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
           const added = phones.some((phone) => !knownRef.current.has(phone.id));
           if (added) knownRef.current = new Set(phones.map((phone) => phone.id));
           if (receipt && receipt.id === pairing.id && phones.some((phone) => phone.id === receipt.phone.id)) {
+            pairingRef.current = null;
             setPairing(null);
             trackFeature("phone.pair");
             setPaired(receipt.phone.name);
@@ -101,24 +109,28 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   }, [pairing]);
 
   // A shared code stays redeemable until the PC confirms it closed, so only that closes the dialog.
-  const cancel = async () => {
-    if (pairing) {
-      setCancelling(true);
-      setCancelFailed(false);
-      try {
-        await request("/api/phone/pairing", { method: "DELETE", body: JSON.stringify({ id: pairing.id }) });
-      } catch {
-        if (live.current) {
-          setCancelFailed(true);
-          setCancelling(false);
+  const cancel = () => {
+    setCancelling(true);
+    setCancelFailed(false);
+    return serial(async () => {
+      const current = pairingRef.current;
+      if (current) {
+        try {
+          await request("/api/phone/pairing", { method: "DELETE", body: JSON.stringify({ id: current.id }) });
+        } catch {
+          if (live.current) {
+            setCancelFailed(true);
+            setCancelling(false);
+          }
+          return;
         }
-        return;
       }
-    }
-    // The fold keeps this mounted while it closes; a poll already in flight must not report a pair.
-    live.current = false;
-    setPairing(null);
-    onClose();
+      // The fold keeps this mounted while it closes; a poll already in flight must not report a pair.
+      live.current = false;
+      pairingRef.current = null;
+      setPairing(null);
+      onClose();
+    });
   };
   const left = pairing ? Math.max(0, pairing.expiresAt - now) : 0;
   const page = pairing ? new URL("pair", new URL(pairing.url).origin + "/") : null;

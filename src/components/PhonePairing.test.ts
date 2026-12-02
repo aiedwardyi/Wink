@@ -92,6 +92,67 @@ describe("PhonePairing", () => {
     await act(async () => root.unmount());
   });
 
+  it("cancels a code still being made once it exists, then closes", async () => {
+    let mint!: (body: { id: string; url: string; code: string; expiresAt: number }) => void;
+    const cancel = vi.fn((_init?: RequestInit) => ({ ok: true }));
+    const onClose = vi.fn();
+    serve({
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "POST /api/phone/pairing": () => new Promise((resolve) => { mint = resolve; }),
+      "DELETE /api/phone/pairing": cancel,
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView(vi.fn(), onClose);
+    await act(async () => click(button(host, "Cancel")));
+    expect(cancel).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => mint({ id: "pair-1", url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + 120_000 }));
+    expect(JSON.parse(String(cancel.mock.calls[0]![0]?.body))).toEqual({ id: "pair-1" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+  });
+
+  it("makes no new code behind a cancel the PC then confirms", async () => {
+    let ack!: (body: { ok: boolean }) => void;
+    const mint = vi.fn()
+      .mockReturnValueOnce({ id: "old", url: `https://${HOST}/pair#k=x`, code: "111111", expiresAt: Date.now() - 1_000 })
+      .mockReturnValueOnce({ id: "new", url: `https://${HOST}/pair#k=y`, code: "222222", expiresAt: Date.now() + 120_000 });
+    const onClose = vi.fn();
+    serve({
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "POST /api/phone/pairing": mint,
+      "DELETE /api/phone/pairing": () => new Promise((resolve) => { ack = resolve; }),
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView(vi.fn(), onClose);
+    await act(async () => click(button(host, "Cancel")));
+    await act(async () => click(button(host, "Make a New Code")));
+    expect(host.querySelector("[data-pairing-code]")).toBeNull();
+    await act(async () => ack({ ok: true }));
+    expect(mint).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+  });
+
+  it("clears a failed cancel's error when a new code replaces it", async () => {
+    const mint = vi.fn()
+      .mockReturnValueOnce({ id: "old", url: `https://${HOST}/pair#k=x`, code: "111111", expiresAt: Date.now() - 1_000 })
+      .mockReturnValueOnce({ id: "new", url: `https://${HOST}/pair#k=y`, code: "222222", expiresAt: Date.now() + 120_000 });
+    serve({
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "POST /api/phone/pairing": mint,
+      "DELETE /api/phone/pairing": () => { throw new Error("offline"); },
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView();
+    await act(async () => click(button(host, "Cancel")));
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    await act(async () => click(button(host, "Make a New Code")));
+    expect(host.querySelector("[data-pairing-code]")?.textContent).toBe("222222");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("names the phone that used the code and refreshes the list", async () => {
     vi.useFakeTimers();
     let phones: { id: string; name: string }[] = [{ id: "p1", name: "Pixel" }];

@@ -292,7 +292,7 @@ function streamViaRelay(r: Rig, path: string, headers: Record<string, string>): 
   });
 }
 
-async function mint(w: World): Promise<{ url: string; code: string; token: string }> {
+async function mint(w: World): Promise<{ id: string; url: string; code: string; token: string }> {
   const res = await w.local("/api/phone/pairing", { method: "POST" });
   expect(res.status).toBe(200);
   const body = pairingSchema.parse(JSON.parse(res.body));
