@@ -1,10 +1,10 @@
-// This PC's own bots in rooms it joined. Anyone in the room wakes one by @name
-// or a reply to its line, and a room bot by @name; it works here in one hidden
+// This PC's own bots in rooms it joined. Anyone in the room wakes them by @name
+// or a reply to their line, and a room bot by @name; it works here in one hidden
 // task per room and its answer goes back through the door under its room name.
 import { readFile } from "node:fs/promises";
 
 import { botChain, CHAIN_LINES, handoffTarget, republishWhenLapsed, type ChainLapses } from "../../shared/bot-chain.ts";
-import { roomResponder, typedText } from "../../shared/room-routing.ts";
+import { roomResponders, typedText } from "../../shared/room-routing.ts";
 import { asIs, inert, PromptText } from "../replies.ts";
 import type { Message } from "../store.ts";
 import type { GuestClient } from "./guest-client.ts";
@@ -87,16 +87,17 @@ export class MyRoomBotTurns {
     if (entry.author.kind !== "bot" && senderId(entry) === room?.me.id) this.memberLine(roomId, entry);
   }
 
-  /** The host's or a teammate's line wakes this PC's bot it @'s or replies to, like its owner's. */
+  /** The host's or a teammate's line wakes this PC's bots it @'s or replies to, like its owner's. */
   private memberLine(roomId: string, entry: JoinedEntry): void {
     const room = joinedRoom(roomId);
     const state = room?.state;
     if (room?.status !== "joined" || !state?.teamBots || entry.author.kind === "bot") return;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
-    // resolve against every bot first so each PC picks the same one
-    const hit = roomResponder(typedText(entry.typed ?? entry.text), [...state.bots, ...state.teamBots], [state.host, ...state.people.map((person) => person.name)], quote?.author.kind === "bot" ? quote.author.id : undefined, false);
-    const own = hit && state.teamBots.some((bot) => bot.id === hit.id && bot.owner === room.me.id);
-    this.queue(roomId, own ? myRoomBots(roomId).find((bot) => bot.id === hit.id) : undefined, entry);
+    // resolve against every bot with the host's rule, so each PC wakes its share of the same set
+    const hits = roomResponders(typedText(entry.typed ?? entry.text), [...state.bots, ...state.teamBots], { kind: "mentions" }, quote, undefined, [state.host, ...state.people.map((person) => person.name)]);
+    for (const hit of hits) {
+      if (state.teamBots.some((bot) => bot.id === hit.id && bot.owner === room.me.id)) this.queue(roomId, myRoomBots(roomId).find((bot) => bot.id === hit.id), entry);
+    }
   }
 
   /** A live line from someone else: a member's wakes this PC's bot like its owner's; a bot's wakes the bot it @'s when that bot is this PC's. */

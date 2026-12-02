@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { autoVerdict } from "../auto-approve.ts";
+import { groupResponders } from "../group-responders.ts";
 import { DATA_DIR } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { _resetSteerQueue, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
@@ -148,11 +149,11 @@ describe("a teammate's line in a shared bot group", () => {
     expect((deps.dispatch as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toMatchObject({ id: sent.ask!.id });
   });
 
-  it("wakes the only bot on a plain line, never on a line to a person", () => {
+  it("wakes the only bot on a plain line and on @everyone, never on a line to a person", () => {
     expect(hostedSend(group, said(sora), "what's left?").ask).toMatchObject({ botId: wink });
     addPerson(group.hosted.roomId, "Mina", ["Wink"]);
     expect(hostedSend(group, said(sora), "@Mina lunch?").ask).toBeNull();
-    expect(hostedSend(group, said(sora), "@everyone lunch?").ask).toBeNull();
+    expect(hostedSend(group, said(sora), "@everyone lunch?").ask).toMatchObject({ botId: wink });
   });
 
   it("never wakes the bot on a line to the host", () => {
@@ -223,11 +224,27 @@ describe("a teammate's line in a shared bot group", () => {
     expect(askRiders(lead.id)).toEqual([]);
   });
 
-  it("wakes nobody on a plain line once the group has two bots", () => {
+  it("wakes the same bots as the host's line: Who answers, @everyone and every @bot", () => {
     const pip = store.patchBot(store.createBot().id, { name: "Pip" })!.id;
-    store.patchGroup(group.id, { memberIds: [wink, pip] });
-    expect(hostedSend(store.group(group.id) as HostedGroup, said(sora), "what's left?").ask).toBeNull();
-    expect(hostedSend(store.group(group.id) as HostedGroup, said(sora), "@Pip what's left?").ask).toMatchObject({ botId: pip });
+    const kit = addTeamBot(group.hosted.roomId, sora.id, "Kit", "teal", ["Wink", "Pip"]);
+    const send = (text: string) => {
+      const shared = store.group(group.id) as HostedGroup;
+      const host = groupResponders(shared, text, [store.bot(wink)!, store.bot(pip)!], shared.defaultResponder, undefined, undefined, "Edward").map((bot) => bot.id);
+      const { entry } = hostedSend(shared, said(sora), text);
+      expect(roomAsks(group.hosted.roomId, ["queued"]).filter((ask) => ask.entryId === entry.id).map((ask) => ask.botId)).toEqual(host);
+      return host;
+    };
+    for (const defaultResponder of [{ kind: "everyone" }, { kind: "member", botId: pip }, { kind: "mentions" }] as const) {
+      store.patchGroup(group.id, { memberIds: [wink, pip], defaultResponder });
+      for (const text of ["what's left?", "@everyone what's left?", "@Pip @Wink both of you", "@Kit yours", "@Edward lunch?"]) send(text);
+    }
+    store.patchGroup(group.id, { defaultResponder: { kind: "everyone" } });
+    expect(send("what's left?")).toEqual([wink, pip]);
+    expect(send("@Pip @Wink both of you")).toEqual([pip, wink]);
+    expect(send(`@${kit.name} yours`)).toEqual([]);
+    store.patchGroup(group.id, { defaultResponder: { kind: "member", botId: pip } });
+    expect(send("what's left?")).toEqual([pip]);
+    expect(send("@everyone what's left?")).toEqual([wink, pip]);
   });
 
   it("commits the host's own line with no ask, for the normal group turn to answer", () => {

@@ -1,5 +1,6 @@
 // People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
 import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
+import type { RoomRule } from "../../shared/room-routing";
 
 import { fetchResponse, request, responseBody } from "./api-request";
 import { t, type MessageKey } from "./i18n";
@@ -72,7 +73,7 @@ export interface JoinedView {
   status: "joined" | "removed" | "left";
   link: JoinedLink | null;
   me: JoinedPerson & { host?: true };
-  state: { roomName: string; host: string; hostSeats?: string[]; people: JoinedPerson[]; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
+  state: { roomName: string; host: string; hostSeats?: string[]; people: Array<JoinedPerson & { works?: boolean }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
   unread?: number;
   lastEntry?: JoinedEntry;
   /** False for an older host: no emoji row and no notice pin. */

@@ -85,6 +85,27 @@ it.each([
   expect(host.querySelector("[data-my-bot-turn]")).toBeNull();
 });
 
+it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work which host bots a line wakes, before Send", async (locale) => {
+  applyLocale(locale);
+  const teamBots = [{ id: "tb1", name: "Sora Coder", color: "blue", owner: "p2" }];
+  joined.view!.state = { roomName: "Design team", host: "Edward", people: [{ id: "p1", name: "Mina", works: false }, { id: "p2", name: "Sora" }], bots: [{ id: "b1", name: "Wink", color: "blue" }, { id: "b2", name: "Pip", color: "teal" }], teamBots, answers: { kind: "member", botId: "b2" } };
+  await render("joined");
+  const hint = () => host.querySelector("[data-room-read-only]")?.textContent ?? null;
+  expect(hint()).toBeNull();
+  await type("@Wink fix the login page");
+  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Edward has to turn on "Can make bots work" for more.' : "Wink은(는) 읽고 답하기만 해요. 더 맡기려면 Edward 님이 '봇에게 일 시키기'를 켜야 해요.");
+  await type("what's left?");
+  expect(hint()).toContain("Pip");
+  await type("@Sora lunch?");
+  expect(hint()).toBeNull();
+  await type("@Sora Coder check this");
+  expect(hint()).toBeNull();
+  joined.view!.state!.people[0] = { id: "p1", name: "Mina", works: true };
+  await render("joined");
+  await type("@Wink fix the login page");
+  expect(hint()).toBeNull();
+});
+
 async function drag(type: string, files: File[], types = ["Files"], target: EventTarget = host.querySelector("[data-team-room-transcript]")!) {
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", { value: { types, files } });

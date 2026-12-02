@@ -102,6 +102,7 @@ const stateSchema = z.object({
   notice: z.object({ entryId: id, by: z.string().max(80), at: z.number(), text: z.string().max(20_000).optional() }).optional(),
   roomName: z.string().max(200),
   instructions: z.string().max(20_000),
+  answers: z.discriminatedUnion("kind", [z.object({ kind: z.literal("everyone") }), z.object({ kind: z.literal("mentions") }), z.object({ kind: z.literal("member"), botId: z.string().max(200) })]).optional().catch(undefined),
   host: name,
   me: meSchema,
   hostSeats: z.array(id).optional(),

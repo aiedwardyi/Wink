@@ -78,6 +78,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     : null;
   const me = room?.me.id;
   const composerPeople = room?.state ? roomMentionPeople(room.state.people.filter((person) => person.id !== me), room.state.host) : undefined;
+  // an older host sends neither the switch nor Who answers
+  const readOnly = room?.state && !meHost && room.state.people.find((person) => person.id === me)?.works === false ? { host: room.state.host, rule: room.state.answers ?? { kind: "mentions" as const } } : undefined;
   const joined = phase === "connecting" || phase === "live" || phase === "offline";
   const myTurns = (status === null ? myBots ?? [] : []).map((bot) => {
     const listed = teamBots?.find((candidate) => candidate.id === bot.id);
@@ -162,6 +164,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
               onStop={stoppable ? () => void request(`${base}/stop`, { method: "POST" }).catch(() => {}) : undefined}
               onSend={() => sceneSend.current?.()}
               chain={chain}
+              readOnly={readOnly}
               call={call}
             />
           </>

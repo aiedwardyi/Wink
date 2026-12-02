@@ -6,6 +6,7 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import type { RoomRule } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
 
 export interface JoinedEntry {
@@ -43,6 +44,7 @@ export interface JoinedState {
   notice?: { entryId: string; by: string; at: number; text?: string };
   roomName: string;
   instructions: string;
+  answers?: RoomRule;
   host: string;
   me: { id: string; name: string; host?: true };
   hostSeats?: string[];

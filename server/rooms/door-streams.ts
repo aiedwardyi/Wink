@@ -3,6 +3,7 @@
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import type { RoomRule } from "../../shared/room-routing.ts";
 import type { RoomNotice } from "../store.ts";
 import type { RoomAuthor, RoomEntry, RoomFile } from "./db.ts";
 
@@ -30,6 +31,8 @@ export interface DoorState {
   notice?: RoomNotice;
   roomName: string;
   instructions: string;
+  /** Who answers a plain line; a joined PC shows from it what a line will wake. */
+  answers?: RoomRule;
   host: string;
   me: { id: string; name: string; host?: true };
   hostSeats?: string[];
