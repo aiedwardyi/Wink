@@ -18,6 +18,7 @@ import {
   type EnginePick,
 } from "@/lib/group-wizard";
 import { trackFeature } from "@/lib/usage-stats";
+import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
 
 export interface NewRow {
   key: number;
@@ -81,7 +82,7 @@ export function GroupWizard({
 
   const addBot = async (row: NewRow, pick: EnginePick): Promise<string | null> => {
     const name = row.name.trim();
-    if (!name || row.saving) return null;
+    if (!name || row.saving || name.length > BOT_PROFILE_LIMITS.name) return null;
     patchRow(row.key, { saving: true, error: null });
     try {
       const selection = {
@@ -106,6 +107,7 @@ export function GroupWizard({
   const saving = rows.some((row) => row.saving);
   const createGroup = async () => {
     if (creating || saving) return;
+    if (rows.some((row) => row.name.trim().length > BOT_PROFILE_LIMITS.name)) return;
     const picks = rows.map((row, rowIndex) => (row.name.trim() ? rowPick(row, state.instances, preferKindsAt(addedNew + rowIndex)) : undefined));
     if (picks.includes(null)) {
       setCreateError(t("groupWizard.noEngine"));
@@ -261,6 +263,7 @@ export function NewBotRow({
   const model = pick ? resolveWizardModel(pick.instance, row.model) : null;
   const nameErrorId = `group-wizard-name-error-${row.key}`;
   const typed = row.name.trim();
+  const tooLong = typed.length > BOT_PROFILE_LIMITS.name;
   const repeated = typed !== "" && taken.some((other) => other.trim().toLowerCase() === typed.toLowerCase());
   const submit = () => {
     if (!row.name.trim()) {
@@ -268,7 +271,7 @@ export function NewBotRow({
       nameRef.current?.focus();
       return;
     }
-    if (pick && !row.saving) onAdd(pick);
+    if (pick && !row.saving && !tooLong) onAdd(pick);
   };
 
   return (
@@ -295,6 +298,7 @@ export function NewBotRow({
         className="w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
       />
       {repeated && <p data-name-taken className="mt-1 text-[12px] text-ink-secondary">{t("groupWizard.nameTaken", { name: typed })}</p>}
+      {tooLong && <p data-name-too-long role="alert" className="mt-1 text-[12px] text-danger">{t("groupWizard.nameTooLong", { max: BOT_PROFILE_LIMITS.name })}</p>}
       {nameInvalid && (
         <p id={nameErrorId} role="alert" className="mt-1 text-[12px] text-danger">{t("groupWizard.botNameRequired")}</p>
       )}
