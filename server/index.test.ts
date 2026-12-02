@@ -1496,6 +1496,22 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("tells you when nobody is in the group to answer", async () => {
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    const room = (await api("POST", "/api/groups", { name: "Nobody home", memberIds: [bot.id] })).body.group;
+    try {
+      expect((await api("PATCH", `/api/groups/${room.id}/setup`, { action: "skip" })).status).toBe(200);
+      expect((await api("PATCH", `/api/groups/${room.id}`, { memberIds: [] })).status).toBe(200);
+      expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "anyone here?" })).status).toBe(202);
+      const state = (await api("GET", "/api/bots?messages=20")).body;
+      const messages = state.groups.find((group: { id: string }) => group.id === room.id).messages;
+      expect(messages.at(-1)).toMatchObject({ kind: "activity", tool: { name: "error: No active room members can respond — restore an archived bot or add an active member.", ok: false } });
+    } finally {
+      await api("DELETE", `/api/groups/${room.id}`);
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
   it("explains when archived room members cannot respond", async () => {
     const archived = (await api("POST", "/api/bots")).body.bot;
     const active = (await api("POST", "/api/bots")).body.bot;
@@ -1571,7 +1587,7 @@ describe("harness HTTP API", () => {
       expect(messages.at(-1)).toMatchObject({
         kind: "activity",
         tool: {
-          name: "No active room members can respond — restore an archived bot or add an active member.",
+          name: "error: No active room members can respond — restore an archived bot or add an active member.",
           ok: false,
         },
       });

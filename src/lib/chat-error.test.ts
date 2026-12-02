@@ -24,6 +24,14 @@ describe("chat errors", () => {
     }
   });
 
+  it("says a group with nobody to answer in plain words, in both languages", async () => {
+    const { chatErrorText } = await import("./error-text");
+    const line = "error: No active room members can respond — restore an archived bot or add an active member.";
+    expect(chatErrorText(line, "Wink", en)).toEqual({ text: "No bot in this group can answer. Add one in Details.", raw: undefined });
+    expect(chatErrorText(line, "Wink", ko)?.text).toContain("봇");
+    expect(chatErrorText(line, "Wink", ko)?.text).not.toContain("Details");
+  });
+
   it("localizes a send refused for a signed-out account", async () => {
     const { classifyChatError } = await import("../../shared/chat-error");
     const { chatBannerError } = await import("./error-text");

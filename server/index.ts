@@ -7970,7 +7970,7 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
     const defaultArchived = archived.find((member) => member.id === defaultArchivedId);
     let unavailableMessage: string | undefined;
     if (!addressedArchived && !availableMembers.length) {
-      unavailableMessage = "No active room members can respond — restore an archived bot or add an active member.";
+      unavailableMessage = "error: No active room members can respond — restore an archived bot or add an active member.";
     } else if (!addressedArchived && defaultArchived) {
       unavailableMessage = `${defaultArchived.name} is archived and can't respond — restore it or mention an active room member.`;
     }
