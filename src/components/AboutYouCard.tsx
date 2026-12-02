@@ -130,17 +130,28 @@ export function AboutYouCard() {
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   // only the newest request's list lands: an older answer would undo a newer change
   const listSeq = useRef(0);
+  const gone = useRef(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
-  useEffect(() => {
-    let gone = false;
+  const load = () => {
     const seq = ++listSeq.current;
     const pending = readImportDraft().pending;
     const list = () => api("/api/about-you");
+    setLoadFailed(false);
     void (pending ? pending.then(list, list) : list()).then((body) => {
-      if (!gone && seq === listSeq.current && Array.isArray(body?.sources)) setSources(body.sources);
-    }).catch(() => {});
+      if (gone.current || seq !== listSeq.current) return;
+      if (Array.isArray(body?.sources)) setSources(body.sources);
+      else setLoadFailed(true);
+    }).catch(() => {
+      if (!gone.current && seq === listSeq.current) setLoadFailed(true);
+    });
+  };
+
+  useEffect(() => {
+    gone.current = false;
+    load();
     return () => {
-      gone = true;
+      gone.current = true;
     };
   }, []);
 
@@ -207,7 +218,13 @@ export function AboutYouCard() {
   );
 
   return (
-    <Card subtitle={known ? undefined : t("aboutYou.empty")}>
+    <Card subtitle={known || loadFailed ? undefined : t("aboutYou.empty")}>
+      {loadFailed && !known && (
+        <div role="status" className="mb-3 flex items-center justify-between gap-3 text-[13px] text-ink">
+          <span>{t("aboutYou.loadFailed")}</span>
+          <button onClick={load} className={cn(ROW_BUTTON, "text-ink")}>{t("viewer.retry")}</button>
+        </div>
+      )}
       {note && <div role="status" className={cn("text-[13px]", note.ok ? "mb-5 text-success" : "mb-3 text-ink")}>{note.text}</div>}
       {known ? (
         <>

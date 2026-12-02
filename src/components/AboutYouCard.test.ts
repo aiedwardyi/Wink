@@ -48,6 +48,21 @@ describe("About You card", () => {
   const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label || node.getAttribute("aria-label") === label)!;
   const click = (label: string) => act(async () => button(label).click());
 
+  it("says a failed read failed, and Retry brings the saved memories back", async () => {
+    saved = sources;
+    let down = true;
+    const base = request.getMockImplementation()!;
+    request.mockImplementation(async (path: string, init?: RequestInit) =>
+      down && path === "/api/about-you" && !init?.method ? Response.json({ error: "down" }, { status: 503 }) : base(path, init));
+    await render();
+    expect(host.textContent).toContain("Couldn't load your memories.");
+    expect(host.textContent).not.toContain("Bring what ChatGPT");
+    down = false;
+    await click("Retry");
+    expect(host.textContent).not.toContain("Couldn't load your memories.");
+    expect(host.textContent).toContain("ChatGPT");
+  });
+
   it("copies the prompt, then adds one paste for every bot with no bot to pick", async () => {
     await render();
     expect(host.textContent).toContain("Bring what ChatGPT, Claude, Gemini, Grok or Muse knows about you.");
