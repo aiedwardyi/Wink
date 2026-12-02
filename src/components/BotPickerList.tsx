@@ -40,7 +40,7 @@ export function BotPickerList({
         onChange={(event) => setQuery(event.target.value)}
         placeholder={t("groupWizard.filterBots")}
         aria-label={t("groupWizard.filterBots")}
-        className="mb-1 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
+        className="mb-1 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] max-md:text-[16px] text-ink placeholder:text-ink-secondary focus:outline-none"
       />
     )}
     <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
