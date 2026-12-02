@@ -29,13 +29,22 @@ export function groupResponseHint(group: Pick<Group, "dm" | "defaultResponder">,
 }
 
 /** Complete composer placeholder for a room — never an English fragment glued into another phrase. */
+// A textarea cannot ellipsize its placeholder, and the box stops growing at six lines.
+const HINT_NAME_MAX = 40;
+
+function hintName(name: string): string {
+  const chars = Array.from(name);
+  return chars.length > HINT_NAME_MAX ? `${chars.slice(0, HINT_NAME_MAX - 1).join("")}…` : name;
+}
+
 export function groupComposerHint(group: Pick<Group, "name" | "dm" | "defaultResponder">, members: Array<Pick<Bot, "id" | "name">>, translate: Translate = t): string {
-  if (group.dm) return translate("composer.roomDm", { name: group.name });
+  const name = hintName(group.name);
+  if (group.dm) return translate("composer.roomDm", { name });
   const value = effectiveDefaultResponder(group, members);
-  if (value.kind === "everyone") return translate("composer.roomEveryone", { name: group.name });
-  if (value.kind === "mentions") return translate("composer.roomMentions", { name: group.name });
+  if (value.kind === "everyone") return translate("composer.roomEveryone", { name });
+  if (value.kind === "mentions") return translate("composer.roomMentions", { name });
   const lead = defaultResponderName(group, members) ?? translate("room.lead");
-  return translate("composer.roomLead", { name: group.name, lead });
+  return translate("composer.roomLead", { name, lead });
 }
 
 /** Same routing sendGroup uses: explicit @mentions win, then the replied-to

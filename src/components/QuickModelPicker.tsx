@@ -745,6 +745,7 @@ export function QuickModelPicker({
         ) : (
           <div className="quick-fixed-effort">{t("model.quick.fixedEffort")}</div>
         )}
+        <div data-quick-saves className="quick-fixed-effort">{t("model.quick.saves")}</div>
       </div>
       </div>
     </div>

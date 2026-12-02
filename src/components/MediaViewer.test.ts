@@ -225,6 +225,18 @@ describe("media reader regressions", () => {
     expect(stage().querySelector("img")!.getAttribute("src")).toBe("/api/attachments/last.png");
   });
 
+  it("titles a picture saved under a random id as a picture, and keeps a real name", async () => {
+    const stored = { src: "/api/attachments/02b44399-f228-4eb1-af33-ed1310421b8e.png", name: "02b44399-f228-4eb1-af33-ed1310421b8e.png" };
+    await render(createElement(MediaViewer, { image: stored, onClose: vi.fn() }));
+    expect(document.querySelector("[data-viewer-controls] > div")!.textContent).toBe("Picture.png");
+    expect(document.querySelector("[data-viewer-download]")!.getAttribute("aria-label")).toBe("Download Picture.png");
+    expect(document.querySelector("[data-media-viewer]")!.getAttribute("aria-label")).toBe("Preview Picture.png");
+    await act(async () => { roots.pop()!.unmount(); });
+    document.body.innerHTML = "";
+    await render(createElement(MediaViewer, { image, onClose: vi.fn() }));
+    expect(document.querySelector("[data-viewer-controls] > div")!.textContent).toBe("collage.png");
+  });
+
   it("keeps a small picture at its real size from the 100% button, and double tap still zooms it 2x", async () => {
     await render(createElement(MediaViewer, { image, onClose: vi.fn() }));
     await load(96, 64);

@@ -394,11 +394,6 @@ export function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
-/** "12 lines, 3.4 KB" — what the chip says under the preview. */
-export function pasteSummary(a: { lines: number; size: number }): string {
-  return `${a.lines} lines, ${formatSize(a.size)}`;
-}
-
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -434,11 +429,12 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
   anchored.sort((x, y) => x.at - y.at || x.index - y.index);
   let from = 0;
   const body = anchored.flatMap(({ at, block }) => {
-    const piece = text.slice(from, at).trim();
+    const piece = text.slice(from, at);
     from = at;
     return [piece, block];
   });
-  parts[0] = [...body, text.slice(from).trim()].filter(Boolean).join("\n\n");
+  // a block ends the line before it, but the indent of the line after is the user's own
+  parts[0] = [...body, text.slice(from)].map((piece) => piece.replace(/^\s*\n|\s+$/g, "")).filter(Boolean).join("\n\n").trim();
   return parts.filter(Boolean).join("\n\n");
 }
 

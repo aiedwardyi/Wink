@@ -600,7 +600,7 @@ it("saves a kit page with its kit styles through the desktop dialog, and a plain
   try {
     kitPage({ "x-page-kit": "1" });
     await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
-    await act(async () => button("Save a copy")!.click());
+    await act(async () => button("Save original HTML")!.click());
     expect(saveFile).toHaveBeenCalledTimes(1);
     expect(saveFile.mock.calls[0][0]).toBe("C:\\w\\week.html");
     expect(written(saveFile.mock.calls[0][1])).toBe("<style data-wink-kit></style>");
@@ -608,12 +608,21 @@ it("saves a kit page with its kit styles through the desktop dialog, and a plain
     kitPage({});
     await render({ item: item("C:\\w\\plain.html", "page"), hidden: false });
     const before = vi.mocked(fetch).mock.calls.length;
-    await act(async () => button("Save a copy")!.click());
+    await act(async () => button("Save original HTML")!.click());
     expect(saveFile).toHaveBeenCalledWith("C:\\w\\plain.html");
     expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
+});
+
+it("names the page save for what it copies, and keeps Save a copy for other files", async () => {
+  await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+  expect(button("Save original HTML")).toBeTruthy();
+  expect(button("Save a copy")).toBeFalsy();
+  await render({ item: item("C:\\w\\notes.txt", "text"), hidden: false });
+  expect(button("Save a copy")).toBeTruthy();
+  expect(button("Save original HTML")).toBeFalsy();
 });
 
 it("opens a kit page's styled copy on the desktop, and its themed address in a browser", async () => {
@@ -1451,7 +1460,7 @@ it.each([
   expect(host.querySelector(".timeline-search")).not.toBeNull();
 });
 
-it("shows the native error under the filename when Open, Save a copy, or fallback Open fails", async () => {
+it("shows the native error under the filename when Open, Save original HTML, or fallback Open fails", async () => {
   const openFile = vi.fn(async () => { throw new Error("That file no longer exists"); });
   const saveFile = vi.fn(async () => { throw new Error("That file could not be saved"); });
   window.ogb = { openFile, saveFile } as unknown as typeof window.ogb;
@@ -1461,7 +1470,7 @@ it("shows the native error under the filename when Open, Save a copy, or fallbac
     await until(() => Boolean(host.querySelector('[role="alert"]')));
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file no longer exists");
 
-    await act(async () => button("Save a copy")!.click());
+    await act(async () => button("Save original HTML")!.click());
     await until(() => host.querySelector('[role="alert"]')?.textContent === "That file could not be saved");
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file could not be saved");
 

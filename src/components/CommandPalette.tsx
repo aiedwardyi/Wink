@@ -27,7 +27,8 @@ type PaletteEntry =
   | { kind: "bot"; bot: Bot }
   | { kind: "room"; group: Group }
   | PaletteCommand
-  | { kind: "message"; hit: SearchHit };
+  | { kind: "message"; hit: SearchHit }
+  | { kind: "more" };
 
 export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   const { t } = useI18n();
@@ -39,6 +40,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // null: the message search for this query is still out
   const [messageHits, setMessageHits] = useState<SearchHit[] | null>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [moreHits, setMoreHits] = useState(false);
+  const searchRun = useRef(0);
   const [cursor, setCursor] = useState(0);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -84,6 +87,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // from local state, transcript hits arrive a beat later, and a stale
   // response for an outdated query is dropped.
   useEffect(() => {
+    searchRun.current++;
     if (!open || !q) {
       setMessageHits([]);
       return;
@@ -92,10 +96,15 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     // debounce and request for this query are pending.
     setMessageHits(null);
     setSearchError(null);
+    setMoreHits(false);
     let alive = true;
     const timer = setTimeout(() => {
       api(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
-        .then((result: { hits?: SearchHit[] }) => alive && setMessageHits(result.hits ?? []))
+        .then((result: { hits?: SearchHit[]; more?: boolean }) => {
+          if (!alive) return;
+          setMessageHits(result.hits ?? []);
+          setMoreHits(Boolean(result.more));
+        })
         .catch((error) => alive && setSearchError(error instanceof Error ? error.message : String(error)));
     }, 150);
     return () => {
@@ -117,6 +126,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   const botNumbers = isPhone() ? [] : sidebarBotIds().slice(0, 9);
   const rooms = rankByName(listedGroups(state.groups), q);
   const hits = listedSearchHits(messageHits ?? [], state.groups);
+  const moreRow = Boolean(q && moreHits);
   const activeBot = state.bots.find((bot) => bot.id === state.selectedId);
   const commands: PaletteCommand[] =
     activeBot && "inspector runtime events protocol debug".includes(q)
@@ -135,11 +145,28 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     ...commands,
     // message hits only make sense for a typed query; empty = switcher mode
     ...(q ? hits.map((hit): PaletteEntry => ({ kind: "message", hit })) : []),
+    ...(moreRow ? [{ kind: "more" } as const] : []),
   ];
   // hits arriving or rows filtering away can strand the cursor past the end
   const selected = entries.length ? Math.min(cursor, entries.length - 1) : 0;
 
+  const showMore = () => {
+    const run = searchRun.current;
+    setMoreHits(false);
+    setSearchError(null);
+    api(`/api/search?q=${encodeURIComponent(q)}&limit=100`)
+      .then((result: { hits?: SearchHit[] }) => {
+        if (searchRun.current === run) setMessageHits(result.hits ?? []);
+      })
+      .catch((error) => {
+        if (searchRun.current !== run) return;
+        setSearchError(error instanceof Error ? error.message : String(error));
+        setMoreHits(true);
+      });
+  };
+
   const activate = async (entry: PaletteEntry) => {
+    if (entry.kind === "more") return showMore();
     trackFeature("palette.run", { kind: entry.kind === "command" ? "inspector" : entry.kind });
     switchVia("palette");
     if (entry.kind === "command") {
@@ -172,6 +199,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     } else if (e.key === "Enter") {
       // a Korean syllable's confirm-Enter is not a pick
       if (composerEnterIntent(e, { composing: false, justEnded: false }) === "none") return;
+      // a tabbed-to button presses itself
+      if ((e.target as HTMLElement).closest("button")) return;
       e.preventDefault();
       const entry = entries[selected];
       if (entry) void activate(entry);
@@ -322,6 +351,20 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
             })}
           {q && searchError && <div className="px-3 py-2 text-[12.5px] text-danger">{t("search.error", { error: searchError })}</div>}
         </div>
+        {moreRow && (
+          <button
+            type="button"
+            ref={selected === entries.length - 1 ? selectedRef : undefined}
+            onClick={showMore}
+            onMouseMove={() => setCursor(entries.length - 1)}
+            className={cn(
+              "w-full shrink-0 border-t border-hairline/40 px-5 py-2 text-left text-[12.5px] text-ink-secondary hover:text-ink",
+              selected === entries.length - 1 && "bg-raised text-ink",
+            )}
+          >
+            {t("palette.moreMessages")}
+          </button>
+        )}
       </div>
     </div>
   );

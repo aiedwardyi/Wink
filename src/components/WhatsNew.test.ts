@@ -46,7 +46,9 @@ const themeSeen = (theme: string) => {
 describe("whats new slot", () => {
   afterEach(() => {
     vi.useRealTimers();
-    api.mockClear();
+    localStorage.clear();
+    api.mockReset();
+    api.mockImplementation((...args: unknown[]) => Promise.resolve(String(args[0]).startsWith("/api/catching-up/") ? { catchingUp } : { release: "1.0.248", seen: "1.0.245" }));
     catchingUp = false;
   });
 
@@ -110,6 +112,27 @@ describe("whats new slot", () => {
     act(() => chat.card()!.click());
     expect(api).toHaveBeenCalledWith("/api/whats-new/seen", { method: "POST", body: JSON.stringify({ release: "1.0.246" }) });
     chat.done();
+  });
+
+  it("keeps a missed acknowledgement, so the closed card does not come back after a restart", async () => {
+    vi.useFakeTimers();
+    const seen = (call: unknown[]) => call[0] === "/api/whats-new/seen";
+    api.mockImplementation((...args: unknown[]) => seen(args) ? Promise.reject(new Error("offline")) : Promise.resolve(String(args[0]).startsWith("/api/catching-up/") ? { catchingUp } : { release: "1.0.248", seen: "1.0.245" }));
+    const first = await fresh();
+    first.render("m2");
+    await first.settle();
+    act(() => first.card()!.click());
+    await first.settle(10);
+    first.done();
+
+    api.mockClear();
+    api.mockImplementation((...args: unknown[]) => Promise.resolve(String(args[0]).startsWith("/api/catching-up/") ? { catchingUp } : { release: "1.0.248", seen: "1.0.245" }));
+    const second = await fresh();
+    second.render("m2");
+    await second.settle();
+    expect(second.card()).toBeNull();
+    expect(api).toHaveBeenCalledWith("/api/whats-new/seen", { method: "POST", body: JSON.stringify({ release: "1.0.246" }) });
+    second.done();
   });
 
   it("anchors the card after the message that was last when it showed", async () => {

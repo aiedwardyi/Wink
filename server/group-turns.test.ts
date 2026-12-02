@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { composeMessage, pasteAttachment } from "../src/lib/composer-attachments.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { mentionedBots, roomResponders, Store, type BotRecord, type GroupRecord } from "./store.ts";
@@ -193,6 +194,14 @@ describe("a host's line to a person in a shared group", () => {
   it("keeps the room's rule for a line that tags no one, and a bot tag still wins", async () => {
     expect(await hostedTurn()("lunch?")).toEqual([kai.id, ray.id, zed.id]);
     expect(await hostedTurn()(`@Mina and @${ray.name}, lunch?`)).toEqual([ray.id]);
+  });
+
+  it("keeps the lead for a person named only inside pasted text", async () => {
+    store.patchGroup(group.id, { defaultResponder: { kind: "member", botId: kai.id } });
+    const minutes = Array.from({ length: 13 }, (_, i) => "Note " + i + " from the meeting").join("\n");
+    const text = composeMessage("Summarize the attached minutes.", [pasteAttachment(minutes + "\nFollow up with @Mina.")]);
+    expect(await hostedTurn()(text)).toEqual([kai.id]);
+    expect(await hostedTurn()("@Mina " + text)).toEqual([]);
   });
 });
 

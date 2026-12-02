@@ -36,7 +36,26 @@ function nameFor(userAgent: string, lang: "en" | "ko" = "en", maxTouchPoints = 0
   return phoneName();
 }
 
+const codeProblemBody = /const codeProblem = ([^\n]*);/.exec(source)?.[1];
+
+function problemFor(value: string): string {
+  expect(codeProblemBody, "codeProblem not found in pair.html").toBeTruthy();
+  const copy = { "code-short": "Enter all 6 digits. {n} missing." };
+  return vm.runInNewContext(`(${codeProblemBody})`, { t: (key: keyof typeof copy) => copy[key] })(value);
+}
+
 describe("pair page", () => {
+  it("says how many digits are missing from a short code, and nothing for a full one", () => {
+    expect(problemFor("123")).toBe("Enter all 6 digits. 3 missing.");
+    expect(problemFor("")).toBe("Enter all 6 digits. 6 missing.");
+    expect(problemFor("12345")).toBe("Enter all 6 digits. 1 missing.");
+    expect(problemFor("123456")).toBe("");
+  });
+
+  it("words the short-code hint in both languages", () => {
+    expect(source.match(/"code-short":/g)).toHaveLength(2);
+  });
+
   it('pair page names a Windows desktop "Windows PC"', () => {
     expect(nameFor(WINDOWS)).toBe("Windows PC");
   });

@@ -99,6 +99,13 @@ describe("composeMessage with pastes", () => {
       'Intro:\n\n<pasted-text index="2">\nBBB\n</pasted-text>\n\n<pasted-text index="1">\nAAA\n</pasted-text>\n\nOutro',
     );
   });
+
+  it("keeps the typed indent of the line a paste lands before", () => {
+    const code = "def total():\n    return 42";
+    const comment = Array.from({ length: 12 }, (_, i) => "    # detail " + i).join("\n");
+    const sent = composeMessage(code, [{ ...pasteAttachment(comment), at: code.indexOf("    ") }]);
+    expect(sent).toBe(`def total():\n\n<pasted-text index="1">\n${comment}\n</pasted-text>\n\n    return 42`);
+  });
 });
 
 describe("splitAttachedImages", () => {

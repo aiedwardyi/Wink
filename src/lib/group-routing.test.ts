@@ -88,6 +88,15 @@ describe("group chrome phrases", () => {
     expect(lead).not.toMatch(/Atlas responds/i);
   });
 
+  it.each(["en", "ko"] as const)("clips a very long group name with an ellipsis so the placeholder fits its box in %s", (locale) => {
+    const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate(locale, key, vars);
+    const name = "분기별마케팅성과검토회의준비위원회실무팀".repeat(5);
+    const hint = groupComposerHint({ ...room, name }, members, t);
+    expect(hint).toBe(translate(locale, "composer.roomEveryone", { name: `${Array.from(name).slice(0, 39).join("")}…` }));
+    expect(Array.from(hint).length).toBeLessThan(60);
+    expect(groupComposerHint({ ...room, name: "가".repeat(40) }, members, t)).toBe(translate(locale, "composer.roomEveryone", { name: "가".repeat(40) }));
+  });
+
   it.each(["en", "ko"] as const)("keeps every group mode's placeholder the same in %s", (locale) => {
     const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate(locale, key, vars);
     const modes = [

@@ -15,7 +15,7 @@ vi.mock("@/state/store", async () => {
   return { ...actual, api: store.api };
 });
 
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, translate } from "@/lib/i18n";
 import { ConnectionError } from "@/lib/error-text";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
@@ -1443,6 +1443,25 @@ describe("RemoteTerminalView", () => {
       expect(host.querySelector("pre")?.textContent).toBe("$ make deploy");
       expect(host.querySelector('[role="status"]')?.textContent).toBe("Send may have run. Check the screen before resending.");
       expect(composer(host)!.value).toBe("make deploy");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("warns in Korean and wraps the whole warning when the send may have run", async () => {
+    localStorage.setItem("omb-locale", "ko");
+    store.api.mockImplementation(async (path: string) => {
+      if (path.endsWith("/send")) throw new TypeError("Load failed");
+      return { screenText: "$", sessionId: "s1", generation: 2 };
+    });
+    const { host, root } = await renderView();
+    try {
+      await act(async () => typeLine(host.querySelector<HTMLTextAreaElement>("textarea")!, "make deploy"));
+      await act(async () => click(button(host, "보내기")));
+      const note = host.querySelector('[role="status"]')!;
+      expect(note.textContent).toBe(translate("ko", "terminal.sendMayHaveRun"));
+      expect(note.textContent).not.toContain("Send may have run");
+      expect(note.classList.contains("truncate")).toBe(false);
     } finally {
       await act(async () => root.unmount());
     }

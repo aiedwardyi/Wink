@@ -23,6 +23,12 @@ export function relaySignInSite(): string | null {
   return window.ogb || /\bElectron\//.test(navigator.userAgent) || location.hostname.endsWith(".ts.net") || !pc ? null : `https://${pc[1]}`;
 }
 
+/** The relay's public answer on whether this phone's PC is online; null where there is no relay to ask. */
+export function relayStatusUrl(): string | null {
+  const pc = /^([a-z2-7]{16})\.(.+)$/.exec(location.hostname);
+  return pc && relaySignInSite() ? `https://relay.${pc[2]}/v1/status/${pc[1]}` : null;
+}
+
 export function devicesSetup(status: RemotePhoneLink | null, loginOpened = false) {
   const setup = remotePhoneSetup(status);
   const backend = status?.setup?.backendState;

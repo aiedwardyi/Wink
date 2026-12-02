@@ -28,6 +28,7 @@ import { ModelChart } from "./ModelChart";
 import { PickerStyleButton, PickerStyleStrip } from "./PickerStyleStrip";
 import "./ModelPicker.css";
 import { switchVia, trackScreen } from "@/lib/usage-stats";
+import { switchHeld } from "../../server/pending-model.ts";
 import { SHORTCUTS, shortcutCode, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 const EFFORT_EDGE_CLEARANCE = 130 / 2 + 38; // Half the horizontal step plus chevron clearance.
@@ -376,6 +377,7 @@ export function ModelPickerControl({
   const effortFull = chipEffort ? t("model.effortChip", { level: chipEffortLabel(chipEffort, t) }) : "";
   const effortShort = chipEffort ? chipEffortShortLabel(chipEffort, t) : "";
   const chipName = modelChipText({ instance: active, model: selection.model, effort: selection.effort }, t);
+  const nextReply = switchHeld({ modelSelection: bot.modelSelection, pendingModelSelection: bot.pendingModelSelection ?? undefined });
   const phoneName = chipPhoneName(active?.driverKind, chipName);
   const glowStyle: (CSSProperties & { "--quick-accent": string }) | undefined = maxStillGlow ? { "--quick-accent": modelFamilyAccent(active?.driverKind) } : undefined;
   const stripHostStyle: CSSProperties & { "--picker-accent": string } = { "--picker-accent": modelFamilyAccent(active?.driverKind) };
@@ -416,6 +418,7 @@ export function ModelPickerControl({
           <><span className="max-md:hidden">{effortFull}</span><span className="md:hidden">{effortShort}</span></>
         )}</span>
       )}
+      {nextReply && <span data-model-next className="shrink-0 whitespace-nowrap text-[12px] text-ink-secondary">{t("model.nextReply")}</span>}
       <ChevronDown size={14} className={cn("shrink-0 text-ink-secondary transition-transform", open && "rotate-180", !contained && active && "@max-4xl/chathead:hidden")} />
     </button>
   );

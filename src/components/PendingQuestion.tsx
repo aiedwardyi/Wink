@@ -231,7 +231,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
               <span className={QUOTE_LABEL}>{label}</span>
               <span className={QUOTE_TEXT}>{card.subtitle.trim().split(/\r?\n/, 1)[0]}</span>
             </button>
-            <RowChoices options={card.options} onPick={onPick} />
+            <RowChoices options={card.options} onPick={onPick} onOpen={(keyboard) => fold(false, keyboard)} />
             {controls(false)}
           </div>
         </div>
@@ -376,16 +376,20 @@ function overflowAtRest(card: HTMLElement, pane: HTMLElement): number {
   return pane.scrollHeight - dragged + landing - (Number.isFinite(room) ? room : pane.clientHeight);
 }
 
-/** The row's choices on one line, all or none: when any has no room, none show and the question takes the line. */
-function RowChoices({ options, onPick }: { options: string[]; onPick: (choice: string) => void }) {
+/** The row's choices on one line, all or none: when any has no room, a count button stands in and the question takes the line. */
+function RowChoices({ options, onPick, onOpen }: { options: string[]; onPick: (choice: string) => void; onOpen: (keyboard: boolean) => void }) {
+  const { t } = useI18n();
   const list = useRef<HTMLSpanElement>(null);
+  const count = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const chips = list.current;
     const row = chips?.parentElement;
     if (!chips || !row) return;
     const fit = () => {
       chips.hidden = false;
+      if (count.current) count.current.hidden = true;
       chips.hidden = chips.scrollWidth > chips.clientWidth;
+      if (count.current) count.current.hidden = !chips.hidden;
     };
     fit();
     if (typeof ResizeObserver === "undefined") return;
@@ -395,6 +399,7 @@ function RowChoices({ options, onPick }: { options: string[]; onPick: (choice: s
   }, [options]);
   if (!options.length) return null;
   return (
+    <>
     <span ref={list} data-row-choices="" className="flex min-w-0 items-center gap-1 overflow-hidden">
       {options.map((choice) => (
         <button key={choice} type="button" data-row-choice="" onClick={() => onPick(choice)} className={ROW_CHIP}>
@@ -402,6 +407,10 @@ function RowChoices({ options, onPick }: { options: string[]; onPick: (choice: s
         </button>
       ))}
     </span>
+    <button ref={count} type="button" hidden data-row-count="" onClick={(event) => onOpen(byKeyboard(event))} className={cn(ROW_CHIP, "shrink-0")}>
+      {options.length === 1 ? t("ask.choiceOne") : t("ask.choiceCount", { count: options.length })}
+    </button>
+    </>
   );
 }
 
