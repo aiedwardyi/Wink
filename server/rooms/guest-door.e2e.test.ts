@@ -1062,6 +1062,18 @@ describe("bots in two homes hand work to each other", () => {
     expect(prompts[1]).not.toContain('"JJ" off');
   });
 
+  it("gives JJ's bot the group's instructions, with an @ in them left inert", async () => {
+    const prompts: string[] = [];
+    const { roomId, group, log } = await homes(() => "", (prompt) => (prompts.push(prompt), "On it."));
+    const brief = "Include a cedar-7814 footer in each reply. Ask @Rando first.";
+    store.patchGroup(group.id, { bulletin: `  ${brief}\n` });
+    store.emit({ type: "group", groupId: group.id });
+    await until(() => joinedRoom(roomId)?.state?.instructions.trim() === brief);
+    hostSays(group, "@스타줌 check delivery");
+    await until(() => log().length === 2);
+    expect(prompts[0]).toContain("Room bulletin (shared instructions for everyone):\nInclude a cedar-7814 footer in each reply. Ask @\u200BRando first.\n");
+  });
+
   it("asks back and forth with no person in between, and a line with no bot tag ends it", async () => {
     const randos = ["@스타줌 7:30 at Mapo works, booking it."];
     const starzooms = ["@Rando JJ is free Sat after 7. 7:30 at Mapo?", "Done: Sat 7:30 at Mapo. @Edward @JJ"];
