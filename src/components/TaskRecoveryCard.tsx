@@ -7,6 +7,7 @@ import { useChatPreview } from "@/lib/chat-preview";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { useStore, type Bot, type Message, type TaskResumePacket } from "@/state/store";
 import { readContextCompaction } from "../../shared/context-compaction";
+import { firstTaskLine } from "../../shared/task-resume";
 import { DockCard } from "./DockCard";
 
 function savedAge(
@@ -40,12 +41,14 @@ export function TaskRecoveryStrip({
   const { t } = useI18n();
   const completed = isCompletedTaskRecord(packet);
   const stopped = packet.flushReason === "stop";
+  // a stopped plain question has no work of its own: its goal, step and next line are all the question
+  const asked = stopped && !packet.completed.length && !packet.artifacts.length && !packet.blockers.length && packet.plan.length <= 1 && packet.nextAction.trim() === firstTaskLine(packet.goal);
   const mayLag = !completed && turns > packet.turnsAtWrite;
   return (
     <div className="pointer-events-auto px-5 pb-2">
       <div
         role="status"
-        aria-label={completed ? t("chat.conversationSaved") : stopped ? t("chat.taskPaused") : t("chat.readyToContinue")}
+        aria-label={completed ? t("chat.conversationSaved") : stopped ? t(asked ? "chat.replyStopped" : "chat.taskPaused") : t("chat.readyToContinue")}
         className="flex items-start gap-3 rounded-xl border border-hairline/30 bg-panel/70 px-3 py-2"
       >
         <div className="min-w-0 flex-1">
@@ -55,7 +58,7 @@ export function TaskRecoveryStrip({
             </span>
             <span className="shrink-0">{savedAge(packet.updatedAt, t, packet.updatedBy === "bot")}</span>
           </div>
-          {!completed && (
+          {!completed && !asked && (
             <p className="mt-0.5 whitespace-normal break-words text-[13px] leading-snug text-ink">
               <span className="text-ink-secondary">{t("chat.next")} </span>
               {packet.nextAction}
