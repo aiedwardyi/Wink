@@ -4,6 +4,7 @@ import type { MapDiff, MapDiffLine, MapFile } from "../../shared/map-pane";
 import { mapFlowStages, type MapFlow } from "../../shared/map-flow";
 import { request } from "@/lib/api-request";
 import { useI18n } from "@/lib/i18n";
+import { useBackLayer } from "@/lib/use-back-layer";
 import { useLineTokens, useMapTokens, type MapTokens } from "@/lib/map-highlight";
 
 const DIFFS_MAX = 300;
@@ -157,6 +158,10 @@ export function usePop() {
     if (over > 0) box.style.left = `${at.left - over}px`;
     box.querySelector<HTMLElement>("button")?.focus();
   }, [at]);
+  useBackLayer(Boolean(at), () => {
+    setAt(null);
+    opener.current?.focus();
+  });
   useEffect(() => {
     if (!at) return;
     const away = (event: globalThis.PointerEvent) => {

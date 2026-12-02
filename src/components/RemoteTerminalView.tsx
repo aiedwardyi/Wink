@@ -48,7 +48,7 @@ const SPIN_MS = 500;
 const REFRESH_TIMEOUT_MS = 5_000;
 // Chromium holds a GET behind an identical one still waiting on headers (its cache lock), so a hung read would stall every later poll.
 const READ: RequestInit = { cache: "no-store" };
-const SEND_MAY_HAVE_RUN = "Send may have run. Check the screen before resending.";
+const SEND_MAY_HAVE_RUN = Symbol("send may have run");
 
 type TerminalKey = "up" | "down" | "enter" | "esc" | "clear";
 // Menus and yes/no prompts need keys a phone keyboard does not have.
@@ -119,7 +119,7 @@ export function RemoteTerminalView({
   // The pane last typed in, MAIN_TAB for Main since a restart gives it a new id; a closed pane must not hand its line to whichever pane takes the screen.
   const [draftPane, setDraftPane] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | typeof SEND_MAY_HAVE_RUN | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [starting, setStarting] = useState(false);
   const requestRef = useRef(0);
@@ -557,7 +557,7 @@ export function RemoteTerminalView({
               <CornerDownLeft size={18} />
             </button>
           </div>
-          {sendError && <p role="status" className="truncate px-4 pt-1.5 text-[12px] text-ink-secondary">{sendError === SEND_MAY_HAVE_RUN ? sendError : `${t("terminal.sendFailed")}: ${sendError}`}</p>}
+          {sendError && <p role="status" className="break-words px-4 pt-1.5 text-[12px] text-ink-secondary">{sendError === SEND_MAY_HAVE_RUN ? t("terminal.sendMayHaveRun") : `${t("terminal.sendFailed")}: ${sendError}`}</p>}
         </form>
       )}
     </main>

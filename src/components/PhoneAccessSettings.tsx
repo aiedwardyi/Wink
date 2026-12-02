@@ -390,6 +390,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
 
   const tag = localeTag(locale);
   const day = (ms: number) => new Date(ms).toLocaleDateString(tag, { month: "short", day: "numeric" });
+  const moment = (ms: number) => new Date(ms).toLocaleString(tag, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const retryIn = status?.nextRetryAt ? Math.max(1, Math.ceil((status.nextRetryAt - now) / 1000)) : null;
   const state = status?.state ?? "off";
   const stateText =
@@ -474,18 +475,22 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
 
       {enabled ? (
         <DevicesSection title={t("settings.devices.signedInHere")} data-signed-in="">
-          {!phones ? <PendingRow sub /> : phones.length ? phones.map((phone) => (
-            <DeviceRow
-              key={phone.id}
-              name={phone.name}
-              sub={t("settings.phoneAccess.phoneMeta", { paired: day(phone.createdAt), seen: day(phone.lastSeenAt) })}
-              control={
-                <button type="button" disabled={busy} onClick={() => void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: phone.name })} className={ROW_BUTTON}>
-                  {t("settings.phoneAccess.remove")}
-                </button>
-              }
-            />
-          )) : <DeviceRow name={t("settings.devices.noneSignedIn")} />}
+          {!phones ? <PendingRow sub /> : phones.length ? phones.map((phone) => {
+            const twin = phones.some((other) => other.id !== phone.id && other.name === phone.name);
+            const when = twin ? moment : day;
+            return (
+              <DeviceRow
+                key={phone.id}
+                name={phone.name}
+                sub={t("settings.phoneAccess.phoneMeta", { paired: when(phone.createdAt), seen: when(phone.lastSeenAt) })}
+                control={
+                  <button type="button" disabled={busy} onClick={() => void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: twin ? `${phone.name} (${moment(phone.createdAt)})` : phone.name })} className={ROW_BUTTON}>
+                    {t("settings.phoneAccess.remove")}
+                  </button>
+                }
+              />
+            );
+          }) : <DeviceRow name={t("settings.devices.noneSignedIn")} />}
         </DevicesSection>
       ) : null}
 
