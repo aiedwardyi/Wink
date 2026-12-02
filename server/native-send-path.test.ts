@@ -398,7 +398,7 @@ describe("native send path", () => {
 
 // A native Claude 1M chat whose fat session recycles every send, 36.6 s summary calls (home median).
 // `plans`: the bot's own goal and plan writes by turn. `last`: what changes just before the last send.
-async function recordedWalk({ ahead, paceMs, turns = 62, plans = { 1: "NORTH-DOCK" }, last }: { ahead: boolean; paceMs: number; turns?: number; plans?: Record<number, string>; last?: "model" | "branch" }) {
+async function recordedWalk({ ahead, paceMs, turns = 62, plans = { 1: "NORTH-DOCK" }, last, seeded, editAt }: { ahead: boolean; paceMs: number; turns?: number; plans?: Record<number, string>; last?: "model" | "branch" | "roundtrip"; seeded?: boolean; editAt?: number }) {
   aheadOff.on = !ahead;
   const rows: Message[] = [];
   const appended: Message[] = [];
@@ -491,7 +491,16 @@ async function recordedWalk({ ahead, paceMs, turns = 62, plans = { 1: "NORTH-DOC
       ]).flat());
       bot.rewound = true;
     }
-    const text = `request ${index}: keep the harbor log line ${index} as written`;
+    if (index === turns && last === "roundtrip") bot.rewound = true;
+    if (index === editAt) {
+      const fork = rows.findIndex((row) => row.text === "logged line 49") + 1;
+      rows.splice(fork, rows.length - fork, ...Array.from({ length: index - 50 }, (_, at) => [
+        message(`edit-${at + 50}-u`, `request ${at + 50}: keep the harbor log line ${at + 50} as edited`, { at: Date.now() }),
+        message(`edit-${at + 50}-b`, `logged line ${at + 50} as edited`, { role: "bot", at: Date.now() }),
+      ]).flat());
+      bot.rewound = true;
+    }
+    const text = seeded ? `ship the harbor log via ${index === turns ? "SOUTH-DOCK" : "NORTH-DOCK"}` : `request ${index}: keep the harbor log line ${index} as written`;
     busy = true;
     const startedAt = Date.now();
     const userMessage = store.appendMessage(THREAD, { role: "user", kind: "text", text });
@@ -510,6 +519,7 @@ async function recordedWalk({ ahead, paceMs, turns = 62, plans = { 1: "NORTH-DOC
     await vi.advanceTimersByTimeAsync(0);
     while (!done) await vi.advanceTimersByTimeAsync(250);
     const { summaryWaitMs } = await sending;
+    if (index === editAt) bot.rewound = false;
     sends.push({ sendMs: Date.now() - startedAt, summaryWaitMs, compactionId: compaction.applicableCompaction(rows)?.messageId ?? null });
     await vi.advanceTimersByTimeAsync(8_000);
     const reply = store.appendMessage(THREAD, { role: "bot", kind: "text", text: `logged line ${index}` });
@@ -545,22 +555,17 @@ async function bothWalks(options: Omit<Parameters<typeof recordedWalk>[0], "ahea
 }
 
 describe("early summary on the native send path", () => {
-  it.each([
-    ["waits on base's build", 5_000],
-    ["summarizes inline", 1_000],
-  ])("a 62-turn native Claude chat whose trigger send %s sends without waiting and keeps base's memory", async (_name, paceMs) => {
-    vi.setSystemTime(new Date("2026-12-02T09:00:00Z"));
-    const base = await recordedWalk({ ahead: false, paceMs });
-    vi.setSystemTime(new Date("2026-12-02T09:00:00Z"));
-    const early = await recordedWalk({ ahead: true, paceMs });
+  it("a 62-turn native Claude chat whose trigger send summarizes inline sends without waiting and keeps base's memory", async () => {
+    const { base, early } = await bothWalks({ paceMs: 1_000 });
 
     const trigger = base.sends.findIndex((sent) => sent.compactionId);
     expect(trigger).toBe(61);
     expect(base.sends[trigger]!.sendMs).toBeGreaterThan(30_000);
     expect(early.sends[trigger]).toMatchObject({ summaryWaitMs: 0, sendMs: 0 });
     expect(early.sends.map((sent) => sent.sendMs)).toEqual(early.sends.map(() => 0));
-    expect(early.used).toEqual([{ threadId: THREAD, at: paceMs === 5_000 ? "build" : "inline", turnsOld: 12 }]);
+    expect(early.used).toEqual([{ threadId: THREAD, at: "inline", turnsOld: 12 }]);
     expect(early.unused).toEqual([]);
+    expect(early.prompts).toHaveLength(base.prompts.length);
 
     expect(early.memory).toEqual(base.memory);
     expect(early.firstSendPerRow).toEqual(base.firstSendPerRow);
@@ -572,36 +577,41 @@ describe("early summary on the native send path", () => {
     expect(withoutRecord(early.prompts[0]!)).toBe(withoutRecord(base.prompts[0]!));
   });
 
-  it.each([
-    ["waits on base's build", 5_000],
-    ["summarizes inline", 1_000],
-  ])("a plan change after the early build saves base's new plan when the trigger send %s", async (_name, paceMs) => {
-    const { base, early } = await bothWalks({ paceMs, plans: { 1: "NORTH-DOCK", 54: "SOUTH-DOCK" } });
+  it("a trigger send that waits on base's build waits as base does and saves base's own row", async () => {
+    const { base, early } = await bothWalks({ paceMs: 5_000 });
+    expect(base.sends[61]!.sendMs).toBeGreaterThan(30_000);
+    expect(early.used).toEqual([]);
+    expect(early.unused).toEqual(["row-landed"]);
+    expect(early.prompts).toHaveLength(base.prompts.length + 1);
     expect(early.summaries).toEqual(base.summaries);
+    expect(early.memory).toEqual(base.memory);
+    expect(early.sends).toEqual(base.sends);
+  });
+
+  const changes = [
+    ["a plan change at turn 54", { plans: { 1: "NORTH-DOCK", 54: "SOUTH-DOCK" } }, "record-differs"],
+    ["a model switch on the trigger send", { last: "model" }, "model-differs"],
+    ["a switch to a branch that shares the early build's leaf", { last: "branch" }, "rewound"],
+    ["a seeded plan that changes on the trigger send", { plans: {}, seeded: true }, "record-differs"],
+    ["a version switch away and back", { last: "roundtrip" }, "rewound"],
+    ["a tail edit at send 52", { editAt: 52 }, "rewound"],
+  ] as const;
+  it.each(changes.flatMap(([name, change, reason]) => [
+    [name, "waits on base's build", { ...change, paceMs: 5_000 }, reason === "rewound" ? reason : "row-landed"],
+    [name, "summarizes inline", { ...change, paceMs: 1_000 }, reason],
+  ] as const))("after %s, a trigger send that %s saves base's row with one early build", async (_name, _path, options, reason) => {
+    const { base, early } = await bothWalks(options);
+    expect(early.unused).toEqual([reason]);
+    expect(early.used).toEqual([]);
+    expect(early.prompts).toHaveLength(base.prompts.length + 1);
+    expect(early.summaries).toEqual(base.summaries);
+    expect(early.memory).toEqual(base.memory);
+    expect(early.sends).toEqual(base.sends);
+  });
+
+  it("the trigger's row keeps a plan written after the early build", async () => {
+    const { early } = await bothWalks({ paceMs: 1_000, plans: { 1: "NORTH-DOCK", 54: "SOUTH-DOCK" } });
     expect(early.summaries[0]).toContain("active: SOUTH-DOCK");
     expect(early.summaries[0]).not.toContain("NORTH-DOCK");
-    expect(early.unused).toEqual(["record-differs"]);
-    expect(early.used).toEqual([]);
-    expect(early.memory).toEqual(base.memory);
-    expect(early.sends).toEqual(base.sends);
-  });
-
-  it("a model switch on the send that waits on base's build saves base's row", async () => {
-    const { base, early } = await bothWalks({ paceMs: 5_000, last: "model" });
-    expect(early.summaries).toEqual(base.summaries);
-    expect(early.unused).toEqual(["model-differs"]);
-    expect(early.used).toEqual([]);
-    expect(early.memory).toEqual(base.memory);
-    expect(early.sends).toEqual(base.sends);
-  });
-
-  it("a switch to a branch that shares the early build's leaf saves base's row", async () => {
-    const { base, early } = await bothWalks({ paceMs: 1_000, last: "branch" });
-    expect(early.summaries).toHaveLength(1);
-    expect(early.summaries).toEqual(base.summaries);
-    expect(early.unused).toEqual(["leaf-moved"]);
-    expect(early.used).toEqual([]);
-    expect(early.memory).toEqual(base.memory);
-    expect(early.sends).toEqual(base.sends);
   });
 });

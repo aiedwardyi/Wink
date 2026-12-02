@@ -65,7 +65,7 @@ export interface SummaryBuild {
     instance: Pick<ProviderInstance, "generateText" | "textTimeoutMs">,
     capMs: number,
     summarizes: () => boolean,
-    options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void; model?: string },
+    options?: { sendId?: string; grace?: Parameters<typeof planSummaryGrace>[0]; onWait?: (wait: SummaryWait) => void; rewound?: boolean },
   ): Promise<number>;
   /** The send's own summarizer: an early text for this request answers it. */
   inline: SummaryAhead["inline"];
@@ -90,9 +90,7 @@ interface Built {
 /** What a build sends, read when its turn settled: a wait changes when the call runs, never the summary. */
 interface Ready {
   instance: BuildInstance;
-  model: string;
   taskRecordText: string;
-  taskPlan: string;
   plan: CompactionNeeded;
   nativeLast?: number;
 }
@@ -248,7 +246,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       userName: deps.userName(),
       referenceMessages: deps.store.messagesFor(threadId),
     });
-    return plan.needed ? { instance: inputs.instance, model: inputs.model, taskRecordText: inputs.taskRecordText, taskPlan: inputs.plan, plan, nativeLast: nativePrompt?.last } : null;
+    return plan.needed ? { instance: inputs.instance, taskRecordText: inputs.taskRecordText, plan, nativeLast: nativePrompt?.last } : null;
   };
 
   const run = async (job: BuildJob, controller: AbortController) => {
@@ -286,8 +284,8 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       taskRecordText: ready.taskRecordText,
       goals: () => goalsOf(botId),
       signal: controller.signal,
-      summarize: ahead.summarizer(threadId, ready.model, ready.taskPlan, controller.signal, (prompt, signal) =>
-        abortable(instance.generateText!(prompt, { timeoutMs: BUILD_CALL_TIMEOUT_MS, signal }), signal)),
+      summarize: (prompt) =>
+        abortable(instance.generateText!(prompt, { timeoutMs: BUILD_CALL_TIMEOUT_MS, signal: controller.signal }), controller.signal),
       onSummaryCall: (record) => logSummaryCall(context, record),
     }).finally(() => clearTimeout(timer));
     if (disposed) return;
@@ -345,7 +343,7 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
     nativeCycleBuilt,
     markNativeBuilt: (threadId, last) => { nativeBuiltAt.set(threadId, last); },
     async settle(threadId, instance, capMs, summarizes, options) {
-      ahead.sent(threadId);
+      ahead.sent(threadId, options?.rewound === true);
       const queued = queue.findIndex((item) => item.threadId === threadId);
       const current = active?.threadId === threadId ? active : null;
       if (!current && queued < 0 && !held.has(threadId)) return 0;
@@ -372,10 +370,8 @@ export function createSummaryBuild(deps: SummaryBuildDeps): SummaryBuild {
       }
       let waited = 0;
       if (current) {
-        ahead.answer(threadId, options?.model);
         const cap = setTimeout(() => current.controller.abort(), capMs);
         await current.done.finally(() => clearTimeout(cap));
-        ahead.waited(threadId);
         waited = Date.now() - started;
       }
       const built = held.get(threadId);

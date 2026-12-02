@@ -118,7 +118,7 @@ function world(engine: Engine, buildMs: number, inlineMs: number) {
     const inflight = build.inflight(threadId);
     const summarySkipped = sessionResumes && (inflight || fitsOnNativePrompt(plan));
     const waits: Array<{ reason?: string; mode?: string }> = [];
-    const settleWaitMs = await build.settle(threadId, sendInstance, 90_000, () => summarizesOnEstimate(plan), { grace: graceInputs as never, onWait: (wait) => waits.push(wait), model: instanceId });
+    const settleWaitMs = await build.settle(threadId, sendInstance, 90_000, () => summarizesOnEstimate(plan), { grace: graceInputs as never, onWait: (wait) => waits.push(wait), rewound: false });
     const active = summarySkipped ? messagesBefore : store.activePath(threadId);
     const inlineBefore = calls.inline;
     const prepared = await prepareModelContext({
@@ -229,31 +229,33 @@ describe("summary ahead", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-  it("a heavy chat at 5 s pace sends without waiting and keeps base's rows", async () => {
+  it("a heavy chat at 5 s pace waits on base's build only at its triggers and keeps base's rows", async () => {
     const w = world(CLAUDE_200K, 27_000, 27_000);
     const sends = await walk(w, 100, 300, 2_700, 5_000);
-    expect(waited(sends)).toBe(0);
+    expect(sends.flatMap((sent, at) => sent.sendWaitMs ? [at + 1] : [])).toEqual([33, 54, 75, 96]);
+    expect(w.used).toEqual([]);
     expect(recycleAt(sends)).toEqual([33, 54, 75, 96]);
     expect(firstSendPerRow(sends)).toEqual({ r20: 33, r41: 54, r62: 75, r83: 96 });
     expect(lost(sends)).toEqual([]);
-    expect(w.unused).toEqual([]);
+    expect(w.unused).toEqual(["row-landed", "row-landed", "row-landed", "row-landed"]);
   });
 
-  it("a light chat at 3 s pace with 81 s builds sends without waiting and keeps base's rows", async () => {
+  it("a light chat at 3 s pace with 81 s builds waits on base's build only at its triggers and keeps base's rows", async () => {
     const w = world(GROK_500K, 81_000, 27_000);
     const sends = await walk(w, 110, 50, 300, 3_000);
-    expect(waited(sends)).toBe(0);
+    expect(sends.flatMap((sent, at) => sent.sendWaitMs ? [at + 1] : [])).toEqual([61, 98]);
+    expect(w.used).toEqual([]);
     expect(recycleAt(sends)).toEqual([61, 98]);
     expect(firstSendPerRow(sends)).toEqual({ r36: 61, r73: 98 });
     expect(lost(sends)).toEqual([]);
   });
 
-  it.each<[string, (w: World) => void, string[], number[], number[]]>([
-    ["a task record rewritten every turn", () => {}, [], [], [61]],
-    ["an edited covered message", (w) => { w.threads.get("t")![4] = { ...w.threads.get("t")![4]!, text: mark("s2") + " request, edited" }; }, ["request-differs"], [78_000], [61]],
-    ["another model with the same window", (w) => { w.state.engine = { ...GROK_500K, instanceId: "grok-fast" }; }, ["model-differs"], [78_000], [55, 61]],
-    ["a new plan in the task record", (w) => { w.state.plan = "ship"; }, ["record-differs"], [78_000], [61]],
-  ])("with %s the early text is used only for base's own request", async (_name, change, unused, waits, recycles) => {
+  it.each<[string, (w: World) => void, number[]]>([
+    ["a task record rewritten every turn", () => {}, [61]],
+    ["an edited covered message", (w) => { w.threads.get("t")![4] = { ...w.threads.get("t")![4]!, text: mark("s2") + " request, edited" }; }, [61]],
+    ["another model with the same window", (w) => { w.state.engine = { ...GROK_500K, instanceId: "grok-fast" }; }, [55, 61]],
+    ["a new plan in the task record", (w) => { w.state.plan = "ship"; }, [61]],
+  ])("with %s a send that waits on base's build gets base's own text", async (_name, change, recycles) => {
     const w = world(GROK_500K, 81_000, 27_000);
     w.threads.set("t", turn("a0", 50, 300));
     w.settle("t");
@@ -265,14 +267,14 @@ describe("summary ahead", () => {
       await w.wait(8_000);
       w.reply("t", "r" + index, 300);
     }
-    expect(w.unused).toEqual(unused);
-    expect(w.used).toEqual(unused.length ? [] : [{ threadId: "t", at: "build", turnsOld: 12 }]);
-    expect(sends.map((sent) => sent.sendWaitMs).filter(Boolean)).toEqual(waits);
+    expect(w.unused).toEqual(["row-landed"]);
+    expect(w.used).toEqual([]);
+    expect(sends.map((sent) => sent.sendWaitMs).filter(Boolean)).toEqual([78_000]);
     expect(recycleAt(sends)).toEqual(recycles);
     expect(firstSendPerRow(sends)).toEqual({ r36: 61 });
   });
 
-  it("drops an early text whose chat was rewound, then builds for the new branch", async () => {
+  it("drops an early text whose chat was rewound and builds no other before base's row", async () => {
     const w = world(GROK_500K, 81_000, 27_000);
     const sends = await walk(w, 52, 50, 300, 3_000);
     w.threads.set("t", w.threads.get("t")!.slice(0, 40));
@@ -284,11 +286,13 @@ describe("summary ahead", () => {
       w.reply("t", "m" + index, 300);
     }
     expect(w.unused).toEqual(["leaf-moved"]);
-    expect(waited(sends)).toBe(0);
+    expect(w.used).toEqual([]);
+    expect(w.calls.build, "one early build and base's").toBe(2);
+    expect(waited(sends)).toBe(1);
     expect(lost(sends)).toEqual([]);
   });
 
-  it.each([45, 38])("drops an early text whose chat was rewound to turn %i, after its cut, then uses the new branch's own", async (turns) => {
+  it.each([45, 38])("drops an early text whose chat was rewound to turn %i, after its cut, and builds no other before base's row", async (turns) => {
     const w = world(GROK_500K, 81_000, 27_000);
     const sends = await walk(w, 52, 50, 300, 3_000);
     w.threads.set("t", w.threads.get("t")!.slice(0, turns * 2));
@@ -300,9 +304,10 @@ describe("summary ahead", () => {
       w.reply("t", "m" + index, 300);
     }
     expect(w.unused).toEqual(["leaf-moved"]);
-    expect(w.used).toEqual([{ threadId: "t", at: "build", turnsOld: 12 }]);
+    expect(w.used).toEqual([]);
+    expect(w.calls.build, "one early build and base's").toBe(2);
     expect(w.prompts.slice(1).every((prompt) => prompt.includes("Instruction: n")), "every summary after the rewind reads the new branch's record").toBe(true);
-    expect(waited(sends)).toBe(0);
+    expect(waited(sends)).toBe(1);
     expect(lost(sends)).toEqual([]);
     expect(recycleAt(sends)).toEqual([114 - turns]);
     expect(firstSendPerRow(sends)).toEqual({ r36: 114 - turns });
@@ -319,10 +324,10 @@ describe("summary ahead", () => {
     expect(sent).toMatchObject({ compactedThisTurn: true, inlineCalls: 1, row: "r36" });
   });
 
-  it("an early build still running when the send waits is dropped, and the send waits on base's build only", async () => {
+  it("an early build still running when the send waits is dropped once base's row lands", async () => {
     const w = world(GROK_500K, 200_000, 27_000);
     const sends = await walk(w, 62, 50, 300, 3_000);
-    expect(w.unused).toEqual(["still-running"]);
+    expect(w.unused).toEqual(["row-landed"]);
     expect(recycleAt(sends)).toEqual([61]);
     expect(w.calls.aborted).toBeGreaterThan(0);
   });

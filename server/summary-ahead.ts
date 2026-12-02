@@ -8,8 +8,6 @@ import { goalsOf } from "./workspace.ts";
 const FAST_SEND_MS = 90_000;
 const AHEAD_CALL_TIMEOUT_MS = 240_000;
 
-type Call = (prompt: string, signal: AbortSignal) => Promise<string>;
-
 interface Early {
   previousId: string | null;
   leafId: string;
@@ -22,29 +20,14 @@ interface Early {
   turnsOld: number;
   /** each summary request, less its task record, and its model text, set once the early build is ready */
   texts?: Map<string, string>;
-  answering?: boolean;
   used?: boolean;
 }
 
-interface Pending {
-  key: string;
-  model: string;
-  plan: string;
-  resolve: (text: string) => void;
-  controller: AbortController;
-}
-
 export interface SummaryAhead {
-  /** A send started on this thread. */
-  sent(threadId: string): void;
+  /** A send started on this thread: one that follows an edit or a version switch drops the early text. */
+  sent(threadId: string, rewound: boolean): void;
   /** A turn settled: in a fast chat under its trigger, summarizes the cut the trigger will make, in memory only. */
   settled(botId: string, threadId: string): void;
-  /** Wraps base's build calls so a waiting send can answer them. */
-  summarizer(threadId: string, model: string, plan: string, signal: AbortSignal, call: Call): (prompt: string, key: string) => Promise<string>;
-  /** A send waits on base's running build: an early text answers its calls when the send's model, the goal and plan, and the request match. */
-  answer(threadId: string, model: string | undefined): void;
-  /** That wait ended: an early text answers nothing after it. */
-  waited(threadId: string): void;
   /** The send's own summary: an early text for the same model, goal and plan, and request answers it, else base's call runs; no plan never matches. */
   inline(threadId: string, model: string, summarize: ((prompt: string) => Promise<string>) | undefined, plan: string | undefined): ((prompt: string, key: string) => Promise<string>) | undefined;
   dispose(): void;
@@ -52,7 +35,8 @@ export interface SummaryAhead {
 
 export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
   const early = new Map<string, Early>();
-  const pending = new Map<string, Pending>();
+  /** the summary row each chat's early build followed: one build until the next row lands */
+  const built = new Map<string, string | null>();
   const settledAt = new Map<string, number>();
   const fast = new Set<string>();
   let running = false;
@@ -67,7 +51,7 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
   };
 
   /** The early text for this request, or a logged drop on any difference. */
-  const take = (threadId: string, key: string, model: string, plan: string | undefined, at: "build" | "inline"): string | undefined => {
+  const take = (threadId: string, key: string, model: string, plan: string | undefined): string | undefined => {
     const item = early.get(threadId);
     if (item && deps.store.activePath(threadId)[item.leafIndex]?.id !== item.leafId) {
       drop(threadId, "leaf-moved");
@@ -78,7 +62,7 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
       drop(threadId, item && item.model !== model ? "model-differs" : item && item.plan !== plan ? "record-differs" : "request-differs");
       return undefined;
     }
-    if (!item!.used) console.info(`[summary-ahead] used ${JSON.stringify({ threadId, at, turnsOld: item!.turnsOld })}`);
+    if (!item!.used) console.info(`[summary-ahead] used ${JSON.stringify({ threadId, at: "inline", turnsOld: item!.turnsOld })}`);
     item!.used = true;
     return text;
   };
@@ -105,6 +89,7 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
     const { instance } = inputs;
     const item: Early = { previousId: plan.previous?.messageId ?? null, leafId: messages.at(-1)!.id, leafIndex: messages.length - 1, controller: new AbortController(), model: inputs.model, plan: inputs.plan, turnsOld: 0 };
     early.set(threadId, item);
+    built.set(threadId, item.previousId);
     const texts = new Map<string, string>();
     const { signal } = item.controller;
     const result = await buildCompaction({
@@ -129,7 +114,8 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
   };
 
   return {
-    sent(threadId) {
+    sent(threadId, rewound) {
+      if (rewound) drop(threadId, "rewound");
       const at = settledAt.get(threadId);
       if (at !== undefined && Date.now() - at <= FAST_SEND_MS) fast.add(threadId);
       else fast.delete(threadId);
@@ -147,47 +133,11 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
       } else if (item && path[item.leafIndex]?.id !== item.leafId) drop(threadId, "leaf-moved");
       // a later switch to a branch that shares the build's leaf leaves this reply behind
       else if (item && path.length) Object.assign(item, { leafId: path.at(-1)!.id, leafIndex: path.length - 1 });
-      if (early.has(threadId) || running || !fast.has(threadId) || deps.busy(botId, threadId)) return;
+      if (early.has(threadId) || built.get(threadId) === previousId || running || !fast.has(threadId) || deps.busy(botId, threadId)) return;
       running = true;
       void start(botId, threadId, path)
         .catch(() => drop(threadId, "failed"))
         .finally(() => { running = false; });
-    },
-    summarizer(threadId, model, plan, signal, call) {
-      return (prompt, key) => {
-        if (early.get(threadId)?.answering) {
-          const text = take(threadId, key, model, plan, "build");
-          if (text !== undefined) return Promise.resolve(text);
-        }
-        const controller = new AbortController();
-        return new Promise<string>((resolve, reject) => {
-          const own: Pending = { key, model, plan, resolve, controller };
-          pending.set(threadId, own);
-          call(prompt, AbortSignal.any([signal, controller.signal])).then(resolve, reject).finally(() => {
-            if (pending.get(threadId) === own) pending.delete(threadId);
-          });
-        });
-      };
-    },
-    answer(threadId, model) {
-      const item = early.get(threadId);
-      if (!item) return;
-      if (item.model !== model) return drop(threadId, "model-differs");
-      if (!item.texts) return drop(threadId, "still-running");
-      item.answering = true;
-      const call = pending.get(threadId);
-      if (!call) return;
-      const text = take(threadId, call.key, call.model, call.plan, "build");
-      if (text === undefined) return;
-      pending.delete(threadId);
-      call.resolve(text);
-      call.controller.abort();
-    },
-    waited(threadId) {
-      const item = early.get(threadId);
-      if (!item?.answering) return;
-      if (!item.used) return drop(threadId, "not-asked");
-      early.delete(threadId);
     },
     inline(threadId, model, summarize, plan) {
       if (!summarize) return undefined;
@@ -195,7 +145,7 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
         const item = early.get(threadId);
         if (item && !item.texts) drop(threadId, "still-running");
         else if (item) {
-          const text = take(threadId, key, model, plan, "inline");
+          const text = take(threadId, key, model, plan);
           if (text !== undefined) return Promise.resolve(text);
         }
         return summarize(prompt);
@@ -205,7 +155,7 @@ export function createSummaryAhead(deps: SummaryBuildDeps): SummaryAhead {
       disposed = true;
       for (const item of early.values()) item.controller.abort();
       early.clear();
-      pending.clear();
+      built.clear();
       settledAt.clear();
       fast.clear();
     },
