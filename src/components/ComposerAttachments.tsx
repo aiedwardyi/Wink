@@ -9,8 +9,8 @@ import { useI18n } from "@/lib/i18n";
 import { useFileDrop } from "@/lib/use-file-drop";
 import {
   attachmentImageUrl,
+  formatSize,
   intakeFiles,
-  pasteSummary,
   type Attachment,
   type PasteAttachment,
   type UploadAttachment,
@@ -130,7 +130,7 @@ export function ComposerAttachments({
                   </pre>
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-b from-transparent to-raised" />
                 </div>
-                <div className="mt-1 text-[10.5px] text-ink-secondary/70">{pasteSummary(a, t)}</div>
+                <div className="mt-1 text-[10.5px] text-ink-secondary/70">{t(a.lines === 1 ? "composer.pasteLineOne" : "composer.pasteLines", { count: a.lines, size: formatSize(a.size) })}</div>
                 <button
                   type="button"
                   onClick={() => onDisplayInChatBox(a)}

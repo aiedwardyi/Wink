@@ -3,7 +3,6 @@
 // send, so every driver receives the same message shape.
 import { z } from "zod";
 
-import type { Translate } from "./i18n.ts";
 import { holdReload } from "./reload-hold.ts";
 import { keepTrayMedia } from "./tray-media.ts";
 
@@ -393,11 +392,6 @@ function safeGetPath<T>(file: T, getPath: (file: T) => string): string {
  * it reads a third under on accented text and half under on CJK. */
 export function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
-}
-
-/** "12 lines, 3.4 KB" — what the chip says under the preview. */
-export function pasteSummary(a: { lines: number; size: number }, t: Translate): string {
-  return t(a.lines === 1 ? "composer.pasteLineOne" : "composer.pasteLines", { count: a.lines, size: formatSize(a.size) });
 }
 
 export function formatSize(bytes: number): string {
