@@ -278,6 +278,8 @@ export interface UpdaterState {
   version?: string;
   percent?: number;
   message?: string;
+  /** A check finished with nothing to install. */
+  checked?: boolean;
   /** Running app version; only the remote proxy sends it. */
   appVersion?: string;
 }

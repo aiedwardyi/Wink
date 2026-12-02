@@ -319,8 +319,10 @@ test("available, not-available, progress, and downloaded events preserve success
     notAvailable.updater.emit("update-not-available");
     return Promise.resolve({ isUpdateAvailable: false });
   };
+  assert.equal(notAvailable.getState().checked, undefined);
   await notAvailable.coordinator.check();
   assert.equal(notAvailable.getState().status, "idle");
+  assert.equal(notAvailable.getState().checked, true);
 });
 
 test("an updater error event and rejected promise produce one deterministic state", async () => {

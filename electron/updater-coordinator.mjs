@@ -83,7 +83,7 @@ export function createUpdaterCoordinator(updater, setState, {
     }
   });
   updater.on("update-not-available", () => {
-    if (checkOwnsState()) setState({ status: "idle" });
+    if (checkOwnsState()) setState({ status: "idle", checked: true });
   });
   // downloadUpdate/checkForUpdates reject after most updater errors, but the
   // macOS native staging pass used by quitAndInstall is event-only. Without

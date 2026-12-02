@@ -128,7 +128,9 @@ export function UpdatesRow() {
                     : t("settings.updates.error")
                 : acknowledged
                   ? t("update.upToDate")
-                  : t("settings.updates.latest");
+                  : s?.checked
+                    ? t("settings.updates.latest")
+                    : t("settings.updates.notChecked");
   return (
     <Card>
       <div className="flex items-center justify-between gap-4">
