@@ -377,10 +377,10 @@ function fitSummary(summary: string, fits: (text: string) => boolean, headTokens
   return notice + partsText(fitParts(readParts(summary), (text) => fits(notice + text), headTokens));
 }
 
-/** The carried parts kept, cut oldest first, then a digest of the new segment as the newest part. */
 /** Chat text shaped like a part line stays text: quoted, it starts no part when the chain is read back. */
 const quotePartLines = (text: string) => text.split("\n").map((line) => (PART_LINE.test(line.trim()) ? `> ${line}` : line)).join("\n");
 
+/** The carried parts kept, cut oldest first, then a digest of the new segment as the newest part. */
 function fallbackSummary(input: {
   parts: readonly SummaryPart[];
   range: string;
