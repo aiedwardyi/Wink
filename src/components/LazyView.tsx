@@ -44,6 +44,11 @@ class ViewBoundary extends Component<{ children: ReactNode; overlay: boolean }, 
   }
 }
 
+/** The backdrop an overlay shows while its view loads: the chat behind it is hidden, so a tap here has to close it. */
+export function OverlayCover({ closing, onClose, className }: { closing: boolean; onClose?: () => void; className: string }) {
+  return <div aria-hidden="true" data-overlay-cover="" data-closing={closing || undefined} inert={closing} className={`animate-fade-in fixed inset-0 ${className}`} onMouseDown={onClose} />;
+}
+
 /** Suspense for a lazyView. `overlay` views (modals, panels) fail as a small floating card. */
 export function LazyView({ fallback = null, overlay = false, children }: { fallback?: ReactNode; overlay?: boolean; children: ReactNode }) {
   return (
