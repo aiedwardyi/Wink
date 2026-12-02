@@ -25,9 +25,15 @@ describe("file attachment row", () => {
   });
 
   it("keeps the plain row for other files and without a chat", () => {
-    for (const html of [row("C:\\docs\\plan.pdf", "t1"), row("C:\\pics\\big.png")]) {
+    for (const html of [row("C:\\docs\\plan.zip", "t1"), row("C:\\pics\\big.png"), row("C:\\docs\\plan.pdf")]) {
       expect(html).toMatch(/^<div[^>]*data-file-row/);
       expect(html).not.toContain("<img");
     }
+  });
+
+  it("shows a PDF as a button that opens it in the pane", () => {
+    const html = row("C:\\docs\\plan.pdf", "t1");
+    expect(html).toMatch(/^<button[^>]*data-file-row/);
+    expect(html).not.toContain("<img");
   });
 });
