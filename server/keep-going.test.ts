@@ -438,6 +438,16 @@ describe("KeepGoing set_keep_going", () => {
     await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Re-walk demo" });
   });
 
+  it("refuses a group's request and leaves the switch alone", () => {
+    const h = harness();
+    h.keepGoing.turnStarted("b1", "g1", true);
+    expect(h.keepGoing.fromTool("b1", "g1", true, h.state.packet)).toEqual({ error: expect.stringContaining("group") });
+    expect(h.keepGoing.view("b1")).toBeNull();
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    expect(h.keepGoing.fromTool("b1", "g1", true, h.state.packet)).toEqual({ error: expect.stringContaining("group") });
+    expect(h.keepGoing.view("b1")).toEqual({ paused: null });
+  });
+
   it("turns off from any turn", () => {
     const h = harness();
     h.keepGoing.enable("b1", "t1", h.state.packet);

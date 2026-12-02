@@ -9,13 +9,17 @@ import {
   draftRevision,
   forgetFailedComposerSend,
   getRoomHolds,
+  keepMentionPicks,
   markDraftEdited,
+  mentionPicks,
+  noteMentionPick,
   recoverFailedComposerSend,
   restoreComposerDraft,
   rememberFailedComposerSend,
   setDraftAttachments,
   rememberQueuedDraft,
   returnSendsToComposer,
+  setMentionPicks,
   setRoomHolds,
   settleRoomSend,
   takeRestoredSendId,
@@ -187,6 +191,7 @@ function roomHoldFromQueued(entry: QueuedGroupSend): PersistedRoomHold {
     threadId: entry.draft.threadId,
     revision: entry.draft.revision,
     replyToId: entry.replyToId,
+    mentionIds: entry.draft.mentionIds,
     attachments: entry.draft.attachments,
     at: entry.at,
   };
@@ -207,6 +212,7 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
       reply: null,
       replyToId: hold.replyToId,
       threadId: hold.threadId,
+      mentionIds: hold.mentionIds,
     },
   };
 }
@@ -279,7 +285,7 @@ export function Composer({
   const canSteer =
     Boolean(steerBot) && state.instances.find((i) => i.instanceId === steerBot!.modelSelection.instanceId)?.capabilities?.queueing === true;
   // only a line that member alone would answer joins its turn
-  const roomSteers = (message: string, reply: Message | null) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply));
+  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked));
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
   const threadMessages = group ? group.messages : bot ? visibleMessages(bot) : [];
@@ -331,6 +337,7 @@ export function Composer({
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
+      if (group) keepMentionPicks(draftId, next, members ?? []);
       const before = textRef.current;
       textRef.current = next;
       setText(next);
@@ -340,7 +347,7 @@ export function Composer({
       attachmentsRef.current = moved;
       setAttachments(moved);
     },
-    [draftId, setText, setAttachments],
+    [draftId, setText, setAttachments, group, members],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -595,22 +602,22 @@ export function Composer({
 
   // Image paste is offered unless a known responder refuses it. A missing
   // instance is still hydrating, so keep the image and validate before send.
-  const imageTargetsSupport = (message: string, after: boolean, reply: Message | null) => {
+  const imageTargetsSupport = (message: string, after: boolean, reply: Message | null, picked?: readonly string[]) => {
     if (room) return "supported";
     const responders = group
-      ? busy && !after && steerBot && roomSteers(message, reply) ? [steerBot] : roomRespondersForComposer(message, members ?? [], group, reply)
+      ? busy && !after && steerBot && roomSteers(message, reply, picked) ? [steerBot] : roomRespondersForComposer(message, members ?? [], group, reply, picked)
       : bot
         ? [{ modelSelection: modelForNextSend(bot, { busy, canSteer: canSteer && !after }) }]
         : [];
     return imageSupportForTargets(state.instances, responders);
   };
-  const imageSupport = imageTargetsSupport(text, false, replyTo ?? null);
+  const imageSupport = imageTargetsSupport(text, false, replyTo ?? null, mentionPicks(draftId));
   const engineSupportsImages = imageSupport !== "unsupported";
   // `draft` marks a refusal of the box's own picture, sent with `after`
   const [imageNotice, setImageNotice] = useState<(ComposerThreadNotice & { draft?: { after: boolean } }) | null>(null);
   const refused = imageNotice?.draft;
   const draftRefusalGone = refused !== undefined &&
-    (!attachments.some((attachment) => attachment.kind === "image") || imageTargetsSupport(text, refused.after, replyTo ?? null) === "supported");
+    (!attachments.some((attachment) => attachment.kind === "image") || imageTargetsSupport(text, refused.after, replyTo ?? null, mentionPicks(draftId)) === "supported");
   const shownImageNotice = draftRefusalGone ? null : visibleComposerNotice(imageNotice, threadId);
   const catchingUp = useCatchingUp(!preview && bot && !group ? threadId : null);
   const showImageSupportNotice = (support: ReturnType<typeof imageTargetsSupport>, draft?: { after: boolean }) => {
@@ -684,6 +691,7 @@ export function Composer({
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
     editText(next);
+    if (peer.bot && group) noteMentionPick(draftId, peer.id, mention.start, next);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends
@@ -731,7 +739,7 @@ export function Composer({
   const [queuedMenu, setQueuedMenu] = useState<MessageMenuRequest | null>(null);
   const queuedActions = (entry: QueuedGroupSend) => ({
     cancel: () => dropQueued(entry.draft.sendId),
-    sendNow: group && roomSteers(entry.text, repliedTo(entry.replyToId)) ? () => {
+    sendNow: group && roomSteers(entry.text, repliedTo(entry.replyToId), entry.draft.mentionIds) ? () => {
       // the hold may have flushed while its menu was open
       if (!queuedRef.current.some((held) => held.draft.sendId === entry.draft.sendId)) return;
       dropQueued(entry.draft.sendId);
@@ -742,6 +750,7 @@ export function Composer({
         sendId: entry.draft.sendId,
         replyToId: entry.replyToId,
         threadId: entry.draft.threadId,
+        mentionIds: entry.draft.mentionIds,
         actedAt: entry.at,
         waited: true,
         keep: { draftId: entry.draft.draftId, text: entry.draft.text },
@@ -793,7 +802,7 @@ export function Composer({
     ? groupComposerHint(group, members ?? [], t)
     : t("composer.placeholder", { name: bot?.name ?? "" });
   const tooLongNotice = t("composer.tooLongToSend");
-  const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
+  const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, mentionPicks(draftId)) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
   const uploading = room
     ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
@@ -828,7 +837,7 @@ export function Composer({
   const retryFailedSend = (failed: FailedComposerSend) => {
     if (locked) return;
     if (failed.requestText.includes("<attached-image ")) {
-      const support = imageTargetsSupport(failed.requestText, Boolean(failed.after), repliedTo(failed.replyToId));
+      const support = imageTargetsSupport(failed.requestText, Boolean(failed.after), repliedTo(failed.replyToId), failed.mentionIds);
       if (support !== "supported") {
         showImageSupportNotice(support);
         return;
@@ -850,11 +859,12 @@ export function Composer({
           replyToId: failed.replyToId,
           threadId: failed.threadId,
           after: failed.after,
+          mentionIds: failed.mentionIds,
         });
       },
     };
     if (group) {
-      dispatch({ type: "sendGroup", groupId: group.id, ...retry });
+      dispatch({ type: "sendGroup", groupId: group.id, ...retry, mentionIds: failed.mentionIds });
     } else if (bot) {
       dispatch({ type: "send", botId: bot.id, ...retry });
     }
@@ -877,7 +887,7 @@ export function Composer({
     }
     const liveText = composerSendSourceText(inputRef.current?.value, text);
     if (attachments.some((attachment) => attachment.kind === "image")) {
-      const support = imageTargetsSupport(liveText, after, replyTo ?? null);
+      const support = imageTargetsSupport(liveText, after, replyTo ?? null, mentionPicks(draftId));
       if (support !== "supported") {
         showImageSupportNotice(support, { after });
         return;
@@ -901,7 +911,9 @@ export function Composer({
       replyToId: replyTo?.id,
       threadId,
       after,
+      mentionIds: group ? mentionPicks(draftId) : undefined,
     };
+    setMentionPicks(draftId, undefined);
     // Clear the live box before React re-renders so a second Enter in this
     // tick cannot resend the same line, and the next fill+Enter reads the
     // new DOM value instead of a stale QUEUE-0 draft.
@@ -925,6 +937,7 @@ export function Composer({
         sendId: sentDraft.sendId,
         replyToId: replyTo?.id,
         threadId,
+        mentionIds: sentDraft.mentionIds,
         keep: { draftId, text: liveText },
         onError: () => restoreDraft(sentDraft),
       });
@@ -1015,7 +1028,7 @@ export function Composer({
     const { next, rest } = peelNextBusyRoomSend(queued);
     if (!next) return;
     if (next.text.includes("<attached-image ")) {
-      const support = imageTargetsSupport(next.text, false, repliedTo(next.replyToId));
+      const support = imageTargetsSupport(next.text, false, repliedTo(next.replyToId), next.draft.mentionIds);
       if (support !== "supported") {
         showImageSupportNotice(support, { after: false });
         commitQueued(rest);
@@ -1032,6 +1045,7 @@ export function Composer({
       sendId: next.draft.sendId,
       replyToId: next.replyToId,
       threadId: next.draft.threadId,
+      mentionIds: next.draft.mentionIds,
       actedAt: next.at,
       waited: true,
       keep: { draftId: next.draft.draftId, text: next.draft.text },

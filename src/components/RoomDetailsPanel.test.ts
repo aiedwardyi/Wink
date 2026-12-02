@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { JoinedView } from "@/lib/team-rooms";
+import { bulletinSaved } from "@/lib/room-bulletin";
 import { setSaveStatus } from "@/state/description-save-status";
 import type { Action, Bot, Group, InstanceInfo } from "@/state/store";
 
@@ -126,6 +127,39 @@ describe("Room details", () => {
     await act(async () => root.unmount());
     root = createRoot(host);
     expect(bulletins()).toEqual(["Cite sources."]);
+  });
+
+  it("holds back instructions over the limit, says so plainly, and keeps them after a close", async () => {
+    const long = "a".repeat(12_001);
+    const over = { ...group, id: "group-long" };
+    await open({ group: over });
+    const box = section("room").querySelector("textarea")!;
+    await act(async () => box.focus());
+    await type(box, long);
+    await act(async () => box.blur());
+    expect(bulletins()).toEqual([]);
+    expect(section("room").textContent).toContain("Use 12,000 characters or fewer");
+    expect(section("room").textContent).not.toMatch(/bulletin/i);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await open({ group: over });
+    expect(section("room").querySelector("textarea")!.value).toBe(long);
+  });
+
+  it("keeps refused instructions after a close until a save lands", async () => {
+    const refused = { ...group, id: "group-refused", bulletin: "Old" };
+    await open({ group: refused });
+    await type(section("room").querySelector("textarea")!, "New plan");
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    expect(bulletins()).toEqual(["New plan"]);
+    await open({ group: refused });
+    expect(section("room").querySelector("textarea")!.value).toBe("New plan");
+    await act(async () => bulletinSaved(refused.id, "New plan"));
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await open({ group: { ...refused, bulletin: "Newer from elsewhere" } });
+    expect(section("room").querySelector("textarea")!.value).toBe("Newer from elsewhere");
   });
 
   it("sends nothing when the instructions are only focused and left", async () => {

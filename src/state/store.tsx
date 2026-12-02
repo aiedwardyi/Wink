@@ -57,6 +57,7 @@ import { holdReload } from "@/lib/reload-hold";
 import { usageBoardFrame, usageBoardReconnected } from "@/lib/usage-board-client";
 import { botDraftId, confirmUnconfirmedSend, keepUnconfirmedSend, recoverFailedComposerSend, rememberFailedComposerSend, returnSendsToComposer, takeClosedRoomHold, takeQueuedDraft, unconfirmedSends } from "@/lib/drafts";
 import { hapticTick } from "@/lib/phone-swipe";
+import { bulletinSaved } from "@/lib/room-bulletin";
 import { isShownMessage } from "@/lib/shown-message";
 import { arrivalChatForFrame, arrivalChatForRoutinePatch, noteArrival } from "@/lib/arrival-glow";
 import {
@@ -1515,10 +1516,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
         return bot && !bot.busy ? (action.threadId ?? bot.threadId) : undefined;
       })();
-      if (action.type === "deleteBot") {
-        botPatchQueue.cancel(action.botId);
-        forgetMemory(action.botId);
-      }
       if (action.type === "interrupt" && stateRef.current.stoppingBots[action.botId]) {
         action.onSettled?.();
         action.onFailure?.();
@@ -1530,10 +1527,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (entry.kind === "thinking") cancelledSendsRef.current.add(entry.sendId);
         }
       }
-      // A queued message is still real until the server confirms deletion.
+      // A queued message or a bot is still real until the server confirms deletion.
       // All other actions keep their existing optimistic behavior.
       trackAction(action, stateRef.current);
-      if (action.type !== "cancelQueued") rawDispatch(action);
+      if (action.type !== "cancelQueued" && action.type !== "deleteBot") rawDispatch(action);
       switch (action.type) {
         case "olderMessages": {
           const next = reducer(stateRef.current, action);
@@ -1859,7 +1856,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "deleteBot":
-          api(`/api/bots/${action.botId}`, { method: "DELETE" }).catch(showError);
+          api(`/api/bots/${action.botId}`, { method: "DELETE" }).then(() => {
+            botPatchQueue.cancel(action.botId);
+            forgetMemory(action.botId);
+            rawDispatch({ type: "deleteBot", botId: action.botId });
+            action.onDeleted?.();
+          }, showError);
           break;
         case "reorderBots": {
           // Only the newest reorder reacts to a failure, and it takes the server's order: the PUT may have saved.
@@ -1975,14 +1977,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const keep = typeof threadId === "string" ? action.keep : undefined;
           if (keep) {
             keepUnconfirmedSend(keep.draftId, {
-              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!,
+              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, mentionIds: action.mentionIds,
               sending: { groupId: action.groupId, actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, waited: action.waited },
             });
           }
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const sending = api(`/api/groups/${action.groupId}/messages`, {
             method: "POST",
-            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, cardId: action.cardId, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, mentionIds: action.mentionIds, cardId: action.cardId, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
           })
             .then((body) => {
               if (receiptRejectsAcceptedSend(body)) {
@@ -2054,6 +2056,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               body: JSON.stringify(action.patch),
             })
               .then((body: { group?: Group }) => {
+                if (action.patch.bulletin !== undefined) bulletinSaved(action.groupId, action.patch.bulletin);
                 if (lastBulletin()) setSaveStatus(action.groupId, "saved");
                 if (generation <= (groupPatchSettledGeneration.current.get(action.groupId) ?? 0)) return;
                 if (body.group) groupPatchLatestSuccess.current.set(action.groupId, body.group);
@@ -2246,7 +2249,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const draftId = `group:${group.id}:${group.threadId}`;
       const hold = takeClosedRoomHold(draftId);
       if (!hold) continue;
-      const { text, requestText, sendId, threadId, revision, replyToId, attachments, at } = hold;
+      const { text, requestText, sendId, threadId, revision, replyToId, mentionIds, attachments, at } = hold;
       dispatch({
         type: "sendGroup",
         groupId: group.id,
@@ -2254,10 +2257,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         sendId,
         replyToId,
         threadId,
+        mentionIds,
         actedAt: at,
         waited: true,
         keep: { draftId, text },
-        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, attachments }),
+        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, mentionIds, attachments }),
       });
     }
   }, [dispatch, state.hydrated, state.groups, state.acceptedSends]);
@@ -2272,7 +2276,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     unconfirmedResent.current = true;
     const fresh = stateRef.current;
     for (const { draftId, send } of abandonedSends) {
-      const { sending, sendId, text, requestText, replyToId, threadId, after } = send;
+      const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds } = send;
       const owner = sending.groupId
         ? fresh.groups.find((group) => group.id === sending.groupId)
         : fresh.bots.find((bot) => bot.id === sending.botId);
@@ -2281,7 +2285,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         confirmUnconfirmedSend(draftId, sendId);
         continue;
       }
-      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after });
+      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after, mentionIds });
       if (!owner) {
         confirmUnconfirmedSend(draftId, sendId);
         putBack();
@@ -2290,7 +2294,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const keep = { draftId, text };
       const stamps = { actedAt: sending.actedAt, sendSeq: sending.sendSeq, sentAfterId: sending.sentAfterId };
       if (sending.groupId) {
-        dispatch({ type: "sendGroup", groupId: sending.groupId, text: requestText, sendId, replyToId, threadId, waited: sending.waited, ...stamps, keep, onError: putBack });
+        dispatch({ type: "sendGroup", groupId: sending.groupId, text: requestText, sendId, replyToId, threadId, mentionIds, waited: sending.waited, ...stamps, keep, onError: putBack });
       } else {
         dispatch({ type: "send", botId: sending.botId!, text: requestText, sendId, replyToId, threadId, after, ...stamps, keep, onError: putBack });
       }

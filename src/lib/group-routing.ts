@@ -46,10 +46,11 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   members: T[],
   group: Pick<Group, "defaultResponder">,
   replyTo?: Pick<Message, "from" | "author"> | null,
+  picked?: readonly string[],
 ): T[] {
   const available = members.filter((member) => !member.hidden);
   if (/(?:^|\s)@everyone\b/i.test(text)) return available;
-  const mentioned = mentionedMembers(text, available);
+  const mentioned = mentionedMembers(text, available, picked);
   if (mentioned.length) return mentioned;
   const replied = members.find((member) => member.id === replyTo?.from?.botId);
   if (replied) return replied.hidden ? [] : [replied];
@@ -63,7 +64,7 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   return [];
 }
 
-function mentionedMembers<T extends { name: string; hidden?: boolean }>(text: string, peers: T[]): T[] {
+function mentionedMembers<T extends { id?: string; name: string; hidden?: boolean }>(text: string, peers: T[], picked: readonly string[] = []): T[] {
   const candidates = peers
     .filter((p) => !p.hidden && p.name.trim())
     .sort((a, b) => b.name.length - a.name.length);
@@ -73,12 +74,14 @@ function mentionedMembers<T extends { name: string; hidden?: boolean }>(text: st
   while ((at = lower.indexOf("@", at + 1)) !== -1) {
     if (at > 0 && !/\s/.test(text[at - 1])) continue;
     const rest = lower.slice(at + 1);
-    const hit = candidates.find((p) => {
+    const named = candidates.filter((p) => {
       const name = p.name.toLowerCase();
       if (!rest.startsWith(name)) return false;
       const after = rest[name.length];
       return after === undefined || !/[a-z0-9]/i.test(after);
     });
+    const chosen = named.filter((p) => p.name.length === named[0]!.name.length && p.id !== undefined && picked.includes(p.id));
+    const hit = chosen.find((p) => !found.includes(p)) ?? chosen[0] ?? named[0];
     if (hit && !found.includes(hit)) found.push(hit);
   }
   return found;

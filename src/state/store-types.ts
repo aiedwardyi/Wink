@@ -655,6 +655,8 @@ export type Action =
       sendId?: string;
       replyToId?: string;
       threadId?: string;
+      /** Members picked from the @ menu, so a tag shared by two names wakes the picked one. */
+      mentionIds?: string[];
       /** The question card this line answers: its asker replies, not the room's default. */
       cardId?: string;
       keep?: KeptSend;
@@ -734,7 +736,7 @@ export type Action =
   | { type: "closeCreateBot" }
   | { type: "botAdded"; bot: Bot; focusComposer?: boolean; activate?: boolean }
   | { type: "composerFocused"; botId: string }
-  | { type: "deleteBot"; botId: string }
+  | { type: "deleteBot"; botId: string; onDeleted?: () => void }
   | { type: "reorderBots"; botIds: string[] }
   | { type: "reorderGroups"; groupIds: string[] }
   | { type: "duplicateBot"; botId: string }

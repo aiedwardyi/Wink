@@ -8,7 +8,7 @@ import { request } from "@/lib/api-request";
 import { forgetJoinedRoom, noteJoinedRoom, useJoinedRooms } from "@/lib/joined-rooms";
 import { openRoomDetails } from "@/lib/room-details";
 import { inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomIdOf, joinedRoomBase, joinErrorKey, joinedSelection, joinRoom, looksLikeRoomCode, rejoinRoom, typedRoomName } from "@/lib/team-rooms";
-import { CodeBoxes } from "./CodeBoxes";
+import { CodeBoxes, sendableShortCode } from "./CodeBoxes";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { Presence } from "@/lib/use-presence";
@@ -210,15 +210,17 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
       setHosting(true);
       return;
     }
-    const short = !rejoin && !looksLikeRoomCode(value);
+    const short = !looksLikeRoomCode(value);
     setProblem(joinErrorKey(result.status, result.error, short));
     input.current?.select();
   };
 
-  const land = (value: string, pasted: boolean) => {
+  const land = (value: string, whole: boolean) => {
     setCode(value);
+    const short = sendableShortCode(value, whole);
     if (looksLikeRoomCode(value)) void join(value.trim());
-    else setProblem(pasted && value.trim() ? "teamRoom.badCode" : null);
+    else if (short) void join(short);
+    else setProblem(whole && value.trim() ? "teamRoom.badCode" : null);
   };
 
   useEffect(() => (rejoin ? input.current : document.querySelector<HTMLInputElement>(askName ? "[data-join-name]" : "[data-join-boxes] input"))?.focus(), []);
@@ -260,7 +262,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
         }}
         onChange={(e) => land(e.target.value, false)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && code.trim() && !looksLikeRoomCode(code)) setProblem("teamRoom.badCode");
+          if (e.key === "Enter" && code.trim() && !looksLikeRoomCode(code)) land(code, true);
         }}
         placeholder={t("teamRoom.codePlaceholder")}
         aria-label={t("teamRoom.codePlaceholder")}
@@ -272,6 +274,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
           disabled={joining}
           label={t("teamRoom.shortCodeLabel")}
           onChange={(value) => {
+            waiting.current = null;
             setCode(value);
             setProblem(null);
           }}

@@ -151,6 +151,88 @@ describe("a reply to a member's line", () => {
   });
 });
 
+describe("a host's line to a person in a shared group", () => {
+  const hostedTurn = () => {
+    const groupQueues = new Map<string, Promise<void>>();
+    const runGroupMemberTurn = vi.fn(async (_group: string, _thread: string, _botId: string) => true);
+    const start = load("startGroupTurn", {
+      store,
+      hostSend: (_group: unknown, text: string) => ({ message: store.appendMessage(group.threadId, { role: "user", kind: "text", text }) }),
+      roomNonWaking: () => ["Mina", "Bolt"],
+      peopleOnlyRoom: () => false,
+      roomSetupPending: () => false,
+      rootForStart: () => null,
+      noteTalked: vi.fn(),
+      mentionedBots,
+      roomResponders,
+      resumePaneWakes: vi.fn(),
+      taskPacketForWrite: () => null,
+      seedTaskResumePacket: () => ({ instructionId: "i1" }),
+      persistTaskPacket: vi.fn(),
+      beginGroupTurnOperation: () => ({ cancelled: false, instructionId: "i1" }),
+      finishGroupTurnOperation: vi.fn(),
+      groupQueues,
+      runGroupMemberTurn,
+      roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+    });
+    return async (text: string) => {
+      start(group.id, text);
+      await groupQueues.get(group.id);
+      return runGroupMemberTurn.mock.calls.map((call) => call[2]);
+    };
+  };
+  beforeEach(() => {
+    store.patchGroup(group.id, { hosted: { roomId: "r1" }, defaultResponder: { kind: "everyone" } });
+  });
+
+  it("wakes none of this PC's bots for a tag to a person or a teammate's bot", async () => {
+    expect(await hostedTurn()("@Mina lunch?")).toEqual([]);
+    expect(await hostedTurn()("@Bolt can you check?")).toEqual([]);
+  });
+
+  it("keeps the room's rule for a line that tags no one, and a bot tag still wins", async () => {
+    expect(await hostedTurn()("lunch?")).toEqual([kai.id, ray.id, zed.id]);
+    expect(await hostedTurn()(`@Mina and @${ray.name}, lunch?`)).toEqual([ray.id]);
+  });
+});
+
+describe("two members with one name", () => {
+  beforeEach(() => {
+    store.patchBot(kai.id, { name: "Mira" });
+    store.patchBot(ray.id, { name: "Mira" });
+    store.patchGroup(group.id, { defaultResponder: { kind: "mentions" } });
+  });
+
+  it("wakes the member picked from the @ menu and keeps the pick on the line", async () => {
+    const { start, ran } = groupTurn();
+    expect(await ran(() => start(group.id, "@Mira look", undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, [ray.id]))).toEqual([ray.id]);
+    expect(store.messagesFor(group.threadId).find((message) => message.role === "user")).toMatchObject({ text: "@Mira look", mentionIds: [ray.id] });
+  });
+
+  it("takes the picked ids from the send", async () => {
+    const startGroupTurn = vi.fn(() => ({ id: "m1" }));
+    const routes = createGroupRoutes({
+      store,
+      groupIsWorking: () => false,
+      userName: () => "Edward",
+      sendSequencer: new SendSequencer(),
+      resolveReplyTarget: () => undefined,
+      startGroupTurn,
+    } as unknown as Parameters<typeof createGroupRoutes>[0]);
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    await routes.postMessage(Readable.from([JSON.stringify({ text: "@Mira hi", mentionIds: [ray.id] })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
+    expect(res.writeHead.mock.calls[0][0]).toBe(202);
+    expect((startGroupTurn.mock.calls[0] as unknown[])[11]).toEqual([ray.id]);
+  });
+
+  it("owes the picked member its answer after a restart", () => {
+    const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "@Mira look", mentionIds: [ray.id] });
+    const queueRoomParticipation = vi.fn();
+    load("queueOwedRoomTurns", { store, owedRoomResponders, roomRepliers, roomResponders, queueRoomParticipation })(group.id, group.threadId, zed.id, line.id);
+    expect(queueRoomParticipation.mock.calls.map((call) => call[0])).toEqual([ray.id]);
+  });
+});
+
 it.each([false, true])("publishes a live idle receipt only for a settled room send (working: %s)", async (working) => {
   const broadcast = vi.fn();
   const sendId = "room-send-00000001";
@@ -215,7 +297,7 @@ describe("a tapped question card in a group", () => {
     await routes.postMessage(Readable.from([JSON.stringify({ text: "Yes", cardId: card.id })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
     expect(res.writeHead.mock.calls[0][0]).toBe(202);
     expect(steer).not.toHaveBeenCalled();
-    expect(startGroupTurn).toHaveBeenCalledWith(group.id, "Yes", undefined, undefined, ray.id, card.id, [], undefined, undefined, undefined, undefined);
+    expect(startGroupTurn).toHaveBeenCalledWith(group.id, "Yes", undefined, undefined, ray.id, card.id, [], undefined, undefined, undefined, undefined, undefined);
   });
 
   it("runs the asking bot under a lead rule", async () => {
@@ -252,15 +334,15 @@ describe("a typed answer to an open question in a group", () => {
       from: { botId: ray.id, name: ray.name, color: ray.color },
       card: { title: "Question", subtitle: "Which color?", options: [], askUser: true },
     });
-    expect(await post({ text: "blue" })).toHaveBeenCalledWith(group.id, "blue", undefined, undefined, ray.id, undefined, [], undefined, undefined, undefined, undefined);
+    expect(await post({ text: "blue" })).toHaveBeenCalledWith(group.id, "blue", undefined, undefined, ray.id, undefined, [], undefined, undefined, undefined, undefined, undefined);
   });
 
   it("keeps the room's rule when no question is open", async () => {
-    expect(await post({ text: "blue" })).toHaveBeenCalledWith(group.id, "blue", undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined);
+    expect(await post({ text: "blue" })).toHaveBeenCalledWith(group.id, "blue", undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, undefined);
   });
 
   it("passes a held line's waited mark to the turn it starts", async () => {
-    expect(await post({ text: "blue", waited: true })).toHaveBeenCalledWith(group.id, "blue", undefined, undefined, undefined, undefined, [], undefined, true, undefined, undefined);
+    expect(await post({ text: "blue", waited: true })).toHaveBeenCalledWith(group.id, "blue", undefined, undefined, undefined, undefined, [], undefined, true, undefined, undefined, undefined);
   });
 });
 
