@@ -132,7 +132,7 @@ export const PROMPT_PARTS: Readonly<Record<string, readonly PromptSourceName[]>>
   "group.bulletin": ["profile"],
   "group.name": ["profile"],
   harnessPlaybookPrompt: [],
-  installedPlaybookInstructions: ["playbooks"],
+  history: ["chat-history"],
   "keepGoing.rules": [],
   late: ["turn-notes"],
   mailParts: ["turn-notes"],

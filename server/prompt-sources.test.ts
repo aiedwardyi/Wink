@@ -49,17 +49,21 @@ function partsOf(node: ts.Node | undefined, out: Set<string>): Set<string> {
 /** Every part the turn builders join into a system prompt or turn text. */
 function promptParts(): Set<string> {
   const names = new Set<string>();
+  const readTurnFields = (node: ts.ObjectLiteralExpression) => {
+    for (const prop of node.properties) {
+      if (ts.isShorthandPropertyAssignment(prop) && TURN_FIELDS.has(prop.name.text)) partsOf(prop.name, names);
+      if (ts.isPropertyAssignment(prop) && TURN_FIELDS.has(prop.name.getText(index))) partsOf(prop.initializer, names);
+    }
+  };
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const name = node.name.text;
       if (ASSEMBLIES.has(name) && (name !== "notes" || ts.isArrayLiteralExpression(node.initializer))) partsOf(node.initializer, names);
       if (name === "withLate" && ts.isArrowFunction(node.initializer)) partsOf(node.initializer.body, names);
+      if (name === "turnContextInput" && ts.isObjectLiteralExpression(node.initializer)) readTurnFields(node.initializer);
     }
     if (ts.isCallExpression(node) && node.expression.getText(index) === "buildTurnContext" && node.arguments[0] && ts.isObjectLiteralExpression(node.arguments[0])) {
-      for (const prop of node.arguments[0].properties) {
-        if (ts.isShorthandPropertyAssignment(prop) && TURN_FIELDS.has(prop.name.text)) partsOf(prop.name, names);
-        if (ts.isPropertyAssignment(prop) && TURN_FIELDS.has(prop.name.getText(index))) partsOf(prop.initializer, names);
-      }
+      readTurnFields(node.arguments[0]);
     }
     ts.forEachChild(node, visit);
   };

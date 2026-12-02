@@ -605,6 +605,7 @@ describe("send path wiring", () => {
     return source.slice(start, end);
   };
   const body = [
+    'const packagePlaybooks = "";',
     section("function turnStartedByUser", "\nconst SHOW_IMAGE_GUIDANCE"),
     section("  const recallNotes =", "\n  const syncNotes"),
     section("  const syncNotes = threadSyncV2", "\n  let turnTranscript"),
