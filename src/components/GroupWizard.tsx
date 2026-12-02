@@ -196,6 +196,7 @@ export function GroupWizard({
               instances={state.instances}
               onPatch={(patch) => patchRow(row.key, patch)}
               onAdd={(pick) => void addBot(row, pick)}
+              taken={bots.map((bot) => bot.name)}
             />
           ))}
 
@@ -235,12 +236,15 @@ export function NewBotRow({
   instances,
   onPatch,
   onAdd,
+  taken = [],
 }: {
   row: NewRow;
   preferIndex: number;
   instances: ReturnType<typeof useStore>["state"]["instances"];
   onPatch: (patch: Partial<NewRow>) => void;
   onAdd: (pick: EnginePick) => void;
+  /** Names of the bots you already have. */
+  taken?: readonly string[];
 }) {
   const { t } = useI18n();
   const { dispatch } = useStore();
@@ -253,6 +257,8 @@ export function NewBotRow({
   const engineOptions = wizardEngineOptions(instances, pick?.instance ?? null);
   const model = pick ? resolveWizardModel(pick.instance, row.model) : null;
   const nameErrorId = `group-wizard-name-error-${row.key}`;
+  const typed = row.name.trim();
+  const repeated = typed !== "" && taken.some((other) => other.trim().toLowerCase() === typed.toLowerCase());
   const submit = () => {
     if (!row.name.trim()) {
       setNameInvalid(true);
@@ -285,6 +291,7 @@ export function NewBotRow({
         aria-describedby={nameInvalid ? nameErrorId : undefined}
         className="w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
       />
+      {repeated && <p data-name-taken className="mt-1 text-[12px] text-ink-secondary">{t("groupWizard.nameTaken", { name: typed })}</p>}
       {nameInvalid && (
         <p id={nameErrorId} role="alert" className="mt-1 text-[12px] text-danger">{t("groupWizard.botNameRequired")}</p>
       )}

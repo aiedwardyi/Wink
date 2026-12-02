@@ -133,6 +133,7 @@ export function RoomDetailsBots({ group }: { group: Group }) {
               instances={state.instances}
               onPatch={(patch) => patchRow(row.key, patch)}
               onAdd={(pick) => void addBot(row, pick)}
+              taken={state.bots.filter((bot) => !bot.hidden).map((bot) => bot.name)}
             />
           ))}
           <button

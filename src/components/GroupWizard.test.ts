@@ -536,6 +536,28 @@ describe("GroupWizard members", () => {
     }
   });
 
+  it("warns, without blocking, when a new bot repeats a name you already have", async () => {
+    apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "ada" } });
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      const typeName = (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, value);
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await typeName("Research");
+      expect(host.querySelector('[data-name-taken]')).toBeNull();
+      await typeName(" ada ");
+      expect(host.querySelector('[data-name-taken]')!.textContent).toBe("You already have a bot called ada. Same names are hard to tell apart.");
+      await act(async () => button(host, "Add bot").click());
+      await flush();
+      expect(apiCalls.map((call) => call.path)).toEqual(["/api/bots"]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("adds two inline bots on suggested engines and counts them", async () => {
     apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "New bot" } });
     const { host, root } = await renderWizard();
