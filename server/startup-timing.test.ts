@@ -336,7 +336,7 @@ describe("startup timing", () => {
     const pending = runInNewContext(`(async () => { ${statement} })()`, {
       method: "GET", path: "/api/instances", startupTiming, url: new URL(`http://localhost/api/instances${probe === "refresh" ? "?refresh=1" : ""}`),
       describeInstances, instanceChecks: { describe: () => describeInstances("cached") }, resetPathCache() {}, withRateLimits: (value: unknown) => value,
-      rememberAutomaticAvailability() {}, json() {}, res: {},
+      rememberAutomaticAvailability() {}, json() {}, res: {}, accountRuntime: { installSignIns: async () => false },
       botAccounts: { pickerInstances: (value: unknown) => value, accountInstances: (value: unknown) => value },
     }) as Promise<void>;
     try {
