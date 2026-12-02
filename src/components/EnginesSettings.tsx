@@ -77,7 +77,7 @@ export function EngineRow({ instance, onConnected, onUpdated, keyMode = false, s
     setBusy(true);
     setInstallStatus(null);
     try {
-      setInstallStatus(await openEngineInstallOrCopy(current.instanceId, installCommand));
+      setInstallStatus(await openEngineInstallOrCopy(current.instanceId, installCommand, false, current));
     } catch { setInstallStatus("failed"); }
     finally { setBusy(false); }
   };

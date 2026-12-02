@@ -55,15 +55,19 @@ interface Probe {
 // The last confirmed sign-in: a check that could not tell (a timeout, a missing CLI) never changes it. Cleared with the probe, so a new account starts unconfirmed.
 class Probes extends Map<InstanceId, Probe> {
   private confirmed = new Map<InstanceId, boolean>();
+  private answered = new Map<InstanceId, boolean | undefined>();
   override set(id: InstanceId, probe: Probe) {
     const { state, authenticated } = probe.snapshot;
+    this.answered.set(id, authenticated);
     if (authenticated !== undefined) this.confirmed.set(id, authenticated);
     else if (state === "available" && this.confirmed.has(id)) probe.snapshot = { ...probe.snapshot, authenticated: this.confirmed.get(id) };
     return super.set(id, probe);
   }
-  override delete(id: InstanceId) { this.confirmed.delete(id); return super.delete(id); }
-  override clear() { this.confirmed.clear(); super.clear(); }
+  override delete(id: InstanceId) { this.confirmed.delete(id); this.answered.delete(id); return super.delete(id); }
+  override clear() { this.confirmed.clear(); this.answered.clear(); super.clear(); }
   signedIn(id: InstanceId) { return this.confirmed.get(id); }
+  /** What the kept check itself found of the sign-in, before the confirmed one fills an unknown. */
+  answer(id: InstanceId) { return this.answered.get(id); }
 }
 
 const CHECKING: Probe = { snapshot: { state: "checking" }, cliCandidates: [] };
@@ -120,6 +124,7 @@ export class ProviderRegistry {
   private accounts = new Map<string, AccountContext>();
   private blockedAccounts = new Set<string>();
   private checkingAccounts = new Set<string>();
+  private installs = new Set<string>();
   private accountIdentity?: (id: string, snapshot: ProviderSnapshot) => Promise<void>;
   private userSignedOut?: (id: string) => boolean;
   private environmentByInstance = new Map<InstanceId, Record<string, string>>();
@@ -349,6 +354,10 @@ export class ProviderRegistry {
   probeStarted(id: string) { return this.probedStarts.get(id) ?? 0; }
   /** The last check ran the CLI: a snapshot is available only once its --version answers. */
   cliFound(id: string) { return this.probed.get(id)?.snapshot.state === "available"; }
+  /** The last kept check's own sign-in answer: undefined when it could not tell, whatever an earlier check confirmed. */
+  checkedSignIn(id: string) { return this.probed.answer(id); }
+  /** Engines whose install Wink waits on to sign them in; their rows say so on every screen and tab. */
+  awaitInstall(id: string, waiting: boolean) { if (waiting) this.installs.add(id); else this.installs.delete(id); }
   cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
   async retryAccount(id: string) {
     const entry = this.byId.get(id);
@@ -847,6 +856,7 @@ export class ProviderRegistry {
     return {
       instanceId: inst.instanceId,
       ...(inst.account ? { accountOf: inst.account.of, accountGeneration: inst.account.generation, canRefreshUsage: true } : {}),
+      ...(this.installs.has(inst.instanceId) ? { installing: true } : {}),
       ...(this.logins.capture(inst.instanceId).error ? { loginError: this.logins.capture(inst.instanceId).error } : {}),
       loginState: this.signingOut.has(inst.instanceId) ? "cancelled" : this.logins.state(inst.instanceId),
       loginOpensBrowser: (!this.signingOut.has(inst.instanceId) && this.logins.opensBrowser(inst.instanceId)) || undefined,

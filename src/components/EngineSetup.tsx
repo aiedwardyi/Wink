@@ -90,7 +90,7 @@ export function installSignsIn(install: EngineInstall | undefined): boolean {
 }
 
 /** Wink signs in once its engine check finds the CLI, so the window only installs; if Wink can't, the window signs in. */
-export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<"running" | "opened" | "copied"> {
+export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false, row?: Pick<InstanceInfo, "driverKind" | "install">): Promise<"running" | "opened" | "copied"> {
   let pasted = command;
   if (window.ogb?.openEngineInstall) {
     try {
@@ -99,9 +99,10 @@ export async function openEngineInstallOrCopy(instanceId: string, command: strin
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);
     }
-    // The pasted command signs in too unless Wink took the sign-in.
-    const install = installOnly ? undefined : await api(`/api/instances/${encodeURIComponent(instanceId)}/install`, { method: "POST" }).catch(() => undefined) as { command: string; signInCommand?: string; driverKind?: string } | undefined;
-    if (install?.signInCommand) pasted = pastedInstall({ ...install, command }, window.ogb.platform);
+    // The pasted command signs in too unless Wink took the sign-in; a request Wink never answered may not have reached it.
+    const install = installOnly ? undefined : await api(`/api/instances/${encodeURIComponent(instanceId)}/install`, { method: "POST" }).catch(() => null) as { command: string; signInCommand?: string; driverKind?: string } | null | undefined;
+    const signIn = install === null ? row && { driverKind: row.driverKind, signInCommand: row.install?.signInCommand } : install;
+    if (signIn?.signInCommand) pasted = pastedInstall({ ...signIn, command }, window.ogb.platform);
   }
   return openInstallTerminalOrCopy(pasted, () => window.ogb!.openInstallTerminal!(pasted), (text) =>
     navigator.clipboard.writeText(text),
@@ -118,7 +119,7 @@ export function setupErrorAction(
   return "retry";
 }
 
-export function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, installOnly, signsIn, docsUrl, quiet = false }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean }) {
+export function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, installRow, installOnly, signsIn, docsUrl, quiet = false }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; installRow?: Pick<InstanceInfo, "driverKind" | "install">; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<"copied" | "opened" | "running" | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -156,7 +157,7 @@ export function CommandRow({ command, actionLabel, signInInstanceId, installInst
         return;
       }
       if (installInstanceId) {
-        settle(await openEngineInstallOrCopy(installInstanceId, command, installOnly));
+        settle(await openEngineInstallOrCopy(installInstanceId, command, installOnly, installRow));
         return;
       }
       settle(
@@ -466,7 +467,7 @@ export function EngineSetup({
       {oneClick ? (
         <div className="mt-3 flex justify-end"><EngineSignIn instance={instance} forceSignIn={signIn} /></div>
       ) : command ? (
-        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} />
+        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} installRow={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} />
       ) : (
         <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
           {t("engine.noInstaller")}

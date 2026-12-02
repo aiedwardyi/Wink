@@ -1618,8 +1618,9 @@ describe("sign-in after an engine install", () => {
     expect(logins(f)).toHaveLength(0);
   });
 
-  it("keeps the request through a refused start and signs in on the next check", async () => {
+  it("keeps the request through a refused start, shows it on the rows as not finished and signs in on the next check", async () => {
     const f = await missing();
+    vi.mocked(f.registry.logins.state).mockRestore();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     f.controller.signInAfterInstall("claude", "pc:tab");
     f.statuses.set("claude", { state: "available", authenticated: false });
@@ -1627,12 +1628,13 @@ describe("sign-in after an engine install", () => {
     await check(f);
     expect(logins(f)).toHaveLength(0);
     expect(error).toHaveBeenCalledWith("Sign-in after install did not start");
+    expect((await f.registry.describeCached()).find((row) => row.instanceId === "claude")?.loginState).toBe("failed");
+    expect(f.controller.installHeld("claude")).toBe(true);
     f.busy(false);
     await check(f);
     await check(f);
     expect(logins(f)).toHaveLength(1);
-    f.state("failed");
-    expect((await f.registry.describeCached()).find((row) => row.instanceId === "claude")?.loginState).toBe("failed");
+    expect(f.controller.installHeld("claude")).toBe(false);
   });
 
   it("waits out an auth check that timed out instead of signing in", async () => {
@@ -1692,5 +1694,141 @@ describe("sign-in after an engine install", () => {
     expect(logins(f)).toHaveLength(0);
     await check(f);
     expect(logins(f)).toHaveLength(1);
+  });
+
+  const restarted = (f: Awaited<ReturnType<typeof fixture>>) => {
+    f.controller.dispose();
+    const again = new lifecycle!.AccountLifecycle(new core!.AccountService(f.dir, () => f.bases), f.registry, { reload: async () => {}, referenced: async () => false, invalidate: () => {} });
+    controllers.push(again);
+    return again;
+  };
+
+  it("saves the request beside the accounts, so a restarted Wink signs in and gives it to the first tab on this PC that opens it", async () => {
+    const f = await missing();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    const file = join(f.dir, "install-sign-ins.json");
+    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")))).toEqual(["claude"]);
+    const again = restarted(f);
+    expect(again.installHeld("claude")).toBe(true);
+    vi.spyOn(f.registry.logins, "generation").mockReturnValue(1);
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await f.registry.describe({ refresh: true });
+    expect(await again.installSignIns()).toBe(true);
+    expect(logins(f)).toHaveLength(1);
+    expect(logins(f)[0]![5]).toMatchObject({ owner: "pc:" });
+    expect(again.installHeld("claude")).toBe(false);
+    expect(existsSync(file)).toBe(false);
+    f.state("pending");
+    const handOver = vi.spyOn(f.registry.logins, "handOver");
+    again.signInResult("claude", "phone:phone-1:");
+    expect(handOver).not.toHaveBeenCalled();
+    again.signInResult("claude", "pc:other-tab");
+    again.signInResult("claude", "pc:third-tab");
+    expect(handOver.mock.calls).toEqual([["claude", "pc:other-tab"]]);
+  });
+
+  it("leaves a sign-in started since with the device that started it, so no tab on this PC takes a phone's", async () => {
+    const f = await missing();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    const again = restarted(f);
+    const generation = vi.spyOn(f.registry.logins, "generation").mockReturnValue(1);
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await f.registry.describe({ refresh: true });
+    await again.installSignIns();
+    f.state("pending");
+    const handOver = vi.spyOn(f.registry.logins, "handOver");
+    await again.signIn("claude", false, "phone:phone-1:");
+    generation.mockReturnValue(2);
+    again.signInResult("claude", "pc:other-tab");
+    expect(logins(f).map((call) => call[5]?.owner)).toEqual(["pc:", "phone:phone-1:"]);
+    expect(handOver).not.toHaveBeenCalled();
+  });
+
+  it("lets a Sign In that reached Wink before its own start be the install's one", async () => {
+    const f = await missing();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    let entered!: () => void;
+    let release!: () => void;
+    const starting = new Promise<void>((resolve) => { entered = resolve; });
+    f.start.mockImplementationOnce(() => {
+      entered();
+      return new Promise((resolve) => { release = () => resolve({}); });
+    });
+    const clicked = f.controller.signIn("claude", false, "pc:other-tab");
+    await starting;
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await f.registry.describe({ refresh: true });
+    release();
+    await clicked;
+    await f.controller.installSignIns();
+    expect(logins(f).map((call) => call[5]?.owner)).toEqual(["pc:other-tab"]);
+    expect(f.controller.installHeld("claude")).toBe(false);
+  });
+
+  it("reaches no hooks while Wink starts, even for a saved request that ends as it is read", async () => {
+    const f = await missing();
+    const at = Date.now() + 60_000;
+    writeFileSync(join(f.dir, "install-sign-ins.json"), JSON.stringify({ claude: at }));
+    f.controller.dispose();
+    const accounts = new core!.AccountService(f.dir, () => f.bases);
+    const changed = vi.fn();
+    vi.spyOn(Date, "now").mockReturnValueOnce(at).mockReturnValue(at + 1);
+    const again = new lifecycle!.AccountLifecycle(accounts, f.registry, { reload: async () => {}, referenced: async () => false, invalidate: () => {}, changed });
+    controllers.push(again);
+    expect(again.installHeld("claude")).toBe(true);
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("drops a saved request past its window or for an engine Wink no longer has", async () => {
+    const f = await missing();
+    const file = join(f.dir, "install-sign-ins.json");
+    writeFileSync(file, JSON.stringify({ claude: Date.now() - 1, codex: Date.now() + 60_000, gone: Date.now() + 60_000 }));
+    const again = restarted(f);
+    expect(again.installHeld("claude")).toBe(false);
+    expect(again.installHeld("codex")).toBe(true);
+    expect(again.installHeld("gone")).toBe(false);
+    expect(Object.keys(JSON.parse(readFileSync(file, "utf8")))).toEqual(["codex"]);
+  });
+
+  it("leaves the sign-in to the install window when the request can't be saved", async () => {
+    const f = await missing();
+    mkdirSync(join(f.dir, "install-sign-ins.json"));
+    expect((await installFor(f)).body).toMatchObject({ command: "install-claude", signInCommand: "claude auth login" });
+    expect(f.controller.installHeld("claude")).toBe(false);
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
+    expect(logins(f)).toHaveLength(0);
+  });
+
+  it("keeps the sign-in with the tab that asked first when another install request comes", async () => {
+    const f = await missing();
+    f.controller.signInAfterInstall("claude", "pc:first");
+    f.controller.signInAfterInstall("claude", "pc:second");
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
+    expect(logins(f)).toHaveLength(1);
+    expect(logins(f)[0]![5]).toMatchObject({ owner: "pc:first" });
+  });
+
+  it("lets a sign-in already waiting be the install's one", async () => {
+    const f = await missing();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    f.state("pending");
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
+    expect(logins(f)).toHaveLength(0);
+    expect(f.controller.installHeld("claude")).toBe(false);
+  });
+
+  it.each(["Sign In", "Add"])("counts a sign-in started by %s anywhere as the install's one", async (action) => {
+    const f = await missing();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    if (action === "Sign In") await f.controller.signIn("claude", false, "pc:other-tab");
+    else await f.add("claude");
+    expect(f.controller.installHeld("claude")).toBe(false);
+    const started = logins(f).length;
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
+    expect(logins(f)).toHaveLength(started);
   });
 });

@@ -196,6 +196,18 @@ export class EngineLogin {
     return {};
   }
 
+  /** A start Wink was refused before it launched reads failed on the rows, as a sign-in that didn't finish. */
+  refused(engine: string): void {
+    if (this.disposed || this.state(engine) === "pending") return;
+    this.create(engine, `refused:${engine}`, "browser").finish("failed");
+  }
+
+  /** Hands a waiting sign-in to `owner`, who then sees its prompt and may answer or cancel it. */
+  handOver(engine: string, owner: string): void {
+    const job = this.jobs.get(engine);
+    if (job?.state === "pending" && job.mode !== "sign-out") job.owner = owner;
+  }
+
   acknowledge(engine: string, authenticated: boolean): void {
     const job = this.jobs.get(engine);
     if (job?.state === "complete") {

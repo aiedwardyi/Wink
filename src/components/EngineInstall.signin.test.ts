@@ -23,6 +23,9 @@ import { DATA_DIR, instanceConfigs } from "../../server/config.ts";
 import type { ProviderSnapshot } from "../../server/contracts.ts";
 import { ProviderRegistry } from "../../server/harness/registry.ts";
 import { makeFakeDriver } from "../../server/testing/fake-driver.ts";
+import { BUILT_IN_DRIVERS } from "../../server/drivers/builtIn.ts";
+import { signInOwner, type LoginCapture, type SignInMode } from "../../server/engine-login.ts";
+import { clientId } from "@/lib/api-request";
 
 let stored: InstanceInfo[] = [];
 const refreshInstances = vi.fn(async (mode?: boolean | "passive") => {
@@ -403,5 +406,460 @@ describe("one Claude sign-in per install, with Wink's sign-in owner", () => {
       wink: starts.mock.calls.filter(([, , args]) => args.includes("login")).length,
       window: [...windows.map(decode), ...pasted].join("\n").split(SIGN_IN).length - 1,
     }).toEqual({ wink: 1, window: 0 });
+  });
+});
+
+// Wink's real routes, lifecycle, registry, sign-in owner and data folder behind the real screens and install window, and
+// a restart of all of them on the same folder. Engine checks, time, the terminal and the CLI's paste prompt stand in: no CLI runs.
+const ENGINE_KINDS = { claude: "claudeAgent", codex: "codex", antigravity: "antigravityAgent", grok: "grokAgent", muse: "museAgent" } as const;
+type EngineId = keyof typeof ENGINE_KINDS;
+const signedOut: ProviderSnapshot = { state: "available", version: "1.0", authenticated: false };
+const cliMissing: ProviderSnapshot = { state: "unavailable", cliMissing: true };
+const authUnknown: ProviderSnapshot = { state: "available", version: "1.0" };
+type LoginJobs = { create(engine: string, scope: string, mode: SignInMode): { owner?: string; pasteBack: boolean; generation: number; capture: LoginCapture } };
+const realDriver = (id: EngineId) => BUILT_IN_DRIVERS.find((driver) => driver.driverKind === ENGINE_KINDS[id])!;
+const rigs: (() => Promise<void>)[] = [];
+
+async function winkRig(ids: EngineId[] = ["claude", "codex"]) {
+  vi.clearAllTimers();
+  const dir = mkdtempSync(join(DATA_DIR, "install-sign-in-"));
+  const bases = Object.fromEntries(ids.map((id) => [id, { driver: ENGINE_KINDS[id] }]));
+  const statuses = new Map<string, ProviderSnapshot>(ids.map((id) => [id, cliMissing]));
+  const launches: { id: string; args: string[]; owner?: string }[] = [];
+  // Whether each install window that opened runs a sign-in.
+  const windowsOpened: boolean[] = [];
+  const pasted: string[] = [];
+  const posts: string[] = [];
+  const checks: number[] = [];
+  const mode = { loseMainReply: false, rejectInstall: false, failRead: false, windowRuns: true, blankRuns: true, busy: false };
+  let registry!: ProviderRegistry;
+  let lifecycle!: AccountLifecycle;
+  let routes!: ReturnType<typeof createAccountRoutes>;
+  const boot = async () => {
+    const accounts = new AccountService(dir, () => bases);
+    const engines = registry = new ProviderRegistry(ids.map((id) => {
+      const fake = makeFakeDriver({ kind: ENGINE_KINDS[id] }).driver;
+      return { ...fake, metadata: realDriver(id).metadata, defaultConfig: () => ({ cli: "inert-cli" }), install: realDriver(id).install,
+        create: async (input: Parameters<typeof fake.create>[0]) => ({ ...await fake.create(input), account: input.account, snapshot: async () => ({ ...statuses.get(id)! }) }) };
+    }));
+    await engines.load(instanceConfigs({ instances: bases }, accounts.snapshot));
+    const logins = engines.logins;
+    // The CLI prints one paste prompt: the real job, owner and deadline, with no process.
+    vi.spyOn(logins, "start").mockImplementation(async (id, _cli, args, _env, _hosts, options) => {
+      launches.push({ id, args, owner: options.owner });
+      const job = (logins as unknown as LoginJobs).create(id, options.scope ?? id, options.mode as SignInMode);
+      job.owner = options.owner;
+      job.pasteBack = options.paste === true;
+      job.capture = { url: "https://claude.com/cai/oauth/authorize?code=true", inputGeneration: job.generation };
+      return { ...job.capture };
+    });
+    lifecycle = new AccountLifecycle(accounts, engines, { reload: async () => {}, referenced: async () => false, invalidate: () => {},
+      configBusy: () => mode.busy,
+      recheck: async () => { checks.push(Date.now()); await engines.describe({ refresh: true }); } });
+    routes = createAccountRoutes(lifecycle, engines);
+    await lifecycle.restore();
+    await engines.describe({ refresh: true });
+  };
+  const close = async () => {
+    lifecycle.dispose();
+    await registry.disposeAll();
+  };
+  await boot();
+  rigs.push(close);
+  const readRows = async (probe = false) => {
+    if (probe) {
+      await registry.describe({ refresh: true });
+      await lifecycle.installSignIns();
+    }
+    return await registry.describeCached();
+  };
+  stored = await readRows() as unknown as InstanceInfo[];
+  const apiCall = async (method: string, url: string, client = "", body = "{}") => {
+    const dest = new URL(url, "http://127.0.0.1");
+    const path = dest.pathname;
+    if (path === "/api/bots") return { status: 200, body: { bots: [] } };
+    if (path === "/api/usage/board") return { status: 200, body: { engines: [] } };
+    if (path === "/api/instances") {
+      const probe = dest.searchParams.has("refresh") || dest.searchParams.has("rescan");
+      if (mode.failRead && probe) return { status: 500, body: {} };
+      return { status: 200, body: { instances: await readRows(probe) } };
+    }
+    if (path.endsWith("/install") && method === "POST") {
+      posts.push(client);
+      if (mode.rejectInstall) return { status: 503, body: {} };
+    }
+    const req = Object.assign(Readable.from([body]), { headers: { "content-type": "application/json", "x-wink-client": client } }) as unknown as IncomingMessage;
+    let status = 404;
+    let output = "";
+    const res = { writeHead: (code: number) => { status = code; }, end: (text: string) => { output = text; } } as unknown as ServerResponse;
+    await routes(req, res, method, path, signInOwner(req.headers));
+    return { status, body: output ? JSON.parse(output) : {} };
+  };
+  const handlers = new Map<string, InstallHandler>();
+  registerEngineInstall({ handle: (channel, fn) => { handlers.set(channel, fn); } }, {
+    trusted: () => true, server: () => ({ port: 1 }), platform: "win32",
+    fetch: async (url, init) => {
+      const answer = await apiCall(init.method ?? "GET", url, (init.headers as Record<string, string>)["x-wink-client"] ?? "");
+      if (mode.loseMainReply && init.method === "POST") {
+        mode.loseMainReply = false;
+        throw new TypeError("reply lost after acceptance");
+      }
+      return { ok: answer.status === 200, json: async () => answer.body };
+    },
+    copy: (text) => { pasted.push(text); }, blank: async () => mode.blankRuns,
+    open: async (spec) => {
+      if (!mode.windowRuns) return false;
+      return openInstallTerminal(spec, "win32", (_file, args) => {
+        windowsOpened.push(Boolean(spec.signInCommand && decode(args.at(-1)!).includes(spec.signInCommand)));
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      });
+    },
+  });
+  const invoke = (id: EngineId, client = clientId()) => handlers.get("engine:install")!({}, id, undefined, client);
+  Object.assign(window, { ogb: { platform: "win32",
+    openEngineInstall: (id: string, installOnly?: true, client?: string) => handlers.get("engine:install")!({}, id, installOnly, client),
+    openInstallTerminal: async (text: string) => { pasted.push(text); return mode.blankRuns; },
+    openExternal: vi.fn(async () => true) } });
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const answer = await apiCall(init?.method ?? "GET", url, (init?.headers as Record<string, string> | undefined)?.["x-wink-client"] ?? "", init?.body ? String(init.body) : "{}");
+    return Response.json(answer.body, { status: answer.status });
+  }));
+  refreshInstances.mockImplementation(async (probe) => { stored = await readRows(Boolean(probe)) as unknown as InstanceInfo[]; });
+  const signInCommands = ids.map((id) => realDriver(id).install?.signInCommand).filter((command): command is string => Boolean(command));
+  return { statuses, launches, windowsOpened, pasted, posts, checks, mode, readRows, apiCall, invoke,
+    get registry() { return registry; }, get lifecycle() { return lifecycle; },
+    restart: async () => { await close(); await boot(); },
+    // Wink's own starts, install windows that sign in, and pasted installs that sign in.
+    totals: () => ({ wink: launches.length, terminal: windowsOpened.filter(Boolean).length,
+      pasted: pasted.filter((text) => signInCommands.some((command) => text.includes(command))).length }),
+  };
+}
+
+const shown = () => {
+  const row = host.querySelector('[data-engine-connect="claude"]');
+  return { codeBox: Boolean(row?.querySelector('input[type="password"]')), signIn: Boolean(row?.querySelector("[data-sign-in]")) };
+};
+const pressSignIn = () => act(async () => host.querySelector<HTMLElement>('[data-engine-connect="claude"] [data-sign-in]')!.click());
+const picker = () => {
+  const bot = { id: "b", threadId: "t", name: "Friend", messages: [], modelSelection: { instanceId: "claude", model: "claude-default", mode: "automatic" } };
+  return createElement(ModelPickerControl, { bot, defaultOpen: true, store: { state: { instances: stored, selectedId: "b" }, dispatch: vi.fn(), refreshInstances } } as never);
+};
+const codeFor = async (g: Awaited<ReturnType<typeof winkRig>>, tab: string) => (await g.apiCall("GET", "/api/accounts/claude/sign-in", tab)).body.inputGeneration;
+
+describe("one sign-in per install across restarts, tabs, refused replies, auth checks and the deadline", () => {
+  afterEach(async () => {
+    for (const close of rigs.splice(0)) await close();
+  });
+
+  const screens = ["plain", "Back", "Skip", "Open Wink", "check error", "Settings", "picker", "lost reply"] as const;
+  it.each(screens.flatMap((screen) => [[screen, false], [screen, true]] as const))("Claude installed from %s signs in once, restarting Wink mid-install: %s", async (screen, restart) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const g = await winkRig();
+    if (screen === "lost reply") g.mode.loseMainReply = true;
+    if (screen === "Settings") {
+      await render(createElement(EnginesSettings));
+      await click(/^More Engines$/);
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-engine-row="claude"] button')!.click());
+      await settle();
+    } else if (screen === "picker") {
+      await render(picker());
+      await click(/^Open Install in Terminal$/);
+    } else {
+      if (screen === "Open Wink" || screen === "check error") {
+        g.statuses.set("codex", signedOut);
+        await g.readRows(true);
+      }
+      const done = vi.fn();
+      await render(createElement(Onboarding, { onDone: done }));
+      await click(/^(Connect an AI|Continue)$/);
+      await installClaude();
+      if (screen === "Back" || screen === "lost reply") {
+        await click(/^Back$/);
+        await click(/^(Connect an AI|Continue)$/);
+      }
+      if (screen === "Skip") {
+        await click(/^Skip for now$/);
+        expect(done).toHaveBeenCalledOnce();
+        await render(createElement(NoEngines));
+      }
+      if (screen === "Open Wink") {
+        g.statuses.set("codex", { ...signedOut, authenticated: true });
+        await settle(5000);
+        await click(/^Continue$/);
+        await click(/^Open Wink$/);
+        expect(done).toHaveBeenCalledOnce();
+        await render(createElement("div"));
+      }
+      if (screen === "check error") {
+        g.mode.failRead = true;
+        await settle(5000);
+        expect(host.querySelector('[role="alert"]')).not.toBeNull();
+        g.mode.failRead = false;
+        await click(/^Try again$/);
+      }
+    }
+    expect(g.posts[0]).toBe(clientId());
+    if (restart) {
+      await render(createElement("div"));
+      await g.restart();
+      g.statuses.set("claude", signedOut);
+      await settle(600_001);
+      expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+      expect(g.launches[0]!.args).toEqual(["auth", "login"]);
+      // The tab that asked is gone: the first tab on this PC that opens the sign-in gets its code box, and only it.
+      expect(await codeFor(g, clientId())).toBeTruthy();
+      expect(await codeFor(g, "b".repeat(32))).toBeUndefined();
+      return;
+    }
+    g.statuses.set("claude", signedOut);
+    await settle(15000);
+    if (screen === "Settings" || screen === "picker") {
+      stored = await g.readRows() as unknown as InstanceInfo[];
+      await render(screen === "Settings" ? createElement(EnginesSettings) : picker());
+      await settle();
+      expect(document.body.querySelector('input[type="password"]')).not.toBeNull();
+    }
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+    expect(g.launches[0]!.args).toEqual(["auth", "login"]);
+    expect(g.launches[0]!.owner).toBe(`pc:${clientId()}`);
+  });
+
+  it.each(Object.keys(ENGINE_KINDS) as EngineId[])("%s signs in once when Wink restarts before its install finishes", async (id) => {
+    const g = await winkRig([id]);
+    await g.invoke(id);
+    expect(g.lifecycle.installHeld(id)).toBe(true);
+    await g.restart();
+    expect(g.lifecycle.installHeld(id)).toBe(true);
+    g.statuses.set(id, signedOut);
+    // Wink's own check finds it, with no screen open.
+    await settle(5000);
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+    expect(g.launches[0]!.args).toEqual(realDriver(id).install!.login!.args);
+    expect(g.lifecycle.installHeld(id)).toBe(false);
+    await settle(600_000);
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+  });
+
+  it("shows a restored install's code box on the first screen that opens after the restart", async () => {
+    const g = await winkRig(["claude"]);
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Connect an AI$/);
+    await installClaude();
+    await render(createElement("div"));
+    await g.restart();
+    g.statuses.set("claude", signedOut);
+    await settle(5000);
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Continue$/);
+    await settle();
+    expect(shown().codeBox).toBe(true);
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+  });
+
+  it("starts one sign-in when another tab's Sign In comes while the automatic start is refused", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const g = await winkRig(["claude"]);
+    const installTab = "a".repeat(32);
+    await g.invoke("claude", installTab);
+    g.statuses.set("claude", signedOut);
+    g.mode.busy = true;
+    await settle(5000);
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Continue$/);
+    expect(shown().signIn).toBe(true);
+    g.mode.busy = false;
+    await pressSignIn();
+    await settle();
+    await settle(15000);
+    expect(g.launches.map((start) => start.owner)).toEqual([`pc:${clientId()}`]);
+    expect(g.windowsOpened).toEqual([false]);
+  });
+
+  it("keeps the sign-in with the first tab when a second tab's install also only copies", async () => {
+    const g = await winkRig(["claude"]);
+    const first = "a".repeat(32);
+    const second = "b".repeat(32);
+    g.mode.windowRuns = false;
+    g.mode.blankRuns = false;
+    await g.invoke("claude", first);
+    await settle(1000);
+    await g.invoke("claude", second);
+    expect(g.posts).toEqual([first, second]);
+    g.statuses.set("claude", signedOut);
+    await settle(5000);
+    expect(g.launches).toHaveLength(1);
+    expect(await codeFor(g, first)).toBeTruthy();
+    expect(await codeFor(g, second)).toBeUndefined();
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+  });
+
+  it("gives one install's sign-in to the first of two tabs inside the window's repeat guard", async () => {
+    const g = await winkRig(["claude"]);
+    const first = "a".repeat(32);
+    const second = "b".repeat(32);
+    await Promise.all([g.invoke("claude", first), g.invoke("claude", second)]);
+    await settle(1000);
+    await g.invoke("claude", second);
+    g.statuses.set("claude", signedOut);
+    await settle(5000);
+    expect(g.posts).toEqual([first]);
+    expect(g.launches).toHaveLength(1);
+    expect(await codeFor(g, first)).toBeTruthy();
+    expect(await codeFor(g, second)).toBeUndefined();
+  });
+
+  it.each([false, true])("waits out an auth check that can't tell, when the last one said signed in: %s", async (before) => {
+    const g = await winkRig(["claude"]);
+    g.statuses.set("claude", { ...signedOut, authenticated: before });
+    await g.readRows(true);
+    g.statuses.set("claude", cliMissing);
+    await g.readRows(true);
+    await g.invoke("claude");
+    g.statuses.set("claude", authUnknown);
+    await settle(5000);
+    expect(g.launches).toHaveLength(0);
+    expect(g.lifecycle.installHeld("claude")).toBe(true);
+    g.statuses.set("claude", { ...signedOut, authenticated: !before });
+    await g.readRows(true);
+    await settle(10000);
+    expect(g.launches).toHaveLength(before ? 1 : 0);
+    expect(g.lifecycle.installHeld("claude")).toBe(false);
+  });
+
+  it("shows a refused automatic start as not finished on the row, and starts on the next check", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const g = await winkRig(["claude"]);
+    await g.invoke("claude");
+    g.mode.busy = true;
+    g.statuses.set("claude", signedOut);
+    await settle(5000);
+    const [row] = await g.readRows();
+    expect(row!.loginState).toBe("failed");
+    expect(g.launches).toHaveLength(0);
+    expect(g.lifecycle.installHeld("claude")).toBe(true);
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Continue$/);
+    expect(host.querySelector('[data-engine-connect="claude"]')!.textContent).toContain("Didn't finish");
+    g.mode.busy = false;
+    await settle(5000);
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+    expect(g.lifecycle.installHeld("claude")).toBe(false);
+  });
+
+  it.each([true, false])("pastes the sign-in with the install when neither install request is answered, blank terminal %s", async (blankRuns) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const g = await winkRig(["claude"]);
+    g.mode.blankRuns = blankRuns;
+    g.mode.rejectInstall = true;
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Connect an AI$/);
+    await installClaude();
+    g.mode.rejectInstall = false;
+    g.statuses.set("claude", signedOut);
+    await settle(15000);
+    expect(g.posts).toHaveLength(2);
+    expect(g.totals()).toEqual({ wink: 0, terminal: 0, pasted: 1 });
+  });
+
+  it("shows the code box on the row after Back, with no trip away from Wink", async () => {
+    const g = await winkRig(["claude"]);
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Connect an AI$/);
+    await installClaude();
+    await click(/^Back$/);
+    await click(/^Connect an AI$/);
+    g.statuses.set("claude", signedOut);
+    await settle(25000);
+    expect(shown().codeBox).toBe(true);
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+  });
+
+  it("offers Sign In on the open row when the install finishes after ten minutes, and starts one sign-in from it", async () => {
+    const g = await winkRig(["claude"]);
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Connect an AI$/);
+    await installClaude();
+    await settle(605_001);
+    expect(g.lifecycle.installHeld("claude")).toBe(false);
+    g.statuses.set("claude", signedOut);
+    await settle(60000);
+    expect(shown().signIn).toBe(true);
+    expect(g.totals()).toEqual({ wink: 0, terminal: 0, pasted: 0 });
+    await pressSignIn();
+    await settle();
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+    expect(g.windowsOpened).toEqual([false]);
+  });
+
+  it("opens no second installer from the row once a late install is found", async () => {
+    const g = await winkRig(["claude"]);
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Connect an AI$/);
+    await installClaude();
+    await settle(605_001);
+    g.statuses.set("claude", signedOut);
+    await settle(5000);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-engine-connect="claude"] button')!.click());
+    await settle();
+    expect(g.windowsOpened).toEqual([false]);
+    expect(g.totals()).toEqual({ wink: 1, terminal: 0, pasted: 0 });
+  });
+
+  it("stops checking at the deadline while a sign-in start is still settling", async () => {
+    const g = await winkRig(["claude"]);
+    await g.invoke("claude");
+    const start = vi.mocked(g.registry.logins.start);
+    const launch = start.getMockImplementation()!;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    start.mockImplementationOnce(async (...args) => {
+      const capture = await launch(...args);
+      await released;
+      return capture;
+    });
+    await settle(595_001);
+    g.statuses.set("claude", signedOut);
+    await settle(4999);
+    const atDeadline = g.checks.length;
+    expect(g.launches).toHaveLength(1);
+    expect(g.lifecycle.installHeld("claude")).toBe(true);
+    await settle(20000);
+    expect(g.checks).toHaveLength(atDeadline);
+    release();
+    await settle(20000);
+    expect(g.checks).toHaveLength(atDeadline);
+    expect(g.lifecycle.installHeld("claude")).toBe(false);
+    expect(g.launches).toHaveLength(1);
+  });
+
+  it("checks nothing while no install waits, and stops at the deadline, on success and once disposed", async () => {
+    const g = await winkRig(["claude"]);
+    expect(vi.getTimerCount()).toBe(0);
+    await settle(30 * 60_000);
+    expect(g.checks).toHaveLength(0);
+    await g.invoke("claude");
+    await settle(600_000);
+    expect(g.checks).toHaveLength(120);
+    expect(g.lifecycle.installHeld("claude")).toBe(true);
+    await settle(5000);
+    expect(g.checks).toHaveLength(120);
+    expect(g.lifecycle.installHeld("claude")).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    await settle(600_000);
+    expect(g.checks).toHaveLength(120);
+    await g.invoke("claude");
+    g.statuses.set("claude", signedOut);
+    await settle(5000);
+    const atStart = g.checks.length;
+    await settle(12000);
+    expect(g.checks).toHaveLength(atStart);
+    g.statuses.set("claude", cliMissing);
+    await settle(10000);
+    await g.invoke("claude");
+    g.lifecycle.dispose();
+    await settle(60000);
+    expect(g.checks).toHaveLength(atStart);
   });
 });

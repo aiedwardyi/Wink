@@ -450,6 +450,8 @@ export interface InstanceInfo {
   /** The pending sign-in opened its browser on the PC. */
   loginOpensBrowser?: boolean;
   loginError?: string;
+  /** Wink waits on this engine's install window and signs it in once its check finds the CLI. */
+  installing?: boolean;
   instanceId: string;
   driverKind: string;
   accountOf?: string;
