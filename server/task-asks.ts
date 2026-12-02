@@ -86,15 +86,20 @@ const needsVerdict = (ask: TaskAsk, now: number) =>
   isOpenAsk(ask) && !isParked(ask, now) && !isQuestion(ask) && !isPromise(ask) && (ask.key === undefined || isWaiting(ask)) && (!ask.ref || isWaiting(ask)) && now - Math.max(ask.changedAt, ask.until ?? 0, isWaiting(ask) ? ask.shown ?? 0 : 0) >= ASK_VERDICT_MS;
 const words = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
 
-// "tall state + smooth release" or "tall state; smooth release": parts that can ship apart
-const BUNDLE = /\s+\+\s+|\s*;\s+/;
-const bundleOf = (text: string) => text.split(BUNDLE).map((part) => part.trim()).filter(Boolean).slice(0, ASK_LIMITS.parts);
+// "tall state + smooth release": parts that can ship apart; "Fix Ctrl + Enter" stays whole, since a part names its work in two words or more
+const BUNDLE = /\s+\+\s+/;
+const bundleOf = (text: string): string[] => {
+  const parts = text.split(BUNDLE).map((part) => part.trim());
+  if (parts.some((part) => part.split(/\s+/).length < 2)) return [text.trim()];
+  // past the cap the last part keeps the rest of the words, so none fall outside a close
+  return parts.length > ASK_LIMITS.parts ? [...parts.slice(0, ASK_LIMITS.parts - 1), parts.slice(ASK_LIMITS.parts - 1).join(" + ")] : parts;
+};
 const fresh = (texts: readonly string[], status: TaskAsk["status"], now: number): AskPart[] =>
   texts.map((text) => ({ ask: text, status: status === "done" || status === "declined" ? "open" : status, changedAt: now }));
-// an engine's bundled ask from before parts were stored splits by its words; one Wink filed from a turn stays whole
+// an engine's open bundled ask from before parts were stored splits by its words; one Wink filed from a turn, or one already closed, stays whole
 const partsOf = (ask: TaskAsk): AskPart[] => {
   if (ask.parts) return ask.parts;
-  const texts = ask.kind || ask.key ? [] : bundleOf(ask.ask);
+  const texts = ask.kind || ask.key || !isOpenAsk(ask) ? [] : bundleOf(ask.ask);
   return texts.length > 1 ? fresh(texts, ask.status, ask.changedAt) : [];
 };
 const isParkedPart = (part: AskPart, now: number) => part.status !== "done" && part.status !== "declined" && part.until !== undefined && part.until > now;
@@ -105,12 +110,13 @@ export function partsLeft(ask: TaskAsk, now: number): string[] {
   return partsOf(ask).flatMap((part, index) => isSettledPart(part, now) ? [] : [`${ask.id}.${index + 1} ${part.ask}`]);
 }
 
-/** Why the ask cannot close done yet, naming the call that fixes it; "" when it can. Every path that closes an ask asks this. */
-export function closeRefusal(ask: TaskAsk, now: number): string {
-  const left = partsLeft(ask, now);
+/** Why the ask cannot close done, or declined, yet, naming the call that fixes it; "" when it can. Every path that closes an ask asks this. */
+export function closeRefusal(ask: TaskAsk, now: number, status: "done" | "declined" = "done"): string {
+  // a declined ask leaves no parked part to come back
+  const left = partsLeft(ask, status === "done" ? now : Infinity);
   if (!left.length) return "";
   const first = left[0]!.split(" ")[0]!;
-  return `${ask.id} has parts not settled: ${left.join("; ")}. Mark each delivered with its own ref (id ${first}, status done, ref), declined, or parked with until; then close ${ask.id}.`;
+  return `${ask.id} has parts not settled: ${left.join("; ")}. Mark each delivered with its own ref (id ${first}, status done, ref), ${status === "done" ? "declined, or parked with until" : "or declined"}; then close ${ask.id}.`;
 }
 
 /** The ask closed done, or parked until its first parked part comes back; null while closeRefusal holds it. */
@@ -124,6 +130,18 @@ export function closedAsk(ask: TaskAsk, now: number): TaskAsk | null {
   }
   return { ...ask, status: "open", until: Math.min(...parked.map((part) => part.until!)), changedAt: now };
 }
+
+// an ask closed or parked by its parts follows them: back on the list while one is owed, else parked to its first parked part's date, else closed
+function reflow(ask: TaskAsk, now: number): void {
+  if (partsLeft(ask, now).length) {
+    if (!isOpenAsk(ask)) ask.status = "open";
+    delete ask.until;
+    return;
+  }
+  const closed = closedAsk({ ...ask, status: "done" }, now)!;
+  if (closed.status === "open" || ask.status !== "declined") Object.assign(ask, closed);
+}
+const earliest = (ask: TaskAsk, now: number) => Math.min(...partsOf(ask).filter((part) => isParkedPart(part, now)).map((part) => part.until!));
 
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 // a bare date is the user's local midnight, not UTC's
@@ -151,7 +169,8 @@ export function mergeTaskAsks(
   const added: string[] = [];
   const merged: string[] = [];
   let last = lastAskIdOf(book);
-  const closing = new Set<TaskAsk>();
+  const own = new Set<TaskAsk>();
+  const follows = new Map<TaskAsk, boolean>();
   for (const update of updates) {
     const [, id, place] = /^(A\d+)(?:\.(\d+))?$/.exec(update.id?.trim().toUpperCase() ?? "") ?? [undefined, update.id?.trim().toUpperCase()];
     const text = update.ask?.trim() ?? "";
@@ -161,6 +180,8 @@ export function mergeTaskAsks(
     if (id && !target) {
       return { error: `Unknown ask id ${id}. Open asks: ${asks.filter(isOpenAsk).map((ask) => ask.id).join(", ") || "none"}.` };
     }
+    // a split read from the words is kept from the first touch, so a close earlier in the call cannot erase it
+    if (target && !target.parts && partsOf(target).length) target.parts = partsOf(target);
     const parked = update.status === "parked";
     const until = parked ? untilTime(update.until ?? "") : NaN;
     if (parked && !(until > now)) return { error: "A parked ask needs until, the future date it comes back, like 2026-12-01." };
@@ -170,6 +191,7 @@ export function mergeTaskAsks(
       const part = parts[Number(place) - 1];
       if (!part) return { error: `Unknown part ${id}.${place}. ${parts.length ? `Parts: ${parts.map((_, index) => `${id}.${index + 1}`).join(", ")}.` : `${id} has no parts; to split it, send its words with each part joined by +.`}` };
       if (status === "done" && !update.ref && !part.ref) return { error: `A part closes done with its own ref: send ref, the PR or card that delivered ${id}.${place}.` };
+      if (!follows.has(target)) follows.set(target, !isOpenAsk(target) || (target.until !== undefined && target.until === earliest(target, now)));
       if (text) part.ask = text;
       part.status = status;
       if (parked) part.until = until;
@@ -182,13 +204,16 @@ export function mergeTaskAsks(
       continue;
     }
     if (target) {
-      if (id && text) {
+      // a merge by words splits as a retitle does, and a retitle keeps the parts the old words held
+      if (text) {
         const had = partsOf(target);
-        target.ask = text;
+        if (id) target.ask = text;
         const added = bundleOf(text).filter((part) => !had.some((kept) => words(kept.ask) === words(part)));
-        if (added.length > (had.length ? 0 : 1)) target.parts = [...had, ...fresh(added, target.status, now)].slice(0, ASK_LIMITS.parts);
+        const parts = [...had, ...fresh(added, target.status, now)];
+        if (parts.length > ASK_LIMITS.parts) return { error: `${target.id} holds at most ${ASK_LIMITS.parts} parts; add the rest as a new ask.` };
+        if (parts.length > 1) target.parts = parts;
       }
-      if (status === "done" && target.status !== "done") closing.add(target);
+      own.add(target);
       target.status = status;
       if (parked) target.until = until;
       else delete target.until;
@@ -200,19 +225,22 @@ export function mergeTaskAsks(
     }
     if (!text) return { error: "A new ask needs ask, the user's words in brief; send id to update one." };
     last += 1;
-    const parts = status === "done" || status === "declined" ? [] : bundleOf(text);
+    const parts = bundleOf(text);
+    if (parts.length > 1 && (status === "done" || status === "declined")) return { error: `"${text}" has parts that ship apart: add it open or building, then settle each part by id before closing it.` };
     asks.push({ id: `A${last}`, ask: text, status, ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), ...(parts.length > 1 ? { parts: fresh(parts, status, now) } : {}), at: now, changedAt: now });
     added.push(`A${last}`);
   }
-  // checked once every update applied, so parts settled in the same call count wherever they sit in it
+  // checked once every update applied, so parts settled in the same call count wherever they sit in it, and before any trim
   const held: string[] = [];
-  for (const target of closing) {
+  for (const target of own) {
+    if (target.status === "declined" && closeRefusal(target, now, "declined")) return { error: closeRefusal(target, now, "declined") };
     if (target.status !== "done") continue;
     const closed = closedAsk(target, now);
     if (!closed) return { error: closeRefusal(target, now) };
     Object.assign(target, closed);
     if (closed.status === "open") held.push(`${target.id} stays parked until its parked parts come back ${day(closed.until!)}.`);
   }
+  for (const [target, follow] of follows) if (follow && !own.has(target)) reflow(target, now);
   const trimmed = trimClosed(asks);
   const saved = [added.length ? `added ${added.join(", ")}` : "", merged.length ? `merged into ${merged.join(", ")}` : ""].filter(Boolean).join("; ");
   const parkedCount = asks.filter((ask) => isParked(ask, now)).length;

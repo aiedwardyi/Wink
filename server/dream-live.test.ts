@@ -14,7 +14,7 @@ import { createMemorySleep, planTidy, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySl
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import type { Store } from "./store.ts";
-import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
+import { fileLeftovers, isOpenAsk, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { TASK_STATE_MAX_BYTES, type TaskResumePacket } from "./task-state.ts";
 import { loadedMemory, MEMORY_MAX_LINES, memoryFileRaw, writeMemoryFile } from "./workspace.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
@@ -245,6 +245,16 @@ describe("dreaming, dry", () => {
       { ask: "smooth release", status: "done", ref: "PR 10", changedAt: 0 },
     ] });
     packets.set("t1", packet("t1", [owed, settled]));
+    await quiet();
+    expect(plans()[0]!.asks.items.map(({ op, target }) => [op, target])).toEqual([["close", "ask:t1:A2"]]);
+  });
+
+  it("plans no close for a captured question the bot split into parts", async () => {
+    gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
+    const question = "Can you fix tall cards + smooth release?";
+    const filed = mergeTaskAsks(fileLeftovers(undefined, [{ ask: question }], NOW - 5 * DAY)!, [{ ask: question, status: "building", ref: "PR 10" }, { ask: "Ship the notes", status: "building", ref: "PR 10" }], NOW - 5 * DAY);
+    if ("error" in filed) throw new Error(filed.error);
+    packets.set("t1", packet("t1", filed.asks));
     await quiet();
     expect(plans()[0]!.asks.items.map(({ op, target }) => [op, target])).toEqual([["close", "ask:t1:A2"]]);
   });

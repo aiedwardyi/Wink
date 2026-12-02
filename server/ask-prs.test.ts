@@ -5,7 +5,7 @@ import ts from "typescript";
 
 import * as askPrsModule from "./ask-prs.ts";
 import { askPr, closedAskLine, createAskPrs, withClosed } from "./ask-prs.ts";
-import { asksNudge, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
+import { asksNudge, fileLeftovers, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { seedTaskResumePacket, stampTaskResumePacket } from "./task-state-fold.ts";
 import { taskRecordBlock } from "./turn-context.ts";
 import { UNLANDED_REFRESH_MS } from "./unlanded.ts";
@@ -651,5 +651,17 @@ describe("a bundled ask's PR", () => {
     expect(prs.take("bot", "thread", closed)).toEqual([]);
     const retried = mergeTaskAsks({ asks: closed, lastAskId: 1965 }, [...settle, { id: "A1965", status: "done" }], CLOSED);
     expect("error" in retried ? retried.error : retried.asks).toEqual(closed);
+  });
+
+  it("keeps a captured question building once the bot files its parts onto it, and closes a shortcut ask whole", async () => {
+    const question = "Can you fix tall cards + smooth release?";
+    const filed = mergeTaskAsks(fileLeftovers(undefined, [{ ask: question }], 1)!, [{ ask: question, status: "building", ref: "PR 2394" }], 1);
+    if ("error" in filed) throw new Error(filed.error);
+    const shortcut = ask(2, { ask: "Fix Ctrl + Enter", ref: "PR 2394" });
+    const prs = merged();
+    prs.take("bot", "thread", [...filed.asks, shortcut]);
+    await prs.settled();
+    expect(prs.take("bot", "thread", [...filed.asks, shortcut])).toEqual(["A2"]);
+    expect(withClosed(filed.asks, ["A1"], CLOSED)).toEqual(filed.asks);
   });
 });

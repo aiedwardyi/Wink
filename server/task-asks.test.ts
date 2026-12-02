@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Message } from "./store.ts";
 import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksNudge, fileLeftovers, isOpenAsk, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type TaskAsk } from "./task-asks.ts";
+import { withClosed } from "./ask-prs.ts";
 import { taskRecordBlock } from "./turn-context.ts";
 import { turnLeftovers } from "./turn-leftovers.ts";
 
@@ -657,8 +658,8 @@ describe("ask parts", () => {
     const whole = ask(1, { ask: "Media pane", status: "building" });
     const split = saved(mergeTaskAsks({ asks: [whole] }, [{ id: "A1", ask: "Media pane: first tab + second tab", status: "building" }], NOW)).asks;
     expect(split[0]!.parts?.map((part) => part.ask)).toEqual(["Media pane: first tab", "second tab"]);
-    const grown = saved(mergeTaskAsks({ asks: split }, [{ id: "A1", ask: "Media pane: first tab + second tab + labels", status: "building" }], NOW)).asks;
-    expect(grown[0]!.parts?.map((part) => part.ask)).toEqual(["Media pane: first tab", "second tab", "labels"]);
+    const grown = saved(mergeTaskAsks({ asks: split }, [{ id: "A1", ask: "Media pane: first tab + second tab + tab labels", status: "building" }], NOW)).asks;
+    expect(grown[0]!.parts?.map((part) => part.ask)).toEqual(["Media pane: first tab", "second tab", "tab labels"]);
   });
 
   it("asks a part closing done for its own ref and names the parts an unknown one could be", () => {
@@ -673,5 +674,76 @@ describe("ask parts", () => {
     expect(saved(mergeTaskAsks({ asks: [filed] }, [{ id: "A2", status: "done" }], NOW)).asks[0]).toEqual({ ...filed, status: "done", changedAt: NOW });
     expect(saved(mergeTaskAsks({ asks: [bundled({ status: "done" })] }, [{ id: "A1965", status: "done" }], NOW)).asks[0]).toEqual(bundled({ status: "done", changedAt: NOW }));
     expect(saved(mergeTaskAsks(undefined, [{ ask: "Explain tall + release", status: "done" }], NOW)).asks[0]).not.toHaveProperty("parts");
+  });
+
+  it("splits the parts a bot files onto a captured question, so the release PR alone cannot close it", () => {
+    const question = "Can you fix tall cards + smooth release?";
+    const captured = fileLeftovers(undefined, [{ ask: question }], FILED)!;
+    const filed = saved(mergeTaskAsks(captured, [{ ask: question, status: "building", ref: "PR 2394" }], FILED));
+    expect(filed.note).toBe("Asks saved: merged into A1; 1 open.");
+    expect(filed.asks[0]).toMatchObject({ key: captured.asks[0]!.key, parts: [{ ask: "Can you fix tall cards", status: "open" }, { ask: "smooth release?", status: "open" }] });
+    expect(mergeTaskAsks(filed, [{ id: "A1", status: "done", ref: "PR 2394" }], CLOSED)).toHaveProperty("error");
+    expect(saved(mergeTaskAsks(filed, [{ ask: question, status: "building", ref: "PR 2394" }], FILED)).asks).toEqual(filed.asks);
+  });
+
+  it("refuses a decline that leaves a part owed, so a full ledger never trims it", () => {
+    const book = { asks: [...Array.from({ length: 40 }, (_, index) => ask(index + 1)), bundled()], lastAskId: 1965 };
+    expect(mergeTaskAsks(book, [{ id: "A1965.2", status: "done", ref: "PR #2394" }, { id: "A1965", status: "declined" }], CLOSED)).toEqual({
+      error: "A1965 has parts not settled: A1965.1 Card swipe: 3rd tall state. Mark each delivered with its own ref (id A1965.1, status done, ref), or declined; then close A1965.",
+    });
+  });
+
+  it("refuses a bundle filed done, and a repeated done that splits an ask the PR watcher closed", () => {
+    expect(mergeTaskAsks(undefined, [{ ask: "Tall card + smooth release", status: "done", ref: "PR #2394" }], CLOSED)).toEqual({
+      error: "\"Tall card + smooth release\" has parts that ship apart: add it open or building, then settle each part by id before closing it.",
+    });
+    const watched = withClosed([ask(1, { ask: "Fix the swipe", status: "building", ref: "PR #2394" })], ["A1"], CLOSED);
+    expect(watched[0]!.status).toBe("done");
+    expect(mergeTaskAsks({ asks: watched }, [{ id: "A1", ask: "Fix the swipe: tall state + smooth release", status: "done", ref: "PR #2394" }], CLOSED)).toEqual({
+      error: "A1 has parts not settled: A1.1 Fix the swipe: tall state; A1.2 smooth release. Mark each delivered with its own ref (id A1.1, status done, ref), declined, or parked with until; then close A1.",
+    });
+  });
+
+  it("reopens a closed ask when one of its parts reopens", () => {
+    const done = saved(mergeTaskAsks({ asks: [bundled()] }, [{ id: "A1965.1", status: "declined" }, { id: "A1965.2", status: "done", ref: "PR #2394" }, { id: "A1965", status: "done", ref: "PR #2394" }], CLOSED)).asks;
+    expect(done[0]!.status).toBe("done");
+    const reopened = saved(mergeTaskAsks({ asks: done }, [{ id: "A1965.1", status: "building" }], CLOSED + HOUR)).asks;
+    expect(reopened[0]).toMatchObject({ status: "open", parts: [{ status: "building" }, { status: "done", ref: "PR #2394" }] });
+    expect(reopened[0]).not.toHaveProperty("until");
+  });
+
+  it("keeps a legacy bundle's parts when its close retitles it to one of them", () => {
+    const legacy = ask(1, { ask: "Tall card + smooth release", status: "building" });
+    expect(mergeTaskAsks({ asks: [legacy] }, [{ id: "A1", ask: "smooth release", status: "done", ref: "PR #2394" }], CLOSED)).toEqual({
+      error: "A1 has parts not settled: A1.1 Tall card; A1.2 smooth release. Mark each delivered with its own ref (id A1.1, status done, ref), declined, or parked with until; then close A1.",
+    });
+    expect(saved(mergeTaskAsks({ asks: [legacy] }, [{ id: "A1", ask: "smooth release", status: "building" }], CLOSED)).asks[0]!.parts?.map((part) => part.ask)).toEqual(["Tall card", "smooth release"]);
+  });
+
+  it("moves the ask's return with its parked part, and brings back a part parked under a closed ask on its date", () => {
+    const sooner = new Date(2026, 11, 3).getTime();
+    const later = new Date(2026, 11, 9).getTime();
+    const settle = [{ id: "A1965.2", status: "done" as const, ref: "PR #2394" }, { id: "A1965.1", status: "parked" as const, until: "2026-12-09" }, { id: "A1965", status: "done" as const, ref: "PR #2394" }];
+    const parked = saved(mergeTaskAsks({ asks: [bundled()] }, settle, CLOSED)).asks;
+    const moved = saved(mergeTaskAsks({ asks: parked }, [{ id: "A1965.1", status: "parked", until: "2026-12-03" }], CLOSED)).asks;
+    expect(moved[0]).toMatchObject({ status: "open", until: sooner });
+    expect(listed(asksBlock(moved, sooner))).toEqual(["- A1965 open: Card swipe: 3rd tall state + smooth half-drag release (PR #2394)", "- A1965.1 open: Card swipe: 3rd tall state", "- A1965.2 done: smooth half-drag release (PR #2394)"]);
+    const done = saved(mergeTaskAsks({ asks: [bundled()] }, [{ id: "A1965.1", status: "declined" }, { id: "A1965.2", status: "done", ref: "PR #2394" }, { id: "A1965", status: "done", ref: "PR #2394" }], CLOSED)).asks;
+    const back = saved(mergeTaskAsks({ asks: done }, [{ id: "A1965.1", status: "parked", until: "2026-12-09" }], CLOSED)).asks;
+    expect(back[0]).toMatchObject({ status: "open", until: later });
+    expect(listed(asksBlock(back, later))).toContain("- A1965.1 open: Card swipe: 3rd tall state");
+  });
+
+  it("closes a shortcut or semicolon ask in one call, as one ask", () => {
+    for (const words of ["Fix Ctrl + Enter", "Fix the login; it fails on Safari"]) {
+      const legacy = ask(1, { ask: words, status: "building", ref: "PR #12" });
+      expect(saved(mergeTaskAsks({ asks: [legacy] }, [{ id: "A1", status: "done", ref: "PR #12" }], NOW)).asks[0]).toEqual({ ...legacy, status: "done", changedAt: NOW });
+      expect(saved(mergeTaskAsks(undefined, [{ ask: words, status: "building" }], NOW)).asks[0]).not.toHaveProperty("parts");
+    }
+  });
+
+  it("keeps a ninth part inside the last, so a close settles every one", () => {
+    const nine = Array.from({ length: 9 }, (_, index) => `step ${index + 1}`).join(" + ");
+    expect(saved(mergeTaskAsks(undefined, [{ ask: nine, status: "building" }], NOW)).asks[0]!.parts?.map((part) => part.ask)).toEqual([...Array.from({ length: 7 }, (_, index) => `step ${index + 1}`), "step 8 + step 9"]);
   });
 });

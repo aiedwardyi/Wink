@@ -177,6 +177,23 @@ describe("Store drop log", () => {
     expect(JSON.stringify(dropLog(bot.threadId))).not.toContain(PASSWORD);
   });
 
+  it("masks a prose password in a dropped ask's parts", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const queued = ask(3, { ask: "Wifi setup + router notes", parts: [
+      { ask: `The WiFi password is ${PASSWORD}`, status: "open", changedAt: 100 },
+      { ask: "router notes", status: "done", ref: `The WiFi password is ${PASSWORD}`, changedAt: 100 },
+    ] });
+
+    store.writeTaskPacket(taskPacket(bot.id, bot.threadId, { asks: [ask(2)], lastAskId: 3 }), {}, [queued]);
+
+    expect(dropLog(bot.threadId).map((line) => line.ask.parts)).toEqual([[
+      { ...queued.parts![0], ask: redactRoomMemory(queued.parts![0]!.ask) },
+      { ...queued.parts![1], ref: redactRoomMemory(queued.parts![1]!.ref!) },
+    ]]);
+    expect(JSON.stringify(dropLog(bot.threadId))).not.toContain(PASSWORD);
+  });
+
   it("saves the packet and reports it when the drop log cannot be written", () => {
     const store = new Store(selection);
     const bot = store.createBot();
