@@ -31,7 +31,7 @@ function ToolRows({ rows, onPick }: { rows: readonly ToolRow[]; onPick: (tool: P
           <button key={tool} type="button" role="menuitem" data-pane-tool={tool} aria-disabled={off ? true : undefined} title={off} onClick={() => { if (!off) onPick(tool); }} className={cn(ROW, off ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
             <Icon size={16} aria-hidden className="shrink-0 text-ink-secondary" />
             <span className="flex-1">{t(TOOL_LABEL[tool])}</span>
-            <kbd className="pl-6 font-sans text-[12px] text-ink-secondary">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : `Alt+${PANE_KEY[tool]}`}</kbd>
+            <kbd className="pl-6 font-sans text-[12px] text-ink-secondary pointer-coarse:hidden">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : `Alt+${PANE_KEY[tool]}`}</kbd>
           </button>
         );
       })}

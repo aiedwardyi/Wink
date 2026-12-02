@@ -228,3 +228,10 @@ it("lets Back close the + menu without closing the pane", async () => {
   }
 });
 
+it("leaves keyboard shortcuts out of the + menu on a touch screen", async () => {
+  await act(async () => root.render(createElement(PaneToolMenu, { rows: [{ tool: "workers" }, { tool: "terminal" }], onPick() {} })));
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-add]")!.click());
+  const chips = [...document.querySelectorAll("[data-pane-tools-menu] kbd")];
+  expect(chips).toHaveLength(2);
+  for (const chip of chips) expect(chip.className).toContain("pointer-coarse:hidden");
+});
