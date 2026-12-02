@@ -821,6 +821,17 @@ describe("full screen chart", () => {
     expect(host.textContent).not.toMatch(/per task|\/task/);
   });
 
+  it("shows the blended price and its 7:2:1 formula in an opened phone cost row", async () => {
+    await rebuild(true, { width: 390, height: 700 });
+    for (let i = 0; i < 6; i++) press(window);
+    expect(tab()).toBe("Cost");
+    const open = (model: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-mi-row="${model}"]`)!.click());
+    open("muse-ember-1.0");
+    expect(host.querySelector('[data-mi-row="muse-ember-1.0"]')?.textContent).toContain("Blended $0.0728 per 1M (7 cache hit : 2 input : 1 output)");
+    open("claude-haiku-5-5");
+    expect(host.querySelector('[data-mi-row="claude-haiku-5-5"]')?.textContent).toContain("Blended $0.077 per 1M");
+  });
+
   it("ignores cancelled and edge swipes", async () => {
     await rebuild(true, { width: 780, height: 330 });
     act(() => button("Full Screen")!.click());

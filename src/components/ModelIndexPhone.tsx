@@ -237,6 +237,9 @@ export function PhoneRanked({
                     ))}
                   </span>
                 )}
+                {expanded && row.best.index === "cost" && (
+                  <span className="mt-1.5 block text-[12px] text-ink-secondary">{t("modelIndex.blendedLine", { value: `$${Number(row.best.score.toPrecision(3))}` })}</span>
+                )}
               </span>
               <span className="self-start text-right tabular-nums">
                 <span className="block text-[18px] font-semibold leading-[22px] text-ink">{valueText(row.best)}</span>
