@@ -1,4 +1,5 @@
 // Room creation and details share the same bot rows.
+import { useState } from "react";
 import { Check } from "lucide-react";
 import type { Bot } from "@/state/store";
 import { BotAvatar } from "./Avatar";
@@ -7,6 +8,8 @@ import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useI18n } from "@/lib/i18n";
 import { answerOrderKey, answerOrderVars } from "@/lib/room-members";
+
+const FILTER_FROM = 8;
 
 export function BotPickerList({
   bots,
@@ -24,11 +27,26 @@ export function BotPickerList({
   ordered?: boolean;
 }) {
   const { t, locale } = useI18n();
+  const [query, setQuery] = useState("");
   const order = ordered ? [...picked] : [];
+  const needle = query.trim().toLowerCase();
+  const shown = needle ? bots.filter((b) => b.name.toLowerCase().includes(needle)) : bots;
   return (
+    <>
+    {bots.length >= FILTER_FROM && (
+      <input
+        data-bot-filter
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder={t("groupWizard.filterBots")}
+        aria-label={t("groupWizard.filterBots")}
+        className="mb-1 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
+      />
+    )}
     <div className="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
       {bots.length === 0 && <div className="px-2 py-4 text-center text-[13px] text-ink-secondary">{emptyHint}</div>}
-      {bots.map((b) => (
+      {bots.length > 0 && shown.length === 0 && <div className="px-2 py-4 text-center text-[13px] text-ink-secondary">{t("groupWizard.noMatch")}</div>}
+      {shown.map((b) => (
         <button
           key={b.id}
           onClick={() => onToggle(b.id)}
@@ -59,5 +77,6 @@ export function BotPickerList({
         </button>
       ))}
     </div>
+    </>
   );
 }
