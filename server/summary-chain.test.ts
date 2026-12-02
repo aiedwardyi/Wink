@@ -203,4 +203,25 @@ describe("summary chain", () => {
     expect(summary).toContain(", shortened to fit]");
     expect(estimateContextTokens(result.transcript.slice(0, 1))).toBeLessThanOrEqual(plan.summaryBudget + plan.valuesRoom);
   });
+
+  it("puts a goal in the block when the room for the block cuts the older part that held it", async () => {
+    const chair = { name: "chair", goal: "Find a chair that matches the desk" };
+    const desk = { name: "desk", goal: `Find a desk for the study: ${"under 300 dollars, at least 140 cm wide, ".repeat(200)}delivered by Friday` };
+    // only stretch 2's part states the chair goal, right under its decision
+    const { path, rows } = await compactThrough(13, async (prompt) =>
+      onlyNewHistory(prompt).replace(decision(2), `${decision(2)}\n${chair.goal}`));
+    expect(rows.at(-1)!.summary).toContain(`${decision(2)}\n${chair.goal}`);
+    const next = [...path, ...stretch(14)];
+    const plan = planCompaction({ messages: next, contextWindow: WINDOW });
+    if (!plan.needed) throw new Error("stretch 14 did not summarize");
+
+    const result = await prepareModelContext({ messages: next, contextWindow: WINDOW, taskRecordText: TASK, plan, goals: () => [chair, desk], summarize: async (prompt) => onlyNewHistory(prompt) });
+
+    if (result.status !== "ready" || !result.compaction) throw new Error("expected a summary");
+    const summary = result.compaction.summary;
+    expect(summary).not.toContain(decision(2));
+    expect(summary).toContain(`- chair: ${chair.goal}`);
+    expect(summary).toContain("- desk: Find a desk for the study");
+    expect(estimateContextTokens(result.transcript.slice(0, 1))).toBeLessThanOrEqual(plan.summaryBudget + plan.valuesRoom);
+  });
 });

@@ -324,8 +324,15 @@ function partsText(parts: readonly SummaryPart[]): string {
   }).join("\n\n");
 }
 
-const rangeStart = (range: string) => (range.startsWith("up to ") ? null : range.slice(0, range.indexOf(" to ")));
-const rangeEnd = (range: string) => range.slice(range.lastIndexOf(" to ") + 4);
+// Code writes every range as "<from> to <to>" or "up to <to>"; a range with neither has no known start and is its own end.
+const rangeStart = (range: string) => {
+  const at = range.indexOf(" to ");
+  return range.startsWith("up to ") || at < 0 ? null : range.slice(0, at);
+};
+const rangeEnd = (range: string) => {
+  const at = range.lastIndexOf(" to ");
+  return at < 0 ? range : range.slice(at + 4);
+};
 
 const partHeadTokens = (summaryBudget: number) => Math.max(1, Math.floor(summaryBudget * PART_HEAD_SHARE));
 
@@ -357,12 +364,10 @@ function fitParts(input: readonly SummaryPart[], fits: (text: string) => boolean
   const newest = parts.at(-1)!;
   const body = newest.body.endsWith(`\n${SUMMARY_TRIMMED}`) ? newest.body.slice(0, -SUMMARY_TRIMMED.length - 1) : newest.body;
   const trimmed = (kept: SummaryPart[], cut: string) => kept.with(-1, { ...newest, body: cut.trimEnd() ? `${cut.trimEnd()}\n${SUMMARY_TRIMMED}` : SUMMARY_TRIMMED });
+  const trim = (kept: SummaryPart[]) => trimmed(kept, fittingHead(body, (cut) => fits(partsText(trimmed(kept, cut)))));
+  const result = trim(parts);
   // Past the dated line too, the newest stands alone.
-  for (const kept of [parts, parts.slice(-1)]) {
-    const result = trimmed(kept, fittingHead(body, (cut) => fits(partsText(trimmed(kept, cut)))));
-    if (kept.length === 1 || fits(partsText(result))) return result;
-  }
-  return parts;
+  return parts.length === 1 || fits(partsText(result)) ? result : trim(parts.slice(-1));
 }
 
 /** Room for a block after the summary comes from its oldest parts first, never the newest part's end. */
@@ -1433,12 +1438,20 @@ function withoutGoals(summary: string): string {
 /** The summarizer is asked to keep goals but can drop them, so code puts back each one it lost, inside the summary's budget and the row's length limit. */
 function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget: number): string {
   const text = withoutGoals(summary);
-  const kept = plain(text);
-  const lost = goals.filter(({ goal }) => !kept.includes(plain(goal)));
-  if (!lost.length) return text;
-  const block = [GOALS_HEADER, ...goalLines(lost, Math.min(GOALS_SUMMARY_TOKENS, Math.floor(summaryBudget / 4)))].join("\n");
-  const fits = (head: string) => head.length + block.length + 2 <= SUMMARY_MAX_CHARS && messageTokens(summaryMessage(`${head}\n\n${block}`, 0)) <= summaryBudget;
-  return `${fitSummary(text, fits, partHeadTokens(summaryBudget))}\n\n${block}`;
+  const missing = (head: string) => {
+    const kept = plain(head);
+    return goals.filter(({ goal }) => !kept.includes(plain(goal)));
+  };
+  // Room for the block can cut the older part that held another goal: that goal joins the block and the text is fit again, once per goal at most.
+  const withBlock = (lost: readonly PinnedGoal[]): string => {
+    const block = [GOALS_HEADER, ...goalLines(lost, Math.min(GOALS_SUMMARY_TOKENS, Math.floor(summaryBudget / 4)))].join("\n");
+    const fits = (head: string) => head.length + block.length + 2 <= SUMMARY_MAX_CHARS && messageTokens(summaryMessage(`${head}\n\n${block}`, 0)) <= summaryBudget;
+    const head = fitSummary(text, fits, partHeadTokens(summaryBudget));
+    const cut = missing(head).filter((goal) => !lost.includes(goal));
+    return cut.length ? withBlock(goals.filter((goal) => lost.includes(goal) || cut.includes(goal))) : `${head}\n\n${block}`;
+  };
+  const lost = missing(text);
+  return lost.length ? withBlock(lost) : text;
 }
 
 /** `goals` is read once the summary is back, so a goal finished during the build is not written as open. */
