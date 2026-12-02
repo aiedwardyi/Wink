@@ -371,6 +371,30 @@ describe("PhoneAccessSettings", () => {
     await act(async () => warned.root.unmount());
   });
 
+  it("tells two phones with one name apart by when they paired, before either is removed", async () => {
+    const first = Date.UTC(2026, 9, 1, 9, 5);
+    const second = Date.UTC(2026, 9, 1, 18, 40);
+    serve({
+      "GET /api/phone-relay/status": () => status(),
+      "GET /api/phone/devices": () => ({
+        phones: [
+          { id: "p1", name: "iPhone", createdAt: first, lastSeenAt: second },
+          { id: "p2", name: "iPhone", createdAt: second, lastSeenAt: second },
+          { id: "p3", name: "Pixel", createdAt: first, lastSeenAt: first },
+        ],
+      }),
+    });
+    const { host, root } = await renderView();
+    const at = (ms: number) => new Date(ms).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    expect(host.textContent).toContain(`Paired ${at(first)} · Last used ${at(second)}`);
+    expect(host.textContent).toContain(`Paired ${at(second)} · Last used ${at(second)}`);
+    const labels = [...host.querySelectorAll("button[aria-label^='Remove']")].map((each) => each.getAttribute("aria-label"));
+    expect(new Set(labels).size).toBe(3);
+    expect(labels).toContain("Remove Pixel");
+    expect(host.textContent).toContain(`Paired ${new Date(first).toLocaleDateString("en", { month: "short", day: "numeric" })} · Last used`);
+    await act(async () => root.unmount());
+  });
+
   it("lists paired phones and removes one", async () => {
     const remove = vi.fn(() => ({ ok: true }));
     serve({
