@@ -52,7 +52,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const install = async (instance: InstanceInfo) => {
     const id = instance.instanceId;
     if (busy[id]) return;
-    const command = installCommandFor(instance.install);
+    const command = installCommandFor(instance.install, instance.installHost);
     if (!canInstall || !command) { trackOnboard("commands"); setCommands(true); return; }
     trackOnboard("installing", instance.driverKind);
     begin(id);

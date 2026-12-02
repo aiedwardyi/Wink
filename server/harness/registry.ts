@@ -825,6 +825,7 @@ export class ProviderRegistry {
         // an unknown driver has no driver record, hence no install path
         access: driver?.metadata.access ?? "subscription",
         install: driver?.install,
+        installHost: driver?.install ? process.platform as "darwin" | "win32" | "linux" : undefined,
         cli: entry.shadow.cli,
         cliDefault: cliDefaultOf(driver),
         cliCandidates: probe.cliCandidates,
@@ -857,6 +858,7 @@ export class ProviderRegistry {
       },
       access: driver?.metadata.access ?? "subscription",
       install: driver?.install,
+      installHost: driver?.install ? process.platform as "darwin" | "win32" | "linux" : undefined,
       cli: this.cliByInstance.get(inst.instanceId),
       cliDefault: cliDefaultOf(driver),
       cliCandidates: probe.cliCandidates,

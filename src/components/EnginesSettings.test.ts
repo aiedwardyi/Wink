@@ -903,3 +903,25 @@ it("rescans sign-in on opening Connections and after a real trip away", async ()
   window.dispatchEvent(new Event("focus"));
   expect(refreshInstances).toHaveBeenCalledTimes(2);
 });
+
+it.each(["settings", "onboarding"])("copies the host's install command from a phone in %s", async (surface) => {
+  const previous = window.ogb;
+  window.ogb = undefined;
+  const phone = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Safari/537.36");
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    const props = { instance: instance({ snapshot: { state: "unavailable" }, installHost: "win32", install: { command: { win32: "irm https://x/install.ps1 | iex", linux: "curl -fsSL https://x/install.sh | bash" } } }) };
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
+    const button = [...host.querySelectorAll("button")].find((node) => /Install|Copy/.test(node.textContent!))!;
+    if (surface === "settings") expect(button.textContent).toBe("Copy Windows install command");
+    await act(async () => button.click());
+    expect(copy).toHaveBeenCalledWith("irm https://x/install.ps1 | iex");
+  } finally {
+    await act(async () => root.unmount());
+    copy.mockRestore();
+    phone.mockRestore();
+    window.ogb = previous;
+  }
+});

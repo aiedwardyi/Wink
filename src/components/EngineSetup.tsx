@@ -25,9 +25,11 @@ function hostPlatform(): Platform {
 
 /** The install command for this machine, or null when the engine has none
  * here (a GUI download, or a POSIX-only installer viewed on Windows). */
-export function installCommandFor(install: EngineInstall | undefined): string | null {
-  return install?.command?.[hostPlatform()] ?? null;
+export function installCommandFor(install: EngineInstall | undefined, host?: Platform): string | null {
+  return install?.command?.[host ?? hostPlatform()] ?? null;
 }
+
+export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 
 /** Installed but missing the cloud account session. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
@@ -413,7 +415,7 @@ export function EngineSetup({
 }) {
   const { t } = useI18n();
   const install = instance.install;
-  const installCommand = installCommandFor(install);
+  const installCommand = installCommandFor(install, instance.installHost);
   const signInCommand = install?.signInCommand;
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !needsCli(instance)));
   const command = signInOnly ? signInCommand : installCommand;
