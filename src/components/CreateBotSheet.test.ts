@@ -13,15 +13,16 @@ interface MockSheetState {
   bots?: Array<Pick<Bot, "mascotStyle" | "createdAt">>;
 }
 
-const { mockState, mockDispatch } = vi.hoisted(() => {
+const { mockState, mockDispatch, mockApi } = vi.hoisted(() => {
   const value: MockSheetState = { instances: [], bots: [] };
-  return { mockState: { value }, mockDispatch: vi.fn() };
+  return { mockState: { value }, mockDispatch: vi.fn(), mockApi: { override: null as null | ((path: string, init?: RequestInit) => Promise<unknown>) } };
 });
 
 vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
   return {
     ...actual,
+    api: (path: string, init?: RequestInit) => (mockApi.override ? mockApi.override(path, init) : actual.api(path, init)),
     useStore: () => ({
       state: mockState.value,
       dispatch: mockDispatch,
@@ -90,6 +91,7 @@ afterEach(() => {
   });
   mockState.value = { instances: [], bots: [] };
   mockDispatch.mockReset();
+  mockApi.override = null;
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
@@ -110,6 +112,7 @@ function stubPostBot() {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: { body?: string }) => {
+      if (url === "/api/bot-trash") return new Response(JSON.stringify({ bots: [] }));
       calls.push({ url, body: init?.body ? JSON.parse(init.body) : undefined });
       return new Response(JSON.stringify({ bot: { id: "b1" } }), { status: 201 });
     }),
@@ -433,6 +436,36 @@ describe("CreateBotSheet folder hint", () => {
     const { host, root } = await renderSheet();
     expect(folderField(host).placeholder).toBe("Optional");
     expect(chooseButton(host)).toBeTruthy();
+    await act(async () => root.unmount());
+  });
+});
+
+describe("CreateBotSheet restore", () => {
+  it("offers Recently deleted in the required sheet, so a deleted last bot can come back", async () => {
+    mockApi.override = async (path) => (path === "/api/bot-trash" ? { bots: [{ id: "old", name: "Atlas", color: "green", daysLeft: 20 }] } : {});
+    const { host, root } = await renderSheet({ required: true });
+    await flush();
+    const open = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("Recently deleted"));
+    expect(open).toBeDefined();
+    await act(async () => open!.click());
+    expect(document.body.textContent).toContain("Atlas");
+    await act(async () => root.unmount());
+  });
+
+  it("shows nothing extra when nothing is deleted", async () => {
+    mockApi.override = async () => ({ bots: [] });
+    const { host, root } = await renderSheet({ required: true });
+    await flush();
+    expect(host.textContent).not.toContain("Recently deleted");
+    await act(async () => root.unmount());
+  });
+
+  it("does not look for deleted bots when the sheet can be cancelled", async () => {
+    const seen: string[] = [];
+    mockApi.override = async (path) => { seen.push(path); return { bots: [] }; };
+    const { root } = await renderSheet({ required: false });
+    await flush();
+    expect(seen).not.toContain("/api/bot-trash");
     await act(async () => root.unmount());
   });
 });

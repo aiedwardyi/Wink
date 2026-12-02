@@ -170,7 +170,6 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
   const [code, setCode] = useState("");
   const [joining, setJoining] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
-  const [hosting, setHosting] = useState(false);
   const busy = useRef(false);
   const waiting = useRef<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -184,7 +183,6 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
     busy.current = true;
     setJoining(true);
     setProblem(null);
-    setHosting(false);
     if (typed) {
       try {
         dispatch({ type: "configStatus", config: await api("/api/config", { method: "PUT", body: JSON.stringify({ profile: { name: typed } }) }) });
@@ -207,7 +205,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
     setJoining(false);
     if (result.groupId) {
       dispatch({ type: "select", id: result.groupId });
-      setHosting(true);
+      onClose();
       return;
     }
     const short = !looksLikeRoomCode(value);
@@ -283,7 +281,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
         />
       </div>}
       <p role={problem ? "alert" : "status"} className={problem ? "mt-2 text-[12.5px] text-danger" : "mt-2 min-h-[1.25rem] text-[12.5px] text-ink-secondary"}>
-        {problem ? t(problem) : joining ? t("teamRoom.joining") : hosting ? t("teamRoom.youHost") : ""}
+        {problem ? t(problem) : joining ? t("teamRoom.joining") : ""}
       </p>
     </Shell>
   );

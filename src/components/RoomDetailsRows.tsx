@@ -6,6 +6,7 @@ import { requestFind } from "@/lib/chat-find";
 import { cn } from "@/lib/cn";
 import { effectiveDefaultResponder, groupResponseHint } from "@/lib/group-routing";
 import { useI18n } from "@/lib/i18n";
+import { folderProblem } from "@/lib/folder-error";
 import { shortPath } from "@/lib/short-path";
 import { api, useStore, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
 
@@ -34,7 +35,7 @@ export function RoomFolderRow({ group }: { group: Group }) {
       await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ cwd }) });
       setDraft(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(folderProblem(cause, t));
     } finally {
       setSaving(false);
     }

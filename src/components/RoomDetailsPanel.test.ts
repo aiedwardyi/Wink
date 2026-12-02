@@ -236,7 +236,50 @@ describe("Bots", () => {
     await act(async () => picks[1]!.click());
     expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1", "b3", "b2"] } });
     await act(async () => removeButtons()[1]!.click());
-    expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1", "b2"] } });
+    await confirm("Remove");
+    expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1"] } });
+  });
+
+  it("asks before taking a bot out, and Cancel keeps it", async () => {
+    mock.state.bots = [bot("b1", "Wink"), bot("b2", "Ada")];
+    await open({ group: { ...group, memberIds: ["b1", "b2"] } });
+    const removals = () => mock.dispatched.filter((action) => action.type === "patchGroup");
+    await act(async () => button("Remove Ada").click());
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain("Remove Ada?");
+    expect(removals()).toEqual([]);
+    await act(async () => button("Cancel").click());
+    expect(removals()).toEqual([]);
+    await act(async () => button("Remove Ada").click());
+    await confirm("Remove");
+    expect(removals()).toEqual([{ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1"] } }]);
+  });
+
+  it("tells two bots with the same name apart by their model", async () => {
+    mock.state.bots = [
+      { ...bot("b1", "Mira"), modelSelection: { instanceId: "codex-1", model: "codex-pro" } },
+      { ...bot("b2", "Mira"), modelSelection: { instanceId: "codex-1", model: "codex-default" } },
+    ];
+    mock.state.instances = [{
+      instanceId: "codex-1", driverKind: "codex", displayName: "Codex", snapshot: { state: "available", authenticated: true },
+      models: { default: "codex-default", options: [{ id: "codex-default", label: "Codex Default" }, { id: "codex-pro", label: "Codex Pro" }] },
+    }];
+    await open({ group: { ...group, memberIds: ["b1", "b2"] } });
+    const labels = removeButtons().map((each) => each.getAttribute("aria-label"));
+    expect(new Set(labels).size).toBe(2);
+    expect(labels[0]).toContain("Codex Pro");
+  });
+
+  it("closes the open Add bot list on the first Escape and the panel on the next", async () => {
+    mock.state.bots = [bot("b1", "Wink"), bot("b2", "Ada")];
+    await open({ group: { ...group, memberIds: ["b1"] } });
+    const addBot = host.querySelector<HTMLButtonElement>("[data-room-add-bot]")!;
+    await act(async () => addBot.click());
+    const escape = () => act(async () => void addBot.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await escape();
+    expect(section("bots").querySelector('[role="checkbox"]')).toBeNull();
+    expect(mock.dispatched.filter((action) => action.type === "toggleSettings")).toEqual([]);
+    await escape();
+    expect(mock.dispatched.filter((action) => action.type === "toggleSettings")).toEqual([{ type: "toggleSettings", open: false }]);
   });
 
   it("shows each bot's current model under its name, in the room list and the Add bot picker", async () => {
@@ -285,6 +328,7 @@ describe("Bots", () => {
     expect(toggle.disabled).toBe(false);
     expect(section("bots").textContent!.includes("A group needs at least one bot.")).toBe(false);
     await act(async () => toggle.click());
+    await confirm("Remove");
     expect(mock.dispatched.filter((action) => action.type === "patchGroup")).toEqual([{ type: "patchGroup", groupId: "group-1", patch: { memberIds: [] } }]);
   });
 
@@ -443,6 +487,20 @@ describe("People", () => {
     await act(async () => section("people").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
     await settle();
     expect(section("people").querySelector('[role="alert"]')!.textContent).toBe("This group is working. Try again when it's done.");
+  });
+
+  it("gives a bot-to-bot chat no photo note, since it has no People to invite", async () => {
+    await open({ group: { ...group, dm: true, memberIds: ["b1", "b2"] } });
+    expect(document.querySelector("[data-room-photo-hint]")).toBeNull();
+  });
+
+  it("says a group photo comes once people are invited, and drops the note after", async () => {
+    await open({ group: { ...group, memberIds: ["b1"] } });
+    expect(document.querySelector("[data-room-photo-hint]")!.textContent).toBe("Invite people to add a group photo.");
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(RoomDetailsPanel, { group: shared([]) }))));
+    await settle();
+    expect(document.querySelector("[data-room-photo-hint]")).toBeNull();
+    expect(document.querySelector("[data-room-picture-button]")).not.toBeNull();
   });
 
   it("waits for Invite while a shared room is missing, and shows the code once it comes back", async () => {

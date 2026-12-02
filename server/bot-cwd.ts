@@ -6,7 +6,8 @@ import { stat as statAsync } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 
-export type CwdValidation = { ok: true; cwd: string | null } | { ok: false; error: string };
+/** `code` lets the UI say it in the person's language. */
+export type CwdValidation = { ok: true; cwd: string | null } | { ok: false; error: string; code?: "FOLDER_MISSING" | "NOT_A_FOLDER" | "NOT_ABSOLUTE" };
 
 function unquotePath(value: string): string {
   if (value.length >= 2) {
@@ -33,13 +34,13 @@ function cwdToCheck(input: unknown): CwdValidation | string {
     trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")
       ? homedir() + trimmed.slice(1).replace(/\\/g, "/")
       : trimmed;
-  if (!isAbsolute(expanded)) return { ok: false, error: "working folder must be an absolute path" };
+  if (!isAbsolute(expanded)) return { ok: false, code: "NOT_ABSOLUTE", error: "working folder must be an absolute path" };
   return resolve(expanded);
 }
 
 function checkedCwd(cwd: string, stat: Stats | undefined): CwdValidation {
-  if (!stat) return { ok: false, error: `that folder doesn't exist: ${cwd}` };
-  if (!stat.isDirectory()) return { ok: false, error: `that path is not a folder: ${cwd}` };
+  if (!stat) return { ok: false, code: "FOLDER_MISSING", error: `that folder doesn't exist: ${cwd}` };
+  if (!stat.isDirectory()) return { ok: false, code: "NOT_A_FOLDER", error: `that path is not a folder: ${cwd}` };
   return { ok: true, cwd };
 }
 

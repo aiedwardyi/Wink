@@ -536,6 +536,58 @@ describe("GroupWizard members", () => {
     }
   });
 
+  it("warns, without blocking, when a new bot repeats a name you already have", async () => {
+    apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "ada" } });
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      const typeName = (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, value);
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await typeName("Research");
+      expect(host.querySelector('[data-name-taken]')).toBeNull();
+      await typeName(" ada ");
+      expect(host.querySelector('[data-name-taken]')!.textContent).toBe("You already have a bot called ada. Same names are hard to tell apart.");
+      await act(async () => button(host, "Add bot").click());
+      await flush();
+      expect(apiCalls.map((call) => call.path)).toEqual(["/api/bots"]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("tells a too-long new bot name in plain words, without cutting it, and does not send it", async () => {
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "+ New bot").click());
+      const [name] = nameInputs(host);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "a".repeat(101));
+        name!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(name!.value).toHaveLength(101);
+      expect(host.querySelector("[data-name-too-long]")!.textContent).toBe("Use 100 characters or fewer.");
+      await act(async () => button(host, "Add bot").click());
+      await act(async () => button(host, "Create").click());
+      await flush();
+      expect(apiCalls).toHaveLength(0);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("says a new bot is saved right away, even if the group is cancelled", async () => {
+    const { host, root } = await renderWizard();
+    try {
+      await act(async () => button(host, "+ New bot").click());
+      expect(host.querySelector("[data-bot-kept]")!.textContent).toBe("The bot is saved now, even if you cancel the group.");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("adds two inline bots on suggested engines and counts them", async () => {
     apiImpl = () => Promise.resolve({ bot: { id: `nb${++botSeq}`, name: "New bot" } });
     const { host, root } = await renderWizard();

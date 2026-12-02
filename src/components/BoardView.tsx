@@ -153,8 +153,7 @@ function Stat({ Icon, n, label, helped }: { Icon: LucideIcon; n: number; label: 
   return (
     <span data-board-helped={helped ? n : undefined} className="flex h-9 min-w-9 items-center justify-center gap-[5px] rounded-full px-[9px] text-[13.5px] font-medium text-ink-secondary">
       <Icon size={18} aria-hidden />
-      {n > 0 && <span aria-hidden>{n}</span>}
-      <span className="sr-only">{label}</span>
+      {helped ? <span>{label}</span> : <>{n > 0 && <span aria-hidden>{n}</span>}<span className="sr-only">{label}</span></>}
     </span>
   );
 }

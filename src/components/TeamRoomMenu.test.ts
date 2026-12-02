@@ -45,7 +45,7 @@ describe("+ menu room items", () => {
     await act(async () => root.unmount());
   });
 
-  it.each([["en", "You host this group. It's open now."], ["ko", "내가 호스트인 그룹이에요. 지금 열려 있어요."]] as const)("opens this PC's own room instead of joining it, in %s", async (locale, note) => {
+  it.each(["en", "ko"] as const)("opens this PC's own room and closes the sheet instead of joining it, in %s", async (locale) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "own-room", groupId: "g-tk" }), { status: 409 })));
     localStorage.setItem("omb-locale", locale);
@@ -59,7 +59,7 @@ describe("+ menu room items", () => {
       document.querySelector("[data-join-boxes] input")!.dispatchEvent(event);
     });
     expect(store.dispatch).toHaveBeenCalledWith({ type: "select", id: "g-tk" });
-    expect(document.querySelector('[role="dialog"] [role="status"]')?.textContent).toBe(note);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.querySelector('[role="alert"]')).toBeNull();
     await act(async () => root.unmount());
   });
