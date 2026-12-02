@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksNudge, fileLeftovers, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type TaskAsk } from "./task-asks.ts";
+import type { Message } from "./store.ts";
+import { addQuestionAsk, answerQuestionAsk, ASK_VERDICT_MS, asksBlock, asksNudge, fileLeftovers, isOpenAsk, isStatusTurn, MAX_STATUS_ASKS_BYTES, mergeTaskAsks, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type TaskAsk } from "./task-asks.ts";
 import { taskRecordBlock } from "./turn-context.ts";
+import { turnLeftovers } from "./turn-leftovers.ts";
 
 const HOUR = 60 * 60 * 1000;
 const NOW = new Date(2026, 10, 12, 9, 0).getTime();
@@ -590,5 +592,86 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
       expect(tokens(asksNudge(list(5), NOW, "status?"))).toBeLessThanOrEqual(260);
       expect(tokens(asksNudge(list(30), NOW, "status?"))).toBeLessThanOrEqual(1_250);
     });
+  });
+});
+
+describe("ask parts", () => {
+  const FILED = 1796101308960;
+  const CLOSED = 1796112108854;
+  const bundled = (overrides: Partial<TaskAsk> = {}): TaskAsk => ({ id: "A1965", ask: "Card swipe: 3rd tall state + smooth half-drag release", status: "building", ref: "card swipe", at: FILED, changedAt: FILED, ...overrides });
+  const row = (id: string, text: string, at: number): Message => ({ id, role: "bot", kind: "text", text, at });
+
+  it("keeps the tall-card redesign owed when only the smooth release ships", () => {
+    const book = { asks: [bundled()], lastAskId: 1965 };
+    const report = [
+      row("s2", "S2 delivered 1 of 3 behaviors: the smooth half-drag release. The tall state and its direct swipe-down collapse were deferred together.", CLOSED - 3_000_000),
+      row("votes", "The taller card comes back later as its own redesign.", CLOSED - 2_600_000),
+    ];
+    const noted = fileLeftovers(book, turnLeftovers(report), CLOSED - 2_600_000) ?? book;
+    const closed = mergeTaskAsks(noted, [{ id: "A1965", status: "done", ref: "PR #2394" }], CLOSED);
+    const owed = "error" in closed ? noted.asks : closed.asks.flatMap((item) => [item, ...(item.parts ?? []).map((part) => ({ ...item, ...part }))]).filter(isOpenAsk);
+    expect(owed.some((item) => /tall/i.test(item.ask)), "release-only evidence erased the outstanding tall-card work").toBe(true);
+  });
+
+  it("refuses a done that leaves a part owed and names the call that fixes it", () => {
+    expect(mergeTaskAsks({ asks: [bundled()], lastAskId: 1965 }, [{ id: "A1965", status: "done", ref: "PR #2394" }], CLOSED)).toEqual({
+      error: "A1965 has parts not settled: A1965.1 Card swipe: 3rd tall state; A1965.2 smooth half-drag release. Mark each delivered with its own ref (id A1965.1, status done, ref), declined, or parked with until; then close A1965.",
+    });
+  });
+
+  it("parks the ask with its parked part, whatever order one call settles them in, and brings both back on that date", () => {
+    const back = new Date(2026, 11, 9).getTime();
+    const settle = [{ id: "A1965", status: "done" as const, ref: "PR #2394" }, { id: "A1965.2", status: "done" as const, ref: "PR #2394" }, { id: "A1965.1", status: "parked" as const, until: "2026-12-09" }];
+    const { asks, note } = saved(mergeTaskAsks({ asks: [bundled()], lastAskId: 1965 }, settle, CLOSED));
+    expect(asks[0]).toEqual(bundled({
+      status: "open", ref: "PR #2394", until: back, changedAt: CLOSED,
+      parts: [{ ask: "Card swipe: 3rd tall state", status: "open", until: back, changedAt: CLOSED }, { ask: "smooth half-drag release", status: "done", ref: "PR #2394", changedAt: CLOSED }],
+    }));
+    expect(note).toBe("Asks saved; 0 open, 1 parked. A1965 stays parked until its parked parts come back 12-09.");
+    expect(listed(asksBlock(asks, CLOSED))).toEqual(["- A1965 parked back 12-09: Card swipe: 3rd tall state + smooth half-drag release", "- A1965.1 parked back 12-09: Card swipe: 3rd tall state", "- A1965.2 done: smooth half-drag release (PR #2394)"]);
+    expect(listed(asksBlock(asks, back))).toEqual(["- A1965 open: Card swipe: 3rd tall state + smooth half-drag release (PR #2394)", "- A1965.1 open: Card swipe: 3rd tall state", "- A1965.2 done: smooth half-drag release (PR #2394)"]);
+    expect(mergeTaskAsks({ asks, lastAskId: 1965 }, [{ id: "A1965", status: "done" }], back)).toHaveProperty("error");
+    expect(saved(mergeTaskAsks({ asks, lastAskId: 1965 }, settle.slice(0, 2).reverse(), CLOSED)).asks).toEqual(asks.map((item) => ({ ...item, parts: item.parts })));
+  });
+
+  it("closes the ask once each part is delivered with its own ref or declined", () => {
+    const { asks } = saved(mergeTaskAsks({ asks: [bundled()], lastAskId: 1965 }, [
+      { id: "A1965.2", status: "done", ref: "PR #2394" }, { id: "A1965.1", status: "declined" }, { id: "A1965", status: "done", ref: "PR #2394" },
+    ], CLOSED));
+    expect(asks[0]).toMatchObject({ status: "done", parts: [{ status: "declined" }, { status: "done", ref: "PR #2394" }] });
+  });
+
+  it("files a bundled ask's parts, each with an id, and dedupes a retry by ask, part and disposition", () => {
+    const filed = saved(mergeTaskAsks(undefined, [{ ask: "Timeline: open at newest + show its direction", status: "building", ref: "card timeline" }], NOW));
+    expect(filed.asks[0]!.parts).toEqual([{ ask: "Timeline: open at newest", status: "building", changedAt: NOW }, { ask: "show its direction", status: "building", changedAt: NOW }]);
+    const part = [{ id: "A1.1", status: "done" as const, ref: "PR #7" }];
+    const once = saved(mergeTaskAsks(filed, part, NOW + HOUR)).asks;
+    const twice = saved(mergeTaskAsks({ asks: once, lastAskId: 1 }, part, NOW + HOUR)).asks;
+    const again = saved(mergeTaskAsks({ asks: twice, lastAskId: 1 }, [{ ask: "Timeline: open at newest + show its direction", status: "building" }, { id: "A1", ask: "Timeline: open at newest + show its direction", status: "building" }], NOW + HOUR));
+    expect(twice).toEqual(once);
+    expect(again.asks).toHaveLength(1);
+    expect(again.asks[0]!.parts).toEqual(once[0]!.parts);
+  });
+
+  it("splits a whole ask at close when its new words join parts, keeping parts it had", () => {
+    const whole = ask(1, { ask: "Media pane", status: "building" });
+    const split = saved(mergeTaskAsks({ asks: [whole] }, [{ id: "A1", ask: "Media pane: first tab + second tab", status: "building" }], NOW)).asks;
+    expect(split[0]!.parts?.map((part) => part.ask)).toEqual(["Media pane: first tab", "second tab"]);
+    const grown = saved(mergeTaskAsks({ asks: split }, [{ id: "A1", ask: "Media pane: first tab + second tab + labels", status: "building" }], NOW)).asks;
+    expect(grown[0]!.parts?.map((part) => part.ask)).toEqual(["Media pane: first tab", "second tab", "labels"]);
+  });
+
+  it("asks a part closing done for its own ref and names the parts an unknown one could be", () => {
+    expect(mergeTaskAsks({ asks: [bundled()] }, [{ id: "A1965.2", status: "done" }], CLOSED)).toEqual({ error: "A part closes done with its own ref: send ref, the PR or card that delivered A1965.2." });
+    expect(mergeTaskAsks({ asks: [bundled()] }, [{ id: "A1965.3", status: "done", ref: "PR #1" }], CLOSED)).toEqual({ error: "Unknown part A1965.3. Parts: A1965.1, A1965.2." });
+    expect(mergeTaskAsks({ asks: [ask(1)] }, [{ id: "A1.1", status: "open" }], CLOSED)).toEqual({ error: "Unknown part A1.1. A1 has no parts; to split it, send its words with each part joined by +." });
+  });
+
+  it("leaves a one-part ask, a Wink-filed one and a closed one as they were", () => {
+    expect(saved(mergeTaskAsks({ asks: [ask(1, { ask: "Fix the C++ build" })] }, [{ id: "A1", status: "done" }], NOW)).asks[0]).toEqual(ask(1, { ask: "Fix the C++ build", status: "done", changedAt: NOW }));
+    const filed = ask(2, { ask: "Can you do A + B?", key: "a".repeat(64) });
+    expect(saved(mergeTaskAsks({ asks: [filed] }, [{ id: "A2", status: "done" }], NOW)).asks[0]).toEqual({ ...filed, status: "done", changedAt: NOW });
+    expect(saved(mergeTaskAsks({ asks: [bundled({ status: "done" })] }, [{ id: "A1965", status: "done" }], NOW)).asks[0]).toEqual(bundled({ status: "done", changedAt: NOW }));
+    expect(saved(mergeTaskAsks(undefined, [{ ask: "Explain tall + release", status: "done" }], NOW)).asks[0]).not.toHaveProperty("parts");
   });
 });

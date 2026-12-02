@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 
 import * as askPrsModule from "./ask-prs.ts";
-import { askPr, createAskPrs } from "./ask-prs.ts";
+import { askPr, closedAskLine, createAskPrs, withClosed } from "./ask-prs.ts";
 import { asksNudge, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { seedTaskResumePacket, stampTaskResumePacket } from "./task-state-fold.ts";
 import { taskRecordBlock } from "./turn-context.ts";
@@ -250,7 +250,7 @@ describe("ask PR closes the bot can see", () => {
     ["PR 2150 + PR 2153", "PR 2150 and PR 2153 merged"],
     ["PR 2152 MERGED 46e6705b6", "PR 2152 merged"],
   ])("gives a closed ask one line with its old ref: %s", (ref, merged) => {
-    const line = askPrsModule.closedAskLine(ask(1035, { ref }));
+    const line = askPrsModule.closedAskLine(ask(1035, { ref }), 1);
     expect(line).toContain("Wink closed A1035");
     expect(line).toContain(merged);
     expect(line).toContain(ref);
@@ -264,7 +264,7 @@ describe("ask PR closes the bot can see", () => {
     ["PR 2098 merged; PASSWORD-FILTER-2", "PR 2098 merged; step left: PASSWORD-FILTER-2"],
     ["PR 2089 gate RISK: relay deploy first (needs his deploy word)", "PR 2089 merged; step left: gate RISK: relay deploy first (needs his deploy word)"],
   ])("keeps an ask building and names the step its ref still holds: %s", (ref, said) => {
-    const line = askPrsModule.closedAskLine(ask(1, { ref }));
+    const line = askPrsModule.closedAskLine(ask(1, { ref }), 1);
     expect(line).toContain("Wink kept A1");
     expect(line).toContain(said);
     expect(line).not.toMatch(/closed/);
@@ -623,5 +623,33 @@ describe("a bot edit in the closing turn", () => {
     const replied = mergeTaskAsks({ asks }, [{ id: "A1035", status: "building" }], 5_000);
     if ("error" in replied) throw new Error(replied.error);
     expect(prs.landed("thread", "t1", true, replied.asks)).toEqual([]);
+  });
+});
+
+describe("a bundled ask's PR", () => {
+  const CLOSED = 1796112108854;
+  const BACK = new Date(2026, 11, 9).getTime();
+  const bundled = ask(1965, { ask: "Card swipe: 3rd tall state + smooth half-drag release", ref: "PR #2394", at: 1796101308960, changedAt: 1796101308960 });
+  const settle = [{ id: "A1965.2", status: "done" as const, ref: "PR #2394" }, { id: "A1965.1", status: "parked" as const, until: "2026-12-09" }];
+  const merged = () => createAskPrs({ repoDir: () => "C:/repo", now: () => CLOSED, gh: async () => JSON.stringify({ state: "MERGED" }) });
+
+  it("keeps the ask building while a part is owed, then parks it with the redesign once the bot settles each part, once", async () => {
+    const prs = merged();
+    prs.take("bot", "thread", [bundled]);
+    await prs.settled();
+    expect(prs.take("bot", "thread", [bundled])).toEqual([]);
+    expect(withClosed([bundled], ["A1965"], CLOSED)).toEqual([bundled]);
+    expect(prs.stepNote("bot", "thread", [bundled])).toBe('[Wink kept A1965 "Card swipe: 3rd tall state + smooth half-drag release" building: PR 2394 merged; step left: A1965.1 Card swipe: 3rd tall state; A1965.2 smooth half-drag release. Close it once that step is done.]');
+    const result = mergeTaskAsks({ asks: [bundled], lastAskId: 1965 }, settle, CLOSED);
+    if ("error" in result) throw new Error(result.error);
+    expect(prs.take("bot", "thread", result.asks)).toEqual(["A1965"]);
+    expect(closedAskLine(result.asks[0]!, CLOSED)).toBe('[Wink parked A1965 "Card swipe: 3rd tall state + smooth half-drag release" until its parked parts come back: PR 2394 merged. Its ref was "PR #2394".]');
+    const closed = withClosed(result.asks, ["A1965"], CLOSED);
+    expect(closed).toEqual([{ ...result.asks[0], status: "open", until: BACK, changedAt: CLOSED }]);
+    expect(closed[0]!.parts?.map((part) => [part.ask, part.status, part.ref ?? part.until])).toEqual([["Card swipe: 3rd tall state", "open", BACK], ["smooth half-drag release", "done", "PR #2394"]]);
+    // a retried observation or update adds no row, part or close
+    expect(prs.take("bot", "thread", closed)).toEqual([]);
+    const retried = mergeTaskAsks({ asks: closed, lastAskId: 1965 }, [...settle, { id: "A1965", status: "done" }], CLOSED);
+    expect("error" in retried ? retried.error : retried.asks).toEqual(closed);
   });
 });

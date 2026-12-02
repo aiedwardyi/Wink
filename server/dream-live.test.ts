@@ -237,6 +237,18 @@ describe("dreaming, dry", () => {
     expect(JSON.stringify(packets.get("t1"))).toBe(before);
   });
 
+  it("plans no close for a bundled ask with a part owed, and one for the ask whose parts are settled", async () => {
+    gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
+    const owed = ask(1, { ask: "Card swipe: tall state + smooth release", ref: "PR 10" });
+    const settled = ask(2, { ask: "Card swipe: tall state + smooth release", ref: "PR 10", parts: [
+      { ask: "Card swipe: tall state", status: "declined", changedAt: 0 },
+      { ask: "smooth release", status: "done", ref: "PR 10", changedAt: 0 },
+    ] });
+    packets.set("t1", packet("t1", [owed, settled]));
+    await quiet();
+    expect(plans()[0]!.asks.items.map(({ op, target }) => [op, target])).toEqual([["close", "ask:t1:A2"]]);
+  });
+
   it("reads asks the way the next write would, pending buffer included", async () => {
     gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
     packets.set("t1", packet("t1", [ask(1, { status: "open" })]));

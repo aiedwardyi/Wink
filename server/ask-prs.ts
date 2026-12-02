@@ -4,7 +4,7 @@ import { z } from "zod";
 import { redactSecretsInText } from "../shared/redact.ts";
 import { ghRun, type MapGh } from "./map-pr.ts";
 import type { Message } from "./store.ts";
-import type { TaskAsk } from "./task-asks.ts";
+import { closedAsk, partsLeft, type TaskAsk } from "./task-asks.ts";
 import { NOT_FOUND, UNLANDED_REFRESH_MS } from "./unlanded.ts";
 
 const PR_URL = /(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#][^\s;,+]*)?/gi;
@@ -77,9 +77,9 @@ export function createKnownRepos(deps: { discover: (botId: string) => Promise<st
   };
 }
 
-/** The asks with these ids, if still building, marked done. */
+/** The asks with these ids, if still building, closed as a bot's done would close them: done, parked with their parked parts, or kept while a part is owed. */
 export function withClosed(asks: readonly TaskAsk[] | undefined, ids: readonly string[], now: number): TaskAsk[] {
-  return (asks ?? []).map((ask) => ids.includes(ask.id) && ask.status === "building" ? { ...ask, status: "done" as const, changedAt: now } : ask);
+  return (asks ?? []).map((ask) => ids.includes(ask.id) && ask.status === "building" ? closedAsk(ask, now) ?? ask : ask);
 }
 
 /** What a ref says beyond its PRs, SHAs and "merged": a step not done yet, or "". */
@@ -88,13 +88,19 @@ export function stepLeft(ref: string | undefined): string {
   return words.split(/[;,+]/).map((part) => oneLine(part).replace(/^[\s:.-]+|[\s:.-]+$/g, "")).filter((part) => /\p{L}/u.test(part)).join("; ");
 }
 
-/** The line a turn carries once an ask's PRs all merged: closed, or kept building with the step its ref still names. */
-export function closedAskLine(ask: TaskAsk): string {
+/** A step the ref names or a part not settled yet, either of which keeps a merged ask building; "" when none. */
+export function leftOf(ask: TaskAsk, now: number): string {
+  return [stepLeft(ask.ref), ...partsLeft(ask, now)].filter(Boolean).join("; ");
+}
+
+/** The line a turn carries once an ask's PRs all merged: closed, parked with its parked parts, or kept building with the step or part still owed. */
+export function closedAskLine(ask: TaskAsk, now: number): string {
   const ref = oneLine(ask.ref ?? "");
   const prs = refPrs(ref).map((pr) => pr.repo ? `${pr.repo}#${pr.number}` : `PR ${pr.number}`).join(" and ");
-  const step = stepLeft(ref);
-  return step
-    ? `[Wink kept ${ask.id} "${oneLine(ask.ask)}" building: ${prs} merged; step left: ${step}. Close it once that step is done.]`
+  const step = leftOf(ask, now);
+  if (step) return `[Wink kept ${ask.id} "${oneLine(ask.ask)}" building: ${prs} merged; step left: ${step}. Close it once that step is done.]`;
+  return closedAsk(ask, now)?.status === "open"
+    ? `[Wink parked ${ask.id} "${oneLine(ask.ask)}" until its parked parts come back: ${prs} merged. Its ref was "${ref}".]`
     : `[Wink closed ${ask.id} "${oneLine(ask.ask)}": ${prs} merged. Its ref was "${ref}".]`;
 }
 
@@ -195,14 +201,16 @@ export function createAskPrs(deps: AskPrsDeps) {
   return {
     /** Ids of building asks whose PRs the last checks found all merged and whose ref names no step left; starts checks for the rest. */
     take(botId: string, threadId: string, asks: readonly TaskAsk[] | undefined): string[] {
-      const merged = verdicts(botId, threadId, asks, true).filter((verdict) => verdict.merged && !stepLeft(verdict.ask.ref)).map(({ ask }) => ask);
+      const at = now();
+      const merged = verdicts(botId, threadId, asks, true).filter((verdict) => verdict.merged && !leftOf(verdict.ask, at)).map(({ ask }) => ask);
       taken.set(threadId, new Map(merged.map((ask) => [ask.id, ask.changedAt])));
       return merged.map((ask) => ask.id);
     },
     /** Lines for building asks whose PRs all merged but whose ref names a step left; "" when unchanged since the last, unless full. No I/O. */
     stepNote(botId: string, threadId: string, asks: readonly TaskAsk[] | undefined, full = false): string {
-      const kept = verdicts(botId, threadId, asks, false).filter((verdict) => verdict.merged && stepLeft(verdict.ask.ref));
-      return once(told, threadId, kept.map(({ ask }) => closedAskLine(ask)).join("\n"), full);
+      const at = now();
+      const kept = verdicts(botId, threadId, asks, false).filter((verdict) => verdict.merged && leftOf(verdict.ask, at));
+      return once(told, threadId, kept.map(({ ask }) => closedAskLine(ask, at)).join("\n"), full);
     },
     /** Each PR the ask's ref names with when it merged, whatever the ask's status: undefined while one is unchecked, null once one is open, gone or failed. start begins the checks still owed. */
     merged(botId: string, threadId: string, ask: TaskAsk, start = false): MergedPr[] | null | undefined {

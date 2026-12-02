@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { DREAMED_FILE } from "./dream-archive.ts";
-import { closedAskLine, refPrs, stepLeft, withClosed, type MergedPr } from "./ask-prs.ts";
+import { closedAskLine, leftOf, refPrs, withClosed, type MergedPr } from "./ask-prs.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { cleanerSkip, runIdOf, sha8 } from "./memory-clean.ts";
 import type { Move } from "./memory-sleep.ts";
@@ -85,9 +85,9 @@ const clean = (text: string) => redactRoomMemory(text);
 const copy = (text: string) => cleanerSkip(text) ? null : clean(text);
 const parked = (ask: TaskAsk, now: number) => ask.until !== undefined && ask.until > now;
 
-/** Asks whose ref names PRs and no step left: building ones the pass closes, open ones it only asks about. */
+/** Asks whose ref names PRs and no step or part left: building ones the pass closes, open ones it only asks about. */
 function candidates(packet: TaskResumePacket | null, now: number): TaskAsk[] {
-  return (packet?.asks ?? []).filter((ask) => (ask.status === "building" || ask.status === "open") && ask.kind !== "question" && !parked(ask, now) && refPrs(ask.ref).length > 0 && !stepLeft(ask.ref));
+  return (packet?.asks ?? []).filter((ask) => (ask.status === "building" || ask.status === "open") && ask.kind !== "question" && !parked(ask, now) && refPrs(ask.ref).length > 0 && !leftOf(ask, now));
 }
 
 /** Where each closed ask would land: the save's 16 KB budget drops closed asks first, and past the 40-ask cap the bot's next update trims the oldest closed. */
@@ -167,7 +167,7 @@ export function createDreamLive(deps: DreamLiveDeps) {
       for (const { ask, prs } of closing) {
         const shown = { ...ask, ask: clean(ask.ask) };
         if (ask.ref) shown.ref = clean(ask.ref);
-        plan.items.push({ op: "close", target: `ask:${threadId}:${ask.id}`, ask: shown.ask, prs: prsOf(prs), lands: landed.lands(ask.id), notice: closedAskLine(shown), told: false });
+        plan.items.push({ op: "close", target: `ask:${threadId}:${ask.id}`, ask: shown.ask, prs: prsOf(prs), lands: landed.lands(ask.id), notice: closedAskLine(shown, at), told: false });
       }
       for (const ask of landed.fallOut) plan.items.push({ op: "fall-out", target: `ask:${threadId}:${ask.id}`, ask: clean(ask.ask), prs: [], lands: "leaves-now", closedAt: ask.changedAt });
     }

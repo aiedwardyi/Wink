@@ -6,7 +6,7 @@ export const ASK_STATUSES = ["open", "building", "waiting-for-user", "done", "de
 // parked is saved as open with until, so the user's screen shows it as before
 export const ASK_UPDATE_STATUSES = [...ASK_STATUSES, "parked"] as const;
 export const ASK_VERDICT_MS = 3 * 24 * 60 * 60 * 1000;
-export const ASK_LIMITS = { ask: 80, ref: 80, kept: 40 } as const;
+export const ASK_LIMITS = { ask: 80, ref: 80, kept: 40, parts: 8 } as const;
 export const MAX_STATUS_ASKS_BYTES = 128 * 1024;
 export const ASKS_LIST = "[Wink asks list";
 
@@ -15,6 +15,17 @@ export const TASK_ASKS_PROMPT =
 
 /** a sha-256 of an ask's full words */
 export const askKeySchema = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** One part of a bundled ask that can ship alone, its id the ask's and its place, like A3.1; parked is saved as open with until, as for an ask */
+export const askPartSchema = z.object({
+  ask: z.string().min(1).max(ASK_LIMITS.ask),
+  status: z.enum(ASK_STATUSES),
+  ref: z.string().min(1).max(ASK_LIMITS.ref).optional(),
+  until: z.number().int().nonnegative().optional(),
+  changedAt: z.number().int().nonnegative(),
+}).strict();
+
+export type AskPart = z.output<typeof askPartSchema>;
 
 export const taskAskSchema = z.object({
   id: z.string().regex(/^A\d{1,6}$/),
@@ -33,6 +44,8 @@ export const taskAskSchema = z.object({
   shown: z.number().int().nonnegative().optional(),
   /** Wink filed it from a turn's words: the full words' identity, so a repeat matches past the clip; unchecked while open */
   key: askKeySchema.optional(),
+  /** saved beside the packet, like key, so an older build still reads it */
+  parts: z.array(askPartSchema).max(ASK_LIMITS.parts).optional(),
   at: z.number().int().nonnegative(),
   changedAt: z.number().int().nonnegative(),
 }).strict();
@@ -73,6 +86,45 @@ const needsVerdict = (ask: TaskAsk, now: number) =>
   isOpenAsk(ask) && !isParked(ask, now) && !isQuestion(ask) && !isPromise(ask) && (ask.key === undefined || isWaiting(ask)) && (!ask.ref || isWaiting(ask)) && now - Math.max(ask.changedAt, ask.until ?? 0, isWaiting(ask) ? ask.shown ?? 0 : 0) >= ASK_VERDICT_MS;
 const words = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
 
+// "tall state + smooth release" or "tall state; smooth release": parts that can ship apart
+const BUNDLE = /\s+\+\s+|\s*;\s+/;
+const bundleOf = (text: string) => text.split(BUNDLE).map((part) => part.trim()).filter(Boolean).slice(0, ASK_LIMITS.parts);
+const fresh = (texts: readonly string[], status: TaskAsk["status"], now: number): AskPart[] =>
+  texts.map((text) => ({ ask: text, status: status === "done" || status === "declined" ? "open" : status, changedAt: now }));
+// an engine's bundled ask from before parts were stored splits by its words; one Wink filed from a turn stays whole
+const partsOf = (ask: TaskAsk): AskPart[] => {
+  if (ask.parts) return ask.parts;
+  const texts = ask.kind || ask.key ? [] : bundleOf(ask.ask);
+  return texts.length > 1 ? fresh(texts, ask.status, ask.changedAt) : [];
+};
+const isParkedPart = (part: AskPart, now: number) => part.status !== "done" && part.status !== "declined" && part.until !== undefined && part.until > now;
+const isSettledPart = (part: AskPart, now: number) => (part.status === "done" && part.ref !== undefined) || part.status === "declined" || isParkedPart(part, now);
+
+/** Each part, by id and words, that keeps its ask from closing: not delivered with its own ref, declined or parked to a future date. */
+export function partsLeft(ask: TaskAsk, now: number): string[] {
+  return partsOf(ask).flatMap((part, index) => isSettledPart(part, now) ? [] : [`${ask.id}.${index + 1} ${part.ask}`]);
+}
+
+/** Why the ask cannot close done yet, naming the call that fixes it; "" when it can. Every path that closes an ask asks this. */
+export function closeRefusal(ask: TaskAsk, now: number): string {
+  const left = partsLeft(ask, now);
+  if (!left.length) return "";
+  const first = left[0]!.split(" ")[0]!;
+  return `${ask.id} has parts not settled: ${left.join("; ")}. Mark each delivered with its own ref (id ${first}, status done, ref), declined, or parked with until; then close ${ask.id}.`;
+}
+
+/** The ask closed done, or parked until its first parked part comes back; null while closeRefusal holds it. */
+export function closedAsk(ask: TaskAsk, now: number): TaskAsk | null {
+  if (closeRefusal(ask, now)) return null;
+  const parked = partsOf(ask).filter((part) => isParkedPart(part, now));
+  if (!parked.length) {
+    const done: TaskAsk = { ...ask, status: "done", changedAt: now };
+    delete done.until;
+    return done;
+  }
+  return { ...ask, status: "open", until: Math.min(...parked.map((part) => part.until!)), changedAt: now };
+}
+
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 // a bare date is the user's local midnight, not UTC's
 const untilTime = (text: string) => {
@@ -99,8 +151,9 @@ export function mergeTaskAsks(
   const added: string[] = [];
   const merged: string[] = [];
   let last = lastAskIdOf(book);
+  const closing = new Set<TaskAsk>();
   for (const update of updates) {
-    const id = update.id?.trim().toUpperCase();
+    const [, id, place] = /^(A\d+)(?:\.(\d+))?$/.exec(update.id?.trim().toUpperCase() ?? "") ?? [undefined, update.id?.trim().toUpperCase()];
     const text = update.ask?.trim() ?? "";
     const target = id
       ? asks.find((ask) => ask.id === id)
@@ -112,8 +165,30 @@ export function mergeTaskAsks(
     const until = parked ? untilTime(update.until ?? "") : NaN;
     if (parked && !(until > now)) return { error: "A parked ask needs until, the future date it comes back, like 2026-12-01." };
     const status = update.status === "parked" ? "open" : update.status;
+    if (target && place) {
+      const parts = partsOf(target).map((part) => ({ ...part }));
+      const part = parts[Number(place) - 1];
+      if (!part) return { error: `Unknown part ${id}.${place}. ${parts.length ? `Parts: ${parts.map((_, index) => `${id}.${index + 1}`).join(", ")}.` : `${id} has no parts; to split it, send its words with each part joined by +.`}` };
+      if (status === "done" && !update.ref && !part.ref) return { error: `A part closes done with its own ref: send ref, the PR or card that delivered ${id}.${place}.` };
+      if (text) part.ask = text;
+      part.status = status;
+      if (parked) part.until = until;
+      else delete part.until;
+      if (update.ref) part.ref = update.ref;
+      else if (update.ref !== undefined) delete part.ref;
+      part.changedAt = now;
+      target.parts = parts;
+      target.changedAt = now;
+      continue;
+    }
     if (target) {
-      if (id && text) target.ask = text;
+      if (id && text) {
+        const had = partsOf(target);
+        target.ask = text;
+        const added = bundleOf(text).filter((part) => !had.some((kept) => words(kept.ask) === words(part)));
+        if (added.length > (had.length ? 0 : 1)) target.parts = [...had, ...fresh(added, target.status, now)].slice(0, ASK_LIMITS.parts);
+      }
+      if (status === "done" && target.status !== "done") closing.add(target);
       target.status = status;
       if (parked) target.until = until;
       else delete target.until;
@@ -125,14 +200,24 @@ export function mergeTaskAsks(
     }
     if (!text) return { error: "A new ask needs ask, the user's words in brief; send id to update one." };
     last += 1;
-    asks.push({ id: `A${last}`, ask: text, status, ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), at: now, changedAt: now });
+    const parts = status === "done" || status === "declined" ? [] : bundleOf(text);
+    asks.push({ id: `A${last}`, ask: text, status, ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), ...(parts.length > 1 ? { parts: fresh(parts, status, now) } : {}), at: now, changedAt: now });
     added.push(`A${last}`);
+  }
+  // checked once every update applied, so parts settled in the same call count wherever they sit in it
+  const held: string[] = [];
+  for (const target of closing) {
+    if (target.status !== "done") continue;
+    const closed = closedAsk(target, now);
+    if (!closed) return { error: closeRefusal(target, now) };
+    Object.assign(target, closed);
+    if (closed.status === "open") held.push(`${target.id} stays parked until its parked parts come back ${day(closed.until!)}.`);
   }
   const trimmed = trimClosed(asks);
   const saved = [added.length ? `added ${added.join(", ")}` : "", merged.length ? `merged into ${merged.join(", ")}` : ""].filter(Boolean).join("; ");
   const parkedCount = asks.filter((ask) => isParked(ask, now)).length;
   const open = asks.filter(isOpenAsk).length - parkedCount;
-  return { asks, lastAskId: last, trimmed, note: `Asks saved${saved ? `: ${saved}` : ""}; ${open} open${parkedCount ? `, ${parkedCount} parked` : ""}.` };
+  return { asks, lastAskId: last, trimmed, note: [`Asks saved${saved ? `: ${saved}` : ""}; ${open} open${parkedCount ? `, ${parkedCount} parked` : ""}.`, ...held].join(" ") };
 }
 
 const clip = (text: string, max: number) => {
@@ -216,11 +301,14 @@ const rows = (asks: readonly TaskAsk[], line: (ask: TaskAsk) => string, all: boo
   const lines = asks.filter((ask) => !batched.includes(ask)).map(line);
   return batched.length ? [...lines, `- +${batched.length} ${MORE_PROMISES} ${batched.map((ask) => ask.id).join(", ")}`] : lines;
 };
-const askLine = (ask: TaskAsk, now: number, carried = false, verdict = needsVerdict(ask, now)) => isParked(ask, now)
+// a bundled ask's parts ride under it as rows of their own
+const partLines = (ask: TaskAsk, now: number) => (ask.parts ?? []).map((part, index) =>
+  `\n- ${ask.id}.${index + 1} ${isParkedPart(part, now) ? `parked back ${day(part.until!)}` : part.status}: ${part.ask}${part.ref ? ` (${part.ref})` : ""}`).join("");
+const askLine = (ask: TaskAsk, now: number, carried = false, verdict = needsVerdict(ask, now)) => (isParked(ask, now)
   ? `- ${ask.id} parked back ${day(ask.until!)}: ${ask.ask}`
-  : `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${carried || unchecked(ask) ? " unchecked" : ""}${verdict ? " needs verdict" : ""} ${day(ask.at)}: ${ask.ask}${ask.choices ? ` (choices: ${ask.choices})` : ""}${ask.ref ? ` (${ask.ref})` : ""}`;
+  : `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${carried || unchecked(ask) ? " unchecked" : ""}${verdict ? " needs verdict" : ""} ${day(ask.at)}: ${ask.ask}${ask.choices ? ` (choices: ${ask.choices})` : ""}${ask.ref ? ` (${ask.ref})` : ""}`) + partLines(ask, now);
 // an ask the user need not act on keeps its words and its job's ref; its day and choices stay in the record
-const shortLine = (ask: TaskAsk) => `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${unchecked(ask) ? " unchecked" : ""}: ${ask.ask}${ask.ref ? ` (${ask.ref})` : ""}`;
+const shortLine = (ask: TaskAsk, now: number) => `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${unchecked(ask) ? " unchecked" : ""}: ${ask.ask}${ask.ref ? ` (${ask.ref})` : ""}${partLines(ask, now)}`;
 
 /** Open asks, needing a verdict first and then oldest, then parked ones by return day; past MAX_STATUS_ASKS_BYTES the least recently shown come first and the rest wait. With flagged, only those rows say needs verdict. */
 function listed(asks: readonly TaskAsk[] | undefined, now: number, flagged?: ReadonlySet<TaskAsk>) {
@@ -230,7 +318,7 @@ function listed(asks: readonly TaskAsk[] | undefined, now: number, flagged?: Rea
   const rest = open.filter((ask) => !needsVerdict(ask, now)).sort(byAge);
   const ordered = [...due, ...rest.filter((ask) => !isQuestion(ask)), ...rest.filter(isQuestion)];
   const verdict = (ask: TaskAsk) => (flagged ? flagged.has(ask) : needsVerdict(ask, now));
-  const line = (ask: TaskAsk) => (isParked(ask, now) || isWaiting(ask) || verdict(ask) ? askLine(ask, now, false, verdict(ask)) : shortLine(ask));
+  const line = (ask: TaskAsk) => (isParked(ask, now) || isWaiting(ask) || verdict(ask) ? askLine(ask, now, false, verdict(ask)) : shortLine(ask, now));
   const bytes = (ask: TaskAsk) => Buffer.byteLength(line(ask), "utf8") + 1;
   const all = [...ordered, ...parked];
   if (all.reduce((sum, ask) => sum + bytes(ask), 0) <= MAX_STATUS_ASKS_BYTES) return { ordered, parked, due, shown: all, line };
@@ -323,7 +411,7 @@ function elsewhereBlock(asks: readonly TaskAsk[], now: number): string {
   const more = asks.length - shown.length;
   return [
     `[Wink asks from the user's other chats with you - ${asks.length}; update them in that chat.${more ? ` ${more} more not shown.` : ""}]`,
-    ...shown.map((ask) => askLine(ask, now).replace(/^- A\d+ /, "- ")),
+    ...shown.map((ask) => askLine(ask, now).replace(/^- A\d+(?:\.\d+)? /gm, "- ")),
   ].join("\n");
 }
 
