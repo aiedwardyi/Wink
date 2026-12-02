@@ -183,7 +183,7 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
           </>
         )}
       </div>
-      {!hostedRoom(group) && <p data-room-photo-hint className="mt-1.5 px-1 text-[12.5px] text-ink-secondary">{t("room.photoAfterInvite")}</p>}
+      {!group.dm && !hostedRoom(group) && <p data-room-photo-hint className="mt-1.5 px-1 text-[12.5px] text-ink-secondary">{t("room.photoAfterInvite")}</p>}
       <div className={cn(DETAILS_BOX, "mt-4")}>
         <div className={DETAILS_ROW}>
           <div className="relative mb-1.5 text-[14px] font-medium text-ink">

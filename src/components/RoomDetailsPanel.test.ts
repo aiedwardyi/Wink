@@ -489,6 +489,11 @@ describe("People", () => {
     expect(section("people").querySelector('[role="alert"]')!.textContent).toBe("This group is working. Try again when it's done.");
   });
 
+  it("gives a bot-to-bot chat no photo note, since it has no People to invite", async () => {
+    await open({ group: { ...group, dm: true, memberIds: ["b1", "b2"] } });
+    expect(document.querySelector("[data-room-photo-hint]")).toBeNull();
+  });
+
   it("says a group photo comes once people are invited, and drops the note after", async () => {
     await open({ group: { ...group, memberIds: ["b1"] } });
     expect(document.querySelector("[data-room-photo-hint]")!.textContent).toBe("Invite people to add a group photo.");
