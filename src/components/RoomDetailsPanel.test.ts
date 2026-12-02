@@ -489,6 +489,15 @@ describe("People", () => {
     expect(section("people").querySelector('[role="alert"]')!.textContent).toBe("This group is working. Try again when it's done.");
   });
 
+  it("says a group photo comes once people are invited, and drops the note after", async () => {
+    await open({ group: { ...group, memberIds: ["b1"] } });
+    expect(document.querySelector("[data-room-photo-hint]")!.textContent).toBe("Invite people to add a group photo.");
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(RoomDetailsPanel, { group: shared([]) }))));
+    await settle();
+    expect(document.querySelector("[data-room-photo-hint]")).toBeNull();
+    expect(document.querySelector("[data-room-picture-button]")).not.toBeNull();
+  });
+
   it("waits for Invite while a shared room is missing, and shows the code once it comes back", async () => {
     const answer = () => json({ roomId: "r1", code: CODE, carried: 0, group: shared([]) });
     await open({ group: { ...group, hosted: { roomId: "r1" }, room: { missing: true } } }, answer);
