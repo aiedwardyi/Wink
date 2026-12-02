@@ -105,3 +105,16 @@ describe.each([
     expect(cover()).toBeNull();
   });
 });
+
+describe("the cover while a view loads", () => {
+  it("closes on Escape for keyboard users", async () => {
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-sidebar-profile-row] button[aria-label="App settings"]')!.click());
+    expect(cover()).not.toBeNull();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(cover()?.dataset.closing).toBe("true");
+    await act(async () => vi.advanceTimersByTime(PRESENCE_EXIT_MS));
+    expect(cover()).toBeNull();
+  });
+});
