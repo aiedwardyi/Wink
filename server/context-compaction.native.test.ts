@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import { codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay, providerReportedWindow } from "./context-compaction.ts";
+import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay, providerReportedWindow } from "./context-compaction.ts";
 import { ownerTopics } from "./one-mind.ts";
 import type { Message } from "./store.ts";
-import { buildTurnContext } from "./turn-context.ts";
+import { buildTurnContext, reportedWindow } from "./turn-context.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
 
 const message = (id: string, text: string, patch: Partial<Message> = {}): Message => ({
@@ -42,26 +42,46 @@ const handoff = (contact: string, attachment: string): Message[] => [
 describe("native compaction wiring", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const background = source.slice(source.indexOf("const summaryBuild ="), source.indexOf("const memoryPass ="));
-  const dispatch = source.slice(source.indexOf("  const learnedWindow ="), source.indexOf("  const messagesBeforeSummary ="));
+  const dispatch = source.match(/^ *(?:const learnedWindow = [^\n]+\n  )?const modelContextWindow = contextWindowFor[^\n]+\n[^\n]+/m)![0];
   const room = source.slice(source.indexOf("  const catalogWindow = contextWindowFor", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")), source.indexOf("  const recovering = isRecoveringPacket(taskRecord);", source.indexOf("const selectedInstance = registry.get(selection.instanceId);")));
   const settled = source.slice(source.indexOf("              const nativeAt = nativeCompactAt"), source.indexOf("              flushNotes = nearNativeCompact"));
 
-  it.each([32_000, 475_000])("uses a %i Codex window for sends, warm headroom and room handoffs", (window) => {
+  it.each([
+    [32_000, 475_000, 12_000],
+    [475_000, 32_000, 344_250],
+  ])("uses the destination's %i Codex window with a conflicting %i instance report", async (window, otherWindow, headroom) => {
     const model = "gpt-5.5";
     const instanceId = "codex";
-    const task = { lastInstanceId: instanceId, lastModel: model, resumeCursors: { codex: "s1" }, nativePrompt: {
+    const task = { lastInstanceId: instanceId, lastModel: model, resumeCursors: { codex: "s1" },
+      resumeSeed: { nativeReplay: true as const, instanceId, cursor: "s1", compactionId: null }, nativePrompt: {
       cursor: "s1", first: 12_000, last: 12_000, window: { model, tokens: window },
     } };
-    const instance = { driverKind: "codex", models: { options: [{ id: model }] }, reportedContextWindow: (id: string) => id === model ? window : undefined };
+    const instance = { driverKind: "codex", models: { options: [{ id: model }] }, reportedContextWindow: (id: string) => id === model ? otherWindow : undefined };
     const readWindow = (code: string) => new Function("scope", `with (scope) { ${code}\nreturn modelContextWindow; }`)({
-      instance, model, task, instanceId, selection: { model, instanceId }, store: { taskByThread: () => undefined },
+      instance, model, task, instanceId, selection: { model, instanceId }, store: { taskByThread: () => task },
       bot: { id: "bot" }, threadId: "room", cfg: {}, accounts: { snapshot: [] }, instanceConfigs: () => ({}),
-      contextWindowFor, providerReportedWindow, nativeCompactAt, NATIVE_SUMMARY_WINDOW,
+      contextWindowFor, providerReportedWindow, reportedWindow, nativeCompactAt, NATIVE_SUMMARY_WINDOW,
     }) as number;
     const warmWindow = new Function("catalogWindow", "modelContextWindow", "learnedWindow", `return ${source.match(/    knownWindow: (.*),/)![1]};`);
-    expect.soft(readWindow(dispatch)).toBe(window);
+    const sendWindow = readWindow(dispatch);
+    expect.soft(sendWindow).toBe(window);
     expect.soft(readWindow(room)).toBe(window);
-    expect(warmWindow(null, window, window)).toBe(window);
+    expect.soft(warmWindow(null, sendWindow, sendWindow)).toBe(window);
+    expect.soft(codexResumeReplayRoom(task, instanceId, model, sendWindow)).toBe(headroom);
+    const messages = Array.from({ length: 20 }, (_, i) => [
+      message(`u${i}`, `request ${i}`),
+      message(`b${i}`, `outcome ${i} ` + "tested the release artifact. ".repeat(265), { role: "bot" }),
+    ]).flat();
+    const prepared = await prepareModelContext({
+      messages, contextWindow: sendWindow, taskRecordText: "Verify the release",
+      summarize: async (prompt) => prompt.includes("outcome 0") ? "SUMMARY\noutcome 0 retained" : "SUMMARY\nVerified the release.",
+    });
+    expect(prepared.status).toBe("ready");
+    if (prepared.status !== "ready") return;
+    console.info(`Codex ${window} replay: ${estimateContextTokens(prepared.transcript)} estimated transcript tokens`);
+    expect.soft(Boolean(prepared.compaction)).toBe(window === 32_000);
+    if (window === 32_000) expect(prepared.transcript[0]?.text).toContain("outcome 0 retained");
+    expect(prepared.transcript.at(-1)?.text).toContain("outcome 19");
   });
 
   function run(path: string, window: number) {

@@ -201,7 +201,10 @@ if (argAfter("--output-format") === "json") {
   if (Number.isFinite(delayMs) && delayMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
-  const result = { type: "result", subtype: "success", is_error: false, result: "fake generated text", usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
+  const summaryLines: string[] = JSON.parse(process.env.FAKE_CLAUDE_SUMMARY_LINES ?? "[]");
+  const summaryInput = prompt.slice(prompt.indexOf("<previous_summary>\n"));
+  const retained = summaryLines.filter((line) => summaryInput.includes(line));
+  const result = { type: "result", subtype: "success", is_error: false, result: retained.length ? `SUMMARY\n${retained.join("\n")}` : "fake generated text", usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
   const reply = process.env.FAKE_CLAUDE_VERBOSE === "1"
     ? [{ type: "system", subtype: "init", model: "claude-haiku-5-5" }, { type: "assistant", message: { content: [{ type: "text", text: "fake generated text" }] } }, result]
     : result;

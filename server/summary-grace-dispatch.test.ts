@@ -3,7 +3,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { closedAskNotes } from "./ask-user.ts";
-import { estimateContextTokens, fitReplayTranscript, holdWorkerNotes, nativeReplayBudget, paneNotesForTurn, planCompaction, planSummaryGrace, prepareModelContext, replayOverhead, routineCardsSinceLastUserTurn, summarizesOnEstimate, withoutTurnNotes } from "./context-compaction.ts";
+import { estimateContextTokens, holdWorkerNotes, nativeReplayBudget, paneNotesForTurn, planCompaction, planSummaryGrace, prepareModelContext, replayOverhead, routineCardsSinceLastUserTurn, summarizesOnEstimate, withoutTurnNotes } from "./context-compaction.ts";
 import { joinRunningTurn } from "./continuation-turn.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
 import { composeUserTurnPrompt, userTurnReactionKeys } from "./replies.ts";
@@ -210,7 +210,7 @@ describe("summary grace dispatch", () => {
         text: "next request", activeMessages, skipTranscript, userMessage, replaysTranscript: false, replaysNatively: false,
         reactions: {}, rewound: false, fresh: false, recycled: false, recycleReason: undefined, modelContextWindow: 200_000,
         recycleDeferred: false, coldLoading: () => undefined, replayWindow: 200_000, replayHistoryLimit: Infinity, hostedClaude: true,
-        estimateContextTokens, nativeReplayBudget, replayOverhead, fitReplayTranscript,
+        estimateContextTokens, nativeReplayBudget, replayOverhead, summaryWaitMs: 0,
         transcript: prepared.transcript, compactedThisTurn: Boolean(prepared.compaction), taskRecord: undefined, durableTaskRecordText: taskRecordText,
         recovering: false, unsettled: "", recoveryLatestUserText: "next request", latestCompactionId: null, sessionCompactionId: null, seed,
         seedInputs: { instanceId: "claude", cursor: "session", seed: summaryGrace.native.seed, latestCompactionId: null },
@@ -349,7 +349,7 @@ describe("summary grace dispatch", () => {
       instanceId: "codex", threadId: "thread", bot: { id: "bot" }, claimMark, store, instance, routineTurnThreads: new Set(),
       turnStartedByUser: () => false, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), adoptHumanRoot, rootId: null, composeUserTurnPrompt, userTurnReactionKeys, paneNotesForTurn, routineCardsSinceLastUserTurn, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, withoutTurnNotes,
       buildTurnContext, buildResumeFallback, resumeSessionUnseeded, systemTurnInput, withSystemChanges, withTaskRecord, planSummaryGrace, summarizesOnEstimate, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => "",
-      estimateContextTokens, nativeReplayBudget, replayOverhead, fitReplayTranscript, replayRoom: 0, limitWaits: { track() {}, bind() {} }, selection: {},
+      estimateContextTokens, nativeReplayBudget, replayOverhead, summaryWaitMs: 0, replayRoom: 0, limitWaits: { track() {}, bind() {} }, selection: {},
       clearUnattended: () => {}, resumePaneWakes: () => {}, paneNoteTurnThreads: new Set(),
       mailForTurn: () => [], markMailRead: vi.fn(), markPaneMailRead: vi.fn(), holdNotes: undefined,
       opensHostFiles: () => false, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, task: { resumeCursors: {} },

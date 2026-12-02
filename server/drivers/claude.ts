@@ -47,7 +47,7 @@ import type {
   SendTurnInput,
 } from "../contracts.ts";
 import { computerProxyEnv } from "../container-computer.ts";
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { cliNotFound, newEventId, newId, REPLAY_WINDOW_ERROR } from "../contracts.ts";
 import {
   classifyError,
   computeBackoff,
@@ -1767,7 +1767,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const resumeRejected = (t: NonNullable<Session["turn"]>, diagnostic: string) => Boolean(
         t.launch &&
         sessionId &&
-        t.launch.request.resumeFallback &&
+        t.launch.request.resumeFallback !== undefined &&
         !t.sawStreamDelta &&
         isResumeCursorRejected(diagnostic),
       );
@@ -2079,13 +2079,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             // so it is the turn's figure (settle adds any held result).
             if (o.is_error === true) {
               const errors = Array.isArray(o.errors) ? o.errors.filter((error: unknown) => typeof error === "string") : [];
-              const text = [typeof o.result === "string" ? o.result : "", ...errors].join("\n");
+              const diagnostic = [typeof o.result === "string" ? o.result : "", ...errors].join("\n");
               // the CLI reports a missing session here, before it exits
-              if (session.turn && resumeRejected(session.turn, text)) {
+              const rejectedResume = session.turn && resumeRejected(session.turn, diagnostic);
+              if (rejectedResume && session.turn?.launch?.request.resumeFallback) {
                 startFresh(session.turn);
                 killCliTree(child);
                 break;
               }
+              const text = rejectedResume ? REPLAY_WINDOW_ERROR : diagnostic;
               if (!injected.injected && isSignOut(text)) {
                 emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: "Claude is not signed in.", setup: true, signIn: true, signedOut: true });
                 if (!hasLiveBackgroundWork(session)) closeSession(threadId, "authentication failed");
@@ -2151,16 +2153,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const t = session.turn;
         const launch = t?.launch;
         if (t && !t.settled) {
-          const message = `claude exited ${code} before result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`;
+          const rejectedResume = resumeRejected(t, session.stderr);
+          const message = rejectedResume ? REPLAY_WINDOW_ERROR : `claude exited ${code} before result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`;
           t.usageFailure ??= t.usageStderr;
           const limit = chatUsageLimit("claude", t.usageFailure, t.usageWindows, !injected.injected);
-          if (resumeRejected(t, session.stderr)) {
+          if (rejectedResume && launch?.request.resumeFallback) {
             startFresh(t);
             return;
           }
           const verdict = classifyError({ exitCode: code, stderr: message });
           if (
             launch &&
+            !rejectedResume &&
             !launch.retry.cancelled &&
             !limit &&
             code !== 0 &&

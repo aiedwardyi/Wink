@@ -170,7 +170,7 @@ export function providerReportedWindow(
   instanceId: string,
   model: string,
 ): number | null {
-  if (instance.driverKind === "codex") return instance.reportedContextWindow?.(model) ?? reportedCodexWindow(task, instanceId, model);
+  if (instance.driverKind === "codex") return reportedCodexWindow(task, instanceId, model) ?? instance.reportedContextWindow?.(model) ?? null;
   return instance.driverKind === "claudeAgent" ? reportedWindow(task, model) : null;
 }
 
@@ -224,35 +224,6 @@ export function estimateContextTokens(messages: Array<{ text: string }>): number
 export function replayOverhead(window: number, system: string, hostedClaude: boolean): number {
   const visible = estimateContextTokens([{ text: system }]);
   return Math.max(visible + Math.min(2_000, Math.ceil(window * 0.04)), hostedClaude && window >= NATIVE_SUMMARY_WINDOW ? 45_000 : 0);
-}
-
-export function fitReplayTranscript(transcript: ReplayMessage[], fits: (history: ReplayMessage[]) => boolean): ReplayMessage[] | null {
-  if (!fits([])) return null;
-  if (fits(transcript)) return transcript;
-  const summary = transcript[0]?.text.startsWith(SUMMARY_HEADER) ? transcript[0] : undefined;
-  const tail = summary ? transcript.slice(1) : transcript;
-  let start = tail.length;
-  while (start > 0) {
-    const next = tail.findLastIndex((row, index) => index < start && row.role === "user");
-    if (next < 0 || !fits(tail.slice(next))) break;
-    start = next;
-  }
-  let kept = tail.slice(start);
-  if (!kept.length) {
-    const question = tail.findLast((row) => row.role === "user");
-    if (question && fits([question])) kept = [question];
-  }
-  if (!summary) return kept;
-  // Keep the saved summary whole if it fits beside the latest exchange.
-  while (!fits([summary, ...kept])) {
-    const next = kept.findIndex((row, index) => index > 0 && row.role === "user");
-    if (next < 0) {
-      const cut = fittingHead(summary.text, (head) => fits([{ ...summary, text: `${head}\n${SUMMARY_TRIMMED}` }, ...kept]));
-      return cut.length > SUMMARY_HEADER.length ? [{ ...summary, text: `${cut}\n${SUMMARY_TRIMMED}` }, ...kept] : kept;
-    }
-    kept = kept.slice(next);
-  }
-  return [summary, ...kept];
 }
 
 export function nativeReplayBudget(contextWindow: number): number {
@@ -910,6 +881,44 @@ function selectTail(units: ReplayUnit[], budgetTokens: number): TailSelection {
   return { old: units.slice(0, start), tail: units.slice(start) };
 }
 
+function latestExchangeStart(units: ReplayUnit[]): number {
+  let latest = -1;
+  let answered = false;
+  for (let index = units.length - 1; index >= 0; index--) {
+    const unit = units[index]!;
+    if (unit.turn) {
+      if (answered) return index;
+      if (latest < 0) latest = index;
+    } else if (unit.role === "assistant" && !unit.atomic && !unit.card) answered = true;
+  }
+  return latest < 0 ? units.length : latest;
+}
+
+function fitReplayTail(
+  units: ReplayUnit[], maxSummaryTokens: number, fits: (history: ReplayMessage[]) => boolean,
+): (TailSelection & { summaryTokens: number }) | null {
+  let start = latestExchangeStart(units);
+  const headerTokens = messageTokens(summaryMessage("", 0));
+  if (maxSummaryTokens <= headerTokens) return null;
+  // Size the summary in the assembled prompt, including its wrapper and the entire newest exchange.
+  const newest = units.slice(start).map(replayMessage);
+  const room = fittingHead("x".repeat((maxSummaryTokens - headerTokens) * 3), (body) =>
+    fits([summaryMessage(body, 0), ...newest]));
+  const reserved = headerTokens + Math.floor(room.length / 3);
+  if (reserved <= messageTokens(summaryMessage(SUMMARY_TRIMMED, 0))) return null;
+  const placeholder = summaryMessage("x".repeat((reserved - headerTokens) * 3), 0);
+  for (let kept = 1; kept < MAX_TAIL_MESSAGES && start > 0; kept++) {
+    const older = units.findLastIndex((unit, index) => index < start && unit.turn);
+    if (older < 0 || !fits([placeholder, ...units.slice(older).map(replayMessage)])) break;
+    start = older;
+  }
+  return {
+    old: units.slice(0, start),
+    tail: units.slice(start),
+    summaryTokens: reserved,
+  };
+}
+
 function summaryBatches(units: ReplayUnit[], contextWindow: number): ReplayUnit[][] {
   if (!units.length) return [];
   const budget = Math.max(64, Math.floor(contextWindow * 0.18));
@@ -1141,6 +1150,8 @@ export function planCompaction(input: {
   referenceMessages?: Message[];
   includeSpeakers?: boolean;
   reserveTokens?: number;
+  preserveLatestExchange?: boolean;
+  replayFits?: (history: ReplayMessage[]) => boolean;
   /** the engine's own compaction point; Wink's summary lands just before it */
   nativeAt?: number | null;
   /** the engine's last reported prompt; with nativeAt it replaces the estimate */
@@ -1153,10 +1164,11 @@ export function planCompaction(input: {
     ? input.contextWindow
     : MODEL_CONTEXT_FALLBACK;
   const contextWindow = input.nativeAt ? Math.min(window, NATIVE_SUMMARY_WINDOW) : window;
-  const budgetTokens = Math.max(
+  const estimatedBudget = Math.max(
     1,
     (input.nativeAt ? Math.floor(input.nativeAt * NATIVE_SUMMARY_SHARE) : contextBudget(contextWindow)) - (input.reserveTokens ?? 0),
   );
+  const budgetTokens = input.replayFits ? contextWindow : estimatedBudget;
   const found = applicableCompaction(input.messages);
   if (found && "unsupported" in found) {
     return { needed: false, status: "unsupported", messageId: found.messageId, version: found.version };
@@ -1190,7 +1202,7 @@ export function planCompaction(input: {
   const real = input.nativeAt ? input.nativePrompt : undefined;
   const near = real && !input.nativeCycleBuilt && nearNativeCompact({ ...real, nativeAt: input.nativeAt ?? null }) ? real : undefined;
   const fits: CompactionPlan = { needed: false, status: "fits", previous, transcript: currentTranscript, budgetTokens, estimatedTokens: currentTokens };
-  if ((real ? !near : currentTokens <= budgetTokens) && currentTurns <= MAX_CONTEXT_MESSAGES) return fits;
+  if (input.replayFits ? input.replayFits(currentTranscript) : (real ? !near : currentTokens <= budgetTokens) && currentTurns <= MAX_CONTEXT_MESSAGES) return fits;
   const typedLines = typedValueLines(input.messages, input.excludeIds);
   const replay = input.resumeNativeReplay;
   if (replay && replay.compactionId === (previous?.messageId ?? null) && currentTokens <= replay.budgetTokens) {
@@ -1199,22 +1211,31 @@ export function planCompaction(input: {
       return { ...fits, ...projection, budgetTokens: replay.budgetTokens, nativeReplay: true };
     }
   }
-  const summaryBudget = Math.max(
+  const desiredSummaryBudget = Math.max(
     1,
-    Math.min(MAX_SUMMARY_TOKENS, budgetTokens, Math.floor(budgetTokens * SUMMARY_BUDGET_SHARE)),
+    Math.min(MAX_SUMMARY_TOKENS, estimatedBudget, Math.floor(estimatedBudget * SUMMARY_BUDGET_SHARE)),
   );
-  const valuesRoom = valuesRoomFor(typedLines, budgetTokens);
-  const tailBudget = budgetTokens - summaryBudget - valuesRoom;
-  let { old, tail } = selectTail(units, near ? nativeTailBudget(units, tailBudget, currentTokens, near) : Math.floor(tailBudget * TAIL_FILL_SHARE));
+  const desiredValuesRoom = valuesRoomFor(typedLines, estimatedBudget);
+  const desiredWordsRoom = Math.min(WORDS_ROOM_TOKENS, Math.floor(estimatedBudget * WORDS_ROOM_SHARE));
+  const tailBudget = estimatedBudget - desiredSummaryBudget - desiredValuesRoom;
+  const fitted = input.replayFits
+    ? fitReplayTail(units, desiredSummaryBudget + desiredValuesRoom + (typedLines.some((line) => line.words) ? desiredWordsRoom : 0), input.replayFits)
+    : null;
+  if (input.replayFits && !fitted) return { needed: false, status: "failed", error: REPLAY_WINDOW_ERROR };
+  let { old, tail } = fitted ?? selectTail(units, near ? nativeTailBudget(units, tailBudget, currentTokens, near) : Math.floor(tailBudget * TAIL_FILL_SHARE));
+  const summaryBudget = Math.min(desiredSummaryBudget, fitted?.summaryTokens ?? desiredSummaryBudget);
+  const valuesRoom = fitted ? Math.min(desiredValuesRoom, fitted.summaryTokens - summaryBudget) : desiredValuesRoom;
   if (near && !old.length) return fits;
+  // Leave an oversized estimated tail to the send's actual prompt budget.
+  if (input.preserveLatestExchange && !input.replayFits && old.length > latestExchangeStart(units)) return fits;
   if (!old.length && !previous && units.length) {
     old = units;
     tail = [];
   }
   const coveredThroughIndex = Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1);
   const coveredLines = typedLines.filter((line) => line.index <= coveredThroughIndex);
-  const tailFree = tailBudget - tail.reduce((sum, unit) => sum + messageTokens(unit), 0);
-  const wordsRoom = coveredLines.some((line) => line.words) ? Math.max(0, Math.min(WORDS_ROOM_TOKENS, Math.floor(budgetTokens * WORDS_ROOM_SHARE), tailFree)) : 0;
+  const wordsFree = fitted ? fitted.summaryTokens - summaryBudget - valuesRoom : tailBudget - estimateContextTokens(tail);
+  const wordsRoom = coveredLines.some((line) => line.words) ? Math.max(0, Math.min(desiredWordsRoom, wordsFree)) : 0;
   if (coveredThroughIndex < 0) {
     return { needed: false, status: "failed", error: "Context summarization found no durable message boundary." };
   }
@@ -1312,15 +1333,6 @@ export function summarizesOnEstimate(plan: CompactionPlan): boolean {
   return plan.needed || fitsOnNativePrompt(plan);
 }
 
-// A rejected resume replays this transcript, so it has to fit even when the real prompt does.
-function newestWithin(transcript: ModelContextMessage[], budgetTokens: number, summarized: boolean): ModelContextMessage[] {
-  const head = transcript.slice(0, summarized ? 1 : 0);
-  let left = budgetTokens - estimateContextTokens(head);
-  let start = transcript.length;
-  while (start > head.length && left >= messageTokens(transcript[start - 1]!)) left -= messageTokens(transcript[--start]!);
-  return [...head, ...transcript.slice(start)];
-}
-
 function replayWithTypedValues(
   transcript: ModelContextMessage[], estimatedTokens: number, previous: ApplicableCompaction | null, lines: readonly TypedLine[],
 ): { transcript: ModelContextMessage[]; estimatedTokens: number; replaySummary?: ReplaySummaryPatch } | undefined {
@@ -1416,6 +1428,8 @@ export async function prepareModelContext(input: {
   referenceMessages?: Message[];
   includeSpeakers?: boolean;
   reserveTokens?: number;
+  preserveLatestExchange?: boolean;
+  replayFits?: (history: ReplayMessage[]) => boolean;
   nativeAt?: number | null;
   nativePrompt?: NativePromptSize;
   nativeCycleBuilt?: boolean;
@@ -1431,7 +1445,7 @@ export async function prepareModelContext(input: {
   if (grace?.safe && (plan.needed || plan.status === "fits")) {
     return {
       status: "ready",
-      transcript: newestWithin(plan.transcript, grace.budgetTokens, Boolean(plan.previous)),
+      transcript: plan.transcript,
       budgetTokens: grace.budgetTokens,
       estimatedTokens: plan.needed ? plan.estimatedTokensBefore : plan.estimatedTokens,
       compacted: Boolean(plan.previous),

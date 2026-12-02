@@ -159,7 +159,7 @@ import { createWorkerLaunch } from "./worker-launch.ts";
 import { createResumeAccount } from "./worker-resume.ts";
 import { enableWorkerAccounts, liveWorkerRuns, workerLaunchResponse } from "./worker-panes.ts";
 import { ComputerControl } from "./computer-control.ts";
-import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitReplayTranscript, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesForTurn, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, providerReportedWindow, replayOverhead, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, withoutTurnNotes, type SummaryGrace } from "./context-compaction.ts";
+import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesForTurn, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, providerReportedWindow, replayOverhead, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, withoutTurnNotes, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWait } from "./summary-build.ts";
@@ -5793,8 +5793,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   let inlineNotes = usePlannedContext ? notesBeforeSummary : instance.adapter.capabilities.transcriptReplay !== true
     ? paneNotesForTurn(activeMessages, skipTranscript, task.paneNotesDeliveredId ?? undefined, true, true, modelContextWindow)
     : null;
-  const prepareContext = (messages: Message[], waitedMs: number, grace?: SummaryGrace, native?: typeof nativeCycle) => {
-    if (!grace) {
+  const prepareContext = (messages: Message[], waitedMs: number, grace?: SummaryGrace, native?: typeof nativeCycle, replayFits?: (history: ReplayMessage[]) => boolean) => {
+    if (!grace && !replayFits) {
       rewound = threadId === bot.threadId && Boolean(bot.rewound);
       storedTaskRecord = taskPacketForWrite(threadId);
       if (storedTaskRecord && selectionChanged) {
@@ -5812,20 +5812,22 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       sessionPrompt = sessionPromptFor({ report: task.nativePrompt, cursor: task.resumeCursors[instanceId], model, catalogWindow });
       reactions.delivered = task.reactionsDelivered;
     }
-    const taskRecordToFlush = storedTaskRecord;
+    const taskRecordToFlush = replayFits ? taskPacketForWrite(threadId) : storedTaskRecord;
     const planning = {
       messages: taskRows(messages),
       contextWindow: native ? modelContextWindow : replayWindow,
       excludeIds: inlineNotes?.ids?.length ? new Set([...skipTranscript, ...inlineNotes.ids]) : skipTranscript,
-      reserveTokens: inlineNotes?.tokens,
+      reserveTokens: replayFits ? undefined : inlineNotes?.tokens,
+      preserveLatestExchange: !native,
+      replayFits,
       nativeAt: native ? nativeAt : null,
       ...native,
       userName: cfg.profile?.name?.trim() || "User",
       referenceMessages: taskRows(store.messagesFor(threadId)),
     };
     let plan = grace ? planBeforeSummary : nativeAt && !native ? planCompaction(planning) : undefined;
-    if (plan?.needed && plan.previous && plan.previous.messageId !== summaryBefore) {
-      // A native build already summarized this history. Bound its tail on the wire.
+    if (!replayFits && plan?.needed && plan.previous && plan.previous.messageId !== summaryBefore) {
+      // A native build already summarized this history. Check its tail against the assembled prompt.
       plan = { ...plan, needed: false, status: "fits", estimatedTokens: plan.estimatedTokensBefore };
     }
     return prepareModelContext({
@@ -6612,6 +6614,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           (resumeCursor === undefined ? optimizedReplayLimit : replayRoom);
         const nativeReseed = systemRecycle && prepared.estimatedTokens > replayHistoryLimit;
         let restarted = false;
+        let replayMessages = activeMessages;
         if (systemRecycle || replayOverflow || (finalGrace && !finalGrace.safe)) {
           const lateCount = late.length;
           if (summarySkipped || replayOverflow || nativeReseed) {
@@ -6624,6 +6627,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             if (load) await load;
             foldLate();
             const messages = store.activePath(threadId);
+            replayMessages = messages;
             const replayedIds = new Set(activeMessages.map((message) => message.id));
             for (const message of messages) if (message.steered && !replayedIds.has(message.id)) skipTranscript.add(message.id);
             holdNotes?.(messages);
@@ -6665,12 +6669,33 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const wireTranscript = (history: ReplayMessage[]) => history.map((message) => ({
           role: message.role, text: replaysNatively ? replayMessageText(message, instance.driverKind, undefined, model) : message.text,
         }));
-        const fitReplay = (render: (history: ReplayMessage[]) => string, separateHistory = false) =>
-          fitReplayTranscript(turnTranscript, (history) => {
+        const fitReplay = async (render: (history: ReplayMessage[]) => string, separateHistory = false) => {
+          const fits = (history: ReplayMessage[]) => {
             const rows = separateHistory ? wireTranscript(history).map(({ text }) => ({ text: deliveredText(text) })) : [];
             return estimateContextTokens(history) <= replayHistoryLimit &&
               estimateContextTokens([{ text: deliveredText(withLate(render(history))) }, ...rows]) <= replayRoomTokens;
-          });
+          };
+          if (fits(turnTranscript)) return turnTranscript;
+          const pathIds = new Set(replayMessages.map((row) => row.id));
+          const messages = store.activePath(threadId).filter((row) => row.kind === "compaction" || pathIds.has(row.id));
+          const compacted = await prepareContext(messages, summaryWaitMs, undefined, undefined, (history) => fits(withoutTurnNotes(history, paneNotes)));
+          foldLate();
+          if (currentTurnEpoch(bot.id) !== epoch || (opts?.sendId && isSendCancelled(opts.sendId))) {
+            throw Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true });
+          }
+          if (compacted.status !== "ready") return null;
+          const history = withoutTurnNotes(compacted.transcript, paneNotes);
+          if (!fits(history)) return null;
+          const compactionId = compacted.compaction ? store.appendCompaction(threadId, compacted.compaction).id : compacted.compactionId ?? null;
+          if (latestCompactionId !== compactionId) {
+            latestCompactionId = compactionId;
+            if (resumeCursor === undefined || separateHistory) {
+              seed.compactionId = latestCompactionId;
+              delete seed.nativeReplay;
+            }
+          }
+          return history;
+        };
         let finalReplayPrefix = nativeReplayPrefix;
         let dispatchTranscript = transcript;
         let resumeFallback: { text: string } | null | undefined;
@@ -6678,7 +6703,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           const replay = (history: ReplayMessage[]) => restarted
             ? { turnText: systemRecycleText(!systemRecycle, history), nativeReplayPrefix: undefined }
             : buildTurnContext({ ...turnContextInput, text: turnPrompt, transcript: history });
-          const history = fitReplay((rows) => replay(rows).turnText, replaysNatively);
+          const history = await fitReplay((rows) => replay(rows).turnText, replaysNatively);
           if (!history) throw new Error(REPLAY_WINDOW_ERROR);
           const bounded = replay(history);
           text = withLate(bounded.turnText);
@@ -6686,7 +6711,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           if (replaysNatively) dispatchTranscript = history;
         }
         if (resumeCursor !== undefined) {
-          const history = fitReplay(buildFallback);
+          const lateCount = late.length;
+          const history = await fitReplay(buildFallback);
+          if (late.length > lateCount) text = [text, ...late.slice(lateCount)].join("\n\n");
           resumeFallback = history ? { text: withLate(buildFallback(history)) } : null;
         }
         if (live.adapter.capabilities.pinnedSystem === true) {
