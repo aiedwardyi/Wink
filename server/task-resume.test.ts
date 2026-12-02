@@ -235,7 +235,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     registry: { get: () => undefined },
     bumpTurnEpoch: () => ++epoch,
     markThreadInterrupted: interrupts.mark,
-    flushInterruptedTask: noop, closeOpenApprovals: noop, cancelUsageWait: noop, stopComputer: async () => {},
+    flushInterruptedTask: noop, closeOpenApprovals: noop, cancelUsageWait: noop, stopComputerOn: async () => null,
     releaseInterruptedBot: () => { bot.busy = false; },
     json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
   };
@@ -574,6 +574,7 @@ describe("routine cancel", () => {
       store: { bot: () => ({ modelSelection: { instanceId: "fake" } }) },
       registry, botAccounts: { instance: registry.get },
       closeOpenApprovals: (threadId: string) => closed.push(threadId),
+      stopComputer: async () => {},
     });
     await interruptTurn("bot-1", "thread-1", "maus");
     expect(closed).toEqual(["thread-1"]);

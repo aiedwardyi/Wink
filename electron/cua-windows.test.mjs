@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { WINDOWS_POLICY, createWindowsCuaHost } from "./cua-windows.mjs";
+import { WINDOWS_POLICY, answerCuaMessage, createWindowsCuaHost } from "./cua-windows.mjs";
 
 function fakeSdk() {
   const daemons = [];
@@ -71,5 +71,25 @@ describe("Windows Cua host", () => {
     expect(fs.readFileSync(daemons[0].policy, "utf8")).toBe(WINDOWS_POLICY);
     expect(WINDOWS_POLICY).toContain("delivery_mode: { optional: true, allowed: [background] }");
     expect(WINDOWS_POLICY).toMatch(/deny:\n  tools:\n    - bring_to_front/);
+  });
+
+  it("lets the daemon launch nothing", () => {
+    const [allow, deny] = WINDOWS_POLICY.split("deny:\n");
+    expect(allow).not.toContain("launch_app");
+    expect(deny.split("\n").filter((line) => line.startsWith("    - ")).map((line) => line.slice(6))).toEqual(["bring_to_front", "run_script", "launch_app"]);
+  });
+
+  it("answers stopped only once the daemon is gone, and reports a failed stop", async () => {
+    const { sdk, daemons } = fakeSdk();
+    const host = createWindowsCuaHost({ loadSdk: async () => sdk, binary: "cua-driver.exe", userData: userData() });
+    expect(await answerCuaMessage({ type: "wink:cua-stop" }, () => null)).toEqual({ mode: "stopped" });
+    await answerCuaMessage({ type: "wink:cua-start" }, () => host);
+    daemons[0].stop.mockRejectedValueOnce(new Error("pipe busy"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await answerCuaMessage({ type: "wink:cua-stop" }, () => host)).toEqual({ mode: "unavailable", reason: "Cua Driver did not stop: pipe busy" });
+    error.mockRestore();
+    await host.ensure();
+    expect(await answerCuaMessage({ type: "wink:cua-stop" }, () => host)).toEqual({ mode: "stopped" });
+    expect(daemons.at(-1).alive).toBe(false);
   });
 });

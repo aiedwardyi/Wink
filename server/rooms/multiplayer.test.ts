@@ -384,19 +384,49 @@ describe("a teammate's request under the host's setting for the bot", () => {
       host: { ensure: async () => ({ command: "cua-driver.exe", args: [], env: {} }), stop: async () => {} },
       gate: createAppGate({ remembered: () => ["c:\\apps\\excel.exe"], remember: () => {}, asked: () => {} }),
       processPath: async () => "C:\\Apps\\excel.exe",
-      exePath: (path) => path,
+      windowOwner: async () => 4,
       ownerTurn: (botId, threadId) => !guestRoomTurn(botId, threadId),
+      liveTurn: () => ({ turnId: "room-turn", botId: wink }),
       connect,
     });
     // the room session an earlier owner turn mounted and armed
     const token = computer.mount(wink, group.threadId, "http://127.0.0.1:1").env.OMB_CUA_TOKEN;
     computer.arm(wink, group.threadId, true);
+    computer.started(group.threadId, "room-turn");
     const result = await computer.call(`Bearer ${token}`, { name: "click", arguments: { pid: 4, window_id: 1, x: 1, y: 1 } });
     expect(result.body).toMatchObject({ isError: true });
     expect(connect).not.toHaveBeenCalled();
 
     joinedGuestThreads.add("joined-room-task");
     expect(guestRoomTurn(wink, "joined-room-task")).toBe(true);
+  });
+
+  it("carries a teammate's authority into the peer turns their turn starts, and gates this PC's apps on it", () => {
+    const fn = (name: string) => index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name)!.getText(index);
+    const guestTurns = new Map<string, { guest?: boolean }>([["room-turn", { guest: true }], ["owner-turn", {}]]);
+    const roomOriginTurn = load("roomOriginTurn", { guestRoomTurn: (_bot: string, thread: string) => thread === "room", turnRegistry: { get: (id: string) => guestTurns.get(id) } });
+    expect([roomOriginTurn("b", "room", "x"), roomOriginTurn("b", "dm", "room-turn"), roomOriginTurn("b", "dm", "owner-turn")]).toEqual([true, true, false]);
+    expect(index.text).toContain("roomOrigin: roomOriginTurn,");
+    const claimed = fn("startClaimedTurn");
+    expect(claimed).toContain("const guestTurn = opts?.guest === true || opts?.roomOrigin === true || guestRoomTurn(bot.id, threadId);");
+    expect(claimed).toContain("explicitLocalPlan({ hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn, desktopApp: windowsHost.attached })");
+    expect(claimed).toContain("shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn, desktopApp: windowsHost.attached })");
+    expect(claimed).toContain("...(guestTurn && { guest: true })");
+    expect(claimed.match(/if \(plan === "fail"\)/g)).toHaveLength(1);
+    expect(index.text).toContain("ownerTurn: (botId, threadId) => !guestRoomTurn(botId, threadId) && turnRegistry.current(threadId)?.guest !== true,");
+    expect(index.text).toContain("...(peer?.roomOrigin ? { roomOrigin: true } : {}),");
+    expect(index.text).toMatch(/const runDelegatedTurn[^\n]*reservation, roomOrigin\) =>/);
+    expect(index.text).toContain("...(roomOrigin ? { roomOrigin: true } : {}),");
+  });
+
+  it("binds this PC's computer to the dispatch and the registry's turn ids", () => {
+    const claimed = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "startClaimedTurn")!.getText(index);
+    expect(claimed).toContain("computerHold = computerBroker.arm(bot.id, threadId, windowsHostTurn);");
+    expect(claimed.match(/computerBroker\.cancel\(computerHold\);/g)).toHaveLength(2);
+    expect(claimed).toContain("computerBroker.started(threadId, joined.turnId);");
+    expect(index.text).toContain("computerBroker.end(event.threadId, event.turnId);");
+    expect(index.text).toContain("computerBroker.started(event.threadId, event.turnId);");
+    expect(index.text).toContain("liveTurn: (threadId) => turnRegistry.current(threadId),");
   });
 
   it("decides by who asked: off for a new member, on once the host flips their switch, off if any rider is off", () => {

@@ -154,6 +154,14 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     quick,
     stopComputer,
   } = deps;
+  /** The engine is interrupted whatever happens here; a computer that could not be confirmed stopped is what Stop answers. */
+  const stopComputerOn = async (botId: string, threadIds: (string | undefined)[]): Promise<string | null> => {
+    let failed: string | null = null;
+    for (const threadId of new Set(threadIds)) {
+      if (threadId) await stopComputer?.(botId, threadId).catch((error: unknown) => (failed ??= error instanceof Error ? error.message : String(error)));
+    }
+    return failed;
+  };
   const threadReleased = async (bot: BotRecord) => {
     const deadline = Date.now() + STOP_RELEASE_MS;
     while (botHasActiveTurn(bot.id, bot.threadId)) {
@@ -657,9 +665,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         store.patchBot(bot.id, { paneWakePaused: true });
         // a turn still preparing has no session to interrupt yet
         bumpTurnEpoch(bot.id);
-        await stopComputer?.(bot.id, runThread(routineRun) ?? bot.threadId);
+        const computerFailed = await stopComputerOn(bot.id, [runThread(routineRun) ?? bot.threadId]);
         await routines!.cancelRun(routineRun.id);
         if (inFlight) releaseInterruptedBot(bot.id, runThread(routineRun) ?? bot.threadId);
+        if (computerFailed) return json(res, 500, { error: computerFailed, returned });
         if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
         return json(res, 200, { ok: true, returned });
       }
@@ -693,7 +702,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         flushInterruptedTask(stoppedThreadId, bot.id, "stop");
       }
       // before the engine is interrupted: a turn that completes while it stops cannot skip this
-      for (const threadId of new Set([busyGroup?.threadId, bot.threadId, stoppedThreadId])) if (threadId) await stopComputer?.(bot.id, threadId);
+      const computerFailed = await stopComputerOn(bot.id, [busyGroup?.threadId, bot.threadId, stoppedThreadId]);
       if (busyGroup) {
         await instance?.adapter.interruptTurn(busyGroup.threadId).catch(() => {});
         closeOpenApprovals(busyGroup.threadId);
@@ -704,6 +713,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         await instance?.adapter.interruptTurn(stoppedThreadId).catch(() => {});
       }
       if (inFlight) releaseInterruptedBot(bot.id, stoppedThreadId);
+      if (computerFailed) return json(res, 500, { error: computerFailed, returned });
       if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
       return json(res, 200, { ok: true, returned });
     },

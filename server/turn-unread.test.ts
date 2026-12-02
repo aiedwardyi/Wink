@@ -69,7 +69,7 @@ function rig(target: "bot" | "group") {
     ...turnReply, store, bot: { id: "bot-1" }, group: { id: "group-1" },
     askTexts: { started() {}, text() {} },
     routineReportGroup: undefined, turnSummary: turnReply.turnSummaries(), limitWaits: { bind: () => {} },
-    turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
+    turnRegistry: { started() {} }, computerBroker: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
     memoryPass, memorySleep: { onTurn() {} }, ownNoteEngine: () => true,
     threadId: "thread-1", stopScreenPoller: () => {}, activeVpsThreads: new Map(), groupSpeakers: new Map(),
     roomLanes: { thread: () => undefined }, lane: false,

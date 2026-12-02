@@ -499,10 +499,10 @@ import { createRevertIndex } from "./revert-index.ts";
 import { CREDENTIAL_PROMPT } from "./wink-guide.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import "./package-export.ts";
-import { localVmTurnPlan, shouldMountLocalComputer, shouldMountWindowsHost } from "./local-routing.ts";
-import { createAppGate } from "./computer-apps.ts";
+import { explicitLocalPlan, localVmTurnPlan, shouldMountLocalComputer, shouldMountWindowsHost } from "./local-routing.ts";
+import { answerAsk, createAppGate, createDecisionProof, DECISION_HEADER, DECISION_ROUTE } from "./computer-apps.ts";
 import { COMPUTER_CALL_ROUTE, createComputerBroker, createWindowsHost, type CuaHostMessage } from "./windows-computer.ts";
-import { createProcessPaths, desktopExe } from "./windows-process.ts";
+import { createProcessPaths } from "./windows-process.ts";
 import { webManifestForUserAgent } from "./web-manifest.ts";
 import { createTeamRoutes } from "./team-routes.ts";
 import { createGroupRoutes, roomSetupPending } from "./group-routes.ts";
@@ -593,10 +593,13 @@ const availableSkills = () => mergeSkills(bundledSkills, loadUserSkills(join(DAT
 // restarting the embedded server. Plain Node/dev launches have no parentPort.
 type UtilityParentPort = {
   on(event: "message", listener: (event: { data?: unknown }) => void): void;
-  postMessage(message: { type: string; token: string } | PhoneKeepAwakeMessage | CuaHostMessage): void;
+  postMessage(message: { type: string; token: string } | PhoneKeepAwakeMessage | CuaHostMessage | { type: "wink:decision-proof"; secret: string }): void;
 };
 const utilityParentPort = (process as NodeJS.Process & { parentPort?: UtilityParentPort }).parentPort;
 const windowsHost = createWindowsHost(utilityParentPort);
+// Electron main adds it to the window's own answers; no env, config or tool ever holds it
+const decisionProof = createDecisionProof();
+utilityParentPort?.postMessage({ type: "wink:decision-proof", secret: decisionProof.secret });
 // Packaged: pending until the desktop push. Standalone and dev start signed out; dev desktop pushes again when the server restarts.
 const googleAccount = new GoogleAccount(googleEnv.client, null, { awaitSession: Boolean(utilityParentPort) });
 let hostShutdown = () => {};
@@ -831,9 +834,18 @@ const computerBroker = createComputerBroker({
   host: windowsHost,
   gate: computerApps,
   processPath: (pid) => processPaths.path(pid),
-  exePath: desktopExe,
-  ownerTurn: (botId, threadId) => !guestRoomTurn(botId, threadId),
+  windowOwner: (windowId) => processPaths.windowOwner(windowId),
+  ownerTurn: (botId, threadId) => !guestRoomTurn(botId, threadId) && turnRegistry.current(threadId)?.guest !== true,
+  liveTurn: (threadId) => turnRegistry.current(threadId),
 });
+/** Resolves once none of the bot's computer work on the thread can still act; a failure reaches the caller and the chip. */
+function stopComputer(botId: string, threadId: string): Promise<void> {
+  return computerBroker.stop(threadId, botId).catch((error: unknown) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    broadcast({ kind: "computer.stop-failed", botId, threadId, reason });
+    throw new Error(`Wink could not confirm the computer stopped: ${reason}`);
+  });
+}
 function windowsComputer(botId: string, threadId: string) {
   return computerBroker.mount(botId, threadId, `http://127.0.0.1:${PORT}`);
 }
@@ -867,7 +879,7 @@ function askBotAndWait(
   message: string,
   depth: number,
   fromBotId?: string,
-  peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean },
+  peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; roomOrigin?: boolean },
 ): Promise<AskReply> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
@@ -890,6 +902,7 @@ function askBotAndWait(
       onDispatchError,
       commsAsk: true,
       ...(peer?.reader ? { webReader: true } : {}),
+      ...(peer?.roomOrigin ? { roomOrigin: true } : {}),
     }).then(() => undefined),
     adopt: () => {
       if (!peer || !store.bot(targetBotId)?.busy) return undefined;
@@ -3041,7 +3054,6 @@ async function answerRequest(
  * be answered. Routine proposals are harness-owned and durable, so they stay
  * actionable even after the proposing turn has stopped. */
 function closeOpenApprovals(threadId: string): void {
-  void computerBroker.stop(threadId);
   // Peer approvals also hold an in-memory promise. Resolve those first; merely
   // patching their cards would leave the delegation queue waiting 15 minutes.
   cancelPeerApprovalsForThread(threadId);
@@ -4093,7 +4105,7 @@ bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed") {
     settlePendingToolMessages(event.threadId, event.turnId);
     releaseLocalVmThread(event.threadId);
-    computerBroker.end(event.threadId);
+    computerBroker.end(event.threadId, event.turnId);
   }
   // a stopped, disowned or settled turn's late output is nobody's reply
   if (
@@ -4162,6 +4174,7 @@ bus.subscribe((event: RuntimeEvent) => {
     case "turn.started":
       if (event.turnId) {
         turnRegistry.started(event.turnId, event.threadId);
+        computerBroker.started(event.threadId, event.turnId);
         bindPeerTurn(event.threadId, event.turnId);
       }
       limitWaits.bind(event.threadId, event.turnId);
@@ -4944,7 +4957,7 @@ watchSkippedQuestions(store, saveHarnessAsks);
 /** How a drained delegation becomes a real turn on the target. Shared by
  * the settle-time drain and the boot-time drain of what a previous process
  * left queued. */
-const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text, commsDepth, sourceThreadId, channel, taskId, sourceBotId, transcriptText, root, reservation) => {
+const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text, commsDepth, sourceThreadId, channel, taskId, sourceBotId, transcriptText, root, reservation, roomOrigin) => {
     // startTurn REJECTS on an ordinary condition — busy target, deleted bot,
     // unavailable provider. Unhandled, that rejection is fatal to the
     // harness (Node's default), which in the packaged app kills the server
@@ -4993,6 +5006,7 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
       unattended: isUnattended(sourceBotId),
       transcriptText,
       ...peerAttribution(store.bot(sourceBotId) ?? undefined, channel),
+      ...(roomOrigin ? { roomOrigin: true } : {}),
       // startTurn schedules provider/integration setup after marking the bot
       // busy. Those asynchronous setup failures do not emit turn.completed,
       // so clear the watch and report them through this callback too.
@@ -5324,6 +5338,8 @@ type StartTurnOptions = {
   readOnly?: boolean;
   /** A room this PC joined: true when anyone but this PC's person typed it. Stamped on the user row. */
   guest?: boolean;
+  /** A peer turn a room teammate's turn started: it runs as theirs, so this PC's apps stay closed. */
+  roomOrigin?: boolean;
   /** web_read's borrowed reader: page text steers it, so read-only with no Wink tools. */
   webReader?: boolean;
 };
@@ -6200,6 +6216,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     }
     const releaseStarting = takeStartingHold(bot.id);
     let systemSeed: ReturnType<typeof systemSeeds.set> | undefined;
+    let computerHold: string | null = null;
     try {
       const readOnly = opts?.readOnly === true || opts?.webReader === true;
       if (readOnly && instance.adapter.capabilities.readOnlyTurns !== true) throw new Error(`${bot.name} can't answer other people here: its engine can't work read-only`);
@@ -6302,7 +6319,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       let previewCapture: (() => Promise<{ png: string; format: string }>) | null = null;
       let computerKind: "box" | "vps" | "vm" | "local" | null = null;
       let autoVpsProblem: string | null = null;
-      const guestTurn = opts?.guest === true || guestRoomTurn(bot.id, threadId);
+      const guestTurn = opts?.guest === true || opts?.roomOrigin === true || guestRoomTurn(bot.id, threadId);
       let windowsHostTurn = false;
 
       // Explicit destinations are strict. In particular, Local VM must never
@@ -6340,22 +6357,21 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           );
           computerKind = "vm";
         }
-      } else if (wants === "local" && shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn, desktopApp: windowsHost.attached })) {
-        integrations.localComputer = windowsComputer(bot.id, threadId);
-        windowsHostTurn = true;
-        computerKind = "local";
       } else if (wants === "local") {
-        if (!shouldMountLocalComputer({
-          requested: "local",
-          hostPlatform: process.platform,
-          providerSupportsLocal: mountsLocalComputer,
-        })) {
+        const plan = explicitLocalPlan({ hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn, desktopApp: windowsHost.attached });
+        if (plan === "fail") {
           throw new Error("this model engine cannot control this computer — choose Claude or an ACP engine, or select another destination");
         }
-        const cua = readCuaConnection();
-        if (!cua) throw new Error("CUA Driver is not ready for this computer - check permissions and restart Wink");
-        integrations.localComputer = cua;
-        computerKind = "local";
+        if (plan === "windows-host") {
+          integrations.localComputer = windowsComputer(bot.id, threadId);
+          windowsHostTurn = true;
+          computerKind = "local";
+        } else if (plan === "cua") {
+          const cua = readCuaConnection();
+          if (!cua) throw new Error("CUA Driver is not ready for this computer - check permissions and restart Wink");
+          integrations.localComputer = cua;
+          computerKind = "local";
+        }
       }
 
       // A VPS is a local-agent computer mount, never a remote agent runner.
@@ -6460,7 +6476,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         computerKind = "local";
       }
       // a session mounted by an earlier owner turn keeps its proxy, so a teammate's turn disarms it
-      computerBroker.arm(bot.id, threadId, windowsHostTurn);
+      computerHold = computerBroker.arm(bot.id, threadId, windowsHostTurn);
       if (
         wants === undefined &&
         cloudBackend === "vps" &&
@@ -6524,6 +6540,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         releaseLocalVmThread(threadId);
         if (activeVpsThreads.get(bot.id) === threadId) activeVpsThreads.delete(bot.id);
         turnSeeds.release(threadId, seed);
+        computerBroker.cancel(computerHold);
         return;
       }
       // a rewound turn never resumes: its old cursors and seed die here,
@@ -6532,7 +6549,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       // new cursor with it.
       if (rewound) store.clearResumeCursors(bot.id, threadId);
       watchdog.watch(threadId, bot.id);
-      turnRegistry.prepare({ botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", depth: commsDepth, rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen });
+      turnRegistry.prepare({ botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", depth: commsDepth, rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen, ...(guestTurn && { guest: true }) });
       const started = await dispatchAdapterTurn(threadId, async () => {
         if (currentTurnEpoch(bot.id) !== epoch) {
           return Promise.reject(Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true }));
@@ -6720,6 +6737,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         if (joined) {
           disownedTurnIds.delete(joined.turnId);
           turnRegistry.started(joined.turnId, threadId);
+          computerBroker.started(threadId, joined.turnId);
           limitWaits.bind(threadId, joined.turnId);
           return joined;
         }
@@ -6763,6 +6781,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       pendingInterruptThreads.bind(threadId, bot.id, epoch);
       trace?.finish("send-failed");
       turnRegistry.cancel(threadId);
+      computerBroker.cancel(computerHold);
       providerReload.settled(threadId);
       workerTurns.settled(threadId);
       releaseLocalVmThread(threadId);
@@ -6956,6 +6975,7 @@ routines = new RoutineManager({
       : bot
         ? botAccounts.instance(bot, threadId)
         : null;
+    if (bot) await stopComputer(bot.id, threadId).catch((error: unknown) => console.error(`[computer] ${error instanceof Error ? error.message : String(error)}`));
     await instance?.adapter.interruptTurn(threadId).catch(() => {});
     closeOpenApprovals(threadId);
   },
@@ -7305,7 +7325,7 @@ configureRoomAsks({
   hostName: () => cfg.profile?.name?.trim() || "The host",
   instance: (botId, threadId) => { const bot = store.bot(botId); return bot ? botAccounts.instance(bot, threadId) : null; },
   dispatch: (ask) => void enqueueDrainedRoomTurn(ask.botId, ask.threadId, { groupId: store.groupByThread(ask.threadId)?.id ?? "", hop: 0, askId: ask.id, onDispatchError: () => void endAsk(ask.id, "failed") }),
-  stopTurn: (ask, ended) => groupRoutes.stopMember(ask.threadId, ask.botId, ended),
+  stopTurn: async (ask, ended) => void (await groupRoutes.stopMember(ask.threadId, ask.botId, ended)),
   endSession: async (ask) => { const bot = store.bot(ask.botId); await (bot && botAccounts.instance(bot, ask.threadId)?.adapter.endSession?.(ask.threadId)); },
   alert: roomAlert,
 });
@@ -7338,6 +7358,7 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
     const bot = store.bot(botId);
     // a turn still preparing has no session to interrupt yet
     if (bot) markThreadInterrupted(threadId, bot.id, bumpTurnEpoch(bot.id) - 1);
+    if (bot) await stopComputer(bot.id, threadId).catch((error: unknown) => console.error(`[computer] ${error instanceof Error ? error.message : String(error)}`));
     await (bot && botAccounts.instance(bot, threadId))?.adapter.interruptTurn(threadId).catch(() => {});
     closeOpenApprovals(threadId);
   },
@@ -8527,7 +8548,7 @@ startupTiming.mark("boot.routes");
 const teamRoutes = createTeamRoutes({ cfg, store, routines: routines!, defaultSelection, publicBot, publicGroupState, broadcast });
 const groupRoutes = createGroupRoutes({
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
-  stopComputer: (botId, threadId) => computerBroker.stop(threadId, botId),
+  stopComputer,
   store,
   clientMessage,
   registry,
@@ -8576,6 +8597,10 @@ function guestRoomTurn(botId: string, threadId: string) {
   const hosted = store.groupByThread(threadId)?.hosted;
   return readOnlyRoomTurn(botId, threadId) || joinedGuestThreads.has(threadId) || Boolean(hosted && teammateAskTurn(hosted.roomId, threadId, botId));
 }
+/** The asking turn ran for a room teammate, directly or as a peer turn they started: what it starts runs as theirs. */
+function roomOriginTurn(botId: string, threadId: string, turnId: string) {
+  return guestRoomTurn(botId, threadId) || turnRegistry.get(turnId)?.guest === true;
+}
 /** The caller's live reply and its model's context window: web_read's read stop counts per reply. */
 function readerTurn(botId: string, threadId: string) {
   const live = turnRegistry.current(threadId);
@@ -8597,6 +8622,7 @@ const boardRoutes = createBoardRoutes({
 });
 const internalRoutes = createInternalRoutes({
   readOnlyTurn: readOnlyRoomTurn,
+  roomOrigin: roomOriginTurn,
   planHint: { room: sharedTurn(store, joinedRoomThreads), workerReady: workerEngineSignedIn, livePanes: botLivePanes },
   answeredLine: (threadId) => roomTurnInstruction.get(threadId),
   turnText: (botId, threadId) => askTexts.last(botId, threadId),
@@ -8727,7 +8753,7 @@ applyBrandLeadBot({
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
-  stopComputer: (botId, threadId) => computerBroker.stop(threadId, botId),
+  stopComputer,
   prepareLaunch,
   afterStartup: () => startupTiming.settled(),
   cancelUsageWait: (botId, waitId, preserveTurn) => limitWaits.cancel(botId, waitId, preserveTurn),
@@ -9089,12 +9115,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (path === "/api/computer-apps" && method === "GET") return json(res, 200, { asks: computerApps.pending() });
-    if (path === "/api/computer-apps/answer" && method === "POST") {
-      // the person's answer: a bot's own token never decides its own ask
-      if (commsCallers.resolve(req.headers.authorization) || computerBroker.caller(req.headers.authorization)) return json(res, 403, { error: "forbidden" });
-      const body = await readBody(req);
-      if (!["allow", "once", "deny"].includes(body.decision)) return json(res, 400, { error: "decision must be allow, once or deny" });
-      return json(res, computerApps.answer(String(body.id ?? ""), body.decision) ? 200 : 404, {});
+    if (path === DECISION_ROUTE && method === "POST") {
+      const answered = answerAsk(computerApps, decisionProof, req.headers[DECISION_HEADER], await readBody(req));
+      return json(res, answered.status, answered.body);
     }
 
     // ── routines calendar ────────────────────────────────────────────────

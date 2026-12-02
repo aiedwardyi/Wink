@@ -201,18 +201,24 @@ test("Start Fresh removes consent and the next reporter is off", async (t) => {
 });
 
 test("own startup kills skip SERVER_GONE but child crashes still report", async () => {
+  const { readDecisionProof } = await import("./local-api-auth.mjs");
   const main = source("./main.mjs");
   const body = main.slice(main.indexOf("async function startServerOn("), main.indexOf("async function startServerPackaged("));
   for (const outcome of ["timeout", "foreign-owner", "exited", "ready"]) {
     const captures = [];
     const crashes = [];
+    const attached = [];
+    const decided = [];
     const proc = new EventEmitter();
     proc.kill = () => proc.emit("exit", 1);
     proc.pid = 123;
     const serverToken = "token";
-    const context = { path, startupWindowMs: 0, process: { resourcesPath: "test", env: {}, uptime: () => 0 }, managedComposioChildEnvironment: () => ({}), composioBrokerUrl: () => "", childEnvCredentials: {}, app: { getPath: () => "test", getVersion: () => "0.0.0" }, workspaceCredentialEnv: () => ({}), googleServerEnv: () => ({}), GOOGLE_CLIENT: null, crashReportsEnv: () => ({}), ERROR_REPORT_DSN: "", BRAND: null, terminalBridgeAccess: null, credentialStoreUnavailable: false, slog() {}, utilityProcess: { fork: () => proc }, keepAwake: { setPhoneServer() {} }, attachCuaServer() {}, waitForAppToken: async () => serverToken, SERVER_BOOT_TIMEOUT_MS: 1, errorReports: { capture: (value) => captures.push(value) }, STATS_URL: "", screen: { getPrimaryDisplay: () => ({ scaleFactor: 1 }), getAllDisplays: () => [{}] }, crashStats: { capture: (...value) => crashes.push(value) }, ERROR_SITES: { serverGone: 4, startupTimeout: 5 }, serverProc: null, pollServerIdentity: async () => { if (outcome === "exited") proc.emit("exit", 1); return { outcome }; } };
+    const context = { path, startupWindowMs: 0, process: { resourcesPath: "test", env: {}, uptime: () => 0 }, managedComposioChildEnvironment: () => ({}), composioBrokerUrl: () => "", childEnvCredentials: {}, app: { getPath: () => "test", getVersion: () => "0.0.0" }, workspaceCredentialEnv: () => ({}), googleServerEnv: () => ({}), GOOGLE_CLIENT: null, crashReportsEnv: () => ({}), ERROR_REPORT_DSN: "", BRAND: null, terminalBridgeAccess: null, credentialStoreUnavailable: false, slog() {}, utilityProcess: { fork: () => proc }, keepAwake: { setPhoneServer() {} }, attachCuaServer: (child) => attached.push(child), readDecisionProof, appAuthorization: { decide: (secret) => decided.push(secret) }, waitForAppToken: async () => serverToken, SERVER_BOOT_TIMEOUT_MS: 1, errorReports: { capture: (value) => captures.push(value) }, STATS_URL: "", screen: { getPrimaryDisplay: () => ({ scaleFactor: 1 }), getAllDisplays: () => [{}] }, crashStats: { capture: (...value) => crashes.push(value) }, ERROR_SITES: { serverGone: 4, startupTimeout: 5 }, serverProc: null, pollServerIdentity: async () => { if (outcome === "exited") proc.emit("exit", 1); return { outcome }; } };
     const start = runInNewContext(`${body}\nstartServerOn`, context);
     await start(9311);
+    proc.emit("message", { type: "wink:decision-proof", secret: "c".repeat(48) });
+    proc.emit("message", { type: "orbit:api-token", token: "d".repeat(48) });
+    assert.deepEqual([attached, decided], [[proc], ["c".repeat(48)]], outcome);
     if (outcome === "ready") proc.emit("exit", 1);
     assert.deepEqual(captures.map((value) => value.code), outcome === "timeout" ? ["STARTUP_TIMEOUT"] : outcome === "foreign-owner" ? [] : ["SERVER_GONE"], outcome);
     assert.deepEqual(crashes, outcome === "timeout" ? [["main", "startup-timeout"]] : outcome === "foreign-owner" ? [] : [["server", "server-gone", 1]], outcome);

@@ -1,7 +1,8 @@
 // Windows host control: the harness owns the private Cua daemon and every
-// connection to it. A bot's proxy holds only a token that works while its own
-// owner-driven turn runs; the desktop app starts the daemon on first need and
-// stops it when Stop leaves no other turn using it.
+// connection to it. A bot's proxy holds only a token, and it works only while
+// the hold armed for its owner-driven turn is bound to the registry's live turn;
+// the desktop app starts the daemon on first need and stops it when Stop leaves
+// no other turn using it.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -51,9 +52,11 @@ export function createWindowsHost(port: { postMessage(message: CuaHostMessage): 
       if (state.mode !== "embedded" || !state.mcpCommand) throw new Error(state.reason ?? "Cua Driver is not available");
       return { command: state.mcpCommand, args: state.mcpArgs ?? [], env: state.mcpEnv ?? {} };
     },
-    /** Resolves once the desktop app reports the daemon gone. */
+    /** Resolves once the desktop app reports the daemon gone; throws when it cannot say so. */
     async stop(): Promise<void> {
-      if (port) await send("wink:cua-stop", port);
+      if (!port) return;
+      const state = await send("wink:cua-stop", port);
+      if (state.mode !== "stopped") throw new Error(state.reason ?? "the desktop app could not stop Cua Driver");
     },
   };
 }
@@ -106,107 +109,212 @@ export function connectDriver(mcp: CuaMcp, start: (mcp: CuaMcp) => ChildProcessW
   };
 }
 
-type Grant = {
+type Hold = {
+  id: string;
   botId: string;
   threadId: string;
-  token: string;
-  armed: boolean;
-  driver: DriverConnection | null;
+  /** The turn registry's id for the turn this hold belongs to, once it started. */
+  turnId: string | null;
+  live: boolean;
+  driver: Promise<DriverConnection> | null;
+  connection: DriverConnection | null;
   inflight: Set<Promise<unknown>>;
   call: (name: string, args: Record<string, unknown>) => Promise<ToolResult>;
 };
+type Seat = { botId: string; threadId: string; token: string; hold: Hold | null };
+
+const STOPPED = "This turn was stopped, so the computer is closed";
+// how long Stop waits for the daemon to answer a bot's running calls while another turn still uses it
+const STOP_CONFIRM_MS = 10_000;
+
+/** Start and stop run one at a time, so a Stop never misses a daemon a start is still bringing up. */
+function serialHost(host: WindowsHost) {
+  let chain: Promise<unknown> = Promise.resolve();
+  let up = false;
+  const queue = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = chain.then(work);
+    chain = run.catch(() => {});
+    return run;
+  };
+  return {
+    ensure: () =>
+      queue(() => {
+        up = true;
+        return host.ensure();
+      }),
+    stop: () =>
+      queue(async () => {
+        if (!up) return;
+        await host.stop();
+        up = false;
+      }),
+  };
+}
 
 export function createComputerBroker({
   host,
   gate,
   processPath,
-  exePath,
+  windowOwner,
   ownerTurn,
+  liveTurn,
   connect = connectDriver,
+  confirmMs = STOP_CONFIRM_MS,
 }: {
   host: WindowsHost;
   gate: Pick<ReturnType<typeof createAppGate>, "ask" | "endTurn">;
   processPath: (pid: number) => Promise<string | null>;
-  exePath: (path: string) => string | null;
+  windowOwner: (windowId: number) => Promise<number | null>;
   /** False for a turn anyone but this PC's person asked for. */
   ownerTurn: (botId: string, threadId: string) => boolean;
+  /** The turn registry's live turn on a thread. */
+  liveTurn: (threadId: string) => { turnId: string; botId: string } | undefined;
   connect?: (mcp: CuaMcp) => DriverConnection;
+  confirmMs?: number;
 }) {
-  const byToken = new Map<string, Grant>();
-  const byTurn = new Map<string, Grant>();
-  let hostUp = false;
+  const seats = new Map<string, Seat>();
+  const byToken = new Map<string, Seat>();
+  const holds = new Map<string, Hold>();
+  const daemon = serialHost(host);
 
-  function grantFor(botId: string, threadId: string): Grant {
+  function seatFor(botId: string, threadId: string): Seat {
     const key = `${botId}\0${threadId}`;
-    const existing = byTurn.get(key);
-    if (existing) return existing;
-    const grant: Grant = { botId, threadId, token: randomBytes(24).toString("hex"), armed: false, driver: null, inflight: new Set(), call: async () => refusal("") };
-    grant.call = createGuard({
-      askApp: (app) => gate.ask({ botId, threadId, app, label: app }),
-      driver: async () => {
-        if (grant.driver && !grant.driver.closed()) return grant.driver;
-        const mcp = await host.ensure();
-        hostUp = true;
-        if (!grant.armed) throw new Error("This turn was stopped, so the computer is closed");
-        grant.driver = connect(mcp);
-        return grant.driver;
-      },
-      processPath,
-      exePath,
-      live: () => grant.armed,
+    let seat = seats.get(key);
+    if (!seat) {
+      seat = { botId, threadId, token: randomBytes(24).toString("hex"), hold: null };
+      seats.set(key, seat);
+      byToken.set(seat.token, seat);
+    }
+    return seat;
+  }
+
+  /** Every operation and every wait re-checks this: the hold is current and bound to the registry's live turn. */
+  function alive(seat: Seat, hold: Hold): boolean {
+    if (!hold.live || seat.hold !== hold) return false;
+    const live = liveTurn(hold.threadId);
+    return live?.turnId === hold.turnId && live.botId === hold.botId && ownerTurn(hold.botId, hold.threadId);
+  }
+
+  /** One client per hold, started once however many calls race for it. */
+  function driverFor(hold: Hold): Promise<DriverConnection> {
+    if (hold.connection?.closed()) {
+      hold.connection = null;
+      hold.driver = null;
+    }
+    if (hold.driver) return hold.driver;
+    const pending = daemon.ensure().then((mcp) => {
+      if (!hold.live) throw new Error(STOPPED);
+      hold.connection = connect(mcp);
+      return hold.connection;
     });
-    byTurn.set(key, grant);
-    byToken.set(grant.token, grant);
-    return grant;
+    hold.driver = pending;
+    pending.catch(() => {
+      if (hold.driver === pending) hold.driver = null;
+    });
+    return pending;
+  }
+
+  function hold(seat: Seat): Hold {
+    const next: Hold = { id: randomUUID(), botId: seat.botId, threadId: seat.threadId, turnId: null, live: true, driver: null, connection: null, inflight: new Set(), call: async () => refusal("") };
+    next.call = createGuard({
+      askApp: (app) => (alive(seat, next) ? gate.ask({ botId: seat.botId, threadId: seat.threadId, app, label: app }, next.id) : Promise.resolve(false)),
+      driver: () => driverFor(next),
+      processPath,
+      windowOwner,
+      live: () => alive(seat, next),
+    });
+    holds.set(next.id, next);
+    return next;
+  }
+
+  /** No new call, ask or client for this hold; open asks are denied. */
+  function retire(target: Hold): void {
+    if (!target.live) return;
+    target.live = false;
+    holds.delete(target.id);
+    const seat = seats.get(`${target.botId}\0${target.threadId}`);
+    if (seat?.hold === target) seat.hold = null;
+    gate.endTurn(target.id);
+  }
+
+  function release(target: Hold): void {
+    retire(target);
+    target.connection?.close();
+    target.connection = null;
+    target.driver = null;
+  }
+
+  async function answered(running: Promise<unknown>[]): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), confirmMs);
+    });
+    try {
+      return await Promise.race([Promise.allSettled(running).then(() => true), late]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {
     /** The computer mount a Windows turn gets: the guard proxy and a token, never the daemon. */
     mount(botId: string, threadId: string, url: string): LocalComputerConnection {
-      return windowsComputerMcp({ url, token: grantFor(botId, threadId).token });
+      return windowsComputerMcp({ url, token: seatFor(botId, threadId).token });
     },
-    /** A turn starts: its bot may use the computer only when this PC's person asked for it. */
-    arm(botId: string, threadId: string, on: boolean): void {
-      const grant = on ? grantFor(botId, threadId) : byTurn.get(`${botId}\0${threadId}`);
-      if (grant) grant.armed = on;
+    /** A turn is about to dispatch. Whatever the seat held ends; only an owner's turn gets a new hold, which works once `started` binds it. */
+    arm(botId: string, threadId: string, on: boolean): string | null {
+      const seat = on ? seatFor(botId, threadId) : seats.get(`${botId}\0${threadId}`);
+      if (seat?.hold) release(seat.hold);
+      if (!on || !seat) return null;
+      seat.hold = hold(seat);
+      return seat.hold.id;
     },
-    /** A turn ended on its own: nothing more runs until the next owner turn. */
-    end(threadId: string): void {
-      for (const grant of byTurn.values()) {
-        if (grant.threadId !== threadId) continue;
-        grant.armed = false;
-        gate.endTurn(grant.botId, threadId);
-      }
+    /** The registry's turn.started: the bot's fresh hold on that thread belongs to this turn and no other. */
+    started(threadId: string, turnId: string): void {
+      const live = liveTurn(threadId);
+      if (live?.turnId !== turnId) return;
+      const pending = seats.get(`${live.botId}\0${threadId}`)?.hold;
+      if (pending?.live && !pending.turnId) pending.turnId = turnId;
     },
-    /** Stop: refuse new calls, deny open asks, cut the connection, stop the daemon unless another turn holds it, then wait for what was running. */
+    /** A turn completed: only its own hold ends, so a late completion cannot close a newer turn. */
+    end(threadId: string, turnId: string | undefined): void {
+      for (const target of [...holds.values()]) if (target.threadId === threadId && target.turnId !== null && target.turnId === turnId) release(target);
+    },
+    /** A dispatch that failed: the hold it armed ends. */
+    cancel(id: string | null): void {
+      const target = id ? holds.get(id) : undefined;
+      if (target) release(target);
+    },
+    /**
+     * Stop: refuse new calls and deny open asks at once, then resolve only once nothing of this work can still act.
+     * With no other turn on the daemon it is shut down; otherwise each running call must be answered by it, and
+     * a daemon that does not answer is shut down too. Throws when the desktop app cannot confirm the shutdown.
+     */
     async stop(threadId: string, botId?: string): Promise<void> {
-      const stopped = [...byTurn.values()].filter((grant) => grant.threadId === threadId && (botId === undefined || grant.botId === botId));
-      const running = stopped.flatMap((grant) => [...grant.inflight]);
-      for (const grant of stopped) {
-        grant.armed = false;
-        gate.endTurn(grant.botId, threadId);
-        grant.driver?.close();
-        grant.driver = null;
-      }
-      if (hostUp && ![...byTurn.values()].some((grant) => grant.armed)) {
-        hostUp = false;
-        await host.stop();
+      const stopped = [...holds.values()].filter((target) => target.threadId === threadId && (botId === undefined || target.botId === botId));
+      for (const target of stopped) retire(target);
+      const running = stopped.flatMap((target) => [...target.inflight]);
+      try {
+        if (holds.size === 0 || !(await answered(running))) await daemon.stop();
+      } finally {
+        for (const target of stopped) release(target);
       }
       await Promise.allSettled(running);
     },
     /** The proxy's tools/call. Only a mount token opens it; the boot token does not. */
     async call(authorization: string | string[] | undefined, body: { name?: unknown; arguments?: unknown }): Promise<{ status: number; body: ToolResult | { error: string } }> {
-      const grant = typeof authorization === "string" && authorization.startsWith("Bearer ") ? byToken.get(authorization.slice(7)) : undefined;
-      if (!grant) return { status: 401, body: { error: "unauthorized" } };
-      if (!grant.armed) return { status: 200, body: refusal("No turn of yours is running, so this computer is closed") };
-      if (!ownerTurn(grant.botId, grant.threadId)) return { status: 200, body: refusal("Only this PC's owner can have a bot use its apps") };
+      const seat = typeof authorization === "string" && authorization.startsWith("Bearer ") ? byToken.get(authorization.slice(7)) : undefined;
+      if (!seat) return { status: 401, body: { error: "unauthorized" } };
+      const current = seat.hold;
+      if (current?.live && !ownerTurn(seat.botId, seat.threadId)) return { status: 200, body: refusal("Only this PC's owner can have a bot use its apps") };
+      if (!current || !alive(seat, current)) return { status: 200, body: refusal("No turn of yours is running, so this computer is closed") };
       const args = body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments) ? (body.arguments as Record<string, unknown>) : {};
-      const work = grant.call(String(body.name ?? ""), args).catch((error: unknown) => refusal(error instanceof Error ? error.message : String(error)));
-      grant.inflight.add(work);
+      const work = current.call(String(body.name ?? ""), args).catch((error: unknown) => refusal(error instanceof Error ? error.message : String(error)));
+      current.inflight.add(work);
       try {
         return { status: 200, body: await work };
       } finally {
-        grant.inflight.delete(work);
+        current.inflight.delete(work);
       }
     },
     caller(authorization: string | string[] | undefined): boolean {

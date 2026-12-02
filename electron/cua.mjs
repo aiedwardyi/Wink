@@ -22,7 +22,7 @@ import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { createWindowsCuaHost } from "./cua-windows.mjs";
+import { answerCuaMessage, createWindowsCuaHost } from "./cua-windows.mjs";
 
 const require = createRequire(import.meta.url);
 const { createCuaConnectionStore } = require("./cua-connection.cjs");
@@ -289,20 +289,8 @@ function ensureWindowsHost() {
 export function attachCuaServer(child) {
   if (process.platform !== "win32") return;
   child.on("message", async (message) => {
-    if (typeof message?.id !== "string") return;
-    let connection;
-    if (message.type === "wink:cua-start") {
-      try {
-        connection = await ensureWindowsHost().ensure();
-      } catch (error) {
-        connection = { mode: "unavailable", reason: error instanceof Error ? error.message : String(error) };
-      }
-    } else if (message.type === "wink:cua-stop") {
-      await windowsHost?.stop().catch((error) => console.error("[cua] Windows stop failed:", error));
-      connection = { mode: "unavailable", reason: "stopped" };
-    } else {
-      return;
-    }
+    if (typeof message?.id !== "string" || (message.type !== "wink:cua-start" && message.type !== "wink:cua-stop")) return;
+    const connection = await answerCuaMessage(message, (start = true) => (start ? ensureWindowsHost() : windowsHost));
     try {
       child.postMessage({ type: "wink:cua-state", id: message.id, connection });
     } catch {

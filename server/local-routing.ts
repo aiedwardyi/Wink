@@ -33,6 +33,25 @@ export function shouldMountWindowsHost({
   return !guest && desktopApp && providerSupportsLocal && hostPlatform === "win32" && (requested === undefined || requested === "local");
 }
 
+/** Explicit Local: the guarded Windows host for the owner, nothing for a guest
+ * on Windows so their chat still reaches the provider, and the direct Cua
+ * connection on Mac and Linux. */
+export function explicitLocalPlan({
+  hostPlatform = process.platform,
+  providerSupportsLocal,
+  guest,
+  desktopApp,
+}: {
+  hostPlatform?: NodeJS.Platform;
+  providerSupportsLocal: boolean;
+  guest: boolean;
+  desktopApp: boolean;
+}): "windows-host" | "skip" | "cua" | "fail" {
+  if (shouldMountWindowsHost({ requested: "local", hostPlatform, providerSupportsLocal, guest, desktopApp })) return "windows-host";
+  if (hostPlatform === "win32" && guest) return "skip";
+  return shouldMountLocalComputer({ requested: "local", hostPlatform, providerSupportsLocal }) ? "cua" : "fail";
+}
+
 /** Packaged Electron sets `OMB_PACKAGED=1` on the forked harness. */
 export function packagedOrbitServer(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.OMB_PACKAGED === "1";

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 
-import { createAppAuthorization, waitForAppToken } from "./local-api-auth.mjs";
+import { createAppAuthorization, readDecisionProof, waitForAppToken } from "./local-api-auth.mjs";
 
 const origin = "http://127.0.0.1:18799";
 const token = "a".repeat(48);
@@ -37,6 +37,25 @@ describe("app authorization", () => {
     auth.bind(origin, null);
     expect(auth.headers(request, app).Authorization).toBeUndefined();
     expect(auth.headers(redirected, app).Authorization).toBeUndefined();
+  });
+
+  it("adds the decision proof only to the window's own top-frame POST to the answer route", () => {
+    const auth = createAppAuthorization();
+    auth.bind(origin, token);
+    const proof = "c".repeat(48);
+    auth.decide(proof);
+    const answer = { ...request, method: "POST", url: `${origin}/api/computer-apps/answer` };
+    expect(auth.headers(answer, app)["x-wink-decision"]).toBe(proof);
+    for (const patch of [
+      { method: "GET" }, { url: `${origin}/api/bots` }, { frame: { url: origin, parent: { url: origin } } },
+      { webContentsId: 13 }, { url: "https://example.com/api/computer-apps/answer" },
+    ]) expect(auth.headers({ ...answer, ...patch }, app)["x-wink-decision"]).toBeUndefined();
+    const forged = { ...request, method: "POST", url: `${origin}/api/bots`, requestHeaders: { "X-Wink-Decision": proof } };
+    expect(auth.headers(forged, app)["X-Wink-Decision"]).toBeUndefined();
+    auth.decide(null);
+    expect(auth.headers(answer, app)["x-wink-decision"]).toBeUndefined();
+    expect(readDecisionProof({ type: "wink:decision-proof", secret: proof })).toBe(proof);
+    expect(readDecisionProof({ type: "orbit:api-token", token: proof })).toBeNull();
   });
 
   it("accepts only a private token message and fails closed on child exit", async () => {

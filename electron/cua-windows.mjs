@@ -11,7 +11,7 @@ const INPUT_TOOLS = [
 ];
 
 // Daemon-side layer under the harness guard: deny by default, background input
-// only, window scope only, no URL launches. The daemon reads it once at start.
+// only, window scope only, no launches. The daemon reads it once at start.
 export const WINDOWS_POLICY = [
   "allow:",
   "  tools:",
@@ -25,16 +25,31 @@ export const WINDOWS_POLICY = [
     "        scope: { optional: true, allowed: [window] }",
     "        target: { optional: true, allowed: [] }",
   ]),
-  "    - tool: launch_app",
-  "      constraints:",
-  "        urls: { optional: true, allowed: [] }",
-  ...["name", "aumid", "bundle_id", "launch_path"].map((field) => `        ${field}: { optional: true, allowed: [] }`),
   "deny:",
   "  tools:",
   "    - bring_to_front",
   "    - run_script",
+  "    - launch_app",
   "",
 ].join("\n");
+
+/** The answer to one harness message: "stopped" only once the daemon is confirmed gone. */
+export async function answerCuaMessage(message, host) {
+  if (message.type === "wink:cua-start") {
+    try {
+      return await host().ensure();
+    } catch (error) {
+      return { mode: "unavailable", reason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  try {
+    await host(false)?.stop();
+    return { mode: "stopped" };
+  } catch (error) {
+    console.error("[cua] Windows stop failed:", error);
+    return { mode: "unavailable", reason: `Cua Driver did not stop: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
 
 export function createWindowsCuaHost({ loadSdk, binary, userData }) {
   let host = null;

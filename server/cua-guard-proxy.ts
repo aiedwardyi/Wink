@@ -3,8 +3,8 @@
 // harness, which owns the daemon. stdout is the MCP channel; never console.log here.
 import { createInterface } from "node:readline";
 
-import { CUA_TOOLS, CUA_TOOLS_VERSION } from "./cua-tools.ts";
-import { COMPUTER_CALL_ROUTE, refusal, type ToolResult } from "./cua-guard.ts";
+import { CUA_TOOLS_VERSION } from "./cua-tools.ts";
+import { COMPUTER_CALL_ROUTE, COMPUTER_TOOLS, refusal, type ToolResult } from "./cua-guard.ts";
 
 const BASE = process.env.OMB_CUA_URL ?? "";
 const TOKEN = process.env.OMB_CUA_TOKEN ?? "";
@@ -34,7 +34,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     return send({ jsonrpc: "2.0", id, result: { protocolVersion: params?.protocolVersion ?? "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "wink-computer", version: CUA_TOOLS_VERSION } } });
   }
   if (method === "ping") return send({ jsonrpc: "2.0", id, result: {} });
-  if (method === "tools/list") return send({ jsonrpc: "2.0", id, result: { tools: CUA_TOOLS } });
+  if (method === "tools/list") return send({ jsonrpc: "2.0", id, result: { tools: COMPUTER_TOOLS } });
   if (method === "tools/call") {
     try {
       return send({ jsonrpc: "2.0", id, result: await call(String(params?.name ?? ""), params?.arguments ?? {}) });

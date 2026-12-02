@@ -10,6 +10,8 @@ export interface LiveTurn {
   helperHint?: boolean;
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
+  /** Anyone but this PC's person asked for this turn, directly or through a room-started chain. */
+  guest?: boolean;
 }
 
 type TurnStart = Omit<LiveTurn, "nowWatch" | "rootId"> & { rootId?: string | null };
