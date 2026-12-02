@@ -38,7 +38,7 @@ describe("turn leftovers", () => {
     const saved = fileLeftovers(undefined, left, 5)!;
     expect(saved.asks.map((item) => [item.id, item.status, item.kind])).toEqual([["A1", "open", "promise"], ["A2", "open", "promise"], ["A3", "open", undefined], ["A4", "open", undefined]]);
     expect(saved.asks[0]!.ask).toHaveLength(80);
-    expect(asksBlock(saved.asks, 5)).toContain(`- A2 open promise unchecked: I'll keep the picker changes moving.`);
+    expect(asksBlock(saved.asks, 5)).toContain(`- A2 open promise unchecked ${DAY}: I'll keep the picker changes moving.`);
   });
 
   it("files every kept promise of the turn, since no later line or call decides it is done", () => {
@@ -134,10 +134,10 @@ describe("turn leftovers", () => {
     const saved = fileLeftovers(undefined, turnLeftovers(rows), 9)!;
     expect(saved.asks.map((item) => [item.id, item.ask, item.ref])).toEqual(Array.from({ length: 60 }, (_, i) => [`A${i + 1}`, `I'll check step ${i} of the release notes.`, undefined]));
     const more = `- +57 more unchecked promises, each open by ID; a status question lists them: ${Array.from({ length: 57 }, (_, i) => `A${i + 4}`).join(", ")}`;
-    for (const [list, day] of [[asksBlock(saved.asks, 10), ""], [asksNudge(saved.asks, 10, "ok"), ` ${DAY}`]] as const) {
-      expect(list.split("\n").slice(1)).toEqual([0, 1, 2].map((i) => `- A${i + 1} open promise unchecked${day}: I'll check step ${i} of the release notes.`).concat(more));
+    for (const list of [asksBlock(saved.asks, 10), asksNudge(saved.asks, 10, "ok")]) {
+      expect(list.split("\n").slice(1)).toEqual([0, 1, 2].map((i) => `- A${i + 1} open promise unchecked ${DAY}: I'll check step ${i} of the release notes.`).concat(more));
     }
-    expect(asksBlock(saved.asks, 10, true)).toContain(`- A60 open promise unchecked: I'll check step 59 of the release notes.`);
+    expect(asksBlock(saved.asks, 10, true)).toContain(`- A60 open promise unchecked ${DAY}: I'll check step 59 of the release notes.`);
     const started = performance.now();
     for (let i = 0; i < 20; i++) fileLeftovers(undefined, turnLeftovers(rows), 9);
     expect((performance.now() - started) / 20).toBeLessThan(2);
@@ -154,7 +154,7 @@ describe("turn leftovers", () => {
     ]);
     expect(asksBlock(saved.asks, 6)).toContain("- +1 more unchecked promises, each open by ID; a status question lists them: A4");
     const closed = saved.asks.map((item) => item.id === "A4" ? item : { ...item, status: "done" as const });
-    for (const list of [asksBlock(closed, 7), asksBlock(closed, 7, true), asksNudge(closed, 7, "status?")]) expect(list).toContain(`- A4 open promise unchecked: I'll email the release calendar.`);
+    for (const list of [asksBlock(closed, 7), asksBlock(closed, 7, true), asksNudge(closed, 7, "status?")]) expect(list).toContain(`- A4 open promise unchecked ${DAY}: I'll email the release calendar.`);
   });
 
   it("knows a repeat by its full words, past the clip, and a path by its case (2226G identity)", () => {
@@ -174,7 +174,7 @@ describe("turn leftovers", () => {
     for (const at of [6, 7, 8]) {
       const list = asksBlock(filed, at);
       expect(list).toContain("check the transcript, files and running processes first");
-      expect(list).toContain(`- A1 open unchecked: Could you write ready.txt?`);
+      expect(list).toContain(`- A1 open unchecked ${DAY}: Could you write ready.txt?`);
       filed = filed.map((item) => ({ ...item, shown: at }));
     }
     expect(asksNudge(filed, 9, "did you write ready.txt")).toContain("never start one twice");
@@ -240,11 +240,11 @@ describe("turn leftovers", () => {
     expect(asksNudge(saved.asks.map((item) => ({ ...item, shown: 6 })), 7, "ok")).toBe("");
     // a fresh engine's full list marks an open promise unchecked and says to close it by ID, not redo it
     expect(asksBlock(saved.asks, 6)).toContain("close each by ID, set it building with the job's ref, or leave it open if the user put it off, through update_task_state; never start one twice.");
-    expect(asksBlock([{ ...saved.asks[0]!, status: "building", ref: "PID 4128" }], 6)).toContain(`- A1 building promise: I'll update the picker labels. (PID 4128)`);
+    expect(asksBlock([{ ...saved.asks[0]!, status: "building", ref: "PID 4128" }], 6)).toContain(`- A1 building promise ${DAY}: I'll update the picker labels. (PID 4128)`);
     // a carried question alone gets the same check on a fresh engine's full list
     const invoice = fileLeftovers(undefined, [{ ask: "Could you email the invoice?" }], 5)!.asks;
     expect(asksBlock(invoice, 6)).toContain("An unchecked row may be done or running already: check the transcript, files and running processes first");
-    expect(asksBlock(invoice, 6)).toContain(`- A1 open unchecked: Could you email the invoice?`);
+    expect(asksBlock(invoice, 6)).toContain(`- A1 open unchecked ${DAY}: Could you email the invoice?`);
   });
 
   it("tells the next reply to give what is still owed now and leave open what the user put off, never decline it", () => {

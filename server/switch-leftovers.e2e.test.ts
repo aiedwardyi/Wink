@@ -180,10 +180,10 @@ it("carries Codex's two promises and the questions no reply answered to Claude's
   const input = await switched(id, "ok");
   expect(input).toContain("check the transcript, files and running processes first");
   expect(input.split("\n")).toEqual(expect.arrayContaining([
-    expect.stringMatching(/^- A\d+ open promise unchecked: I'll answer the model-switch question/),
-    expect.stringMatching(/^- A\d+ open promise unchecked: I'll keep the picker changes moving\.$/),
-    expect.stringMatching(/^- A3 open unchecked: How does Wink keep my work when I switch models\?$/),
-    expect.stringMatching(/^- A4 open unchecked: What color should the ramp be\?$/),
+    expect.stringMatching(/^- A\d+ open promise unchecked \d\d-\d\d: I'll answer the model-switch question/),
+    expect.stringMatching(/^- A\d+ open promise unchecked \d\d-\d\d: I'll keep the picker changes moving\.$/),
+    expect.stringMatching(/^- A3 open unchecked \d\d-\d\d: How does Wink keep my work when I switch models\?$/),
+    expect.stringMatching(/^- A4 open unchecked \d\d-\d\d: What color should the ramp be\?$/),
   ]));
 
   // the next turns file nothing again
@@ -210,8 +210,8 @@ it("shows finished work once, unchecked, and the engine that checks closes it by
 
   // Claude says it is done; the words close nothing
   const input = await switched(id, "go on", "claudeDone");
-  expect(input).toMatch(/^- A1 open promise unchecked: I'll update the picker labels\.$/m);
-  expect(input).toMatch(/^- A3 open unchecked: What color should the ramp be\?$/m);
+  expect(input).toMatch(/^- A1 open promise unchecked \d\d-\d\d: I'll update the picker labels\.$/m);
+  expect(input).toMatch(/^- A3 open unchecked \d\d-\d\d: What color should the ramp be\?$/m);
   const filed = asks(threadId);
   expect(filed.map((ask) => [ask.ask, ask.status])).toEqual([["I'll update the picker labels.", "open"], ["Where are the keyboard shortcuts documented?", "open"], ["What color should the ramp be?", "open"]]);
   // its update_task_state call does
@@ -230,7 +230,7 @@ it("files in-turn work the turn reported as one unchecked line, closed by ID on 
   await turn(id, "Check the logs please");
   expect(asks(threadId)).toMatchObject([{ id: "A1", ask: "I'll check the logs first.", status: "open", kind: "promise" }]);
   const input = await switched(id, "thanks");
-  expect(input).toMatch(/^- A1 open promise unchecked: I'll check the logs first\.$/m);
+  expect(input).toMatch(/^- A1 open promise unchecked \d\d-\d\d: I'll check the logs first\.$/m);
   await updateAsks(id, threadId, [{ id: "A1", status: "done" }]);
   expect(await claudeTurn(id, "ok")).not.toContain("I'll check the logs first.");
   expect(asks(threadId)).toMatchObject([{ id: "A1", status: "done" }]);
@@ -255,12 +255,12 @@ it("never marks a filed job building from a running line; the next engine checks
   expect(asks(threadId)).toEqual([expect.objectContaining({ id: "A1", status: "open" })]);
   expect(asks(threadId)[0]).not.toHaveProperty("ref");
   const input = await switched(id, "ok");
-  expect(input).toMatch(/^- A1 open promise unchecked: I'll run the data export in the background\.$/m);
+  expect(input).toMatch(/^- A1 open promise unchecked \d\d-\d\d: I'll run the data export in the background\.$/m);
   expect(input).toContain("Export running as PID 4128");
   expect(input).toContain("never start one twice");
   await updateAsks(id, threadId, [{ id: "A1", status: "building", ref: "PID 4128" }]);
   expect(asks(threadId)).toMatchObject([{ id: "A1", status: "building", ref: "PID 4128" }]);
-  expect(await claudeTurn(id, "status?")).toMatch(/^- A1 building promise: I'll run the data export in the background\. \(PID 4128\)$/m);
+  expect(await claudeTurn(id, "status?")).toMatch(/^- A1 building promise \d\d-\d\d: I'll run the data export in the background\. \(PID 4128\)$/m);
 }, 90_000);
 
 it("gives each of four promises its own ID, and after three close by ID a status question still lists the fourth", async () => {
@@ -273,10 +273,10 @@ it("gives each of four promises its own ID, and after three close by ID a status
     ["A4", "I'll email the release calendar.", "open"],
   ]);
   const input = await switched(id, "go on");
-  expect(input).toMatch(/^- A3 open promise unchecked: I'll review the font\.$/m);
+  expect(input).toMatch(/^- A3 open promise unchecked \d\d-\d\d: I'll review the font\.$/m);
   expect(input).toMatch(/^- \+1 more unchecked promises, each open by ID; a status question lists them: A4$/m);
   await updateAsks(id, threadId, ["A1", "A2", "A3"].map((ask) => ({ id: ask, status: "done" })));
-  expect(await claudeTurn(id, "status?")).toMatch(/^- A4 open promise unchecked: I'll email the release calendar\.$/m);
+  expect(await claudeTurn(id, "status?")).toMatch(/^- A4 open promise unchecked \d\d-\d\d: I'll email the release calendar\.$/m);
 }, 90_000);
 
 it("files a question asked right before a switch once and keeps its check on every switch until an engine settles it by ID", async () => {
@@ -286,7 +286,7 @@ it("files a question asked right before a switch once and keeps its check on eve
   for (const text of ["go on", "ok", "next"]) {
     const input = await switched(id, text);
     expect(input).toContain("check the transcript, files and running processes first");
-    expect(input).toMatch(/^- A1 open unchecked: Could you write ready\.txt\?$/m);
+    expect(input).toMatch(/^- A1 open unchecked \d\d-\d\d: Could you write ready\.txt\?$/m);
     await api("PATCH", `/api/bots/${id}`, { modelSelection: { instanceId: "codexPlain", model: "gpt-fake-default" } });
     await turn(id, `back ${text}`);
   }

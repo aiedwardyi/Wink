@@ -47,7 +47,7 @@ describe("task asks", () => {
     const { asks, note } = saved(mergeTaskAsks({ asks: [ask(1), ask(2)] }, [{ id: "A1", status: "done" }], NOW));
     expect(asks).toEqual([ask(1, { status: "done", changedAt: NOW }), ask(2)]);
     expect(note).toBe("Asks saved; 1 open.");
-    expect(asksBlock(asks, NOW)).toBe("[Wink asks list - 1 open.]\n- A2 open: ask number 2");
+    expect(asksBlock(asks, NOW)).toBe("[Wink asks list - 1 open.]\n- A2 open 11-12: ask number 2");
   });
 
   it("updates the open ask with the same words instead of adding a twin", () => {
@@ -76,7 +76,7 @@ describe("task asks", () => {
     expect(asks[0]).toEqual({ id: "A1", ask: "Fold decided work into asks", status: "open", at: NOW - 2 * HOUR, changedAt: NOW - 2 * HOUR });
     expect(asks.map((item) => item.id)).not.toContain("A2");
     expect(listed(asksBlock(asks, NOW))).toHaveLength(46);
-    expect(asksBlock(asks, NOW, true)).toContain("- A1 open: Fold decided work into asks");
+    expect(asksBlock(asks, NOW, true)).toContain("- A1 open 11-12: Fold decided work into asks");
     const declined = [ask(1), ask(2, { status: "declined" })];
     const reopened = saved(mergeTaskAsks({ asks: declined }, [{ id: "A2", status: "open" }], NOW)).asks;
     expect(reopened[1]).toEqual(ask(2, { changedAt: NOW }));
@@ -159,7 +159,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
     const due = ask(2, { status, changedAt: NOW - ASK_VERDICT_MS });
     const block = asksBlock([fresh, due], NOW);
     expect(block).toContain(`- A2 ${status} needs verdict 11-12`);
-    expect(block).toContain(status === "waiting-for-user" ? `- A1 ${status} 11-12` : `- A1 ${status}: ask number 1`);
+    expect(block).toContain(`- A1 ${status} 11-12`);
     expect(asksNudge([fresh], NOW, "thanks")).toBe("");
     expect(listed(asksNudge([fresh, due], NOW, "thanks"))).toEqual([`- A2 ${status} needs verdict 11-12: ask number 2`]);
   });
@@ -316,7 +316,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
     expect(asksBlock(asks, NOW).split("\n")).toEqual([
       "[Wink asks list - 7 open, 1 needs a verdict: no ref and no change in 3+ days, so build, park or close it yourself, and ask the user about at most 3 at a time.]",
       "- A7 open needs verdict 11-12: ask number 7",
-      ...[1, 2, 3, 4, 5, 6].map((id) => `- A${id} open: ask number ${id}`),
+      ...[1, 2, 3, 4, 5, 6].map((id) => `- A${id} open 11-12: ask number ${id}`),
     ]);
   });
 
@@ -348,21 +348,6 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
     expect(tokens(asksBlock(list(30), NOW, true))).toBeLessThanOrEqual(700);
   });
 
-  it("keeps every open ask on one short line with its words; waiting and verdict rows stay full", () => {
-    const asks = [
-      ask(1, { status: "building", ref: "PR #7", choices: "a or b" }),
-      ask(2, { status: "waiting-for-user", ref: "PR #8" }),
-      ask(3, { at: NOW - 4 * DAY, changedAt: NOW - 4 * DAY }),
-      ask(4, { kind: "question" }),
-    ];
-    expect(listed(asksBlock(asks, NOW, true))).toEqual([
-      "- A3 open needs verdict 11-08: ask number 3",
-      "- A1 building: ask number 1 (PR #7)",
-      "- A2 waiting-for-user 11-12: ask number 2 (PR #8)",
-      "- A4 open question: ask number 4",
-    ]);
-  });
-
   describe("cleanup", () => {
     const parkedAsk = (id: number, until: number, overrides: Partial<TaskAsk> = {}) => ask(id, { until, ...overrides });
     const NOV = (day: number) => new Date(2026, 10, day).getTime();
@@ -374,8 +359,8 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
       expect(rotatedAsks([], NOW)).toBeNull();
     });
 
-    it("lists a single ask", () => {
-      expect(asksNudge([ask(1, { ref: "PR #9" })], NOW, "status?")).toBe("[Wink asks list - 1 open. Build any summary or status from this list.]\n- A1 open: ask number 1 (PR #9)");
+    it("lists a single ask in full", () => {
+      expect(asksNudge([ask(1, { ref: "PR #9" })], NOW, "status?")).toBe("[Wink asks list - 1 open. Build any summary or status from this list.]\n- A1 open 11-12: ask number 1 (PR #9)");
     });
 
     it("parks an ask with a required until date, saved as open so the user's screen shows it as before", () => {
@@ -386,7 +371,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
       expect(parked.asks[0]).toEqual(ask(1, { status: "open", until: NOV(15), changedAt: NOW }));
       expect(parked.asks[2]).toMatchObject({ id: "A3", status: "open", until: new Date(2026, 10, 20, 9).getTime() });
       expect(parked.note).toBe("Asks saved: added A3; 1 open, 2 parked.");
-      expect(asksBlock(parked.asks, NOW).split("\n")).toEqual(["[Wink asks list - 1 open.]", "- A2 open: ask number 2", "- A1 parked back 11-15: ask number 1", "- A3 parked back 11-20: Renew the domain"]);
+      expect(asksBlock(parked.asks, NOW).split("\n")).toEqual(["[Wink asks list - 1 open.]", "- A2 open 11-12: ask number 2", "- A1 parked back 11-15: ask number 1", "- A3 parked back 11-20: Renew the domain"]);
       const back = saved(mergeTaskAsks(parked, [{ id: "A1", status: "building" }], NOW));
       expect(back.asks[0]).not.toHaveProperty("until");
     });
@@ -399,7 +384,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
 
     it("brings a parked ask back as open on its date, with its verdict clock started then", () => {
       const asks = [parkedAsk(1, NOV(12), { changedAt: NOW - 30 * DAY }), parkedAsk(2, NOV(20))];
-      expect(asksBlock(asks, NOW).split("\n")).toEqual(["[Wink asks list - 1 open.]", "- A1 open: ask number 1", "- A2 parked back 11-20: ask number 2"]);
+      expect(asksBlock(asks, NOW).split("\n")).toEqual(["[Wink asks list - 1 open.]", "- A1 open 11-12: ask number 1", "- A2 parked back 11-20: ask number 2"]);
       expect(asksBlock(asks, NOV(15) + 1)).toContain("- A1 open needs verdict 11-12: ask number 1");
       expect(saved(mergeTaskAsks({ asks }, [{ ask: "One more", status: "open" }], NOW)).note).toBe("Asks saved: added A3; 2 open, 1 parked.");
     });
@@ -486,9 +471,9 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
 
     it("shows an ask edited mid-turn with its new words and status on the next list", () => {
       const before = [ask(1), ask(2)];
-      expect(asksBlock(before, NOW)).toContain("- A1 open: ask number 1");
+      expect(asksBlock(before, NOW)).toContain("- A1 open 11-12: ask number 1");
       const edited = saved(mergeTaskAsks({ asks: before }, [{ id: "A1", ask: "ask number one, reworded", status: "building", ref: "card X" }], NOW)).asks;
-      expect(asksBlock(edited, NOW + 1).split("\n")).toEqual(["[Wink asks list - 2 open.]", "- A1 building: ask number one, reworded (card X)", "- A2 open: ask number 2"]);
+      expect(asksBlock(edited, NOW + 1).split("\n")).toEqual(["[Wink asks list - 2 open.]", "- A1 building 11-12: ask number one, reworded (card X)", "- A2 open 11-12: ask number 2"]);
     });
 
     it("never merges asks whose key words differ, even when most words match", () => {
@@ -572,11 +557,11 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
       const asks = [question(1, { changedAt: 0 }), ask(2)];
       expect(asksBlock(asks, NOW, true).split("\n")).toEqual([
         `[Wink asks list - 2 open. Build any summary or status from this list.${GUIDE}]`,
-        "- A2 open: ask number 2",
-        "- A1 open question: question 1?",
+        "- A2 open 11-12: ask number 2",
+        "- A1 open question 11-12: question 1? (choices: Yes / No)",
       ]);
       expect(asksNudge(asks, NOW, "thanks")).toBe("");
-      expect(listed(asksBlock([ask(1, { changedAt: 0 }), ...Array.from({ length: 4 }, (_, index) => ask(index + 2)), question(9)], NOW)).at(-1)).toBe("- A9 open question: question 9?");
+      expect(listed(asksBlock([ask(1, { changedAt: 0 }), ...Array.from({ length: 4 }, (_, index) => ask(index + 2)), question(9)], NOW)).at(-1)).toBe("- A9 open question 11-12: question 9? (choices: Yes / No)");
     });
 
     it("adds nothing to an ordinary turn and stays small on a status turn", () => {
