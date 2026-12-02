@@ -3604,7 +3604,7 @@ const accountRuntime = createAccountRuntime({
   botActive: (id) => botHasActiveTurn(id) || hasQueuedSends(id), terminal: () => terminalBridgeAccess, configBusy: () => providerConfigBusy,
   onMainChanged: (change) => { accountNotices.mainChanged(change); usageBoard.recordMain(change); },
   // The refreshed engine list's own check, which re-reads PATH for a CLI installed since.
-  recheck: async () => { await startupTiming.waitFor("accounts").catch(() => {}); resetPathCache(); return describeInstances("refresh"); },
+  recheck: async () => { await startupTiming.waitFor("accounts").catch(() => {}); resetPathCache(); await describeInstances("refresh"); },
 });
 const accountRoutes = createAccountRoutes(accountRuntime, registry, {
   names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }, usageOrder: () => cfg.usageOrder?.orders,
