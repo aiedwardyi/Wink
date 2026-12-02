@@ -176,6 +176,7 @@ export function PhoneRanked({
   hint,
   chips,
   valueText,
+  tierText,
   unit,
   t,
 }: {
@@ -185,6 +186,7 @@ export function PhoneRanked({
   hint: string;
   chips: ReactNode;
   valueText: (point: ModelIndexPoint) => string;
+  tierText: (point: ModelIndexPoint) => string | null;
   unit: string;
   t: Translate;
 }) {
@@ -237,11 +239,14 @@ export function PhoneRanked({
                     ))}
                   </span>
                 )}
+                {expanded && tierText(row.best) && (
+                  <span data-mi-tier className="mt-1.5 block text-[12px] text-ink-secondary">{tierText(row.best)}</span>
+                )}
                 {expanded && row.best.index === "cost" && (
                   <span className="mt-1.5 block text-[12px] text-ink-secondary">{t("modelIndex.blendedLine", { value: `$${Number(row.best.score.toPrecision(3))}` })}</span>
                 )}
               </span>
-              <span className="self-start text-right tabular-nums">
+              <span data-mi-value className="self-start text-right tabular-nums">
                 <span className="block text-[18px] font-semibold leading-[22px] text-ink">{valueText(row.best)}</span>
                 {row.best.cost ? <span className="block whitespace-nowrap text-[12px] text-ink-secondary">{t("modelIndex.perUnit", { cost: formatCost(row.best.cost), unit })}</span> : null}
                 {row.model === value && <span className="block whitespace-nowrap text-[11.5px] font-semibold lowercase text-accent-text">{t("modelIndex.bestValue")}</span>}
