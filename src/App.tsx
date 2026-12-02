@@ -36,7 +36,7 @@ import { useJoinedRooms } from "@/lib/joined-rooms";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
-import { LazyView } from "@/components/LazyView";
+import { LazyView, OverlayCover } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { I18nProvider, useI18n } from "@/lib/i18n";
@@ -981,21 +981,21 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       )}
       <Presence open={Boolean(state.settingsOpen && bot)}>
         {(closing) => bot && (
-          <LazyView overlay>
+          <LazyView overlay fallback={<OverlayCover closing={closing} className="z-30 bg-panel md:hidden" onClose={() => dispatch({ type: "toggleSettings", open: false })} />}>
             <SettingsPanel key={bot.id} bot={bot} closing={closing} />
           </LazyView>
         )}
       </Presence>
       <Presence open={Boolean(state.settingsOpen && !bot && (group || joinedId))}>
         {(closing) => (
-          <LazyView overlay>
+          <LazyView overlay fallback={<OverlayCover closing={closing} className="z-30 bg-panel md:hidden" onClose={() => dispatch({ type: "toggleSettings", open: false })} />}>
             <RoomDetailsPanel key={group?.id ?? joinedId} group={group} joinedId={joinedId ?? undefined} closing={closing} />
           </LazyView>
         )}
       </Presence>
       <Presence open={Boolean(state.inspectorOpen && bot)}>
         {(closing) => bot && (
-          <LazyView overlay>
+          <LazyView overlay fallback={<OverlayCover closing={closing} className="z-30 bg-panel md:hidden" onClose={() => dispatch({ type: "toggleInspector", open: false })} />}>
             <InspectorPanel bot={bot} closing={closing} />
           </LazyView>
         )}
@@ -1003,21 +1003,21 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <Presence open={state.appSettingsOpen}>
         {(closing) => (
           // open Settings hides the chat, so a phone still fetching the view shows its backdrop, not a chat that ignores taps
-          <LazyView overlay fallback={<div aria-hidden="true" data-settings-cover="" data-closing={closing || undefined} inert={closing} className="animate-fade-in fixed inset-0 z-50 bg-black/50" onMouseDown={() => dispatch({ type: "toggleAppSettings", open: false })} />}>
+          <LazyView overlay fallback={<OverlayCover closing={closing} className="z-50 bg-black/50" onClose={() => dispatch({ type: "toggleAppSettings", open: false })} />}>
             <SettingsModal closing={closing} />
           </LazyView>
         )}
       </Presence>
       <Presence open={state.pluginsOpen}>
         {(closing) => (
-          <LazyView overlay>
+          <LazyView overlay fallback={<OverlayCover closing={closing} className="z-50 bg-black/55 backdrop-blur-[2px]" onClose={() => dispatch({ type: "togglePlugins", open: false })} />}>
             <PluginsPanel closing={closing} />
           </LazyView>
         )}
       </Presence>
       <Presence open={createBotSheetOpen}>
         {(closing) => (
-          <LazyView overlay>
+          <LazyView overlay fallback={<OverlayCover closing={closing} className="z-40 bg-black/55 backdrop-blur-[2px]" onClose={createBotRequired ? undefined : () => dispatch({ type: "closeCreateBot" })} />}>
             <CreateBotSheet required={createBotRequired} closing={closing} />
           </LazyView>
         )}

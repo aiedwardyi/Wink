@@ -56,7 +56,15 @@ describe("first-chat boot keeps off-screen panels out of the initial module grap
     expect(app).toMatch(/<CommandPalette onOpenChange=\{setPaletteOpen\} \/>/);
     expect(app).not.toMatch(/paletteReady/);
     expect(app).toMatch(/CreateBotSheet required=\{createBotRequired\} closing=\{closing\} \/>[\s\S]*?<\/LazyView>/);
-    expect(app.match(/<LazyView overlay>/g)?.length).toBeGreaterThanOrEqual(6);
+    expect(app.match(/<LazyView overlay[ >]/g)?.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it("gives every overlay that hides the chat a fallback, so a tap on it can still close it", () => {
+    const lines = app.split("\n");
+    const overlays = lines.flatMap((line, i) => /<LazyView overlay[ >]/.test(line) ? [{ view: lines[i + 1].trim().match(/^<(\w+)/)?.[1] ?? "", line }] : []);
+    expect(overlays.map((o) => o.view)).toEqual(expect.arrayContaining(["SettingsPanel", "RoomDetailsPanel", "InspectorPanel", "SettingsModal", "PluginsPanel", "CreateBotSheet"]));
+    const uncovered = overlays.filter((o) => !["CommandPalette", "Onboarding"].includes(o.view) && !/fallback=\{<OverlayCover\b.*\bonClose=/.test(o.line)).map((o) => o.view);
+    expect(uncovered, "pass fallback={<OverlayCover onClose=... />} to a LazyView overlay that hides the chat; the chat ignores taps while its view loads").toEqual([]);
   });
 
   it("renders every lazyView inside a LazyView boundary", () => {
