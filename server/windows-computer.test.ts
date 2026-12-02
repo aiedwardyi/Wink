@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
@@ -438,16 +439,19 @@ describe("Windows process paths", () => {
   });
 
   it.runIf(process.platform === "win32")("reads a real process's image path and a real window's owner", async () => {
+    // a never-shown form: a real window handle owned by a known pid, with nothing on the desktop
+    const host = spawn("powershell.exe", ["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; [Console]::Out.WriteLine(\"$PID $($f.Handle)\"); [Console]::In.ReadLine()"], { windowsHide: true });
     const paths = createProcessPaths();
     try {
+      const [pid, handle] = await new Promise<number[]>((resolve) => createInterface({ input: host.stdout }).once("line", (line) => resolve(line.trim().split(" ").map(Number))));
       expect((await paths.path(process.pid))?.toLowerCase()).toBe(process.execPath.toLowerCase());
       expect(await paths.path(2 ** 30)).toBeNull();
-      const [pid, handle] = execFileSync("powershell.exe", ["-NoProfile", "-Command", "$p = Get-Process | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1; \"$($p.Id) $($p.MainWindowHandle)\""], { encoding: "utf8", windowsHide: true }).trim().split(" ").map(Number);
       expect(await paths.windowOwner(handle!)).toBe(pid);
       expect(await paths.windowOwner(0)).toBeNull();
       expect(await paths.windowOwner(2 ** 30 + 2)).toBeNull();
     } finally {
       paths.close();
+      host.kill();
     }
-  });
+  }, 60_000);
 });
