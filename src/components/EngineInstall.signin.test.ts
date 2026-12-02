@@ -1,5 +1,9 @@
 import "./ProfileFields.test-dom.ts";
 import { EventEmitter } from "node:events";
+import { mkdtempSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import { act, cloneElement, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +16,13 @@ import { NoEngines } from "./NoEngines";
 import { EngineSetup } from "./EngineSetup";
 import { EngineRow, EnginesSettings } from "./EnginesSettings";
 import { ModelPickerControl } from "./ModelPicker";
+import { AccountLifecycle } from "../../server/account-lifecycle.ts";
+import { createAccountRoutes } from "../../server/account-routes.ts";
+import { AccountService } from "../../server/accounts.ts";
+import { DATA_DIR, instanceConfigs } from "../../server/config.ts";
+import type { ProviderSnapshot } from "../../server/contracts.ts";
+import { ProviderRegistry } from "../../server/harness/registry.ts";
+import { makeFakeDriver } from "../../server/testing/fake-driver.ts";
 
 let stored: InstanceInfo[] = [];
 const refreshInstances = vi.fn(async (mode?: boolean | "passive") => {
@@ -309,5 +320,88 @@ describe("one sign-in for every other engine installed from Settings, with no re
     available = true;
     await settle(600_001);
     expect(launched).toBe(1);
+  });
+});
+
+// Wink's own routes, sign-in owner and engine checks behind the real screens and install window.
+describe("one Claude sign-in per install, with Wink's sign-in owner", () => {
+  let wink: AccountLifecycle | undefined;
+  let registry: ProviderRegistry | undefined;
+  afterEach(async () => {
+    wink?.dispose();
+    await registry?.disposeAll();
+    wink = undefined;
+    registry = undefined;
+  });
+
+  it.each(["arrives", "is lost"])("Back before the install finishes when the hand-off reply %s", async (reply) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const bases = { claude: { driver: "claudeAgent" }, codex: { driver: "codex" } };
+    const accounts = new AccountService(mkdtempSync(join(DATA_DIR, "engine-install-")), () => bases);
+    const statuses = new Map<string, ProviderSnapshot>([["claude", { state: "unavailable" }], ["codex", { state: "unavailable" }]]);
+    const engines = registry = new ProviderRegistry(["claudeAgent", "codex"].map((kind) => {
+      const fake = makeFakeDriver({ kind }).driver;
+      return { ...fake, defaultConfig: () => ({ cli: "fake" }),
+        install: { command: { [process.platform]: install.command }, signInCommand: SIGN_IN, login: { args: ["login"], deviceArgs: ["device"] }, logout: ["logout"] },
+        create: async (input: Parameters<typeof fake.create>[0]) => ({ ...await fake.create(input), account: input.account, snapshot: async () => statuses.get(input.instanceId)! }) };
+    }));
+    await engines.load(instanceConfigs({ instances: bases }, accounts.snapshot));
+    const starts = vi.spyOn(engines.logins, "start").mockImplementation(async () => ({}));
+    wink = new AccountLifecycle(accounts, engines, { reload: async () => {}, referenced: async () => false, invalidate: () => {} });
+    const routes = createAccountRoutes(wink, engines);
+    let lose = reply === "is lost";
+    const server = async (method: string, url: string, client = "", body = "{}") => {
+      const path = new URL(url, "http://127.0.0.1").pathname;
+      if (path === "/api/bots") return { status: 200, body: { bots: [] } };
+      if (path === "/api/instances") {
+        if (url.includes("refresh=1")) await engines.describe({ refresh: true });
+        const checked = await engines.describeCached();
+        return { status: 200, body: { instances: rows().map((row) => ({ ...row, snapshot: checked.find((item) => item.instanceId === row.instanceId)!.snapshot })) } };
+      }
+      const req = Object.assign(Readable.from([body]), { headers: { "content-type": "application/json" } }) as unknown as IncomingMessage;
+      let status = 404;
+      let output = "";
+      const res = { writeHead: (code: number) => { status = code; }, end: (text: string) => { output = text; } } as unknown as ServerResponse;
+      await routes(req, res, method, path, `pc:${client}`);
+      // The first hand-off lands, but its reply never comes back.
+      if (lose && method === "POST") {
+        lose = false;
+        throw new TypeError("reply lost");
+      }
+      return { status, body: output ? JSON.parse(output) : {} };
+    };
+    const pasted: string[] = [];
+    const handlers = new Map<string, InstallHandler>();
+    registerEngineInstall({ handle: (channel, fn) => { handlers.set(channel, fn); } }, {
+      trusted: () => true, server: () => ({ port: 1 }), copy: (text) => { pasted.push(text); }, blank: async () => false,
+      fetch: async (url, init) => {
+        const answer = await server(init.method ?? "GET", url, (init.headers as Record<string, string>)["x-wink-client"]);
+        return { ok: answer.status === 200, json: async () => answer.body };
+      },
+      open: (spec) => openInstallTerminal(spec, "win32", (_file, args) => {
+        windows.push(args.at(-1)!);
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      }),
+    });
+    Object.assign(window, { ogb: { platform: "win32",
+      openEngineInstall: (id: string, installOnly?: true, client?: string) => handlers.get("engine:install")!({}, id, installOnly, client),
+      openInstallTerminal: async (text: string) => { pasted.push(text); return true; } } });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const answer = await server(init?.method ?? "GET", url, (init?.headers as Record<string, string> | undefined)?.["x-wink-client"], init?.body ? String(init.body) : undefined);
+      return Response.json(answer.body, { status: answer.status });
+    }));
+    await render(createElement(Onboarding, { onDone: vi.fn() }));
+    await click(/^Connect an AI$/);
+    await installClaude();
+    await click(/^Back$/);
+    await click(/^(Connect an AI|Continue)$/);
+    statuses.set("claude", { state: "available", authenticated: false });
+    await settle(600_001);
+    expect({
+      wink: starts.mock.calls.filter(([, , args]) => args.includes("login")).length,
+      window: [...windows.map(decode), ...pasted].join("\n").split(SIGN_IN).length - 1,
+    }).toEqual({ wink: 1, window: 0 });
   });
 });
