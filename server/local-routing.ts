@@ -22,13 +22,15 @@ export function shouldMountWindowsHost({
   hostPlatform = process.platform,
   providerSupportsLocal,
   guest,
+  desktopApp,
 }: {
   requested: "cloud" | "vm" | "local" | "off" | undefined;
   hostPlatform?: NodeJS.Platform;
   providerSupportsLocal: boolean;
   guest: boolean;
+  desktopApp: boolean;
 }): boolean {
-  return !guest && providerSupportsLocal && hostPlatform === "win32" && (requested === undefined || requested === "local");
+  return !guest && desktopApp && providerSupportsLocal && hostPlatform === "win32" && (requested === undefined || requested === "local");
 }
 
 /** Packaged Electron sets `OMB_PACKAGED=1` on the forked harness. */

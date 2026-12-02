@@ -377,7 +377,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const readOnlyRoomTurn = load("readOnlyRoomTurn", { store, readOnlyTurnThreads, readOnlyAskTurn, teammateAskTurn });
     const guestRoomTurn = load("guestRoomTurn", { store, readOnlyRoomTurn, joinedGuestThreads, teammateAskTurn });
     expect({ readOnly: readOnlyRoomTurn(wink, group.threadId), guest: guestRoomTurn(wink, group.threadId) }).toEqual({ readOnly: false, guest: true });
-    expect(shouldMountWindowsHost({ requested: undefined, hostPlatform: "win32", providerSupportsLocal: true, guest: guestRoomTurn(wink, group.threadId) })).toBe(false);
+    expect(shouldMountWindowsHost({ requested: undefined, hostPlatform: "win32", providerSupportsLocal: true, guest: guestRoomTurn(wink, group.threadId), desktopApp: true })).toBe(false);
 
     const connect = vi.fn();
     const computer = createComputerBroker({

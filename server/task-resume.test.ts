@@ -235,7 +235,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     registry: { get: () => undefined },
     bumpTurnEpoch: () => ++epoch,
     markThreadInterrupted: interrupts.mark,
-    flushInterruptedTask: noop, closeOpenApprovals: noop, cancelUsageWait: noop,
+    flushInterruptedTask: noop, closeOpenApprovals: noop, cancelUsageWait: noop, stopComputer: async () => {},
     releaseInterruptedBot: () => { bot.busy = false; },
     json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
   };

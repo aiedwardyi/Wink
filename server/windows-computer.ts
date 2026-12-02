@@ -7,6 +7,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 
 import type { createAppGate } from "./computer-apps.ts";
+import { scrubbedEnv } from "./config.ts";
 import { createGuard, refusal, type CuaDriver, type ToolResult } from "./cua-guard.ts";
 export { COMPUTER_CALL_ROUTE } from "./cua-guard.ts";
 import { CUA_TOOLS_VERSION } from "./cua-tools.ts";
@@ -36,6 +37,7 @@ export function createWindowsHost(port: { postMessage(message: CuaHostMessage): 
     });
   }
   return {
+    attached: port !== undefined,
     handleMessage(message: unknown): boolean {
       const reply = message as { type?: unknown; id?: unknown; connection?: CuaState } | null;
       if (reply?.type !== "wink:cua-state" || typeof reply.id !== "string") return false;
@@ -60,7 +62,7 @@ export type WindowsHost = Pick<ReturnType<typeof createWindowsHost>, "ensure" | 
 export type DriverConnection = CuaDriver & { closed: () => boolean; close: () => void };
 
 /** One MCP client to the daemon; close kills it, so calls still waiting on it end. */
-export function connectDriver(mcp: CuaMcp, start: (mcp: CuaMcp) => ChildProcessWithoutNullStreams = (next) => spawn(next.command, next.args, { env: { ...process.env, ...next.env }, windowsHide: true })): DriverConnection {
+export function connectDriver(mcp: CuaMcp, start: (mcp: CuaMcp) => ChildProcessWithoutNullStreams = (next) => spawn(next.command, next.args, { env: scrubbedEnv({ ...process.env, ...next.env }), windowsHide: true })): DriverConnection {
   const child = start(mcp);
   const waits = new Map<number, (message: { result?: ToolResult; error?: { message: string } }) => void>();
   let next = 1;

@@ -5530,7 +5530,7 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
     const cua = readCuaConnection();
     if (cua) integrations.localComputer = cua;
   }
-  if (bot.computer === undefined && shouldMountWindowsHost({ requested: undefined, hostPlatform: process.platform, providerSupportsLocal: instance.adapter.capabilities.localComputerMcp === true, guest: false })) {
+  if (bot.computer === undefined && shouldMountWindowsHost({ requested: undefined, hostPlatform: process.platform, providerSupportsLocal: instance.adapter.capabilities.localComputerMcp === true, guest: false, desktopApp: windowsHost.attached })) {
     integrations.localComputer = windowsComputer(bot.id, bot.threadId);
   }
   const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, false, false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;
@@ -6340,7 +6340,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           );
           computerKind = "vm";
         }
-      } else if (wants === "local" && shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn })) {
+      } else if (wants === "local" && shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn, desktopApp: windowsHost.attached })) {
         integrations.localComputer = windowsComputer(bot.id, threadId);
         windowsHostTurn = true;
         computerKind = "local";
@@ -6453,7 +6453,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       if (
         !integrations.computer &&
         !integrations.localComputer &&
-        shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn })
+        shouldMountWindowsHost({ requested: wants, hostPlatform: process.platform, providerSupportsLocal: mountsLocalComputer, guest: guestTurn, desktopApp: windowsHost.attached })
       ) {
         integrations.localComputer = windowsComputer(bot.id, threadId);
         windowsHostTurn = true;

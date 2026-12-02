@@ -152,6 +152,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     resumeSecretCard,
     cancelUsageWait,
     quick,
+    stopComputer,
   } = deps;
   const threadReleased = async (bot: BotRecord) => {
     const deadline = Date.now() + STOP_RELEASE_MS;
@@ -656,7 +657,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         store.patchBot(bot.id, { paneWakePaused: true });
         // a turn still preparing has no session to interrupt yet
         bumpTurnEpoch(bot.id);
-        await deps.stopComputer?.(bot.id, runThread(routineRun) ?? bot.threadId);
+        await stopComputer?.(bot.id, runThread(routineRun) ?? bot.threadId);
         await routines!.cancelRun(routineRun.id);
         if (inFlight) releaseInterruptedBot(bot.id, runThread(routineRun) ?? bot.threadId);
         if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
@@ -692,7 +693,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         flushInterruptedTask(stoppedThreadId, bot.id, "stop");
       }
       // before the engine is interrupted: a turn that completes while it stops cannot skip this
-      for (const threadId of new Set([busyGroup?.threadId, bot.threadId, stoppedThreadId])) if (threadId) await deps.stopComputer?.(bot.id, threadId);
+      for (const threadId of new Set([busyGroup?.threadId, bot.threadId, stoppedThreadId])) if (threadId) await stopComputer?.(bot.id, threadId);
       if (busyGroup) {
         await instance?.adapter.interruptTurn(busyGroup.threadId).catch(() => {});
         closeOpenApprovals(busyGroup.threadId);

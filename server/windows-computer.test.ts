@@ -105,16 +105,17 @@ describe("Windows host control wiring", () => {
     expect(Object.keys(mount.env).sort()).toEqual(["ELECTRON_RUN_AS_NODE", "OMB_CUA_TOKEN", "OMB_CUA_URL"]);
     expect(computer.mount("b", "th", "x").env.OMB_CUA_TOKEN).toBe(mount.env.OMB_CUA_TOKEN);
     expect(computer.mount("b2", "th", "x").env.OMB_CUA_TOKEN).not.toBe(mount.env.OMB_CUA_TOKEN);
-    expect(shouldMountWindowsHost({ requested: undefined, hostPlatform: "win32", providerSupportsLocal: true, guest: false })).toBe(true);
-    expect(shouldMountWindowsHost({ requested: "local", hostPlatform: "win32", providerSupportsLocal: true, guest: false })).toBe(true);
+    expect(shouldMountWindowsHost({ requested: undefined, hostPlatform: "win32", providerSupportsLocal: true, guest: false, desktopApp: true })).toBe(true);
+    expect(shouldMountWindowsHost({ requested: "local", hostPlatform: "win32", providerSupportsLocal: true, guest: false, desktopApp: true })).toBe(true);
     for (const requested of [undefined, "local"] as const) {
-      expect(shouldMountWindowsHost({ requested, hostPlatform: "win32", providerSupportsLocal: true, guest: true })).toBe(false);
+      expect(shouldMountWindowsHost({ requested, hostPlatform: "win32", providerSupportsLocal: true, guest: true, desktopApp: true })).toBe(false);
     }
     for (const requested of ["off", "vm", "cloud"] as const) {
-      expect(shouldMountWindowsHost({ requested, hostPlatform: "win32", providerSupportsLocal: true, guest: false })).toBe(false);
+      expect(shouldMountWindowsHost({ requested, hostPlatform: "win32", providerSupportsLocal: true, guest: false, desktopApp: true })).toBe(false);
     }
-    expect(shouldMountWindowsHost({ requested: undefined, hostPlatform: "win32", providerSupportsLocal: false, guest: false })).toBe(false);
-    expect(shouldMountWindowsHost({ requested: "local", hostPlatform: "darwin", providerSupportsLocal: true, guest: false })).toBe(false);
+    expect(shouldMountWindowsHost({ requested: undefined, hostPlatform: "win32", providerSupportsLocal: false, guest: false, desktopApp: true })).toBe(false);
+    expect(shouldMountWindowsHost({ requested: "local", hostPlatform: "darwin", providerSupportsLocal: true, guest: false, desktopApp: true })).toBe(false);
+    expect(shouldMountWindowsHost({ requested: "local", hostPlatform: "win32", providerSupportsLocal: true, guest: false, desktopApp: false })).toBe(false);
   });
 
   it("refuses a call with no active turn, the boot token, or another bot's identity", async () => {

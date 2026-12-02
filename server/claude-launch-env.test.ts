@@ -55,6 +55,8 @@ const SITES = {
   "server/tailscale-setup.ts": { launches: 1 },
   "server/usage-refresh.ts": { launches: 5 },
   "server/vps-computer.ts": { launches: 2 },
+  "server/windows-computer.ts": { launches: 1 },
+  "server/windows-process.ts": { launches: 1 },
   "server/wsl-gate.ts": { launches: 2 },
 } satisfies Record<string, { launches: number; claude?: string }>;
 const sites = new Map<string, { launches: number; claude?: string }>(Object.entries(SITES));
