@@ -442,7 +442,7 @@ describe("Windows process paths", () => {
     try {
       expect((await paths.path(process.pid))?.toLowerCase()).toBe(process.execPath.toLowerCase());
       expect(await paths.path(2 ** 30)).toBeNull();
-      const [pid, handle] = execFileSync("powershell.exe", ["-NoProfile", "-Command", "$p = Get-Process | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1; \"$($p.Id) $($p.MainWindowHandle)\""], { encoding: "utf8" }).trim().split(" ").map(Number);
+      const [pid, handle] = execFileSync("powershell.exe", ["-NoProfile", "-Command", "$p = Get-Process | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1; \"$($p.Id) $($p.MainWindowHandle)\""], { encoding: "utf8", windowsHide: true }).trim().split(" ").map(Number);
       expect(await paths.windowOwner(handle!)).toBe(pid);
       expect(await paths.windowOwner(0)).toBeNull();
       expect(await paths.windowOwner(2 ** 30 + 2)).toBeNull();
