@@ -1781,8 +1781,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               };
               void holdReload(fetchResponse(`/api/bots/${action.botId}/messages`, { method: "POST", body })
                 .then(async (res) => {
-                  if (!(await stillOpen(res, bot?.threadId))) return;
-                  if (!res.ok) throw new Error((await responseBody(res))?.error ?? `${res.status} ${res.statusText}`);
+                  const receipt = await responseBody(res);
+                  // only a 409 with the question's row means it settled elsewhere; other refusals lost the answer
+                  if (res.status === 409 && receipt?.message) return bot && rawDispatch({ type: "messagePatched", threadId: bot.threadId, message: receipt.message });
+                  if (!res.ok) throw new Error(receipt?.error ?? `${res.status} ${res.statusText}`);
+                  if (receipt?.cancelled) reopen();
                 })
                 .catch((error) => {
                   reopen();

@@ -153,6 +153,19 @@ it("leaves a question open when its tapped answer never reaches the server", asy
   expect(store.state.bots[0]?.messages[0]?.card?.answered).toBeUndefined();
 });
 
+it.each([
+  { name: "a 409 that carries no question row", response: () => Response.json({ error: "the bot switched tasks before it could receive the message" }, { status: 409 }), error: "Not sent. The chat moved to another task. Send your message again." },
+  { name: "a cancelled receipt", response: () => Response.json({ ok: true, cancelled: true, threadId: bot.threadId }, { status: 202 }), error: null },
+])("reopens a question when its tapped answer comes back as $name", async ({ response, error }) => {
+  const ask: Message = { id: "ask", at: 1, role: "bot", kind: "options", card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap", "No"], askUser: true, staysOpen: true } };
+  const post = vi.fn(async (_init?: RequestInit) => response());
+  await mount(() => Response.json({ messages: [], hasMore: false }), post, [{ ...bot, messages: [ask] }], []);
+  await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "Yes, swap" }));
+  await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(store.state.bots[0]?.messages[0]?.card?.answered).toBeUndefined());
+  expect(store.state.error).toBe(error);
+});
+
 it("keeps a room tap's action time while its card save waits", async () => {
   const ask = { id: "ask", at: 1, role: "bot", kind: "options", from: { botId: bot.id, name: "Bot", color: "green" }, card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap"], askUser: true } } as Message;
   let release!: (response: Response) => void;
