@@ -79,9 +79,20 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const there = (entry: PaneEntry) => entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
   if (activeEntry && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
+  const parts = (entry: ShowItem) => entry.path.replace(/[\\/]+$/, "").split(/[\\/]/);
+  const files = shown.flatMap((entry) => typeof entry === "string" ? [] : [parts(entry)]);
+  // Two files with one name get the fewest parent folders that tell them apart.
+  const fileLabel = (entry: ShowItem) => {
+    const mine = parts(entry);
+    const same = files.filter((other) => other !== mine && other.at(-1) === mine.at(-1) && other.join("/") !== mine.join("/"));
+    if (!same.length) return showName(entry.path.replace(/[\\/]+$/, ""));
+    let depth = 2;
+    while (depth < mine.length && same.some((other) => other.slice(-depth).join("/") === mine.slice(-depth).join("/"))) depth++;
+    return mine.slice(-depth).join("/");
+  };
   const views: TabView[] = shown.map((entry) => typeof entry === "string"
     ? { key: entry, entry, name: t(TOOL_LABEL[entry]), icon: TOOL_ICON[entry] }
-    : { key: tabKey(entry), entry, name: showName(entry.path.replace(/[\\/]+$/, "")), icon: FILE_ICON[entry.kind] });
+    : { key: tabKey(entry), entry, name: fileLabel(entry), icon: FILE_ICON[entry.kind] });
   // A tool this chat kind never has is left out; one it can have but has nothing for yet is dim, so the list keeps one shape.
   const rows: ToolRow[] = PANE_TOOLS.flatMap((tool): ToolRow[] =>
     tool === "workers" ? (source && !source.roomId ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])

@@ -12,7 +12,7 @@ let root: Root;
 let host: HTMLDivElement;
 // The server knows a helper only while a stream that has sent a snapshot is open.
 let streamed = false;
-class Live { onmessage?: (event: MessageEvent<string>) => void; close() { streamed = false; } }
+class Live { onmessage?: (event: MessageEvent<string>) => void; onerror?: () => void; close() { streamed = false; } }
 let stream = new Live();
 const workers: MapWorker[] = [
   { id: "a", nick: "ALPHA", git: true, editedAt: 2, path: "src/a.ts", files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "b.ts", added: 1, removed: 0 }] },
@@ -64,7 +64,7 @@ it("says in one plain line when there are no helpers, no changes or no git", asy
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   expect(host.textContent).toBe("Loading changes");
   await emit([]);
-  expect(host.textContent).toBe("No helpers yet");
+  expect(host.textContent).toBe("No helpers yet" + "Files show here once a helper starts or the bot edits a file");
   await emit([{ ...workers[0], files: [] }]);
   expect(host.querySelector(".code-stream")?.textContent).toBe("No changes yet");
   await emit([{ ...workers[0], git: false, files: [] }]);
@@ -73,7 +73,7 @@ it("says in one plain line when there are no helpers, no changes or no git", asy
   root = createRoot(host);
   await act(async () => { applyLocale("ko"); root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })); });
   await emit([]);
-  expect(host.textContent).toBe("아직 작업자가 없어요");
+  expect(host.textContent).toBe("아직 작업자가 없어요" + "작업자가 시작되거나 봇이 파일을 고치면 여기에 보여요");
   await emit([{ ...workers[0], files: [] }]);
   expect(host.querySelector(".code-stream")?.textContent).toBe("아직 바뀐 내용이 없어요");
   await emit([{ ...workers[0], git: false, files: [] }]);
@@ -132,6 +132,126 @@ it("keeps the All files tree when Code comes back, reading it again only once th
   expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
   expect(host.querySelector(".code-tree")?.textContent).not.toContain("Could not load changes");
   expect(asked().filter(url => url.includes("/repo?"))).toHaveLength(reads + 1);
+});
+
+it("opens a file from a picked commit at that commit", async () => {
+  await show();
+  await click(named(".code-commit", "Add the code view" + "abc1234 · 2m ago"));
+  await click(host.querySelector<HTMLElement>('.code-stream-file[data-path="src/a.ts"] [aria-label="Open the whole file"]'));
+  expect(paneTabs("t1")).toContainEqual(expect.objectContaining({ path: "src/a.ts", src: "/api/bots/bot/map/raw?worker=a&path=src%2Fa.ts&sha=abc1234def" }));
+});
+
+it("says how many new files Changed left out, with a way to All files", async () => {
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...workers[0], more: 3 }]);
+  const more = host.querySelector(".code-rail-files .code-empty");
+  expect(more?.textContent).toBe("3 more files All files");
+  await click(named(".code-rail-files .code-empty button", "All files"));
+  expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
+});
+
+it("adds and drops files in an open All files tree as the helper's changes land", async () => {
+  await show();
+  await click(named('[role="radio"]', "All files"));
+  await emit([{ ...workers[0], files: [...workers[0].files, { path: "src/fresh.ts", added: 1, removed: 0 }, { path: "README.md", added: 0, removed: 3, deleted: true }] }, workers[1]]);
+  await type("fresh");
+  expect(rows()).toEqual(["src", "fresh.ts"]);
+  await type("readme");
+  expect(rows()).toEqual([]);
+});
+
+it("keeps the last diff up under a failed label with Retry once the stream drops", async () => {
+  await show();
+  await act(async () => { stream.onerror?.(); });
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+  expect(host.querySelector(".code-pane [role=status]")?.textContent).toBe("Could not load changes Retry");
+  const before = vi.mocked(EventSource).mock.calls.length;
+  await click(named(".code-pane [role=status] button", "Retry"));
+  expect(vi.mocked(EventSource).mock.calls.length).toBe(before + 1);
+  await emit();
+  expect(host.querySelector(".code-pane [role=status]")).toBeNull();
+});
+
+it("says a failed worker list failed, not that there are no helpers", async () => {
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  streamed = true;
+  await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: [], error: true }) })); });
+  expect(host.textContent).toBe("Could not load changes Retry");
+});
+
+it("shows why Changed is empty in the phone's file list", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...workers[0], git: false, files: [] }]);
+  expect(host.querySelector(".code-stream")).toBeNull();
+  expect(host.querySelector(".code-rail")?.textContent).toContain("Not a git folder");
+  await emit([{ ...workers[0], files: [] }]);
+  expect(host.querySelector(".code-rail")?.textContent).toContain("No changes yet");
+});
+
+it("says the All files list stops short in a large folder", async () => {
+  await show();
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths: ["a.txt"], partial: true }));
+  await click(named('[role="radio"]', "All files"));
+  await type("zzz");
+  expect(host.querySelector(".code-tree")?.textContent).toBe("No files match" + "Only the first 5,000 files are listed");
+});
+
+it("folds and unfolds a folder while filtering", async () => {
+  await show();
+  await click(named('[role="radio"]', "All files"));
+  await type(".ts");
+  expect(rows()).toEqual(["server", "x.ts", "src", "lib", "c.ts", "a.ts", "b.ts"]);
+  await click(named(".code-tree-row", "src"));
+  expect(rows()).toEqual(["server", "x.ts", "src", "b.ts"]);
+  expect(named(".code-tree-row", "src")?.getAttribute("aria-expanded")).toBe("false");
+  await click(named(".code-tree-row", "src"));
+  expect(rows()).toEqual(["server", "x.ts", "src", "lib", "c.ts", "a.ts", "b.ts"]);
+});
+
+it("mounts only the rows in view when a filter matches a huge tree", async () => {
+  await show();
+  const paths = Array.from({ length: 20_000 }, (_, i) => `src/m${i % 50}/f${i}.ts`);
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths }));
+  await click(named('[role="radio"]', "All files"));
+  await type("src/");
+  expect(host.querySelectorAll(".code-tree-row").length).toBeLessThan(200);
+  const tree = host.querySelector<HTMLElement>(".code-tree")!;
+  await act(async () => { tree.scrollTop = 26 * 10_000; tree.dispatchEvent(new Event("scroll")); });
+  expect(host.querySelectorAll(".code-tree-row").length).toBeLessThan(200);
+  expect(rows()).not.toContain("src");
+});
+
+it("shows the matches at once when a filter narrows a tree scrolled deep", async () => {
+  await show();
+  const paths = Array.from({ length: 20_000 }, (_, i) => `src/m${i % 50}/f${i}.ts`);
+  vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths }));
+  await click(named('[role="radio"]', "All files"));
+  await type("src/");
+  const tree = host.querySelector<HTMLElement>(".code-tree")!;
+  await act(async () => { tree.scrollTop = 26 * 10_000; tree.dispatchEvent(new Event("scroll")); });
+  await type("f19999.ts");
+  expect(rows()).toEqual(["src", "m49", "f19999.ts"]);
+});
+
+it("says a long diff was cut off and reads the next lines on Show more", async () => {
+  const long = { lines: Array.from({ length: 500 }, (_, i) => ({ kind: "add", text: `row ${i}`, line: i + 1 })), capped: true };
+  vi.mocked(fetch).mockImplementation(async (url: string | URL | Request) => String(url).includes("/file?") ? Response.json(String(url).includes("lines=1000") ? { ...long, lines: [...long.lines, { kind: "add", text: "row 500", line: 501 }], capped: false } : long) : Response.json(null));
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  await emit([{ ...workers[0], files: [{ path: "long.ts", added: 600, removed: 0 }] }]);
+  const gap = () => host.querySelector(".code-diff > .map-gap:last-child");
+  expect(gap()?.textContent).toBe("Diff cut off here" + "Show more");
+  await click(named(".code-diff button", "Show more"));
+  expect(asked()).toContain("/api/bots/bot/map/file?worker=a&path=long.ts&lines=1000");
+  expect(host.querySelector(".code-diff")?.textContent).toContain("row 500");
+  expect(host.querySelector(".code-diff")?.textContent).not.toContain("Diff cut off here");
+});
+
+it("says when Code fills in and names the project folder while there are no helpers", async () => {
+  await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
+  streamed = true;
+  await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: [], folder: "D:\\work\\app" }) })); });
+  expect(host.querySelector(".code-empty")?.textContent).toBe("No helpers yet" + "Files show here once a helper starts or the bot edits a file" + "Folder: D:\\work\\app");
 });
 
 it("labels a deleted file, with nothing to open", async () => {

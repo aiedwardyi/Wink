@@ -262,6 +262,14 @@ it("hosts the checker with its Maximize and pane toggle in the header", async ()
   expect(host.querySelector(".verify-watch-frame")!.hasAttribute("data-maximized")).toBe(true);
 });
 
+it("names two same-named file tabs by their folders and titles each with its full path", async () => {
+  await act(async () => { showItem(item("C:\\w\\src\\config.json", "text")); showItem(item("C:\\w\\tests\\config.json", "text")); showItem(item("C:\\w\\notes.md", "text")); });
+  await render({ item: item("C:\\w\\notes.md", "text"), hidden: false });
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  expect(tabs.map((tab) => tab.textContent)).toEqual(["src/config.json", "tests/config.json", "notes.md"]);
+  expect(tabs.map((tab) => tab.title)).toEqual(["C:\\w\\src\\config.json", "C:\\w\\tests\\config.json", "C:\\w\\notes.md"]);
+});
+
 it("docks files wide and closes from the header", async () => {
   await act(async () => showItem(item("C:\\w\\a.png", "image")));
   await render({ item: item("C:\\w\\a.png", "image"), hidden: false });
@@ -855,8 +863,8 @@ it("opens at the newest pick at the bottom, and keeps it there as picks land unl
 
   const search = host.querySelector<HTMLInputElement>(".timeline-search input")!;
   await type(search, "forum");
-  // one result is shorter than the pane, so it rests at the top padding
-  expect(y()).toBe(44);
+  // the one result opens the replaced pick its words came from, so both rest at the bottom
+  expect(y()).toBeCloseTo(bottom(2));
   await type(search, "");
   expect(y()).toBeCloseTo(bottom(5));
 

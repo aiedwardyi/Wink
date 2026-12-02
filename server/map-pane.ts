@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
-import { latestMapFile, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
+import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
 import type { Store } from "./store.ts";
 import { DATA_DIR } from "./config.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
@@ -55,6 +55,7 @@ export interface MapPaneDeps {
   gh?: MapGh;
   /** Where the last Git rows per checkout are kept across restarts. */
   flows?: string;
+  folder?(botId: string): string | null | undefined;
 }
 
 // The bot's own row lasts while a file it wrote is still unshipped there: uncommitted, unpushed or on an unmerged branch.
@@ -86,7 +87,8 @@ export function createMapPane(deps: MapPaneDeps) {
     const send = (error = false) => {
       if (closed) return;
       resend = error;
-      const snapshot: MapSnapshot = { workers: [...panes.values()].filter(shown).map(value => value.worker) };
+      const folder = deps.folder?.(botId);
+      const snapshot: MapSnapshot = { workers: [...panes.values()].filter(shown).map(value => value.worker), ...folder && { folder } };
       if (error) snapshot.error = true;
       else {
         known.set(botId, panes);
@@ -233,8 +235,20 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "raw") {
       // A file tab reads after Code's stream has closed, so it looks past the open readers.
       const owner = known.get(botId)?.get(sessionId);
+      const sha = url.searchParams.get("sha");
       try {
         if (!owner) throw new Error("no worker");
+        if (sha !== null) {
+          const inside = relative(owner.root, resolve(owner.root, path));
+          if (!owner.base || !/^[0-9a-f]{7,40}$/i.test(sha) || !path || inside.startsWith("..") || isAbsolute(inside)) throw new Error("not served");
+          const blob = await mapCommitBlob(owner.root, sha, inside.replaceAll("\\", "/"));
+          const media = mediaType(path);
+          res.writeHead(200, {
+            "content-type": media === "application/pdf" || media?.startsWith("image/") ? media : "text/plain; charset=utf-8",
+            "content-length": blob.length, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
+          });
+          return void res.end(blob);
+        }
         const root = await realpath(owner.root);
         const real = await realpath(resolve(root, path));
         const inside = relative(root, real);
@@ -255,11 +269,11 @@ export function createMapPane(deps: MapPaneDeps) {
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });
       const { root } = record;
-      const read = (record.base ? mapRepoFiles(root) : root ? mapWalkFiles(root) : Promise.resolve([])).then(paths => { if (record.base) lists.set(root, paths); return paths; });
+      const read = record.base ? mapRepoFiles(root).then(paths => { lists.set(root, paths); return { paths }; }) : root ? mapWalkFiles(root) : Promise.resolve({ paths: [] });
       // A Git list drifts mostly by the worker's own edits, which Map adds from the snapshot: the last list paints at once, this read serves the next open.
       const last = lists.get(root);
       if (last) { read.catch(() => lists.delete(root)); return json(res, 200, { name: basename(root), paths: last }); }
-      try { return json(res, 200, { name: basename(root), paths: await read }); }
+      try { return json(res, 200, { name: basename(root), ...await read }); }
       catch { return json(res, 503, { error: "Could not list the files" }); }
     }
     if (route === "flow") {
@@ -269,18 +283,19 @@ export function createMapPane(deps: MapPaneDeps) {
       catch { return json(res, 503, { error: "Could not read git" }); }
     }
     const sha = url.searchParams.get("sha");
+    const lines = Number(url.searchParams.get("lines")) || undefined;
     if (route === "commit" || sha !== null) {
       if (!record?.base || !/^[0-9a-f]{7,40}$/i.test(sha ?? "")) return json(res, 404, { error: "No such commit" });
       const inside = relative(record.root, resolve(record.root, path));
       if (route !== "commit" && (!path || inside.startsWith("..") || isAbsolute(inside))) return json(res, 403, { error: "File is outside the working folder" });
-      try { return json(res, 200, route === "commit" ? { files: await mapCommitFiles(record.root, sha!) } : await mapCommitDiff(record.root, sha!, path)); }
+      try { return json(res, 200, route === "commit" ? { files: await mapCommitFiles(record.root, sha!) } : await mapCommitDiff(record.root, sha!, path, lines)); }
       catch { return json(res, 503, { error: "Could not read git" }); }
     }
     const file = record?.worker.files.find(file => file.path === path);
     if (!record?.base || !file) return json(res, 404, { error: "No such changed file" });
     const inside = relative(record.root, resolve(record.root, path));
     if (inside.startsWith("..") || isAbsolute(inside)) return json(res, 403, { error: "File is outside the working folder" });
-    try { return json(res, 200, await mapFileDiff(record.root, record.fork ?? record.base, file, url.searchParams.get("whole") === "1")); }
+    try { return json(res, 200, await mapFileDiff(record.root, record.fork ?? record.base, file, url.searchParams.get("whole") === "1", lines)); }
     catch { return json(res, 503, { error: "Could not read the diff" }); }
   }
 
@@ -298,15 +313,20 @@ const botWrites = async (store: Pick<Store, "adopt" | "loaded" | "messagesFor">,
 };
 
 export function createWorkerMap(store: Store, access: () => TerminalBridgeAccess | null) {
+  // The engine runs in the task's pinned folder: a new bot folder applies from its next task.
+  const folder = (botId: string) => {
+    const bot = store.bot(botId);
+    const task = bot && store.taskByThread(bot.id, bot.threadId);
+    return task && task.cwd !== undefined ? task.cwd : bot?.cwd ?? bot?.lastProjectCwd;
+  };
   return createMapPane({
     flows: join(DATA_DIR, "map-flows.json"),
+    folder,
     panes: async botId => {
       const bot = store.bot(botId);
-      const task = bot && store.taskByThread(bot.id, bot.threadId);
       const bridge = access();
       const [self, snapshot] = await Promise.all([
-        // The engine runs in the task's pinned folder: a new bot folder applies from its next task.
-        bot ? botWrites(store, bot.threadId).then(rows => mapBotSelf(rows, bot.name, task && task.cwd !== undefined ? task.cwd : bot.cwd ?? bot.lastProjectCwd)) : [],
+        bot ? botWrites(store, bot.threadId).then(rows => mapBotSelf(rows, bot.name, folder(botId))) : [],
         bridge && terminalSnapshotResponse(bridge, botId, null, undefined, { panesOnly: true }),
       ]);
       if (!snapshot || snapshot.status === 404) return self;
