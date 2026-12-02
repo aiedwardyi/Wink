@@ -31,11 +31,15 @@ async function noFilters(cwd: string): Promise<string[]> {
 }
 
 function git(cwd: string, args: string[], limit: number): Promise<string> {
+  return gitBytes(cwd, args, limit).then((stdout) => stdout.toString("utf8"));
+}
+
+function gitBytes(cwd: string, args: string[], limit: number): Promise<Buffer> {
   return new Promise((done, fail) => {
     execFile("git", ["--literal-pathspecs", "-C", cwd, ...args], {
-      windowsHide: true, timeout: 5_000, maxBuffer: limit,
+      windowsHide: true, timeout: 5_000, maxBuffer: limit, encoding: "buffer",
       env: scrubbedEnv({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat" }),
-    }, (error, stdout) => error ? fail(Object.assign(error, { stdout })) : done(stdout));
+    }, (error, stdout) => error ? fail(Object.assign(error, { stdout: stdout.toString("utf8") })) : done(stdout));
   });
 }
 
@@ -264,12 +268,7 @@ export async function mapCommitFiles(cwd: string, sha: string): Promise<MapFile[
 }
 
 export async function mapCommitBlob(cwd: string, sha: string, path: string): Promise<Buffer> {
-  return new Promise((done, fail) => {
-    execFile("git", ["-C", cwd, ...NO_COMMANDS, "cat-file", "blob", `${sha}:${path}`], {
-      windowsHide: true, timeout: 5_000, maxBuffer: LIST_LIMIT, encoding: "buffer",
-      env: scrubbedEnv({ ...process.env, GIT_OPTIONAL_LOCKS: "0" }),
-    }, (error, stdout) => error ? fail(error) : done(stdout));
-  });
+  return gitBytes(cwd, [...NO_COMMANDS, "cat-file", "blob", `${sha}:${path}`], LIST_LIMIT);
 }
 
 const lineLimit = (lines = MAP_LINE_LIMIT) => Math.min(WHOLE_LIMIT, Math.max(MAP_LINE_LIMIT, lines));
