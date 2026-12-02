@@ -3603,6 +3603,8 @@ const accountRuntime = createAccountRuntime({
   invalidateWaits: (id) => limitWaits.store.all().filter((row) => row.selection.instanceId === id).forEach((row) => limitWaits.cancel(row.botId, row.id)),
   botActive: (id) => botHasActiveTurn(id) || hasQueuedSends(id), terminal: () => terminalBridgeAccess, configBusy: () => providerConfigBusy,
   onMainChanged: (change) => { accountNotices.mainChanged(change); usageBoard.recordMain(change); },
+  // The refreshed engine list's own check, which re-reads PATH for a CLI installed since.
+  recheck: async () => { await startupTiming.waitFor("accounts").catch(() => {}); resetPathCache(); return describeInstances("refresh"); },
 });
 const accountRoutes = createAccountRoutes(accountRuntime, registry, {
   names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }, usageOrder: () => cfg.usageOrder?.orders,
@@ -9887,12 +9889,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }));
     }
 
-    const engineInstall = /^\/api\/instances\/([^/]+)\/install$/.exec(path);
-    if (method === "GET" && engineInstall) {
-      if (!isInstanceId(engineInstall[1])) return json(res, 400, { error: "Invalid instance id" });
-      const install = registry.install(engineInstall[1]);
-      return install ? json(res, 200, install) : json(res, 404, { error: "Unknown engine install" });
-    }
     if (method === "GET" && path === "/api/usage/board") {
       const board = await usageBoard.handle(url);
       return json(res, board.status, board.body);

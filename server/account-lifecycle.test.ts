@@ -1083,13 +1083,13 @@ describe("account lifecycle", () => {
 });
 
 async function request(f: Pick<Awaited<ReturnType<typeof fixture>>, "controller" | "registry">, method: string, path: string, value: unknown = {}, contentType = "application/json",
-  deps?: Parameters<NonNullable<typeof routes>["createAccountRoutes"]>[2]) {
+  deps?: Parameters<NonNullable<typeof routes>["createAccountRoutes"]>[2], owner = "pc:") {
   expect(routes, "account routes exist").not.toBeNull();
   const req = Object.assign(Readable.from([JSON.stringify(value)]), { headers: { "content-type": contentType } }) as unknown as IncomingMessage;
   let status = 0;
   let output = "";
   const res = { writeHead: (code: number) => { status = code; }, end: (body: string) => { output = body; } } as unknown as ServerResponse;
-  const handled = await routes!.createAccountRoutes(f.controller, f.registry, deps)(req, res, method, path, "pc:");
+  const handled = await routes!.createAccountRoutes(f.controller, f.registry, deps)(req, res, method, path, owner);
   return { handled, status, body: output ? JSON.parse(output) : undefined };
 }
 
@@ -1553,13 +1553,144 @@ describe("sign-in after an engine install", () => {
     expect(logins(f)).toHaveLength(0);
   });
 
-  it("takes the hand-off on the sign-in route without starting anything yet", async () => {
+  const missing = async () => {
     const f = await fixture();
+    Object.assign(f.drivers[0]!.install!, { command: { [process.platform]: "install-claude" }, signInCommand: "claude auth login" });
     f.statuses.set("claude", { state: "unavailable" });
     await f.registry.describe({ refresh: true });
-    expect(await request(f, "POST", "/api/accounts/claude/sign-in", { afterInstall: true })).toMatchObject({ status: 200, body: {} });
-    expect((await request(f, "POST", "/api/accounts/claude/sign-in", { afterInstall: false })).status).toBe(400);
-    expect((await request(f, "POST", "/api/accounts/acct_00000000-0000-0000-0000-000000000000/sign-in", { afterInstall: true })).status).toBe(404);
+    return f;
+  };
+  const installFor = (f: Awaited<ReturnType<typeof fixture>>, method = "POST", owner = "pc:tab") => request(f, method, "/api/instances/claude/install", {}, "application/json", undefined, owner);
+  const check = async (f: Awaited<ReturnType<typeof fixture>>) => {
+    await f.registry.describe({ refresh: true });
+    await f.controller.installSignIns();
+  };
+
+  it("takes the sign-in on the desktop's install request, so no window signs in too, even after a lost reply", async () => {
+    const f = await missing();
+    expect((await installFor(f, "GET")).body).toMatchObject({ command: "install-claude", signInCommand: "claude auth login" });
+    expect(await installFor(f)).toMatchObject({ status: 200, body: { command: "install-claude" } });
+    expect((await installFor(f, "GET")).body.signInCommand).toBeUndefined();
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
+    expect(logins(f)).toHaveLength(1);
+    expect(logins(f)[0]![5]).toMatchObject({ owner: "pc:tab" });
+    expect((await installFor(f, "PUT")).status).toBe(405);
+    expect((await request(f, "POST", "/api/instances/acct_00000000-0000-0000-0000-000000000000/install")).status).toBe(404);
+  });
+
+  it("leaves the sign-in to the install window when Wink can't sign the engine in", async () => {
+    const f = await missing();
+    delete (f.drivers[0]!.install as { login?: unknown }).login;
+    expect((await installFor(f)).body).toMatchObject({ command: "install-claude", signInCommand: "claude auth login" });
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
     expect(logins(f)).toHaveLength(0);
+  });
+
+  it("checks for the CLI itself every five seconds with no screen asking, then signs in once", async () => {
+    const f = await missing();
+    vi.useFakeTimers();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    const checks = vi.spyOn(f.registry, "describe");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(checks).toHaveBeenCalledOnce();
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(logins(f)).toHaveLength(1);
+    expect(logins(f)[0]![5]).toMatchObject({ owner: "pc:tab" });
+    await vi.advanceTimersByTimeAsync(600_001);
+    expect(checks).toHaveBeenCalledTimes(2);
+    expect(logins(f)).toHaveLength(1);
+  });
+
+  it("stops checking when the install window's wait ends", async () => {
+    const f = await missing();
+    vi.useFakeTimers();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    const checks = vi.spyOn(f.registry, "describe");
+    await vi.advanceTimersByTimeAsync(605_000);
+    const made = checks.mock.calls.length;
+    expect(made).toBeGreaterThanOrEqual(120);
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(checks).toHaveBeenCalledTimes(made);
+    expect(logins(f)).toHaveLength(0);
+  });
+
+  it("keeps the request through a refused start and signs in on the next check", async () => {
+    const f = await missing();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    f.busy(true);
+    await check(f);
+    expect(logins(f)).toHaveLength(0);
+    expect(error).toHaveBeenCalledWith("Sign-in after install did not start");
+    f.busy(false);
+    await check(f);
+    await check(f);
+    expect(logins(f)).toHaveLength(1);
+    f.state("failed");
+    expect((await f.registry.describeCached()).find((row) => row.instanceId === "claude")?.loginState).toBe("failed");
+  });
+
+  it("waits out an auth check that timed out instead of signing in", async () => {
+    const f = await missing();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    f.statuses.set("claude", { state: "available" });
+    await check(f);
+    expect(logins(f)).toHaveLength(0);
+    f.statuses.set("claude", { state: "available", authenticated: true, accountIdentity: "identity-claude" });
+    await check(f);
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
+    expect(logins(f)).toHaveLength(0);
+  });
+
+  it("signs in once a check after the unknown one reads signed out", async () => {
+    const f = await missing();
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    f.statuses.set("claude", { state: "available" });
+    await check(f);
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
+    expect(logins(f)).toHaveLength(1);
+  });
+
+  it("reads readiness from a fresh check, not the saved one", async () => {
+    const f = await missing();
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await f.registry.describe({ refresh: true });
+    f.statuses.set("claude", { state: "unavailable" });
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    await f.controller.installSignIns();
+    await check(f);
+    expect(logins(f)).toHaveLength(0);
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    await check(f);
+    expect(logins(f)).toHaveLength(1);
+  });
+
+  it("does not count a check begun before the request", async () => {
+    const f = await missing();
+    f.statuses.set("claude", { state: "available", authenticated: false });
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => { answer = resolve; });
+    const registry = f.registry as unknown as { probe: (entry: { instanceId: string }, ...rest: unknown[]) => Promise<unknown> };
+    const probe = registry.probe.bind(f.registry);
+    let delayed = false;
+    vi.spyOn(registry, "probe").mockImplementation(async (entry, ...rest) => {
+      if (entry.instanceId === "claude" && !delayed) { delayed = true; await slow; }
+      return probe(entry, ...rest);
+    });
+    const earlier = f.registry.describe({ refresh: true });
+    f.controller.signInAfterInstall("claude", "pc:tab");
+    answer();
+    await earlier;
+    await f.controller.installSignIns();
+    expect(logins(f)).toHaveLength(0);
+    await check(f);
+    expect(logins(f)).toHaveLength(1);
   });
 });

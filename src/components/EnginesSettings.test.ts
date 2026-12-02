@@ -167,7 +167,7 @@ it.each(["settings", "onboarding"])("starts %s install with only the instance id
     const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "untrusted renderer command" }, signInCommand: "official login" } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
-    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(openInstallTerminal).not.toHaveBeenCalled();
     expect(host.textContent).toContain("Terminal opened");
     expect(host.textContent).toContain("Follow the sign-in steps in Terminal or your browser, then return here.");
@@ -231,7 +231,7 @@ it("keeps onboarding install available when only the copy action fails", async (
     }))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.getAttribute("aria-label")?.toLowerCase() === "copy command")!.click());
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
-    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(host.textContent).toContain("Terminal opened");
   } finally {
     await act(async () => root.unmount());
@@ -253,7 +253,7 @@ it.each([["settings", false], ["onboarding", false], ["settings", true], ["onboa
     const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
-    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(openInstallTerminal).toHaveBeenCalledExactlyOnceWith("install-cli");
     expect(host.textContent).toContain("Paste the command in Terminal and press Enter.");
     if (real) expect(log).toHaveBeenCalledWith(expect.any(String), failure);

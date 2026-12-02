@@ -29,6 +29,7 @@ afterPack: ./scripts/after-pack.mjs
 files:
   - electron/**
   - shared/claude-launch-env.mjs
+  - shared/install-paste.mjs
   - shared/windows-path.mjs
   - shared/error-report.mjs
   - shared/map-empty-tree.mjs

@@ -7,6 +7,7 @@ import { BUILT_IN_DRIVERS } from "../server/drivers/builtIn.ts";
 import { createFixtureHome } from "../server/testing/test-home.ts";
 import { trustedTerminalSender } from "./terminal-host.mjs";
 import * as terminal from "./terminal-launch.mjs";
+import { pastedInstall } from "../shared/install-paste.mjs";
 
 const install = await import("./engine-install.mjs").catch(() => ({}));
 const descriptor = { driverKind: "codex", command: "npm install -g official", needsNode: true, signInCommand: "official login" };
@@ -24,7 +25,7 @@ function setup(trusted = true, opened = true) {
   const server = vi.fn(() => ({ port: 8799, token: "test-token" }));
   install.registerEngineInstall({ handle: (channel, fn) => { expect(channel).toBe("engine:install"); handler = fn; } }, {
     trusted: (caller) => trustedTerminalSender(caller, contents, "http://localhost:5199"),
-    server, fetch, copy, open, blank,
+    server, fetch, copy, open, blank, platform: "win32",
   });
   return { call: (id, ...rest) => handler(event, id, ...rest), server, fetch, copy, open, blank };
 }
@@ -141,12 +142,30 @@ describe("engine install IPC", () => {
     expect(d.open).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("copies the server command on launch failure (blank %s)", async (opened) => {
+  it.each([true, false])("copies the server command with its sign-in on launch failure (blank %s)", async (opened) => {
     const d = setup(true, false);
     d.blank.mockResolvedValue(opened);
     expect(await d.call("codex")).toBe(opened ? "opened" : "copied");
-    expect(d.copy).toHaveBeenCalledExactlyOnceWith(descriptor.command);
+    expect(d.copy).toHaveBeenCalledExactlyOnceWith(`${descriptor.command}; ${terminal.buildInstallScript(descriptor, "win32").split("\n").at(-2)}; ${descriptor.signInCommand}`);
     expect(d.blank).toHaveBeenCalledOnce();
+  });
+
+  it.each([[undefined, "0123456789abcdef0123456789abcdef"], [true, undefined]])("copies only the install when Wink signs in or nobody does (install-only %s)", async (installOnly, tab) => {
+    const d = setup(true, false);
+    if (tab) d.fetch.mockResolvedValue({ ok: true, json: async () => ({ ...descriptor, signInCommand: undefined }) });
+    expect(await d.call("codex", installOnly, tab)).toBe("opened");
+    expect(d.copy).toHaveBeenCalledExactlyOnceWith(descriptor.command);
+  });
+
+  it("hands the sign-in to Wink for the asking tab in the same request as the command", async () => {
+    const d = setup();
+    expect(await d.call("codex", undefined, "0123456789abcdef0123456789abcdef")).toBe("running");
+    expect(d.fetch).toHaveBeenCalledWith("http://127.0.0.1:8799/api/instances/codex/install", expect.objectContaining({ method: "POST", headers: { Authorization: "Bearer test-token", "x-wink-client": "0123456789abcdef0123456789abcdef" } }));
+    for (const [id, installOnly, tab] of [["claude", true, "0123456789abcdef0123456789abcdef"], ["grok", undefined, "not-a-client\r\nx: y"]]) {
+      await d.call(id, installOnly, tab);
+      expect(d.fetch).toHaveBeenLastCalledWith(`http://127.0.0.1:8799/api/instances/${id}/install`, expect.objectContaining({ method: "GET", headers: { Authorization: "Bearer test-token" } }));
+    }
+    expect(d.fetch).toHaveBeenCalledTimes(3);
   });
 
   it("logs and falls back when launching throws", async () => {
@@ -157,7 +176,7 @@ describe("engine install IPC", () => {
     try {
       expect(await d.call("codex")).toBe("opened");
       expect(log).toHaveBeenCalledWith(expect.stringContaining("[engine-install]"), failure);
-      expect(d.copy).toHaveBeenCalledExactlyOnceWith(descriptor.command);
+      expect(d.copy).toHaveBeenCalledExactlyOnceWith(pastedInstall(descriptor, "win32"));
     } finally {
       log.mockRestore();
     }
@@ -172,7 +191,7 @@ describe("engine install IPC", () => {
   });
 
   it("wires the command-free preload and main handler", () => {
-    expect(readFileSync(new URL("./preload.cjs", import.meta.url), "utf8")).toContain('openEngineInstall: (instanceId, installOnly) => invoke("engine:install", instanceId, installOnly)');
+    expect(readFileSync(new URL("./preload.cjs", import.meta.url), "utf8")).toContain('openEngineInstall: (instanceId, installOnly, client) => invoke("engine:install", instanceId, installOnly, client)');
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
     expect(main).toContain("registerEngineInstall(ipcMain,");
     expect(main).toContain("trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())");

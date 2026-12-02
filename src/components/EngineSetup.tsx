@@ -10,6 +10,8 @@ import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
+import { clientId } from "@/lib/api-request";
+import { pastedInstall } from "../../shared/install-paste.mjs";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 
 type Platform = "darwin" | "win32" | "linux";
@@ -31,9 +33,9 @@ export function installCommandFor(install: EngineInstall | undefined, host?: Pla
 
 export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 
-/** Installed but missing the cloud account session. */
+/** Installed but missing the cloud account session, or signing in while its auth check reads unknown. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
+  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || (instance.snapshot.authenticated === undefined && instance.loginState === "pending"));
 }
 
 // Claude and Codex report unknown when their auth check times out, so only a confirmed sign-in is ready.
@@ -89,16 +91,19 @@ export function installSignsIn(install: EngineInstall | undefined): boolean {
 
 /** Wink signs in once its engine check finds the CLI, so the window only installs; if Wink can't, the window signs in. */
 export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<"running" | "opened" | "copied"> {
+  let pasted = command;
   if (window.ogb?.openEngineInstall) {
-    const windowOnlyInstalls = installOnly || await api(`/api/accounts/${encodeURIComponent(instanceId)}/sign-in`, { method: "POST", body: JSON.stringify({ afterInstall: true }) }).then(() => true, () => false);
     try {
-      return await (windowOnlyInstalls ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
+      return await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId, undefined, clientId()));
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);
     }
+    // The pasted command signs in too unless Wink took the sign-in.
+    const install = installOnly ? undefined : await api(`/api/instances/${encodeURIComponent(instanceId)}/install`, { method: "POST" }).catch(() => undefined) as { command: string; signInCommand?: string; driverKind?: string } | undefined;
+    if (install?.signInCommand) pasted = pastedInstall({ ...install, command }, window.ogb.platform);
   }
-  return openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
+  return openInstallTerminalOrCopy(pasted, () => window.ogb!.openInstallTerminal!(pasted), (text) =>
     navigator.clipboard.writeText(text),
   );
 }

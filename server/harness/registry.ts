@@ -141,6 +141,8 @@ export class ProviderRegistry {
   private readonly cacheDir: string | undefined;
   private cacheKeys = new Map<InstanceId, string>();
   private probeVersion = 0;
+  private probeStarts = 0;
+  private probedStarts = new Map<InstanceId, number>();
   private savedVersion = 0;
   private readonly warmPool: WarmPool;
   private identityHolds = new Map<InstanceId, { release: () => void; seq: number }>();
@@ -342,6 +344,9 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
+  /** Probes begun so far; probeStarted(id) above a count taken earlier means the kept check began after it. */
+  get probesStarted() { return this.probeStarts; }
+  probeStarted(id: string) { return this.probedStarts.get(id) ?? 0; }
   /** The last check ran the CLI: a snapshot is available only once its --version answers. */
   cliFound(id: string) { return this.probed.get(id)?.snapshot.state === "available"; }
   cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
@@ -709,9 +714,11 @@ export class ProviderRegistry {
     const since = this.holdSeq;
     const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && this.signedOutBase(id);
     if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? BLOCKED);
+    const started = ++this.probeStarts;
     const pending: Promise<Probe> = this.probe(entry, candidatesFor, opts).then(async (probe) => {
       if (this.byId.get(id) === entry && this.probing.get(id) === pending) {
         this.probed.set(id, probe);
+        this.probedStarts.set(id, started);
         // Identity observation must not count its own completed probe as live work.
         this.probing.delete(id);
         this.probeVersion += 1;
@@ -738,6 +745,7 @@ export class ProviderRegistry {
 
   private forget(instanceId: InstanceId) {
     this.probed.delete(instanceId);
+    this.probedStarts.delete(instanceId);
     this.blockedChecks.delete(instanceId);
     this.probing.delete(instanceId);
     this.cacheKeys.delete(instanceId);

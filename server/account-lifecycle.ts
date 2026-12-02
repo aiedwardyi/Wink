@@ -15,6 +15,8 @@ type Hooks = {
   configBusy?(): boolean;
   panesBusy?(id: string, activeOnly?: boolean): Promise<boolean>;
   onMainChanged?(change: MainChange): void;
+  /** The check a refreshed engine list runs, which also finds a CLI installed since Wink started. */
+  recheck?(): Promise<unknown>;
 };
 
 type Main = { id: string; generation: number };
@@ -23,8 +25,9 @@ export type SignInRequest = { owner?: string; generation?: number };
 export type MainChange = { base: string; engine: "claude" | "codex" | "grok"; from: Main; to: Main; seq: number };
 
 let mainSeq = 0;
-// As long as the install window is waited on.
+// As long as the install window is waited on, checked as often as the setup screen checks.
 const INSTALL_MS = 10 * 60_000;
+const INSTALL_CHECK_MS = 5_000;
 
 export class AccountLifecycle {
   private queue: Promise<unknown> = Promise.resolve();
@@ -37,7 +40,8 @@ export class AccountLifecycle {
   private disposed = false;
   private stopProbed: () => void;
   private results = new Map<string, { state: "failed" | "cancelled"; error?: LoginCapture["error"] } | { state: "duplicate"; existingId: string }>();
-  private afterInstall = new Map<string, { owner: string; until: number }>();
+  private afterInstall = new Map<string, { owner: string; until: number; since: number; starting: boolean }>();
+  private installCheck?: ReturnType<typeof setTimeout>;
   private starting = new Set<Promise<unknown>>();
   readonly accounts: AccountService;
   private readonly registry: ProviderRegistry;
@@ -108,6 +112,7 @@ export class AccountLifecycle {
     this.disposed = true;
     this.stopProbed();
     clearTimeout(this.drainTimer);
+    clearTimeout(this.installCheck);
     for (const retry of this.retries.values()) clearTimeout(retry.timer);
     this.retries.clear();
   }
@@ -210,13 +215,17 @@ export class AccountLifecycle {
     });
   }
 
-  /** The install window only installs: the first check that finds the CLI starts the one sign-in, for the session that asked. */
+  /** The install window only installs: Wink checks for the CLI itself, and the first check begun after this that finds it signed out starts the one sign-in, for the session that asked. */
   signInAfterInstall(id: string, owner: string) {
     if (!this.accounts.isBase(id) || !this.registry.signsIn(id)) throw new AccountError("Unknown engine sign-in", 404, "unknown-engine-sign-in");
-    this.afterInstall.set(id, { owner, until: Date.now() + INSTALL_MS });
-    this.signInInstalled(id);
+    const wanted = { owner, until: Date.now() + INSTALL_MS, since: this.registry.probesStarted };
+    this.afterInstall.set(id, Object.assign(this.afterInstall.get(id) ?? { starting: false }, wanted));
+    this.checkInstalls();
     return {};
   }
+
+  /** Wink signs in after this engine's install, so no install window may. */
+  installHeld(id: string) { return this.afterInstall.has(id); }
 
   /** Whether checks started a sign-in, once each has: their rows then read pending. */
   async installSignIns() {
@@ -225,15 +234,43 @@ export class AccountLifecycle {
     return started.length > 0;
   }
 
+  private checkInstalls() {
+    if (this.disposed || this.installCheck || this.afterInstall.size === 0) return;
+    this.installCheck = setTimeout(() => {
+      for (const [id, wanted] of this.afterInstall) if (wanted.until < Date.now() && !wanted.starting) this.afterInstall.delete(id);
+      if (this.afterInstall.size === 0) {
+        this.installCheck = undefined;
+        return;
+      }
+      void Promise.resolve().then(() => this.hooks.recheck ? this.hooks.recheck() : this.registry.describe({ refresh: true }))
+        .catch(() => { console.error("Engine check after install failed"); })
+        .finally(() => {
+          this.installCheck = undefined;
+          this.checkInstalls();
+        });
+    }, INSTALL_CHECK_MS);
+    this.installCheck.unref?.();
+  }
+
   private signInInstalled(id: string) {
     const wanted = this.afterInstall.get(id);
-    if (!wanted || !this.registry.cliFound(id)) return;
-    this.afterInstall.delete(id);
+    // A saved check, or one begun before the request, may predate the install.
+    if (!wanted || wanted.starting || this.registry.probeStarted(id) <= wanted.since || !this.registry.cliFound(id)) return;
     const main = this.accounts.defaultFor(id) ?? id;
-    if (wanted.until < Date.now() || this.registry.accountAvailable(main, true)) return;
-    const started: Promise<unknown> = this.signIn(main, false, wanted.owner)
-      .catch(() => { console.error("Sign-in after install did not start"); })
-      .finally(() => { this.starting.delete(started); });
+    if (wanted.until < Date.now() || this.registry.accountAvailable(main, true)) {
+      this.afterInstall.delete(id);
+      return;
+    }
+    // A timed-out auth check reads unknown, not signed out: the next check answers.
+    if (this.registry.accountAvailable(main)) return;
+    wanted.starting = true;
+    const started: Promise<unknown> = this.signIn(main, false, wanted.owner).then(() => {
+      if (this.afterInstall.get(id) === wanted) this.afterInstall.delete(id);
+    }, () => {
+      // A refused start (provider settings busy, say) stays wanted until the next check.
+      wanted.starting = false;
+      console.error("Sign-in after install did not start");
+    }).finally(() => { this.starting.delete(started); });
     this.starting.add(started);
   }
 
