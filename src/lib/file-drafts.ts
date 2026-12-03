@@ -1,5 +1,6 @@
 // Unsaved text of the files open in the pane, one draft per file, kept outside the editor so a closed or reopened tab
-// shares it. It also sits in localStorage until a save of exactly that text lands, so a closed app keeps it.
+// shares it. It also sits in IndexedDB until a save of exactly that text lands, so a closed app keeps it; localStorage's
+// few megabytes would refuse a long one.
 // A file's reads and saves take turns, so a read sent before a save never lands after it.
 import { useMemo, useSyncExternalStore } from "react";
 import { z } from "zod";
@@ -45,6 +46,8 @@ interface Slot {
   failed: boolean;
   /** storage refused the draft: this window holds the only copy */
   unstored: boolean;
+  /** drafts sent to storage, so only the last one's answer counts */
+  writes: number;
   path: string | null;
   error: string | null;
   turn: Promise<void>;
@@ -61,7 +64,6 @@ const slots = new Map<string, Slot>();
 let held = false;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-const key = (src: string) => `omb-file-draft:${src}`;
 
 const flat = (raw: string) => raw.replace(/^\ufeff/, "").replace(/\r\n?/g, "\n");
 
@@ -85,21 +87,39 @@ export function withEnds(raw: string, text: string): string {
   }).join("");
 }
 
-function stored(src: string): z.infer<typeof draftSchema> | null {
-  try {
-    const parsed = draftSchema.safeParse(JSON.parse(localStorage.getItem(key(src)) ?? "null"));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
+let opened: Promise<IDBDatabase> | undefined;
+
+function inStore(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest): Promise<IDBRequest> {
+  opened ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open("omb-file-drafts", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("drafts");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return opened.then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction("drafts", mode);
+    const req = work(tx.objectStore("drafts"));
+    tx.oncomplete = () => resolve(req);
+    tx.onerror = tx.onabort = () => reject(tx.error ?? req.error);
+  }));
+}
+
+/** The draft kept from before a restart, unless one was typed or dropped since. */
+async function load(s: Slot) {
+  const kept = draftSchema.safeParse(await inStore("readonly", store => store.get(s.src)).then(req => req.result, () => null));
+  if (kept.success && s.writes === 0) {
+    s.draft = kept.data.text;
+    s.from = kept.data.base;
   }
+  publish(s);
 }
 
 function slot(src: string): Slot {
   let found = slots.get(src);
   if (!found) {
-    const kept = stored(src);
-    const state: FileState = { kind: "reading", dirty: kept !== null, changed: false, mine: false, path: null, error: null };
-    found = { src, draft: kept?.text ?? null, from: kept?.base, other: false, failed: false, unstored: false, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
+    const state: FileState = { kind: "reading", dirty: false, changed: false, mine: false, path: null, error: null };
+    found = { src, draft: null, other: false, failed: false, unstored: false, writes: 0, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
+    found.turn = load(found);
     slots.set(src, found);
   }
   return found;
@@ -121,18 +141,19 @@ function publish(s: Slot) {
 function setDraft(s: Slot, text: string | null) {
   s.draft = text;
   if (text === null) s.error = null;
-  try {
-    if (text === null) localStorage.removeItem(key(s.src));
-    else localStorage.setItem(key(s.src), JSON.stringify({ text, base: s.base?.revision ?? s.from }));
-    s.unstored = false;
-  } catch {
-    s.unstored = text !== null;
-  }
-  // the desktop app asks before it closes on text only this window holds
-  const unstored = [...slots.values()].some(slot => slot.unstored);
-  if (unstored === held) return;
-  held = unstored;
-  window.ogb?.setUnsaved?.(held);
+  const write = ++s.writes;
+  const kept = { text, base: s.base?.revision ?? s.from };
+  // an update reload waits for the draft to reach storage
+  void holdReload(inStore("readwrite", store => text === null ? store.delete(s.src) : store.put(kept, s.src))).then(() => true, () => false).then(stored => {
+    if (write !== s.writes) return;
+    s.unstored = text !== null && !stored;
+    publish(s);
+    // the desktop app asks before it closes on text only this window holds
+    const unstored = [...slots.values()].some(slot => slot.unstored);
+    if (unstored === held) return;
+    held = unstored;
+    window.ogb?.setUnsaved?.(held);
+  });
 }
 
 /** Once it is known whether a save landed: text typed back to the version under one that did not is no draft. */

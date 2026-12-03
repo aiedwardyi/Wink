@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { DraftStoreHost } from "./file-drafts.test-host";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const src = "/api/bots/bot/map/raw?worker=a&path=src%2Fapp.ts";
-const key = `omb-file-draft:${src}`;
 const revision = (text: string) => createHash("sha256").update(text).digest("hex");
 // the one file the pane's server holds; null once it is gone
 let disk: string | null;
@@ -27,9 +27,12 @@ const open = async (drafts: App) => {
   await act(() => drafts.readDisk(src));
   return { state: () => state!, close: () => act(async () => root.unmount()) };
 };
-const stored = () => JSON.parse(localStorage.getItem(key) ?? "null");
+let store: DraftStoreHost;
+const stored = () => store.kept.get(src) ?? null;
 
 beforeEach(() => {
+  store = new DraftStoreHost();
+  vi.stubGlobal("indexedDB", store.indexedDB);
   disk = "const title = 1;\n";
   asked = [];
   answer = () => null;
@@ -326,16 +329,50 @@ it("says a draft storage cannot keep is unsaved and holds the app open until it 
   Object.assign(window, { ogb: { setUnsaved } });
   const drafts = await app();
   const { state } = await open(drafts);
-  const full = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
-  onTestFinished(() => full.mockRestore());
+  store.refuse = true;
   await act(async () => drafts.editFile(src, "mine\n"));
   expect(state()).toMatchObject({ dirty: true, error: "Could not save this file" });
   expect(setUnsaved.mock.calls).toEqual([[true]]);
-  full.mockRestore();
+  store.refuse = false;
   await act(() => drafts.saveDraft(src));
   expect(disk).toBe("mine\n");
   expect(state()).toMatchObject({ dirty: false, error: null });
   expect(setUnsaved.mock.calls).toEqual([[true], [false]]);
+});
+
+it("brings back after a reload more long drafts than localStorage holds", async () => {
+  // Chromium's localStorage refuses past about five million characters
+  const put = localStorage.setItem.bind(localStorage);
+  const full = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
+    let used = name.length + value.length;
+    for (let at = 0; at < localStorage.length; at++) {
+      const other = localStorage.key(at)!;
+      if (other !== name) used += other.length + localStorage.getItem(other)!.length;
+    }
+    if (used > 5_000_000) throw new DOMException("full", "QuotaExceededError");
+    put(name, value);
+  });
+  onTestFinished(() => full.mockRestore());
+  const srcs = Array.from({ length: 6 }, (_, at) => `/api/bots/bot/map/raw?worker=a&path=src%2Ff${at}.ts`);
+  const typed = srcs.map((_, at) => String(at).repeat(950_000));
+  const before = await app();
+  for (const [at, one] of srcs.entries()) {
+    await act(() => before.readDisk(one));
+    await act(async () => before.editFile(one, typed[at]));
+  }
+  const drafts = await app();
+  for (const one of srcs) await act(() => drafts.readDisk(one));
+  expect(srcs.map((one, at) => drafts.fileText(one).length === typed[at].length)).toEqual(srcs.map(() => true));
+});
+
+it("holds an update reload until the typed text is stored", async () => {
+  const drafts = await app();
+  const hold = await import("./reload-hold");
+  await open(drafts);
+  drafts.editFile(src, "mine\n");
+  expect(hold.workHeld()).toBe(true);
+  await act(async () => {});
+  expect([hold.workHeld(), stored()?.text]).toEqual([false, "mine\n"]);
 });
 
 it("keeps the file's byte order mark and line ends", async () => {

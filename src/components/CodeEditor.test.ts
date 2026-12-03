@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as monaco from "monaco-editor-core/esm/vs/editor/editor.api.js";
 import { fileText, loadTheirs, readDisk, saveDraft } from "@/lib/file-drafts";
+import { DraftStoreHost } from "@/lib/file-drafts.test-host";
 import CodeEditor from "./CodeEditor";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -12,6 +13,8 @@ let host: HTMLDivElement;
 let src = "";
 let disk = "";
 let count = 0;
+// the module opens its store once, so one host serves every test
+const store = new DraftStoreHost();
 
 const lands = async (text: string) => { disk = text; await act(() => readDisk(src)); };
 const show = async () => {
@@ -21,10 +24,13 @@ const show = async () => {
   return monaco.editor.getEditors()[0]!;
 };
 const open = async (text: string) => { await lands(text); return show(); };
-const unsaved = () => localStorage.getItem(`omb-file-draft:${src}`) !== null;
+// the draft reaches storage a few ticks after the keystroke
+const unsaved = async () => { await act(async () => {}); return store.kept.has(src); };
 
 beforeEach(() => {
   src = `/api/bots/bot/map/raw?worker=a&path=src%2Fapp${++count}.ts`;
+  store.kept.clear();
+  vi.stubGlobal("indexedDB", store.indexedDB);
   vi.stubGlobal("fetch", vi.fn(async () => new Response(disk, { headers: { etag: `"${++count}"` } })));
   host = document.createElement("div");
   document.body.append(host);
@@ -39,9 +45,9 @@ afterEach(async () => {
 it("makes typed text the file's draft, until an undo takes it back", async () => {
   const editor = await open("one\n");
   editor.trigger("test", "type", { text: "// " });
-  expect([fileText(src), unsaved()]).toEqual(["// one\n", true]);
+  expect([fileText(src), await unsaved()]).toEqual(["// one\n", true]);
   await editor.getModel()!.undo();
-  expect([fileText(src), unsaved()]).toEqual(["one\n", false]);
+  expect([fileText(src), await unsaved()]).toEqual(["one\n", false]);
 });
 
 it.each([
@@ -52,9 +58,9 @@ it.each([
 ])("shows a newer version that differs in %s, and takes it back on undo", async (_what, old, now) => {
   const editor = await open(old);
   await lands(now);
-  expect([editor.getValue(), fileText(src), unsaved()]).toEqual([now, now, false]);
+  expect([editor.getValue(), fileText(src), await unsaved()]).toEqual([now, now, false]);
   await editor.getModel()!.undo();
-  expect([editor.getValue(), fileText(src), unsaved()]).toEqual([old, old, true]);
+  expect([editor.getValue(), fileText(src), await unsaved()]).toEqual([old, old, true]);
 });
 
 it("takes nothing it is shown for typed text, not even as a save is on its way", async () => {
@@ -65,10 +71,10 @@ it("takes nothing it is shown for typed text, not even as a save is on its way",
   const saving = saveDraft(src);
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   loadTheirs(src);
-  expect([editor.getValue(), unsaved()]).toEqual(["one\n", false]);
+  expect([editor.getValue(), await unsaved()]).toEqual(["one\n", false]);
   land();
   await saving;
-  expect([editor.getValue(), unsaved()]).toEqual(["// one\n", false]);
+  expect([editor.getValue(), await unsaved()]).toEqual(["// one\n", false]);
 });
 
 it("keeps the cursor on its line as lines land above it", async () => {
@@ -87,7 +93,7 @@ it("keeps a shut tab's undo and place, and shows what landed meanwhile", async (
   expect(again).not.toBe(editor);
   expect([again.getValue(), again.getPosition()]).toMatchObject(["one\ntwo more\n", { lineNumber: 2, column: 3 }]);
   await again.getModel()!.undo();
-  expect([fileText(src), unsaved()]).toEqual(["one\ntwo\n", true]);
+  expect([fileText(src), await unsaved()]).toEqual(["one\ntwo\n", true]);
 });
 
 it("comments a line the way its language does", async () => {
