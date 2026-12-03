@@ -1092,6 +1092,12 @@ test("relayHandOff gives up when the window closes or the sign-in never finishes
   });
   stop.abort();
   assert.equal(await closedEarly, "closed");
+  const closing = new AbortController();
+  const closedMidClaim = await relayHandOff(`https://${RELAY_PC}`, {
+    request: async () => (closing.abort(), Response.json({ ok: true, token: PHONE_TOKEN })), openExternal: async () => {}, setCookie: async () => assert.fail("no cookie"),
+    signal: closing.signal, listen: fakeLoopback("c".repeat(43)), wait: () => new Promise(() => {}),
+  });
+  assert.equal(closedMidClaim, "closed");
   const waits = [];
   const timedOut = await relayHandOff(`https://${RELAY_PC}`, {
     request: async () => assert.fail("no claim"), openExternal: async () => {}, setCookie: async () => assert.fail("no cookie"),

@@ -199,6 +199,8 @@ async function relayHandOff(origin, { request = fetch, openExternal, setCookie, 
     }
     const token = response.status === 200 ? (await response.json().catch(() => null))?.token : null;
     if (typeof token !== "string" || !PHONE_TOKEN_RE.test(token)) return "refused";
+    // A window closed while the reply was on its way keeps no session.
+    if (signal?.aborted) return "closed";
     await setCookie({ url: `${origin}/`, name: PHONE_COOKIE, value: token, path: "/", secure: true, httpOnly: true, sameSite: "lax", expirationDate: Math.floor(now() / 1000) + PHONE_COOKIE_MAX_AGE_S });
     return "signed-in";
   } finally {
