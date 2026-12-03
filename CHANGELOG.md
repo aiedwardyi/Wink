@@ -2,6 +2,11 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.316] - 2026-12-03
+
+### Fixed
+- Bots get all your saved decisions in full again, not just the newest ones when you have many.
+
 ## [1.0.315] - 2026-12-02
 
 ### Added
