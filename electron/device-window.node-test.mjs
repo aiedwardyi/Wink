@@ -11,6 +11,7 @@ import vm from "node:vm";
 
 import { contextMenuTemplate } from "./context-menu.mjs";
 import { saveImageCopy } from "./open-file.mjs";
+import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 
 const require = createRequire(import.meta.url);
 const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
@@ -816,17 +817,17 @@ test("reads no tailnet while Tailscale is not running", () => {
 });
 
 // Runs main's real tailnet lookup and the route openDeviceWindow picks, with `tailscale status` answering `answer()`.
-function tailnetRoute(answer, env = {}) {
+function tailnetRoute(answer, env = {}, platform = "win32") {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const slice = (start, end) => main.slice(main.indexOf(start), main.indexOf(end, main.indexOf(start) + start.length));
   const calls = { status: 0 };
   const context = vm.createContext({
-    deviceTailnet, tailnetFromStatus, selfHostFromStatus, normalizedHost, deviceWindowUrl, relayDeviceUrl, URL,
-    process: { platform: "win32", env },
+    deviceTailnet, tailnetFromStatus, selfHostFromStatus, normalizedHost, deviceWindowUrl, relayDeviceUrl, tailscaleCommands, URL,
+    process: { platform, env },
     GOOGLE_CLIENT: { teamRelay: "wink.test" },
-    execFile: (_command, _args, _options, done) => {
+    execFile: (command, _args, _options, done) => {
       calls.status++;
-      const [error, stdout] = answer();
+      const [error, stdout] = answer(command);
       done(error, stdout);
     },
   });
@@ -865,6 +866,18 @@ test("a PC with both addresses checks Tailscale on every open with a configured 
   BackendState = "Running";
   assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
   assert.equal(pc.calls.status, 4);
+});
+
+test("a Mac with only the bundled Tailscale CLI uses the relay only after Tailscale stops", async () => {
+  let BackendState = "Running";
+  const pc = tailnetRoute((command) => (
+    command === "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+      ? [null, JSON.stringify({ BackendState, Self: { DNSName: "work.tail1234.ts.net." } })]
+      : [new Error("missing executable"), ""]
+  ), { ORBIT_REMOTE_HOST: "work.tail1234.ts.net" }, "darwin");
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
+  BackendState = "Stopped";
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "relay");
 });
 
 test("reads this PC's own host from tailscale status", () => {

@@ -61,6 +61,7 @@ import { installErrorReportCapture, registerErrorReportIpc, shippedChunks } from
 import { installCrashStats, statsUrl } from "./usage-stats.mjs";
 import { spoolTeamSnag } from "./team-snags.mjs";
 import { ERROR_SITES } from "../shared/error-report.mjs";
+import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 import {
   BOOT_CONNECTING,
   BOOT_FAILED,
@@ -1229,8 +1230,7 @@ async function localTailnet(fresh = false) {
     return fromHost;
   }
   if (cachedTailnet && !fresh) return cachedTailnet;
-  const commands = process.platform === "win32" ? ["tailscale", "C:\\Program Files\\Tailscale\\tailscale.exe"] : ["tailscale"];
-  for (const command of commands) {
+  for (const command of tailscaleCommands(process.platform)) {
     const status = await tailscaleStatus(command);
     cachedTailnet = tailnetFromStatus(status, fromHost);
     cachedSelfHost = fromHost ? normalizedHost(configuredHost) : selfHostFromStatus(status);
