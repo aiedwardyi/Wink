@@ -18,7 +18,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
 }));
 
 import { NoEngines } from "./NoEngines";
-import { EngineRow } from "./EnginesSettings";
+import { EngineRow, EnginesSettings } from "./EnginesSettings";
 import { SignInAfterInstall } from "./EngineSetup";
 
 applyLocale("en");
@@ -136,5 +136,104 @@ describe("signing in after a Mac install", () => {
     state.instances = state.instances.map((entry) => entry.accountOf === "claude" ? { ...entry, snapshot: signedOut } : entry);
     await show();
     expect(signIns).toEqual([`/api/instances/${mainId}/sign-in`]);
+  });
+
+  // Claude, Codex and Grok keep more than one account; the Main one signs in, on its own status.
+  const MULTI = ["claude", "codex", "grok"] as const;
+  const ids = (id: string) => ({ main: `acct_main_${id}`, spare: `acct_spare_${id}` });
+  const withAccounts = (id: string) => {
+    state.instances = state.instances.flatMap((entry) => entry.instanceId !== id ? [entry] : [
+      { ...entry, accountOf: id, accountMain: false, accountState: "ready" as const },
+      { ...entry, instanceId: ids(id).spare, accountOf: id, accountMain: false, accountState: "ready" as const },
+      { ...entry, instanceId: ids(id).main, accountOf: id, accountMain: true, accountState: "ready" as const },
+    ]);
+  };
+  const discover = (id: string, base: boolean, main: boolean) => {
+    const auth = (instanceId: string) => instanceId === id ? base : instanceId === ids(id).main ? main : false;
+    state.instances = state.instances.map((entry) => (entry.accountOf === id
+      ? { ...entry, snapshot: { ...signedOut, authenticated: auth(entry.instanceId) } } : entry));
+  };
+  const states = MULTI.flatMap((id) => [false, true].flatMap((base) => [false, true].map((main) => [id, base, main] as const)));
+
+  it.each(states)("away from the install row, %s signs in by Main's own status (original signed in %s, Main %s)", async (id, base, main) => {
+    withAccounts(id);
+    await installFromNoEngines(id);
+    await end("sign-in");
+    discover(id, base, main);
+    await show();
+    expect(signIns).toEqual(main ? [] : [`/api/instances/${ids(id).main}/sign-in`]);
+  });
+
+  it.each(states)("in setup, %s signs in by Main's own status (original signed in %s, Main %s)", async (id, base, main) => {
+    withAccounts(id);
+    await installFromNoEngines(id);
+    discover(id, base, main);
+    state.instances = state.instances.map((entry) => entry.instanceId === id ? { ...entry, pickerSnapshot: { ...signedOut, authenticated: main } } : entry);
+    await show(createElement(NoEngines));
+    await end("sign-in");
+    await show(createElement(NoEngines));
+    expect(signIns).toEqual(main ? [] : [`/api/instances/${ids(id).main}/sign-in`]);
+  });
+
+  const installFromSettings = async (id: string) => {
+    await show(createElement(EnginesSettings));
+    await act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent === "More Engines")!.click());
+    await flush();
+    await act(async () => [...host.querySelector(`[data-engine-row="${id}"]`)!.querySelectorAll("button")].find((node) => node.textContent === "Install")!.click());
+    await flush();
+  };
+
+  it.each(states.flatMap((row) => ["before", "after"].map((when) => [...row, when] as const)))("in Settings, %s signs in by Main's own status (original signed in %s, Main %s, found %s the install ends)", async (id, base, main, when) => {
+    withAccounts(id);
+    await installFromSettings(id);
+    if (when === "after") await end("sign-in");
+    discover(id, base, main);
+    await show(createElement(EnginesSettings));
+    if (when === "before") {
+      expect(host.querySelector(`[data-connection-account="${ids(id).main}"]`)).not.toBeNull();
+      expect(signIns).toEqual([]);
+      await end("sign-in");
+    }
+    await show(createElement(EnginesSettings));
+    expect(signIns).toEqual(main ? [] : [`/api/instances/${ids(id).main}/sign-in`]);
+  });
+
+  it.each(["antigravity", "muse"].flatMap((id) => ["before", "after"].map((when) => [id, when] as const)))("in Settings, %s signs in its one account (found %s the install ends)", async (id, when) => {
+    await installFromSettings(id);
+    if (when === "after") await end("sign-in");
+    setEngine(id, signedOut);
+    await show(createElement(EnginesSettings));
+    if (when === "before") await end("sign-in");
+    await show(createElement(EnginesSettings));
+    expect(signIns).toEqual([`/api/instances/${id}/sign-in`]);
+  });
+
+  it.each(IDS)("in Settings, a %s sign-in started while the installer runs takes its place, and Cancel stays canceled", async (id) => {
+    await installFromSettings(id);
+    setEngine(id, signedOut);
+    await show(createElement(EnginesSettings));
+    const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label);
+    await act(async () => button("Sign In")!.click());
+    await flush();
+    expect(signIns).toEqual([`/api/instances/${id}/sign-in`]);
+    await end("sign-in");
+    expect(button("Cancel")).toBeDefined();
+    await act(async () => button("Cancel")!.click());
+    await flush();
+    expect(signIns).toHaveLength(1);
+    expect(button("Sign In")).toBeDefined();
+  });
+
+  it.each(IDS)("Settings plays the %s clip until the installer exits, found early or not", async (id) => {
+    await installFromSettings(id);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const playing = host.querySelector("[data-install-tiles]");
+    expect(playing).not.toBeNull();
+    if (id !== "antigravity" && id !== "muse") withAccounts(id);
+    state.instances = state.instances.map((entry) => entry.instanceId === id || entry.accountOf === id ? { ...entry, snapshot: signedOut } : entry);
+    await show(createElement(EnginesSettings));
+    expect(host.querySelector("[data-install-tiles]")).toBe(playing);
+    expect(playing!.closest("[data-fold]")!.getAttribute("data-fold")).not.toBe("closing");
+    await end("sign-in");
   });
 });

@@ -7,6 +7,7 @@ import { api, useStore, type Bot } from "@/state/store";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { BotAvatar } from "./Avatar";
+import { SignInAfterInstallSlot } from "./EngineSetup";
 import { useI18n } from "@/lib/i18n";
 import { Presence } from "@/lib/use-presence";
 import { trackFeature } from "@/lib/usage-stats";
@@ -150,6 +151,7 @@ export function CreateBotSheet({
           </h1>
         </div>
 
+        {required && <SignInAfterInstallSlot />}
         {noEngines ? (
           <div className="mt-6 text-[13px] text-ink-secondary">
             <p className="mb-1">{t("groupWizard.noEngine")}</p>

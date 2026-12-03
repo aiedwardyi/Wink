@@ -82,6 +82,17 @@ describe("the install clips on a Mac", () => {
     expect(tiles()?.closest("[data-fold]")?.getAttribute("data-fold") ?? "gone").not.toBe("open");
   });
 
+  it.each(ENGINES.map(([id]) => id))("play on the %s setup card until it ends, found early or not", async (id) => {
+    await install("setup card", "darwin", id);
+    const playing = tiles();
+    const found = { ...state.instances.find((row) => row.instanceId === id)!, snapshot: { state: "available" as const, authenticated: false } };
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineSetup, { instance: found }))));
+    expect(tiles()).toBe(playing);
+    expect(playing!.closest("[data-fold]")!.getAttribute("data-fold")).not.toBe("closing");
+    await act(async () => finish("installed"));
+    expect(tiles()?.closest("[data-fold]")?.getAttribute("data-fold") ?? "gone").not.toBe("open");
+  });
+
   it.each(Object.keys(SURFACES))("leave the Windows %s as it was", async (surface) => {
     await install(surface, "win32", "claude");
     expect(tiles()).toBeNull();

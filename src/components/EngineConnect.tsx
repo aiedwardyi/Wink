@@ -5,7 +5,7 @@ import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installsInWink, needsCli, openEngineInstallOrCopy, signInAccountFor } from "./EngineSetup";
+import { EngineNameRow, EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installsInWink, needsCli, openEngineInstallOrCopy, signInAccountFor, useInstallsInWink } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -36,11 +36,14 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const engines = firstLaunchConnectInstances(baseInstances(instances)).map((instance) => instance.pickerSnapshot
     ? { ...instance, snapshot: { ...instance.snapshot, authenticated: engineReady({ ...instance, snapshot: instance.pickerSnapshot }) } }
     : instance).sort((a, b) => ORDER.indexOf(a.driverKind) - ORDER.indexOf(b.driverKind));
-  const hasInstalled = engines.some((instance) => instance.snapshot.state === "available");
-  const primary = engines.filter((instance) => hasInstalled ? instance.snapshot.state === "available" : instance.driverKind === "claudeAgent");
+  // A row keeps its place until its install ends, so the clip under it plays on when the engine is found early.
+  const installingIds = useInstallsInWink();
+  const landed = (instance: InstanceInfo) => instance.snapshot.state === "available" && !installingIds.has(instance.instanceId);
+  const hasInstalled = engines.some(landed);
+  const primary = engines.filter((instance) => hasInstalled ? landed(instance) : instance.driverKind === "claudeAgent");
   const others = engines.filter((instance) => !primary.includes(instance));
   // Sign-in lives on the rows above, so commands only cover installs.
-  const missing = engines.filter(needsCli);
+  const missing = engines.filter((instance) => needsCli(instance) || installingIds.has(instance.instanceId));
 
   const install = async (instance: InstanceInfo) => {
     const id = instance.instanceId;
@@ -69,7 +72,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     return instance.snapshot.state !== "available" && !!attempt && !attempt.failed;
   };
   // One set of tiles, under the first row still installing.
-  const tilesRow = engines.find(installing)?.instanceId;
+  const tilesRow = engines.find((instance) => installing(instance) || inWink && busy[instance.instanceId])?.instanceId;
 
   const row = (instance: InstanceInfo, recommended = false) => {
     const installed = instance.snapshot.state === "available";
@@ -94,13 +97,11 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
       <span className="ml-auto flex items-center gap-1.5 text-[11.5px] font-normal text-ink-secondary">{accountKey && t(accountKey)}{ready && <Check size={14} strokeWidth={2.5} className="text-success" />}</span>
     </>;
     // Signing in keeps the engine's name on the row, with that state's one action at the end.
-    const named = (end: ReactNode) => <div className="flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink">
-      {mark}<span className="min-w-0 truncate">{instance.displayName}</span>
-      <span className="ml-auto flex shrink-0 items-center gap-3 text-[12.5px] font-semibold text-accent">{end}</span>
-    </div>;
+    const named = (end: ReactNode) => <EngineNameRow instance={instance}>{end}</EngineNameRow>;
+    const account = signInAccountFor(instances, instance);
     const help = featured && t(installed ? "chat.signInHelp" : inWink ? "engineConnect.noteHere" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
-    const button = installed && !ready ? <EngineSignIn instance={signInAccountFor(instances, instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
+    const button = installed && !ready ? <EngineSignIn instance={account} forceSignIn={account.instanceId !== instance.instanceId} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
       onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
       // Launchers report spawn, not the window's end, so an open window never locks the button.
@@ -117,9 +118,12 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
 
   return <div data-engine-connect-panel className="flex min-h-0 flex-col">
     <div className="-m-1 flex min-h-0 flex-col overflow-y-auto p-1 [scrollbar-width:thin]">
-      <div className="flex flex-col gap-2">{primary.map((instance) => row(instance, instance.driverKind === "claudeAgent"))}</div>
-      <h2 className="my-5 flex items-center gap-3 text-[12px] text-ink-secondary before:h-px before:flex-1 before:bg-hairline/50 after:h-px after:flex-1 after:bg-hairline/50">{t("engineConnect.others")}</h2>
-      <div className="flex flex-col gap-2">{others.map((instance) => row(instance))}</div>
+      {/* One keyed list, so a row that moves up keeps a sign-in already started on it. */}
+      <div className="flex flex-col [&>[data-engine-connect]+[data-engine-connect]]:mt-2">
+        {[...primary.map((instance) => row(instance, instance.driverKind === "claudeAgent")),
+          <h2 key="others" className="my-5 flex items-center gap-3 text-[12px] text-ink-secondary before:h-px before:flex-1 before:bg-hairline/50 after:h-px after:flex-1 after:bg-hairline/50">{t("engineConnect.others")}</h2>,
+          ...others.map((instance) => row(instance))]}
+      </div>
       {missing.length > 0 && <Fold open={commands} onOpened={() => revealOnOpen(commandList.current?.querySelector<HTMLElement>(":scope > *") ?? null)}>
         <div ref={commandList} id={commandsId} data-engine-connect-commands className="mt-4 flex flex-col gap-2.5">
           {missing.filter((instance) => !engineChecking(instance)).map((instance) => <EngineSetup key={instance.instanceId} instance={instance} intent="cloud" />)}
