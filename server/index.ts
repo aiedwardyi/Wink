@@ -7358,6 +7358,8 @@ async function runGroupMemberTurn(
   const turnRootId = group.hosted && entryId ? hostedTurnRoot(group.hosted.roomId, entryId) : undefined;
   if (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId)) {
     if (authority) moveAsk(authority, "queued", "done");
+    // a skipped turn may hold the drain's only wakeup for this bot
+    queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, drainQueuedSends, botHasActiveTurn));
     return true;
   }
   // the lane runs beside the 1:1 in its folder, so only an engine that can deny edits and shell gets one
