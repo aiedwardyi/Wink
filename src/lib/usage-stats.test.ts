@@ -18,7 +18,7 @@ async function page({ capture = true, desktop = false, phone = false, status = 2
   const heard = new Map<string, (event?: unknown) => void>();
   const stored = new Map<string, string>(remembered === undefined ? [] : [["omb-stats-capture-period", remembered]]);
   const clock = { now: 0 };
-  const state = { capture, status, reachable, period, hold: undefined as Promise<void> | undefined, tick: () => {}, longTask: (_list: { getEntries: () => Array<{ duration: number }> }) => {} };
+  const state = { capture, status, reachable, period, bare: false, hold: undefined as Promise<void> | undefined, tick: () => {}, longTask: (_list: { getEntries: () => Array<{ duration: number }> }) => {} };
   const document = {
     visibilityState: "visible", documentElement: { dataset: { locale: "ko" } },
     addEventListener: (name: string, run: () => void) => void heard.set(`document.${name}`, run),
@@ -32,7 +32,7 @@ async function page({ capture = true, desktop = false, phone = false, status = 2
   const fetched = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/analytics") {
       if (!state.reachable) throw new Error("offline");
-      const answer = { enabled: state.capture, capture: state.capture, period: state.period };
+      const answer = { ...(state.bare ? {} : { enabled: state.capture }), capture: state.capture, period: state.period };
       await state.hold;
       return { ok: true, status: 200, json: async () => answer };
     }
@@ -164,6 +164,27 @@ describe("usage stats on a screen", () => {
     await tick();
     expect(events()).toEqual([{ e: "open", label: "warm", mountMs: 12, c: "browser" }]);
     expect(stored.get("omb-stats-capture-period")).toBe("7");
+  });
+
+  it("drops what waited after hearing Off even when another screen stored the new period first", async () => {
+    const { stats, events, state, stored, tick } = await page({ reachable: false, period: 7, remembered: "" });
+    stats.trackFeature("export");
+    stored.set("omb-stats-capture-period", "7");
+    state.reachable = true;
+    await tick();
+    stats.trackOpen({ label: "warm", mount: 12 });
+    await tick();
+    expect(events()).toEqual([{ e: "open", label: "warm", mountMs: 12, c: "browser" }]);
+  });
+
+  it("goes by capture alone when the PC's answer has no enabled", async () => {
+    const { stats, events, state, tick } = await page({ reachable: false, period: 7 });
+    state.bare = true;
+    state.reachable = true;
+    await tick();
+    stats.trackFeature("export");
+    await tick();
+    expect(events()).toEqual([{ e: "feature", name: "export", c: "browser" }]);
   });
 
   it("keeps what waited on the first launch after an update, with the PC On at period 0", async () => {

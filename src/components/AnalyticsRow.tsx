@@ -5,7 +5,7 @@ import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 import { usageStatsSwitched } from "@/lib/usage-stats";
 
 // The last save, which may land after its row has closed.
-let pending: Promise<void> | undefined;
+let pending: { save: Promise<void>; wanted: boolean } | undefined;
 
 export function AnalyticsRow() {
   const { t } = useI18n();
@@ -19,9 +19,11 @@ export function AnalyticsRow() {
     const opened = saves.current;
     const active = () => !gone && opened === saves.current;
     // Shown only: the stats on this screen learn the switch for themselves.
-    const read = () => api("/api/analytics").then((body) => {
+    const read = (waiting?: boolean) => api("/api/analytics").then((body) => {
       if (!active()) return;
       if (typeof body.enabled !== "boolean") throw new Error("Missing reporting preference");
+      // Read before a save still on its way reached the PC: stale until that save settles.
+      if (waiting !== undefined && body.enabled !== waiting) return;
       setEnabled(body.enabled);
       setError(null);
     }).catch(() => {
@@ -29,8 +31,9 @@ export function AnalyticsRow() {
       setEnabled(null);
       setError("read");
     });
-    const first = read();
-    if (pending) void Promise.all([first, pending]).then(() => { if (active()) void read(); });
+    const last = pending;
+    const first = read(last?.wanted);
+    if (last) void Promise.all([first, last.save]).then(() => { if (active()) void read(); });
     return () => { gone = true; };
   }, [refresh]);
   const toggle = () => {
@@ -48,8 +51,8 @@ export function AnalyticsRow() {
       setEnabled(null);
       setError("save");
     }).finally(() => setSaving(false));
-    pending = save;
-    void save.then(() => { if (pending === save) pending = undefined; });
+    pending = { save, wanted };
+    void save.then(() => { if (pending?.save === save) pending = undefined; });
   };
   return (
     <Card>
