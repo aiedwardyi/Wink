@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { withSystemChanges } from "./turn-context.ts";
-import { applyPicks, currentOnly, currentPicks, GOALS_PROMPT_TOKENS, mergeTimelines, parseTimeline, pickKeysList, picksBlock, PICKS_PROMPT_TOKENS, pinnedGoals, promptTokens, renderTimeline, timelineEntries, type PickChange } from "./picks.ts";
+import { applyPicks, currentOnly, currentPicks, goalLines, GOALS_PROMPT_TOKENS, mergeTimelines, parseTimeline, pickKeysList, picksBlock, PICKS_PROMPT_TOKENS, pinnedGoals, promptTokens, renderTimeline, timelineEntries, type PickChange } from "./picks.ts";
 
 const at = (day: number, hour: number, minute = 0) => new Date(2026, 10, day, hour, minute).getTime();
 const pick = (key: string, picked: string, said: string, when: number, extra: Partial<Extract<PickChange, { kind: "pick" }>> = {}): PickChange =>
@@ -468,6 +468,44 @@ describe("goals", () => {
     expect(block.split("\n").find((line) => line.startsWith("- Glasses v1"))!.length).toBeGreaterThan(800);
     expect(block).toContain('A goal ending in "..." is cut here; its whole text is in memory/decisions.md.');
     expect(promptTokens(block)).toBeLessThanOrEqual(GOALS_PROMPT_TOKENS);
+  });
+
+  it("keeps chat and voice goal wording at the exact accented budget boundary", () => {
+    const base = new Date(2026, 11, 1, 14, 0).getTime();
+    const build = (accented: boolean) => applyPicks("", [
+      ...Array.from({ length: 30 }, (_, i): PickChange => ({
+        kind: "goal",
+        at: base + i * 60_000,
+        key: i === 12
+          ? `Project item 12 - verify the ${accented ? "café" : "cafe"} booking`
+          : `Project item ${String(i).padStart(2, "0")} - station routing handoff`,
+        goal: `Keep the station handoff open until the night lead confirms the signed accessibility checklist for route ${String(i).padStart(2, "0")}`,
+      })),
+      pick("Badge color", "OLIVE-ANCHOR", "Use OLIVE-ANCHOR.", base + 30 * 60_000),
+    ])!.text;
+
+    const accented = build(true);
+    const chat = picksBlock(accented);
+    const voice = picksBlock(accented, PICKS_PROMPT_TOKENS);
+
+    expect(chat).toContain("- Project item 29...: Keep the station ha...");
+    expect(chat).toContain("Also open, whole text in memory/decisions.md: Project item 14 - station routing handoff (12-01); Project item 13 - station routing handoff (12-01) (+13 more)");
+    expect(chat).not.toContain("verify the café booking");
+    expect(chat).toContain("- Badge color (12-01): OLIVE-ANCHOR");
+
+    expect(voice).toContain("- Project item 29...: Keep the station...");
+    expect(voice).toContain("Also open, whole text in memory/decisions.md: Project item 14 - station routing handoff (12-01); Project item 13 - station routing handoff (12-01); Project item 12 - verify the café booking (12-01) (+12 more)");
+    expect(voice).toContain("- Badge color (12-01): OLIVE-ANCHOR");
+
+    const plain = build(false);
+    expect(picksBlock(plain)).toBe(picksBlock(plain, PICKS_PROMPT_TOKENS));
+
+    const header = chat.split("\n")[0]!;
+    const summaryGoals = Array.from({ length: 30 }, (_, i) => ({
+      name: `${i === 12 ? "Project item 12 - verify the café booking" : `Project item ${String(i).padStart(2, "0")} - station routing handoff`} (12-01)`,
+      goal: `Keep the station handoff open until the night lead confirms the signed accessibility checklist for route ${String(i).padStart(2, "0")}`,
+    })).reverse();
+    expect(goalLines(summaryGoals, GOALS_PROMPT_TOKENS - promptTokens(`${header}\n`))).toEqual(chat.split("\n\n")[0]!.split("\n").slice(1));
   });
 });
 

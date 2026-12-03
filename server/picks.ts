@@ -589,6 +589,19 @@ function keyIndex(entries: PickEntry[], fits = Infinity, lead = KEYS_LEAD): stri
   return out;
 }
 
+// chat goal names accumulate with promptTokens; bounded voice briefs use whole units
+function tokenKeyIndex(entries: PickEntry[], room: number, lead: string): string {
+  if (!entries.length) return "";
+  const more = (count: number) => (count ? `${count === entries.length ? "" : " "}(+${count} more)` : "");
+  let out = lead;
+  for (const [index, entry] of entries.entries()) {
+    const next = `${out}${index ? "; " : ""}${entry.key}`;
+    if (promptTokens(next + more(entries.length - index - 1)) > room) return index || promptTokens(out + more(entries.length)) <= room ? out + more(entries.length - index) : "";
+    out = next;
+  }
+  return out;
+}
+
 const charTokens = (char: string) => (char.charCodeAt(0) < 128 ? 1 / CHARS_PER_TOKEN : 1);
 // promptTokens in whole units (2.6 = 13/5), so running sums stay exact and a block is measured once, not per line
 const UNITS_PER_TOKEN = 13;
@@ -617,8 +630,7 @@ function clipTokens(text: string, max: number): string {
   return `${out.trimEnd()}...`;
 }
 
-/** Goal lines within `max` estimated tokens, newest first: short ones whole, long ones sharing what is left; past GOAL_TOKENS_MIN each, the oldest by name only. */
-export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
+function formatGoalLines(goals: readonly PinnedGoal[], max: number, byUnits: boolean): string[] {
   const lines = goals.map(({ name, goal }) => `- ${name}: ${goal}`);
   const cost = (line: string) => promptTokens(`${line}\n`);
   if (lines.reduce((sum, line) => sum + cost(line), 0) <= max) return lines;
@@ -626,7 +638,8 @@ export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
   const keysRoom = goals.length * GOAL_TOKENS_MIN > room ? Math.floor(room / 4) : 0;
   const words = Math.max(1, Math.min(goals.length, Math.floor((room - keysRoom) / GOAL_TOKENS_MIN)));
   const named = goals.slice(words).map(({ name }) => ({ key: name }) as PickEntry);
-  const keys = keyIndex(named, keysRoom * UNITS_PER_TOKEN, `\nAlso open, whole text in memory/${PICKS_FILE}: `).trimStart();
+  const lead = `\nAlso open, whole text in memory/${PICKS_FILE}: `;
+  const keys = (byUnits ? keyIndex(named, keysRoom * UNITS_PER_TOKEN, lead) : tokenKeyIndex(named, keysRoom, lead)).trimStart();
   let left = room - (keys ? cost(keys) : 0);
   const shown = lines.slice(0, words);
   const order = [...shown.keys()].sort((a, b) => cost(shown[a]!) - cost(shown[b]!));
@@ -639,21 +652,26 @@ export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
   return [...shown, ...(keys ? [keys] : []), GOALS_CUT];
 }
 
+/** Goal lines within `max` estimated tokens, newest first: short ones whole, long ones sharing what is left; past GOAL_TOKENS_MIN each, the oldest by name only. */
+export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
+  return formatGoalLines(goals, max, false);
+}
+
 export function pinnedGoals(text: string | null | undefined): PinnedGoal[] {
   return openGoals(text).map((entry) => ({ name: entry.key, goal: entry.picked }));
 }
 
 /** Every open goal in words, newest first, within `max`: never folded into the picks' "+N more". */
-function goalsBlock(entries: PickEntry[], max = GOALS_PROMPT_TOKENS): string {
+function goalsBlock(entries: PickEntry[], byUnits = false, max = GOALS_PROMPT_TOKENS): string {
   const goals = entries.filter(isOpenGoal).reverse();
   if (!goals.length) return "";
-  return [GOALS_HEADER, ...goalLines(goals.map((entry) => ({ name: `${entry.key} (${monthDay(entry.id)})`, goal: entry.picked })), max - promptTokens(`${GOALS_HEADER}\n`))].join("\n");
+  return [GOALS_HEADER, ...formatGoalLines(goals.map((entry) => ({ name: `${entry.key} (${monthDay(entry.id)})`, goal: entry.picked })), max - promptTokens(`${GOALS_HEADER}\n`), byUnits)].join("\n");
 }
 
 /** The prompt's open goals, then its current picks, newest first, within `max` estimated tokens (every pick in full by default): whole lines while every other key still fits, then the pick alone, then its key. Empty when there are none. */
 export function picksBlock(text: string | null | undefined, max = Infinity): string {
   const entries = text ? parseTimeline(text).entries : [];
-  const goals = goalsBlock(entries);
+  const goals = goalsBlock(entries, max !== Infinity);
   const live = entries.filter(isCurrentPick).reverse();
   if (!live.length) return goals;
   const head = goals ? `${goals}\n\n` : "";
