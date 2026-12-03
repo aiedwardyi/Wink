@@ -386,6 +386,41 @@ describe("pair page for the Wink app", () => {
     expect(assign).toHaveBeenCalledExactlyOnceWith("/api/phone/google/start");
   });
 
+  it("offers a fresh app sign-in when the successful Google return loses its body", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    const replace = vi.spyOn(location, "replace").mockImplementation(() => {});
+    const start = `/api/phone/google/start?app=${KEY}&port=51234`;
+    const answer = vi.fn(async (url, init) => {
+      if (url === start && init.method === "HEAD") return new Response(null, { status: 204 });
+      const body = new ReadableStream({ start: (stream) => stream.error(new TypeError("connection closed")) });
+      return new Response(body, { status: 200 });
+    });
+    open(`/pair?g=1&app=${KEY}&port=51234`, answer);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(start));
+    assign.mockClear();
+    answer.mockClear();
+    const page = open("/pair#g=id.token.sig&n=Home", answer);
+    await vi.waitFor(() => expect(replace.mock.calls.length > 0 || !page.google.hidden).toBe(true));
+    expect(replace).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(answer.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+    expect(page.status.className).toBe("status error");
+    expect(page.google.hidden).toBe(false);
+    page.google.click();
+    expect(assign).toHaveBeenCalledExactlyOnceWith(start);
+  });
+
+  it("clears the Google fragment and delivers the callback when tab storage is unavailable", async () => {
+    vi.stubGlobal("sessionStorage", {
+      getItem() { throw new DOMException("disabled", "SecurityError"); },
+      removeItem() { throw new DOMException("disabled", "SecurityError"); },
+    });
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    open("/pair#g=id.token.sig&n=Home", googlePc({ signIn: () => Response.json({ ok: true, app: { port: 51234, code: CODE } }) }));
+    expect(location.hash).toBe("");
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(`http://127.0.0.1:51234/?code=${CODE}`));
+  });
+
   it("goes nowhere but its own error for a malformed app answer", async () => {
     const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
     for (const app of [{ port: "51234", code: CODE }, { port: 51234, code: "x/y" }, { port: 0, code: CODE }, { port: 51234 }, true]) {

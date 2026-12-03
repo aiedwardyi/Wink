@@ -440,17 +440,21 @@
         const fragment = new URLSearchParams(location.hash.slice(1));
         const qrToken = fragment.get("k");
         const googleToken = fragment.get("g");
+        if (location.hash) history.replaceState(null, "", location.pathname + location.search);
         // The Wink app's public key and loopback port: this sign-in opens in its window, not here. The tab keeps
         // them through Google's round trip, so trying again after a failed return still signs the app in.
         const APP_SIGN_IN = "wink-app-sign-in";
         const asked = /^[A-Za-z0-9_-]{43}$/.test(query.get("app") || "") && /^[1-9]\d{0,4}$/.test(query.get("port") || "") ? `?app=${query.get("app")}&port=${query.get("port")}` : "";
-        if (asked) sessionStorage.setItem(APP_SIGN_IN, asked);
-        else if (!googleToken) sessionStorage.removeItem(APP_SIGN_IN);
-        const kept = sessionStorage.getItem(APP_SIGN_IN) || "";
-        const app = asked || (googleToken && /^\?app=[A-Za-z0-9_-]{43}&port=[1-9]\d{0,4}$/.test(kept) ? kept : "");
+        let app = asked;
+        try {
+          if (asked) sessionStorage.setItem(APP_SIGN_IN, asked);
+          else if (googleToken) {
+            const kept = sessionStorage.getItem(APP_SIGN_IN);
+            if (/^\?app=[A-Za-z0-9_-]{43}&port=[1-9]\d{0,4}$/.test(kept)) app = kept;
+          } else sessionStorage.removeItem(APP_SIGN_IN);
+        } catch {}
         const googleStartPath = `/api/phone/google/start${app}`;
         const pcName = query.get("n") || fragment.get("n") || "Wink";
-        if (location.hash) history.replaceState(null, "", location.pathname + location.search);
 
         // ?g=1 and a Google return finish on their own, so they show only which PC is opening.
         if (goGoogle || googleToken) {
@@ -500,9 +504,10 @@
                 cache: "no-store",
                 body,
               });
-              const answer = await res.json().catch(() => ({}));
-              if (res.ok) return answer.app ? { app: answer.app } : null;
-              return typeof answer.error === "string" ? answer.error : "failed";
+              const answer = await res.json().catch(() => null);
+              if (!res.ok) return typeof answer?.error === "string" ? answer.error : "failed";
+              if (answer?.app) return { app: answer.app };
+              return answer === null && path === "/api/phone/google" ? "failed" : null;
             } catch {
               if (attempt >= 2) return "network";
               await wait(1000 * (attempt + 1));
@@ -554,12 +559,14 @@
           // Its empty answer leaves this page as it is.
           const { port, code } = result?.app ?? {};
           if (Number.isInteger(port) && port > 0 && port < 65536 && /^[A-Za-z0-9_-]{43}$/.test(code)) {
-            sessionStorage.removeItem(APP_SIGN_IN);
+            try {
+              sessionStorage.removeItem(APP_SIGN_IN);
+            } catch {}
             $("title").textContent = t("opening").replace("{name}", () => pcName);
             return location.assign(`http://127.0.0.1:${port}/?code=${code}`);
           }
           const error = result?.app ? "failed" : result;
-          if (!error) return finish();
+          if (!error && !app) return finish();
           say(t(["wrong-account", "rate-limited", "network"].includes(error) ? error : "google-failed"), "error");
           if (glasses) showGlass();
           else showForm();
