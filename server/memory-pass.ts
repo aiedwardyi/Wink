@@ -1271,9 +1271,9 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     }
     if (change.type !== "message" || change.imported) return;
     const { message, threadId } = change;
-    const group = deps.store.groupByThread(threadId);
+    if (!eligibleRow(message, { allowQueued: true })) return;
     // A queued 1:1 message can become typed input in place when it sends.
-    if (!eligibleRow(message, { allowQueued: !group })) return;
+    if (message.queued && deps.store.groupByThread(threadId)) return;
     let queued = false;
     for (const { key } of targetsOf(threadId)) {
       const ids = pending.get(key) ?? [];

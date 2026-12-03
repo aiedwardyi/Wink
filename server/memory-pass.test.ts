@@ -177,6 +177,12 @@ describe("memory pass", () => {
     expect(generate.mock.calls[0]![0]).toContain("i'm 38");
   });
 
+  it("does no group lookup on a bot text append", () => {
+    const lookup = vi.spyOn(store, "groupByThread");
+    store.appendMessage("t1", { role: "bot", kind: "text", text: "Good morning." });
+    expect(lookup).toHaveBeenCalledTimes(0);
+  });
+
   it("saves a recorded Claude reply through the bot's bound account", async () => {
     const recorded = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/claude/memory-notes.json", import.meta.url), "utf8"));
     const defaultGenerateText = vi.fn(async () => "[]");
