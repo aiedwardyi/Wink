@@ -61,8 +61,10 @@ export default function CodeFile({ item, at, busy, active, maximized, kept, plai
 
   useEffect(() => { window.ogb?.hasVsCode?.().then(setVscode, () => {}); }, []);
 
+  // Paths are each checkout's own, so only a helper in this one can have changed this file.
+  const root = workers.find(at => at.id === worker)?.root;
   // A save from here puts the file among its helper's changes: while the disk holds that save, it names no one new.
-  const changers = workers.filter(at => at.path === path || at.files.some(file => file.path === path));
+  const changers = workers.filter(at => root && at.root === root && (at.path === path || at.files.some(file => file.path === path)));
   const touched = changers.map(at => at.id).join("\n");
   const [touchers, setTouchers] = useState(touched);
   if (!mine && touchers !== touched) setTouchers(touched);

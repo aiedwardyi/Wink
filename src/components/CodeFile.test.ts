@@ -40,7 +40,7 @@ interface Disk { body: string | Uint8Array<ArrayBuffer>; rev?: string }
 const disk = new Map<string, Disk>();
 let sent: { text: string; baseRevision: string }[] = [];
 const source = { threadId: "t1", messages: [], hasMore: false };
-const helper = (files: string[] = [], id = "a"): MapWorker => ({ id, nick: id === "a" ? "ALPHA" : "BETA", git: true, editedAt: 1, path: files[0] ?? null, files: files.map(path => ({ path, added: 1, removed: 0 })) });
+const helper = (files: string[] = [], id = "a", root = "D:/my work"): MapWorker => ({ id, nick: id === "a" ? "ALPHA" : "BETA", git: true, editedAt: 1, root, path: files[0] ?? null, files: files.map(path => ({ path, added: 1, removed: 0 })) });
 
 function Pane({ busy = false }: { busy?: boolean }) {
   const item = useShowItem() ?? undefined;
@@ -202,6 +202,16 @@ it("names the one helper that changed the file on the take-theirs button", async
   expect(bar()).toBe("Changed on disk" + "Use new version" + "Keep my edits");
   await click(button("Use new version"));
   expect([editor()?.value, bar()]).toEqual(["bot\n", undefined]);
+});
+
+it("names no helper whose own checkout has a file by the same name", async () => {
+  const path = fresh();
+  await open(path, [helper()]);
+  await type("mine\n");
+  crew.runs = [{ run: { sessionId: "b" }, state: "working" }];
+  disk.set(path, { body: "bot\n", rev: "r2" });
+  await emit([helper(), helper([path], "b", "D:/other")]);
+  expect([bar(), note()]).toEqual(["Changed on disk" + "Use new version" + "Keep my edits", undefined]);
 });
 
 it("names a running helper that changed the file, and not one that is done", async () => {

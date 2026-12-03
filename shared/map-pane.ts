@@ -12,6 +12,8 @@ export interface MapWorker {
   nick: string;
   git: boolean;
   editedAt: number;
+  /** the checkout its files are listed from */
+  root?: string;
   path?: string;
   reason?: string;
   files: MapFile[];

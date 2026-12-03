@@ -119,7 +119,7 @@ export function createMapPane(deps: MapPaneDeps) {
           record.root = (await mapGit(record.pane.cwd, ["rev-parse", "--show-toplevel"])).trim();
           record.base = base;
           fallback.set(`${botId}:${record.pane.sessionId}`, base);
-          record.worker = { ...record.worker, git: true };
+          record.worker = { ...record.worker, git: true, root: record.root };
         }
         const fork = record.pane.self ? await mapTrunkFork(record.root) ?? record.base : await mapFork(record.root, record.base);
         const { files, more } = await mapFiles(record.root, fork, [...panes.values()].find(value => value.base)?.base ?? undefined);
@@ -186,7 +186,7 @@ export function createMapPane(deps: MapPaneDeps) {
             let base = pane.baseHead && /^[a-f0-9]{40,64}$/.test(pane.baseHead) ? pane.baseHead : fallback.get(key);
             if (base === undefined) { base = await mapHead(pane.cwd); fallback.set(key, base); }
             const root = base ? (await mapGit(pane.cwd, ["rev-parse", "--show-toplevel"])).trim() : pane.cwd;
-            return { pane, root, base, running: false, dirty: false, worker: { ...worker, git: base !== null } };
+            return { pane, root, base, running: false, dirty: false, worker: { ...worker, git: base !== null, root } };
           } catch { return { pane, root: "", base: null, running: false, dirty: false, worker: { ...worker, error: true } }; }
         }));
         if (closed) return;

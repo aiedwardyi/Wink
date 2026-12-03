@@ -600,7 +600,7 @@ it("switches a folder to git once it becomes a repo after Map first read it", as
   const { root, git } = plain();
   writeFileSync(join(root, "a.md"), "a\n");
   const map = await open([{ sessionId: "pane-n", cwd: root, label: "LATER" }]);
-  expect((await map.until(() => true)).workers[0].git).toBe(false);
+  expect((await map.until(() => true)).workers[0]).toMatchObject({ git: false, root });
   git("init", "-q");
   const repo = await map.until(data => data.workers[0].git);
   expect(repo.workers[0].files.map(file => file.path)).toEqual(["a.md"]);
