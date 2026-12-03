@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
 import type { api } from "@/state/store";
-import { PhonePairing } from "./PhonePairing";
+import { PhonePairing, pairingOwner } from "./PhonePairing";
 
 const request = vi.fn<typeof api>();
 const HOST = "abcdefghijklmnop.wink.test";
@@ -28,7 +28,7 @@ afterEach(() => {
 async function renderView(onPaired = vi.fn(), onClose = vi.fn()) {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(PhonePairing, { request, onPaired, onClose }))));
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(PhonePairing, { owner: pairingOwner(), request, onPaired, onClose }))));
   return { host, root };
 }
 

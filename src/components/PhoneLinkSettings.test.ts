@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, useEffect } from "react";
+import { act, createElement, StrictMode, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QRCodeSVG } from "qrcode.react";
@@ -566,6 +566,109 @@ describe("Pairing fold", () => {
     expect(button("Get Code").getAttribute("aria-expanded")).toBe("true");
     expect((button("Cancel") as HTMLButtonElement).disabled).toBe(false);
     expect(code()).toBe("222222");
+  });
+
+  // One pairing window, as on the PC: a mint replaces it when the PC handles it, a cancel closes only its own id.
+  function servePc({ lookup, mint }: { lookup?: (init?: RequestInit) => Promise<unknown> | undefined; mint?: () => Promise<void> | undefined } = {}) {
+    const pc = { live: null as string | null, issued: 0, posts: 0, removed: [] as string[] };
+    store.api.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/phone/devices") return (await lookup?.(init)) ?? { phones: [] };
+      if (path !== "/api/phone/pairing") return { url: null, setup: { state: "missing" } };
+      if (init?.method === "DELETE") {
+        const { id } = JSON.parse(String(init.body)) as { id: string };
+        pc.removed.push(id);
+        if (pc.live === id) pc.live = null;
+        return { ok: true };
+      }
+      pc.posts++;
+      await mint?.();
+      const id = String(++pc.issued);
+      pc.live = id;
+      return { id, url: "https://fixture.invalid/pair", code: id.repeat(6), expiresAt: Date.now() + 120_000 };
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    return pc;
+  }
+  async function mount(strict = false) {
+    root = createRoot(host);
+    const view = createElement(I18nProvider, null, createElement(PhoneLinkSettings));
+    await act(async () => root!.render(strict ? createElement(StrictMode, null, view) : view));
+    await press("Other ways to connect");
+  }
+  const reopen = {
+    "Get Code": async () => {
+      await press("Get Code");
+      await settle();
+      await press("Get Code");
+    },
+    "Other ways to connect": async () => {
+      await press("Other ways to connect");
+      await settle();
+      expect(host.querySelector("[data-phone-pairing]")).toBeNull();
+      await press("Other ways to connect");
+    },
+  };
+
+  it("keeps a code reopened through Other ways to connect when the previous cancel completes", async () => {
+    let finish!: () => void;
+    const remove = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await openPairing(remove);
+    await press("Cancel");
+    await reopen["Other ways to connect"]();
+    await act(async () => finish());
+    await settle();
+    expect(remove.mock.calls).toEqual([["1"]]);
+    expect(button("Get Code").getAttribute("aria-expanded")).toBe("true");
+    expect(code()).toBe("222222");
+  });
+
+  describe.each(Object.keys(reopen) as (keyof typeof reopen)[])("reopened through %s", (path) => {
+    it.each([true, false])("mints nothing for an opening left during its first device lookup (lookup aborts: %s)", async (aborts) => {
+      let release!: () => void;
+      let lookups = 0;
+      const pc = servePc({
+        lookup: (init) => lookups++ ? undefined : new Promise((resolve, reject) => {
+          release = () => resolve({ phones: [] });
+          if (aborts) init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        }),
+      });
+      await mount();
+      await press("Get Code");
+      await press("Cancel");
+      await reopen[path]();
+      await act(async () => release());
+      await settle();
+      expect(pc.posts).toBe(1);
+      expect(code()).toBe("111111");
+      expect(pc.live).toBe("1");
+      await press("Cancel");
+      await settle();
+      expect(pc.live).toBeNull();
+      expect(host.querySelector("[data-phone-pairing]")).toBeNull();
+    });
+
+    it("closes a code the PC made for a left opening before the new one mints", async () => {
+      let release!: () => void;
+      const pc = servePc({ mint: () => pc.posts === 1 ? new Promise<void>((resolve) => { release = resolve; }) : undefined });
+      await mount();
+      await press("Get Code");
+      await reopen[path]();
+      await act(async () => release());
+      await settle();
+      expect(pc.removed).toEqual(["1"]);
+      expect(code()).toBe("222222");
+      expect(pc.live).toBe("2");
+    });
+  });
+
+  it("mints one code when StrictMode remounts the panel", async () => {
+    const pc = servePc();
+    await mount(true);
+    await press("Get Code");
+    await settle();
+    expect(pc.posts).toBe(1);
+    expect(code()).toBe("111111");
+    expect(pc.live).toBe("1");
   });
 
   it.each([390, 1440])("retries a failed cancel, then opens fresh at width %i", async (width) => {

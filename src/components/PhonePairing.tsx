@@ -23,13 +23,61 @@ interface DevicesBody {
 const PAIRING_POLL_MS = 2_000;
 const button = "rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:cursor-not-allowed disabled:opacity-50";
 
+type Queue = <T>(task: () => Promise<T>) => Promise<T>;
+
+function queue(): Queue {
+  let tail = Promise.resolve();
+  return (task) => {
+    const run = tail.then(task);
+    tail = run.then(() => {}, () => {});
+    return run;
+  };
+}
+
+/** One opening of the panel. Only the newest unended opening may change what the panel shows or close it. */
+export interface PairingOpening {
+  readonly current: boolean;
+  readonly signal: AbortSignal;
+  end(): void;
+  /** This opening's mints and cancels, one at a time, so a cancel always names the code on screen. */
+  serial: Queue;
+  /** Shared by every opening: the PC keeps only its last minted code, so mints land in order. */
+  mint: Queue;
+}
+
+/** Owns the openings of every panel mounted under it, wherever the folds above remount it. */
+export interface PairingOwner {
+  claim(): PairingOpening;
+}
+
+export function pairingOwner(): PairingOwner {
+  let latest: PairingOpening | null = null;
+  const mint = queue();
+  return {
+    claim() {
+      const abort = new AbortController();
+      const opening: PairingOpening = {
+        get current() {
+          return latest === opening && !abort.signal.aborted;
+        },
+        signal: abort.signal,
+        end: () => abort.abort(),
+        serial: queue(),
+        mint,
+      };
+      latest = opening;
+      return opening;
+    },
+  };
+}
+
 function countdown(ms: number): string {
   const seconds = Math.ceil(ms / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** A 6-digit code and QR for a phone without Google. Makes its first code on mount. */
-export function PhonePairing({ request = api, onPaired, onClose }: { request?: typeof api; onPaired: () => void; onClose: () => void }) {
+/** A 6-digit code and QR for a phone without Google. Each mount is a new opening under `owner` and makes its first code. */
+export function PhonePairing({ owner, request = api, onPaired, onClose }: { owner: PairingOwner; request?: typeof api; onPaired: () => void; onClose: () => void }) {
   const { t } = useI18n();
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [paired, setPaired] = useState<string | null>(null);
@@ -40,50 +88,56 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   const [cancelFailed, setCancelFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const qrRef = useRef<HTMLDivElement>(null);
-  const live = useRef(true);
+  const opening = useRef<PairingOpening | null>(null);
   const knownRef = useRef<Set<string>>(new Set());
   const pairingRef = useRef<Pairing | null>(null);
-  const queue = useRef<Promise<void>>(Promise.resolve());
-  // Mint and cancel run one at a time, so a cancel always names the code on screen.
-  const serial = useCallback((task: () => Promise<void>) => (queue.current = queue.current.then(task)), []);
-  const loadDevices = useCallback((): Promise<DevicesBody> => request("/api/phone/devices"), [request]);
+  const loadDevices = useCallback((signal: AbortSignal): Promise<DevicesBody> => request("/api/phone/devices", { signal }), [request]);
+  const close = useCallback((id: string) => request("/api/phone/pairing", { method: "DELETE", body: JSON.stringify({ id }) }), [request]);
 
-  const make = useCallback(() => serial(async () => {
-    if (!live.current) return;
+  const make = useCallback((mine: PairingOpening) => mine.serial(async () => {
+    if (!mine.current) return;
     setBusy(true);
     setError(false);
     try {
-      knownRef.current = new Set((await loadDevices()).phones.map((phone) => phone.id));
-      const body: Pairing = await request("/api/phone/pairing", { method: "POST" });
-      if (!live.current) return;
+      const known = new Set((await loadDevices(mine.signal)).phones.map((phone) => phone.id));
+      const body = await mine.mint(async () => {
+        if (!mine.current) return null;
+        const minted: Pairing = await request("/api/phone/pairing", { method: "POST" });
+        if (mine.current) return minted;
+        // Nobody will see this code: close it before a newer opening mints.
+        await close(minted.id).catch(() => {});
+        return null;
+      });
+      if (!body) return;
+      knownRef.current = known;
       setPaired(null);
       setCancelFailed(false);
       setNow(Date.now());
       pairingRef.current = body;
       setPairing(body);
     } catch {
-      if (live.current) setError(true);
+      if (mine.current) setError(true);
     } finally {
-      if (live.current) setBusy(false);
+      if (mine.current) setBusy(false);
     }
-  }), [serial, loadDevices, request]);
+  }), [loadDevices, request, close]);
 
   useEffect(() => {
-    live.current = true;
-    void make();
-    return () => {
-      live.current = false;
-    };
-  }, [make]);
+    const mine = owner.claim();
+    opening.current = mine;
+    void make(mine);
+    return () => mine.end();
+  }, [owner, make]);
 
   // While a code is up: tick its countdown and notice the phone that used this code.
   useEffect(() => {
-    if (!pairing) return;
+    const mine = opening.current;
+    if (!pairing || !mine) return;
     const tick = window.setInterval(() => setNow(Date.now()), 1_000);
     const poll = window.setInterval(() => {
-      void loadDevices()
+      void loadDevices(mine.signal)
         .then(({ phones, paired: receipt }) => {
-          if (!live.current) return;
+          if (!mine.current) return;
           const added = phones.some((phone) => !knownRef.current.has(phone.id));
           if (added) knownRef.current = new Set(phones.map((phone) => phone.id));
           if (receipt && receipt.id === pairing.id && phones.some((phone) => phone.id === receipt.phone.id)) {
@@ -109,24 +163,25 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
   }, [pairing]);
 
   // A shared code stays redeemable until the PC confirms it closed, so only that closes the dialog.
-  const cancel = () => {
+  const cancel = (mine: PairingOpening) => {
     setCancelling(true);
     setCancelFailed(false);
-    return serial(async () => {
-      const current = pairingRef.current;
-      if (current) {
+    return mine.serial(async () => {
+      const shown = pairingRef.current;
+      if (shown) {
         try {
-          await request("/api/phone/pairing", { method: "DELETE", body: JSON.stringify({ id: current.id }) });
+          await close(shown.id);
         } catch {
-          if (live.current) {
+          if (mine.current) {
             setCancelFailed(true);
             setCancelling(false);
           }
           return;
         }
       }
+      if (!mine.current) return;
       // The fold keeps this mounted while it closes; a poll already in flight must not report a pair.
-      live.current = false;
+      mine.end();
       pairingRef.current = null;
       setPairing(null);
       onClose();
@@ -172,11 +227,11 @@ export function PhonePairing({ request = api, onPaired, onClose }: { request?: t
       {cancelFailed && <p role="alert" className="mt-2 text-[12.5px] text-danger">{t("settings.phoneAccess.cancelError")}</p>}
       <div className="mt-3 flex gap-2">
         {(error || (pairing && left <= 0) || paired) && (
-          <button type="button" disabled={busy} onClick={() => void make()} className={button}>
+          <button type="button" disabled={busy} onClick={() => void make(opening.current!)} className={button}>
             {t("settings.phoneAccess.newCode")}
           </button>
         )}
-        <button type="button" disabled={cancelling} onClick={() => void cancel()} className={button}>
+        <button type="button" disabled={cancelling} onClick={() => void cancel(opening.current!)} className={button}>
           {t("settings.phoneAccess.cancel")}
         </button>
       </div>
