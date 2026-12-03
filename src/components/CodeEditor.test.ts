@@ -3,8 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as monaco from "monaco-editor-core/esm/vs/editor/editor.api.js";
-import { fileText, loadTheirs, readDisk, saveDraft } from "@/lib/file-drafts";
-import { DraftStoreHost } from "@/lib/file-drafts.test-host";
+import { fileText, loadTheirs, readDisk, saveDraft, useFileState } from "@/lib/file-drafts";
 import CodeEditor from "./CodeEditor";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -13,8 +12,6 @@ let host: HTMLDivElement;
 let src = "";
 let disk = "";
 let count = 0;
-// the module opens its store once, so one host serves every test
-const store = new DraftStoreHost();
 
 const lands = async (text: string) => { disk = text; await act(() => readDisk(src)); };
 const show = async () => {
@@ -24,13 +21,17 @@ const show = async () => {
   return monaco.editor.getEditors()[0]!;
 };
 const open = async (text: string) => { await lands(text); return show(); };
-// the draft reaches storage a few ticks after the keystroke
-const unsaved = async () => { await act(async () => {}); return store.kept.has(src); };
+const unsaved = async () => {
+  let dirty = false;
+  const Probe = () => { dirty = useFileState(src).dirty; return null; };
+  const probe = createRoot(document.createElement("div"));
+  await act(async () => probe.render(createElement(Probe)));
+  await act(async () => probe.unmount());
+  return dirty;
+};
 
 beforeEach(() => {
   src = `/api/bots/bot/map/raw?worker=a&path=src%2Fapp${++count}.ts`;
-  store.kept.clear();
-  vi.stubGlobal("indexedDB", store.indexedDB);
   vi.stubGlobal("fetch", vi.fn(async () => new Response(disk, { headers: { etag: `"${++count}"` } })));
   host = document.createElement("div");
   document.body.append(host);

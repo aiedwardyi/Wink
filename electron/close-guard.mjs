@@ -10,20 +10,22 @@ export function closePrompt({ workers, botBusy, unsaved }) {
 
 const SESSION_END_WAIT_MS = 30_000;
 
-/** Ask before the main window closes while work is running or typed text would be lost. macOS keeps the app and its work alive on close, so there it asks only about typed text. */
-export function createCloseGuard({ platform, workerCount, botBusy, unsaved, confirm, reveal }) {
+/** Ask before the main window closes while work is running or typed text would be lost. macOS keeps the app and its work alive on close, so there it asks only about typed text.
+ * Typed text also holds a Reload (`allowUnload`) and a quit (`holdQuit`). */
+export function createCloseGuard({ platform, workerCount, botBusy, unsaved, confirm, confirmNow, reveal }) {
   let leaving = false;
   let briefly = null;
   let asking = false;
   let confirmed = false;
+  const leave = () => {
+    // Final on purpose: a quit that reached here is never cancelled.
+    leaving = true;
+    clearTimeout(briefly);
+    briefly = null;
+  };
   return {
-    /** Deliberate quits (update install, start fresh, signals, shutdown) reach here via `before-quit` or session end. */
-    leave() {
-      // Final on purpose: a quit that reached here is never cancelled.
-      leaving = true;
-      clearTimeout(briefly);
-      briefly = null;
-    },
+    /** A quit that goes on (one with no typed text or one confirmed, signals, shutdown) reaches here via `before-quit` or session end. */
+    leave,
     /** Windows `query-session-end`: no cancel event exists, so the pause lapses unless `session-end` calls `leave`. */
     leaveBriefly() {
       if (leaving) return;
@@ -52,6 +54,34 @@ export function createCloseGuard({ platform, workerCount, botBusy, unsaved, conf
       } finally {
         asking = false;
       }
+    },
+    /** The page holds typed text and is about to unload (Reload, or a close or quit): true lets it go. It waits on the answer, so ask now. */
+    allowUnload(closeConfirmed) {
+      if (leaving || briefly || closeConfirmed) return true;
+      reveal?.();
+      return confirmNow({ key: "close.unsaved" });
+    },
+    /** `before-quit` (File > Exit, Cmd+Q, the tray, an update restart): with typed text, holds the quit before anything shuts down and asks; Leave quits again. True while held. */
+    holdQuit(event, quit) {
+      if (leaving) return false;
+      if (!unsaved()) {
+        leave();
+        return false;
+      }
+      event.preventDefault();
+      if (asking) return true;
+      asking = true;
+      reveal?.();
+      void (async () => {
+        try {
+          if (!(await confirm({ key: "close.unsaved" }))) return;
+        } finally {
+          asking = false;
+        }
+        leave();
+        quit();
+      })();
+      return true;
     },
   };
 }

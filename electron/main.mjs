@@ -1471,7 +1471,7 @@ ipcMain.on("desktop:taskbar-busy", (event, value) => {
   sender.setProgressBar(progress, { mode });
 });
 
-// The Code tab holds typed text that storage could not keep.
+// A Code tab file holds typed text not saved yet.
 let unsaved = false;
 ipcMain.on("desktop:unsaved", (event, value) => {
   const sender = BrowserWindow.fromWebContents(event.sender);
@@ -1489,19 +1489,26 @@ const closeGuard = createCloseGuard({
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
   },
-  async confirm({ key, vars }) {
-    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-    const { response } = await dialog.showMessageBox(parent, {
-      type: "none",
-      message: nativeText("close.title"),
-      detail: nativeText(key, vars),
-      buttons: [nativeText("close.confirm"), nativeText("close.cancel")],
-      defaultId: 1,
-      cancelId: 1,
-    });
+  async confirm(prompt) {
+    const { response } = await dialog.showMessageBox(...closeDialog(prompt));
     return response === 0;
   },
+  // a page about to unload waits on the answer
+  confirmNow: (prompt) => dialog.showMessageBoxSync(...closeDialog(prompt)) === 0,
 });
+
+/** The close prompt's parent window and options. */
+function closeDialog({ key, vars }) {
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  return [parent, {
+    type: "none",
+    message: nativeText("close.title"),
+    detail: nativeText(key, vars),
+    buttons: [nativeText("close.confirm"), nativeText("close.cancel")],
+    defaultId: 1,
+    cancelId: 1,
+  }];
+}
 
 function createWindow() {
   const persistedSkin = startSkin();
@@ -1545,17 +1552,25 @@ function createWindow() {
   installWindowStatePersistence(win);
   applyUnreadBadge(win);
   if (restored.maximized) win.maximize();
+  // a closed or reloaded page takes its typed text with it, and never takes its flag back
   win.once("closed", () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow !== win) return;
+    mainWindow = null;
+    unsaved = false;
   });
-  // a reloaded page has no drafts of its own yet, and the old page's flag is never taken back
   win.webContents.on("did-navigate", () => {
     if (mainWindow === win) unsaved = false;
   });
+  let closeConfirmed = false;
   win.on("close", (event) => {
     void closeGuard.handleClose(event, () => {
+      closeConfirmed = true;
       if (!win.isDestroyed()) win.close();
     });
+  });
+  // the page holds typed text: Reload asks, and a close or quit the guard let go unloads
+  win.webContents.on("will-prevent-unload", (event) => {
+    if (closeGuard.allowUnload(closeConfirmed)) event.preventDefault();
   });
   win.on("query-session-end", () => closeGuard.leaveBriefly());
   win.on("query-session-end", () => errorReports.leaveBriefly());
@@ -2355,16 +2370,16 @@ let signalQuitRequested = false;
 const requestSignalQuit = () => {
   if (signalQuitRequested) return;
   signalQuitRequested = true;
+  closeGuard.leave();
   app.quit();
 };
 process.once("SIGINT", requestSignalQuit);
 process.once("SIGTERM", requestSignalQuit);
 
-// app.quit() emits this before any window close, so every in-app quit skips the prompt.
-app.on("before-quit", () => closeGuard.leave());
-app.on("before-quit", () => googleAccount.cancel());
-
+// app.quit() emits this before any window close: typed text asks first, and every quit that goes on skips the close prompt.
 app.on("before-quit", (e) => {
+  if (closeGuard.holdQuit(e, () => app.quit())) return;
+  googleAccount.cancel();
   quitting = true;
   if (cuaCleanedUp) return;
   errorReports.stop();

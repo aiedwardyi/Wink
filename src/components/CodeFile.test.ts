@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MapWorker } from "../../shared/map-pane";
 import { editFile } from "@/lib/file-drafts";
-import { DraftStoreHost } from "@/lib/file-drafts.test-host";
 import { closeShow, closeTab, paneTabs, showItem, tabKey, useShowItem, type ShowItem } from "@/lib/show-pane";
 import "./CodeFile";
 import { ShowPane } from "./ShowPane";
@@ -85,8 +84,6 @@ const click = async (el: HTMLElement | null | undefined) => { expect(el).toBeTru
 const dot = () => host.querySelector<HTMLElement>("[data-tab-close][data-unsaved]");
 const bar = () => host.querySelector("[data-code-changed]")?.textContent;
 const note = () => host.querySelector(".code-clash")?.textContent;
-// the drafts module opens its store once, so one host serves every test
-const store = new DraftStoreHost();
 
 beforeEach(() => {
   localStorage.clear();
@@ -96,7 +93,6 @@ beforeEach(() => {
   [sent, frames, resized, width] = [[], [], [], 0];
   crew.runs = [];
   Object.assign(window, { ogb: { platform: "win32", hasVsCode: async () => false } });
-  vi.stubGlobal("indexedDB", store.indexedDB);
   vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
   vi.stubGlobal("cancelAnimationFrame", () => { frames = []; });
   vi.stubGlobal("EventSource", vi.fn(function () { return stream = new Live(); }));

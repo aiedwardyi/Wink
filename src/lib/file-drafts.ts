@@ -1,6 +1,5 @@
 // Unsaved text of the files open in the pane, one draft per file, kept outside the editor so a closed or reopened tab
-// shares it. It also sits in IndexedDB until a save of exactly that text lands, so a closed app keeps it; localStorage's
-// few megabytes would refuse a long one.
+// shares it. It lives only in this window: while any file has some, Reload, closing and quitting ask first.
 // A file's reads and saves take turns, so a read sent before a save never lands after it.
 import { useMemo, useSyncExternalStore } from "react";
 import { z } from "zod";
@@ -34,8 +33,6 @@ interface Slot {
   src: string;
   /** the version the draft was typed over */
   base?: Disk;
-  /** that version's revision, stored with a draft from before a restart */
-  from?: string;
   draft: string | null;
   /** a newer version under the draft; null: one the tab cannot edit */
   theirs?: Disk | null;
@@ -44,12 +41,6 @@ interface Slot {
   own?: string;
   other: boolean;
   failed: boolean;
-  /** storage refused the draft: this window holds the only copy */
-  unstored: boolean;
-  /** the draft is in storage, or there is none */
-  stored: boolean;
-  /** drafts sent to storage, so only the last one's answer counts */
-  writes: number;
   path: string | null;
   error: string | null;
   turn: Promise<void>;
@@ -58,7 +49,6 @@ interface Slot {
   hears: Set<() => void>;
 }
 
-const draftSchema = z.object({ text: z.string(), base: z.string().optional() });
 const savedSchema = z.object({ revision: z.string().min(1) });
 const theirsSchema = z.object({ text: z.string(), revision: z.string().min(1) });
 
@@ -89,39 +79,11 @@ export function withEnds(raw: string, text: string): string {
   }).join("");
 }
 
-let opened: Promise<IDBDatabase> | undefined;
-
-function inStore(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest): Promise<IDBRequest> {
-  opened ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open("omb-file-drafts", 1);
-    req.onupgradeneeded = () => req.result.createObjectStore("drafts");
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-  return opened.then(db => new Promise((resolve, reject) => {
-    const tx = db.transaction("drafts", mode);
-    const req = work(tx.objectStore("drafts"));
-    tx.oncomplete = () => resolve(req);
-    tx.onerror = tx.onabort = () => reject(tx.error ?? req.error);
-  }));
-}
-
-/** The draft kept from before a restart, unless one was typed or dropped since. */
-async function load(s: Slot) {
-  const kept = draftSchema.safeParse(await inStore("readonly", store => store.get(s.src)).then(req => req.result, () => null));
-  if (kept.success && s.writes === 0) {
-    s.draft = kept.data.text;
-    s.from = kept.data.base;
-  }
-  publish(s);
-}
-
 function slot(src: string): Slot {
   let found = slots.get(src);
   if (!found) {
     const state: FileState = { kind: "reading", dirty: false, changed: false, mine: false, path: null, error: null };
-    found = { src, draft: null, other: false, failed: false, unstored: false, stored: true, writes: 0, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
-    found.turn = load(found);
+    found = { src, draft: null, other: false, failed: false, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
     slots.set(src, found);
   }
   return found;
@@ -134,7 +96,7 @@ function publish(s: Slot) {
   const dirty = s.draft !== null;
   const changed = s.theirs !== undefined;
   const mine = s.own !== undefined && s.own === s.base?.revision;
-  const error = s.error ?? (s.unstored ? t("code.saveFailed") : null);
+  const { error } = s;
   if (kind === state.kind && dirty === state.dirty && changed === state.changed && mine === state.mine && s.path === state.path && error === state.error) return;
   s.state = { kind, dirty, changed, mine, path: s.path, error };
   for (const listener of listeners) listener();
@@ -143,31 +105,20 @@ function publish(s: Slot) {
 function setDraft(s: Slot, text: string | null) {
   s.draft = text;
   if (text === null) s.error = null;
-  const write = ++s.writes;
-  const kept = { text, base: s.base?.revision ?? s.from };
-  s.stored = text === null;
   guard();
-  // an update reload waits for the draft to reach storage
-  void holdReload(inStore("readwrite", store => text === null ? store.delete(s.src) : store.put(kept, s.src))).then(() => true, () => false).then(stored => {
-    if (write !== s.writes) return;
-    s.stored = text === null || stored;
-    s.unstored = !s.stored;
-    publish(s);
-    guard();
-  });
 }
 
 const ask = (event: BeforeUnloadEvent) => event.preventDefault();
 
-/** While text is only in this window, refused by storage or not in it yet, reloads wait and closing asks. */
+/** While any file has typed text, the update reload waits, and Reload, closing and quitting ask. */
 function guard() {
-  const open = [...slots.values()].some(slot => !slot.stored);
+  const open = [...slots.values()].some(slot => slot.draft !== null);
   if (open === (release !== undefined)) return;
   window.ogb?.setUnsaved?.(open);
   if (open) {
     void holdReload(new Promise<void>(resolve => (release = resolve)));
-    // the desktop app asks in its own close prompt, and a page that blocks unload would stop that close
-    if (!window.ogb) window.addEventListener("beforeunload", ask);
+    // the desktop app answers this with its Unsaved changes prompt
+    window.addEventListener("beforeunload", ask);
   } else {
     release?.();
     release = undefined;
@@ -192,7 +143,7 @@ function take(s: Slot, disk: Disk) {
     s.theirs = undefined;
     setDraft(s, null);
     for (const hear of s.hears) hear();
-  } else if (landed || disk.revision === (s.base?.revision ?? s.from)) {
+  } else if (landed || disk.revision === s.base?.revision) {
     s.base = disk;
     s.theirs = undefined;
     if (landed) setDraft(s, s.draft);
@@ -209,10 +160,7 @@ async function read(s: Slot) {
     if (res.status === 304) settle(s, false);
     else if (!res.ok) {
       // a file that is gone has no version for the draft to give way to, or to be typed back to
-      if (res.status === 404) {
-        s.from = s.base?.revision ?? s.from;
-        s.base = s.theirs = undefined;
-      }
+      if (res.status === 404) s.base = s.theirs = undefined;
       throw new Error(String(res.status));
     }
     else {
@@ -318,7 +266,6 @@ export function keepMine(src: string) {
   if (s.theirs === undefined) return;
   // over a newer file the tab cannot edit there is no version left to type back to
   s.base = s.theirs ?? undefined;
-  s.from = undefined;
   s.theirs = undefined;
   setDraft(s, s.draft);
   publish(s);

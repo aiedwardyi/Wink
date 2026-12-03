@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { DraftStoreHost } from "./file-drafts.test-host";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const src = "/api/bots/bot/map/raw?worker=a&path=src%2Fapp.ts";
@@ -27,12 +26,25 @@ const open = async (drafts: App) => {
   await act(() => drafts.readDisk(src));
   return { state: () => state!, close: () => act(async () => root.unmount()) };
 };
-let store: DraftStoreHost;
-const stored = () => store.kept.get(src) ?? null;
+// storage that never answers, as one held by another window: typed text lives only in memory, so nothing opens it
+let storage: ReturnType<typeof vi.fn>;
+// what the desktop app was last told about unsaved text
+let setUnsaved: ReturnType<typeof vi.fn>;
+const desktop = () => {
+  setUnsaved = vi.fn();
+  Object.assign(window, { ogb: { setUnsaved } });
+};
+// a reload or close of the page: true when the page asked to stay
+const leaveAsks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+// each test starts the app again, so the page listeners an earlier copy left behind go with it
+const spyOnListeners = () => vi.spyOn(window, "addEventListener");
+let listening: ReturnType<typeof spyOnListeners>;
 
 beforeEach(() => {
-  store = new DraftStoreHost();
-  vi.stubGlobal("indexedDB", store.indexedDB);
+  listening = spyOnListeners();
+  storage = vi.fn(() => ({}));
+  vi.stubGlobal("indexedDB", { open: storage });
   disk = "const title = 1;\n";
   asked = [];
   answer = () => null;
@@ -52,7 +64,13 @@ beforeEach(() => {
     return new Response(disk, { headers: { etag: `"${revision(disk)}"`, "x-file-path": encodeURIComponent("C:\\work\\src\\app.ts") } });
   }));
 });
-afterEach(() => { localStorage.clear(); delete window.ogb; vi.unstubAllGlobals(); });
+afterEach(() => {
+  for (const [type, listener] of listening.mock.calls) window.removeEventListener(type, listener);
+  listening.mockRestore();
+  localStorage.clear();
+  delete window.ogb;
+  vi.unstubAllGlobals();
+});
 
 it("saves over the version it opened, and the next save over that one", async () => {
   const drafts = await app();
@@ -61,11 +79,9 @@ it("saves over the version it opened, and the next save over that one", async ()
   expect(drafts.fileText(src)).toBe("const title = 1;\n");
   await act(async () => drafts.editFile(src, "const title = 2;\n"));
   expect(state().dirty).toBe(true);
-  expect(stored()).toEqual({ text: "const title = 2;\n", base: revision("const title = 1;\n") });
   await act(() => drafts.saveDraft(src));
   expect(disk).toBe("const title = 2;\n");
   expect(state()).toMatchObject({ dirty: false, mine: true });
-  expect(stored()).toBeNull();
   await act(async () => drafts.editFile(src, "const title = 3;\n"));
   await act(() => drafts.saveDraft(src));
   expect(disk).toBe("const title = 3;\n");
@@ -100,7 +116,6 @@ it.each([
   await act(() => meet(drafts));
   expect(state()).toMatchObject({ dirty: true, changed: true });
   expect(drafts.fileText(src)).toBe("const title = 'mine';\n");
-  expect(stored()).toEqual({ text: "const title = 'mine';\n", base: revision("const title = 1;\n") });
   // a save before the choice sends nothing
   const sent = asked.length;
   await act(() => drafts.saveDraft(src));
@@ -125,10 +140,10 @@ it("loads theirs only when asked, and takes the typed text back on undo", async 
   await act(async () => drafts.loadTheirs(src));
   expect(shown).toEqual(["bot\n"]);
   expect(state()).toMatchObject({ dirty: false, changed: false });
-  expect(stored()).toBeNull();
   await act(async () => drafts.editFile(src, "mine\n"));
   expect(state()).toMatchObject({ dirty: true, changed: false });
-  expect(stored()).toEqual({ text: "mine\n", base: revision("bot\n") });
+  await act(() => drafts.saveDraft(src));
+  expect(disk).toBe("mine\n");
 });
 
 it("drops the bar when the file goes back to the version typed over, or the typed text becomes theirs", async () => {
@@ -184,7 +199,6 @@ it("has nothing unsaved once text is dropped while its save is on its way", asyn
   await act(() => saving);
   expect(shown).toEqual(["two\n"]);
   expect(state()).toMatchObject({ dirty: false, changed: false });
-  expect(stored()).toBeNull();
 });
 
 const lost = () => { throw new TypeError("Load failed"); };
@@ -199,9 +213,10 @@ it.each([
   await act(async () => drafts.editFile(src, "two\n"));
   answer = (method) => { if (method !== "PUT") return null; disk = now; return put(); };
   await act(() => drafts.saveDraft(src));
+  // typed back to the text under the save: the read it sends tells whether the save landed
   await act(async () => {
     drafts.editFile(src, "const title = 1;\n");
-    await vi.waitFor(() => expect(stored()?.base).toBe(dirty ? revision(now) : undefined));
+    await drafts.readDisk(src);
   });
   expect(state()).toMatchObject({ dirty, changed: false, error: dirty ? expect.any(String) : null });
   expect(drafts.fileText(src)).toBe(dirty ? "const title = 1;\n" : now);
@@ -252,30 +267,23 @@ it("sends a read asked for during a save after it, so older text never lands on 
   expect(drafts.fileText(src)).toBe("two\n");
 });
 
-it.each([["the same file", "const title = 1;\n", false], ["a newer file", "bot\n", true]])("brings typed text back after a restart, over %s", async (_what, now, changed) => {
+it("starts clean after a restart: typed text lives only in the window, never in storage", async () => {
   const before = await app();
-  await (await open(before)).close();
-  before.editFile(src, "mine\n");
-  disk = now;
+  await open(before);
+  await act(async () => before.editFile(src, "mine\n"));
   const drafts = await app();
   const { state } = await open(drafts);
-  expect(drafts.fileText(src)).toBe("mine\n");
-  expect(state()).toMatchObject({ kind: "text", dirty: true, changed });
-  if (changed) await act(async () => drafts.keepMine(src));
-  await act(() => drafts.saveDraft(src));
-  expect(disk).toBe("mine\n");
+  expect([drafts.fileText(src), state().dirty, storage.mock.calls.length, localStorage.length]).toEqual(["const title = 1;\n", false, 0, 0]);
 });
 
-it("shows typed text from before a restart even when its file cannot be read, and says a save failed", async () => {
-  const before = await app();
-  await (await open(before)).close();
-  before.editFile(src, "mine\n");
-  disk = null;
+it("keeps typed text over a file that is gone, and says a save failed", async () => {
   const drafts = await app();
   const { state } = await open(drafts);
+  await act(async () => drafts.editFile(src, "mine\n"));
+  disk = null;
+  await act(() => drafts.readDisk(src));
   expect(state()).toMatchObject({ kind: "text", dirty: true, error: null });
   await act(async () => drafts.editFile(src, "mine too\n"));
-  expect(stored()).toEqual({ text: "mine too\n", base: revision("const title = 1;\n") });
   await act(() => drafts.saveDraft(src));
   expect(state()).toMatchObject({ kind: "text", dirty: true, error: "Could not save this file" });
   expect(drafts.fileText(src)).toBe("mine too\n");
@@ -323,10 +331,6 @@ it("never shows a file that is gone as saved, even typed back to the text it had
   await act(() => drafts.saveDraft(src));
   expect(state()).toMatchObject({ dirty: true, error: "Could not save this file" });
   expect(asked).not.toContain("PUT");
-  const again = await app();
-  const after = await open(again);
-  expect(after.state()).toMatchObject({ kind: "text", dirty: true });
-  expect(again.fileText(src)).toBe("one\n");
 });
 
 it("stops showing the text of a file once it is gone", async () => {
@@ -383,87 +387,51 @@ it("has nothing to edit in a file without a revision, or one it cannot read", as
   expect(drafts.fileText(src)).toBe("mine\n");
 });
 
-it("says a draft storage cannot keep is unsaved and holds the app open until it is saved", async () => {
-  const setUnsaved = vi.fn();
-  Object.assign(window, { ogb: { setUnsaved } });
+it("asks before the desktop app reloads while a file has typed text, and Cancel keeps it", async () => {
+  desktop();
   const drafts = await app();
   const { state } = await open(drafts);
-  store.refuse = true;
-  await act(async () => drafts.editFile(src, "mine\n"));
-  expect(state()).toMatchObject({ dirty: true, error: "Could not save this file" });
-  expect(setUnsaved.mock.calls).toEqual([[true]]);
-  store.refuse = false;
-  await act(() => drafts.saveDraft(src));
-  expect(disk).toBe("mine\n");
-  expect(state()).toMatchObject({ dirty: false, error: null });
-  expect(setUnsaved.mock.calls).toEqual([[true], [false]]);
-});
-
-it("asks before the desktop app closes while typed text is still on its way to storage", async () => {
-  const setUnsaved = vi.fn();
-  Object.assign(window, { ogb: { setUnsaved } });
-  const drafts = await app();
-  await open(drafts);
-  store.pending = [];
   await act(async () => drafts.editFile(src, "last keystrokes\n"));
-  expect([setUnsaved.mock.calls, stored()]).toEqual([[[true]], null]);
-  await act(async () => store.finish());
-  expect([setUnsaved.mock.calls, stored()?.text]).toEqual([[[true], [false]], "last keystrokes\n"]);
+  // Ctrl+R in the desktop app: the page asks, the app shows Unsaved changes, and Cancel leaves the page as it is
+  expect([leaveAsks(), setUnsaved.mock.calls]).toEqual([true, [[true]]]);
+  expect([drafts.fileText(src), state().dirty]).toEqual(["last keystrokes\n", true]);
+  await act(() => drafts.saveDraft(src));
+  expect([disk, leaveAsks(), setUnsaved.mock.calls]).toEqual(["last keystrokes\n", false, [[true], [false]]]);
 });
 
-it("holds a browser reload and the update reload while storage refuses the typed text, until it is saved", async () => {
+it("holds the update reload while a file has typed text, until it is saved", async () => {
   const drafts = await app();
   const { reloadOnceWhenSettled } = await import("./stale-build");
   const { reloadHeld } = await import("./reload-hold");
   const { state } = await open(drafts);
-  store.refuse = true;
   await act(async () => drafts.editFile(src, "mine\n"));
   const reload = vi.fn(() => true);
   const stop = reloadOnceWhenSettled(vi.fn(), undefined, undefined, reload);
   onTestFinished(stop);
-  const leaving = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(leaving);
-  expect([state().error, reloadHeld(), reload.mock.calls.length, leaving.defaultPrevented]).toEqual(["Could not save this file", true, 0, true]);
-  store.refuse = false;
+  expect([reloadHeld(), reload.mock.calls.length, leaveAsks()]).toEqual([true, 0, true]);
   await act(() => drafts.saveDraft(src));
-  const again = new Event("beforeunload", { cancelable: true });
-  window.dispatchEvent(again);
-  expect([state().dirty, reloadHeld(), reload.mock.calls.length, again.defaultPrevented]).toEqual([false, false, 1, false]);
+  expect([state().dirty, reloadHeld(), reload.mock.calls.length, leaveAsks()]).toEqual([false, false, 1, false]);
 });
 
-it("brings back after a reload more long drafts than localStorage holds", async () => {
-  // Chromium's localStorage refuses past about five million characters
-  const put = localStorage.setItem.bind(localStorage);
-  const full = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
-    let used = name.length + value.length;
-    for (let at = 0; at < localStorage.length; at++) {
-      const other = localStorage.key(at)!;
-      if (other !== name) used += other.length + localStorage.getItem(other)!.length;
-    }
-    if (used > 5_000_000) throw new DOMException("full", "QuotaExceededError");
-    put(name, value);
-  });
-  onTestFinished(() => full.mockRestore());
-  const srcs = Array.from({ length: 6 }, (_, at) => `/api/bots/bot/map/raw?worker=a&path=src%2Ff${at}.ts`);
-  const typed = srcs.map((_, at) => String(at).repeat(950_000));
-  const before = await app();
-  for (const [at, one] of srcs.entries()) {
-    await act(() => before.readDisk(one));
-    await act(async () => before.editFile(one, typed[at]));
-  }
+it.each([
+  ["typed back to the file's text", (drafts: App) => drafts.editFile(src, "const title = 1;\n")],
+  ["dropped for the newer version", (drafts: App) => drafts.loadTheirs(src)],
+])("asks nothing once the typed text is %s", async (_how, drop) => {
+  desktop();
   const drafts = await app();
-  for (const one of srcs) await act(() => drafts.readDisk(one));
-  expect(srcs.map((one, at) => drafts.fileText(one).length === typed[at].length)).toEqual(srcs.map(() => true));
+  const { reloadHeld } = await import("./reload-hold");
+  const { state } = await open(drafts);
+  await act(async () => drafts.editFile(src, "mine\n"));
+  await act(async () => drop(drafts));
+  expect([state().dirty, leaveAsks(), reloadHeld(), setUnsaved.mock.calls]).toEqual([false, false, false, [[true], [false]]]);
 });
 
-it("holds an update reload until the typed text is stored", async () => {
+it("asks nothing and opens no storage for a file opened and left as it is", async () => {
+  desktop();
   const drafts = await app();
-  const hold = await import("./reload-hold");
-  await open(drafts);
-  act(() => drafts.editFile(src, "mine\n"));
-  expect(hold.workHeld()).toBe(true);
-  await act(async () => {});
-  expect([hold.workHeld(), stored()?.text]).toEqual([false, "mine\n"]);
+  const { reloadHeld } = await import("./reload-hold");
+  const { state } = await open(drafts);
+  expect([state().dirty, leaveAsks(), reloadHeld(), setUnsaved.mock.calls, storage.mock.calls.length]).toEqual([false, false, false, [], 0]);
 });
 
 it("keeps the file's byte order mark and line ends", async () => {
@@ -488,9 +456,9 @@ it.each([
   expect((await app()).withEnds(raw, text)).toBe(saved);
 });
 
-it("lists the tabs with typed text, the ones not opened since a restart too", async () => {
-  (await app()).editFile(src, "mine\n");
+it("lists the tabs with typed text, closed ones too", async () => {
   const drafts = await app();
+  drafts.editFile(src, "mine\n");
   let seen: ReadonlySet<string> = new Set();
   const View = () => { seen = drafts.useDirtyFiles(["/api/bots/bot/map/raw?worker=a&path=b.ts", src]); return null; };
   const root = createRoot(document.createElement("div"));
@@ -498,6 +466,5 @@ it("lists the tabs with typed text, the ones not opened since a restart too", as
   expect([seen.has(src), seen.has("/api/bots/bot/map/raw?worker=a&path=b.ts")]).toEqual([true, false]);
   await act(async () => drafts.loadTheirs(src));
   expect(seen.has(src)).toBe(false);
-  expect(stored()).toBeNull();
   await act(async () => root.unmount());
 });
