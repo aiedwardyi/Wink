@@ -179,6 +179,8 @@ declare global {
       setUnreadCount?(count: number): void;
       /** Windows taskbar progress while any bot turn is running. */
       setTaskbarBusy?(busy: boolean): void;
+      /** A Code tab draft lives only in this window: closing asks first. */
+      setUnsaved?(unsaved: boolean): void;
       /** Window zoom factor (Ctrl/Cmd +/-); devicePixelRatio is this times the display scale. */
       zoomFactor?(): number;
       /** Open image preview takes Ctrl/Cmd +/-/0 until it closes. */

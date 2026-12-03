@@ -43,6 +43,8 @@ interface Slot {
   own?: string;
   other: boolean;
   failed: boolean;
+  /** storage refused the draft: this window holds the only copy */
+  unstored: boolean;
   path: string | null;
   error: string | null;
   turn: Promise<void>;
@@ -56,6 +58,7 @@ const savedSchema = z.object({ revision: z.string().min(1) });
 const theirsSchema = z.object({ text: z.string(), revision: z.string().min(1) });
 
 const slots = new Map<string, Slot>();
+let held = false;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const key = (src: string) => `omb-file-draft:${src}`;
@@ -96,7 +99,7 @@ function slot(src: string): Slot {
   if (!found) {
     const kept = stored(src);
     const state: FileState = { kind: "reading", dirty: kept !== null, changed: false, mine: false, path: null, error: null };
-    found = { src, draft: kept?.text ?? null, from: kept?.base, other: false, failed: false, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
+    found = { src, draft: kept?.text ?? null, from: kept?.base, other: false, failed: false, unstored: false, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
     slots.set(src, found);
   }
   return found;
@@ -109,8 +112,9 @@ function publish(s: Slot) {
   const dirty = s.draft !== null;
   const changed = s.theirs !== undefined;
   const mine = s.own !== undefined && s.own === s.base?.revision;
-  if (kind === state.kind && dirty === state.dirty && changed === state.changed && mine === state.mine && s.path === state.path && s.error === state.error) return;
-  s.state = { kind, dirty, changed, mine, path: s.path, error: s.error };
+  const error = s.error ?? (s.unstored ? t("code.saveFailed") : null);
+  if (kind === state.kind && dirty === state.dirty && changed === state.changed && mine === state.mine && s.path === state.path && error === state.error) return;
+  s.state = { kind, dirty, changed, mine, path: s.path, error };
   for (const listener of listeners) listener();
 }
 
@@ -120,9 +124,15 @@ function setDraft(s: Slot, text: string | null) {
   try {
     if (text === null) localStorage.removeItem(key(s.src));
     else localStorage.setItem(key(s.src), JSON.stringify({ text, base: s.base?.revision ?? s.from }));
+    s.unstored = false;
   } catch {
-    /* quota: the draft still lives until the app closes */
+    s.unstored = text !== null;
   }
+  // the desktop app asks before it closes on text only this window holds
+  const unstored = [...slots.values()].some(slot => slot.unstored);
+  if (unstored === held) return;
+  held = unstored;
+  window.ogb?.setUnsaved?.(held);
 }
 
 /** Once it is known whether a save landed: text typed back to the version under one that did not is no draft. */

@@ -1471,10 +1471,19 @@ ipcMain.on("desktop:taskbar-busy", (event, value) => {
   sender.setProgressBar(progress, { mode });
 });
 
+// The Code tab holds typed text that storage could not keep.
+let unsaved = false;
+ipcMain.on("desktop:unsaved", (event, value) => {
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  if (!sender || sender !== mainWindow || sender.isDestroyed()) return;
+  unsaved = value === true;
+});
+
 const closeGuard = createCloseGuard({
   platform: process.platform,
   workerCount: () => terminalHost.liveWorkerCount({ closing: true }),
   botBusy: () => botBusy,
+  unsaved: () => unsaved,
   reveal() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();

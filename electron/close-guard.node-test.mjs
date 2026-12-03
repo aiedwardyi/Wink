@@ -3,12 +3,13 @@ import test, { mock } from "node:test";
 
 import { closePrompt, createCloseGuard } from "./close-guard.mjs";
 
-function fixture({ workers = 0, bot = false, answer = true, platform = "win32" } = {}) {
-  const state = { workers, bot, answer, prompts: [], closes: 0, prevented: 0, release: null, order: [] };
+function fixture({ workers = 0, bot = false, unsaved = false, answer = true, platform = "win32" } = {}) {
+  const state = { workers, bot, unsaved, answer, prompts: [], closes: 0, prevented: 0, release: null, order: [] };
   const guard = createCloseGuard({
     platform,
     workerCount: () => state.workers,
     botBusy: () => state.bot,
+    unsaved: () => state.unsaved,
     reveal: () => state.order.push("reveal"),
     confirm: (prompt) => {
       state.order.push("confirm");
@@ -43,6 +44,15 @@ test("a busy bot asks", async () => {
   const f = fixture({ bot: true, answer: false });
   assert.equal(await f.close(), "keep");
   assert.deepEqual(f.state.prompts, [{ key: "close.bot" }]);
+});
+
+test("text only the window holds asks first", async () => {
+  const f = fixture({ unsaved: true, workers: 2, answer: false });
+  assert.equal(await f.close(), "keep");
+  assert.deepEqual(f.state.prompts, [{ key: "close.unsaved" }]);
+  f.state.unsaved = false;
+  f.state.workers = 0;
+  assert.equal(await f.close(), "close");
 });
 
 test("Cancel keeps the window and asks again next time", async () => {

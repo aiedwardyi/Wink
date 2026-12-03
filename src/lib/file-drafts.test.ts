@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const src = "/api/bots/bot/map/raw?worker=a&path=src%2Fapp.ts";
@@ -49,7 +49,7 @@ beforeEach(() => {
     return new Response(disk, { headers: { etag: `"${revision(disk)}"`, "x-file-path": encodeURIComponent("C:\\work\\src\\app.ts") } });
   }));
 });
-afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { localStorage.clear(); delete window.ogb; vi.unstubAllGlobals(); });
 
 it("saves over the version it opened, and the next save over that one", async () => {
   const drafts = await app();
@@ -319,6 +319,23 @@ it("has nothing to edit in a file without a revision, or one it cannot read", as
   await act(() => drafts.readDisk(src));
   expect(state()).toMatchObject({ kind: "text", dirty: true });
   expect(drafts.fileText(src)).toBe("mine\n");
+});
+
+it("says a draft storage cannot keep is unsaved and holds the app open until it is saved", async () => {
+  const setUnsaved = vi.fn();
+  Object.assign(window, { ogb: { setUnsaved } });
+  const drafts = await app();
+  const { state } = await open(drafts);
+  const full = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("full", "QuotaExceededError"); });
+  onTestFinished(() => full.mockRestore());
+  await act(async () => drafts.editFile(src, "mine\n"));
+  expect(state()).toMatchObject({ dirty: true, error: "Could not save this file" });
+  expect(setUnsaved.mock.calls).toEqual([[true]]);
+  full.mockRestore();
+  await act(() => drafts.saveDraft(src));
+  expect(disk).toBe("mine\n");
+  expect(state()).toMatchObject({ dirty: false, error: null });
+  expect(setUnsaved.mock.calls).toEqual([[true], [false]]);
 });
 
 it("keeps the file's byte order mark and line ends", async () => {

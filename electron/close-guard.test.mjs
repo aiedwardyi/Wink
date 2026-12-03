@@ -18,6 +18,8 @@ describe("main window asks before closing while work is running", () => {
   it("counts live worker panes and the last taskbar-busy value", () => {
     expect(main).toContain("workerCount: () => terminalHost.liveWorkerCount({ closing: true })");
     expect(main).toContain("botBusy: () => botBusy");
+    expect(main).toContain("unsaved: () => unsaved");
+    expect(main).toContain('ipcMain.on("desktop:unsaved"');
     const busy = main.slice(main.indexOf('ipcMain.on("desktop:taskbar-busy"'));
     expect(busy.indexOf("botBusy = value === true")).toBeLessThan(busy.indexOf('process.platform !== "win32"'));
   });
@@ -47,7 +49,7 @@ describe("main window asks before closing while work is running", () => {
   });
 
   it("has English and Korean copy for every prompt key", () => {
-    for (const key of ["close.title", "close.confirm", "close.cancel", "close.workerOne", "close.workerMany", "close.bot", "close.both"]) {
+    for (const key of ["close.title", "close.confirm", "close.cancel", "close.workerOne", "close.workerMany", "close.bot", "close.both", "close.unsaved"]) {
       expect(en[key]).toBeTruthy();
       expect(ko[key]).toBeTruthy();
     }

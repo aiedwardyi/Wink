@@ -167,6 +167,8 @@ contextBridge.exposeInMainWorld("ogb", {
   setUnreadCount: (count) => ipcRenderer.send("desktop:unread-count", count),
   /** Windows taskbar progress: indeterminate while any bot turn is running. */
   setTaskbarBusy: (busy) => ipcRenderer.send("desktop:taskbar-busy", busy === true),
+  /** A Code tab draft lives only in this window: closing asks first. */
+  setUnsaved: (unsaved) => ipcRenderer.send("desktop:unsaved", unsaved === true),
   /** Window zoom (Ctrl/Cmd +/-), which devicePixelRatio folds in with the display scale. */
   zoomFactor: () => webFrame.getZoomFactor(),
   /** Open image preview takes Ctrl/Cmd +/-/0 until it closes. */
