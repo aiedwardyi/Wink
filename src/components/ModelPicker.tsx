@@ -32,6 +32,7 @@ import { switchHeld } from "../../server/pending-model.ts";
 import { SHORTCUTS, shortcutCode, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 const EFFORT_EDGE_CLEARANCE = 130 / 2 + 38; // Half the horizontal step plus chevron clearance.
+const SCREENS = { dial: "model-dial", chart: "model-chart", quick: "model-quick", list: "model-picker" } as const;
 
 type ModelPickerProps = {
   bot: Bot;
@@ -83,11 +84,13 @@ export function ModelPickerControl({
   // What's New's Quick tile opens Quick for that open and leaves the saved style as it was.
   const [triedView, setTriedView] = useState<ModelPickerView | null>(null);
   const view = triedView ?? savedView;
-  const dialView = dial && dialFits && view === "dial";
-  const chartView = dial && dialFits && view === "chart";
-  const quickView = dial && dialFits && view === "quick";
-  const styles: ModelPickerView[] = dial && dialFits ? ["dial", "list", "chart", "quick"] : ["list"];
-  const shown: ModelPickerView = dialView ? "dial" : chartView ? "chart" : quickView ? "quick" : "list";
+  // Quick needs no room for the dial, so a landscape phone still gets it.
+  const drawn = (next: ModelPickerView): ModelPickerView => !dial || (!dialFits && next !== "quick") ? "list" : next;
+  const shown = drawn(view);
+  const dialView = shown === "dial";
+  const chartView = shown === "chart";
+  const quickView = shown === "quick";
+  const styles: ModelPickerView[] = !dial ? ["list"] : dialFits ? ["dial", "list", "chart", "quick"] : ["list", "quick"];
   useDialFontWarm(dial, open);
   const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open);
   const warmStageRef = useRef<HTMLDivElement>(null);
@@ -174,7 +177,7 @@ export function ModelPickerControl({
   const show = (switching = false, tryView: ModelPickerView | null = null) => {
     const next = tryView ?? loadModelPickerView();
     setTriedView(tryView);
-    trackScreen(dial && dialFits && next !== "list" ? (next === "chart" ? "model-chart" : next === "quick" ? "model-quick" : "model-dial") : "model-picker");
+    trackScreen(SCREENS[drawn(next)]);
     setDraft(selection);
     setCustomOpen(false);
     setStyleOpen(false);

@@ -455,6 +455,49 @@ describe("Quick on a phone", () => {
   });
 });
 
+describe("Quick on a landscape phone", () => {
+  // A coarse pointer wider than the phone cutoff, where the dial does not fit.
+  const landscape = () => vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+    matches: query.split(", ").some((part) => part.split(" and ").every((rule) => {
+      const width = rule.match(/^\(max-width: ([\d.]+)px\)$/);
+      return width ? 844 <= Number(width[1]) : rule === "(pointer: coarse)";
+    })),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  }));
+  const open = async (stored: string | null) => {
+    vi.restoreAllMocks();
+    landscape();
+    if (stored === null) localStorage.removeItem("omb-model-picker-view");
+    else localStorage.setItem("omb-model-picker-view", stored);
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root.render(createElement(StatefulPicker, { initial: atHigh, instances: [claude, codex] })));
+    await act(async () => triggerBtn().click());
+  };
+  const drawn = () => quickCard() ? "quick" : document.querySelector(".model-dial") ? "dial" : document.querySelector(".model-chart") ? "chart" : fullDialog() ? "list" : null;
+
+  it.each([null, "", "unknown", "quick"])("opens Quick for a stored %j and offers it in the style strip", async (stored) => {
+    await open(stored);
+    expect(drawn()).toBe("quick");
+    expect(localStorage.getItem("omb-model-picker-view")).toBe(stored);
+    await altKey(quickCard()!, "KeyT");
+    expect([...document.querySelectorAll("[data-picker-style]")].map((tile) => tile.getAttribute("data-picker-style"))).toEqual(["list", "quick"]);
+  });
+
+  it.each(["dial", "chart", "machine", "list"])("opens a stored %s on the list", async (stored) => {
+    await open(stored);
+    expect(drawn()).toBe("list");
+    expect(localStorage.getItem("omb-model-picker-view")).toBe(stored);
+  });
+});
+
 describe("Quick from What's New", () => {
   it("opens Quick for that open and keeps the saved style for the next one", async () => {
     await mountPicker(atHigh, [claude, codex], "dial");
