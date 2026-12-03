@@ -253,12 +253,12 @@ describe("this PC's bot in a joined room", () => {
 
   it("wakes on every @ in the line, as the host's bots do, and never on @everyone or a plain line", async () => {
     const turns = new MyRoomBotTurns(deps);
-    const edward = { kind: "host" as const, id: "host", name: "Edward" };
-    turns.heard(ROOM, line(edward, "@everyone standup", { at: Date.now() }));
-    turns.heard(ROOM, line(edward, "thoughts?", { at: Date.now() }));
+    const host = { kind: "host" as const, id: "host", name: "Host" };
+    turns.heard(ROOM, line(host, "@everyone standup", { at: Date.now() }));
+    turns.heard(ROOM, line(host, "thoughts?", { at: Date.now() }));
     await settle();
     expect(deps.startTurn).not.toHaveBeenCalled();
-    const both = line(edward, "@EdBot @Pete-Coder both of you", { at: Date.now() });
+    const both = line(host, "@EdBot @Pete-Coder both of you", { at: Date.now() });
     turns.heard(ROOM, both);
     await settle();
     expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([both.text]);
