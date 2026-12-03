@@ -10,7 +10,7 @@ import { gzip } from "node:zlib";
 import { z } from "zod";
 
 import type { StatsEvent } from "../shared/usage-stats.ts";
-import { loadAnalyticsConsent } from "./analytics-consent.ts";
+import { loadAnalyticsChoice, loadAnalyticsConsent, saveAnalyticsConsent } from "./analytics-consent.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { classifyError } from "./drivers/retry.ts";
 import { onLoopStall } from "./loop-stalls.ts";
@@ -139,8 +139,8 @@ export function createUsageStats(options: UsageStatsOptions) {
   let ui: Row | undefined;
   let lang: "en" | "ko" = "en";
   let pending: { batch: string; head: string; count: number } | undefined;
-  // Changes each time stats go off: a screen's batch recorded before then is refused.
-  let period = 0;
+  // Changes each time stats go off and is saved with the choice: a screen's batch recorded before then is refused.
+  let period: number | undefined;
   let failures = 0;
   let active: AbortController | undefined;
   let session: { start: number; day?: number } | undefined;
@@ -153,6 +153,9 @@ export function createUsageStats(options: UsageStatsOptions) {
   const senders = new Map<string, { agent: string; local: boolean }>();
   const workers = new Map<string, { engine: string; model: string; effort: string; at: number }>();
 
+  const next = () => Math.max((period ?? 0) + 1, Date.now());
+  // An On saved before periods were is period 0; an Off without one gets a new one.
+  const current = () => (period ??= loadAnalyticsChoice(options.dataDir).period ?? (loadAnalyticsConsent(options.dataDir, options.crashReports?.() === true) ? 0 : next()));
   const load = async () => (schema ??= await import("../shared/usage-stats.ts"));
   const run = (work: () => Promise<void>) => (chain = chain.then(work).catch(() => {}));
   const lines = async () => (await readFile(queue, "utf8").catch(() => "")).split("\n").filter(Boolean);
@@ -379,12 +382,12 @@ export function createUsageStats(options: UsageStatsOptions) {
     on = false;
   };
 
-  const purge = () => {
+  const purge = (keep?: number) => {
     halt();
     buffer = [];
     dropped = 0;
     pending = undefined;
-    period = Math.max(period + 1, Date.now());
+    period = keep ?? next();
     ui = undefined;
     turns.clear();
     senders.clear();
@@ -398,17 +401,28 @@ export function createUsageStats(options: UsageStatsOptions) {
     /** Whether screens should record at all. */
     capturing: () => on !== false,
     /** Screens send it back with each batch. */
-    period: () => period,
+    period: current,
     /** Reads the saved choice. Called once the first window has painted. */
     start() {
       if (!available || started) return;
       started = true;
-      if (loadAnalyticsConsent(options.dataDir, options.crashReports?.() === true)) { on = true; begin(); } else purge();
+      const saved = loadAnalyticsChoice(options.dataDir);
+      if (saved.enabled ?? options.crashReports?.() === true) {
+        current();
+        on = true;
+        begin();
+        return;
+      }
+      purge(saved.period);
+      // Saved, so a later start cannot come back on an older period. A failed save still leaves this run off.
+      if (saved.period === undefined) try { saveAnalyticsConsent(options.dataDir, saved.enabled, period!); } catch {}
     },
     /** The switch moved, on any client. Off deletes the queue, the install id and the marker. */
     setEnabled(enabled: boolean) {
-      if (!enabled) return purge();
-      if (!available || on) return;
+      // Off stops capture before the save, so a save that throws cannot leave it recording.
+      if (!enabled) purge();
+      saveAnalyticsConsent(options.dataDir, enabled, current());
+      if (!enabled || !available || on) return;
       on = started ? true : undefined;
       if (started) begin();
     },
@@ -448,7 +462,7 @@ export function createUsageStats(options: UsageStatsOptions) {
       if (on === false) return false;
       batchShape ??= z.object({ events: z.array(z.record(z.string(), z.unknown())).max(500), ui: z.record(z.string(), z.unknown()).optional(), lang: z.enum(["en", "ko"]).optional(), period: z.number().optional() });
       const batch = batchShape.safeParse(body);
-      if (!batch.success || (batch.data.period !== undefined && batch.data.period !== period)) return false;
+      if (!batch.success || (batch.data.period !== undefined && batch.data.period !== current())) return false;
       if (batch.data.ui) ui = batch.data.ui;
       if (batch.data.lang) lang = batch.data.lang;
       const h = hourOf();

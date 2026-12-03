@@ -12,11 +12,11 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function page({ capture = true, desktop = false, phone = false, status = 200, reachable = true, period = undefined as number | undefined } = {}) {
+async function page({ capture = true, desktop = false, phone = false, status = 200, reachable = true, period = undefined as number | undefined, remembered = undefined as string | undefined } = {}) {
   const posts: Batch[] = [];
   const inits: RequestInit[] = [];
   const heard = new Map<string, (event?: unknown) => void>();
-  const stored = new Map<string, string>();
+  const stored = new Map<string, string>(remembered === undefined ? [] : [["omb-stats-capture-period", remembered]]);
   const clock = { now: 0 };
   const state = { capture, status, reachable, period, hold: undefined as Promise<void> | undefined, tick: () => {}, longTask: (_list: { getEntries: () => Array<{ duration: number }> }) => {} };
   const document = {
@@ -143,7 +143,7 @@ describe("usage stats on a screen", () => {
   });
 
   it("asks the PC again each minute until it answers, but not as the page hides", async () => {
-    const { stats, posts, state, heard, fetched, tick } = await page({ reachable: false });
+    const { stats, posts, state, heard, fetched, tick } = await page({ reachable: false, period: 0 });
     stats.trackFeature("export");
     heard.get("pagehide")!();
     await settle();
@@ -153,6 +153,26 @@ describe("usage stats on a screen", () => {
     expect(posts).toEqual([]);
     await tick();
     expect(posts).toHaveLength(1);
+  });
+
+  it.each([["an older period", "3"], ["Off", ""]])("drops what waited for the PC when it answers On after this screen heard %s", async (_heard, remembered) => {
+    const { stats, events, state, stored, tick } = await page({ reachable: false, period: 7, remembered });
+    stats.trackFeature("export");
+    state.reachable = true;
+    await tick();
+    stats.trackOpen({ label: "warm", mount: 12 });
+    await tick();
+    expect(events()).toEqual([{ e: "open", label: "warm", mountMs: 12, c: "browser" }]);
+    expect(stored.get("omb-stats-capture-period")).toBe("7");
+  });
+
+  it("keeps what waited on the first launch after an update, with the PC On at period 0", async () => {
+    const { stats, events, state, tick } = await page({ reachable: false, period: 0 });
+    stats.trackFeature("export");
+    state.reachable = true;
+    await tick();
+    await tick();
+    expect(events()).toEqual([{ e: "feature", name: "export", c: "browser" }]);
   });
 
   it("lets a switch made on this screen beat an answer that was already on its way", async () => {

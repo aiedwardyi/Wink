@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -60,7 +60,7 @@ function stats(patch: Partial<UsageStatsOptions> = {}) {
 }
 const file = (name: string) => join(root, name);
 const queued = () => (existsSync(file("stats-queue.ndjson")) ? readFileSync(file("stats-queue.ndjson"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
-const consent = (enabled: boolean) => saveAnalyticsConsent(root, enabled);
+const consent = (enabled: boolean) => saveAnalyticsConsent(root, enabled, 1);
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "omb-usage-stats-")));
@@ -674,6 +674,70 @@ describe("screens", () => {
     expect(on.ingest({ events })).toBe(true);
     await on.flush();
     expect(queued()).toHaveLength(2);
+  });
+
+  it("keeps the period it went off on across a restart, so a batch from before stays refused", () => {
+    consent(true);
+    const on = stats();
+    on.start();
+    const before = on.period();
+    on.setEnabled(false);
+    on.setEnabled(true);
+    const after = on.period();
+    on.stop();
+    const again = stats();
+    again.start();
+    expect(again.period()).toBe(after);
+    expect(again.ingest({ events: [{ e: "feature", c: "phone", name: "export" }], period: before })).toBe(false);
+  });
+
+  it("saves a period for a default Off, which a later default On keeps", () => {
+    const off = stats({ crashReports: () => false });
+    off.start();
+    const period = off.period();
+    expect(JSON.parse(readFileSync(file("analytics.json"), "utf8"))).toEqual({ enabled: null, period });
+    off.stop();
+    const on = stats({ crashReports: () => true });
+    on.start();
+    expect(on.capturing()).toBe(true);
+    expect(on.period()).toBe(period);
+    expect(on.ingest({ events: [{ e: "feature", c: "phone", name: "export" }], period: 0 })).toBe(false);
+  });
+
+  it("loads an On saved before periods as period 0", () => {
+    writeFileSync(file("analytics.json"), JSON.stringify({ enabled: true }));
+    const on = stats();
+    on.start();
+    expect(on.period()).toBe(0);
+    expect(on.ingest({ events: [{ e: "feature", c: "phone", name: "export" }], period: 0 })).toBe(true);
+  });
+
+  it("clears the install id and queue at a default-Off start whose save fails, and can still be switched", () => {
+    writeFileSync(file("stats-id"), "a".repeat(32));
+    writeFileSync(file("stats-queue.ndjson"), '{"e":"feature","c":"phone","name":"export"}\n');
+    // A save cannot replace a folder.
+    mkdirSync(file("analytics.json"));
+    const off = stats({ crashReports: () => false });
+    off.start();
+    expect(["stats-queue.ndjson", "stats-id"].filter((name) => existsSync(file(name)))).toEqual([]);
+    expect(off.capturing()).toBe(false);
+    expect(off.period()).toBeGreaterThan(0);
+    rmSync(file("analytics.json"), { recursive: true });
+    off.setEnabled(true);
+    expect(off.capturing()).toBe(true);
+  });
+
+  it("stops capture on an Off whose save fails, refuses the old period and tells the caller", () => {
+    consent(true);
+    const on = stats();
+    on.start();
+    const before = on.period();
+    rmSync(file("analytics.json"));
+    mkdirSync(file("analytics.json"));
+    expect(() => on.setEnabled(false)).toThrow();
+    expect(on.capturing()).toBe(false);
+    expect(on.ingest({ events: [{ e: "feature", c: "phone", name: "export" }], period: before })).toBe(false);
+    rmSync(file("analytics.json"), { recursive: true });
   });
 
   it("refuses a screen's batch while stats are off", async () => {

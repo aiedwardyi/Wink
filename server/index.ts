@@ -52,7 +52,7 @@ import "./avatar-image.ts";
 import "./bot-profile.ts";
 import "./generate-image.ts";
 import { loadKeyUses } from "./key-broker.ts";
-import { loadAnalyticsConsent, saveAnalyticsConsent } from "./analytics-consent.ts";
+import { loadAnalyticsConsent } from "./analytics-consent.ts";
 import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
@@ -9197,7 +9197,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (method === "PUT" && path === "/api/analytics") {
       const body = await readBody(req);
       if (typeof body?.enabled !== "boolean") return json(res, 400, { error: "enabled must be a boolean" });
-      const enabled = saveAnalyticsConsent(DATA_DIR, body.enabled);
+      const enabled: boolean = body.enabled;
       usageStats.setEnabled(enabled);
       // One switch: off on any screen turns crash reports off on this PC too.
       if (enabled) keepErrorReports();

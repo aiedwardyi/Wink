@@ -15,6 +15,7 @@ const MAX = 500;
 const FLUSH_MS = 60_000;
 const HOUR = 3_600_000;
 export const FIRST_REPLY_KEY = "omb-stats-first";
+const CAPTURE_PERIOD_KEY = "omb-stats-capture-period";
 const WITH_CLIENT = new Set<unknown>(["open", "send", "screen", "setting", "feature", "error", "stall"]);
 
 // undefined while the switch is unknown or the first-run box is still open: events wait and none are sent.
@@ -22,6 +23,7 @@ let on: boolean | undefined;
 let firstRun = false;
 // The PC's name for the stretch since stats last went off; it refuses a batch from an older one.
 let period: unknown;
+let heard: number | null | undefined;
 let switches = 0;
 let buffer: Tracked[] = [];
 const screens = new Map<Screen, number>();
@@ -194,6 +196,16 @@ function trackError(site: "rendererError" | "rendererRejection", error: unknown)
     .catch(() => {});
 }
 
+// The period this screen last heard On, null once it heard Off. Never stored is 0: the PC's period before it saved one.
+function heardPeriod(): number | null {
+  if (heard === undefined) {
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(CAPTURE_PERIOD_KEY); } catch { /* No storage: as never stored. */ }
+    heard = saved === null ? 0 : saved ? Number(saved) : null;
+  }
+  return heard;
+}
+
 function drop(): void {
   buffer = [];
   screens.clear();
@@ -202,6 +214,14 @@ function drop(): void {
 
 /** The switch as this PC's server reports it, at load and after a change made on this screen. */
 export function usageStatsSwitched(capture: boolean, id?: unknown, answered = true): void {
+  // What waited while the switch was unknown may be from an Off stretch: kept only for the period this screen heard On, or the first-run box's own answer.
+  const kept = on === true ? id === period : on === undefined && ((firstRun && answered) || id === heardPeriod());
+  if (capture && !kept) drop();
+  const next = capture && typeof id === "number" ? id : null;
+  if (heardPeriod() !== next) {
+    heard = next;
+    try { localStorage.setItem(CAPTURE_PERIOD_KEY, next === null ? "" : String(next)); } catch { /* No storage: unknown stretches count as period 0. */ }
+  }
   if (answered) {
     firstRun = false;
     switches++;
@@ -219,9 +239,9 @@ async function learn(): Promise<void> {
   try {
     const response = await fetch(SWITCH_PATH);
     if (!response.ok) return;
-    const body = await response.json() as { capture?: unknown; period?: unknown };
+    const body = await response.json() as { enabled?: unknown; capture?: unknown; period?: unknown };
     // A switch made here while the PC was answering wins.
-    if (started === switches) usageStatsSwitched(body.capture === true, body.period, false);
+    if (started === switches) usageStatsSwitched(body.enabled === true && body.capture === true, body.period, false);
   } catch { /* Events wait until the PC answers. */ }
 }
 
