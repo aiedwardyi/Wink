@@ -1812,10 +1812,35 @@ describe("Wink app window sign-in through the browser", () => {
     expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: `__Host-wink_phone=${body.token}` } })).status).toBe(200);
     expect(JSON.parse(readFileSync(join(w.r.dataDir, PHONES_FILE), "utf8")).phones[0].via).toBe("google");
 
-    // Single use: the browser's repeated POST brings back the same code, which mints nothing more.
+    // Single issuance: the browser's repeated POST brings back the same code, and a repeat claim the same phone.
     expect(JSON.parse((await first.post()).body)).toEqual({ ok: true, app: { port: app.port, code } });
-    expect(await claim(w, claimBody(w, app, code))).toMatchObject({ status: 404, body: '{"error":"no-sign-in"}' });
+    expect(JSON.parse((await claim(w, claimBody(w, app, code))).body)).toEqual(body);
     expect(await phoneCount(w)).toBe(1);
+  });
+
+  it("answers a claim whose reply was lost with the same phone, while its key, nonce, phone and time hold", async () => {
+    const w = await world({ google: {} });
+    const app = appKeys();
+    const { code } = await appSignIn(w, { app });
+    const sent = claimBody(w, app, code);
+    const first = await claim(w, sent);
+    expect(first.status).toBe(200);
+    // The same body again is a replay: its nonce is spent.
+    expect((await claim(w, sent)).status).toBe(404);
+    const again = await claim(w, claimBody(w, app, code));
+    expect(again.status).toBe(200);
+    expect(JSON.parse(again.body)).toEqual(JSON.parse(first.body));
+    expect((await claim(w, claimBody(w, appKeys(), code))).status).toBe(404);
+    expect(await phoneCount(w)).toBe(1);
+    // Signing that phone out ends it.
+    expect((await w.local(`/api/phone/devices/${JSON.parse(first.body).phone.id}`, { method: "DELETE" })).status).toBe(200);
+    expect((await claim(w, claimBody(w, app, code))).status).toBe(404);
+    expect(await phoneCount(w)).toBe(0);
+
+    const late = await appSignIn(w, { app });
+    expect((await claim(w, claimBody(w, app, late.code))).status).toBe(200);
+    w.clock.jump(HANDOFF_TTL_MS);
+    expect((await claim(w, claimBody(w, app, late.code))).status).toBe(404);
   });
 
   it("issues nothing for a sign-in link someone else made, though the owner finishes Google", async () => {
@@ -1908,7 +1933,8 @@ describe("Wink app window sign-in through the browser", () => {
 });
 
 /** The real Wink half from electron/device-window.cjs, talking to `w`'s PC over the relay; `browse` plays the browser. */
-function realApp(w: World, browse: (link: URL) => Promise<void>) {
+function realApp(w: World, browse: (link: URL) => Promise<void>, init: { lose?: number } = {}) {
+  let lose = init.lose ?? 0;
   const { relayHandOff } = createRequire(import.meta.url)("../electron/device-window.cjs");
   const sent: string[] = [];
   const cookies: string[] = [];
@@ -1916,6 +1942,7 @@ function realApp(w: World, browse: (link: URL) => Promise<void>) {
     request: async (url: URL, init: { method: string; headers?: Record<string, string>; body?: string }) => {
       if (init.body) sent.push(init.body);
       const reply = await viaRelay(w.r, url.pathname, { method: init.method, headers: init.headers, body: init.body });
+      if (reply.status === 200 && lose-- > 0) throw new TypeError("reply lost");
       return new Response([204, 304].includes(reply.status) || !reply.body ? null : reply.body, { status: reply.status });
     },
     openExternal: async (href: string) => {
@@ -1924,7 +1951,7 @@ function realApp(w: World, browse: (link: URL) => Promise<void>) {
     },
     setCookie: async (cookie: { value: string }) => void cookies.push(cookie.value),
     name: "Laptop",
-    wait: () => new Promise(() => {}),
+    wait: (ms: number) => (ms > 60_000 ? new Promise(() => {}) : Promise.resolve()),
   });
   return { result, sent, cookies };
 }
@@ -1960,6 +1987,18 @@ describe("the Wink app's own hand-off against this PC", () => {
     // After it, the claim body the app sent and every URL value claim nothing more either.
     const after = await claimsAlone(w, [...app.sent, ...seen]);
     expect(after.every((status) => status !== 200)).toBe(true);
+    expect(await phoneCount(w)).toBe(1);
+  });
+
+  it("recovers a claim whose reply was lost: signed in, one phone", async () => {
+    const w = await world({ google: {} });
+    const app = realApp(w, async (link) => {
+      const { code } = await appSignIn(w, { app: { key: link.searchParams.get("app")!, port: Number(link.searchParams.get("port")) } as AppKeys });
+      await fetch(`http://127.0.0.1:${link.searchParams.get("port")}/?code=${code}`);
+    }, { lose: 1 });
+    expect(await app.result).toBe("signed-in");
+    expect(app.sent.filter((value) => value.startsWith("{"))).toHaveLength(2);
+    expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: `__Host-wink_phone=${app.cookies[0]}` } })).status).toBe(200);
     expect(await phoneCount(w)).toBe(1);
   });
 

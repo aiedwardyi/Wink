@@ -1108,6 +1108,28 @@ test("relayHandOff gives up when the window closes or the sign-in never finishes
   }
 });
 
+test("relayHandOff asks again with a fresh nonce when a claim's reply is lost, until the PC's hold ends", async () => {
+  for (const lost of [() => { throw new TypeError("reply lost"); }, () => new Response(null, { status: 503 }), () => new Response(null, { status: 429 })]) {
+    const bodies = [], cookies = [];
+    const result = await relayHandOff(`https://${RELAY_PC}`, {
+      request: async (_url, init) => (bodies.push(JSON.parse(init.body)), bodies.length === 1 ? lost() : Response.json({ ok: true, token: PHONE_TOKEN })),
+      openExternal: async () => {}, setCookie: async (cookie) => void cookies.push(cookie.value),
+      listen: fakeLoopback("c".repeat(43)), wait: async () => {},
+    });
+    assert.equal(result, "signed-in");
+    assert.deepEqual(cookies, [PHONE_TOKEN]);
+    assert.equal(bodies.length, 2);
+    assert.notEqual(bodies[0].nonce, bodies[1].nonce);
+  }
+  let clock = 0;
+  const gaveUp = await relayHandOff(`https://${RELAY_PC}`, {
+    request: async () => { throw new TypeError("offline"); }, openExternal: async () => {}, setCookie: async () => assert.fail("no cookie"),
+    listen: fakeLoopback("c".repeat(43)), wait: (ms) => (ms > 60_000 ? new Promise(() => {}) : Promise.resolve(void (clock += ms))), now: () => clock,
+  });
+  assert.equal(gaveUp, "timeout");
+  assert.ok(clock >= 2 * 60_000 && clock < 2 * 60_000 + 2000);
+});
+
 test("the loopback takes one well-formed code from this PC and leaves the browser on its page", async () => {
   const pc = handOffPc();
   let link;

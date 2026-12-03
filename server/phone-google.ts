@@ -101,6 +101,10 @@ interface HandOff {
   sub: string;
   /** The public key whose signature claims it. */
   key: string;
+  /** Nonces already signed, each good once. */
+  nonces: Set<string>;
+  /** The phone the first claim got, kept for a claim whose reply was lost. */
+  admitted: GoogleAdmission | null;
 }
 
 export interface PhoneGoogleOptions {
@@ -122,7 +126,7 @@ export class PhoneGoogle {
   private readonly replays = new Map<string, ReplayEntry>();
   /** digest(challenge) to the app waiting on it, for a sign-in the Wink app will claim. */
   private readonly apps = new Map<string, AppSignIn>();
-  /** digest(code) to its finished sign-in, until claimed once or expired. */
+  /** digest(code) to its finished sign-in, until it expires or its phone goes. */
   private readonly handOffs = new Map<string, HandOff>();
 
   constructor(options: PhoneGoogleOptions) {
@@ -194,23 +198,32 @@ export class PhoneGoogle {
     for (const [key, entry] of this.handOffs) if (entry.expiresAt <= now) this.handOffs.delete(key);
     if (this.handOffs.size >= MAX_CHALLENGES) this.handOffs.delete(this.handOffs.keys().next().value!);
     const code = randomBytes(32).toString("base64url");
-    this.handOffs.set(digest(code), { expiresAt: now + HANDOFF_TTL_MS, sub: owner.sub, key: app.key });
+    this.handOffs.set(digest(code), { expiresAt: now + HANDOFF_TTL_MS, sub: owner.sub, key: app.key, nonces: new Set(), admitted: null });
     return { port: app.port, code };
   }
 
-  /** Spends the sign-in kept for `code`: once, in time, for the same account, signed by its key for `host`. */
-  claim(code: string, nonce: string, proof: string, host: string): boolean {
+  /**
+   * Checks a claim of `code`: in time, for the same account, signed by its key for `host` with an unused nonce.
+   * Null when refused, else the phone an earlier claim got, so a claim whose reply was lost gets that one.
+   */
+  claim(code: string, nonce: string, proof: string, host: string): { admitted: GoogleAdmission | null } | null {
     const key = digest(code);
     const entry = this.handOffs.get(key);
-    if (!entry) return false;
-    if (entry.expiresAt <= this.options.clock.now()) {
-      this.handOffs.delete(key);
-      return false;
-    }
-    if (!signedBy(entry.key, appClaimMessage(host, code, nonce), proof)) return false;
-    this.handOffs.delete(key);
+    if (!entry) return null;
     const owner = this.options.owner();
-    return Boolean(owner && sameText(owner.sub, entry.sub));
+    if (entry.expiresAt <= this.options.clock.now() || !owner || !sameText(owner.sub, entry.sub)) {
+      this.handOffs.delete(key);
+      return null;
+    }
+    if (entry.nonces.has(nonce) || !signedBy(entry.key, appClaimMessage(host, code, nonce), proof)) return null;
+    entry.nonces.add(nonce);
+    return { admitted: entry.admitted };
+  }
+
+  /** Keeps the phone a first claim of `code` got. */
+  settle(code: string, admitted: GoogleAdmission): void {
+    const entry = this.handOffs.get(digest(code));
+    if (entry) entry.admitted = admitted;
   }
 
   /** Keeps a finished admission until the challenge's own expiry. */
@@ -252,6 +265,7 @@ export class PhoneGoogle {
 
   /** Forgets the admission for one phone. */
   dropPhone(id: string): void {
+    for (const [key, entry] of this.handOffs) if (entry.admitted?.phone.id === id) this.handOffs.delete(key);
     for (const entry of this.replays.values()) if (entry.admitted && "phone" in entry.admitted && entry.admitted.phone.id === id) entry.admitted = null;
   }
 

@@ -671,11 +671,16 @@ export class PhoneAccess {
     if (!this.claimLimit.take(rateKey(this.client?.peer(req) ?? null))) return send(res, 429, { error: "rate-limited" });
     const body = await readBody(req, appClaimBodySchema);
     if (!body) return send(res, 400, { error: "bad-request" });
-    // Unknown, already claimed, expired, or not signed by the key the sign-in was for.
-    if (!this.google.claim(body.code, body.nonce, body.proof, host)) return send(res, 404, { error: "no-sign-in" });
+    // Unknown, expired, a nonce used before, or not signed by the key the sign-in was for.
+    const held = this.google.claim(body.code, body.nonce, body.proof, host);
+    if (!held) return send(res, 404, { error: "no-sign-in" });
+    // The app asks again when a reply is lost: it gets the same phone, never a second.
+    if (held.admitted) return send(res, 200, { ok: true, phone: held.admitted.phone, token: held.admitted.token });
     const result = this.phones.admit(body.name, "google");
     if (!result.ok) return send(res, PAIR_STATUS[result.error], { error: result.error });
-    send(res, 200, { ok: true, phone: { id: result.phone.id, name: result.phone.name }, token: result.token });
+    const admitted = { phone: { id: result.phone.id, name: result.phone.name }, token: result.token };
+    this.google.settle(body.code, admitted);
+    send(res, 200, { ok: true, ...admitted });
   }
 
   /** Trades `invite` for a ticket. The failure reason, or null once enrolled. */

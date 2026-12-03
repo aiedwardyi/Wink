@@ -111,6 +111,9 @@ const PHONE_COOKIE_MAX_AGE_S = 34_560_000;
 const APP_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
 const appClaimMessage = (host, code, nonce) => `wink-app-claim/1\0${host}\0${code}\0${nonce}`;
 const HANDOFF_WAIT_MS = 5 * 60_000;
+// The PC keeps a finished sign-in this long; a claim whose reply is lost asks again within it.
+const CLAIM_WAIT_MS = 2 * 60_000;
+const CLAIM_RETRY_MS = 1500;
 
 /** Whether a relay PC's Wink can sign this app's window in through the browser. Older ones answer 404, so they keep the browser. */
 async function relayHandOffReady(origin, request = fetch) {
@@ -173,19 +176,26 @@ async function relayHandOff(origin, { request = fetch, openExternal, setCookie, 
     const code = await Promise.race([loopback.code, closing, wait(HANDOFF_WAIT_MS).then(() => "")]);
     if (signal?.aborted) return "closed";
     if (!code) return "timeout";
-    const nonce = randomBytes(16).toString("base64url");
-    const proof = sign(null, Buffer.from(appClaimMessage(new URL(origin).host, code, nonce), "utf8"), privateKey).toString("base64url");
+    // Each claim signs a fresh nonce; the PC answers a repeat with the phone the first one got.
+    const until = now() + CLAIM_WAIT_MS;
     let response;
-    try {
-      response = await request(new URL(APP_CLAIM_PATH, origin), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code, nonce, proof, name: String(name).slice(0, 64) }),
-        redirect: "error",
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
-      });
-    } catch {
-      return signal?.aborted ? "closed" : "refused";
+    while (!response) {
+      const nonce = randomBytes(16).toString("base64url");
+      const proof = sign(null, Buffer.from(appClaimMessage(new URL(origin).host, code, nonce), "utf8"), privateKey).toString("base64url");
+      try {
+        response = await request(new URL(APP_CLAIM_PATH, origin), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code, nonce, proof, name: String(name).slice(0, 64) }),
+          redirect: "error",
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+        });
+      } catch {}
+      if (signal?.aborted) return "closed";
+      if (response && response.status !== 429 && response.status < 500) break;
+      response = undefined;
+      if (now() >= until) return "timeout";
+      await Promise.race([wait(CLAIM_RETRY_MS), closing]);
     }
     const token = response.status === 200 ? (await response.json().catch(() => null))?.token : null;
     if (typeof token !== "string" || !PHONE_TOKEN_RE.test(token)) return "refused";
