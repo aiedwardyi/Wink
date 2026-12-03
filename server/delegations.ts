@@ -52,6 +52,8 @@ interface PendingDelegationItem extends DelegationItem {
   attempts: number;
   /** The user allowed this handoff. */
   approved?: boolean;
+  /** A room teammate started the turn that queued this: the peer turn runs as theirs. */
+  roomOrigin?: boolean;
 }
 
 export type DelegationOutcome = "done" | "failed" | "denied" | "busy_gave_up" | "dropped" | "error" | "queued" | "running";
@@ -249,6 +251,7 @@ export function _loadPending(): void {
         if (typeof item.seq === "number" && Number.isFinite(item.seq)) loaded.seq = item.seq;
         if (item.kind === "ask" || item.kind === "delegation") loaded.kind = item.kind;
         if (item.approved === true) loaded.approved = true;
+        if (item.roomOrigin === true) loaded.roomOrigin = true;
         return [loaded];
       });
       if (items.length) pendingDelegations.set(threadId, items);
@@ -301,7 +304,7 @@ export function queueDelegation(
   item: DelegationItem,
   maxDepth: number,
   sourceThreadId = from.threadId,
-  options: { kind?: "ask" | "delegation"; ready?: boolean; approved?: boolean; turnId?: string; id?: string; reservation?: Reservation } = {},
+  options: { kind?: "ask" | "delegation"; ready?: boolean; approved?: boolean; turnId?: string; id?: string; reservation?: Reservation; roomOrigin?: boolean } = {},
 ): QueuedDelegation {
   if (item.toBotId === from.id) return { result: "self" };
   if (item.depth >= maxDepth) return { result: "too_deep" };
@@ -320,6 +323,7 @@ export function queueDelegation(
     kind: options.kind ?? "delegation",
     approved: options.approved,
     attempts: 0,
+    ...(options.roomOrigin && { roomOrigin: true }),
   };
   if (queued.reason !== undefined) queued.reason = redactSecretsInText(queued.reason);
   if (options.reservation) reservations.set(queued, options.reservation);
@@ -348,6 +352,7 @@ export function drainDelegations(
     transcriptText?: string,
     root?: string,
     reservation?: Reservation,
+    roomOrigin?: boolean,
   ) => void | Promise<void>,
   sourceBotId?: string,
   waitingOn?: string,
@@ -567,6 +572,7 @@ async function processOne(
     transcriptText?: string,
     root?: string,
     reservation?: Reservation,
+    roomOrigin?: boolean,
   ) => void | Promise<void>,
 ): Promise<void> {
   const sender = from;
@@ -576,7 +582,7 @@ async function processOne(
   const body = channel.threadId === sourceThreadId ? undefined : item.message;
   const delivered = patchDelegationChip(bus, item.id, { name: `Delivered to @${target.name}` }, commLink(channel, target), body);
   mirrorExchange(bus, sender, target, item.message, channel, sourceThreadId, !delivered);
-  await runTarget(item.toBotId, delegatedPrompt(sender, item), item.depth + 1, sourceThreadId, channel, item.id, sender.id, `${item.message}${reasonLine(item)}`, item.root, takeReservation(item));
+  await runTarget(item.toBotId, delegatedPrompt(sender, item), item.depth + 1, sourceThreadId, channel, item.id, sender.id, `${item.message}${reasonLine(item)}`, item.root, takeReservation(item), item.roomOrigin);
 }
 
 const reasonLine = (item: PendingDelegationItem) => item.reason ? `\n\n[Reason: ${item.reason}]` : "";

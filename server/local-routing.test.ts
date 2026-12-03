@@ -1,12 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   defaultComputerForNewBot,
+  explicitLocalPlan,
   localVmTurnPlan,
   packagedOrbitServer,
   shouldMountLocalComputer,
 } from "./local-routing.ts";
 
 describe("local computer routing", () => {
+  it("leaves this PC's computer out of a teammate's explicit Local turn on Windows, and still answers", () => {
+    for (const providerSupportsLocal of [true, false]) {
+      for (const desktopApp of [true, false]) expect(explicitLocalPlan({ hostPlatform: "win32", providerSupportsLocal, guest: true, desktopApp })).toBe("skip");
+    }
+    expect(explicitLocalPlan({ hostPlatform: "win32", providerSupportsLocal: true, guest: false, desktopApp: true })).toBe("windows-host");
+    for (const hostPlatform of ["darwin", "linux"] as const) {
+      for (const guest of [true, false]) {
+        expect(explicitLocalPlan({ hostPlatform, providerSupportsLocal: true, guest, desktopApp: false })).toBe("cua");
+        expect(explicitLocalPlan({ hostPlatform, providerSupportsLocal: false, guest, desktopApp: false })).toBe("fail");
+      }
+    }
+  });
+
   it("never lets Linux Auto fall back to the user's desktop", () => {
     expect(
       shouldMountLocalComputer({

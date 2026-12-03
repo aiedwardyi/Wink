@@ -51,7 +51,7 @@ type InternalRouteDeps = {
   MAX_COMMS_DEPTH: number;
   MAX_WORKSPACE_BOTS: number;
   computerControl: ComputerControl;
-  askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean }) => Promise<AskReply>;
+  askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; roomOrigin?: boolean }) => Promise<AskReply>;
   runDelegatedTurn?: Parameters<typeof drainDelegations>[3];
   resolveCommsCaller?: (header: string | string[] | undefined) => { botId: string; threadId: string } | undefined;
   checkedMemberIds: (value: unknown) => { ok: true; memberIds: string[] } | { ok: false; error: string };
@@ -64,6 +64,8 @@ type InternalRouteDeps = {
   taskPacketForWrite: (threadId: string) => TaskResumePacket | null;
   persistTaskPacket: (packet: TaskResumePacket, opts?: { staged?: boolean }, seen?: readonly TaskAsk[]) => TaskResumePacket | null;
   readOnlyTurn: (botId: string, threadId: string) => boolean;
+  /** A room teammate, not this PC's person, started the asking turn: the peer turn it starts runs as theirs. */
+  roomOrigin?: (botId: string, threadId: string, turnId: string) => boolean;
   /** The user line a running room turn was dispatched to answer. */
   answeredLine: (threadId: string) => string | undefined;
   /** The last text the bot's current turn in that thread wrote. */
@@ -379,6 +381,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
       if (!snapshot || !turnRegistry.get(snapshot.turnId)) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
+      const roomOrigin = deps.roomOrigin?.(fromBotId, fromThreadId, snapshot.turnId) === true;
       // Depth stops recursion, the root budget breadth. The claim happens before the
       // approval card so a turn cannot open unbounded cards either.
       const taskId = newId();
@@ -400,7 +403,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           release(reservation);
           return json(res, 200, { busy: true });
         }
-        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, id: taskId, reservation });
+        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, id: taskId, reservation, roomOrigin });
         if (!queued.id) return refuse(200, "no such bot");
         if (deps.runDelegatedTurn) drainWaitingOn(commsBus, approvalBus, deps.runDelegatedTurn);
         return json(res, 200, { botName: currentTarget.name, taskId: queued.id, shown: false, text: `@${currentTarget.name} is working on it. Task id: ${queued.id}. Collect the reply with wait_delegation; do not ask again.` });
@@ -452,6 +455,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         commsRoot: snapshot.rootId,
         reservation,
         ...(reader ? { reader: true } : {}),
+        ...(roomOrigin ? { roomOrigin: true } : {}),
       });
       // the peer's real reply reaches the channel and this thread when its turn ends
       if (reply.taskId) {
@@ -724,7 +728,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         { toBotId, message, reason, depth, root: snapshot.rootId ?? undefined },
         MAX_COMMS_DEPTH,
         fromThreadId,
-        { turnId: snapshot.turnId, reservation: credit.reservation },
+        { turnId: snapshot.turnId, reservation: credit.reservation, roomOrigin: deps.roomOrigin?.(from.id, fromThreadId, snapshot.turnId) === true },
       );
       if (queued.result !== "ok" || !queued.id) {
         release(credit.reservation);

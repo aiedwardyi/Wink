@@ -55,6 +55,8 @@ type GroupRouteDeps = {
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => void;
   closeOpenApprovals: (threadId: string) => void;
+  /** Ends the bot's Windows computer work on a thread; resolves once nothing of it still runs. */
+  stopComputer?: (botId: string, threadId: string) => Promise<void>;
   releaseInterruptedBot: (botId: string, threadId: string, lane?: boolean) => void;
   /** Profile sync hears each user edit; `edited` runs before the patch lands. */
   rooms?: {
@@ -102,8 +104,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   // a Stop that lands while a room send awaits its steer
   const roomStops = new Map<string, number>();
   const roomBots = (memberIds: string[], people: readonly string[] = []) => roomBotsRefusal(memberIds.map((id) => store.bot(id)!), people);
-  /** Stop one member's turn and leave the rest of the room's queue alone; `ended` runs before the bot is free. */
-  const stopMember = async (threadId: string, botId: string, ended?: () => Promise<unknown>) => {
+  /** Stop one member's turn and leave the rest of the room's queue alone; `ended` runs before the bot is free. Resolves the computer's stop failure, if any. */
+  const stopMember = async (threadId: string, botId: string, ended?: () => Promise<unknown>): Promise<string | null> => {
     const busy = store.bot(botId);
     const instance = busy ? (deps.instanceForBot ? deps.instanceForBot(busy, threadId) : registry.get(busy.modelSelection.instanceId)) : undefined;
     // read before the interrupt: the lane lets go of the thread when the turn ends
@@ -114,10 +116,12 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       markThreadInterrupted(threadId, key, epoch);
       flushInterruptedTask(threadId, busy.id, "stop");
     }
+    const computerFailed = await deps.stopComputer?.(botId, threadId).then(() => null, (error: unknown) => (error instanceof Error ? error.message : String(error)));
     await instance?.adapter.interruptTurn(threadId).catch(() => {});
     closeOpenApprovals(threadId);
     if (ended) await ended().catch(() => {});
     if (busy) releaseInterruptedBot(busy.id, threadId, lane);
+    return computerFailed ?? null;
   };
   const channelTaskBlocked = (group: GroupRecord) =>
     groupIsWorking(group) ||
@@ -538,11 +542,12 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const stopping = group.hosted ? stopRoomAsks(group.hosted.roomId) : [];
       const busy = group.busyBotId ? store.bot(group.busyBotId) : undefined;
       const ended = stopping.length ? () => Promise.all(stopping.map((askId) => finishEnd(askId))) : undefined;
-      if (busy) await stopMember(group.threadId, busy.id, ended);
-      else {
+      const computerFailed = busy ? await stopMember(group.threadId, busy.id, ended) : null;
+      if (!busy) {
         closeOpenApprovals(group.threadId);
         void ended?.();
       }
+      if (computerFailed) return json(res, 500, { error: computerFailed });
       return json(res, 200, { ok: true });
     },
     stopMember,

@@ -594,6 +594,8 @@ export interface BotRecord {
   computer?: "cloud" | "vm" | "local" | "off";
   /** Which cloud computer backs `computer: "cloud"`; absent means Box. */
   cloudBackend?: CloudBackend;
+  /** Apps the person allowed this bot to drive on this Windows PC; any other app asks first. */
+  computerApps?: string[];
   /** Auto mode may prepare/start this bot's managed VPS container. Off by
    * default because starting remote infrastructure is an external action. */
   autoStartVps?: boolean;

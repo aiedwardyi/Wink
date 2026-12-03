@@ -96,3 +96,47 @@ describe("send to an unloaded chat", () => {
     expect(await sentAt(writer, bot.id, now + 5)).toBe(now);
   });
 });
+
+describe("Stop route", () => {
+  it("ends the bot's computer work before the engine is interrupted, and acks after", async () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const bot = store.createBot({ name: "Pc" }, { seedMessages: false });
+    const order: string[] = [];
+    const routes = createBotChatRoutes({
+      store, broadcast: () => {}, routines: { activeRunForBot: () => null }, botHasActiveTurn: () => true, taskResumes: { forgetBot: () => {} },
+      bumpTurnEpoch: () => 1, markThreadInterrupted: () => {}, flushInterruptedTask: () => null, releaseInterruptedBot: () => {},
+      instanceForBot: () => ({ adapter: { interruptTurn: async (threadId: string) => order.push(`interrupt:${threadId}`) } }),
+      closeOpenApprovals: (threadId: string) => order.push(`close:${threadId}`),
+      stopComputer: async (botId: string, threadId: string) => {
+        order.push(`computer:${botId}:${threadId}`);
+        await new Promise((resolve) => setImmediate(resolve));
+        order.push("computer:ended");
+      },
+    } as never);
+    const req = Readable.from([JSON.stringify({})]) as unknown as IncomingMessage;
+    const res = { writeHead: vi.fn(), end: vi.fn(() => order.push("ack")) } as unknown as ServerResponse;
+    await routes.interrupt(req, res, ["", bot.id] as unknown as RegExpMatchArray);
+    expect(order).toEqual([`computer:${bot.id}:${bot.threadId}`, "computer:ended", `interrupt:${bot.threadId}`, `close:${bot.threadId}`, "ack"]);
+  });
+
+  it("still stops the turn when the computer cannot confirm, and says so instead of stopped", async () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const bot = store.createBot({ name: "Pc" }, { seedMessages: false });
+    const interrupted: string[] = [];
+    const routes = createBotChatRoutes({
+      store, broadcast: () => {}, routines: { activeRunForBot: () => null }, botHasActiveTurn: () => true, taskResumes: { forgetBot: () => {} },
+      bumpTurnEpoch: () => 1, markThreadInterrupted: () => {}, flushInterruptedTask: () => null, releaseInterruptedBot: () => {},
+      instanceForBot: () => ({ adapter: { interruptTurn: async (threadId: string) => interrupted.push(threadId) } }),
+      closeOpenApprovals: () => {},
+      stopComputer: async () => {
+        throw new Error("Wink could not confirm the computer stopped: pipe busy");
+      },
+    } as never);
+    const req = Readable.from([JSON.stringify({})]) as unknown as IncomingMessage;
+    const res = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
+    await routes.interrupt(req, res, ["", bot.id] as unknown as RegExpMatchArray);
+    expect(interrupted).toEqual([bot.threadId]);
+    expect(vi.mocked(res.writeHead).mock.calls[0]![0]).toBe(500);
+    expect(JSON.parse(vi.mocked(res.end).mock.calls[0]![0] as unknown as string)).toMatchObject({ error: expect.stringContaining("pipe busy") });
+  });
+});

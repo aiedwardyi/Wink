@@ -740,6 +740,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(seen.argv.join(" ")).toContain("OMB_VM_TOKEN");
     expect(seen.argv.join(" ")).not.toContain("vm-secret");
     expect(seen.env.WINK_MCP_COMPUTER_OMB_VM_TOKEN).toBe("vm-secret");
+    expect(seen.argv.join(" ")).toContain("features.computer_use=false");
   });
 
   it("mounts the remote computer proxy without placing its token in argv", async () => {

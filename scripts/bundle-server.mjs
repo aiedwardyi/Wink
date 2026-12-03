@@ -47,6 +47,7 @@ const ENTRY_POINTS = [
   "cold-thread-worker.ts",
   "web-read-pdf-worker.ts",
   "computer-proxy.ts",
+  "cua-guard-proxy.ts",
   "container-mcp.ts",
   "vps-container-mcp.ts",
   "permission-proxy.ts",

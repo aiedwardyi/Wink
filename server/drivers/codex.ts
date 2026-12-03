@@ -420,6 +420,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // The host daemon and isolated Local VM both arrive as a direct Cua
           // Driver stdio MCP server. Codex sees the same computer tool surface.
           mountMcpServer(appServerArgs, env, "computer", turn.integrations.localComputer);
+          // one computer: Codex's own would act on the same desktop outside Wink's asks
+          appServerArgs.push("-c", "features.computer_use=false");
         }
         if (turn.integrations?.browser) {
           mountMcpServer(appServerArgs, env, "browser", turn.integrations.browser);

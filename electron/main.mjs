@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { localMediaFile, registerMediaImageIpc } from "./media-file.mjs";
-import { startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
+import { attachCuaServer, startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
 import { assemblyAICredential, mintAssemblyAIStreamingToken } from "./assemblyai.mjs";
 import { finishSpeech, startSpeech, stopSpeech } from "./speech.mjs";
 import { openBlankTerminal } from "./terminal-launch.mjs";
@@ -38,7 +38,7 @@ import { applyStartFresh, requestStartFresh } from "./start-fresh.mjs";
 import { installMainCrashLogging } from "./crash-log.mjs";
 import { companionParkedOnDesktop } from "./companion-policy.mjs";
 import { createKeepAwakeController } from "./keep-awake.mjs";
-import { createAppAuthorization, waitForAppToken } from "./local-api-auth.mjs";
+import { createAppAuthorization, readDecisionProof, waitForAppToken } from "./local-api-auth.mjs";
 import { stopUtilityChild } from "./utility-child.mjs";
 import { buildDiagnosticsReport, decodeLogTail, diagnosticsFileName, redactSecretsInLine } from "./diagnostics.mjs";
 import { safeExternalUrl } from "./external-open.mjs";
@@ -998,6 +998,11 @@ async function startServerOn(port) {
     stdio: ["ignore", "pipe", "pipe"],
   });
   keepAwake.setPhoneServer(proc);
+  attachCuaServer(proc);
+  proc.on("message", (message) => {
+    const proof = readDecisionProof(message);
+    if (proof) appAuthorization.decide(proof);
+  });
   const tokenReady = waitForAppToken(proc, SERVER_BOOT_TIMEOUT_MS);
   proc.stdout?.on("data", (d) => slog(`[out] ${String(d).trimEnd()}`));
   proc.stderr?.on("data", (d) => slog(`[err] ${String(d).trimEnd()}`));
@@ -1011,6 +1016,7 @@ async function startServerOn(port) {
     if (serverProc === proc) {
       serverToken = null;
       appAuthorization.bind(`http://127.0.0.1:${port}`, null);
+      appAuthorization.decide(null);
       updateCompanionHarness(port, null);
       serverProc = null;
       reviveServer();
