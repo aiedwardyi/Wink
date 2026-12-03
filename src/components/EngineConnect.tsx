@@ -59,7 +59,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     setOpened((current) => ({ ...current, [id]: false }));
     setBusy((current) => ({ ...current, [id]: true }));
     try {
-      const result = await openEngineInstallOrCopy(id, command);
+      const result = await openEngineInstallOrCopy(id, command, false, instance);
       if (result === "copied") fail(id);
       if (result === "opened") {
         setOpened((current) => ({ ...current, [id]: true }));
@@ -67,11 +67,14 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
       }
     } catch { fail(id); }
     finally { setBusy((current) => ({ ...current, [id]: false })); }
+    // The rows now carry Wink's wait on this install, so Back and every other screen keep it.
+    void Promise.resolve().then(onRefresh).catch(() => {});
   };
 
+  // This screen's own attempt says how it went; without one, Wink's wait on the install does (after Back, in another tab, after a restart).
   const installing = (instance: InstanceInfo) => {
     const attempt = attempts[instance.instanceId];
-    return instance.snapshot.state !== "available" && !!attempt && !attempt.failed;
+    return instance.snapshot.state !== "available" && (attempt ? !attempt.failed : instance.installing === true);
   };
   // One set of tiles, under the first row still installing.
   const tilesRow = engines.find(installing)?.instanceId;

@@ -167,7 +167,7 @@ it.each(["settings", "onboarding"])("starts %s install with only the instance id
     const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "untrusted renderer command" }, signInCommand: "official login" } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
-    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(openInstallTerminal).not.toHaveBeenCalled();
     expect(host.textContent).toContain("Terminal opened");
     expect(host.textContent).toContain("Follow the sign-in steps in Terminal or your browser, then return here.");
@@ -231,7 +231,7 @@ it("keeps onboarding install available when only the copy action fails", async (
     }))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.getAttribute("aria-label")?.toLowerCase() === "copy command")!.click());
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
-    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(host.textContent).toContain("Terminal opened");
   } finally {
     await act(async () => root.unmount());
@@ -253,7 +253,7 @@ it.each([["settings", false], ["onboarding", false], ["settings", true], ["onboa
     const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
-    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(openInstallTerminal).toHaveBeenCalledExactlyOnceWith("install-cli");
     expect(host.textContent).toContain("Paste the command in Terminal and press Enter.");
     if (real) expect(log).toHaveBeenCalledWith(expect.any(String), failure);
@@ -261,6 +261,27 @@ it.each([["settings", false], ["onboarding", false], ["settings", true], ["onboa
   } finally {
     await act(async () => root.unmount());
     log.mockRestore();
+    window.ogb = previous;
+  }
+});
+
+it.each([["holds", undefined], ["leaves", "official login"]] as const)("pastes the sign-in after the install only when Wink %s it", async (_wink, signInCommand) => {
+  const previous = window.ogb;
+  const openInstallTerminal = vi.fn(async (_command: string) => true);
+  Object.assign(window, { ogb: { platform: "win32", openEngineInstall: async () => { throw new Error("No handler registered"); }, openInstallTerminal } });
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ driverKind: "claudeAgent", command: "server install", signInCommand }));
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" }, signInCommand: "official login" } }) };
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, props))));
+    await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
+    expect(openInstallTerminal).toHaveBeenCalledOnce();
+    expect(openInstallTerminal.mock.calls[0]![0]).toMatch(/^install-cli/);
+    expect(openInstallTerminal.mock.calls[0]![0].includes("official login")).toBe(Boolean(signInCommand));
+  } finally {
+    await act(async () => root.unmount());
+    fetchSpy.mockRestore();
     window.ogb = previous;
   }
 });

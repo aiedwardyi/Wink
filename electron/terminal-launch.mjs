@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync as defaultExistsSync } from "node:fs";
 import { join as joinPath } from "node:path";
+import { POSIX_PATH, REFRESH_PATH, signInEnv } from "../shared/install-paste.mjs";
 
 /** Resolve only after the launcher really spawns or reports an error. */
 function launch(executable, args, options, run = execFile) {
@@ -91,15 +92,6 @@ const INSTALL_NAMES = { claudeAgent: "Claude Code", codex: "Codex", antigravityA
 // Repo and worktree jobs need git, and Claude Code on Windows runs through Git Bash.
 const NEEDS_GIT = new Set(["claudeAgent", "codex"]);
 const installingLine = (driverKind) => `Installing ${INSTALL_NAMES[driverKind] ?? "the engine"}. This can take 1-2 minutes...`;
-
-// Wink's own PATH predates any install, so each sign-in looks again: the registry PATH on Windows, and on macOS the native installers' dirs.
-const REFRESH_PATH = "$env:Path=$env:Path+';'+[Environment]::GetEnvironmentVariable('Path', 'Machine')+';'+[Environment]::GetEnvironmentVariable('Path', 'User')";
-const POSIX_PATH = 'export PATH="$HOME/.local/bin:$HOME/.grok/bin:$PATH"';
-
-function signInEnv(driverKind, platform) {
-  if (driverKind === "antigravityAgent") return platform === "win32" ? "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; " : "AGY_CLI_DISABLE_AUTO_UPDATE=true ";
-  return platform === "win32" && driverKind === "claudeAgent" ? "$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; " : "";
-}
 
 /** Terminal opens at 80x24, which hides agy's sign-in code box below the fold. */
 function openMacTerminal(script, run) {

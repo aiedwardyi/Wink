@@ -3,11 +3,15 @@ import type { InstanceInfo } from "@/state/store";
 
 type Attempt = { until: number; failed?: boolean };
 
+// A row is watched while Wink waits on its install, or while one tried here timed out and its CLI is still missing: on screen, its action stays right.
+const watched = (instances: InstanceInfo[], attempts: Record<string, Attempt>) =>
+  instances.some((row) => row.snapshot.state !== "available" && (row.installing === true || Boolean(attempts[row.instanceId])));
+
 export function useEngineInstall(instances: InstanceInfo[], refresh: () => void | Promise<void>, focus = true) {
   const [attempts, setAttempts] = useState<Record<string, Attempt>>({});
   const latest = useRef({ instances, refresh, attempts });
   latest.current = { instances, refresh, attempts };
-  const installing = Object.values(attempts).some((attempt) => !attempt.failed);
+  const watching = watched(instances, attempts);
 
   useEffect(() => {
     if (!focus) return;
@@ -27,17 +31,15 @@ export function useEngineInstall(instances: InstanceInfo[], refresh: () => void 
   }, [instances, attempts]);
 
   useEffect(() => {
-    if (!installing) return;
+    if (!watching) return;
     let checking = false;
     const timer = setInterval(() => {
-      const pending = Object.entries(latest.current.attempts).some(([id, attempt]) => !attempt.failed && Date.now() < attempt.until
-        && latest.current.instances.find((row) => row.instanceId === id)?.snapshot.state !== "available");
-      if (!pending || checking) return;
+      if (checking || !watched(latest.current.instances, latest.current.attempts)) return;
       checking = true;
       void Promise.resolve().then(() => latest.current.refresh()).catch(() => {}).finally(() => { checking = false; });
     }, 5000);
     return () => clearInterval(timer);
-  }, [installing]);
+  }, [watching]);
 
   useEffect(() => {
     const active = Object.values(attempts).filter((attempt) => !attempt.failed);

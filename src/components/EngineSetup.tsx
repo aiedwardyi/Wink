@@ -10,6 +10,8 @@ import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
+import { clientId } from "@/lib/api-request";
+import { pastedInstall } from "../../shared/install-paste.mjs";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 
 type Platform = "darwin" | "win32" | "linux";
@@ -31,9 +33,9 @@ export function installCommandFor(install: EngineInstall | undefined, host?: Pla
 
 export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 
-/** Installed but missing the cloud account session. */
+/** Installed but missing the cloud account session, or signing in while its auth check reads unknown. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
+  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || (instance.snapshot.authenticated === undefined && instance.loginState === "pending"));
 }
 
 // Claude and Codex report unknown when their auth check times out, so only a confirmed sign-in is ready.
@@ -87,16 +89,22 @@ export function installSignsIn(install: EngineInstall | undefined): boolean {
   return Boolean(install?.signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(install.signInCommand));
 }
 
-export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<"running" | "opened" | "copied"> {
+/** Wink signs in once its engine check finds the CLI, so the window only installs; if Wink can't, the window signs in. */
+export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false, row?: Pick<InstanceInfo, "driverKind" | "install">): Promise<"running" | "opened" | "copied"> {
+  let pasted = command;
   if (window.ogb?.openEngineInstall) {
     try {
-      return await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
+      return await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId, undefined, clientId()));
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);
     }
+    // The pasted command signs in too unless Wink took the sign-in; a request Wink never answered may not have reached it.
+    const install = installOnly ? undefined : await api(`/api/instances/${encodeURIComponent(instanceId)}/install`, { method: "POST" }).catch(() => null) as { command: string; signInCommand?: string; driverKind?: string } | null | undefined;
+    const signIn = install === null ? row && { driverKind: row.driverKind, signInCommand: row.install?.signInCommand } : install;
+    if (signIn?.signInCommand) pasted = pastedInstall({ ...signIn, command }, window.ogb.platform);
   }
-  return openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
+  return openInstallTerminalOrCopy(pasted, () => window.ogb!.openInstallTerminal!(pasted), (text) =>
     navigator.clipboard.writeText(text),
   );
 }
@@ -111,7 +119,7 @@ export function setupErrorAction(
   return "retry";
 }
 
-export function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, installOnly, signsIn, docsUrl, quiet = false }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean }) {
+export function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, installRow, installOnly, signsIn, docsUrl, quiet = false }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; installRow?: Pick<InstanceInfo, "driverKind" | "install">; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<"copied" | "opened" | "running" | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
@@ -149,7 +157,7 @@ export function CommandRow({ command, actionLabel, signInInstanceId, installInst
         return;
       }
       if (installInstanceId) {
-        settle(await openEngineInstallOrCopy(installInstanceId, command, installOnly));
+        settle(await openEngineInstallOrCopy(installInstanceId, command, installOnly, installRow));
         return;
       }
       settle(
@@ -459,7 +467,7 @@ export function EngineSetup({
       {oneClick ? (
         <div className="mt-3 flex justify-end"><EngineSignIn instance={instance} forceSignIn={signIn} /></div>
       ) : command ? (
-        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} />
+        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} installRow={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} />
       ) : (
         <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
           {t("engine.noInstaller")}

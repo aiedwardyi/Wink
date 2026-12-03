@@ -23,6 +23,8 @@ let instances: InstanceInfo[];
 let host: HTMLDivElement;
 let root: Root | undefined;
 let fetchMock: ReturnType<typeof vi.fn>;
+// The install click's hand-off to Wink's sign-in, kept apart so fetchMock counts engine checks.
+let afterInstall: ReturnType<typeof vi.fn>;
 const refreshInstances = vi.fn(async (_mode?: boolean | "passive") => {});
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
@@ -76,7 +78,9 @@ beforeEach(() => {
     openEngineSignIn: vi.fn(async () => "running") } });
   vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
   fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(url === "/api/bots?messages=0" ? { bots: [] } : { instances })));
-  vi.stubGlobal("fetch", fetchMock);
+  afterInstall = vi.fn(async () => Response.json({ command: "install" }));
+  // SAFETY: both mocks take fetch's arguments and resolve a Response.
+  vi.stubGlobal("fetch", (...args: [string, RequestInit?]) => ((args[1]?.method === "POST" && args[0].endsWith("/install") ? afterInstall : fetchMock) as (...call: typeof args) => Promise<Response>)(...args));
   refreshInstances.mockClear();
 });
 
@@ -190,7 +194,7 @@ describe("first engine connection", () => {
     expect(row.querySelector("button")?.textContent).toBe("ClaudeInstall");
     expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
     await click("ClaudeInstall", row);
-    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
   });
 
   it("shows each engine once with four Claude and two Codex accounts", async () => {
@@ -241,16 +245,19 @@ describe("first engine connection", () => {
     }
   });
 
-  it("polls every five seconds after a click and stops on installation, retaining sign-in and ready states", async () => {
+  it("reads once after a click, polls every five seconds and stops on installation, retaining sign-in and ready states", async () => {
     await connect();
     await advance(15000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await click("ClaudeInstall");
-    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(host.textContent).toContain("Open Again");
     expect(host.textContent).toContain("Finish in the window that opened.");
+    // The click's own read picks up Wink's wait on this install, so Back and every other screen keep it.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/instances?refresh=1");
     await advance(4999);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
     await advance(1);
     expect(fetchMock).toHaveBeenLastCalledWith("/api/instances?refresh=1");
@@ -281,7 +288,7 @@ describe("first engine connection", () => {
     expect(button().disabled).toBe(false);
   });
 
-  it("times out at ten minutes, retries with a fresh deadline and still checks on focus", async () => {
+  it("times out at ten minutes, keeps checking while the row is open, retries with a fresh deadline and still checks on focus", async () => {
     await connect();
     await click("ClaudeInstall");
     await advance(599999);
@@ -290,14 +297,34 @@ describe("first engine connection", () => {
     expect(host.textContent).toContain("Didn't finish?");
     const count = fetchMock.mock.calls.length;
     await advance(20000);
-    expect(fetchMock).toHaveBeenCalledTimes(count);
+    expect(fetchMock).toHaveBeenCalledTimes(count + 4);
+    expect(host.textContent).toContain("Didn't finish?");
     await act(async () => window.dispatchEvent(new Event("focus")));
-    expect(fetchMock).toHaveBeenCalledTimes(count + 1);
+    expect(fetchMock).toHaveBeenCalledTimes(count + 5);
     await click("ClaudeTry Again");
     expect(window.ogb!.openEngineInstall).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(count + 6);
     await advance(5000);
-    expect(fetchMock).toHaveBeenCalledTimes(count + 2);
+    expect(fetchMock).toHaveBeenCalledTimes(count + 7);
     expect(host.textContent).toContain("Finish in the window that opened.");
+  });
+
+  it("offers Sign In on the open row when the install finishes after ten minutes, without opening the installer again", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    await advance(605000);
+    expect(host.textContent).toContain("Didn't finish?");
+    instances = instances.map((row) => row.instanceId === "claude" ? { ...row, snapshot: { state: "available", authenticated: false } } : row);
+    await advance(5000);
+    const row = host.querySelector('[data-engine-connect="claude"]')!;
+    expect(row.querySelector("[data-sign-in]")).not.toBeNull();
+    expect(row.textContent).not.toContain("Didn't finish?");
+    const count = fetchMock.mock.calls.length;
+    await advance(60000);
+    expect(fetchMock).toHaveBeenCalledTimes(count);
+    await press(row);
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/instances/claude/sign-in", expect.objectContaining({ method: "POST" }));
   });
 
   it.skipIf(process.platform !== "win32")("reaches Sign in on the next check when Open Again's window fails and the first window then installs", async () => {
@@ -348,7 +375,7 @@ describe("first engine connection", () => {
     await advance(5000);
     expect(host.textContent).toContain("Finish in the window that opened.");
     await advance(5000);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     await click("Show Commands");
     expect(host.querySelector("code")).not.toBeNull();
   });
@@ -358,7 +385,8 @@ describe("first engine connection", () => {
     const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
     expect(row).not.toBeNull();
     await press(row);
-    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith(id);
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith(id, undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
+    expect(afterInstall).not.toHaveBeenCalled();
     expect(row.textContent).toContain("Finish in the window that opened.");
     instances = instances.map((instance) => instance.instanceId === id ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
     await advance(5000);
@@ -386,10 +414,11 @@ describe("first engine connection", () => {
     await click("ClaudeInstall");
     await advance(2500);
     await press(host.querySelector('[data-engine-connect="codex"]')!);
-    await advance(2500);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    await advance(5000);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    await advance(2500);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    await advance(5000);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it("stops polling and focus rechecks when the screen unmounts", async () => {
@@ -467,8 +496,9 @@ describe("first engine connection", () => {
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
     await click("ClaudeInstall");
-    await advance(5000);
     expect(refreshInstances).toHaveBeenCalledTimes(2);
+    await advance(5000);
+    expect(refreshInstances).toHaveBeenCalledTimes(3);
     expect(refreshInstances).toHaveBeenLastCalledWith("passive");
     expect(refreshInstances.mock.calls.every((args) => !args.includes(true))).toBe(true);
   });
@@ -486,8 +516,8 @@ describe("first engine connection", () => {
     await act(async () => window.dispatchEvent(new Event("focus")));
     await advance(7000);
     expect(host.textContent).toContain("Claude is ready");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/instances", "/api/instances?refresh=1"]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/instances", "/api/instances?refresh=1", "/api/instances?refresh=1"]);
   });
 
   it.each(["claude", "codex"])("offers Sign In and keeps Continue off while %s's first auth check cannot tell", async (id) => {
@@ -514,7 +544,7 @@ describe("first engine connection", () => {
     expect(host.querySelector("[data-install-tiles]")).not.toBeNull();
   });
 
-  it("shows paste guidance and commands for a blank terminal, polling until the ten-minute deadline", async () => {
+  it("shows paste guidance and commands for a blank terminal, polling through the ten-minute deadline while the row is open", async () => {
     Object.assign(window.ogb!, { platform: "linux", openEngineInstall: vi.fn(async () => "opened") });
     await connect();
     await click("ClaudeInstall");
@@ -524,9 +554,9 @@ describe("first engine connection", () => {
     expect(row.textContent).not.toContain("Finish in the window that opened.");
     expect(host.querySelector("[data-engine-connect-commands] code")?.textContent).toBe("install-claude");
     await advance(595000);
-    expect(fetchMock).toHaveBeenCalledTimes(120);
+    expect(fetchMock).toHaveBeenCalledTimes(121);
     await advance(25000);
-    expect(fetchMock).toHaveBeenCalledTimes(120);
+    expect(fetchMock).toHaveBeenCalledTimes(126);
     expect(row.textContent).toContain("Didn't finish?");
   });
 

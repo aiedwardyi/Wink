@@ -18,6 +18,7 @@ export function createAccountRuntime(deps: {
   bots?: BotAccounts;
   changed?(usageId?: string): void;
   onMainChanged?(change: MainChange): void;
+  recheck?(): Promise<unknown>;
 }) {
   const bots = deps.bots ?? new BotAccounts(deps.accounts, deps.registry, deps.store, {
     captured: (threadId) => deps.providers.current(threadId),
@@ -28,6 +29,7 @@ export function createAccountRuntime(deps: {
     changed: deps.changed,
     onMainChanged: deps.onMainChanged,
     configBusy: deps.configBusy,
+    recheck: deps.recheck,
     panesBusy: (id, activeOnly) => accountPanesBusy(deps.terminal(), id, activeOnly),
     referenced: async (id, activeOnly) => {
       if (!activeOnly && deps.accounts.defaultFor(deps.accounts.get(id)?.of ?? id) === id) return true;

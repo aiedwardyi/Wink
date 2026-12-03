@@ -26,11 +26,24 @@ export function createAccountRoutes(lifecycle: AccountLifecycle, registry: Provi
     const route = /^\/api\/accounts(?:\/([^/]+)(?:\/(sign-in\/code|sign-in|sign-out|default|destination))?)?$/.exec(path);
     const nameRoute = deps.names && /^\/api\/accounts\/([^/]+)\/name$/.exec(path);
     const legacy = /^\/api\/instances\/([^/]+)\/(sign-in|sign-out)$/.exec(path);
-    if (!route && !legacy && !nameRoute) return false;
-    const id = nameRoute?.[1] ?? route?.[1] ?? legacy?.[1];
+    const install = /^\/api\/instances\/([^/]+)\/install$/.exec(path);
+    if (!route && !legacy && !nameRoute && !install) return false;
+    const id = nameRoute?.[1] ?? route?.[1] ?? legacy?.[1] ?? install?.[1];
     const action = route?.[2] ?? legacy?.[2];
     const signIn = action === "sign-in" || action === "sign-in/code" || (!id && method === "POST");
     try {
+      if (install) {
+        if (method !== "GET" && method !== "POST") throw new AccountError("Unsupported install operation", 405);
+        if (!isInstanceId(install[1])) throw new AccountError("Invalid instance id", 400);
+        const spec = registry.install(install[1]);
+        if (!spec) throw new AccountError("Unknown engine install", 404);
+        // POST is the desktop's install: Wink signs in once its own check finds the CLI, so the window only installs.
+        if (method === "POST") {
+          try { lifecycle.signInAfterInstall(install[1], owner); } catch { /* Wink can't sign this engine in, so the window does */ }
+        }
+        json(res, 200, lifecycle.installHeld(install[1]) ? { ...spec, signInCommand: undefined } : spec);
+        return true;
+      }
       if (nameRoute) {
         if (method !== "POST") json(res, 405, { error: "Unsupported account operation" });
         else {
