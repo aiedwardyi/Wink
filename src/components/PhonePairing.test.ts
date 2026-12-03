@@ -134,6 +134,38 @@ describe("PhonePairing", () => {
     await act(async () => root.unmount());
   });
 
+  it("disables New Code while a cancel waits on the PC", async () => {
+    let ack!: (body: { ok: boolean }) => void;
+    serve({
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "POST /api/phone/pairing": () => ({ id: "old", url: `https://${HOST}/pair#k=x`, code: "111111", expiresAt: Date.now() - 1_000 }),
+      "DELETE /api/phone/pairing": () => new Promise((resolve) => { ack = resolve; }),
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView();
+    expect((button(host, "Make a New Code") as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => click(button(host, "Cancel")));
+    expect((button(host, "Make a New Code") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => ack({ ok: true }));
+    await act(async () => root.unmount());
+  });
+
+  it("does not close for a cancel that finishes after the panel unmounted", async () => {
+    let ack!: (body: { ok: boolean }) => void;
+    const onClose = vi.fn();
+    serve({
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "POST /api/phone/pairing": () => ({ id: "pair-1", url: `https://${HOST}/pair#k=x`, code: "123456", expiresAt: Date.now() + 120_000 }),
+      "DELETE /api/phone/pairing": () => new Promise((resolve) => { ack = resolve; }),
+    });
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { host, root } = await renderView(vi.fn(), onClose);
+    await act(async () => click(button(host, "Cancel")));
+    await act(async () => root.unmount());
+    await act(async () => ack({ ok: true }));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("clears a failed cancel's error when a new code replaces it", async () => {
     const mint = vi.fn()
       .mockReturnValueOnce({ id: "old", url: `https://${HOST}/pair#k=x`, code: "111111", expiresAt: Date.now() - 1_000 })

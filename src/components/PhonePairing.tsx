@@ -227,7 +227,7 @@ export function PhonePairing({ owner, request = api, onPaired, onClose }: { owne
       {cancelFailed && <p role="alert" className="mt-2 text-[12.5px] text-danger">{t("settings.phoneAccess.cancelError")}</p>}
       <div className="mt-3 flex gap-2">
         {(error || (pairing && left <= 0) || paired) && (
-          <button type="button" disabled={busy} onClick={() => void make(opening.current!)} className={button}>
+          <button type="button" disabled={busy || cancelling} onClick={() => void make(opening.current!)} className={button}>
             {t("settings.phoneAccess.newCode")}
           </button>
         )}
