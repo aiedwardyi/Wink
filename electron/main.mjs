@@ -1238,6 +1238,22 @@ async function localTailnet(fresh = false) {
   return cachedTailnet;
 }
 
+/** This PC's relay host from its own Wink, or "". */
+async function ownRelayHost() {
+  try {
+    const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
+    const response = await fetch(`http://127.0.0.1:${port}/api/phone-relay/status`, {
+      headers: serverToken ? { Authorization: `Bearer ${serverToken}` } : {},
+      redirect: "error",
+      signal: AbortSignal.timeout(2000),
+    });
+    const host = response.ok ? (await response.json())?.host : "";
+    return typeof host === "string" ? host : "";
+  } catch {
+    return "";
+  }
+}
+
 // The PC's login cookie lives only in its window's session, so the browser would get a 401.
 async function openDeviceLinkedFile(devices, target, name) {
   try {
@@ -1407,8 +1423,10 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       if (sameDesktopViewerOrigin(target, url.origin)) return;
       event.preventDefault();
       // The PC menu jumps in place; from here this PC is the main window and another PC gets its own.
-      const pc = devicePickTarget(target, tailnet, cachedSelfHost);
+      const pc = devicePickTarget(target, tailnet, cachedSelfHost, base);
       if (pc === "self") return activateMainWindow();
+      // Over the relay the menu names this PC by its own relay host.
+      if (pc && relayDeviceUrl(pc, base)) return void ownRelayHost().then((own) => (own === pc ? activateMainWindow() : openDeviceWindow(pc, pc.split(".")[0])));
       if (pc) return void openDeviceWindow(pc, pc.split(".")[0]);
       const open = safeExternalUrl(target);
       if (open) void shell.openExternal(open);

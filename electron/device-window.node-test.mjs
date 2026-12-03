@@ -825,7 +825,7 @@ test("reads this PC's own host from tailscale status", () => {
 });
 
 // Runs main's real will-navigate handler for Home's window on Work.
-function homeWindowOnWork({ relayPc = "", origin = "https://home.tail1234.ts.net/", tailnet = "tail1234.ts.net" } = {}) {
+function homeWindowOnWork({ relayPc = "", origin = "https://home.tail1234.ts.net/", tailnet = "tail1234.ts.net", ownRelay = "" } = {}) {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const start = main.indexOf('win.webContents.on("will-navigate"');
   const end = main.indexOf('win.webContents.on("will-redirect"', start);
@@ -844,6 +844,9 @@ function homeWindowOnWork({ relayPc = "", origin = "https://home.tail1234.ts.net
     linkedFile: () => false,
     sameDesktopViewerOrigin,
     devicePickTarget,
+    relayDeviceUrl,
+    base: "wink.test",
+    ownRelayHost: async () => ownRelay,
     safeExternalUrl: (target) => target,
     shell: { openExternal: async (target) => void calls.external.push(target) },
     activateMainWindow: () => void calls.focused++,
@@ -1040,11 +1043,23 @@ test("links in a relay PC's window open outside it, and its Google button signs 
   assert.equal(go(`https://${RELAY_PC}/threads`), false);
   assert.equal(go(`https://${RELAY_PC}/api/phone/google/start`), true);
   assert.equal(calls.paired, 1);
-  const links = ["https://example.com/", "https://home.tail1234.ts.net/", `https://${LABEL.replace("a", "b")}.wink.test/`];
+  const links = ["https://example.com/", "https://home.tail1234.ts.net/", `https://${LABEL.replace("a", "b")}.wink.test/threads`, `https://${LABEL.replace("a", "b")}.other.test/`];
   for (const link of links) assert.equal(go(link), true);
   assert.deepEqual(calls.external, links);
   assert.deepEqual(calls.opened, []);
   assert.equal(calls.focused, 0);
+});
+
+test("picking PCs in a relay PC's window follows the PC menu rules, never the browser", async () => {
+  const work = `${LABEL.replace("a", "w")}.wink.test`;
+  const laptop = `${LABEL.replace("a", "l")}.wink.test`;
+  const { calls, go } = homeWindowOnWork({ relayPc: RELAY_PC, origin: `https://${RELAY_PC}/`, tailnet: "", ownRelay: work });
+  assert.equal(go(`https://${work}/`), true);
+  assert.equal(go(`https://${laptop}/`), true);
+  await new Promise(setImmediate);
+  assert.equal(calls.focused, 1);
+  assert.deepEqual(calls.opened, [[laptop, laptop.split(".")[0]]]);
+  assert.deepEqual(calls.external, []);
 });
 
 test("relayHandOff gives up when the window closes or the sign-in never finishes", async () => {

@@ -45,8 +45,8 @@ function tailnetFromStatus(json) {
   return deviceTailnet(selfHostFromStatus(json));
 }
 
-/** A PC window's jump to a PC's root on this tailnet: "self" for this PC, else that PC's host; null for any other link. */
-function devicePickTarget(target, tailnet, selfHost) {
+/** A PC window's jump to a PC's root on this tailnet or the team relay: "self" for this PC, else that PC's host; null for any other link. */
+function devicePickTarget(target, tailnet, selfHost, teamRelay) {
   let url;
   try {
     url = new URL(target);
@@ -54,6 +54,7 @@ function devicePickTarget(target, tailnet, selfHost) {
     return null;
   }
   if (url.protocol !== "https:" || url.port || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
+  if (relayDeviceUrl(url.hostname, teamRelay)) return url.hostname;
   const host = normalizedHost(url.hostname);
   if (!host || !tailnet || host.slice(host.indexOf(".") + 1) !== tailnet) return null;
   return host === selfHost ? "self" : host;
