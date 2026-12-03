@@ -75,10 +75,10 @@ describe("KeyboardShortcuts", () => {
   });
 
   it.each([
-    ["en", "Win32", "Alt", "Switch to bot 1–9", "Open worker terminal 1–9"],
-    ["ko", "Win32", "Alt", "1–9번째 봇으로 이동", "1–9번째 작업자 터미널 열기"],
-    ["en", "MacIntel", "Option", "Switch to bot 1–9", "Open worker terminal 1–9"],
-    ["ko", "MacIntel", "Option", "1–9번째 봇으로 이동", "1–9번째 작업자 터미널 열기"],
+    ["en", "Win32", "Alt", "Switch to bot 1–9", "Toggle worker terminal 1–9"],
+    ["ko", "Win32", "Alt", "1–9번째 봇으로 이동", "1–9번째 작업자 터미널 열기 / 닫기"],
+    ["en", "MacIntel", "Option", "Switch to bot 1–9", "Toggle worker terminal 1–9"],
+    ["ko", "MacIntel", "Option", "1–9번째 봇으로 이동", "1–9번째 작업자 터미널 열기 / 닫기"],
   ] as const)("lists separate bot and worker keys in %s on %s", (locale, platform, alt, bot, worker) => {
     persistPreference(locale);
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
