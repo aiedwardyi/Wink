@@ -332,8 +332,12 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // Nothing on this machine can run a bot. A missing cloud login does not
   // count: that CLI can still host a local model. An empty list means the
   // first /api/instances response has not arrived yet.
+  // The first screen stays while an install started there runs, even once its engine or another one is found.
   const installing = useInstallsInWink();
-  const noEngines = state.connected && isEmptyEngineLaunch(state.instances, installing);
+  const empty = isEmptyEngineLaunch(state.instances);
+  const holdFirstScreen = useRef(false);
+  holdFirstScreen.current = installing.size > 0 && (holdFirstScreen.current || state.connected && empty);
+  const noEngines = state.connected && (empty || holdFirstScreen.current);
 
   const nativeViewOverlayOpen =
     drawerOpen ||

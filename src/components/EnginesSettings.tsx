@@ -7,7 +7,7 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
-import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, installsInWink, openEngineInstallOrCopy, useInstallsInWink, type EngineInstallResult } from "./EngineSetup";
+import { HOST_OS_NAME, engineChecking, engineReady, installCommandFor, installSignsIn, installsInWink, openEngineInstallOrCopy, useFailedInstallsInWink, useInstallsInWink, type EngineInstallResult } from "./EngineSetup";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -36,6 +36,11 @@ export function EngineRow({ instance, accounts, onConnected, onUpdated, keyMode 
   const [copyFailed, setCopyFailed] = useState(false);
   const [addingKey, setAddingKey] = useState(false);
   const gemini = current.driverKind === "antigravityAgent";
+  // An install inside Wink outlives this row; one that failed keeps its retry even once its CLI is found.
+  const inWink = installsInWink();
+  const running = useInstallsInWink().has(current.instanceId);
+  const failedInWink = useFailedInstallsInWink().has(current.instanceId) && !running && !engineReady(current);
+  const notInstalled = current.snapshot.state !== "available" || failedInWink;
   useEffect(() => { setCurrent(instance); }, [instance]);
   const signOut = async () => {
     if (busy) return;
@@ -75,7 +80,7 @@ export function EngineRow({ instance, accounts, onConnected, onUpdated, keyMode 
       return false;
     }
   };
-  const installCommand = current.snapshot.state !== "available" ? installCommandFor(current.install, current.installHost) : null;
+  const installCommand = notInstalled ? installCommandFor(current.install, current.installHost) : null;
   const install = async () => {
     if (!installCommand || busy) return;
     setBusy(true);
@@ -90,7 +95,7 @@ export function EngineRow({ instance, accounts, onConnected, onUpdated, keyMode 
     }
     finally { setBusy(false); setInstalling(false); }
   };
-  const found = accounts && current.snapshot.state === "available";
+  const found = accounts && !notInstalled;
   const addKey = (label: "connections.addKey" | "connections.replaceKey") => <button type="button" data-add-key="" aria-expanded={addingKey} onClick={() => setAddingKey(!addingKey)}
     className={cn(ROW_BUTTON, "text-ink")}>{t(label)}</button>;
   const mark = <EngineMark instance={current} size={16} />;
@@ -98,18 +103,18 @@ export function EngineRow({ instance, accounts, onConnected, onUpdated, keyMode 
   return (
     <div data-engine-row={found ? undefined : current.instanceId} className="min-w-0">
       {found ? accounts : engineChecking(current) ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.checking")}</span>} />
-      : current.snapshot.state !== "available" ? <>
+      : notInstalled ? <>
         <ConnectionRow mark={mark} label={name} actions={
           <div className="flex flex-wrap items-center justify-end gap-x-3">
-            <span aria-live="polite">{busy && installsInWink() ? t("engine.installing")
+            <span aria-live="polite">{(busy || running) && inWink ? t("engine.installing")
               : installStatus === "opened" || installStatus === "running" ? t("engine.terminalOpened")
               : installStatus === "copied" ? t("engine.commandCopied")
-                : installStatus === "failed" && !(copyFailed && current.install?.docsUrl) ? t("engines.installFailed") : t("engines.notInstalled")}</span>
-            {installCommand && !(copyFailed && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy}
+                : (installStatus === "failed" || failedInWink) && !(copyFailed && current.install?.docsUrl) ? t("engines.installFailed") : t("engines.notInstalled")}</span>
+            {installCommand && !(copyFailed && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy || running}
               className={cn(ROW_BUTTON, "text-ink")}>{!window.ogb && current.installHost ? t("engines.copyInstall", { os: HOST_OS_NAME[current.installHost] }) : t("engines.install")}</button>
               : current.install?.docsUrl && <a href={current.install.docsUrl} target="_blank" rel="noreferrer"
               className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</a>}
-            {busy && installsInWink() && <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t("engine.installWait")}</p>}
+            {(busy || running) && inWink && <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t("engine.installWait")}</p>}
             {(installStatus === "opened" || installStatus === "running") && (
               <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t(installStatus !== "running" ? "engine.pasteAndEnter" : installSignsIn(current.install) ? "engine.followSignIn" : "engine.installRunning")}</p>
             )}
@@ -141,7 +146,7 @@ export function EngineRow({ instance, accounts, onConnected, onUpdated, keyMode 
           {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
         </>
       )}
-      {installsInWink() && <InstallTilesFold open={installing} />}
+      {inWink && <InstallTilesFold open={installing || running} />}
     </div>
   );
 }
@@ -185,10 +190,11 @@ export function EnginesSettings() {
   const rows = orderFriendsEngines(groups.map((accounts) => accounts[0]!).filter(isFriendsCliEngine));
   // A row installing in the open list stays there until the list closes: moving it would cut its clip and drop a sign-in started on it.
   const installing = useInstallsInWink();
+  const failed = useFailedInstallsInWink();
   const kept = useRef(new Set<string>());
   if (!showAll) kept.current.clear();
   else for (const row of rows) if (row.snapshot.state === "unavailable" && installing.has(row.instanceId)) kept.current.add(row.instanceId);
-  const missing = rows.filter((row) => row.snapshot.state === "unavailable" || kept.current.has(row.instanceId));
+  const missing = rows.filter((row) => row.snapshot.state === "unavailable" || kept.current.has(row.instanceId) || failed.has(row.instanceId) && !engineReady(row));
   const installed = rows.filter((row) => !missing.includes(row));
   const hasAccounts = (instance: InstanceInfo) => ["claudeAgent", "codex", "grokAgent"].includes(instance.driverKind);
   const accountRows = (instance: InstanceInfo) => <AccountConnections key={instance.instanceId} accounts={groups.find((group) => group[0] === instance)!} reload={reload} />;

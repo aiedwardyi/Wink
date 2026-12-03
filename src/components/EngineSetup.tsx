@@ -149,9 +149,14 @@ const installsRunning = new Map<string, { count: number; signedIn: boolean }>();
 let installingIds: ReadonlySet<string> = new Set();
 // Engines whose install ended with a sign-in to do: the name screen keeps its steps in reach.
 const signInsToShow = new Set<string>();
+// Engines whose last install inside Wink failed, until one ends well: every screen offers the retry, CLI found or not.
+const installsFailed = new Set<string>();
+let failedIds: ReadonlySet<string> = new Set();
 
 function publishInstalls() {
-  installingIds = new Set(installsInWink() ? installsRunning.keys() : []);
+  const inWink = installsInWink();
+  installingIds = new Set(inWink ? installsRunning.keys() : []);
+  failedIds = new Set(inWink ? installsFailed : []);
   notifyAfterInstall();
 }
 
@@ -160,16 +165,24 @@ export function useInstallsInWink(): ReadonlySet<string> {
   return useSyncExternalStore(onAfterInstall, () => installingIds, () => installingIds);
 }
 
+/** Base ids of the engines whose last install inside Wink failed. */
+export function useFailedInstallsInWink(): ReadonlySet<string> {
+  return useSyncExternalStore(onAfterInstall, () => failedIds, () => failedIds);
+}
+
 export async function openEngineInstallOrCopy(instanceId: string, command: string, installOnly = false): Promise<EngineInstallResult> {
   if (window.ogb?.openEngineInstall) {
     const running = installsRunning.get(instanceId) ?? { count: 0, signedIn: false };
     running.count += 1;
     installsRunning.set(instanceId, running);
+    if (installsInWink()) installSignIns.set(instanceId, undefined);
     publishInstalls();
     try {
       const result = await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
       if (result === "sign-in") signInsToShow.add(instanceId);
-      else signInsToShow.delete(instanceId);
+      else { signInsToShow.delete(instanceId); installSignIns.delete(instanceId); }
+      if (result === "failed") installsFailed.add(instanceId);
+      else if (result === "installed" || result === "sign-in") installsFailed.delete(instanceId);
       // Only an install that ended well, with no sign-in started meanwhile, hands one on; any other end drops a waiting one.
       if (result === "sign-in" && !running.signedIn) signInAfterInstall(instanceId);
       else if (result !== "sign-in") clearSignInAfterInstall(instanceId);
@@ -177,14 +190,13 @@ export async function openEngineInstallOrCopy(instanceId: string, command: strin
       return result;
     } catch (error) {
       clearSignInAfterInstall(instanceId);
+      installSignIns.delete(instanceId);
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) console.error("[engine-install] install failed:", error);
     } finally {
       running.count -= 1;
-      if (running.count === 0 && installsRunning.get(instanceId) === running) {
-        installsRunning.delete(instanceId);
-        publishInstalls();
-      }
+      if (running.count === 0 && installsRunning.get(instanceId) === running) installsRunning.delete(instanceId);
+      publishInstalls();
     }
   }
   return openInstallTerminalOrCopy(command, () => window.ogb!.openInstallTerminal!(command), (text) =>
@@ -339,21 +351,59 @@ type SignInCapture = { url?: string; code?: string; inputGeneration?: number };
 // A phone or another PC's window cannot finish a sign-in whose browser opened on the PC, so it offers Sign In instead.
 const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
 
+type SignInCell = {
+  id: string; version: number; listeners: Set<() => void>;
+  waiting: boolean; failed: MessageKey | false; capture: SignInCapture; busy: boolean; loginCode: string;
+  generation: { current: number }; cancelled: { current: boolean }; starting: { current: boolean };
+};
+type SignInFields = Partial<Pick<SignInCell, "waiting" | "failed" | "capture" | "busy" | "loginCode">>;
+
+function signInCell(instance: InstanceInfo): SignInCell {
+  return { id: instance.instanceId, version: 0, listeners: new Set(), waiting: joinable(instance),
+    failed: instance.loginState === "failed" && loginFailure(instance), capture: {}, busy: false, loginCode: "",
+    generation: { current: 0 }, cancelled: { current: false }, starting: { current: false } };
+}
+
+function setCell(cell: SignInCell, fields: SignInFields) {
+  // A new paste prompt starts empty.
+  const code = fields.capture && fields.capture.inputGeneration !== cell.capture.inputGeneration ? { loginCode: "" } : {};
+  Object.assign(cell, fields, code);
+  cell.version += 1;
+  for (const listener of cell.listeners) listener();
+}
+
+// From an install's start, its Main account's sign-in is one state on every screen that shows it, so a screen
+// change keeps a typed code, a refusal and a late reply. The first screen to show it lends its own.
+const installSignIns = new Map<string, SignInCell | undefined>();
+
+function installSignIn(installKey: string, own: SignInCell): SignInCell {
+  if (!installSignIns.has(installKey)) return own;
+  const shared = installSignIns.get(installKey);
+  if (!shared) installSignIns.set(installKey, own);
+  return shared?.id === own.id ? shared : own;
+}
+
 export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void) {
   const [current, setCurrent] = useState(instance);
-  const [waiting, setWaiting] = useState(joinable(instance));
-  const [failed, setFailed] = useState<MessageKey | false>(instance.loginState === "failed" && loginFailure(instance));
-  const [capture, setCapture] = useState<SignInCapture>({});
-  const [busy, setBusy] = useState(false);
-  const generation = useRef(0);
-  const cancelled = useRef(false);
-  const starting = useRef(false);
-  const [loginCode, setLoginCode] = useState("");
-  const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
-  const connected = accountReady(current);
   // An install is asked for on the engine's base row; its sign-in belongs to the Main account, and only that row starts it.
   const installKey = instance.accountOf ?? instance.instanceId;
   const signsInInstall = instance.accountMain ?? installKey === instance.instanceId;
+  const own = useRef<SignInCell | null>(null);
+  if (own.current?.id !== instance.instanceId) own.current = signInCell(instance);
+  const cell = signsInInstall ? installSignIn(installKey, own.current) : own.current;
+  const subscribe = useCallback((listener: () => void) => {
+    cell.listeners.add(listener);
+    return () => { cell.listeners.delete(listener); };
+  }, [cell]);
+  useSyncExternalStore(subscribe, () => cell.version, () => cell.version);
+  const { waiting, failed, capture, busy, loginCode, generation, cancelled, starting } = cell;
+  const setWaiting = (next: boolean) => setCell(cell, { waiting: next });
+  const setFailed = (next: MessageKey | false) => setCell(cell, { failed: next });
+  const setCapture = (next: SignInCapture) => setCell(cell, { capture: next });
+  const setBusy = (next: boolean) => setCell(cell, { busy: next });
+  const setLoginCode = (next: string) => setCell(cell, { loginCode: next });
+  const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
+  const connected = accountReady(current);
   const path = `/api/instances/${encodeURIComponent(instance.instanceId)}/sign-in`;
   // Shared rows never carry a sign-in's link, code or paste prompt: the server hands them only to the tab that started it.
   const loadCapture = () => {
@@ -363,20 +413,18 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     }, () => {});
   };
 
-  useEffect(() => { setLoginCode(""); }, [capture.inputGeneration]);
-
   useEffect(() => {
-    setWaiting(joinable(instance));
-    setFailed(instance.loginState === "failed" && loginFailure(instance));
-    setCapture({});
-    setBusy(false);
-    cancelled.current = false;
     if (joinable(instance)) loadCapture();
-    return () => { generation.current += 1; starting.current = false; };
-  }, [instance.instanceId]);
+    // A screen's own sign-in drops replies once it is gone; an install's carries on to the next screen.
+    return () => {
+      if (installSignIns.get(installKey) === cell) return;
+      generation.current += 1;
+      starting.current = false;
+    };
+  }, [cell]);
   useEffect(() => {
     setCurrent(instance);
-    if (joinable(instance) && !cancelled.current && !waiting) {
+    if (joinable(instance) && !cancelled.current && !cell.waiting) {
       setWaiting(true);
       loadCapture();
     }
@@ -399,7 +447,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   });
 
   const start = async () => {
-    if (waiting || busy) return;
+    if (cell.waiting || cell.busy) return;
     clearSignInAfterInstall(installKey);
     const runningInstall = installsRunning.get(installKey);
     if (runningInstall) runningInstall.signedIn = true;
@@ -428,7 +476,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     }
   };
   const cancel = async () => {
-    if (busy) return;
+    if (cell.busy) return;
     const request = ++generation.current;
     cancelled.current = true;
     setWaiting(false);
@@ -447,13 +495,13 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     finally { if (request === generation.current) setBusy(false); }
   };
   const submitCode = async () => {
-    if (busy || !capture.inputGeneration || !loginCode) return;
+    if (cell.busy || !cell.capture.inputGeneration || !cell.loginCode) return;
     const request = generation.current;
     setBusy(true);
     setFailed(false);
     try {
       await api(`/api/accounts/${encodeURIComponent(instance.instanceId)}/sign-in/code`, {
-        method: "POST", body: JSON.stringify({ code: loginCode, generation: capture.inputGeneration }),
+        method: "POST", body: JSON.stringify({ code: cell.loginCode, generation: cell.capture.inputGeneration }),
       });
       if (request === generation.current) setLoginCode("");
     } catch (error) {
@@ -529,10 +577,28 @@ function PendingSignIn({ id, instance, base, slot, tick, onDone }: { id: string;
   </div>, slot);
 }
 
+// The name screen opens once any engine is found, so an install that failed meanwhile keeps its retry and clip there.
+function InstallAgain({ instance }: { instance: InstanceInfo }) {
+  const { t } = useI18n();
+  const running = useInstallsInWink().has(instance.instanceId);
+  const command = installCommandFor(instance.install, instance.installHost);
+  if (!command) return null;
+  return <div data-install-again={instance.instanceId} className="mt-6">
+    <button type="button" disabled={running} onClick={() => void openEngineInstallOrCopy(instance.instanceId, command)}
+      className="flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink hover:bg-control disabled:cursor-default">
+      <ProviderBrandMark driverKind={instance.driverKind} size={16} />{running ? t("engineConnect.installing", { name: instance.displayName }) : t("engineConnect.tryAgain")}
+      <span className="ml-auto shrink-0 text-[11.5px] font-normal text-ink-secondary">{instance.displayName}</span>
+    </button>
+    <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(running ? "engine.installWait" : "engineConnect.didntFinish")}</p>
+    <InstallTilesFold open={running} />
+  </div>;
+}
+
 // Always-mounted owner for a post-install sign-in when the surface that started the install has unmounted.
 export function SignInAfterInstall() {
   const { state } = useStore();
   const slot = useSyncExternalStore(onAfterInstall, () => signInSlot, () => null);
+  const failedInstalls = useFailedInstallsInWink();
   const [tracked, setTracked] = useState<string[]>(() => liveSignInsAfterInstall());
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -557,6 +623,8 @@ export function SignInAfterInstall() {
       if (!base) return null;
       return <PendingSignIn key={id} id={id} instance={signInAccountFor(state.instances, base)} base={base} slot={slot} tick={tick} onDone={drop} />;
     })}
+    {slot && state.instances.filter((instance) => failedInstalls.has(instance.instanceId) && !engineReady(instance))
+      .map((instance) => createPortal(<InstallAgain instance={instance} />, slot, instance.instanceId))}
   </>;
 }
 

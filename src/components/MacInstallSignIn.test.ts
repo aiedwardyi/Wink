@@ -236,4 +236,19 @@ describe("signing in after a Mac install", () => {
     expect(playing!.closest("[data-fold]")!.getAttribute("data-fold")).not.toBe("closing");
     await end("sign-in");
   });
+
+  it("in Settings, a failed install found early shows the failure and an Install that runs again", async () => {
+    await installFromSettings("codex");
+    setEngine("codex", signedOut);
+    await show(createElement(EnginesSettings));
+    await end("failed");
+    await show(createElement(EnginesSettings));
+    const engineRow = host.querySelector('[data-engine-row="codex"]');
+    expect(engineRow?.textContent).toContain("Install failed");
+    const again = [...engineRow!.querySelectorAll("button")].find((node) => node.textContent === "Install" && !node.disabled);
+    expect(again).toBeDefined();
+    await act(async () => again!.click());
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledTimes(2);
+    expect(signIns).toEqual([]);
+  });
 });

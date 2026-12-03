@@ -66,15 +66,12 @@ export function splitFriendsEngines<T>(instances: readonly T[]): {
 // this screen before /api/instances returns.
 const STARTER_CONNECT_DRIVERS = ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"] as const;
 
-// An engine still installing inside Wink (`installing`, base ids) is not here yet, even once its CLI is found.
 export function isEmptyEngineLaunch(
-  instances: readonly { instanceId?: string; accountOf?: string; driverKind?: string; snapshot?: { state?: string } }[],
-  installing?: ReadonlySet<string>,
+  instances: readonly { driverKind?: string; snapshot?: { state?: string } }[],
 ): boolean {
   return instances.length > 0
-    && !instances.some((instance) => !installing?.has(instance.accountOf ?? instance.instanceId ?? "")
-      && (instance.snapshot?.state === "checking"
-        || instance.snapshot?.state === "available" && !isRetiredEngineKind(instance.driverKind)));
+    && !instances.some((instance) => instance.snapshot?.state === "checking"
+      || instance.snapshot?.state === "available" && !isRetiredEngineKind(instance.driverKind));
 }
 
 export function starterConnectEngines<T>(instances: readonly T[]): T[] {

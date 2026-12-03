@@ -19,6 +19,8 @@ const signedOut = { state: "available", authenticated: false, authChecked: true,
 
 let rows: ReturnType<typeof rowFor>[];
 let finish: (result: string) => void;
+let finishes: Record<string, (result: string) => void>;
+let hold: Promise<void> | undefined;
 let bridge: ReturnType<typeof vi.fn>;
 let signIns: string[];
 let cancels: string[];
@@ -67,15 +69,17 @@ beforeEach(() => {
   signIns = [];
   cancels = [];
   refuse = false;
+  hold = undefined;
+  finishes = {};
   capture = { url: "https://example.invalid/login" };
-  bridge = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+  bridge = vi.fn((id: string) => new Promise((resolve) => { finish = resolve; finishes[id] = resolve; }));
   Object.assign(window, { ogb: { platform: "darwin", openEngineInstall: bridge } });
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
     const account = /^\/api\/(?:instances|accounts)\/([^/]+)\/sign-in$/.exec(String(url))?.[1];
     const login = (loginState: string) => { rows = rows.map((row) => row.instanceId === account ? { ...row, loginState } : row); };
     if (account && init?.method === "POST") {
       signIns.push(String(url));
-      if (refuse) return Promise.resolve(Response.json({ error: "busy", code: "login-busy" }, { status: 409 }));
+      if (refuse) return (hold ?? Promise.resolve()).then(() => Response.json({ error: "busy", code: "login-busy" }, { status: 409 }));
       login("pending");
       return Promise.resolve(Response.json(capture));
     }
@@ -90,6 +94,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  for (const done of Object.values(finishes)) await act(async () => done("installed"));
   await act(async () => root.unmount());
   host.remove();
   vi.useRealTimers();
@@ -223,4 +228,108 @@ it.each(Object.keys(KINDS))("a %s install in setup plays its clip until the inst
   await settleUntil(() => !clip());
   await settleUntil(() => connectRow(id)?.textContent?.includes("WINK-TEST"));
   expect(signIns).toEqual([`/api/instances/${id}/sign-in`]);
+});
+
+const REFUSED = "Finish or cancel the other sign-in first.";
+const setup = () => host.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="onboarding-title"]');
+const playing = (scope: Element | null | undefined) => [...scope?.querySelectorAll("[data-install-tiles]") ?? []]
+  .some((node) => ["open", "opening"].includes(node.closest("[data-fold]")?.getAttribute("data-fold") ?? ""));
+const enabled = (scope: Element | null | undefined, label: RegExp) => [...scope?.querySelectorAll("button") ?? []].find((node) => !node.disabled && label.test(node.textContent ?? ""));
+async function openSetup() {
+  await settleUntil(() => button(/^(Connect an AI|Continue)$/));
+  await act(async () => button(/^(Connect an AI|Continue)$/)!.click());
+}
+async function signInEarly(id: string) {
+  await settleUntil(() => connectRow(id)?.querySelector("[data-sign-in]"));
+  await act(async () => connectRow(id)!.querySelector<HTMLButtonElement>("[data-sign-in]")!.click());
+}
+
+it.each(["first screen", "setup"] as const)("a failed install found early on the %s shows the failure and a retry that installs again", async (where) => {
+  await startApp(where === "first screen");
+  if (where === "setup") await openSetup();
+  await install("codex");
+  await found("codex");
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await settleUntil(() => connectRow("codex")?.querySelector("[data-sign-in]"));
+  await act(async () => finish("failed"));
+  const scope = () => where === "setup" ? connectRow("codex") : nameScreen() ?? connectRow("codex");
+  await settleUntil(() => scope()?.textContent?.includes("Didn't finish?"));
+  const again = enabled(scope(), /^Try Again/);
+  expect(again).toBeDefined();
+  await act(async () => again!.click());
+  expect(bridge).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(playing(scope())).toBe(true);
+  expect(signIns).toEqual([]);
+});
+
+it("a code typed before the installer exits is still in the field on the name screen", async () => {
+  capture = { url: "https://example.invalid/login", inputGeneration: 1 };
+  await startApp(true);
+  await install("claude");
+  await found("claude");
+  await signInEarly("claude");
+  await settleUntil(() => connectRow("claude")?.querySelector('input[type="password"]'));
+  const field = connectRow("claude")!.querySelector<HTMLInputElement>('input[type="password"]')!;
+  await act(async () => { field.value = "typed-code-1234"; field.dispatchEvent(new Event("input", { bubbles: true })); });
+  await act(async () => finish("sign-in"));
+  await settleUntil(() => nameScreen()?.querySelector('input[type="password"]'));
+  expect(nameScreen()!.querySelector<HTMLInputElement>('input[type="password"]')!.value).toBe("typed-code-1234");
+  expect(signIns).toEqual(["/api/instances/claude/sign-in"]);
+});
+
+it.each(["before", "after"] as const)("a refused Sign In pressed during the install still says why on the name screen, answered %s the installer exits", async (when) => {
+  await startApp(true);
+  await install("codex");
+  await found("codex");
+  refuse = true;
+  let answer!: () => void;
+  if (when === "after") hold = new Promise((done) => { answer = done; });
+  await signInEarly("codex");
+  if (when === "before") await settleUntil(() => connectRow("codex")?.textContent?.includes(REFUSED));
+  await act(async () => finish("sign-in"));
+  await settleUntil(nameScreen);
+  if (when === "after") await act(async () => answer());
+  await settleUntil(() => nameScreen()?.textContent?.includes(REFUSED));
+  expect(signIns).toEqual(["/api/instances/codex/sign-in"]);
+  expect(cancels).toEqual([]);
+});
+
+it("a second install still running when the first ends keeps the first screen and its clip, then shows its failure and retry", async () => {
+  await startApp(true);
+  await install("codex");
+  await act(async () => installButton("muse")!.click());
+  expect(bridge).toHaveBeenCalledTimes(2);
+  rows = rows.map((row) => row.instanceId === "codex" ? { ...row, snapshot: signedOut } : row);
+  await act(async () => finishes.codex!("sign-in"));
+  await settleUntil(() => signIns.length > 0);
+  expect(nameScreen()).toBeNull();
+  expect(playing(connectRow("muse"))).toBe(true);
+  await act(async () => finishes.muse!("failed"));
+  await settleUntil(() => nameScreen()?.textContent?.includes("Didn't finish?"));
+  const again = enabled(nameScreen(), /^Try Again/);
+  expect(again).toBeDefined();
+  await act(async () => again!.click());
+  expect(bridge).toHaveBeenCalledTimes(3);
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(playing(nameScreen())).toBe(true);
+  expect(signIns).toEqual(["/api/instances/codex/sign-in"]);
+});
+
+it.each([false, true])("setup reopened while an install runs plays its clip and offers no second Install (found early: %s)", async (early) => {
+  await startApp(false);
+  await openSetup();
+  await install("codex");
+  await settleUntil(() => button(/^Back$/));
+  await act(async () => button(/^Back$/)!.click());
+  if (early) await found("codex");
+  await openSetup();
+  await settleUntil(() => setup()?.querySelector('[data-engine-connect="codex"]'));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(playing(setup())).toBe(true);
+  expect(enabled(connectRow("codex"), /^Install/)).toBeUndefined();
+  await installerSucceeds("codex");
+  await settleUntil(() => signIns.length > 0);
+  expect(bridge).toHaveBeenCalledTimes(1);
+  expect(signIns).toEqual(["/api/instances/codex/sign-in"]);
 });

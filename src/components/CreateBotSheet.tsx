@@ -6,6 +6,7 @@ import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
 import { api, useStore, type Bot } from "@/state/store";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
+import { FOCUSABLE } from "@/lib/focusable";
 import { BotAvatar } from "./Avatar";
 import { SignInAfterInstallSlot } from "./EngineSetup";
 import { useI18n } from "@/lib/i18n";
@@ -67,9 +68,7 @@ export function CreateBotSheet({
         return;
       }
       if (event.key !== "Tab") return;
-      const controls = [...dialog.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), textarea:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      )];
+      const controls = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
       if (!controls.length) return event.preventDefault();
       const first = controls[0]!;
       const last = controls[controls.length - 1]!;

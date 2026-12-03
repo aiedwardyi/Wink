@@ -5,7 +5,7 @@ import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineNameRow, EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installsInWink, needsCli, openEngineInstallOrCopy, signInAccountFor, useInstallsInWink } from "./EngineSetup";
+import { EngineNameRow, EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installsInWink, needsCli, openEngineInstallOrCopy, signInAccountFor, useFailedInstallsInWink, useInstallsInWink } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -38,6 +38,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     : instance).sort((a, b) => ORDER.indexOf(a.driverKind) - ORDER.indexOf(b.driverKind));
   // A row keeps its place until its install ends, so the clip under it plays on when the engine is found early.
   const installingIds = useInstallsInWink();
+  const failedIds = useFailedInstallsInWink();
   const landed = (instance: InstanceInfo) => instance.snapshot.state === "available" && !installingIds.has(instance.instanceId);
   const hasInstalled = engines.some(landed);
   const primary = engines.filter((instance) => hasInstalled ? landed(instance) : instance.driverKind === "claudeAgent");
@@ -67,7 +68,9 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     finally { setBusy((current) => ({ ...current, [id]: false })); }
   };
 
+  // An install inside Wink outlives this screen: one reopened mid-install shows it, and one that failed offers its retry.
   const installing = (instance: InstanceInfo) => {
+    if (inWink) return installingIds.has(instance.instanceId);
     const attempt = attempts[instance.instanceId];
     return instance.snapshot.state !== "available" && !!attempt && !attempt.failed;
   };
@@ -81,17 +84,18 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const featured = recommended && !ready && !checking;
     const attempt = attempts[instance.instanceId];
     const working = installing(instance);
-    const failed = !installed && attempt?.failed;
+    const failed = inWink ? !working && !ready && failedIds.has(instance.instanceId) : !installed && attempt?.failed;
+    const signsIn = installed && !failed;
     const paste = working && opened[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
-      : installed ? t("engineConnect.signIn", { name: instance.displayName })
+      : signsIn ? t("engineConnect.signIn", { name: instance.displayName })
         : working ? t(inWink ? "engineConnect.installing" : "engineConnect.openAgain", { name: instance.displayName })
           : failed ? t("engineConnect.tryAgain")
             : t("engineConnect.install", { name: instance.displayName });
     const accountKey = ACCOUNTS[instance.driverKind as keyof typeof ACCOUNTS];
     const buttonClassName = "flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink hover:bg-control disabled:cursor-default";
     const mark = <ProviderBrandMark driverKind={instance.driverKind} size={16} />;
-    const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{installed ? t("engines.signIn") : working && inWink ? t("engine.installing") : working || failed ? label : t("engines.install")}</span>;
+    const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{signsIn ? t("engines.signIn") : working && inWink ? t("engine.installing") : working || failed ? label : t("engines.install")}</span>;
     const content = featured ? <>{mark}{instance.displayName}{action}</> : <>
       {mark}{label}
       <span className="ml-auto flex items-center gap-1.5 text-[11.5px] font-normal text-ink-secondary">{accountKey && t(accountKey)}{ready && <Check size={14} strokeWidth={2.5} className="text-success" />}</span>
@@ -99,17 +103,17 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     // Signing in keeps the engine's name on the row, with that state's one action at the end.
     const named = (end: ReactNode) => <EngineNameRow instance={instance}>{end}</EngineNameRow>;
     const account = signInAccountFor(instances, instance);
-    const help = featured && t(installed ? "chat.signInHelp" : inWink ? "engineConnect.noteHere" : "engineConnect.note", { name: instance.displayName });
+    const help = featured && t(signsIn ? "chat.signInHelp" : inWink ? "engineConnect.noteHere" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
-    const button = installed && !ready ? <EngineSignIn instance={account} forceSignIn={account.instanceId !== instance.instanceId} buttonLabel={content} buttonClassName={buttonClassName} row={named}
+    const button = signsIn && !ready ? <EngineSignIn instance={account} forceSignIn={account.instanceId !== instance.instanceId} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
       onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
       // Launchers report spawn, not the window's end, so an open window never locks the button.
-      : <button type="button" disabled={Boolean(ready || checking || busy[instance.instanceId])}
+      : <button type="button" disabled={Boolean(ready || checking || busy[instance.instanceId] || inWink && working)}
       onClick={() => void install(instance)} className={buttonClassName}>{content}</button>;
     return <div key={instance.instanceId} data-engine-connect={instance.instanceId} data-onboarding-ready={ready ? "" : undefined}>
       {button}
-      {!installed && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
+      {!signsIn && help && <p className={`mt-2.5 ${helpClassName}`}>{help}</p>}
       {working && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t(paste ? "engine.pasteAndEnter" : inWink ? "engine.installWait" : "engineConnect.finish")}</p>}
       {tiles && <InstallTilesFold open={instance.instanceId === tilesRow} />}
       {failed && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t("engineConnect.didntFinish")}</p>}

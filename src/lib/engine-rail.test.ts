@@ -89,17 +89,6 @@ describe("empty-engine first launch", () => {
     expect(isEmptyEngineLaunch([{ driverKind: "futureAgent", snapshot: { state: "available" } }])).toBe(false);
   });
 
-  it("stays empty while the only engine found is still installing", () => {
-    const rows = [
-      { instanceId: "codex", accountOf: "codex", driverKind: "codex", snapshot: { state: "available" } },
-      { instanceId: "acct_main", accountOf: "codex", driverKind: "codex", snapshot: { state: "available" } },
-      { instanceId: "muse", driverKind: "museAgent", snapshot: { state: "unavailable" } },
-    ];
-    expect(isEmptyEngineLaunch(rows, new Set(["codex"]))).toBe(true);
-    expect(isEmptyEngineLaunch(rows, new Set(["muse"]))).toBe(false);
-    expect(isEmptyEngineLaunch(rows, new Set())).toBe(false);
-  });
-
   it("keeps the five shipped engines, in fleet order, from the default-fleet zoo", () => {
     const starter = starterConnectEngines([
       { instanceId: "gemini", driverKind: "geminiAgent", install: { docsUrl: "https://gemini" } },
