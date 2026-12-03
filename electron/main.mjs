@@ -1336,7 +1336,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       return { action: "deny" };
     });
     win.webContents.on("context-menu", (_event, params) => {
-      if (params.mediaType !== "image") return;
+      if (params.mediaType !== "image" && !params.linkURL) return;
       const menuItems = contextMenuTemplate(params, nativeText, {
         copyLink: (href) => clipboard.writeText(href),
         copyImage: () => win.webContents.copyImageAt(params.x, params.y),

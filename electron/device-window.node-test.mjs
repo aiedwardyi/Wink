@@ -26,7 +26,7 @@ function remoteImageMenu({ canceled = false, status = 200 } = {}) {
   const source = openDeviceWindowSource(readFileSync(new URL("./main.mjs", import.meta.url), "utf8"));
   const listener = /win\.webContents\.on\("context-menu", ([\s\S]*?\n    \})\);/.exec(source)?.[1];
   assert.ok(listener, "remote device windows must register a context-menu listener");
-  const copies = [], fetches = [], writes = [], errors = [], popups = [];
+  const copies = [], fetches = [], writes = [], errors = [], popups = [], links = [];
   const bytes = Buffer.from("remote image bytes");
   const devices = {
     async fetch(url) {
@@ -39,13 +39,13 @@ function remoteImageMenu({ canceled = false, status = 200 } = {}) {
   let items;
   const callback = vm.runInNewContext(`(${listener})`, {
     win, devices, contextMenuTemplate, nativeText: (key) => key,
-    clipboard: { writeText: () => {} },
+    clipboard: { writeText: (href) => links.push(href) },
     Menu: { buildFromTemplate: (template) => { items = template; return { popup: (options) => popups.push(options) }; } },
     app: { getPath: () => "downloads" },
     dialog: { showSaveDialog: async () => ({ canceled, filePath: "saved.png" }), showErrorBox: (...args) => errors.push(args) },
     saveImageCopy: (url, options) => saveImageCopy(url, { ...options, fsp: { writeFile: async (...args) => writes.push(args) } }),
   });
-  return { callback, win, copies, fetches, writes, errors, popups, bytes, items: () => items };
+  return { callback, win, copies, fetches, writes, errors, popups, bytes, links, items: () => items };
 }
 
 const remoteImageParams = { mediaType: "image", srcURL: "https://home.tail1234.ts.net/api/attachments/shot.png", x: 32, y: 47, frame: {} };
@@ -90,6 +90,26 @@ test("remote image menu ignores non-image targets", () => {
   menu.callback({}, { mediaType: "none", selectionText: "remote text" });
   assert.equal(menu.items(), undefined);
   assert.deepEqual(menu.popups, []);
+});
+
+test("remote device chat link menu copies the url", () => {
+  const menu = remoteImageMenu();
+  const href = "https://example.com/guide";
+  menu.callback({}, {
+    mediaType: "none",
+    linkURL: href,
+    isEditable: false,
+    misspelledWord: "",
+    selectionText: "",
+    dictionarySuggestions: [],
+    editFlags: { canUndo: false, canRedo: false, canCut: false, canCopy: false, canPaste: false, canSelectAll: true },
+    frame: { id: 1 },
+  });
+  assert.equal(menu.items()[0].label, "native.copyLink");
+  menu.items()[0].click();
+  assert.deepEqual(menu.links, [href]);
+  assert.equal(menu.popups[0].window, menu.win);
+  assert.equal(menu.popups[0].frame.id, 1);
 });
 
 class FakeWindow extends EventEmitter {
