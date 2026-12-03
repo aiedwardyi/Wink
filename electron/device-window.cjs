@@ -34,8 +34,14 @@ function selfHostFromStatus(json) {
   }
 }
 
-/** This PC's tailnet suffix from `tailscale status --json`, or "" when unreadable. */
+/** This PC's tailnet suffix from `tailscale status --json`, or "" when unreadable or Tailscale is not running. */
 function tailnetFromStatus(json) {
+  try {
+    const state = JSON.parse(json)?.BackendState;
+    if (state !== undefined && state !== "Running") return "";
+  } catch {
+    return "";
+  }
   return deviceTailnet(selfHostFromStatus(json));
 }
 

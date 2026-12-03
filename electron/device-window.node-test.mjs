@@ -756,7 +756,7 @@ test("reads the tailnet from tailscale status", () => {
 
 test("this PC's host from ORBIT_REMOTE_HOST is normalized like the tailscale status path", async () => {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  const start = main.indexOf("async function localTailnet()");
+  const start = main.indexOf("async function localTailnet(");
   const end = main.indexOf("\n}", start) + 2;
   assert.ok(start >= 0 && end > start, "localTailnet slice bounds not found");
   const normalized = [];
@@ -771,6 +771,52 @@ test("this PC's host from ORBIT_REMOTE_HOST is normalized like the tailscale sta
   assert.equal(await localTailnet(), "tail1234.ts.net");
   assert.equal(context.cachedSelfHost, "work.tail1234.ts.net");
   assert.deepEqual(normalized, [" Work.tail1234.ts.net "]);
+});
+
+test("reads no tailnet while Tailscale is not running", () => {
+  const status = (BackendState) => JSON.stringify({ BackendState, Self: { DNSName: "home.tail1234.ts.net." } });
+  assert.equal(tailnetFromStatus(status("Running")), "tail1234.ts.net");
+  for (const state of ["Stopped", "NeedsLogin", "Starting", "NoState"]) assert.equal(tailnetFromStatus(status(state)), "", state);
+});
+
+// Runs main's real tailnet lookup and the route openDeviceWindow picks, with `tailscale status` answering `answer()`.
+function tailnetRoute(answer) {
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const slice = (start, end) => main.slice(main.indexOf(start), main.indexOf(end, main.indexOf(start) + start.length));
+  const calls = { status: 0 };
+  const context = vm.createContext({
+    deviceTailnet, tailnetFromStatus, selfHostFromStatus, normalizedHost, deviceWindowUrl, relayDeviceUrl, URL,
+    process: { platform: "win32", env: {} },
+    GOOGLE_CLIENT: { teamRelay: "wink.test" },
+    execFile: (_command, _args, _options, done) => {
+      calls.status++;
+      const [error, stdout] = answer();
+      done(error, stdout);
+    },
+  });
+  const lookup = vm.runInContext(`${slice("let cachedTailnet", "// The PC's login cookie")}\nlocalTailnet`, context);
+  const route = vm.runInContext(`${slice("async function openDeviceWindow(", "  const url = ")}  return relayPc ? "relay" : "tailnet";\n}\nopenDeviceWindow`, context);
+  return { calls, lookup, route };
+}
+
+test("a PC with both addresses takes its relay once Tailscale stops while Wink runs", async () => {
+  const running = JSON.stringify({ BackendState: "Running", Self: { DNSName: "work.tail1234.ts.net." } });
+  for (const stopped of [[new Error("Tailscale is not running"), ""], [null, JSON.stringify({ BackendState: "Stopped", Self: { DNSName: "work.tail1234.ts.net." } })]]) {
+    let on = true;
+    const pc = tailnetRoute(() => (on ? [null, running] : stopped));
+    assert.equal(await pc.lookup(), "tail1234.ts.net");
+    on = false;
+    assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "relay");
+    on = true;
+    assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
+  }
+});
+
+test("a tailnet-only PC keeps the tailnet found earlier", async () => {
+  const pc = tailnetRoute(() => [null, JSON.stringify({ BackendState: "Running", Self: { DNSName: "work.tail1234.ts.net." } })]);
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home"), "tailnet");
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home"), "tailnet");
+  assert.equal(pc.calls.status, 1);
 });
 
 test("reads this PC's own host from tailscale status", () => {

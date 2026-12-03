@@ -1220,14 +1220,14 @@ function tailscaleStatus(command) {
   });
 }
 
-// Only a found tailnet is cached: Tailscale may start after Orbit.
-async function localTailnet() {
+// Only a found tailnet is cached: Tailscale may start after Orbit. `fresh` looks again, as Tailscale may also have stopped.
+async function localTailnet(fresh = false) {
   const fromHost = deviceTailnet(process.env.ORBIT_REMOTE_HOST);
   if (fromHost) {
     cachedSelfHost = normalizedHost(process.env.ORBIT_REMOTE_HOST);
     return fromHost;
   }
-  if (cachedTailnet) return cachedTailnet;
+  if (cachedTailnet && !fresh) return cachedTailnet;
   const commands = process.platform === "win32" ? ["tailscale", "C:\\Program Files\\Tailscale\\tailscale.exe"] : ["tailscale"];
   for (const command of commands) {
     const status = await tailscaleStatus(command);
@@ -1255,7 +1255,8 @@ async function openDeviceLinkedFile(devices, target, name) {
 
 async function openDeviceWindow(rawHost, rawName, relayHost) {
   const base = GOOGLE_CLIENT?.teamRelay;
-  const tailnet = relayDeviceUrl(rawHost, base) ? "" : await localTailnet();
+  // A PC that also has a relay host takes it as soon as Tailscale stops.
+  const tailnet = relayDeviceUrl(rawHost, base) ? "" : await localTailnet(Boolean(relayDeviceUrl(relayHost, base)));
   // Without Tailscale, a PC with a team relay host opens over that host in the same window.
   const relayPc = tailnet ? "" : [rawHost, relayHost].find((host) => relayDeviceUrl(host, base)) ?? "";
   if (!tailnet && !relayPc) return false;
