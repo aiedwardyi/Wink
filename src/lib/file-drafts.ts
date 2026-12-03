@@ -294,7 +294,9 @@ export function loadTheirs(src: string) {
 export function keepMine(src: string) {
   const s = slot(src);
   if (s.theirs === undefined) return;
-  s.base = s.theirs ?? s.base;
+  // over a newer file the tab cannot edit there is no version left to type back to
+  s.base = s.theirs ?? undefined;
+  s.from = undefined;
   s.theirs = undefined;
   setDraft(s, s.draft);
   publish(s);

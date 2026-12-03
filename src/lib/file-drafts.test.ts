@@ -309,6 +309,24 @@ it("takes back the newer version it offered once the file is gone, and keeps the
   expect(drafts.fileText(src)).toBe("my draft\n");
 });
 
+it("never shows the old text as saved once Keep my edits goes over a file the tab cannot edit", async () => {
+  disk = "one\n";
+  const drafts = await app();
+  const { state } = await open(drafts);
+  await act(async () => drafts.editFile(src, "two\n"));
+  disk = "intermediate\n";
+  await act(() => drafts.readDisk(src));
+  answer = () => new Response("\0\u0001");
+  await act(() => drafts.readDisk(src));
+  expect(state()).toMatchObject({ kind: "text", dirty: true, changed: true });
+  await act(async () => drafts.keepMine(src));
+  await act(async () => drafts.editFile(src, "one\n"));
+  expect(state()).toMatchObject({ kind: "text", dirty: true, changed: false });
+  await act(() => drafts.saveDraft(src));
+  expect(state()).toMatchObject({ dirty: true, error: "Could not save this file" });
+  expect(asked).not.toContain("PUT");
+});
+
 it("stays failed while it looks again for a file that is gone", async () => {
   disk = null;
   const drafts = await app();
