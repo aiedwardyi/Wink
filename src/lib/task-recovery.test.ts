@@ -4,6 +4,18 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
+  isRecoveringPacket,
+  packetAfterInterruption,
+  shutdownStampsForClose,
+} from "../../server/task-recovery-flush.ts";
+import {
+  recordTaskCompletion,
+  recordTaskInstruction,
+  seedTaskResumePacket,
+  stampTaskResumePacket,
+} from "../../server/task-state-fold.ts";
+import type { TaskResumePacket } from "../../server/task-state.ts";
+import {
   hasUnfinishedTaskWork,
   isCompletedTaskRecord,
   isTaskRecoveryVisible,
@@ -14,11 +26,67 @@ import {
 
 const packet = (flushReason: string, updatedAt = 100) => ({ flushReason, threadId: "t1", updatedAt });
 
+const closed = (saved: TaskResumePacket, busy: boolean) => {
+  const [stamp] = shutdownStampsForClose({
+    bots: [{ id: "bot-1", busy, threadId: "thread-1" }],
+    groups: [],
+    packetFor: () => saved,
+  });
+  return packetAfterInterruption(saved, stamp!.reason, { now: 400, turnsAtWrite: 1 })!;
+};
+const first = seedTaskResumePacket({ botId: "bot-1", threadId: "thread-1", text: "List the two dates.", messageId: "message-1", now: 100, turnsAtWrite: 0 });
+const answered = recordTaskCompletion(first, { ok: true, reply: "hello", now: 200 });
+const asked = recordTaskInstruction(answered, { text: "Compare the two dates.", messageId: "message-2", now: 300 });
+
 describe("task recovery banner eligibility", () => {
   it("shows only when a packet exists, the bot is idle, and flushReason is crash or stop", () => {
     expect(isTaskRecoveryVisible(packet("crash"), false)).toBe(true);
     expect(isTaskRecoveryVisible(packet("shutdown"), false)).toBe(false);
     expect(isTaskRecoveryVisible(packet("stop"), false)).toBe(true);
+  });
+
+  it("shows Resume for a reply cut off by a restart", () => {
+    const cutOff = {
+      flushReason: "shutdown",
+      instructionId: "message-2",
+      settledInstructionId: "message-1",
+      goal: "Compare the two dates.",
+      nextAction: "Compare the two dates.",
+      blockers: [],
+      completed: [],
+      plan: [{ status: "active" }],
+      updatedAt: 400,
+    };
+    expect(isTaskRecoveryVisible(cutOff, false)).toBe(true);
+  });
+
+  it("shows Resume for a cut-off reply saved by a busy close", () => {
+    const cut = closed(asked, true);
+    expect(cut.flushReason).toBe("shutdown");
+    expect(isRecoveringPacket(cut)).toBe(true);
+    expect(isTaskRecoveryVisible(cut, false)).toBe(true);
+  });
+
+  it("keeps settled, failed, busy and dismissed restart records quiet", () => {
+    const cut = closed(asked, true);
+    expect(isTaskRecoveryVisible(cut, true)).toBe(false);
+    expect(isTaskRecoveryVisible(cut, false, { updatedAt: cut.updatedAt, flushReason: "shutdown" })).toBe(false);
+
+    expect(isTaskRecoveryVisible(closed(answered, false), false)).toBe(false);
+
+    const second = recordTaskCompletion(asked, { ok: true, reply: "done", now: 350 });
+    const botNext = stampTaskResumePacket(
+      { ...second, nextAction: "Run the tests", nextActionInstructionId: second.instructionId, updatedBy: "bot" },
+      "shutdown",
+      { now: 400 },
+    );
+    expect(isRecoveringPacket(botNext)).toBe(true);
+    expect(isTaskRecoveryVisible(botNext, false)).toBe(false);
+
+    const failed = closed(recordTaskCompletion(asked, { ok: false, reply: "", now: 350 }), false);
+    expect(failed.flushReason).toBe("shutdown");
+    expect(failed.instructionId).not.toBe(failed.settledInstructionId);
+    expect(isTaskRecoveryVisible(failed, false)).toBe(false);
   });
 
   it("shows the quiet strip after a stop flush once the bot is idle", () => {
@@ -77,6 +145,18 @@ describe("task recovery banner eligibility", () => {
       taskState: packet("stop"),
       tasks: [{ threadId: "room-2" }],
     })).toBeUndefined();
+  });
+
+  it("offers no Resume in a team room, which the server never continues", () => {
+    for (const reason of ["shutdown", "stop", "crash"] as const) {
+      const record = { ...packet(reason), instructionId: "i2", settledInstructionId: "i1" };
+      expect(roomRecoveryPacket({ threadId: "room-3", hosted: { roomId: "r" }, taskState: record })).toBeUndefined();
+      expect(roomRecoveryPacket({
+        threadId: "room-3",
+        hosted: { roomId: "r" },
+        tasks: [{ threadId: "room-3", taskState: record }],
+      })).toBeUndefined();
+    }
   });
 
   it("treats a finished conversation as completed, not pending Resume", () => {
