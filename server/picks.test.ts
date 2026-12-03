@@ -318,6 +318,60 @@ describe("picksBlock", () => {
     }
   });
 
+  it("builds a voice brief's capped picks and unbounded chat picks in linear time at 2,500 decisions", () => {
+    const base = at(1, 8);
+    const text = applyPicks("", [
+      { kind: "goal", at: base, key: "Release checklist", goal: "Keep every decision and open request accurate" },
+      ...Array.from({ length: 2_500 }, (_, i) =>
+        pick(`topic ${String(i).padStart(4, "0")} layout`, `option ${i}: keep the chosen layout intact`, `go with ${i}`, base + (i + 1) * 60_000)),
+    ])!.text;
+    const voiceStart = performance.now();
+    const voiceBlock = picksBlock(text, PICKS_PROMPT_TOKENS);
+    const voiceElapsed = performance.now() - voiceStart;
+    const voicePicks = voiceBlock.split("\n\n")[1]!;
+    expect(promptTokens(voicePicks)).toBeLessThanOrEqual(PICKS_PROMPT_TOKENS);
+    expect(voiceBlock).toContain("- Release checklist (11-01): Keep every decision and open request accurate");
+    expect(voicePicks).toContain("- topic 2499 layout");
+    expect(voicePicks).toMatch(/\nAlso current, on file: topic 2498 layout; .* \(\+\d+ more\)$/);
+    expect(voiceElapsed).toBeLessThan(200);
+
+    const chatStart = performance.now();
+    const chatBlock = picksBlock(text);
+    const chatElapsed = performance.now() - chatStart;
+    expect(chatBlock).toContain("- Release checklist (11-01): Keep every decision and open request accurate");
+    expect(chatBlock).toContain("- topic 2499 layout");
+    expect(chatBlock).toContain("- topic 0000 layout");
+    expect(chatBlock.indexOf("- topic 2499 layout")).toBeLessThan(chatBlock.indexOf("- topic 0000 layout"));
+    expect(chatElapsed).toBeLessThan(200);
+  });
+
+  it("matches exact bounded token limits on multilingual keys and keeps an oversized newest non-Latin pick whole", () => {
+    const base = at(1, 8);
+    const keys = [
+      "테마 색상 선택",
+      "デザイン方針",
+      "résumé café layout",
+      "🚀 launch badge",
+      "알림 간격 설정",
+      "日本語の要約ルール",
+    ];
+    const text = applyPicks("", Array.from({ length: 48 }, (_, i) =>
+      pick(`${keys[i % keys.length]} ${i + 1}`, `선택 ${i + 1} / option ${i + 1}`, `go ${i + 1}`, base + (i + 1) * 60_000)))!.text;
+    const block = picksBlock(text, PICKS_PROMPT_TOKENS);
+    expect(promptTokens(block)).toBeLessThanOrEqual(PICKS_PROMPT_TOKENS);
+    expect(block).toContain(`- ${keys[47 % keys.length]} 48`);
+    expect(block).toMatch(/\nAlso current, on file: .* \(\+\d+ more\)$/);
+
+    const huge = "가".repeat(360);
+    const oversized = applyPicks("", [
+      pick("older key", "older choice", "older", at(1, 9)),
+      pick("최신 결정", huge, huge, at(2, 9)),
+    ])!.text;
+    const voiceOversized = picksBlock(oversized, PICKS_PROMPT_TOKENS);
+    expect(voiceOversized).toContain(huge);
+    expect(promptTokens(voiceOversized)).toBeGreaterThan(PICKS_PROMPT_TOKENS);
+  });
+
   it("is empty without a current pick", () => {
     expect(picksBlock("")).toBe("");
     expect(picksBlock("# Older decisions\n\n- GIT ROW LOOK (11-14): rows show the branch first\n")).toBe("");
