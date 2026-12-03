@@ -164,7 +164,9 @@ export class MyRoomBotTurns {
   }
 
   private queue(roomId: string, bot: MyRoomBot | null | undefined, entry: JoinedEntry): void {
-    if (!bot || entry.seq <= bot.seenSeq || this.waiting.some((row) => row.roomId === roomId && row.entry.id === entry.id) || [...this.active.values()].some((row) => row.roomId === roomId && row.entry.id === entry.id)) return;
+    if (!bot || entry.seq <= bot.seenSeq) return;
+    const sameTurn = (row: Waiting) => row.roomId === roomId && row.entry.id === entry.id && row.id === bot.id;
+    if (this.waiting.some(sameTurn) || [...this.active.values()].some(sameTurn)) return;
     this.waiting.push({ roomId, id: bot.id, botId: bot.botId, after: bot.seenSeq, entry });
     this.drain();
   }
