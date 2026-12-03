@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import phoneClip from "@/assets/install-tiles/phone.mp4";
+import phoneLightClip from "@/assets/install-tiles/phone-light.mp4";
+import phoneKoClip from "@/assets/install-tiles/phone-ko.mp4";
+import phoneKoLightClip from "@/assets/install-tiles/phone-ko-light.mp4";
 import pickerClip from "@/assets/install-tiles/picker.mp4";
 import pickerLightClip from "@/assets/install-tiles/picker-light.mp4";
 import pickerKoClip from "@/assets/install-tiles/picker-ko.mp4";
@@ -20,6 +24,7 @@ import "./WhatsNewCard.css";
 type Clip = Record<LocaleId, string>;
 
 export const INSTALL_TILES: { title: MessageKey; clip: Clip; lightClip: Clip }[] = [
+  { title: "engineConnect.tilePhone", clip: { en: phoneClip, ko: phoneKoClip }, lightClip: { en: phoneLightClip, ko: phoneKoLightClip } },
   { title: "engineConnect.tilePicker", clip: { en: pickerClip, ko: pickerKoClip }, lightClip: { en: pickerLightClip, ko: pickerKoLightClip } },
   { title: "engineConnect.tileBots", clip: { en: botsClip, ko: botsKoClip }, lightClip: { en: botsLightClip, ko: botsKoLightClip } },
   { title: "engineConnect.tileCode", clip: { en: codeClip, ko: codeKoClip }, lightClip: { en: codeLightClip, ko: codeKoLightClip } },
