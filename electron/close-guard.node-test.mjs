@@ -134,10 +134,17 @@ test("nothing is revealed when no dialog is needed", async () => {
   assert.deepEqual(f.state.order, []);
 });
 
-test("macOS never asks because closing the window does not quit", async () => {
+test("macOS never asks about work because closing the window does not quit", async () => {
   const f = fixture({ workers: 3, bot: true, platform: "darwin" });
   assert.equal(await f.close(), "close");
   assert.equal(f.state.prompts.length, 0);
+});
+
+test("macOS asks before closing on text only the window holds", async () => {
+  const f = fixture({ workers: 3, bot: true, unsaved: true, answer: false, platform: "darwin" });
+  assert.equal(await f.close(), "keep");
+  assert.deepEqual(f.state.prompts, [{ key: "close.unsaved" }]);
+  assert.equal(f.state.prevented, 1);
 });
 
 test("prompt copy keys follow what is running", () => {

@@ -10,7 +10,7 @@ export function closePrompt({ workers, botBusy, unsaved }) {
 
 const SESSION_END_WAIT_MS = 30_000;
 
-/** Ask before the main window closes while work is running or typed text would be lost. macOS keeps the app alive on close, so it never asks. */
+/** Ask before the main window closes while work is running or typed text would be lost. macOS keeps the app and its work alive on close, so there it asks only about typed text. */
 export function createCloseGuard({ platform, workerCount, botBusy, unsaved, confirm, reveal }) {
   let leaving = false;
   let briefly = null;
@@ -32,12 +32,13 @@ export function createCloseGuard({ platform, workerCount, botBusy, unsaved, conf
       briefly.unref?.();
     },
     async handleClose(event, closeWindow) {
-      if (platform === "darwin" || leaving || briefly) return "close";
+      if (leaving || briefly) return "close";
       if (confirmed) {
         confirmed = false;
         return "close";
       }
-      const prompt = closePrompt({ workers: workerCount(), botBusy: botBusy(), unsaved: unsaved() });
+      const mac = platform === "darwin";
+      const prompt = closePrompt({ workers: mac ? 0 : workerCount(), botBusy: !mac && botBusy(), unsaved: unsaved() });
       if (!prompt) return "close";
       event.preventDefault();
       if (asking) return "ignored";
