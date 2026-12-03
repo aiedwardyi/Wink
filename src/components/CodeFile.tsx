@@ -62,7 +62,8 @@ export default function CodeFile({ item, at, busy, active, maximized, kept, plai
   useEffect(() => { window.ogb?.hasVsCode?.().then(setVscode, () => {}); }, []);
 
   // A save from here puts the file among its helper's changes: while the disk holds that save, it names no one new.
-  const touched = workers.filter(at => at.path === path || at.files.some(file => file.path === path)).map(at => at.id).join("\n");
+  const changers = workers.filter(at => at.path === path || at.files.some(file => file.path === path));
+  const touched = changers.map(at => at.id).join("\n");
   const [touchers, setTouchers] = useState(touched);
   if (!mine && touchers !== touched) setTouchers(touched);
   const nick = workers.filter(({ id }) => touchers.split("\n").includes(id) && (id.startsWith("self-") ? busy : runs.some(({ run, state }) => run.sessionId === id && state === "working"))).map(at => at.nick).join(", ");
@@ -99,7 +100,7 @@ export default function CodeFile({ item, at, busy, active, maximized, kept, plai
       {changed && (
         <div role="alert" data-code-changed className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-inset px-3 py-1.5 text-[12px] text-ink">
           <span className="mr-auto">{t("code.changedOnDisk")}</span>
-          <button type="button" className={ROW_BUTTON} onClick={() => loadTheirs(src)}>{t("code.loadTheirs")}</button>
+          <button type="button" className={ROW_BUTTON} onClick={() => loadTheirs(src)}>{changers.length === 1 ? t("code.useTheirs", { nick: changers[0].nick }) : t("code.useNew")}</button>
           <button type="button" className={ROW_BUTTON} onClick={() => keepMine(src)}>{t("code.keepMine")}</button>
         </div>
       )}

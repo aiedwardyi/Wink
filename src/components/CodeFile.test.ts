@@ -172,23 +172,36 @@ it("follows the disk while untouched, and over typed text only says it changed",
   await type("mine\n");
   disk.set(path, { body: "bot again\n", rev: "r3" });
   await emit();
-  expect([editor()?.value, bar()]).toEqual(["mine\n", "Changed on disk" + "Load theirs" + "Keep mine"]);
-  await click(button("Keep mine"));
+  expect([editor()?.value, bar()]).toEqual(["mine\n", "Changed on disk" + "Use new version" + "Keep my edits"]);
+  await click(button("Keep my edits"));
   expect([editor()?.value, bar()]).toEqual(["mine\n", undefined]);
   await press({ ctrlKey: true });
   expect(sent).toEqual([{ text: "mine\n", baseRevision: "r3" }]);
 });
 
-it("a save the disk moved under writes nothing and keeps the text until Load theirs", async () => {
+it("a save the disk moved under writes nothing and keeps the text until Use new version", async () => {
   const path = fresh();
   await open(path);
   await type("mine\n");
   disk.set(path, { body: "bot\n", rev: "r2" });
   await press({ ctrlKey: true });
   expect(disk.get(path)).toEqual({ body: "bot\n", rev: "r2" });
-  expect([editor()?.value, bar()]).toEqual(["mine\n", "Changed on disk" + "Load theirs" + "Keep mine"]);
-  await click(button("Load theirs"));
+  expect([editor()?.value, bar()]).toEqual(["mine\n", "Changed on disk" + "Use new version" + "Keep my edits"]);
+  await click(button("Use new version"));
   expect([editor()?.value, bar(), dot()]).toEqual(["bot\n", undefined, null]);
+});
+
+it("names the one helper that changed the file on the take-theirs button", async () => {
+  const path = fresh();
+  await open(path, [helper([path])]);
+  await type("mine\n");
+  disk.set(path, { body: "bot\n", rev: "r2" });
+  await emit([helper([path])]);
+  expect(bar()).toBe("Changed on disk" + "Use ALPHA's" + "Keep my edits");
+  await emit([helper([path]), helper([path], "b")]);
+  expect(bar()).toBe("Changed on disk" + "Use new version" + "Keep my edits");
+  await click(button("Use new version"));
+  expect([editor()?.value, bar()]).toEqual(["bot\n", undefined]);
 });
 
 it("names a running helper that changed the file, and not one that is done", async () => {

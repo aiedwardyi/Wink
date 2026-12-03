@@ -20,7 +20,7 @@ export interface FileState {
   /** "other": a file the tab shows but cannot save */
   kind: "reading" | "text" | "other" | "failed";
   dirty: boolean;
-  /** a newer version waits for Load theirs or Keep mine */
+  /** a newer version waits for Use theirs or Keep my edits */
   changed: boolean;
   /** the disk holds the last text saved here */
   mine: boolean;
@@ -130,7 +130,7 @@ function settle(s: Slot, landed: boolean) {
   s.sent = undefined;
 }
 
-/** A version the disk holds now: under a draft it waits for Load theirs or Keep mine, else the tab takes it. */
+/** A version the disk holds now: under a draft it waits for Use theirs or Keep my edits, else the tab takes it. */
 function take(s: Slot, disk: Disk) {
   const landed = disk.raw === s.sent;
   settle(s, landed);

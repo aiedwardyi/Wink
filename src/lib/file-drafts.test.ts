@@ -87,7 +87,7 @@ it("shows newer text at once in a file with nothing typed", async () => {
 it.each([
   ["a read finds it", (drafts: App) => drafts.readDisk(src)],
   ["a save is refused", (drafts: App) => drafts.saveDraft(src)],
-])("keeps typed text when the file changed under it and %s, until Load theirs or Keep mine", async (_how, meet) => {
+])("keeps typed text when the file changed under it and %s, until Use theirs or Keep my edits", async (_how, meet) => {
   const drafts = await app();
   const { state } = await open(drafts);
   const shown = vi.fn();
