@@ -62,7 +62,8 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
     grant: "work",
     clean: cleanQuote(quote),
   }));
-  for (const ask of asks) runAsk(ask);
+  const spoken = new Set<string>();
+  for (const ask of asks) runAsk(ask, spoken);
   const live = asks.flatMap((ask) => askById(ask.id) ?? []);
   return { entry, message, ask: live[0] ?? null, asks: live };
 }

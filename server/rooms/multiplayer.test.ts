@@ -13,13 +13,14 @@ import { groupResponders } from "../group-responders.ts";
 import { DATA_DIR } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { _resetSteerQueue, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
-import { Store } from "../store.ts";
-import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
+import { mentionedBots, roomResponders, Store } from "../store.ts";
+import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { goLive, openDoorStream } from "./door-streams.ts";
 import { askNote, COLLAB_LINE, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
-import { hostedSend } from "./send.ts";
+import { peopleOnlyRoom } from "./people-only.ts";
+import { hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { createWebReader, webReadRoute } from "../web-read.ts";
@@ -245,6 +246,54 @@ describe("a teammate's line in a shared bot group", () => {
     store.patchGroup(group.id, { defaultResponder: { kind: "member", botId: pip } });
     expect(send("what's left?")).toEqual([pip]);
     expect(send("@everyone what's left?")).toEqual([wink, pip]);
+  });
+
+  it.each(["@Lead @Helper both of you", "@everyone thoughts?", "any thoughts?"])("answers %s once per bot when the first bot hands off to the second", async (text) => {
+    const lead = store.patchBot(wink, { name: "Lead" })!;
+    const helper = store.patchBot(store.createBot().id, { name: "Helper" })!;
+    group = store.patchGroup(group.id, { memberIds: [lead.id, helper.id], defaultResponder: { kind: "everyone" } }) as HostedGroup;
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+
+    const runs: Array<[string, number]> = [];
+    const runGroupMemberTurn = async (_groupId: string, threadId: string, botId: string, hop: number, spoken: Set<string>,
+      _continuation?: string, _failed?: unknown, _cancelled?: unknown, _instructionId?: string, _excludeIds?: unknown, _rootId?: string, askId?: string): Promise<boolean> => {
+      const bot = store.bot(botId)!;
+      if (askId) expect(startAsk(askId)).toBe(true);
+      spoken.add(botId);
+      runs.push([bot.name, hop]);
+      const since = store.messagesFor(threadId).length;
+      const reply = botId === lead.id ? "@Helper can you check?" : "Checked.";
+      store.appendMessage(threadId, { role: "bot", kind: "text", text: reply, from: { botId, name: bot.name, color: bot.color } });
+      publishTurnAnswer(store, group, threadId, bot, since, askId);
+      for (const next of roomResponders(reply, [helper], { kind: "mentions" })) {
+        await runGroupMemberTurn(group.id, threadId, next.id, hop + 1, spoken);
+      }
+      return true;
+    };
+    const groupQueues = new Map<string, Promise<void>>();
+    const shared = {
+      store, groupQueues, runGroupMemberTurn, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+      beginGroupTurnOperation: () => ({ cancelled: false, instructionId: "i1" }), finishGroupTurnOperation: vi.fn(),
+    };
+    const enqueueDrainedRoomTurn = load("enqueueDrainedRoomTurn", { ...shared, hostedTurnRefused, writeChatError: () => false, terminalBridgeAccess: {} });
+    const startGroupTurn = load("startGroupTurn", {
+      ...shared, hostSend, peopleOnlyRoom, groupResponders, mentionedBots, roomResponders, rootForStart: () => null, noteTalked: vi.fn(),
+      resumePaneWakes: vi.fn(), taskPacketForWrite: () => null, seedTaskResumePacket: () => ({ instructionId: "i1" }), persistTaskPacket: vi.fn(),
+    });
+    const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+      && statement.expression.expression.getText(index) === "configureRoomAsks")!;
+    const configure = (wired: RoomAskDeps) => configureRoomAsks({ ...deps, hostName: () => "Host", dispatch: wired.dispatch });
+    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", "moveAsk", js(config.getText(index)))(
+      configure, store, undefined, enqueueDrainedRoomTurn, endAsk, moveAsk,
+    );
+
+    startGroupTurn(group.id, text);
+    await groupQueues.get(group.id);
+    expect(runs.splice(0)).toEqual([["Lead", 0], ["Helper", 1]]);
+    const { asks: queued } = hostedSend(group, said(sora), text);
+    await groupQueues.get(group.id);
+    expect(runs).toEqual([["Lead", 0], ["Helper", 1]]);
+    expect(queued.map((ask) => askById(ask.id)?.state)).toEqual(["done", "done"]);
   });
 
   it("commits the host's own line with no ask, for the normal group turn to answer", () => {
