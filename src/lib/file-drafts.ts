@@ -36,7 +36,8 @@ interface Slot {
   /** that version's revision, stored with a draft from before a restart */
   from?: string;
   draft: string | null;
-  theirs?: Disk;
+  /** a newer version under the draft; null: one the tab cannot edit */
+  theirs?: Disk | null;
   /** what a save sent, until its answer or a read says whether it landed */
   sent?: string;
   own?: string;
@@ -148,8 +149,11 @@ function take(s: Slot, disk: Disk) {
   } else s.theirs = disk;
 }
 
+/** The newest version the draft can go over. */
+const latest = (s: Slot) => s.theirs === null ? undefined : s.theirs ?? s.base;
+
 async function read(s: Slot) {
-  const at = s.theirs ?? s.base;
+  const at = latest(s);
   try {
     const res = await fetch(s.src, at && { headers: { "if-none-match": `"${at.revision}"` } });
     if (res.status === 304) settle(s, false);
@@ -162,8 +166,9 @@ async function read(s: Slot) {
         take(s, { raw, text: flat(raw), revision });
       } else {
         void res.body?.cancel();
-        s.other = true;
         if (s.draft === null) s.base = undefined;
+        else if (!s.other) s.theirs = null;
+        s.other = true;
       }
     }
     s.failed = false;
@@ -176,7 +181,7 @@ async function read(s: Slot) {
 async function save(s: Slot) {
   if (s.draft !== null && (s.sent !== undefined || !s.base)) await read(s);
   const { base, draft } = s;
-  if (draft === null || s.theirs) return;
+  if (draft === null || s.theirs !== undefined) return;
   if (!base || s.sent !== undefined) { s.error ??= t("code.saveFailed"); return publish(s); }
   s.error = null;
   const raw = withEnds(base.raw, draft);
@@ -227,7 +232,7 @@ export function watchFileText(src: string, hear: () => void): () => void {
 
 export function editFile(src: string, text: string) {
   const s = slot(src);
-  const at = s.theirs ?? s.base;
+  const at = latest(s);
   if (text === at?.text && s.sent === undefined) {
     s.base = at;
     s.theirs = undefined;
@@ -243,7 +248,7 @@ export function editFile(src: string, text: string) {
 /** The draft goes; the tab shows the file as it is on disk. */
 export function loadTheirs(src: string) {
   const s = slot(src);
-  s.base = s.theirs ?? s.base;
+  if (s.theirs !== undefined) s.base = s.theirs ?? undefined;
   s.theirs = undefined;
   setDraft(s, null);
   publish(s);
@@ -253,8 +258,8 @@ export function loadTheirs(src: string) {
 /** The draft stays unsaved, and its next save goes over the newer file. */
 export function keepMine(src: string) {
   const s = slot(src);
-  if (!s.theirs) return;
-  s.base = s.theirs;
+  if (s.theirs === undefined) return;
+  s.base = s.theirs ?? s.base;
   s.theirs = undefined;
   setDraft(s, s.draft);
   publish(s);

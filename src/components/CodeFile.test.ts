@@ -191,6 +191,21 @@ it("a save the disk moved under writes nothing and keeps the text until Use new 
   expect([editor()?.value, bar(), dot()]).toEqual(["bot\n", undefined, null]);
 });
 
+it("a newer file it cannot edit replaces the old choice, keeps the text, and Use new version shows it view-only", async () => {
+  const path = fresh();
+  await open(path);
+  await type("mine\n");
+  disk.set(path, { body: "intermediate\n", rev: "r2" });
+  await emit();
+  disk.set(path, { body: "x".repeat(1_000_001), rev: undefined });
+  await emit();
+  expect([editor()?.value, bar(), Boolean(dot())]).toEqual(["mine\n", "Changed on disk" + "Use new version" + "Keep my edits", true]);
+  await press({ ctrlKey: true });
+  expect(sent).toEqual([]);
+  await click(button("Use new version"));
+  expect([editor(), dot(), Boolean(host.querySelector(".show-stage")), host.textContent?.includes("intermediate")]).toEqual([null, null, true, false]);
+});
+
 it("names the one helper that changed the file on the take-theirs button", async () => {
   const path = fresh();
   await open(path, [helper([path])]);
