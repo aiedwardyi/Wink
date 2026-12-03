@@ -279,10 +279,17 @@ export function paneHop(threadId: string): PaneHop | null {
   return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal }, terminalTab: paneTabs(threadId).includes("terminal") };
 }
 
-/** Puts the pane back where paneHop found it, without the Terminal tab the hop added. */
+/** Puts the pane back where paneHop found it, without the Terminal tab the hop added; a tab closed meanwhile falls to another tab, else the tool list. */
 export function endPaneHop(hop: PaneHop) {
   if (!hop.terminalTab) keepTabs(hop.threadId, paneTabs(hop.threadId).filter((tab) => tab !== "terminal"));
-  ({ showing, media, checking, mapping, working, timeline, tools, terminal } = hop.at);
+  const { at, threadId } = hop;
+  const was = at.showing?.threadId === threadId ? tabKey(at.showing) : at.media === threadId ? "media" : at.checking === threadId ? "check" : at.mapping === threadId ? "map" : at.working === threadId ? "workers" : at.timeline === threadId ? "timeline" : null;
+  const tabs = paneTabs(threadId);
+  if (was && !tabs.some((tab) => tabKey(tab) === was)) {
+    openEntry(threadId, tabs.find((tab) => tab !== "terminal") ?? "tools");
+    return;
+  }
+  ({ showing, media, checking, mapping, working, timeline, tools, terminal } = at);
   emit();
 }
 

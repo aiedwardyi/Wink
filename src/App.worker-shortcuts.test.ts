@@ -243,3 +243,14 @@ it.each([true, false])("goes back to the side pane tab the terminal took over on
     expect(tabs()).toEqual(before);
   } finally { await f.unmount(); }
 });
+
+it("ignores a held Alt+number so the terminal does not flicker", async () => {
+  const f = await mount();
+  try {
+    await f.press("Digit2", { altKey: true });
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2"));
+    await f.press("Digit2", { altKey: true, repeat: true });
+    await f.press("Digit1", { altKey: true, repeat: true });
+    expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2");
+  } finally { await f.unmount(); }
+});
