@@ -1,7 +1,10 @@
 // Another PC's Orbit in its own sandboxed window, reached over its tailnet
 // host. Access is that PC's one-time phone link cookie, kept in a persistent
-// partition so the link is pasted once, never the local app's token.
+// partition so the link is pasted once, never the local app's token. Without
+// Tailscale the window reaches the PC's team relay host instead, signed in
+// once by a browser Google sign-in that this app claims with its own secret.
 
+const { createHash, randomBytes } = require("node:crypto");
 const fs = require("node:fs");
 const { desktopViewerUrl, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 
@@ -89,6 +92,63 @@ async function readyRelayDeviceUrl(rawHost, teamRelay, request = fetch) {
   } catch {
     return "";
   }
+}
+
+// Same names as server/phone-auth.ts.
+const PHONE_COOKIE = "__Host-wink_phone";
+const APP_CLAIM_PATH = "/api/phone/app-claim";
+const PHONE_TOKEN_RE = /^wkd_[A-Za-z0-9_-]{43}$/;
+const PHONE_COOKIE_MAX_AGE_S = 34_560_000;
+const HANDOFF_POLL_MS = 1500;
+const HANDOFF_WAIT_MS = 5 * 60_000;
+
+/** Whether a relay PC's Wink can sign this app's window in through the browser. Older ones answer 404, so they keep the browser. */
+async function relayHandOffReady(origin, request = fetch) {
+  try {
+    const response = await request(new URL(APP_CLAIM_PATH, origin), { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1500) });
+    return response.status === 204;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Signs this app's PC window in to a relay PC. The browser signs in with Google once, carrying only
+ * the hash of a secret; the app then trades that secret for the PC's session cookie, once.
+ * Resolves "signed-in", "no-browser", "refused", "timeout" or "closed".
+ */
+async function relayHandOff(origin, { request = fetch, openExternal, setCookie, closed, name = "", wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
+  const verifier = randomBytes(32).toString("base64url");
+  const mark = createHash("sha256").update(verifier, "utf8").digest("base64url");
+  try {
+    await openExternal(`${origin}/pair?g=1&app=${mark}`);
+  } catch {
+    return "no-browser";
+  }
+  const until = now() + HANDOFF_WAIT_MS;
+  while (!closed() && now() < until) {
+    await wait(HANDOFF_POLL_MS);
+    if (closed()) return "closed";
+    let response;
+    try {
+      response = await request(new URL(APP_CLAIM_PATH, origin), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ verifier, name: String(name).slice(0, 64) }),
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch {
+      continue;
+    }
+    // 404: the browser hasn't finished yet. 429 and 503 pass.
+    if ([404, 429, 503].includes(response.status)) continue;
+    const token = response.status === 200 ? (await response.json().catch(() => null))?.token : null;
+    if (typeof token !== "string" || !PHONE_TOKEN_RE.test(token)) return "refused";
+    await setCookie({ url: `${origin}/`, name: PHONE_COOKIE, value: token, path: "/", secure: true, httpOnly: true, sameSite: "lax", expirationDate: Math.floor(now() / 1000) + PHONE_COOKIE_MAX_AGE_S });
+    return "signed-in";
+  }
+  return closed() ? "closed" : "timeout";
 }
 
 function deviceWindowTitle(rawName, host) {
@@ -292,6 +352,14 @@ function watchDeviceLoad(webContents, { host, url, failurePage, log, setInterval
     cancel();
   });
   return {
+    /** Stops retrying and the commit check while the window waits on a sign-in. */
+    hold() {
+      cancel();
+      forget(hung);
+      hung = null;
+      retries = 0;
+      failed = false;
+    },
     /** Reloads a window left on the failure page, a crash or nothing at all. */
     reloadIfStuck() {
       if (webContents.isDestroyed() || !(failed || !webContents.getURL() || webContents.isCrashed())) return;
@@ -307,4 +375,4 @@ function watchDeviceLoad(webContents, { host, url, failurePage, log, setInterval
   };
 }
 
-module.exports = { DEVICE_WINDOW_PARTITION, deviceConnectingPage, startDeviceWindow, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceUnreachablePage, watchDeviceLoad, deviceTailnet, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus };
+module.exports = { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceUnreachablePage, watchDeviceLoad, deviceTailnet, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus };

@@ -119,7 +119,7 @@ const { createDisplayMediaGuard, invokeDisplayMediaCallback, selectCaptureSource
 );
 const { STAGE_PREFIX: APPIMAGE_CUA_STAGE_PREFIX } = require("./cua-linux-bundle.cjs");
 const { desktopViewerWindowOptions, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
-const { DEVICE_WINDOW_PARTITION, deviceConnectingPage, startDeviceWindow, deviceLinkPage, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
 const { handleDeviceLinkedFile, openPeerLinkedFile } = require("./linked-file-window.cjs");
 const { setDevicePermissions } = require("./device-permissions.cjs");
 const { setMainPermissions } = require("./main-permissions.cjs");
@@ -1255,17 +1255,21 @@ async function openDeviceLinkedFile(devices, target, name) {
 
 async function openDeviceWindow(rawHost, rawName, relayHost) {
   const base = GOOGLE_CLIENT?.teamRelay;
-  const relayUrl = relayDeviceUrl(rawHost, base);
-  if (relayUrl) {
-    await shell.openExternal(relayUrl);
+  const tailnet = relayDeviceUrl(rawHost, base) ? "" : await localTailnet();
+  // Without Tailscale, a PC with a team relay host opens over that host in the same window.
+  const relayPc = tailnet ? "" : [rawHost, relayHost].find((host) => relayDeviceUrl(host, base)) ?? "";
+  if (!tailnet && !relayPc) return false;
+  const url = relayPc ? new URL(`https://${relayPc}/`) : deviceWindowUrl(rawHost, tailnet);
+  // A window with no session for that host signs in with Google through the browser once; a PC whose Wink can't hand that over opens in the browser.
+  const signedOut = Boolean(relayPc) && !deviceWindows.has(url.origin)
+    && !(await session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.get({ url: url.origin, name: PHONE_COOKIE })).length;
+  if (signedOut && !(await relayHandOffReady(url.origin))) {
+    await shell.openExternal(relayDeviceUrl(relayPc, base));
     return true;
   }
-  const tailnet = await localTailnet();
-  if (!tailnet) return false;
-  const url = deviceWindowUrl(rawHost, tailnet);
   // No cookie for this PC means this app never pasted its link, so Home would answer 401. A ready relay on
   // this Google account opens in the browser before any window; anything else opens the window as before.
-  const unpaired = !deviceWindows.has(url.origin) && Boolean(relayDeviceUrl(relayHost, base))
+  const unpaired = !relayPc && !deviceWindows.has(url.origin) && Boolean(relayDeviceUrl(relayHost, base))
     && !(await session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.get({ url: url.origin })).length;
   if (unpaired) {
     const ready = await readyRelayDeviceUrl(relayHost, base);
@@ -1297,9 +1301,45 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       submit: nativeText("packaged.deviceLinkSubmit"),
       invalid: nativeText("packaged.deviceLinkInvalid"),
     });
-    deviceLinkPages.set(win, linkPage);
-    // A login cookie Home no longer takes also answers 401: that window hands off the same way.
-    if (!unpaired && relayDeviceUrl(relayHost, base)) {
+    const connectingPage = deviceConnectingPage({ title, heading: nativeText("packaged.deviceConnecting", { name }), backgroundColor: chrome.color, color: chrome.symbolColor });
+    const failurePage = deviceUnreachablePage({
+      host: url.host,
+      title,
+      heading: nativeText("packaged.deviceUnreachable", { name }),
+      help: nativeText(relayPc ? "packaged.deviceRelayUnreachableHelp" : "packaged.deviceUnreachableHelp"),
+      retry: nativeText("packaged.deviceRetry"),
+      backgroundColor: chrome.color,
+      color: chrome.symbolColor,
+    });
+    if (!relayPc) deviceLinkPages.set(win, linkPage);
+    if (relayPc) {
+      // Home sends a signed-out window to its pair page; the browser signs in with Google and this window claims it.
+      let pairing = false;
+      devicePairing.set(win, async () => {
+        if (pairing) return;
+        pairing = true;
+        deviceLoads.get(win)?.hold?.();
+        if (win.webContents.getURL() !== connectingPage) void win.loadURL(connectingPage).catch(() => {});
+        const result = await relayHandOff(url.origin, {
+          openExternal: (href) => shell.openExternal(href),
+          setCookie: (cookie) => session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.set(cookie),
+          closed: () => win.isDestroyed(),
+          name: os.hostname(),
+        }).catch(() => "refused");
+        pairing = false;
+        if (win.isDestroyed()) return;
+        if (result === "signed-in") {
+          win.show();
+          win.focus();
+          return void win.loadURL(url.toString()).catch(() => {});
+        }
+        slog(`device window ${url.hostname}: sign-in ${result}`);
+        // A refused hand-off keeps the browser sign-in this PC had before; anything else waits on Retry.
+        if (result === "refused" && await shell.openExternal(relayDeviceUrl(relayPc, base)).then(() => true, () => false)) return void win.close();
+        void win.loadURL(failurePage).catch(() => {});
+      });
+    } else if (!unpaired && relayDeviceUrl(relayHost, base)) {
+      // A login cookie Home no longer takes also answers 401: that window hands off the same way.
       let pairing = false;
       devicePairing.set(win, async () => {
         if (pairing) return;
@@ -1358,6 +1398,11 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
         event.preventDefault();
         return;
       }
+      // Google won't sign in inside an app window: the pair page's Google button signs in through the browser.
+      if (relayPc && sameDesktopViewerOrigin(target, url.origin) && new URL(target).pathname === "/api/phone/google/start") {
+        event.preventDefault();
+        return void devicePairing.get(win)?.();
+      }
       if (sameDesktopViewerOrigin(target, url.origin)) return;
       event.preventDefault();
       // The PC menu jumps in place; from here this PC is the main window and another PC gets its own.
@@ -1368,23 +1413,25 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
       if (open) void shell.openExternal(open);
     });
     win.webContents.on("will-redirect", (event, target) => {
-      if (!sameDesktopViewerOrigin(target, url.origin)) event.preventDefault();
+      if (!sameDesktopViewerOrigin(target, url.origin)) return void event.preventDefault();
+      if (relayPc && new URL(target).pathname === "/pair") {
+        event.preventDefault();
+        void devicePairing.get(win)?.();
+      }
     });
     deviceLoads.set(win, watchDeviceLoad(win.webContents, {
       host: url.hostname,
       url: url.toString(),
-      failurePage: deviceUnreachablePage({
-        host: url.host,
-        title,
-        heading: nativeText("packaged.deviceUnreachable", { name }),
-        help: nativeText("packaged.deviceUnreachableHelp"),
-        retry: nativeText("packaged.deviceRetry"),
-        backgroundColor: chrome.color,
-        color: chrome.symbolColor,
-      }),
+      failurePage,
       log: slog,
     }));
-    void startDeviceWindow(win, deviceConnectingPage({ title, heading: nativeText("packaged.deviceConnecting", { name }), backgroundColor: chrome.color, color: chrome.symbolColor }), url.toString()).catch(() => {});
+    if (signedOut) {
+      void win.loadURL(connectingPage).catch(() => {}).then(() => {
+        if (win.isDestroyed()) return;
+        win.show();
+        void devicePairing.get(win)?.();
+      });
+    } else void startDeviceWindow(win, connectingPage, url.toString()).catch(() => {});
     return win;
   }, (existing) => deviceLoads.get(existing)?.reloadIfStuck());
   return true;

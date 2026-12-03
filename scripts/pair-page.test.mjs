@@ -333,3 +333,30 @@ describe("pair page", () => {
     }
   });
 });
+
+describe("pair page for the Wink app", () => {
+  const MARK = "A".repeat(42) + "w";
+
+  it("carries the app's mark to the Google start, and drops a malformed one", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    const heads = [];
+    const answer = async (url, init = {}) => (init.method === "HEAD" ? (heads.push(url), new Response(null, { status: 204 })) : new Promise(() => {}));
+    open(`/pair?g=1&app=${MARK}`, answer);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(`/api/phone/google/start?app=${MARK}`));
+    expect(heads).toEqual([`/api/phone/google/start?app=${MARK}`]);
+    assign.mockClear();
+    open("/pair?g=1&app=x%26y", answer);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith("/api/phone/google/start"));
+  });
+
+  it("stays put once the app takes the sign-in, instead of loading the PC in this tab", async () => {
+    const replace = vi.spyOn(location, "replace").mockImplementation(() => {});
+    const page = open("/pair#g=id.token.sig&n=Home", googlePc({ signIn: () => new Response('{"ok":true,"app":true}', { status: 200 }) }));
+    const title = document.getElementById("title");
+    await vi.waitFor(() => expect(title.querySelector(".spinner")).toBeNull());
+    expect(title.textContent).toBe("Opening Home…");
+    expect(replace).not.toHaveBeenCalled();
+    expect(page.status.textContent).toBe("");
+    expect(page.form.hidden).toBe(true);
+  });
+});

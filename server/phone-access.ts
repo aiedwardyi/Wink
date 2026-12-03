@@ -29,7 +29,7 @@ import {
   type RelayProblem,
 } from "./phone-auth.ts";
 import { PhoneDevices, type PairError, type PairingReceipt, type PublicPhone } from "./phone-devices.ts";
-import { GPAIR_CLEAR_COOKIE, PhoneGoogle, gpairCookie, type GoogleSignInError } from "./phone-google.ts";
+import { APP_MARK_RE, GPAIR_CLEAR_COOKIE, PhoneGoogle, gpairCookie, type GoogleSignInError } from "./phone-google.ts";
 import { realClock, type Clock } from "./phone-relay/clock.ts";
 import type { GoogleEnrollOptions, GoogleJoinResult } from "./phone-relay/google-enroll.ts";
 import type { PhoneRelay, PhoneRelayConfig, PhoneRelayEnrollOptions, PhoneRelayOptions } from "./phone-relay/index.ts";
@@ -79,6 +79,7 @@ const pairBodySchema = z.object({
   requestId: z.string().max(200).optional(),
 });
 const googleBodySchema = z.object({ credential: z.string().max(8192), name: z.string().max(200).optional() });
+const appClaimBodySchema = z.object({ verifier: z.string().regex(APP_MARK_RE), name: z.string().max(200).optional() });
 const toggleBodySchema = z.object({ enabled: z.boolean() });
 const enrollBodySchema = z.object({ invite: z.string().trim().min(1).max(4096) });
 const setupBodySchema = z.object({ code: z.string().trim().min(1).max(4096) });
@@ -159,7 +160,7 @@ export interface PhoneAccessStatus extends PhoneRelayStatus {
 
 type Reply =
   | { error: string }
-  | { ok: true; phone?: Pick<PublicPhone, "id" | "name"> }
+  | { ok: true; phone?: Pick<PublicPhone, "id" | "name">; app?: true; token?: string }
   | PhoneAccessStatus
   | { phones: PublicPhone[]; paired: PairingReceipt | null }
   | { id: string; url: string; code: string; expiresAt: number }
@@ -213,6 +214,7 @@ export class PhoneAccess {
   private readonly peerLimit: RateLimiter;
   private readonly pcLimit: RateLimiter;
   private readonly startLimit: RateLimiter;
+  private readonly claimLimit: RateLimiter;
   private readonly google: PhoneGoogle | null;
   /** The Google sub last seen, so a new ID token does not drop a lost sign-in. */
   private seenGoogleSub: string | null | undefined;
@@ -225,6 +227,8 @@ export class PhoneAccess {
     this.peerLimit = new RateLimiter(10, MINUTE_MS, now);
     this.pcLimit = new RateLimiter(30, MINUTE_MS, now);
     this.startLimit = new RateLimiter(10, MINUTE_MS, now);
+    // The app asks every 1.5 s while the browser signs in.
+    this.claimLimit = new RateLimiter(60, MINUTE_MS, now);
     const google = options.google;
     this.google = google?.webClientId
       ? new PhoneGoogle({
@@ -429,7 +433,8 @@ export class PhoneAccess {
     }
     const host = this.servedHost(req, own);
     const verdict = relayVerdict(req, host);
-    if ((verdict.kind === "pair-page" || verdict.kind === "google-start") && this.session(req, res)) {
+    // A browser signing in for the Wink app goes on to Google even when it has its own session.
+    if ((verdict.kind === "pair-page" || verdict.kind === "google-start") && !this.forApp(req) && this.session(req, res)) {
       res.writeHead(302, { location: "/", "cache-control": "no-store" });
       res.end();
       return HANDLED;
@@ -452,6 +457,9 @@ export class PhoneAccess {
         return HANDLED;
       case "google":
         await this.googleSignIn(req, res, host);
+        return HANDLED;
+      case "app-claim":
+        await this.appClaim(req, res, host);
         return HANDLED;
       case "open-code":
         this.checkOpenCode(req, res, host, own);
@@ -478,6 +486,12 @@ export class PhoneAccess {
       return HANDLED;
     }
     return { handled: false, phone: null };
+  }
+
+  /** A sign-in the Wink app will claim: `?app=` on the way out, or its challenge on the way back from Google. */
+  private forApp(req: IncomingMessage): boolean {
+    const app = new URL(req.url ?? "/", "https://relay.invalid").searchParams.get("app");
+    return (app !== null && APP_MARK_RE.test(app)) || Boolean(this.google?.appChallenge(gpairCookie(req.headers.cookie)));
   }
 
   /** 204 when `?c=` is this PC's live short code, else 404. Readable only by the sign-in page on this host's base. */
@@ -608,7 +622,8 @@ export class PhoneAccess {
       return;
     }
     if (!this.startLimit.take(rateKey(this.client?.peer(req) ?? null))) return send(res, 429, { error: "rate-limited" });
-    const { cookie, location } = this.google.start(label, `https://${host.slice(label.length + 1)}/signin`);
+    const app = new URL(req.url ?? "/", "https://relay.invalid").searchParams.get("app");
+    const { cookie, location } = this.google.start(label, `https://${host.slice(label.length + 1)}/signin`, app);
     res.writeHead(302, { location, "set-cookie": cookie, "cache-control": "no-store", "referrer-policy": "no-referrer" });
     res.end();
   }
@@ -623,6 +638,7 @@ export class PhoneAccess {
     const challenge = gpairCookie(req.headers.cookie);
     const again = this.google?.replay(challenge, body.credential) ?? null;
     if (again?.ok === false) return send(res, GOOGLE_STATUS["no-challenge"], { error: "no-challenge" });
+    if (again?.app) return send(res, 200, { ok: true, app: true }, { "set-cookie": GPAIR_CLEAR_COOKIE });
     if (again?.ok === true) {
       return send(res, 200, { ok: true, phone: { id: again.phone.id, name: again.phone.name } }, { "set-cookie": [phoneSetCookie(again.token), GPAIR_CLEAR_COOKIE] });
     }
@@ -630,10 +646,39 @@ export class PhoneAccess {
     if (!this.google || !label) return send(res, 409, { error: "unavailable" });
     const proof = await this.google.verify(challenge, body.credential, label);
     if (!proof.ok) return send(res, GOOGLE_STATUS[proof.error], { error: proof.error });
+    // This browser keeps whatever session it had; the app that sent it claims this sign-in.
+    if (proof.app) {
+      if (!this.google.handOff(proof.app, rateKey(this.client?.peer(req) ?? null))) return send(res, 409, { error: "unavailable" });
+      if (challenge) this.google.remember(challenge, body.credential, "app");
+      return send(res, 200, { ok: true, app: true }, { "set-cookie": GPAIR_CLEAR_COOKIE });
+    }
     const result = this.phones.admit(body.name, "google");
     if (!result.ok) return send(res, PAIR_STATUS[result.error], { error: result.error });
     if (challenge) this.google.remember(challenge, body.credential, { phone: { id: result.phone.id, name: result.phone.name }, token: result.token });
     send(res, 200, { ok: true, phone: { id: result.phone.id, name: result.phone.name } }, { "set-cookie": [phoneSetCookie(result.token), GPAIR_CLEAR_COOKIE] });
+  }
+
+  /**
+   * HEAD says whether the Wink app can sign a window in here. POST trades the app's secret for a
+   * phone session, once, for a browser sign-in it sent here; the token goes back to the app only.
+   */
+  private async appClaim(req: IncomingMessage, res: ServerResponse, host: string): Promise<void> {
+    if (this.status().state !== "connected") return send(res, 503, { error: "phone access is unavailable" });
+    if (!this.google || !this.googleLabel(host)) return send(res, 409, { error: "google-unavailable" });
+    if (req.method === "HEAD") {
+      res.writeHead(204, { "cache-control": "no-store" });
+      res.end();
+      return;
+    }
+    const peer = rateKey(this.client?.peer(req) ?? null);
+    if (!this.claimLimit.take(peer)) return send(res, 429, { error: "rate-limited" });
+    const body = await readBody(req, appClaimBodySchema);
+    if (!body) return send(res, 400, { error: "bad-request" });
+    // Not signed in yet, already claimed, expired, or another network: the app keeps asking until it gives up.
+    if (!this.google.claim(body.verifier, peer)) return send(res, 404, { error: "no-sign-in" });
+    const result = this.phones.admit(body.name, "google");
+    if (!result.ok) return send(res, PAIR_STATUS[result.error], { error: result.error });
+    send(res, 200, { ok: true, phone: { id: result.phone.id, name: result.phone.name }, token: result.token });
   }
 
   /** Trades `invite` for a ticket. The failure reason, or null once enrolled. */
