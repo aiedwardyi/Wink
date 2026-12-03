@@ -437,12 +437,18 @@
 
         const query = new URLSearchParams(location.search);
         const goGoogle = query.get("g") === "1";
-        // The Wink app's public key and loopback port: this sign-in opens in its window, not here.
-        const app = /^[A-Za-z0-9_-]{43}$/.test(query.get("app") || "") && /^[1-9]\d{0,4}$/.test(query.get("port") || "") ? `?app=${query.get("app")}&port=${query.get("port")}` : "";
-        const googleStartPath = `/api/phone/google/start${app}`;
         const fragment = new URLSearchParams(location.hash.slice(1));
         const qrToken = fragment.get("k");
         const googleToken = fragment.get("g");
+        // The Wink app's public key and loopback port: this sign-in opens in its window, not here. The tab keeps
+        // them through Google's round trip, so trying again after a failed return still signs the app in.
+        const APP_SIGN_IN = "wink-app-sign-in";
+        const asked = /^[A-Za-z0-9_-]{43}$/.test(query.get("app") || "") && /^[1-9]\d{0,4}$/.test(query.get("port") || "") ? `?app=${query.get("app")}&port=${query.get("port")}` : "";
+        if (asked) sessionStorage.setItem(APP_SIGN_IN, asked);
+        else if (!googleToken) sessionStorage.removeItem(APP_SIGN_IN);
+        const kept = sessionStorage.getItem(APP_SIGN_IN) || "";
+        const app = asked || (googleToken && /^\?app=[A-Za-z0-9_-]{43}&port=[1-9]\d{0,4}$/.test(kept) ? kept : "");
+        const googleStartPath = `/api/phone/google/start${app}`;
         const pcName = query.get("n") || fragment.get("n") || "Wink";
         if (location.hash) history.replaceState(null, "", location.pathname + location.search);
 
@@ -548,6 +554,7 @@
           // Its empty answer leaves this page as it is.
           const { port, code } = result?.app ?? {};
           if (Number.isInteger(port) && port > 0 && port < 65536 && /^[A-Za-z0-9_-]{43}$/.test(code)) {
+            sessionStorage.removeItem(APP_SIGN_IN);
             $("title").textContent = t("opening").replace("{name}", () => pcName);
             return location.assign(`http://127.0.0.1:${port}/?code=${code}`);
           }

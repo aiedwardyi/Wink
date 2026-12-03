@@ -35,6 +35,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
+  sessionStorage.clear();
   document.body.innerHTML = "";
 });
 
@@ -363,6 +364,26 @@ describe("pair page for the Wink app", () => {
     expect(replace).not.toHaveBeenCalled();
     expect(page.status.textContent).toBe("");
     expect(page.form.hidden).toBe(true);
+  });
+
+  it("keeps the app's key and port through a failed Google return, so trying again still signs the app in", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    const limited = googlePc({ signIn: () => Response.json({ error: "rate-limited" }, { status: 429 }) });
+    const ready = async (url, init = {}) => (init.method === "HEAD" ? new Response(null, { status: 204 }) : new Promise(() => {}));
+    open(`/pair?g=1&app=${KEY}&port=51234`, ready);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    assign.mockClear();
+    let page = open("/pair#g=id.token.sig&n=Home", async (url, init = {}) => (init.method === "HEAD" ? new Response(null, { status: 204 }) : limited(url, init)));
+    await vi.waitFor(() => expect(page.google.hidden).toBe(false));
+    page.google.click();
+    expect(assign).toHaveBeenCalledExactlyOnceWith(`/api/phone/google/start?app=${KEY}&port=51234`);
+    // A later visit of its own is the browser's sign-in again.
+    assign.mockClear();
+    open("/pair", ready);
+    page = open("/pair#g=id.token.sig&n=Home", async (url, init = {}) => (init.method === "HEAD" ? new Response(null, { status: 204 }) : limited(url, init)));
+    await vi.waitFor(() => expect(page.google.hidden).toBe(false));
+    page.google.click();
+    expect(assign).toHaveBeenCalledExactlyOnceWith("/api/phone/google/start");
   });
 
   it("goes nowhere but its own error for a malformed app answer", async () => {
