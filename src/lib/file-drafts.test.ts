@@ -411,6 +411,26 @@ it("asks before the desktop app closes while typed text is still on its way to s
   expect([setUnsaved.mock.calls, stored()?.text]).toEqual([[[true], [false]], "last keystrokes\n"]);
 });
 
+it("holds a browser reload and the update reload while storage refuses the typed text, until it is saved", async () => {
+  const drafts = await app();
+  const { reloadOnceWhenSettled } = await import("./stale-build");
+  const { reloadHeld } = await import("./reload-hold");
+  const { state } = await open(drafts);
+  store.refuse = true;
+  await act(async () => drafts.editFile(src, "mine\n"));
+  const reload = vi.fn(() => true);
+  const stop = reloadOnceWhenSettled(vi.fn(), undefined, undefined, reload);
+  onTestFinished(stop);
+  const leaving = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leaving);
+  expect([state().error, reloadHeld(), reload.mock.calls.length, leaving.defaultPrevented]).toEqual(["Could not save this file", true, 0, true]);
+  store.refuse = false;
+  await act(() => drafts.saveDraft(src));
+  const again = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(again);
+  expect([state().dirty, reloadHeld(), reload.mock.calls.length, again.defaultPrevented]).toEqual([false, false, 1, false]);
+});
+
 it("brings back after a reload more long drafts than localStorage holds", async () => {
   // Chromium's localStorage refuses past about five million characters
   const put = localStorage.setItem.bind(localStorage);
@@ -440,7 +460,7 @@ it("holds an update reload until the typed text is stored", async () => {
   const drafts = await app();
   const hold = await import("./reload-hold");
   await open(drafts);
-  drafts.editFile(src, "mine\n");
+  act(() => drafts.editFile(src, "mine\n"));
   expect(hold.workHeld()).toBe(true);
   await act(async () => {});
   expect([hold.workHeld(), stored()?.text]).toEqual([false, "mine\n"]);

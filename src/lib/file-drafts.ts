@@ -63,7 +63,7 @@ const savedSchema = z.object({ revision: z.string().min(1) });
 const theirsSchema = z.object({ text: z.string(), revision: z.string().min(1) });
 
 const slots = new Map<string, Slot>();
-let held = false;
+let release: (() => void) | undefined;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
@@ -157,12 +157,22 @@ function setDraft(s: Slot, text: string | null) {
   });
 }
 
-/** The desktop app asks before it closes on text only this window holds, refused by storage or not in it yet. */
+const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+
+/** While text is only in this window, refused by storage or not in it yet, reloads wait and closing asks. */
 function guard() {
   const open = [...slots.values()].some(slot => !slot.stored);
-  if (open === held) return;
-  held = open;
-  window.ogb?.setUnsaved?.(held);
+  if (open === (release !== undefined)) return;
+  window.ogb?.setUnsaved?.(open);
+  if (open) {
+    void holdReload(new Promise<void>(resolve => (release = resolve)));
+    // the desktop app asks in its own close prompt, and a page that blocks unload would stop that close
+    if (!window.ogb) window.addEventListener("beforeunload", ask);
+  } else {
+    release?.();
+    release = undefined;
+    window.removeEventListener("beforeunload", ask);
+  }
 }
 
 /** Once it is known whether a save landed: text typed back to the version under one that did not is no draft. */
