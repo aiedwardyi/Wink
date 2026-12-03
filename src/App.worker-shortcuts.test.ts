@@ -212,3 +212,34 @@ it.each([false, true])("opens the chat, or Main on desktop, when the picked work
     }
   } finally { await f.unmount(); }
 });
+
+it.each([[true, false], [false, false], [false, true]])("goes back to the chat on a second Alt+number and switches on another with desktop=%s phone=%s", async (desktop, phone) => {
+  const f = await mount(desktop, undefined, 41_000, phone);
+  try {
+    await f.press("Digit2", { altKey: true });
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2"));
+    await f.press("Digit1", { altKey: true });
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-1"));
+    await f.press("Digit1", { altKey: true });
+    expect(f.terminal()).toBeNull();
+    expect(document.querySelector("aside[data-tab]:not([data-closing])")).toBeNull();
+    await f.press("Digit1", { altKey: true });
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-1"));
+  } finally { await f.unmount(); }
+});
+
+it.each([true, false])("goes back to the side pane tab the terminal took over on a second Alt+number with desktop=%s", async (desktop) => {
+  const f = await mount(desktop);
+  const tabs = () => [...document.querySelectorAll<HTMLElement>("aside:not([data-closing]) [data-pane-tab]")].map((tab) => tab.dataset.paneTab);
+  try {
+    await f.press("KeyW", { altKey: true });
+    await vi.waitFor(() => expect(document.querySelector('aside[data-tab="workers"]:not([data-closing])')).toBeTruthy());
+    const before = tabs();
+    await f.press("Digit2", { altKey: true });
+    await vi.waitFor(() => expect(f.terminal()?.querySelector("header h1")?.textContent).toContain("WORK-2"));
+    await f.press("Digit2", { altKey: true });
+    await vi.waitFor(() => expect(document.querySelector('aside[data-tab="workers"]:not([data-closing])')).toBeTruthy());
+    expect(f.terminal()).toBeNull();
+    expect(tabs()).toEqual(before);
+  } finally { await f.unmount(); }
+});
