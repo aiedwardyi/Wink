@@ -9,7 +9,10 @@
 .show-pane-tab > [role="tab"] { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 168px; height: 100%; padding: 0 2px 0 10px; outline-offset: -2px; cursor: default; }
 .show-pane-tab > [role="tab"] > span { overflow: hidden; text-overflow: ellipsis; }
 .show-pane-tab-close { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 4px; border-radius: 4px; color: var(--color-ink-secondary); opacity: 0; cursor: default; }
-.show-pane-tab:focus-within .show-pane-tab-close { opacity: 1; }
+.show-pane-tab:focus-within .show-pane-tab-close, .show-pane-tab-close[data-unsaved] { opacity: 1; }
+/* An unsaved file's x is a dot until it is pointed at. */
+.show-pane-tab-close[data-unsaved]:not(:hover, :focus-visible) svg { display: none; }
+.show-pane-tab-close[data-unsaved]:not(:hover, :focus-visible)::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--color-ink); }
 @media (hover: hover) {
   .show-pane-tab:hover .show-pane-tab-close { opacity: 1; }
   .show-pane-tab-close:hover { background: var(--color-control); color: var(--color-ink); }

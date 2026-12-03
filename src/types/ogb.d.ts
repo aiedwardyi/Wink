@@ -229,6 +229,10 @@ declare global {
       saveFile?(filePath: string, copy?: Uint8Array): Promise<void>;
       /** Reveals a local file in its folder. Rejects like `openFile`. */
       showInFolder?(filePath: string, base?: string): Promise<void>;
+      /** Whether VS Code is installed on this PC. */
+      hasVsCode?(): Promise<boolean>;
+      /** Opens a local file in VS Code. Rejects like `openFile`. */
+      openInVsCode?(filePath: string): Promise<void>;
       localMediaFile?(file: { path?: string; src?: string }): Promise<string | null>;
       readMediaImage?(src: string): Promise<{ bytes: Uint8Array; type: string }>;
       saveMediaImage?(src: string, name: string): Promise<boolean>;

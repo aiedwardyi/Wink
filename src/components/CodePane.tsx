@@ -1,111 +1,27 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, Search } from "lucide-react";
-import type { MapFile, MapRepo, MapSnapshot, MapWorker } from "../../shared/map-pane";
+import { Check, ChevronDown, ChevronRight } from "lucide-react";
+import type { MapFile, MapWorker } from "../../shared/map-pane";
 import type { MapFlow } from "../../shared/map-flow";
 import { agoText } from "@/lib/ago";
 import { request } from "@/lib/api-request";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { useSnapshot } from "@/lib/map-live";
 import { mapClashes } from "@/lib/map-tree";
-import { mapWorkerColor, mapWorkerSlots } from "@/lib/map-worker-colors";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { chipEffortLabel } from "@/lib/model-chip";
-import { fileOpen, openFile } from "@/lib/open-file";
 import { useIsPhone } from "@/lib/use-phone-swipe";
-import { Counts, FilesToggle, Pr, Stream, fileName, folder, usePop, type StreamFile } from "./CodeParts";
+import { Counts, FilesToggle, Pr, Stream, fileName, folder, useNarrow, usePop, type StreamFile } from "./CodeParts";
+import { AllFiles, openMapFile, useRead } from "./CodeTree";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import { Segmented } from "./Segmented";
 import { WORKER_STATUS, useSharedWorkers, type ShownRun } from "./WorkerRows";
 import "./CodePane.css";
 
 type View = "changed" | "all";
-interface Dir { name: string; path: string; dirs: Dir[]; files: string[] }
-type Row = { dir: Dir; depth: number; open: boolean } | { path: string; depth: number };
 
-const RECONNECT = 5_000;
-// .code-tree-row's height: All files mounts only the rows in view.
-const TREE_ROW = 26;
-const TREE_OVERSCAN = 20;
 const FLOW_POLL = 30_000;
-
-const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base" });
-
-function fileTree(paths: readonly string[]): Dir {
-  const top: Dir = { name: "", path: "", dirs: [], files: [] };
-  const dirs = new Map([["", top]]);
-  for (const path of paths) {
-    const parts = path.split("/");
-    let at = top;
-    for (let i = 1; i < parts.length; i++) {
-      const key = parts.slice(0, i).join("/");
-      let next = dirs.get(key);
-      if (!next) { next = { name: parts[i - 1]!, path: key, dirs: [], files: [] }; dirs.set(key, next); at.dirs.push(next); }
-      at = next;
-    }
-    at.files.push(path);
-  }
-  for (const dir of dirs.values()) { dir.dirs.sort((a, b) => byName(a.name, b.name)); dir.files.sort((a, b) => byName(fileName(a), fileName(b))); }
-  return top;
-}
-
-// While filtering, every folder with a match is open unless it is in `shut`.
-function treeRows(dir: Dir, open: ReadonlySet<string>, query: string, shut: ReadonlySet<string>, depth = 0, out: Row[] = []): Row[] {
-  for (const sub of dir.dirs) {
-    const at = out.length;
-    const shown = query ? !shut.has(sub.path) : open.has(sub.path);
-    out.push({ dir: sub, depth, open: shown });
-    if (shown || query) treeRows(sub, open, query, shut, depth + 1, out);
-    if (query && out.length === at + 1) out.pop();
-    else if (!shown) out.length = at + 1;
-  }
-  for (const path of dir.files) if (!query || path.toLowerCase().includes(query)) out.push({ path, depth });
-  return out;
-}
-
-// A Dockerfile, .gitignore or page has no text ending: its first bytes say whether it shows as text.
-async function readsAsText(src: string) {
-  try {
-    const res = await fetch(src);
-    const reader = res.ok ? res.body?.getReader() : undefined;
-    const first = await reader?.read();
-    void reader?.cancel();
-    return !!first && (first.done || !first.value.includes(0));
-  } catch { return false; }
-}
-
-function useSnapshot(base: string, active: boolean) {
-  const [snapshot, setSnapshot] = useState<MapSnapshot | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [live, setLive] = useState(false);
-  const [link, setLink] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    let stream: EventSource;
-    let reopen: ReturnType<typeof setTimeout> | undefined;
-    const connect = () => {
-      stream = new EventSource(`${base}/live`);
-      stream.onmessage = event => {
-        try {
-          const data: MapSnapshot = JSON.parse(event.data);
-          setSnapshot(data);
-          setFailed(Boolean(data.error));
-          setLive(true);
-        } catch { setFailed(true); }
-      };
-      stream.onerror = () => {
-        setFailed(true);
-        setLive(false);
-        // A refused stream stays closed: only a dropped one reconnects by itself.
-        if (stream.readyState === 2) reopen = setTimeout(connect, RECONNECT);
-      };
-    };
-    connect();
-    return () => { clearTimeout(reopen); stream.close(); setLive(false); };
-  }, [base, active, link]);
-  // The server knows a helper only while a stream is open: reads wait for its first snapshot.
-  return { snapshot, failed, live, retry: () => setLink(link + 1) };
-}
 
 function useFlow(base: string, worker: string, active: boolean) {
   const [flow, setFlow] = useState<{ worker: string; flow: MapFlow | null }>();
@@ -124,26 +40,11 @@ function useFlow(base: string, worker: string, active: boolean) {
   return flow?.worker === worker ? flow.flow : undefined;
 }
 
-function useRead<T>(url: string | null, active: boolean) {
-  const [got, setGot] = useState<{ url: string; data?: T; failed?: boolean }>();
-  const [tries, setTries] = useState(0);
-  useEffect(() => {
-    if (!url || !active) return;
-    const controller = new AbortController();
-    request(url, { signal: controller.signal }).then(
-      (data: T) => { if (!controller.signal.aborted) setGot({ url, data }); },
-      () => { if (!controller.signal.aborted) setGot({ url, failed: true }); },
-    );
-    return () => controller.abort();
-  }, [url, active, tries]);
-  return { got: got?.url === url ? got : undefined, retry: () => setTries(tries + 1) };
-}
-
 export function CodePane({ botId, threadId, maximized, active = true, kept }: { botId: string; threadId?: string; maximized?: boolean; active?: boolean; kept?: boolean }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const base = `/api/bots/${encodeURIComponent(botId)}/map`;
-  const { snapshot, failed, live, retry } = useSnapshot(base, active);
+  const { snapshot, failed, live, retry, color } = useSnapshot(base, active);
   const reading = active && live;
   const workers = useMemo(() => snapshot?.workers ?? [], [snapshot]);
   const [picked, setPicked] = useState<string | null>(null);
@@ -152,9 +53,11 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const [commitPick, setCommitPick] = useState<{ worker: string; sha: string } | null>(null);
   const sha = helper && commitPick?.worker === helper.id ? commitPick.sha : null;
   const [view, setView] = useState<View>("changed");
-  const [files, setFiles] = useState(true);
   const [current, setCurrent] = useState<string | null>(null);
-  const [slots, setSlots] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const { ref, narrow } = useNarrow();
+  const [rail, setRail] = useState(true);
+  const [list, setList] = useState<boolean | null>(null);
+  const files = narrow ? list ?? current === null : rail;
   const stream = useRef<HTMLDivElement>(null);
   const jump = useRef<string | null>(null);
   const pinned = useRef(false);
@@ -162,9 +65,6 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const { got: commit, retry: retryCommit } = useRead<{ files?: MapFile[] }>(helper && sha ? `${base}/commit?${new URLSearchParams({ worker: helper.id, sha })}` : null, reading);
   const runs = new Map((useSharedWorkers(threadId)?.runs ?? []).flatMap(shown => shown.run.sessionId ? [[shown.run.sessionId, shown] as const] : []));
   const clashes = useMemo(() => mapClashes(workers), [workers]);
-  const next = mapWorkerSlots(slots, workers.map(worker => worker.id));
-  if (next !== slots) setSlots(next);
-  const color = (id: string) => mapWorkerColor(next.get(id) ?? -1);
   const nick = new Map(workers.map(worker => [worker.id, worker.nick]));
 
   useLayoutEffect(() => {
@@ -176,7 +76,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     if (at) box.scrollTop = at.offsetTop;
   });
 
-  const frame = (body: ReactNode) => <section className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined}>{body}</section>;
+  const frame = (body: ReactNode) => <section ref={ref} className="verify-watch-frame code-pane" data-kept={kept} data-maximized={maximized || undefined}>{body}</section>;
   if (!helper) {
     return frame(
       <p className="code-empty">
@@ -209,37 +109,30 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     }
     setCurrent(at);
   };
-  const toTop = () => {
+  const toTop = (list: boolean | null) => {
     setCurrent(null);
     if (stream.current) stream.current.scrollTop = 0;
-    if (phone) setFiles(false);
+    setList(list);
   };
   const pickFile = (path: string) => {
     setCurrent(path);
     jump.current = path;
     pinned.current = true;
-    if (phone) setFiles(false);
+    setList(false);
   };
-  const tap = (path: string, at?: string | null) => {
-    const src = `${base}/raw?${new URLSearchParams({ worker: helper.id, path, ...at && { sha: at } })}`;
-    const open = fileOpen(path);
-    if (open !== "download" && open !== "page") return openFile({ threadId, path, src });
-    void readsAsText(src).then(text => openFile({ threadId, path, src, text }));
-  };
-  const marks = new Map<string, string[]>();
-  for (const worker of workers) for (const file of worker.files) marks.set(file.path, [...marks.get(file.path) ?? [], worker.id]);
+  const tap = (path: string, at?: string | null) => openMapFile(base, helper.id, threadId, path, at);
   const on = current ?? shown[0]?.path ?? null;
   return frame(
     <>
       <header className="code-bar">
-        <Picker workers={workers} helper={helper} color={color} runs={runs} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(); }} />
+        <Picker workers={workers} helper={helper} color={color} runs={runs} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(!phone && (narrow || null)); }} />
         <Pr flow={flow} />
         <span className="verify-watch-grow" />
-        <FilesToggle on={files} onChange={setFiles} />
+        <FilesToggle on={files} onChange={narrow ? setList : setRail} />
       </header>
       <div className="code-body">
         {!(phone && files) && (
-          <div ref={stream} className="code-stream" onScroll={follow}>
+          <div ref={stream} className="code-stream" hidden={narrow && files} onScroll={follow}>
             {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={path => tap(path, sha)} />}
           </div>
         )}
@@ -248,7 +141,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
             <div className="code-switch">
               <Segmented label={t("code.view")} value={view} options={[{ id: "changed", label: t("code.changed") }, { id: "all", label: t("code.allFiles") }]} onChange={setView} />
             </div>
-            {view === "all" ? <AllFiles url={`${base}/repo?${new URLSearchParams({ worker: helper.id })}`} active={reading} changed={helper.files} marks={marks} color={color} nick={nick} onOpen={tap} /> : (
+            {view === "all" ? <AllFiles base={base} worker={helper.id} workers={workers} active={reading} color={color} onOpen={tap} /> : (
               <>
                 <div className="code-rail-files">
                   {phone && note && <p className="code-empty">{note}</p>}
@@ -264,7 +157,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
                   ))}
                   {!sha && helper.more ? <p className="code-empty">{t(helper.more === 1 ? "chat.folder.moreOne" : "chat.folder.more", { count: helper.more })} <button type="button" className="underline" onClick={() => setView("all")}>{t("code.allFiles")}</button></p> : null}
                 </div>
-                {flow?.commits.length ? <Commits flow={flow} sha={sha} onCommit={pick => { setCommitPick(pick ? { worker: helper.id, sha: pick } : null); toTop(); }} /> : null}
+                {flow?.commits.length ? <Commits flow={flow} sha={sha} onCommit={pick => { setCommitPick(pick ? { worker: helper.id, sha: pick } : null); toTop(false); }} /> : null}
               </>
             )}
           </nav>
@@ -300,63 +193,6 @@ function Commits({ flow, sha, onCommit }: { flow: MapFlow; sha: string | null; o
         </>
       )}
     </div>
-  );
-}
-
-function AllFiles({ url, active, changed, marks, color, nick, onOpen }: { url: string; active: boolean; changed: readonly MapFile[]; marks: ReadonlyMap<string, string[]>; color: (id: string) => string; nick: ReadonlyMap<string, string>; onOpen: (path: string) => void }) {
-  const { t } = useI18n();
-  const { got, retry } = useRead<MapRepo>(url, active);
-  const [filter, setFilter] = useState("");
-  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
-  const query = filter.trim().toLowerCase();
-  const [shut, setShut] = useState<{ query: string; paths: ReadonlySet<string> }>(() => ({ query, paths: new Set() }));
-  if (shut.query !== query) setShut({ query, paths: new Set() });
-  const listed = got?.data?.paths;
-  // The list is read once per open; the live changes keep it current after that.
-  const paths = useMemo(() => {
-    const all = new Set(Array.isArray(listed) ? listed : []);
-    for (const file of changed) if (file.deleted) all.delete(file.path); else all.add(file.path);
-    return [...all];
-  }, [listed, changed]);
-  const tree = useMemo(() => fileTree(paths), [paths]);
-  const rows = useMemo(() => treeRows(tree, open, query, shut.paths), [tree, open, query, shut.paths]);
-  const [top, setTop] = useState(0);
-  // A narrowed filter shrinks the list before the browser pulls the scroll back in.
-  const at = Math.min(top, Math.max(0, rows.length * TREE_ROW - window.innerHeight));
-  const first = Math.max(0, Math.floor(at / TREE_ROW) - TREE_OVERSCAN);
-  const last = Math.min(rows.length, Math.ceil((at + window.innerHeight) / TREE_ROW) + TREE_OVERSCAN);
-  const flip = (paths: ReadonlySet<string>, path: string) => {
-    const next = new Set(paths);
-    if (next.has(path)) next.delete(path);
-    else next.add(path);
-    return next;
-  };
-  const toggle = (path: string) => query ? setShut(at => ({ ...at, paths: flip(at.paths, path) })) : setOpen(current => flip(current, path));
-  return (
-    <>
-      <label className="code-filter">
-        <Search size={14} aria-hidden />
-        <input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder={t("code.filter")} aria-label={t("code.filter")} spellCheck={false} />
-      </label>
-      <div className="code-scroll code-tree" onScroll={event => setTop(event.currentTarget.scrollTop)}>
-        {first > 0 && <div style={{ height: first * TREE_ROW }} />}
-        {rows.slice(first, last).map(row => "dir" in row ? (
-          <button key={row.dir.path} type="button" className="code-tree-row hover:bg-raised/50" aria-expanded={row.open} style={{ paddingLeft: 10 + row.depth * 14 }} onClick={() => toggle(row.dir.path)}>
-            {row.open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
-            <span>{row.dir.name}</span>
-          </button>
-        ) : (
-          <button key={row.path} type="button" className="code-tree-row hover:bg-raised/50" style={{ paddingLeft: 30 + row.depth * 14 }} title={row.path} onClick={() => onOpen(row.path)}>
-            <span>{fileName(row.path)}</span>
-            {marks.get(row.path)?.map(id => <i key={id} style={{ background: color(id) }} title={nick.get(id)} />)}
-          </button>
-        ))}
-        {last < rows.length && <div style={{ height: (rows.length - last) * TREE_ROW }} />}
-        {got?.failed ? <p className="code-empty">{t("code.failed")} <button type="button" className="underline" onClick={retry}>{t("code.retry")}</button></p>
-          : query && !rows.length && <p className="code-empty">{t("code.noMatch")}</p>}
-        {got?.data?.partial && <p className="code-empty">{t("code.partial")}</p>}
-      </div>
-    </>
   );
 }
 
