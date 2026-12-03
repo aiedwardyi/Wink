@@ -816,13 +816,13 @@ test("reads no tailnet while Tailscale is not running", () => {
 });
 
 // Runs main's real tailnet lookup and the route openDeviceWindow picks, with `tailscale status` answering `answer()`.
-function tailnetRoute(answer) {
+function tailnetRoute(answer, env = {}) {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const slice = (start, end) => main.slice(main.indexOf(start), main.indexOf(end, main.indexOf(start) + start.length));
   const calls = { status: 0 };
   const context = vm.createContext({
     deviceTailnet, tailnetFromStatus, selfHostFromStatus, normalizedHost, deviceWindowUrl, relayDeviceUrl, URL,
-    process: { platform: "win32", env: {} },
+    process: { platform: "win32", env },
     GOOGLE_CLIENT: { teamRelay: "wink.test" },
     execFile: (_command, _args, _options, done) => {
       calls.status++;
@@ -853,6 +853,18 @@ test("a tailnet-only PC keeps the tailnet found earlier", async () => {
   assert.equal(await pc.route("home.tail1234.ts.net", "Home"), "tailnet");
   assert.equal(await pc.route("home.tail1234.ts.net", "Home"), "tailnet");
   assert.equal(pc.calls.status, 1);
+});
+
+test("a PC with both addresses checks Tailscale on every open with a configured host", async () => {
+  let BackendState = "Running";
+  const pc = tailnetRoute(() => [null, JSON.stringify({ BackendState })], { ORBIT_REMOTE_HOST: "Work.tail1234.ts.net" });
+  assert.equal(await pc.lookup(), "tail1234.ts.net");
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
+  BackendState = "Stopped";
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "relay");
+  BackendState = "Running";
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
+  assert.equal(pc.calls.status, 4);
 });
 
 test("reads this PC's own host from tailscale status", () => {

@@ -1222,17 +1222,18 @@ function tailscaleStatus(command) {
 
 // Only a found tailnet is cached: Tailscale may start after Orbit. `fresh` looks again, as Tailscale may also have stopped.
 async function localTailnet(fresh = false) {
-  const fromHost = deviceTailnet(process.env.ORBIT_REMOTE_HOST);
-  if (fromHost) {
-    cachedSelfHost = normalizedHost(process.env.ORBIT_REMOTE_HOST);
+  const configuredHost = process.env.ORBIT_REMOTE_HOST;
+  const fromHost = deviceTailnet(configuredHost);
+  if (fromHost && !fresh) {
+    cachedSelfHost = normalizedHost(configuredHost);
     return fromHost;
   }
   if (cachedTailnet && !fresh) return cachedTailnet;
   const commands = process.platform === "win32" ? ["tailscale", "C:\\Program Files\\Tailscale\\tailscale.exe"] : ["tailscale"];
   for (const command of commands) {
     const status = await tailscaleStatus(command);
-    cachedTailnet = tailnetFromStatus(status);
-    cachedSelfHost = selfHostFromStatus(status);
+    cachedTailnet = tailnetFromStatus(status, fromHost);
+    cachedSelfHost = fromHost ? normalizedHost(configuredHost) : selfHostFromStatus(status);
     if (cachedTailnet) break;
   }
   return cachedTailnet;
