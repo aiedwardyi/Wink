@@ -189,8 +189,11 @@ async function read(s: Slot) {
     const res = await fetch(s.src, at && { headers: { "if-none-match": `"${at.revision}"` } });
     if (res.status === 304) settle(s, false);
     else if (!res.ok) {
-      // a file that is gone has no newer version for the draft to give way to
-      if (res.status === 404) s.theirs = undefined;
+      // a file that is gone has no version for the draft to give way to, or to be typed back to
+      if (res.status === 404) {
+        s.from = s.base?.revision ?? s.from;
+        s.base = s.theirs = undefined;
+      }
       throw new Error(String(res.status));
     }
     else {
