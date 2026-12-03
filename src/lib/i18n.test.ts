@@ -27,6 +27,11 @@ it("keeps paired particles out of spoken Korean lines", () => {
   expect(paired, "spoken lines are read aloud: write them without paired particles like 이(가) or 을(를)").toEqual([]);
 });
 
+it("keeps paired particles out of first-run Korean lines", () => {
+  const paired = Object.entries(ko).filter(([key, text]) => /^(?:onboarding|engineConnect)\.|^chat\.signIn/.test(key) && /\([가-힣]{1,2}\)/.test(text)).map(([key]) => key);
+  expect(paired, "first-run lines: write them without paired particles like 이(가) or 을(를), as in {name}의 답변").toEqual([]);
+});
+
 it("keeps English effort chips short and Korean effort explicit", () => {
   expect(translate("en", "model.effortChip", { level: "Medium" })).toBe("Medium");
   expect(translate("ko", "model.effortChip", { level: "중간" })).toBe("추론 중간");
