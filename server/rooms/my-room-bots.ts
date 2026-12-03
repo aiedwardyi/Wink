@@ -8,8 +8,9 @@ import { roomResponders, typedText } from "../../shared/room-routing.ts";
 import { asIs, inert, PromptText } from "../replies.ts";
 import type { Message } from "../store.ts";
 import type { GuestClient } from "./guest-client.ts";
-import { joinedEntries, joinedEntry, joinedRoom, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
+import { joinedBotReplies, joinedEntries, joinedEntry, joinedRoom, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
 import { collabLine, REACH_LINE } from "./multiplayer.ts";
+import { roomTurnRoot } from "./turn-root.ts";
 import { WINDOW_CHARS, WINDOW_ENTRIES } from "./windows.ts";
 
 export type MyBotTurn = { working?: boolean; since?: number; waiting?: boolean; error?: "failed" };
@@ -181,6 +182,13 @@ export class MyRoomBotTurns {
       if (room?.status !== "joined" || !asker || !bot || !listed || !this.deps.bot(row.botId)) {
         this.waiting.splice(this.waiting.indexOf(row), 1);
         this.set(row.roomId, row.id, undefined);
+        continue;
+      }
+      const find = (id: string) => joinedEntry(row.roomId, id);
+      const root = roomTurnRoot(row.entry, find);
+      if (root && joinedBotReplies(row.roomId, row.id, find(root)?.seq ?? 0).some((reply) => roomTurnRoot(reply, find) === root)) {
+        this.waiting.splice(this.waiting.indexOf(row), 1);
+        if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, undefined);
         continue;
       }
       if (this.active.has(row.botId) || this.deps.busy(row.botId)) {

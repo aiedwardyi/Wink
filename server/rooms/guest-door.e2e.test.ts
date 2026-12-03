@@ -905,10 +905,10 @@ describe("bots in two homes hand work to each other", () => {
     const bot = store.patchBot(store.createBot().id, { name: "Rando" })!;
     const group = store.createGroup("Dinner", [bot.id], false, undefined, undefined, { roomId: createRoom("Dinner").id }) as HostedGroup;
     const roomId = group.hosted.roomId;
-    const answer = (text: string, askId?: string) => {
+    const answer = (text: string, askId?: string, turnRootId?: string) => {
       const since = store.messagesFor(group.threadId).length;
       store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: bot.id, name: "Rando", color: bot.color } });
-      publishTurnAnswer(store, group, group.threadId, bot, since, askId);
+      publishTurnAnswer(store, group, group.threadId, bot, since, askId, turnRootId);
     };
     configureRoomAsks({
       store,
@@ -1137,6 +1137,17 @@ describe("bots in two homes hand work to each other", () => {
       "Rando: done: @Rando book Mapo",
       "Rando: done: @Rando and a cab",
     ]);
+  });
+
+  it("skips a host bot's handoff to a joined bot that already answered the same line", async () => {
+    const { group, roomId, answer, log, joinedLog, thread } = await homes(() => "", () => "Done.");
+    const asked = hostSays(group, "@Rando @스타줌 check the board");
+    await until(() => log().includes("스타줌: Done."));
+    answer("@스타줌 check the board", undefined, asked.id);
+    await until(() => joinedLog().includes("Rando: @스타줌 check the board"));
+    const next = hostSays(group, "@스타줌 check the new cards");
+    await until(() => recentRoomEntries(roomId, 1)[0]?.replyToId === next.id);
+    expect(thread.filter((row) => row.role === "user").map((row) => row.text)).toEqual([asked.text, next.text]);
   });
 
   it("goes on with no line limit until the room's Stop ends it on both PCs", async () => {

@@ -53,6 +53,7 @@ export interface RoomEntry {
   seat?: string;
   text: string;
   replyToId?: string;
+  turnRootId?: string;
   askId?: string;
   grant?: RoomGrant;
   clean?: boolean;
@@ -246,6 +247,9 @@ type LogRow = {
 const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed";
 const READ_LOG_COLUMNS = `${LOG_COLUMNS}, (SELECT host_name FROM room_host_seats WHERE room_id = log.room_id AND person_id = log.author_id AND log.author_kind = 'person') AS host_name`;
 
+// An unquoted host bot answer uses the existing reply link with no ask or clean quote.
+const turnLink = (row: LogRow) => row.author_kind === "bot" && !row.author_owner && !row.ask_id && row.clean === 0;
+
 const rowToEntry = (row: LogRow): RoomEntry => ({
   seq: row.seq,
   id: row.id,
@@ -253,7 +257,7 @@ const rowToEntry = (row: LogRow): RoomEntry => ({
   author: row.host_name ? { kind: "host", id: "host", name: row.host_name } : { kind: row.author_kind, id: row.author_id, name: row.author_name, ...(row.author_owner ? { owner: row.author_owner } : {}) },
   ...(row.host_name ? { seat: row.author_id } : row.author_seat ? { seat: row.author_seat } : {}),
   text: row.text,
-  ...(row.reply_to_id ? { replyToId: row.reply_to_id } : {}),
+  ...(row.reply_to_id ? turnLink(row) ? { turnRootId: row.reply_to_id } : { replyToId: row.reply_to_id } : {}),
   ...(row.ask_id ? { askId: row.ask_id } : {}),
   ...(row.grant_kind ? { grant: row.grant_kind } : {}),
   ...(row.clean === null ? {} : { clean: row.clean === 1 }),
@@ -267,6 +271,13 @@ const rowToEntry = (row: LogRow): RoomEntry => ({
 export function roomEntry(roomId: string, id: string): RoomEntry | null {
   const row = db().prepare(`SELECT ${READ_LOG_COLUMNS} FROM log WHERE room_id = ? AND id = ?`).get(roomId, id) as LogRow | undefined;
   return row ? rowToEntry(row) : null;
+}
+
+export function roomBotReplies(roomId: string, botId: string, after: number): RoomEntry[] {
+  const rows = db().prepare(`SELECT ${LOG_COLUMNS} FROM log
+    WHERE room_id = ? AND seq > ? AND author_kind = 'bot' AND author_id = ? AND reply_to_id IS NOT NULL`)
+    .all(roomId, after, botId) as LogRow[];
+  return rows.map(rowToEntry);
 }
 
 const NOTICE_CHARS = 300;
@@ -319,14 +330,15 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
   const text = committedRoomText(draft.seat ? "person" : draft.author.kind, draft.text);
   if (!text && !draft.files?.length) throw new RoomError(400, "message is empty");
   if (!roomById(roomId)) throw new RoomError(404, "no such room");
-  if (draft.replyToId !== undefined && !roomEntry(roomId, draft.replyToId)) throw new RoomError(404, "no such message in this room");
+  const parentId = draft.turnRootId ?? draft.replyToId;
+  if (parentId !== undefined && !roomEntry(roomId, parentId)) throw new RoomError(404, "no such message in this room");
   const row = db().prepare(`
     INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed)
     VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${LOG_COLUMNS}
   `).get(
     roomId, roomId, newId(), at, draft.author.kind, draft.author.id, draft.author.name, text,
-    draft.replyToId ?? null, draft.askId ?? null, draft.grant ?? null, draft.clean === undefined ? null : Number(draft.clean),
+    parentId ?? null, draft.askId ?? null, draft.grant ?? null, draft.turnRootId ? 0 : draft.clean === undefined ? null : Number(draft.clean),
     draft.files?.length ? JSON.stringify(draft.files) : null, draft.author.owner ?? null, draft.seat ?? null,
     draft.typed === undefined ? null : committedRoomText(draft.seat ? "person" : draft.author.kind, draft.typed),
   ) as LogRow;

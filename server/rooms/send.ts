@@ -62,8 +62,7 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
     grant: "work",
     clean: cleanQuote(quote),
   }));
-  const spoken = new Set<string>();
-  for (const ask of asks) runAsk(ask, spoken);
+  for (const ask of asks) runAsk(ask);
   const live = asks.flatMap((ask) => askById(ask.id) ?? []);
   return { entry, message, ask: live[0] ?? null, asks: live };
 }
@@ -207,7 +206,7 @@ export async function hostRoomFiles(group: HostedGroup, text: string, sendId?: s
   return ids;
 }
 
-export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "messagesFor">, bot: BotRecord, threadId: string, interrupted: () => boolean) {
+export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "messagesFor">, bot: BotRecord, threadId: string, interrupted: () => boolean, turnRootId?: string) {
   const group = store.groupByThread(threadId);
   if (!group?.hosted || group.threadId !== threadId || !roomById(group.hosted.roomId) || peopleOnlyRoom(group.hosted.roomId)) return null;
   const roomId = group.hosted.roomId;
@@ -223,7 +222,7 @@ export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "mess
       check();
       const entry = appendRoomEntry(roomId, {
         author: { kind: "bot", id: bot.id, name: bot.name }, text: caption, files: [file],
-        ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: ask.grant, clean: ask.clean } : {}),
+        ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: ask.grant, clean: ask.clean } : { turnRootId }),
       });
       broadcastDoorEntry(roomId, entry);
       const replyToId = ask ? store.messagesFor(threadId).find((message) => message.roomEntryId === ask.entryId)?.id : undefined;

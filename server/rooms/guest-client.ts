@@ -92,6 +92,7 @@ const entrySchema = z.object({
   seat: id.optional(),
   text: z.string().max(20_000),
   replyToId: id.optional(),
+  turnRootId: id.optional(),
   files: z.array(fileSchema).max(MAX_FILES).optional(),
   typed: z.string().max(20_000).optional(),
 });

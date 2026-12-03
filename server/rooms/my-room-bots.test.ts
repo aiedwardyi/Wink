@@ -264,19 +264,36 @@ describe("this PC's bot in a joined room", () => {
     expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([both.text]);
   });
 
-  it.each(["host", "owner"])("starts both of this PC's bots when the %s tags both in one line", async (sender) => {
+  it.each(["host", "owner"])("starts both tagged bots once when the %s asks and one hands off to the other", async (sender) => {
     const writer = { id: "tb-CCCCCCCCCCCCCCCC", name: "Writer", color: "teal", owner: ME.id };
     setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Host", me: ME, people: [ME], bots: [], teamBots: [PETE, writer] });
     saveMyRoomBot(ROOM, writer.id, "local-writer");
     deps.bot = (id) => ({ id, name: id });
     deps.createTask.mockImplementation((id: string) => ({ threadId: `task-${id}` }));
+    const peteMessages: Message[] = [];
+    const writerMessages: Message[] = [];
+    deps.messagesFor = (id) => id === "task-local-pete" ? peteMessages : writerMessages;
+    deps.startTurn.mockResolvedValue(undefined);
     const turns = new MyRoomBotTurns(deps);
     const host = sender === "host";
     const asked = line(host ? { kind: "host", id: "host", name: "Host" } : peter, "@Pete-Coder @Writer both of you", { at: Date.now() });
     const send = () => host ? turns.heard(ROOM, asked) : turns.sent(ROOM, asked);
+    deps.client.botSend.mockImplementation(async (_room, id, text, replyToId) => ({
+      ok: true,
+      value: line({ kind: "bot", id, name: id === writer.id ? writer.name : PETE.name, owner: ME.id }, text, { at: Date.now(), replyToId }),
+    }));
     send();
     send();
     await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[0])).toEqual(["local-pete", "local-writer"]);
+    writerMessages.push({ id: "handoff", at: 1, role: "bot", kind: "text", text: "@Pete-Coder check this" });
+    await turns.settled("task-local-writer", true);
+    turns.heard(ROOM, (await deps.client.botSend.mock.results[0]!.value).value);
+    await settle();
+    peteMessages.push({ id: "answer", at: 2, role: "bot", kind: "text", text: "Checked." });
+    await turns.settled("task-local-pete", true);
+    await settle();
+    expect(deps.client.botSend.mock.calls.map((call) => call[1])).toEqual([writer.id, PETE.id]);
     expect(deps.startTurn.mock.calls.map((call) => call[0])).toEqual(["local-pete", "local-writer"]);
   });
 
@@ -460,6 +477,22 @@ describe("a room bot's @ to this PC's bot", () => {
     turns.heard(ROOM, line(mini, "Chart for @Pete-Coder", { ...now(), files: [{ ...FILE, name: "chart.png", type: "image/png" }] }));
     await settle();
     expect(deps.startTurn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a late handoff on its original request and wakes again for a new request", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    const asked = line(peter, "@Pete-Coder check the board", now());
+    turns.sent(ROOM, asked);
+    await settle();
+    const answer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "Checked.", { ...now(), replyToId: asked.id });
+    deps.client.botSend.mockResolvedValueOnce({ ok: true, value: answer });
+    thread.push({ id: "answer", at: answer.at, role: "bot", kind: "text", text: answer.text });
+    await turns.settled("task-1", true);
+    const next = line(peter, "@Pete-Coder check the new cards", { ...now(), replyToId: answer.id });
+    turns.heard(ROOM, line(edbot, "@Pete-Coder check it too", { ...now(), turnRootId: asked.id }));
+    turns.sent(ROOM, next);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([asked.text, next.text]);
   });
 
   it("wakes it for this PC's other bot", async () => {

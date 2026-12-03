@@ -46,7 +46,7 @@ export interface RoomAskDeps {
   hostName(): string;
   instance(botId: string, threadId: string): ProviderInstance | null;
   /** Queue a work ask on the room's turn queue, carrying its askId. */
-  dispatch(ask: RoomAsk, spoken?: Set<string>): void;
+  dispatch(ask: RoomAsk): void;
   /** The per-bot stop: epoch bump, interrupt, close approvals, `ended`, then release. */
   stopTurn(ask: RoomAsk, ended: () => Promise<unknown>): Promise<void>;
   endSession(ask: RoomAsk): Promise<void>;
@@ -423,10 +423,10 @@ export function failInterruptedAsks(): number {
 }
 
 /** A queued ask starts: work on the room's queue, words through its hook. */
-export function runAsk(ask: RoomAsk, spoken?: Set<string>): void {
+export function runAsk(ask: RoomAsk): void {
   const { dispatch, instance } = need();
   if (peopleOnlyRoom(ask.roomId)) return void endAsk(ask.id, "failed");
-  if (ask.grant === "work") return dispatch(ask, spoken);
+  if (ask.grant === "work") return dispatch(ask);
   if (roomAskHooks.words) return roomAskHooks.words(ask, instance(ask.botId, ask.threadId));
   void endAsk(ask.id, "failed");
 }

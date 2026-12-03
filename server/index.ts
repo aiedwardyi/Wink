@@ -65,7 +65,7 @@ import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, la
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed, sharedTurn } from "./rooms/guards.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, handOffRefused, hostedTurnRefused, moveAsk, readOnlyAskTurn, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
-import { askNote, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
+import { askNote, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
 import { roomTurnMessages } from "./rooms/turn-images.ts";
 import { dropOwnJoins, ownRoomGroup } from "./rooms/own-room.ts";
 import { peopleOnlyRoom } from "./rooms/people-only.ts";
@@ -3353,6 +3353,7 @@ const memoryHealthCheck = createMemoryHealthCheck({ health: memoryHealth, droppe
 void startupTiming.track("memoryHealth", () => memoryHealthCheck.refreshAll(store.bots.map((bot) => bot.id)));
 // Room thread → the instruction id its running turn was dispatched against.
 const roomTurnInstruction = new Map<string, string>();
+const roomTurnRoots = new Map<string, string>();
 const interruptedTurnIds = new Set<string>();
 
 function turnOwnsTaskPacket(threadId: string, packet: { instructionId?: string } | null | undefined): boolean {
@@ -4645,6 +4646,7 @@ bus.subscribe((event: RuntimeEvent) => {
       const lastReported = turnUsage.get(event.threadId);
       turnUsage.delete(event.threadId);
       roomTurnInstruction.delete(event.threadId);
+      roomTurnRoots.delete(event.threadId);
       // group turns run on the room's thread - the speaking bot's task
       // tally is not the right home for a shared room's spend, so only
       // 1:1 task turns are tallied for now.
@@ -7108,7 +7110,7 @@ function resolveAndSendRoutine(
 // explicitly @mentions members. Responders run SEQUENTIALLY (one speaker at
 // a time — the transcript and streaming bubble stay coherent), each on a
 // fresh session with bounded room context. A member's reply may @mention
-// teammates, who answer in turn; each tagger-to-tagged pair runs once per user message.
+// teammates, who answer in turn. Shared rooms count answers against the original entry.
 const groupQueues = new Map<string, Promise<void>>();
 // shares the spoken set; a bot id never holds this separator
 const chainEdge = (from: string, to: string) => `${from}>${to}`;
@@ -7128,8 +7130,10 @@ function queueBusyRoomMember(
   askId?: string,
   hands: Hands | false = false,
   chainAsk?: string,
+  turnRootId?: string,
 ): true {
-  spoken.add(bot.id);
+  const group = store.group(groupId);
+  if (!group?.hosted) spoken.add(bot.id);
   queueRoomParticipation(bot.id, threadId, {
     groupId,
     hop,
@@ -7141,8 +7145,8 @@ function queueBusyRoomMember(
     askId,
     hands,
     chainAsk,
+    turnRootId,
   });
-  const group = store.group(groupId);
   if (group?.hosted) broadcast({ kind: "group", group: publicGroupState(group) });
   return true;
 }
@@ -7254,16 +7258,10 @@ configureRoomAsks({
   store,
   hostName: () => cfg.profile?.name?.trim() || "The host",
   instance: (botId, threadId) => { const bot = store.bot(botId); return bot ? botAccounts.instance(bot, threadId) : null; },
-  dispatch: (ask, spoken) => void enqueueDrainedRoomTurn(ask.botId, ask.threadId, {
+  dispatch: (ask) => void enqueueDrainedRoomTurn(ask.botId, ask.threadId, {
     groupId: store.groupByThread(ask.threadId)?.id ?? "",
     hop: 0,
     askId: ask.id,
-    spoken,
-    ready: spoken && (async () => {
-      if (!spoken.has(ask.botId)) return true;
-      moveAsk(ask.id, "queued", "done");
-      return false;
-    }),
     onDispatchError: () => void endAsk(ask.id, "failed"),
   }),
   stopTurn: (ask, ended) => groupRoutes.stopMember(ask.threadId, ask.botId, ended),
@@ -7355,11 +7353,18 @@ async function runGroupMemberTurn(
     ? group.threadId === threadId
     : Boolean(group && store.groupTaskByThread(group.id, threadId));
   if (!group || !bot || !ownsThread || hostedTurnRefused(group, threadId, botId, authority)) return false;
+  const askId = authority ?? chainAsk;
+  const entryId = cardContinuation ? undefined : askId ? askById(askId)?.entryId : instructionId ? store.row(threadId, instructionId)?.roomEntryId : undefined;
+  const turnRootId = group.hosted && entryId ? hostedTurnRoot(group.hosted.roomId, entryId) : undefined;
+  if (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId)) {
+    if (authority) moveAsk(authority, "queued", "done");
+    return true;
+  }
   // the lane runs beside the 1:1 in its folder, so only an engine that can deny edits and shell gets one
   const lane = !hands && botHasActiveTurn(botId, threadId) && !threadHasLiveTurn(threadId) &&
     botAccounts.instance(bot, threadId)?.adapter.capabilities.laneTurns === true && roomLanes.claim(botId, threadId);
   if (!lane && (botHasActiveTurn(botId, threadId) || !tryClaimTurnStart(botId, threadId))) {
-    return queueBusyRoomMember(groupId, threadId, bot, hop, spoken, cardContinuation, onDispatchError, instructionId, rootId, authority, hands, chainAsk);
+    return queueBusyRoomMember(groupId, threadId, bot, hop, spoken, cardContinuation, onDispatchError, instructionId, rootId, authority, hands, chainAsk, turnRootId);
   }
   let claimHeld = true;
   const releaseTurnStart = () => {
@@ -7386,6 +7391,7 @@ async function runGroupMemberTurn(
       lane,
       hands,
       chainAsk,
+      turnRootId,
     );
   } finally {
     releaseTurnStart();
@@ -7422,6 +7428,7 @@ async function runClaimedGroupMemberTurn(
   hands: Hands | false = false,
   // the ask that started the chain this hop is part of
   chainAsk?: string,
+  turnRootId?: string,
 ): Promise<boolean> {
   const turnKey = lane ? laneKey(botId) : botId;
   const epoch = currentTurnEpoch(turnKey);
@@ -7432,18 +7439,20 @@ async function runClaimedGroupMemberTurn(
     ? group.threadId === threadId
     : Boolean(group && store.groupTaskByThread(group.id, threadId));
   if (!group || !bot || !ownsThread || hostedTurnRefused(group, threadId, botId, authority)) return false;
-  spoken.add(botId);
+  if (!group.hosted) spoken.add(botId);
   // a person typed the message this hop answers, as keepGoing reads it: no chained hop, routine, resume or connector line
   const typed = hop === 0 && !cardContinuation;
   const userName = cfg.profile?.name?.trim() || "User";
   if (bot.busy && !lane) {
-    return queueBusyRoomMember(groupId, threadId, bot, hop, spoken, cardContinuation, onDispatchError, instructionId, rootId, authority, hands, chainAsk);
+    return queueBusyRoomMember(groupId, threadId, bot, hop, spoken, cardContinuation, onDispatchError, instructionId, rootId, authority, hands, chainAsk, turnRootId);
   }
   // Capture before any await. startGroupTurn persists the next instruction
   // on arrival, so a re-read after setup binds this turn to a later message.
   const dispatchedInstructionId = instructionId ?? taskPacketForWrite(threadId)?.instructionId;
   if (dispatchedInstructionId) roomTurnInstruction.set(threadId, dispatchedInstructionId);
   else roomTurnInstruction.delete(threadId);
+  if (turnRootId) roomTurnRoots.set(threadId, turnRootId);
+  else roomTurnRoots.delete(threadId);
   // sendTurn emits turn.completed, which drops the binding. Every other
   // exit from this function must drop it too, or a failed setup leaks it.
   let keepRoomTurnInstruction = false;
@@ -7626,7 +7635,7 @@ async function runClaimedGroupMemberTurn(
   // the room's own dispatch site: startClaimedTurn's gate never sees it
   // automatic routing can resolve to an engine that cannot run read-only
   if (lane ? threadHasLiveTurn(threadId) || instance.adapter.capabilities.laneTurns !== true : readyBot.busy || botHasLiveTurn(bot.id, threadId)) {
-    return queueBusyRoomMember(groupId, threadId, bot, hop, spoken, cardContinuation, onDispatchError, dispatchedInstructionId, rootId, authority, hands, chainAsk);
+    return queueBusyRoomMember(groupId, threadId, bot, hop, spoken, cardContinuation, onDispatchError, dispatchedInstructionId, rootId, authority, hands, chainAsk, turnRootId);
   }
   const messagesAtStart = store.messagesFor(threadId).length;
   if (!lane) {
@@ -7833,7 +7842,7 @@ async function runClaimedGroupMemberTurn(
   // Do not clear busy or start the next member on that same thread early.
   if (outcome === "stalled" && authority) void endAsk(authority, "failed");
   if (outcome === "stalled" || outcome === "timed_out") return false;
-  if (outcome === "settled" && group.hosted) publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority);
+  const published = outcome === "settled" && group.hosted && publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId);
   if (outcome === "settled" && !group.dm) writeRoomEcho(store, store.bot(bot.id) ?? bot, group, threadId, messagesAtStart, userName, dispatchedInstructionId);
   if (outcome === "settled" && handedOff && !isCancelled?.()) {
     queueBusyRoomMember(groupId, threadId, bot, 0, new Set(), laneHandoffNote(group.name, handedOff.asker, handedOff.ask), undefined, dispatchedInstructionId, rootId, undefined, authority ?? true, asked);
@@ -7859,7 +7868,7 @@ async function runClaimedGroupMemberTurn(
 
   // chained mentions: a repeat pair is two bots tagging back and forth, so it ends the chain.
   // A read-only turn hands work to no bot: the next one would run without the asker's limits.
-  if (works && !isCancelled?.() && replyText.trim()) {
+  if (works && !isCancelled?.() && replyText.trim() && (!group.hosted || published)) {
     const members = group.memberIds
       .map((id) => store.bot(id))
       .filter((b): b is NonNullable<typeof b> => Boolean(b) && b!.id !== bot.id);
@@ -7874,7 +7883,10 @@ async function runClaimedGroupMemberTurn(
   }
   return true;
   } finally {
-    if (!keepRoomTurnInstruction) roomTurnInstruction.delete(threadId);
+    if (!keepRoomTurnInstruction) {
+      roomTurnInstruction.delete(threadId);
+      roomTurnRoots.delete(threadId);
+    }
   }
 }
 
@@ -8594,7 +8606,7 @@ const internalRoutes = createInternalRoutes({
   maybeResumeConnectors,
   captureRoomPicture: (bot, threadId) => {
     const interrupted = turnInterruptedAt.get(threadId);
-    return captureHostBotPicture(store, bot, threadId, () => turnInterruptedAt.get(threadId) !== interrupted) ?? myRoomBotTurns.capturePicture(threadId);
+    return captureHostBotPicture(store, bot, threadId, () => turnInterruptedAt.get(threadId) !== interrupted, roomTurnRoots.get(threadId)) ?? myRoomBotTurns.capturePicture(threadId);
   },
 });
 const verifyAutoOn = () => LIVE_VERIFY_V0 && process.platform === "win32" && Boolean(terminalBridgeAccess) && cfg.features?.liveVerifyAuto !== false;
