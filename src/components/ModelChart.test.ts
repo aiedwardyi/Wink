@@ -71,6 +71,7 @@ const stat = (name: string) => document.querySelector(`[data-chart-stat="${name}
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  localStorage.setItem("omb-model-picker-view", "dial");
   media();
 });
 
