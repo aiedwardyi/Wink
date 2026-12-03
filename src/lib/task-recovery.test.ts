@@ -67,6 +67,12 @@ describe("task recovery banner eligibility", () => {
     expect(isTaskRecoveryVisible(cut, false)).toBe(true);
   });
 
+  it("shows Resume for a request cut off after an earlier failed turn", () => {
+    const failed = recordTaskCompletion(asked, { ok: false, reply: "", now: 350 });
+    const next = recordTaskInstruction(failed, { text: "Try the dates again.", messageId: "message-3", now: 360 });
+    expect(isTaskRecoveryVisible(closed(next, true), false)).toBe(true);
+  });
+
   it("keeps settled, failed, busy and dismissed restart records quiet", () => {
     const cut = closed(asked, true);
     expect(isTaskRecoveryVisible(cut, true)).toBe(false);
