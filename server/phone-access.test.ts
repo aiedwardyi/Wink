@@ -1933,8 +1933,7 @@ describe("Wink app window sign-in through the browser", () => {
 });
 
 /** The real Wink half from electron/device-window.cjs, talking to `w`'s PC over the relay; `browse` plays the browser. */
-function realApp(w: World, browse: (link: URL) => Promise<void>, init: { lose?: number } = {}) {
-  let lose = init.lose ?? 0;
+function realApp(w: World, browse: (link: URL) => Promise<void>, loss?: "response" | "body") {
   const { relayHandOff } = createRequire(import.meta.url)("../electron/device-window.cjs");
   const sent: string[] = [];
   const cookies: string[] = [];
@@ -1942,7 +1941,13 @@ function realApp(w: World, browse: (link: URL) => Promise<void>, init: { lose?: 
     request: async (url: URL, init: { method: string; headers?: Record<string, string>; body?: string }) => {
       if (init.body) sent.push(init.body);
       const reply = await viaRelay(w.r, url.pathname, { method: init.method, headers: init.headers, body: init.body });
-      if (reply.status === 200 && lose-- > 0) throw new TypeError("reply lost");
+      if (reply.status === 200 && loss) {
+        const lost = loss;
+        loss = undefined;
+        if (lost === "response") throw new TypeError("reply lost");
+        const body = new ReadableStream({ start: (stream) => stream.error(new TypeError("connection closed")) });
+        return new Response(body, { status: reply.status });
+      }
       return new Response([204, 304].includes(reply.status) || !reply.body ? null : reply.body, { status: reply.status });
     },
     openExternal: async (href: string) => {
@@ -1990,16 +1995,20 @@ describe("the Wink app's own hand-off against this PC", () => {
     expect(await phoneCount(w)).toBe(1);
   });
 
-  it("recovers a claim whose reply was lost: signed in, one phone", async () => {
+  it.each(["response", "body"] as const)("recovers a claim whose %s was lost: signed in, one phone", async (loss) => {
     const w = await world({ google: {} });
     const app = realApp(w, async (link) => {
       const { code } = await appSignIn(w, { app: { key: link.searchParams.get("app")!, port: Number(link.searchParams.get("port")) } as AppKeys });
       await fetch(`http://127.0.0.1:${link.searchParams.get("port")}/?code=${code}`);
-    }, { lose: 1 });
-    expect(await app.result).toBe("signed-in");
-    expect(app.sent.filter((value) => value.startsWith("{"))).toHaveLength(2);
+    }, loss);
+    const result = await app.result;
+    expect({
+      result,
+      claims: app.sent.filter((value) => value.startsWith("{")).length,
+      cookies: app.cookies.length,
+      phones: await phoneCount(w),
+    }).toEqual({ result: "signed-in", claims: 2, cookies: 1, phones: 1 });
     expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: `__Host-wink_phone=${app.cookies[0]}` } })).status).toBe(200);
-    expect(await phoneCount(w)).toBe(1);
   });
 
   it("a link someone else made, opened while this Wink waits, signs in nobody", async () => {

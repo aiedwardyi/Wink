@@ -179,6 +179,7 @@ async function relayHandOff(origin, { request = fetch, openExternal, setCookie, 
     // Each claim signs a fresh nonce; the PC answers a repeat with the phone the first one got.
     const until = now() + CLAIM_WAIT_MS;
     let response;
+    let token;
     while (!response) {
       const nonce = randomBytes(16).toString("base64url");
       const proof = sign(null, Buffer.from(appClaimMessage(new URL(origin).host, code, nonce), "utf8"), privateKey).toString("base64url");
@@ -190,17 +191,17 @@ async function relayHandOff(origin, { request = fetch, openExternal, setCookie, 
           redirect: "error",
           signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
         });
-      } catch {}
+        if (response.status === 200) token = (await response.json())?.token;
+      } catch {
+        response = undefined;
+      }
       if (signal?.aborted) return "closed";
       if (response && response.status !== 429 && response.status < 500) break;
       response = undefined;
       if (now() >= until) return "timeout";
       await Promise.race([wait(CLAIM_RETRY_MS), closing]);
     }
-    const token = response.status === 200 ? (await response.json().catch(() => null))?.token : null;
     if (typeof token !== "string" || !PHONE_TOKEN_RE.test(token)) return "refused";
-    // A window closed while the reply was on its way keeps no session.
-    if (signal?.aborted) return "closed";
     await setCookie({ url: `${origin}/`, name: PHONE_COOKIE, value: token, path: "/", secure: true, httpOnly: true, sameSite: "lax", expirationDate: Math.floor(now() / 1000) + PHONE_COOKIE_MAX_AGE_S });
     return "signed-in";
   } finally {

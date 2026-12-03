@@ -470,7 +470,7 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     } }) },
     readyRelayDeviceUrl: (host, base) => readyRelayDeviceUrl(host, base, request),
     relayHandOffReady: (origin) => relayHandOffReady(origin, request ?? offline),
-    relayHandOff: (origin, options) => relayHandOff(origin, { ...options, request: request ?? offline, wait: () => new Promise(() => {}) }),
+    relayHandOff: (origin, options) => relayHandOff(origin, { ...options, request: request ?? offline, wait: (ms) => (ms > 60_000 ? new Promise(() => {}) : Promise.resolve()) }),
     PHONE_COOKIE, os: { hostname: () => "Laptop" }, URL, AbortController,
     relayDeviceUrl,
     deviceWindowUrl,
@@ -528,7 +528,6 @@ function handOffPc({ ready = 204, claimed = () => Response.json({ ok: true, phon
     const key = codes.get(code);
     const signed = key && verify(null, Buffer.from(`wink-app-claim/1\0${url.host}\0${code}\0${nonce}`), createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: key }, format: "jwk" }), Buffer.from(proof, "base64url"));
     if (!signed) return Response.json({ error: "no-sign-in" }, { status: 404 });
-    codes.delete(code);
     return claimed();
   };
   return { request, browse, calls, loopback };
@@ -585,6 +584,24 @@ test("a relay-only PC opens in the Wink window, signed in once through the brows
   }]]);
   assert.equal(device.pages.at(-1), `https://${RELAY_PC}/`);
   assert.ok(device.shown() >= 1);
+});
+
+test("a lost claim body signs the Wink window in without falling back to the browser", async () => {
+  const pc = handOffPc();
+  let claims = 0;
+  const device = openDevice({ browse: pc.browse, request: async (url, init) => {
+    const response = await pc.request(url, init);
+    if (init.method !== "POST" || ++claims !== 1) return response;
+    const body = new ReadableStream({ start: (stream) => stream.error(new TypeError("connection closed")) });
+    return new Response(body, { status: response.status });
+  } });
+  assert.equal(await device.open(RELAY_PC, "Home"), true);
+  await settle(() => device.closed() || device.pages.at(-1) === `https://${RELAY_PC}/`);
+  assert.equal(device.external.length, 1);
+  assert.equal(device.closed(), false);
+  assert.equal(device.pages.at(-1), `https://${RELAY_PC}/`);
+  assert.equal(device.saved.length, 1);
+  assert.equal(claims, 2);
 });
 
 test("Tailscale off: a PC with a tailnet and a relay host opens over the relay, not Settings", async () => {
