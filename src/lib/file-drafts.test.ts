@@ -296,6 +296,19 @@ it.each([["gone", 404], ["locked", 403], ["no longer text", 415], ["the server's
   expect(disk).toBe("mine\n");
 });
 
+it("takes back the newer version it offered once the file is gone, and keeps the typed text", async () => {
+  const drafts = await app();
+  const { state } = await open(drafts);
+  await act(async () => drafts.editFile(src, "my draft\n"));
+  disk = "intermediate\n";
+  await act(() => drafts.readDisk(src));
+  expect(state()).toMatchObject({ dirty: true, changed: true });
+  disk = null;
+  await act(() => drafts.readDisk(src));
+  expect(state()).toMatchObject({ kind: "text", dirty: true, changed: false });
+  expect(drafts.fileText(src)).toBe("my draft\n");
+});
+
 it("stays failed while it looks again for a file that is gone", async () => {
   disk = null;
   const drafts = await app();

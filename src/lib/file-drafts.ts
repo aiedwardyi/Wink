@@ -188,7 +188,11 @@ async function read(s: Slot) {
   try {
     const res = await fetch(s.src, at && { headers: { "if-none-match": `"${at.revision}"` } });
     if (res.status === 304) settle(s, false);
-    else if (!res.ok) throw new Error(String(res.status));
+    else if (!res.ok) {
+      // a file that is gone has no newer version for the draft to give way to
+      if (res.status === 404) s.theirs = undefined;
+      throw new Error(String(res.status));
+    }
     else {
       s.path = decodeURIComponent(res.headers.get("x-file-path") ?? "") || null;
       const revision = res.headers.get("etag")?.replaceAll('"', "");
