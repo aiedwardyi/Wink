@@ -1,8 +1,7 @@
 # Worker harness playbook
 
-You can run coding workers (Claude Code or Codex) in terminal panes with
-terminal_spawn, terminal_read, terminal_send and terminal_close.
-terminal_playbook returns the exact spawn commands. This is the workflow around them.
+Use terminal_spawn, terminal_read and terminal_send for workers. Get spawn commands from terminal_playbook.
+Once the result is verified and no work remains in your pane, call terminal_close to free RAM.
 
 Hand big jobs to workers: many steps or files, or over about 10 minutes of
 work. Decide before your first edit: you plan, write the card and check the
@@ -274,7 +273,6 @@ its progress file and "continue from the uncommitted changes already here".
 
 ## Panes
 
-- Close a worker's pane with terminal_close once its result is verified.
 - Squash-landed, unpushed worktrees: use the manual rules above.
 - Keep at most a few live panes; terminal_spawn lists the hard caps.
 - Short on home memory or panes: terminal_spawn `host` runs a one-line claude launch on a PC from ~/.orbit/remote-hosts.json; cwd is a folder there.
