@@ -24,6 +24,11 @@ describe("main window asks before closing while work is running", () => {
     expect(busy.indexOf("botBusy = value === true")).toBeLessThan(busy.indexOf('process.platform !== "win32"'));
   });
 
+  it("forgets the unsaved flag when the window loads a new page", () => {
+    const reset = main.slice(main.indexOf('win.webContents.on("did-navigate"'));
+    expect(reset.slice(0, reset.indexOf("});"))).toContain("unsaved = false");
+  });
+
   it("restores and focuses the main window before the dialog", () => {
     const reveal = main.slice(main.indexOf("const closeGuard"), main.indexOf("async confirm("));
     expect(reveal).toContain("reveal() {");

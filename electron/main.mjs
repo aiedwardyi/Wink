@@ -1548,6 +1548,10 @@ function createWindow() {
   win.once("closed", () => {
     if (mainWindow === win) mainWindow = null;
   });
+  // a reloaded page has no drafts of its own yet, and the old page's flag is never taken back
+  win.webContents.on("did-navigate", () => {
+    if (mainWindow === win) unsaved = false;
+  });
   win.on("close", (event) => {
     void closeGuard.handleClose(event, () => {
       if (!win.isDestroyed()) win.close();
