@@ -46,6 +46,8 @@ interface Slot {
   failed: boolean;
   /** storage refused the draft: this window holds the only copy */
   unstored: boolean;
+  /** the draft is in storage, or there is none */
+  stored: boolean;
   /** drafts sent to storage, so only the last one's answer counts */
   writes: number;
   path: string | null;
@@ -118,7 +120,7 @@ function slot(src: string): Slot {
   let found = slots.get(src);
   if (!found) {
     const state: FileState = { kind: "reading", dirty: false, changed: false, mine: false, path: null, error: null };
-    found = { src, draft: null, other: false, failed: false, unstored: false, writes: 0, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
+    found = { src, draft: null, other: false, failed: false, unstored: false, stored: true, writes: 0, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
     found.turn = load(found);
     slots.set(src, found);
   }
@@ -143,17 +145,24 @@ function setDraft(s: Slot, text: string | null) {
   if (text === null) s.error = null;
   const write = ++s.writes;
   const kept = { text, base: s.base?.revision ?? s.from };
+  s.stored = text === null;
+  guard();
   // an update reload waits for the draft to reach storage
   void holdReload(inStore("readwrite", store => text === null ? store.delete(s.src) : store.put(kept, s.src))).then(() => true, () => false).then(stored => {
     if (write !== s.writes) return;
-    s.unstored = text !== null && !stored;
+    s.stored = text === null || stored;
+    s.unstored = !s.stored;
     publish(s);
-    // the desktop app asks before it closes on text only this window holds
-    const unstored = [...slots.values()].some(slot => slot.unstored);
-    if (unstored === held) return;
-    held = unstored;
-    window.ogb?.setUnsaved?.(held);
+    guard();
   });
+}
+
+/** The desktop app asks before it closes on text only this window holds, refused by storage or not in it yet. */
+function guard() {
+  const open = [...slots.values()].some(slot => !slot.stored);
+  if (open === held) return;
+  held = open;
+  window.ogb?.setUnsaved?.(held);
 }
 
 /** Once it is known whether a save landed: text typed back to the version under one that did not is no draft. */

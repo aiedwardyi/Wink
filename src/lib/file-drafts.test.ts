@@ -399,6 +399,18 @@ it("says a draft storage cannot keep is unsaved and holds the app open until it 
   expect(setUnsaved.mock.calls).toEqual([[true], [false]]);
 });
 
+it("asks before the desktop app closes while typed text is still on its way to storage", async () => {
+  const setUnsaved = vi.fn();
+  Object.assign(window, { ogb: { setUnsaved } });
+  const drafts = await app();
+  await open(drafts);
+  store.pending = [];
+  await act(async () => drafts.editFile(src, "last keystrokes\n"));
+  expect([setUnsaved.mock.calls, stored()]).toEqual([[[true]], null]);
+  await act(async () => store.finish());
+  expect([setUnsaved.mock.calls, stored()?.text]).toEqual([[[true], [false]], "last keystrokes\n"]);
+});
+
 it("brings back after a reload more long drafts than localStorage holds", async () => {
   // Chromium's localStorage refuses past about five million characters
   const put = localStorage.setItem.bind(localStorage);
