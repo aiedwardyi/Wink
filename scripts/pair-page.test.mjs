@@ -335,28 +335,42 @@ describe("pair page", () => {
 });
 
 describe("pair page for the Wink app", () => {
-  const MARK = "A".repeat(42) + "w";
+  const KEY = "A".repeat(42) + "w";
+  const CODE = "C".repeat(42) + "w";
 
-  it("carries the app's mark to the Google start, and drops a malformed one", async () => {
+  it("carries the app's key and port to the Google start, and drops a malformed or partial one", async () => {
     const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
     const heads = [];
     const answer = async (url, init = {}) => (init.method === "HEAD" ? (heads.push(url), new Response(null, { status: 204 })) : new Promise(() => {}));
-    open(`/pair?g=1&app=${MARK}`, answer);
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(`/api/phone/google/start?app=${MARK}`));
-    expect(heads).toEqual([`/api/phone/google/start?app=${MARK}`]);
-    assign.mockClear();
-    open("/pair?g=1&app=x%26y", answer);
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith("/api/phone/google/start"));
+    open(`/pair?g=1&app=${KEY}&port=51234`, answer);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(`/api/phone/google/start?app=${KEY}&port=51234`));
+    expect(heads).toEqual([`/api/phone/google/start?app=${KEY}&port=51234`]);
+    for (const query of ["app=x%26y&port=51234", `app=${KEY}`, `app=${KEY}&port=0`, `app=${KEY}&port=1%26x`]) {
+      assign.mockClear();
+      open(`/pair?g=1&${query}`, answer);
+      await vi.waitFor(() => expect(assign, query).toHaveBeenCalledExactlyOnceWith("/api/phone/google/start"));
+    }
   });
 
-  it("stays put once the app takes the sign-in, instead of loading the PC in this tab", async () => {
+  it("takes the code to the app's loopback and stays put, instead of loading the PC in this tab", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
     const replace = vi.spyOn(location, "replace").mockImplementation(() => {});
-    const page = open("/pair#g=id.token.sig&n=Home", googlePc({ signIn: () => new Response('{"ok":true,"app":true}', { status: 200 }) }));
+    const page = open("/pair#g=id.token.sig&n=Home", googlePc({ signIn: () => Response.json({ ok: true, app: { port: 51234, code: CODE } }) }));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(`http://127.0.0.1:51234/?code=${CODE}`));
     const title = document.getElementById("title");
-    await vi.waitFor(() => expect(title.querySelector(".spinner")).toBeNull());
+    expect(title.querySelector(".spinner")).toBeNull();
     expect(title.textContent).toBe("Opening Home…");
     expect(replace).not.toHaveBeenCalled();
     expect(page.status.textContent).toBe("");
     expect(page.form.hidden).toBe(true);
+  });
+
+  it("goes nowhere but its own error for a malformed app answer", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    for (const app of [{ port: "51234", code: CODE }, { port: 51234, code: "x/y" }, { port: 0, code: CODE }, { port: 51234 }, true]) {
+      const page = open("/pair#g=id.token.sig&n=Home", googlePc({ signIn: () => Response.json({ ok: true, app }) }));
+      await vi.waitFor(() => expect(page.status.className).toBe("status error"));
+      expect(assign).not.toHaveBeenCalled();
+    }
   });
 });

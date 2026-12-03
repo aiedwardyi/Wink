@@ -437,9 +437,9 @@
 
         const query = new URLSearchParams(location.search);
         const goGoogle = query.get("g") === "1";
-        // The hash of a secret the Wink app keeps: this sign-in opens in its window, not here.
-        const app = /^[A-Za-z0-9_-]{43}$/.test(query.get("app") || "") ? query.get("app") : "";
-        const googleStartPath = `/api/phone/google/start${app ? `?app=${app}` : ""}`;
+        // The Wink app's public key and loopback port: this sign-in opens in its window, not here.
+        const app = /^[A-Za-z0-9_-]{43}$/.test(query.get("app") || "") && /^[1-9]\d{0,4}$/.test(query.get("port") || "") ? `?app=${query.get("app")}&port=${query.get("port")}` : "";
+        const googleStartPath = `/api/phone/google/start${app}`;
         const fragment = new URLSearchParams(location.hash.slice(1));
         const qrToken = fragment.get("k");
         const googleToken = fragment.get("g");
@@ -495,7 +495,7 @@
                 body,
               });
               const answer = await res.json().catch(() => ({}));
-              if (res.ok) return answer.app === true ? "app" : null;
+              if (res.ok) return answer.app ? { app: answer.app } : null;
               return typeof answer.error === "string" ? answer.error : "failed";
             } catch {
               if (attempt >= 2) return "network";
@@ -543,9 +543,15 @@
         }
 
         async function runGoogle(credential) {
-          const error = await pair("/api/phone/google", JSON.stringify({ credential, name: phoneName() }));
-          // The Wink app that opened this tab takes the sign-in and opens the PC itself.
-          if (error === "app") return void ($("title").textContent = t("opening").replace("{name}", () => pcName));
+          const result = await pair("/api/phone/google", JSON.stringify({ credential, name: phoneName() }));
+          // The Wink app that opened this tab takes the code on its own loopback and opens the PC itself.
+          // Its empty answer leaves this page as it is.
+          const { port, code } = result?.app ?? {};
+          if (Number.isInteger(port) && port > 0 && port < 65536 && /^[A-Za-z0-9_-]{43}$/.test(code)) {
+            $("title").textContent = t("opening").replace("{name}", () => pcName);
+            return location.assign(`http://127.0.0.1:${port}/?code=${code}`);
+          }
+          const error = result?.app ? "failed" : result;
           if (!error) return finish();
           say(t(["wrong-account", "rate-limited", "network"].includes(error) ? error : "google-failed"), "error");
           if (glasses) showGlass();

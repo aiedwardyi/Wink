@@ -3,9 +3,12 @@
 // to a one-time cookie on this browser and to this PC's relay label. The
 // sign-in page computes that nonce for the label it forwards to, so a token
 // only ever works at that origin. No Allow tap: the nonce is the guard.
-// The Wink app's PC window rides the same sign-in: it opens the browser with
-// the hash of a secret it keeps, and claims the sign-in once with that secret.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+// The Wink app's PC window rides the same sign-in, the loopback way native
+// apps sign in: it opens the browser with a public key it holds the private
+// half of and a port on its own loopback. The browser brings a one-time code
+// back to that port, so only the Wink on the PC that finished the sign-in
+// gets it, and the code claims only with the key's signature.
+import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
 
 import { GoogleIdTokenError, verifyGoogleIdToken, type GoogleIdTokenErrorCode, type GoogleKeySource } from "../shared/google-id-token.ts";
 import { singleCookie } from "./phone-auth.ts";
@@ -18,16 +21,31 @@ const GPAIR_CONTEXT = "wink-gpair/1\0";
 export const MAX_CHALLENGES = 64;
 /** How long the Wink app has to claim a finished browser sign-in. */
 export const HANDOFF_TTL_MS = 2 * 60_000;
-/** The hash of the app's secret, as `app` carries it: 32 bytes, base64url. */
-export const APP_MARK_RE = /^[A-Za-z0-9_-]{43}$/;
+/** The app's Ed25519 public key as `app` carries it, and the one-time code: 32 bytes, base64url. */
+export const APP_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+/** A claim's one-time nonce, 16 bytes, and its Ed25519 signature, 64 bytes, base64url. */
+export const APP_NONCE_RE = /^[A-Za-z0-9_-]{22}$/;
+export const APP_PROOF_RE = /^[A-Za-z0-9_-]{86}$/;
 
 export type GoogleSignInError = "unavailable" | "no-challenge" | "wrong-account" | GoogleIdTokenErrorCode;
 
 const digest = (text: string) => createHash("sha256").update(text, "utf8").digest("base64url");
 
-/** The mark the app sends through the browser for its secret `verifier`. */
-export function appMark(verifier: string): string {
-  return digest(verifier);
+/** What the app signs to claim `code` at `host`. Same text as electron/device-window.cjs. */
+export function appClaimMessage(host: string, code: string, nonce: string): string {
+  return `wink-app-claim/1\0${host}\0${code}\0${nonce}`;
+}
+
+/** The Wink app waiting on this sign-in: its public key and its loopback port. */
+export interface AppSignIn {
+  key: string;
+  port: number;
+}
+
+/** Where the browser takes the code: the app's loopback port. */
+export interface AppReturn {
+  port: number;
+  code: string;
 }
 
 /** `m` in the sign-in link: names this browser's challenge without revealing it. */
@@ -50,6 +68,14 @@ export function gpairCookie(cookieHeader: string | undefined): string | null {
   return singleCookie(cookieHeader, GPAIR_COOKIE);
 }
 
+function signedBy(key: string, message: string, proof: string): boolean {
+  try {
+    return verify(null, Buffer.from(message, "utf8"), createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: key }, format: "jwk" }), Buffer.from(proof, "base64url"));
+  } catch {
+    return false;
+  }
+}
+
 function sameText(a: string, b: string): boolean {
   const left = Buffer.from(a, "utf8");
   const right = Buffer.from(b, "utf8");
@@ -66,15 +92,15 @@ interface ReplayEntry {
   challengeHash: string;
   credentialHash: string;
   expiresAt: number;
-  /** Null once the phone was revoked or this PC's Google account changed; "app" when the Wink app claims it. */
-  admitted: GoogleAdmission | "app" | null;
+  /** Null once the phone was revoked or this PC's Google account changed; `app` when the Wink app claims it. */
+  admitted: GoogleAdmission | { app: AppReturn } | null;
 }
 
 interface HandOff {
   expiresAt: number;
   sub: string;
-  /** The relay peer the browser signed in from; the claim must come from the same one. */
-  peer: string;
+  /** The public key whose signature claims it. */
+  key: string;
 }
 
 export interface PhoneGoogleOptions {
@@ -94,9 +120,9 @@ export class PhoneGoogle {
   private readonly spent = new Map<string, number>();
   /** One admission per challenge, oldest first. Digests only, never the cookie or the credential. */
   private readonly replays = new Map<string, ReplayEntry>();
-  /** digest(challenge) to the app's mark, for a sign-in the Wink app will claim. */
-  private readonly apps = new Map<string, string>();
-  /** The app's mark to its finished sign-in, until claimed once or expired. */
+  /** digest(challenge) to the app waiting on it, for a sign-in the Wink app will claim. */
+  private readonly apps = new Map<string, AppSignIn>();
+  /** digest(code) to its finished sign-in, until claimed once or expired. */
   private readonly handOffs = new Map<string, HandOff>();
 
   constructor(options: PhoneGoogleOptions) {
@@ -109,13 +135,13 @@ export class PhoneGoogle {
   }
 
   /** A fresh challenge: the cookie to set and the sign-in page link for `label`. `app` hands the sign-in to the Wink app. */
-  start(label: string, signinUrl: string, app: string | null = null) {
+  start(label: string, signinUrl: string, app: AppSignIn | null = null) {
     const now = this.options.clock.now();
     for (const [key, expiresAt] of this.challenges) if (expiresAt <= now) this.forget(key);
     if (this.challenges.size >= MAX_CHALLENGES) this.forget(this.challenges.keys().next().value!);
     const challenge = randomBytes(32).toString("base64url");
     this.challenges.set(digest(challenge), now + GPAIR_TTL_MS);
-    if (app && APP_MARK_RE.test(app)) this.apps.set(digest(challenge), app);
+    if (app) this.apps.set(digest(challenge), app);
     const url = new URL(signinUrl);
     url.searchParams.set("pc", label);
     url.searchParams.set("m", challengeMark(challenge));
@@ -123,7 +149,7 @@ export class PhoneGoogle {
   }
 
   /** Checks a phone's ID token against this browser's challenge and consumes the challenge. */
-  async verify(challenge: string | null, credential: string, label: string): Promise<{ ok: true; app?: string } | { ok: false; error: GoogleSignInError }> {
+  async verify(challenge: string | null, credential: string, label: string): Promise<{ ok: true; app?: AppSignIn } | { ok: false; error: GoogleSignInError }> {
     const { webClientId, clock } = this.options;
     if (!webClientId || !this.options.owner()) return { ok: false, error: "unavailable" };
     const key = challenge ? digest(challenge) : null;
@@ -160,34 +186,35 @@ export class PhoneGoogle {
     return this.apps.has(key) && expiresAt !== undefined && expiresAt > this.options.clock.now();
   }
 
-  /** Keeps a verified sign-in for the app holding `mark`'s secret, from the browser at `peer`. */
-  handOff(mark: string, peer: string): boolean {
+  /** Keeps a verified sign-in for `app`'s key: the code the browser takes to the app's loopback, or null. */
+  handOff(app: AppSignIn): AppReturn | null {
     const owner = this.options.owner();
-    if (!owner || !APP_MARK_RE.test(mark)) return false;
+    if (!owner) return null;
     const now = this.options.clock.now();
     for (const [key, entry] of this.handOffs) if (entry.expiresAt <= now) this.handOffs.delete(key);
     if (this.handOffs.size >= MAX_CHALLENGES) this.handOffs.delete(this.handOffs.keys().next().value!);
-    this.handOffs.set(mark, { expiresAt: now + HANDOFF_TTL_MS, sub: owner.sub, peer });
-    return true;
+    const code = randomBytes(32).toString("base64url");
+    this.handOffs.set(digest(code), { expiresAt: now + HANDOFF_TTL_MS, sub: owner.sub, key: app.key });
+    return { port: app.port, code };
   }
 
-  /** Spends the sign-in kept for `verifier`: once, in time, from the same peer, for the same account. */
-  claim(verifier: string, peer: string): boolean {
-    const mark = appMark(verifier);
-    const entry = this.handOffs.get(mark);
+  /** Spends the sign-in kept for `code`: once, in time, for the same account, signed by its key for `host`. */
+  claim(code: string, nonce: string, proof: string, host: string): boolean {
+    const key = digest(code);
+    const entry = this.handOffs.get(key);
     if (!entry) return false;
     if (entry.expiresAt <= this.options.clock.now()) {
-      this.handOffs.delete(mark);
+      this.handOffs.delete(key);
       return false;
     }
-    if (!sameText(entry.peer, peer)) return false;
-    this.handOffs.delete(mark);
+    if (!signedBy(entry.key, appClaimMessage(host, code, nonce), proof)) return false;
+    this.handOffs.delete(key);
     const owner = this.options.owner();
     return Boolean(owner && sameText(owner.sub, entry.sub));
   }
 
   /** Keeps a finished admission until the challenge's own expiry. */
-  remember(challenge: string, credential: string, admitted: GoogleAdmission | "app"): void {
+  remember(challenge: string, credential: string, admitted: GoogleAdmission | { app: AppReturn }): void {
     const key = digest(challenge);
     const expiresAt = this.spent.get(key);
     if (expiresAt === undefined || expiresAt <= this.options.clock.now()) return;
@@ -199,7 +226,7 @@ export class PhoneGoogle {
   }
 
   /** The stored admission, no-challenge if it was dropped, or null if this is not a repeat. */
-  replay(challenge: string | null, credential: string): ({ ok: true; app?: undefined } & GoogleAdmission) | { ok: true; app: true } | { ok: false; error: "no-challenge" } | null {
+  replay(challenge: string | null, credential: string): ({ ok: true; app?: undefined } & GoogleAdmission) | { ok: true; app: AppReturn } | { ok: false; error: "no-challenge" } | null {
     if (!challenge) return null;
     const now = this.options.clock.now();
     const challengeHash = digest(challenge);
@@ -211,7 +238,7 @@ export class PhoneGoogle {
       }
       if (!sameText(entry.challengeHash, challengeHash)) continue;
       if (!entry.admitted || !sameText(entry.credentialHash, credentialHash)) return { ok: false, error: "no-challenge" };
-      if (entry.admitted === "app") return { ok: true, app: true };
+      if ("app" in entry.admitted) return { ok: true, app: entry.admitted.app };
       return { ok: true, phone: entry.admitted.phone, token: entry.admitted.token };
     }
     return null;
@@ -225,7 +252,7 @@ export class PhoneGoogle {
 
   /** Forgets the admission for one phone. */
   dropPhone(id: string): void {
-    for (const entry of this.replays.values()) if (entry.admitted !== "app" && entry.admitted?.phone.id === id) entry.admitted = null;
+    for (const entry of this.replays.values()) if (entry.admitted && "phone" in entry.admitted && entry.admitted.phone.id === id) entry.admitted = null;
   }
 
   private forget(key: string): void {

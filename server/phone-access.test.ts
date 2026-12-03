@@ -1,5 +1,6 @@
-import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { once } from "node:events";
+import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { IncomingMessage, ServerResponse, createServer, request, type IncomingHttpHeaders } from "node:http";
 import { Socket } from "node:net";
@@ -16,7 +17,7 @@ import { linkedFileGrant, PC_HOLDER, serveLinkedFile } from "./linked-files.ts";
 import { PhoneAccess, loadRelayClient, type PhoneAccessOptions } from "./phone-access.ts";
 import { phoneSetCookie, requestCredentials } from "./phone-auth.ts";
 import { PAIRING_TTL_MS, PHONES_FILE, PhoneDevices } from "./phone-devices.ts";
-import { GPAIR_TTL_MS, HANDOFF_TTL_MS, appMark, pairNonce } from "./phone-google.ts";
+import { GPAIR_TTL_MS, HANDOFF_TTL_MS, appClaimMessage, pairNonce } from "./phone-google.ts";
 import type { PhoneRelayConfig } from "./phone-relay/index.ts";
 import { enrollWith } from "./phone-relay/enroll.ts";
 import { enrollWithGoogle } from "./phone-relay/google-enroll.ts";
@@ -1748,15 +1749,17 @@ describe("Google join", () => {
   });
 });
 
-/** The Wink app's half of a relay sign-in: a secret it keeps, and the hash it sends through the browser. */
-function appSecret() {
-  const verifier = randomBytes(32).toString("base64url");
-  return { verifier, mark: appMark(verifier) };
+/** The Wink app's half of a relay sign-in: a key pair whose private half it keeps, and its loopback port. */
+function appKeys(port = 51234) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  return { privateKey, key: publicKey.export({ format: "jwk" }).x!, port };
 }
 
-/** The browser's Google sign-in for the app's mark, as pair.html runs it after `/pair?g=1&app=<mark>`. */
-async function appSignIn(w: World, init: { mark: string; sub?: string; cookie?: string }) {
-  const start = await viaRelay(w.r, `/api/phone/google/start?app=${init.mark}`, { headers: init.cookie ? { cookie: init.cookie } : {} });
+type AppKeys = ReturnType<typeof appKeys>;
+
+/** The browser's Google sign-in for the app, as pair.html runs it after `/pair?g=1&app=<key>&port=<port>`. */
+async function appSignIn(w: World, init: { app: AppKeys; sub?: string; cookie?: string }) {
+  const start = await viaRelay(w.r, `/api/phone/google/start?app=${init.app.key}&port=${init.app.port}`, { headers: init.cookie ? { cookie: init.cookie } : {} });
   expect(start.status).toBe(302);
   const link = new URL(String(start.headers.location));
   const gpair = String(start.headers["set-cookie"]?.[0]).split(";")[0]!;
@@ -1767,29 +1770,41 @@ async function appSignIn(w: World, init: { mark: string; sub?: string; cookie?: 
       headers: { origin: w.origin, "content-type": "application/json", cookie: [gpair, init.cookie].filter(Boolean).join("; ") },
       body: JSON.stringify({ credential: token, name: "Windows PC" }),
     });
-  return { start, link, gpair, post, res: await post() };
+  const res = await post();
+  const code: string = res.status === 200 ? JSON.parse(res.body).app.code : "";
+  return { start, link, gpair, post, res, code };
 }
 
-function claim(w: World, verifier: string, headers: Record<string, string> = {}) {
-  return viaRelay(w.r, "/api/phone/app-claim", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ verifier, name: "Laptop" }) });
+/** The app's claim of `code`, signed with `app`'s key for `host`. */
+function claimBody(w: World, app: AppKeys, code: string, init: { nonce?: string; host?: string } = {}) {
+  const nonce = init.nonce ?? randomBytes(16).toString("base64url");
+  const proof = sign(null, Buffer.from(appClaimMessage(init.host ?? new URL(w.origin).host, code, nonce)), app.privateKey).toString("base64url");
+  return JSON.stringify({ code, nonce, proof, name: "Laptop" });
 }
+
+function claim(w: World, body: string, headers: Record<string, string> = {}) {
+  return viaRelay(w.r, "/api/phone/app-claim", { method: "POST", headers: { "content-type": "application/json", ...headers }, body });
+}
+
+const phoneCount = async (w: World) => phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body)).phones.length;
 
 describe("Wink app window sign-in through the browser", () => {
-  it("hands one browser Google sign-in to the app holding the secret, once", async () => {
+  it("hands one browser Google sign-in to the app holding the key, once", async () => {
     const w = await world({ google: {} });
     expect((await viaRelay(w.r, "/api/phone/app-claim", { method: "HEAD" })).status).toBe(204);
-    const { verifier, mark } = appSecret();
-    expect((await claim(w, verifier)).status).toBe(404);
-    const first = await appSignIn(w, { mark });
-    const { link, res } = first;
-    expect(link.href).not.toContain(verifier);
+    const app = appKeys();
+    const first = await appSignIn(w, { app });
+    const { link, res, code } = first;
     expect(res.status).toBe(200);
-    expect(JSON.parse(res.body)).toEqual({ ok: true, app: true });
+    // The code goes only to this browser, for the app's loopback.
+    expect(JSON.parse(res.body)).toEqual({ ok: true, app: { port: app.port, code } });
+    expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(link.href).not.toContain(code);
     // The browser gets no session of its own: only the gpair cookie is cleared.
     expect(res.headers["set-cookie"]).toEqual(["__Host-wink_gpair=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"]);
-    expect(phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body)).phones).toHaveLength(0);
+    expect(await phoneCount(w)).toBe(0);
 
-    const claimed = await claim(w, verifier);
+    const claimed = await claim(w, claimBody(w, app, code));
     expect(claimed.status).toBe(200);
     expect(claimed.headers["cache-control"]).toBe("no-store");
     const body = z.object({ ok: z.literal(true), phone: z.object({ id: z.string(), name: z.string() }), token: z.string().regex(/^wkd_[A-Za-z0-9_-]{43}$/) }).parse(JSON.parse(claimed.body));
@@ -1797,59 +1812,87 @@ describe("Wink app window sign-in through the browser", () => {
     expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: `__Host-wink_phone=${body.token}` } })).status).toBe(200);
     expect(JSON.parse(readFileSync(join(w.r.dataDir, PHONES_FILE), "utf8")).phones[0].via).toBe("google");
 
-    // Single use: a replayed claim, or the browser's repeated POST, mints nothing more.
-    expect(await claim(w, verifier)).toMatchObject({ status: 404, body: '{"error":"no-sign-in"}' });
-    expect(await first.post()).toMatchObject({ status: 200, body: '{"ok":true,"app":true}' });
-    expect((await claim(w, verifier)).status).toBe(404);
-    expect(phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body)).phones).toHaveLength(1);
+    // Single use: the browser's repeated POST brings back the same code, which mints nothing more.
+    expect(JSON.parse((await first.post()).body)).toEqual({ ok: true, app: { port: app.port, code } });
+    expect(await claim(w, claimBody(w, app, code))).toMatchObject({ status: 404, body: '{"error":"no-sign-in"}' });
+    expect(await phoneCount(w)).toBe(1);
   });
 
-  it("refuses another Google account, another secret, another network and a late claim", async () => {
+  it("issues nothing for a sign-in link someone else made, though the owner finishes Google", async () => {
     const w = await world({ google: {} });
-    const stranger = appSecret();
-    expect((await appSignIn(w, { mark: stranger.mark, sub: "sub-stranger" })).res).toMatchObject({ status: 403, body: '{"error":"wrong-account"}' });
-    expect((await claim(w, stranger.verifier)).status).toBe(404);
+    // The link maker picks the key and the port; the owner's browser takes the code to its own PC's loopback.
+    const maker = appKeys(40000);
+    const owner = await appSignIn(w, { app: maker });
+    expect(owner.res.status).toBe(200);
+    // Without that code the maker's own key claims nothing, whatever code it tries.
+    for (const guess of [randomBytes(32).toString("base64url"), maker.key]) expect((await claim(w, claimBody(w, maker, guess))).status).toBe(404);
+    // The owner's own Wink, which may get that code, signs with another key.
+    const mine = appKeys(40000);
+    expect((await claim(w, claimBody(w, mine, owner.code))).status).toBe(404);
+    expect(await phoneCount(w)).toBe(0);
+  });
 
-    const mine = appSecret();
-    w.r.relay.peer = "198.51.100.7";
-    expect((await appSignIn(w, { mark: mine.mark })).res.status).toBe(200);
-    expect((await claim(w, appSecret().verifier)).status).toBe(404);
-    w.r.relay.peer = "203.0.113.9";
-    expect((await claim(w, mine.verifier)).status).toBe(404);
-    w.r.relay.peer = "198.51.100.7";
+  it("refuses another Google account, another key or host, a reused nonce, and a late claim", async () => {
+    const w = await world({ google: {} });
+    const stranger = appKeys();
+    expect((await appSignIn(w, { app: stranger, sub: "sub-stranger" })).res).toMatchObject({ status: 403, body: '{"error":"wrong-account"}' });
+
+    const app = appKeys();
+    const { code } = await appSignIn(w, { app });
+    expect((await claim(w, claimBody(w, appKeys(), code))).status).toBe(404);
+    expect((await claim(w, claimBody(w, app, code, { host: `other.${BASE}` }))).status).toBe(404);
+    const forged = JSON.parse(claimBody(w, app, code));
+    expect((await claim(w, JSON.stringify({ ...forged, nonce: randomBytes(16).toString("base64url") }))).status).toBe(404);
     w.clock.jump(HANDOFF_TTL_MS);
-    expect((await claim(w, mine.verifier)).status).toBe(404);
+    expect((await claim(w, claimBody(w, app, code))).status).toBe(404);
 
-    const changed = appSecret();
-    expect((await appSignIn(w, { mark: changed.mark })).res.status).toBe(200);
+    const changed = appKeys();
+    const later = await appSignIn(w, { app: changed });
     w.google.pc.sub = "sub-next";
-    expect((await claim(w, changed.verifier)).status).toBe(404);
-    expect(phonesSchema.parse(JSON.parse((await w.local("/api/phone/devices")).body)).phones).toHaveLength(0);
+    expect((await claim(w, claimBody(w, changed, later.code))).status).toBe(404);
+    expect(await phoneCount(w)).toBe(0);
   });
 
   it("takes the claim only as a same-origin or Origin-less POST, and says not ready without Google", async () => {
     const w = await world({ google: {} });
-    const { verifier, mark } = appSecret();
-    expect((await appSignIn(w, { mark })).res.status).toBe(200);
-    expect((await claim(w, verifier, { origin: "https://evil.example" })).status).toBe(403);
-    expect((await viaRelay(w.r, `/api/phone/app-claim?verifier=${verifier}`)).status).toBe(404);
-    expect((await viaRelay(w.r, "/api/phone/app-claim", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ verifier: "short" }) })).status).toBe(400);
-    expect((await claim(w, verifier, { origin: w.origin })).status).toBe(200);
+    const app = appKeys();
+    const { code } = await appSignIn(w, { app });
+    expect((await claim(w, claimBody(w, app, code), { origin: "https://evil.example" })).status).toBe(403);
+    expect((await viaRelay(w.r, `/api/phone/app-claim?code=${code}`)).status).toBe(404);
+    expect((await claim(w, JSON.stringify({ code: "short", nonce: "n", proof: "p" }))).status).toBe(400);
+    expect((await claim(w, JSON.stringify({ code }))).status).toBe(400);
+    expect((await claim(w, claimBody(w, app, code), { origin: w.origin })).status).toBe(200);
     for (const google of [{ sub: null }, { webClientId: null }, undefined]) {
       const off = await world({ google });
       expect((await viaRelay(off.r, "/api/phone/app-claim", { method: "HEAD" })).status, JSON.stringify(google)).toBe(409);
     }
   });
 
+  it("treats a start without both the key and the port as the browser's own sign-in", async () => {
+    const w = await world({ google: {} });
+    const app = appKeys();
+    for (const query of [`app=${app.key}`, `app=${app.key}&port=0`, `app=${app.key}&port=70000`, "port=51234"]) {
+      const start = await viaRelay(w.r, `/api/phone/google/start?${query}`);
+      const link = new URL(String(start.headers.location));
+      const token = w.google.issuer.token({ sub: OWNER, nonce: pairNonce(link.searchParams.get("pc")!, link.searchParams.get("m")!), aud: WEB_CLIENT });
+      const res = await viaRelay(w.r, "/api/phone/google", {
+        method: "POST",
+        headers: { origin: w.origin, "content-type": "application/json", cookie: String(start.headers["set-cookie"]?.[0]).split(";")[0]! },
+        body: JSON.stringify({ credential: token, name: "Windows PC" }),
+      });
+      expect(JSON.parse(res.body).app, query).toBeUndefined();
+    }
+  });
+
   it("a browser already signed in still goes through Google for the app, and keeps its own session", async () => {
     const w = await world({ google: {} });
     const browser = (await googleSignIn(w)).res.headers["set-cookie"]![0]!.split(";")[0]!;
-    const { verifier, mark } = appSecret();
-    expect(await viaRelay(w.r, `/pair?g=1&app=${mark}`, { headers: { cookie: browser } })).toMatchObject({ status: 200, body: "PAIR PAGE" });
-    expect((await viaRelay(w.r, `/api/phone/google/start?app=${mark}`, { method: "HEAD", headers: { cookie: browser } })).status).toBe(204);
-    const { res } = await appSignIn(w, { mark, cookie: browser });
+    const app = appKeys();
+    expect(await viaRelay(w.r, `/pair?g=1&app=${app.key}&port=${app.port}`, { headers: { cookie: browser } })).toMatchObject({ status: 200, body: "PAIR PAGE" });
+    expect((await viaRelay(w.r, `/api/phone/google/start?app=${app.key}&port=${app.port}`, { method: "HEAD", headers: { cookie: browser } })).status).toBe(204);
+    const { res, code } = await appSignIn(w, { app, cookie: browser });
     expect(res.status).toBe(200);
-    expect((await claim(w, verifier)).status).toBe(200);
+    expect((await claim(w, claimBody(w, app, code))).status).toBe(200);
     expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: browser } })).status).toBe(200);
     expect((await viaRelay(w.r, "/pair?g=1", { headers: { cookie: browser } })).headers.location).toBe("/");
   });
@@ -1857,8 +1900,82 @@ describe("Wink app window sign-in through the browser", () => {
   it("keeps an app challenge's Google return on the pair page", async () => {
     const w = await world({ google: {} });
     const browser = (await googleSignIn(w)).res.headers["set-cookie"]![0]!.split(";")[0]!;
-    const start = await viaRelay(w.r, `/api/phone/google/start?app=${appSecret().mark}`, { headers: { cookie: browser } });
+    const app = appKeys();
+    const start = await viaRelay(w.r, `/api/phone/google/start?app=${app.key}&port=${app.port}`, { headers: { cookie: browser } });
     const gpair = String(start.headers["set-cookie"]?.[0]).split(";")[0]!;
     expect(await viaRelay(w.r, "/pair", { headers: { cookie: `${browser}; ${gpair}` } })).toMatchObject({ status: 200, body: "PAIR PAGE" });
+  });
+});
+
+/** The real Wink half from electron/device-window.cjs, talking to `w`'s PC over the relay; `browse` plays the browser. */
+function realApp(w: World, browse: (link: URL) => Promise<void>) {
+  const { relayHandOff } = createRequire(import.meta.url)("../electron/device-window.cjs");
+  const sent: string[] = [];
+  const cookies: string[] = [];
+  const result: Promise<string> = relayHandOff(w.origin, {
+    request: async (url: URL, init: { method: string; headers?: Record<string, string>; body?: string }) => {
+      if (init.body) sent.push(init.body);
+      const reply = await viaRelay(w.r, url.pathname, { method: init.method, headers: init.headers, body: init.body });
+      return new Response([204, 304].includes(reply.status) || !reply.body ? null : reply.body, { status: reply.status });
+    },
+    openExternal: async (href: string) => {
+      sent.push(href);
+      void browse(new URL(href));
+    },
+    setCookie: async (cookie: { value: string }) => void cookies.push(cookie.value),
+    name: "Laptop",
+    wait: () => new Promise(() => {}),
+  });
+  return { result, sent, cookies };
+}
+
+/** Every value in `seen` tried on its own at the claim: bodies as sent, and each URL value as a code. */
+async function claimsAlone(w: World, seen: string[]) {
+  const answers: number[] = [];
+  for (const value of seen) {
+    if (value.startsWith("{")) answers.push((await claim(w, value)).status);
+    else for (const part of new URL(value).searchParams.values()) answers.push((await claim(w, JSON.stringify({ code: part, nonce: randomBytes(16).toString("base64url"), proof: "A".repeat(86) }))).status);
+  }
+  return answers;
+}
+
+describe("the Wink app's own hand-off against this PC", () => {
+  it("signs in once, and nothing the app sends or the browser carries claims on its own", async () => {
+    const w = await world({ google: {} });
+    const seen: string[] = [];
+    let beforeClaim: number[] = [];
+    const app = realApp(w, async (link) => {
+      const { code } = await appSignIn(w, { app: { key: link.searchParams.get("app")!, port: Number(link.searchParams.get("port")) } as AppKeys });
+      const back = `http://127.0.0.1:${link.searchParams.get("port")}/?code=${code}`;
+      seen.push(link.href, back);
+      // Someone who saw the link and the code before the app claims gets nothing.
+      beforeClaim = await claimsAlone(w, seen);
+      await fetch(back);
+    });
+    expect(await app.result).toBe("signed-in");
+    expect(beforeClaim.length).toBeGreaterThan(0);
+    expect(beforeClaim.every((status) => status !== 200)).toBe(true);
+    expect(app.cookies).toHaveLength(1);
+    expect((await viaRelay(w.r, "/api/bots", { headers: { cookie: `__Host-wink_phone=${app.cookies[0]}` } })).status).toBe(200);
+    // After it, the claim body the app sent and every URL value claim nothing more either.
+    const after = await claimsAlone(w, [...app.sent, ...seen]);
+    expect(after.every((status) => status !== 200)).toBe(true);
+    expect(await phoneCount(w)).toBe(1);
+  });
+
+  it("a link someone else made, opened while this Wink waits, signs in nobody", async () => {
+    const w = await world({ google: {} });
+    const maker = appKeys();
+    let code = "";
+    const app = realApp(w, async (link) => {
+      // The owner's browser opens the maker's link, even one aimed at this Wink's own port.
+      const port = Number(link.searchParams.get("port"));
+      ({ code } = await appSignIn(w, { app: { ...maker, port } }));
+      await fetch(`http://127.0.0.1:${port}/?code=${code}`);
+    });
+    expect(await app.result).toBe("refused");
+    expect(app.cookies).toEqual([]);
+    for (const guess of [randomBytes(32).toString("base64url"), maker.key]) expect((await claim(w, claimBody(w, maker, guess))).status).toBe(404);
+    expect(await phoneCount(w)).toBe(0);
   });
 });

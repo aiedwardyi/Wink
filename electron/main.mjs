@@ -1337,13 +1337,17 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
         pairing = true;
         deviceLoads.get(win)?.hold?.();
         if (win.webContents.getURL() !== connectingPage) void win.loadURL(connectingPage).catch(() => {});
+        const stop = new AbortController();
+        const abort = () => stop.abort();
+        win.once("closed", abort);
         const result = await relayHandOff(url.origin, {
           openExternal: (href) => shell.openExternal(href),
           setCookie: (cookie) => session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.set(cookie),
-          closed: () => win.isDestroyed(),
+          signal: stop.signal,
           name: os.hostname(),
         }).catch(() => "refused");
         pairing = false;
+        if (!win.isDestroyed()) win.off("closed", abort);
         if (win.isDestroyed()) return;
         if (result === "signed-in") {
           win.show();

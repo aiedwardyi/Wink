@@ -2,10 +2,12 @@
 // host. Access is that PC's one-time phone link cookie, kept in a persistent
 // partition so the link is pasted once, never the local app's token. Without
 // Tailscale the window reaches the PC's team relay host instead, signed in
-// once by a browser Google sign-in that this app claims with its own secret.
+// once by a browser Google sign-in that hands this app a code on its own
+// loopback, which it claims with a key that never leaves this process.
 
-const { createHash, randomBytes } = require("node:crypto");
+const { generateKeyPairSync, randomBytes, sign } = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
 const { desktopViewerUrl, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 
 const DEVICE_WINDOW_PARTITION = "persist:orbit-devices";
@@ -101,12 +103,13 @@ async function readyRelayDeviceUrl(rawHost, teamRelay, request = fetch) {
   }
 }
 
-// Same names as server/phone-auth.ts.
+// Same names as server/phone-auth.ts and server/phone-google.ts.
 const PHONE_COOKIE = "__Host-wink_phone";
 const APP_CLAIM_PATH = "/api/phone/app-claim";
 const PHONE_TOKEN_RE = /^wkd_[A-Za-z0-9_-]{43}$/;
 const PHONE_COOKIE_MAX_AGE_S = 34_560_000;
-const HANDOFF_POLL_MS = 1500;
+const APP_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
+const appClaimMessage = (host, code, nonce) => `wink-app-claim/1\0${host}\0${code}\0${nonce}`;
 const HANDOFF_WAIT_MS = 5 * 60_000;
 
 /** Whether a relay PC's Wink can sign this app's window in through the browser. Older ones answer 404, so they keep the browser. */
@@ -119,43 +122,78 @@ async function relayHandOffReady(origin, request = fetch) {
   }
 }
 
+/** A one-shot listener on this PC's loopback for the code the browser brings back. Only a browser on this PC reaches it. */
+function listenLoopback() {
+  return new Promise((resolve, reject) => {
+    let deliver;
+    const code = new Promise((settle) => {
+      deliver = settle;
+    });
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const value = url.searchParams.get("code") ?? "";
+      if (req.method !== "GET" || req.headers.host !== `127.0.0.1:${server.address().port}` || url.pathname !== "/" || !APP_CODE_RE.test(value)) {
+        res.writeHead(404).end();
+        return;
+      }
+      // No content keeps the browser on the sign-in page that sent it here.
+      res.writeHead(204, { "cache-control": "no-store" }).end();
+      deliver(value);
+    });
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      resolve({
+        port: server.address().port,
+        code,
+        close() {
+          server.close();
+          server.closeAllConnections();
+        },
+      });
+    });
+  });
+}
+
 /**
- * Signs this app's PC window in to a relay PC. The browser signs in with Google once, carrying only
- * the hash of a secret; the app then trades that secret for the PC's session cookie, once.
+ * Signs this app's PC window in to a relay PC, the loopback way native apps sign in. The browser signs in
+ * with Google once and brings a one-time code to this app's loopback; the app claims it with a signature
+ * from a key pair made for this sign-in, so a code sent anywhere else claims nothing.
  * Resolves "signed-in", "no-browser", "refused", "timeout" or "closed".
  */
-async function relayHandOff(origin, { request = fetch, openExternal, setCookie, closed, name = "", wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
-  const verifier = randomBytes(32).toString("base64url");
-  const mark = createHash("sha256").update(verifier, "utf8").digest("base64url");
+async function relayHandOff(origin, { request = fetch, openExternal, setCookie, signal, name = "", listen = listenLoopback, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const loopback = await listen();
   try {
-    await openExternal(`${origin}/pair?g=1&app=${mark}`);
-  } catch {
-    return "no-browser";
-  }
-  const until = now() + HANDOFF_WAIT_MS;
-  while (!closed() && now() < until) {
-    await wait(HANDOFF_POLL_MS);
-    if (closed()) return "closed";
+    try {
+      await openExternal(`${origin}/pair?g=1&app=${publicKey.export({ format: "jwk" }).x}&port=${loopback.port}`);
+    } catch {
+      return "no-browser";
+    }
+    const closing = new Promise((resolve) => (signal?.aborted ? resolve("") : signal?.addEventListener("abort", () => resolve(""), { once: true })));
+    const code = await Promise.race([loopback.code, closing, wait(HANDOFF_WAIT_MS).then(() => "")]);
+    if (signal?.aborted) return "closed";
+    if (!code) return "timeout";
+    const nonce = randomBytes(16).toString("base64url");
+    const proof = sign(null, Buffer.from(appClaimMessage(new URL(origin).host, code, nonce), "utf8"), privateKey).toString("base64url");
     let response;
     try {
       response = await request(new URL(APP_CLAIM_PATH, origin), {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ verifier, name: String(name).slice(0, 64) }),
+        body: JSON.stringify({ code, nonce, proof, name: String(name).slice(0, 64) }),
         redirect: "error",
-        signal: AbortSignal.timeout(10_000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
       });
     } catch {
-      continue;
+      return signal?.aborted ? "closed" : "refused";
     }
-    // 404: the browser hasn't finished yet. 429 and 503 pass.
-    if ([404, 429, 503].includes(response.status)) continue;
     const token = response.status === 200 ? (await response.json().catch(() => null))?.token : null;
     if (typeof token !== "string" || !PHONE_TOKEN_RE.test(token)) return "refused";
     await setCookie({ url: `${origin}/`, name: PHONE_COOKIE, value: token, path: "/", secure: true, httpOnly: true, sameSite: "lax", expirationDate: Math.floor(now() / 1000) + PHONE_COOKIE_MAX_AGE_S });
     return "signed-in";
+  } finally {
+    loopback.close();
   }
-  return closed() ? "closed" : "timeout";
 }
 
 function deviceWindowTitle(rawName, host) {
