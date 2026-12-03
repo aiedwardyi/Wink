@@ -97,6 +97,7 @@ export interface MemoryPassDeps {
   /** The bot's Auto notes switch, read live. */
   enabled(botId: string): boolean;
   busy(botId: string, threadId: string): boolean;
+  isRoomTask?(threadId: string): boolean;
   dataDir: string;
   /** This PC; pending ids restored from another PC stay that PC's work while this copy syncs chats with it. */
   host?: string;
@@ -158,10 +159,11 @@ export function noteGenerator(
 }
 
 /** A user row typed on this PC into the chat, not a bot, routine, peer, draft or attachment. */
-export function eligibleRow(message: Message | undefined): message is Message & { text: string } {
+export function eligibleRow(message: Message | undefined, { roomTask = false, allowQueued = false } = {}): message is Message & { text: string } {
   return Boolean(
     message && message.role === "user" && message.kind === "text" && message.text !== undefined &&
-      !message.from && !message.origin && !message.comm && !message.queued && !message.image && !message.hasImage,
+      !message.guest && (!roomTask || message.guest === false) && (!message.author || message.author.kind === "host") &&
+      !message.from && !message.origin && !message.comm && (allowQueued || !message.queued) && !message.image && !message.hasImage,
   );
 }
 
@@ -1124,11 +1126,19 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     const owes = [...(owedCards.get(threadId) ?? [])];
     if (!ids.length && !owes.length) return;
     if (busy(botId, threadId)) return arm(botId, threadId);
+    const roomTask = deps.isRoomTask?.(sourceThread(threadId));
     const kept = held.get(threadId);
     if (kept) {
-      land(botId, threadId, kept, readMemoryFile(botId), memoryFileRaw(botId), 0);
-      if ((pending.has(threadId) || owedCards.has(threadId)) && !held.has(threadId)) arm(botId, threadId);
-      return;
+      const restored = kept.source.length === 0;
+      const rows = restored && pendingRows(deps.store.messagesFor(sourceThread(threadId)), kept.ids);
+      if (!rows || kept.ids.every((id) => eligibleRow(rows.get(id), { roomTask }))) {
+        land(botId, threadId, kept, readMemoryFile(botId), memoryFileRaw(botId), 0);
+        if ((pending.has(threadId) || owedCards.has(threadId)) && !held.has(threadId)) arm(botId, threadId);
+        return;
+      }
+      held.delete(threadId);
+      replays.delete(threadId);
+      save();
     }
     const generate = deps.generate(botId);
     if (!generate) return;
@@ -1137,7 +1147,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     // a reply whose pass ran before the bot closed its card: filed under the card now, its notes already taken
     const closed = new Set([...pendingRows(messages, owes).values()].flatMap(({ card }) => card?.answeredBy && !ids.includes(card.answeredBy) ? [card.answeredBy] : []));
     for (const [id, row] of pendingRows(messages, [...closed])) rows.set(id, row);
-    const eligible = [...ids, ...closed].filter((id) => eligibleRow(rows.get(id)));
+    const eligible = [...ids, ...closed].filter((id) => eligibleRow(rows.get(id), { roomTask }));
     const replies = replyTurns(messages, eligible, join(deps.dataDir, "attachments"));
     const typed = eligible.flatMap((id) => {
       const row = rows.get(id)!;
@@ -1261,9 +1271,9 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     }
     if (change.type !== "message" || change.imported) return;
     const { message, threadId } = change;
-    if (message.role !== "user" || message.kind !== "text") return;
     const group = deps.store.groupByThread(threadId);
-    if (group && (!eligibleRow(message) || message.author?.kind === "person" || message.author?.kind === "bot")) return;
+    // A queued 1:1 message can become typed input in place when it sends.
+    if (!eligibleRow(message, { allowQueued: !group })) return;
     let queued = false;
     for (const { key } of targetsOf(threadId)) {
       const ids = pending.get(key) ?? [];

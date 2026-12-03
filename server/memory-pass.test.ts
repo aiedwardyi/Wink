@@ -619,6 +619,24 @@ describe("memory pass", () => {
     for (const text of ["coworker", "from a bot", "routine prompt", "draft", "hunter2"]) expect(prompt).not.toContain(text);
   });
 
+  it("rechecks who spoke before saving a held batch from disk", async () => {
+    pass.dispose();
+    const guest = say("t1", "I prefer tea", { guest: true });
+    const owner = say("t1", "I prefer coffee");
+    const ids = [guest.id, owner.id];
+    writeFileSync(join(dataDir, "memory-pass.json"), JSON.stringify({
+      threads: { t1: ids },
+      held: { t1: { ids, notes: [{ line: "Prefers tea", quote: "I prefer tea" }] } },
+    }));
+    generate.mockResolvedValue(facts(["Prefers coffee", "I prefer coffee"]));
+    pass = start();
+    await settle("t1", 3 * MINUTE);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(generate.mock.calls[0]![0]).not.toContain("I prefer tea");
+    expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- Prefers coffee (noted 2026-10-15)\n`);
+    expect(stored()).toEqual({ threads: {} });
+  });
+
   it("saves grounded facts as dated lines with one chip per pass", async () => {
     writeMemoryFile("bot-t1", "# Memory\n- Prefers pnpm\n");
     generate.mockResolvedValue(
@@ -2307,6 +2325,9 @@ describe("memory pass filters", () => {
       { role: "bot" as const },
       { kind: "secret" as const },
       { from: { botId: "b", name: "B", color: "#fff" } },
+      { guest: true },
+      { author: { kind: "person" as const, id: "p1", name: "Mina" } },
+      { author: { kind: "bot" as const, id: "b1", name: "Wink" } },
       { origin: "webhook" },
       { comm: { groupId: "g", withBotId: "b", withName: "B", withColor: "#fff" } },
       { queued: true },

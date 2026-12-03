@@ -3233,6 +3233,7 @@ const memoryPass = createMemoryPass({
   generate: noteHelper,
   enabled: memoryJobEnabled,
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
+  isRoomTask: (threadId) => roomTaskThreads().has(threadId),
   host: deviceMachine,
 });
 const dreamLive = createDreamLive({

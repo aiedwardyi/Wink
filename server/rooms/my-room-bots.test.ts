@@ -12,8 +12,10 @@ import { DATA_DIR, ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { GrokAgentDriver } from "../drivers/acp/grok.ts";
 import { createInternalRoutes } from "../internal-routes.ts";
-import type { BotRecord, Message } from "../store.ts";
-import { addJoinedEntries, closeJoinedDb, endJoined, myRoomBotThreads, saveJoined, saveMyRoomBot, setJoinedState, setJoinedWorks, type JoinedEntry, type JoinedState } from "./joined.ts";
+import { createMemoryPass } from "../memory-pass.ts";
+import { Store, type BotRecord, type Message } from "../store.ts";
+import { memoryFileRaw } from "../workspace.ts";
+import { addJoinedEntries, closeJoinedDb, endJoined, myRoomBotThreads, roomTaskThreads, saveJoined, saveMyRoomBot, setJoinedState, setJoinedWorks, type JoinedEntry, type JoinedState } from "./joined.ts";
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents } from "../testing/events.ts";
@@ -272,6 +274,48 @@ describe("this PC's bot in a joined room", () => {
     await settle();
     expect(deps.startTurn).not.toHaveBeenCalled();
     expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
+  });
+
+  it("only saves Auto Notes from the bot owner's messages in a joined room", async () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const bot = store.createBot();
+    const task = store.createTask(bot.id, "Team", false)!;
+    saveMyRoomBot(ROOM, PETE.id, bot.id);
+    deps.bot = (id) => store.bot(id);
+    deps.hasTask = (_botId, threadId) => threadId === task.threadId;
+    deps.createTask.mockReturnValue(task);
+    deps.messagesFor = (threadId) => store.messagesFor(threadId);
+    deps.startTurn.mockImplementation(async (_botId, threadId, _prompt, typed, _failed, _readOnly, guest) => {
+      store.appendMessage(threadId, { role: "user", kind: "text", text: typed, guest });
+    });
+    const generate = vi.fn(async () => JSON.stringify([
+      { fact: "Prefers tea", quote: "I prefer tea in the morning" },
+      { fact: "Prefers coffee", quote: "I prefer coffee in the morning" },
+    ]));
+    const pass = createMemoryPass({ store, dataDir: DATA_DIR, generate: () => generate, enabled: () => true, busy: () => false,
+      isRoomTask: (threadId) => roomTaskThreads().has(threadId) });
+    const turns = new MyRoomBotTurns(deps);
+    try {
+      turns.heard(ROOM, line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder I prefer tea in the morning", { at: Date.now() }));
+      await settle();
+      expect(store.messagesFor(task.threadId)[0]).toMatchObject({ guest: true });
+      store.appendMessage(task.threadId, { role: "user", kind: "text", text: "I prefer tea in the morning" });
+      pass.onSettled(bot.id, task.threadId, true);
+      await pass.idle();
+      expect(memoryFileRaw(bot.id)).not.toContain("Prefers tea");
+      expect(generate).not.toHaveBeenCalled();
+
+      await turns.settled(task.threadId, false);
+      turns.sent(ROOM, line(peter, "@Pete-Coder I prefer coffee in the morning"));
+      await settle();
+      expect(store.messagesFor(task.threadId).at(-1)).toMatchObject({ guest: false });
+      pass.onSettled(bot.id, task.threadId, true);
+      await pass.idle();
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(memoryFileRaw(bot.id)).toContain("Prefers coffee");
+    } finally {
+      pass.dispose();
+    }
   });
 
   it("runs a switched-off ask read-only on this PC and tells its bot its owner has to turn it on", async () => {
