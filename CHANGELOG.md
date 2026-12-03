@@ -2,6 +2,15 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.317] - 2026-12-04
+
+### Changed
+- Bot replies are easier to read, with more space between paragraphs and list items and clearer headings.
+- The model picker opens in Quick unless you already picked another style.
+
+### Fixed
+- In a window showing another PC, right-clicking a link in a chat lets you copy it.
+
 ## [1.0.316] - 2026-12-03
 
 ### Fixed
