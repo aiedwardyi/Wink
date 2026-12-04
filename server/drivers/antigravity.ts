@@ -55,7 +55,7 @@ import { appendNative, finishNative } from "./native.ts";
 import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, textUsageError } from "./rate-limits.ts";
 import { BUSY_RESUME_DELAYS_MS, busyResumeReason, interruptibleDelay, isResumeCursorRejected } from "./retry.ts";
 import { systemLedger } from "./system-ledger.ts";
-import { ANTIGRAVITY_KEYRING, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, signedOutMarkFile } from "./antigravity-auth.ts";
+import { ANTIGRAVITY_KEYRING, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
 import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
 import { unrestated } from "../turn-reply.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiKeyRuns, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
@@ -68,8 +68,11 @@ const AGY_BUSY_RESUME_PROMPT = "continue";
 const AGY_STILL_BUSY = "Gemini is still busy after 3 tries. Try another model.";
 const AGY_SYSTEM_NOTICE = /(?:The following is a )?<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>\s*/gi;
 const AGY_CONTEXT_CANCELLATION = /\bcontext\s+cancel(?:ed|led)\b/i;
-const AGY_ACCOUNT_ERROR =
-  /unauthorized|unauthenticated|\bforbidden\b|(?<![\w-])40[13](?![\w-])|not logged in|\bsign[\s-]?in\b|authentication failed|permission_denied|permission denied|has not been used in project|\bapi\b[^.\n]{0,120}\bdisabled\b/i;
+// Signed in, but Google refuses the account or its project: agy's line says what to do, and signing in again is not it.
+const AGY_ACCOUNT_REFUSED =
+  /\b(?:in)?eligib(?:le|ility)\b|\bverify your (?:account|identity)\b|\bverification\b[^.\n]{0,40}\b(?:required|browser)\b|\bterms of service\b|\bappeal\b|\bforbidden\b|(?<![\w-])403(?![\w-])|permission_denied|permission denied|has not been used in project|\bapi\b[^.\n]{0,120}\bdisabled\b/i;
+// agy holds no sign-in it can use.
+const AGY_SIGN_IN_ERROR = /unauthorized|unauthenticated|(?<![\w-])401(?![\w-])|not logged in|\bsign[\s-]?in\b|\blog back in\b|authentication (?:failed|required|expired)/i;
 const AGY_NOT_ACCOUNT_ERROR = /\brate[\s-]?limit\b|(?<![\w-])429(?![\w-])|\berror-code-(?:429|5\d\d)\b|\btoo many requests\b|resource[ _]exhausted|quota exceeded|exceeded[^.\n]{0,40}\bquota\b|(?<![\w-])5\d\d(?![\w-])|\b5xx\b/i;
 const AGY_TIMEOUT_ERROR = /\b(?:watchdog timeout|timed out|time-out|timeout)\b/i;
 // agy keeps one conversation store for every account and backend (a Vertex
@@ -79,11 +82,18 @@ const AGY_TIMEOUT_ERROR = /\b(?:watchdog timeout|timed out|time-out|timeout)\b/i
 const AGY_SIGNATURES_REFUSED = /\bthought[_ ]signature\b/i;
 const AGY_MODEL_DENIED = /\bpermission\b[^\n]{0,80}\bdenied\b[^\n]{0,200}\bmodels\/|\bmodels\/[^\n]{0,200}\b(?:permission[_ ]denied|not[_ ]found|(?:may|does) not exist)\b/i;
 
-/** Account or permission failure. Rate limits, 5xx, and timeout-only lines are not. */
+const agyAccountWording = (text: string) => AGY_ACCOUNT_REFUSED.test(text) || AGY_SIGN_IN_ERROR.test(text);
+
+/** What agy says is wrong with the account: "refused" while signed in, "sign-in" with none it can use. Rate limits, 5xx, and timeout-only lines are neither. */
+export function agyAccountError(text: string): "refused" | "sign-in" | null {
+  if (AGY_NOT_ACCOUNT_ERROR.test(text)) return null;
+  // Checked first: agy's eligibility line can end "log back in (/login)".
+  if (AGY_ACCOUNT_REFUSED.test(text)) return "refused";
+  return AGY_SIGN_IN_ERROR.test(text) ? "sign-in" : null;
+}
+
 export function isAgyAccountError(text: string): boolean {
-  if (AGY_NOT_ACCOUNT_ERROR.test(text)) return false;
-  if (AGY_TIMEOUT_ERROR.test(text) && !AGY_ACCOUNT_ERROR.test(text)) return false;
-  return AGY_ACCOUNT_ERROR.test(text);
+  return agyAccountError(text) !== null;
 }
 
 function stripAntigravitySystemNotices(text: string): string {
@@ -820,7 +830,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const env = () => antigravityEnvironment(input.environment, keyMode);
     sweepAntigravityMcpLeftover(env());
     const credentials = () => credentialStore(env());
-    const signIn = antigravitySignIn(() => credentials().has(), () => readAntigravityLogSignIn(env()));
+    const signIn = antigravitySignIn(() => credentials().has(), () => readAntigravityLogSignIn(env()), () => readAntigravitySignedInAt(env()));
     const forgetSignedOut = keyringSignOut.onSignedOut(() => {
       dropAntigravityHelperToken(env());
       signIn.record(false);
@@ -878,7 +888,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
 
     const emit = (event: RuntimeEvent) => {
       if (event.type === "turn.completed" && event.ok) signIn.record(true);
-      else if (event.type === "runtime.error" && event.signIn) signIn.record(false);
+      else if (event.type === "runtime.error" && event.signIn) signIn.refuse();
       if (event.type === "turn.started") keyringSignOut.turnStarted(`${instanceId}\0${event.turnId}`);
       else if (event.type === "turn.completed") keyringSignOut.turnEnded(`${instanceId}\0${event.turnId}`);
       finishNative(event);
@@ -1487,7 +1497,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               break;
             }
             const recoveredTransient = agyResultError && realResponse && lastStepType === "agent_response" && lastStepState === "DONE"
-              && (busyReason !== null || AGY_NOT_ACCOUNT_ERROR.test(agyError) || (AGY_TIMEOUT_ERROR.test(agyError) && !AGY_ACCOUNT_ERROR.test(agyError)));
+              && (busyReason !== null || AGY_NOT_ACCOUNT_ERROR.test(agyError) || (AGY_TIMEOUT_ERROR.test(agyError) && !agyAccountWording(agyError)));
             if (realResponse && !shownResponses.has(response)) {
               shownResponses.add(response);
               // item.completed carries the reply; a result that disagrees with the stream adds no delta
@@ -1502,11 +1512,14 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             }
             if (ordinary && payload.status === "SUCCESS" && realResponse && !interrupted) next = conversation;
             if (agyResultError && !recoveredTransient) {
-              if (keyMode && !AGY_MODEL_DENIED.test(agyError) && (isGeminiKeyRefusal(agyError) || isAgyAccountError(agyError))) {
+              const trouble = agyAccountError(agyError);
+              if (keyMode && !AGY_MODEL_DENIED.test(agyError) && (isGeminiKeyRefusal(agyError) || trouble)) {
                 keyRefused = true;
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: GEMINI_KEY_REJECTED, signIn: true });
-              } else if (isAgyAccountError(agyError)) {
+              } else if (trouble === "sign-in") {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, signIn: true });
+              } else if (trouble === "refused") {
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError.trim(), accountRefused: true });
               } else {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError });
               }
@@ -1670,8 +1683,13 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       },
       signingIn: async () => {
         await retireStandbys("sign-in");
-        return keyringSignOut.signingIn();
+        const ended = await keyringSignOut.signingIn();
+        return (succeeded) => {
+          if (succeeded) signIn.record(true);
+          ended(succeeded);
+        };
       },
+      signInRefused: () => signIn.refuse(),
       signedOutByCli: () => {
         dropAntigravityHelperToken(env());
         void retireStandbys("signed out");

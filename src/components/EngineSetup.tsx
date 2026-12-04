@@ -107,7 +107,8 @@ export function setupErrorAction(
   signIn?: boolean,
 ): "cli" | "retry" {
   if (instance && needsCli(instance)) return "cli";
-  if (instance && (needsSignIn(instance) || signIn)) return "cli";
+  // A sign-in error on an engine that is signed in by now is ready to retry, never "Sign in" beside "Connected".
+  if (instance && (needsSignIn(instance) || (signIn && !accountReady(instance)))) return "cli";
   return "retry";
 }
 

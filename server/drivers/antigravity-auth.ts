@@ -212,17 +212,37 @@ const LOG_EVENT = /applyAuthResult: email=([^,\s]+),|Logging out current user/g;
 const LOG_NAME = /^[a-z]+(?:-[a-z]+)*-(\d{8}_\d{6})\S*\.log$/;
 const LOG_FILES = 20;
 const LOG_MAX_BYTES = 8 * 1024 * 1024;
-const logResults = new Map<string, { identity: string; last: string | null | undefined }>();
+// glog's line head: month, day and local time, no year.
+const LOG_LINE_TIME = /^[A-Z](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/;
+/** A sign-in (its email) or a logout (null), and when agy logged it. */
+type LogEvent = { account: string | null; at: number };
+const logResults = new Map<string, { identity: string; last: LogEvent | undefined }>();
 
-/** What one agy log says last: an email, null for a logout, undefined for neither. */
-function logAccount(path: string): string | null | undefined {
+/** When a log line was written: the year comes from the log's name, which is when its run started. */
+function logLineTime(line: string, stamp: string): number {
+  const year = Number(stamp.slice(0, 4));
+  const started = new Date(year, Number(stamp.slice(4, 6)) - 1, Number(stamp.slice(6, 8)), Number(stamp.slice(9, 11)), Number(stamp.slice(11, 13)), Number(stamp.slice(13, 15))).getTime();
+  const head = LOG_LINE_TIME.exec(line);
+  if (!head) return started;
+  const [month, day, hour, minute, second] = head.slice(1, 6).map(Number);
+  // A run that crosses New Year logs January lines in a December log.
+  const at = new Date(month < Number(stamp.slice(4, 6)) ? year + 1 : year, month - 1, day, hour, minute, second, Number((head[6] ?? "").padEnd(3, "0").slice(0, 3))).getTime();
+  return Number.isFinite(at) ? at : started;
+}
+
+/** What one agy log says last; undefined for neither a sign-in nor a logout. */
+function logEvent(path: string, stamp: string): LogEvent | undefined {
   const stat = statSync(path);
   const identity = `${stat.size}:${stat.mtimeMs}`;
   const cached = logResults.get(path);
   if (cached?.identity === identity) return cached.last;
-  let last: string | null | undefined;
+  let last: LogEvent | undefined;
   if (stat.size <= LOG_MAX_BYTES) {
-    for (const match of readFileSync(path, "utf8").matchAll(LOG_EVENT)) last = match[1] ?? null;
+    const text = readFileSync(path, "utf8");
+    let found: RegExpMatchArray | undefined;
+    for (const match of text.matchAll(LOG_EVENT)) found = match;
+    const index = found?.index ?? 0;
+    if (found) last = { account: found[1] ?? null, at: logLineTime(text.slice(text.lastIndexOf("\n", index) + 1, index), stamp) };
   }
   logResults.set(path, { identity, last });
   return last;
@@ -259,7 +279,7 @@ export function antigravityCredentialStore(env: Record<string, string | undefine
   };
 }
 
-function latestLogEvent(env: Record<string, string | undefined>): string | null | undefined {
+function latestLogEvent(env: Record<string, string | undefined>): LogEvent | undefined {
   const dir = logDir(env);
   try {
     const stamp = (name: string) => LOG_NAME.exec(name)![1];
@@ -268,7 +288,7 @@ function latestLogEvent(env: Record<string, string | undefined>): string | null 
     const listed = new Set(names.map((name) => join(dir, name)));
     for (const path of logResults.keys()) if (dirname(path) === dir && !listed.has(path)) logResults.delete(path);
     for (const name of names) {
-      const last = logAccount(join(dir, name));
+      const last = logEvent(join(dir, name), stamp(name));
       if (last !== undefined) return last;
     }
   } catch (error) {
@@ -281,19 +301,32 @@ function latestLogEvent(env: Record<string, string | undefined>): string | null 
 
 /** agy keeps no account file; its own logs name the email on every sign-in, subscription or Cloud project. */
 export function readAntigravityAccount(env: Record<string, string | undefined> = process.env): string | undefined {
-  return latestLogEvent(env) ?? undefined;
+  return latestLogEvent(env)?.account ?? undefined;
 }
 
 /** Sign-in as agy's logs last recorded it, for platforms whose keyring cannot be probed. */
 export function readAntigravityLogSignIn(env: Record<string, string | undefined> = process.env): boolean | undefined {
   const last = latestLogEvent(env);
-  return last === undefined ? undefined : last !== null;
+  return last === undefined ? undefined : last.account !== null;
 }
 
-export function antigravitySignIn(probe = probeAntigravitySignIn, unprobed: () => boolean | undefined = () => undefined) {
+/** When agy last signed in, by its logs; undefined when they end on a logout or record neither. */
+export function readAntigravitySignedInAt(env: Record<string, string | undefined> = process.env): number | undefined {
+  const last = latestLogEvent(env);
+  return last?.account ? last.at : undefined;
+}
+
+/** `probe` only says a sign-in is saved, not that agy can use it: agy's refusal holds until agy signs in after it (`signedInAt`) or `record(true)`. */
+export function antigravitySignIn(
+  probe = probeAntigravitySignIn,
+  unprobed: () => boolean | undefined = () => undefined,
+  signedInAt: () => number | undefined = () => undefined,
+  now: () => number = Date.now,
+) {
   let revision = 0;
   let applied = 0;
   let authenticated: boolean | undefined;
+  let refusedAt: number | undefined;
   const check = cachedSignIn(async () => {
     const started = ++revision;
     const result = (await probe()) ?? unprobed();
@@ -306,11 +339,17 @@ export function antigravitySignIn(probe = probeAntigravitySignIn, unprobed: () =
   return {
     async check(refresh = false) {
       await check(refresh);
-      return authenticated;
+      if (refusedAt !== undefined && (signedInAt() ?? -Infinity) > refusedAt) refusedAt = undefined;
+      return refusedAt === undefined ? authenticated : false;
     },
     record(signedIn: boolean) {
       applied = ++revision;
       authenticated = signedIn;
+      if (signedIn) refusedAt = undefined;
+    },
+    /** agy said it cannot sign in with what is saved. */
+    refuse() {
+      refusedAt = now();
     },
   };
 }

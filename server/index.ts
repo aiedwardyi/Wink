@@ -4609,6 +4609,7 @@ bus.subscribe((event: RuntimeEvent) => {
       refreshCodexPromo(event.message, usageBoard.touch);
       if (event.paymentDue && event.providerInstanceId) usageBoard.paymentDue(event.providerInstanceId);
       if (!event.usageLimit && !event.setup && !event.signIn && !event.folder && !writeChatError(event.message, terminalBridgeAccess)) break;
+      if (event.signIn && !event.signedOut && event.providerInstanceId) registry.signInRefused(event.providerInstanceId);
       if (event.message === INCOMPLETE_LOG_MESSAGE) void reportServerFailure(terminalBridgeAccess);
       unreadTurns.start(event.threadId, event.turnId, store.rowMark(event.threadId));
       const previousId = event.usageLimit ? limitWaits.messageId(event.threadId) : undefined;

@@ -342,6 +342,17 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
+  /** The engine's own answer that its saved sign-in does not work: rows show it now, not at the next check. Only for a driver that then keeps to that answer. */
+  signInRefused(id: InstanceId) {
+    const live = this.get(id);
+    if (!live?.signInRefused) return;
+    live.signInRefused();
+    const probe = this.probed.get(id);
+    if (this.accounts.has(id) || probe?.snapshot.state !== "available" || probe.snapshot.authenticated === false) return;
+    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated: false, account: undefined } });
+    this.probeVersion += 1;
+    for (const listener of this.probedListeners) listener(id);
+  }
   cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
   async retryAccount(id: string) {
     const entry = this.byId.get(id);

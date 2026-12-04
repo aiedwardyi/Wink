@@ -183,6 +183,7 @@ export function RoomToolChip({
       usageLimit={tool.usageLimit}
       usageWait={tool.usageWait}
       signIn={tool.signIn}
+      accountRefused={tool.accountRefused}
       identities={state.instances.map((instance) => instance.snapshot.account)}
     />
   );

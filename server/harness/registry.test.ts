@@ -1317,6 +1317,32 @@ describe("ProviderRegistry", () => {
       await registry.disposeAll();
     }
   });
+
+  it("shows an engine's own refused sign-in in its row at once, only for a driver that keeps to that answer", async () => {
+    const fake = makeFakeDriver();
+    const registry = new ProviderRegistry([fake.driver]);
+    try {
+      await registry.load({ a: { driver: "fake" }, b: { driver: "fake" } });
+      let refused = false;
+      const a = registry.get("a")!;
+      a.snapshot = async () => refused ? { state: "available", authenticated: false } : { state: "available", authenticated: true, account: "ed@example.com" };
+      a.signInRefused = () => { refused = true; };
+      registry.get("b")!.snapshot = async () => ({ state: "available", authenticated: true });
+      await registry.describe();
+      const probed: string[] = [];
+      registry.onProbed((id) => probed.push(id));
+      const shown = async (id: string) => (await registry.describeKnown()).find((row) => row.instanceId === id)!.snapshot;
+      registry.signInRefused("a");
+      registry.signInRefused("b");
+      expect(await shown("a")).toEqual(expect.objectContaining({ authenticated: false, account: undefined }));
+      expect(registry.signedIn("a")).toBe(false);
+      expect((await shown("b")).authenticated).toBe(true);
+      expect(probed).toEqual(["a"]);
+      expect((await registry.describe({ refresh: true })).find((row) => row.instanceId === "a")!.snapshot.authenticated).toBe(false);
+    } finally {
+      await registry.disposeAll();
+    }
+  });
 });
 
 describe("sign-in from a device that cannot see the PC's browser", () => {
