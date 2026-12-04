@@ -446,7 +446,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         asks: Map<string, (behavior: string, source?: "user" | "timeout" | "system") => string | null>;
       }
       const active = new Map<string, Turn>();
-      const systemHeld = systemLedger(true, instanceId);
+      const systemHeld = systemLedger(true, instanceId, { scoped: true, diffRestored: false });
       const billingStops = new Set<() => void>();
       const billing = billingThrottle();
       const pool = support.warmPool ?? sharedWarmPool;
@@ -967,6 +967,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         let systemSent: string | null = null;
         let compacted = false;
         const { send, request } = connection;
+        const compactedHere = (msg: any) => support.compacted?.(msg) === true
+          && msg.params?._meta?.isReplay !== true
+          && (!msg.params?.sessionId || msg.params.sessionId === sessionId);
         const stop = () => {
           canceledBeforePrompt = true;
           controller.abort();
@@ -1028,7 +1031,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // cannot attach after completion. Untagged same-session chunks that
           // arrive after the next turn arms promptSent cannot be distinguished
           // from that turn's chunks — ACP gives no Orbit turnId on the wire.
-          connection.onNotification = () => {};
+          connection.onNotification = (msg) => {
+            if (sessionId && compactedHere(msg)) systemHeld.forget(sessionId);
+          };
           // askPermission-shaped cancel is only valid for session/request_permission;
           // other methods get a JSON-RPC error so the CLI does not mis-parse the result.
           connection.onRequest = (msg) => {
@@ -1231,14 +1236,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             else interjections.add(msg.params.interjectionId);
           }
           const p = msg.params ?? {};
-          if (
-            support.compacted?.(msg)
-            && state.promptSent
-            && !state.settled
-            && p._meta?.isReplay !== true
-            && (!p.sessionId || p.sessionId === sessionId)
-          ) {
-            compacted = true;
+          if (compactedHere(msg)) {
+            if (state.promptSent && !state.settled) compacted = true;
+            else if (sessionId) systemHeld.forget(sessionId);
           }
           if (msg.method !== "session/update") return;
           // Evidence-supported gates only: prompt arming, explicit replay flag,

@@ -430,17 +430,30 @@ export const SYSTEM_REMINDER_MAX_CHARS = 12_000;
 // Most of Wink's guidance is one long line; split such lines at sentence
 // ends so one changed rule does not resend the rest.
 const SYSTEM_LINE_SPLIT_CHARS = 2_000;
+const SYSTEM_LABEL_CHARS = 120;
 const SYSTEM_REMINDER_HEADER =
   "[Wink instructions update - your system prompt changed after this session started. Removed lines no longer apply; added lines are current and win over anything older.]";
 
-function systemLines(text: string): string[] {
+// Scoped lines carry their heading path, so a diffed rule keeps its section.
+function systemLines(text: string, scoped = false): string[] {
+  const headings: string[] = [];
+  let label = "";
   return text
     .split("\n")
     .flatMap((line) => {
       const trimmed = line.trimEnd();
-      return trimmed.length > SYSTEM_LINE_SPLIT_CHARS ? trimmed.split(/(?<=[.!?])\s+/) : [trimmed];
-    })
-    .filter((line) => line.trim());
+      const pieces = (trimmed.length > SYSTEM_LINE_SPLIT_CHARS ? trimmed.split(/(?<=[.!?])\s+/) : [trimmed])
+        .filter((piece) => piece.trim());
+      if (!scoped) return pieces;
+      const level = /^(#{1,6})\s/.exec(trimmed)?.[1].length;
+      const labels = !level && trimmed.endsWith(":") && trimmed.length <= SYSTEM_LABEL_CHARS;
+      if (level) headings.splice(level - 1);
+      if (level || labels || !trimmed.trim()) label = "";
+      const under = [...headings, label].filter(Boolean).join(" > ");
+      if (level) headings.push(trimmed);
+      if (labels) label = trimmed.trim();
+      return under ? pieces.map((piece) => `[Under ${under}] ${piece}`) : pieces;
+    });
 }
 
 function retainedLinesReordered(before: string[], after: string[]): boolean {
@@ -452,8 +465,8 @@ function retainedLinesReordered(before: string[], after: string[]): boolean {
     || retainedBefore.some((line, index) => line !== retainedAfter[index]);
 }
 
-export function systemLinesReordered(delivered: string, system: string): boolean {
-  return retainedLinesReordered(systemLines(delivered), systemLines(system));
+export function systemLinesReordered(delivered: string, system: string, scoped = false): boolean {
+  return retainedLinesReordered(systemLines(delivered, scoped), systemLines(system, scoped));
 }
 
 /** Lines of `from` that `other` does not also hold, in `from`'s order. */
@@ -475,10 +488,11 @@ export function withSystemChanges(
   delivered: string | undefined,
   system: string,
   maxChars = SYSTEM_REMINDER_MAX_CHARS,
+  scoped = false,
 ): string | null {
   if (delivered === undefined || delivered === system) return text;
-  const before = systemLines(delivered);
-  const after = systemLines(system);
+  const before = systemLines(delivered, scoped);
+  const after = systemLines(system, scoped);
   const reordered = retainedLinesReordered(before, after);
   const removed = reordered ? before : linesOnlyIn(before, after);
   const added = reordered ? after : linesOnlyIn(after, before);

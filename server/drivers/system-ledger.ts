@@ -6,15 +6,17 @@ import { createHash } from "node:crypto";
 import { dropSessionSystem, readSessionSystem, writeSessionSystem } from "../session-system.ts";
 import { systemLinesReordered, withSystemChanges } from "../turn-context.ts";
 
-export function systemLedger(keepText = false, instanceId?: string) {
-  const held = new Map<string, { hash: string; text: string }>();
+// diffRestored false: a text read back after a restart names the cursor but
+// proves nothing about what the provider kept, so a change resends it whole.
+export function systemLedger(keepText = false, instanceId?: string, { scoped = false, diffRestored = true } = {}) {
+  const held = new Map<string, { hash: string; text: string; restored?: boolean }>();
   const digest = (system: string) => createHash("sha256").update(system).digest("hex");
   const entry = (sessionId: string) => {
     const known = held.get(sessionId);
     if (known || instanceId === undefined) return known;
     const text = readSessionSystem(instanceId, sessionId);
     if (text === undefined) return undefined;
-    const loaded = { hash: digest(text), text };
+    const loaded = { hash: digest(text), text, restored: true };
     held.set(sessionId, loaded);
     return loaded;
   };
@@ -25,9 +27,9 @@ export function systemLedger(keepText = false, instanceId?: string) {
       const previous = sessionId ? entry(sessionId) : undefined;
       if (!previous) return system;
       if (previous.hash === digest(system)) return undefined;
-      if (!keepText) return system;
-      if (systemLinesReordered(previous.text, system)) return system;
-      const update = withSystemChanges("", previous.text, system);
+      if (!keepText || (previous.restored && !diffRestored)) return system;
+      if (systemLinesReordered(previous.text, system, scoped)) return system;
+      const update = withSystemChanges("", previous.text, system, undefined, scoped);
       return update && update.length < system.length ? update : system;
     },
     /** A turn is running: a crash before settle may follow a compaction. */
