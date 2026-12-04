@@ -194,6 +194,12 @@ export async function recallInChat(threadId: string, read: RecallRead): Promise<
   return (scans ??= startReader())({ threadId, recall: read });
 }
 
+/** The id of the bot's answer to the ask at rowid `row`, read on the scan worker; none when someone else spoke first or nobody answered. */
+export async function replyInChat(threadId: string, row: number): Promise<string | undefined> {
+  await committed();
+  return (await (scans ??= startReader())({ threadId, replyTo: row })).replyId;
+}
+
 /** A Map row's reason from an unloaded chat, or null when the store must answer (loaded, no rows here, or the read failed). */
 export async function coldPaneReason(store: Pick<Store, "loaded">, threadId: string, sessionId: string, since: number): Promise<string | undefined | null> {
   await committed();

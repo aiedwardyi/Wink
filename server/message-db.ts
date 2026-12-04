@@ -866,17 +866,22 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { phrase, t
     // the newest rows that hold the phrase: nothing older outranks them
     if (best.length === limit && best.at(-1)!.score === whole) break;
   }
-  // an ask's next turn past any tool rows: the bot's answer, unless someone spoke first
+  const hits = best.map(({ row, ask, ...hit }) => {
+    const replyId = ask ? replyIdOn(handle, threadId, row) : undefined;
+    return replyId ? { ...hit, replyId } : hit;
+  });
+  return through === undefined ? { hits } : { hits, through };
+}
+
+/** The bot's answer to the ask at `row`: its next turn past any tool rows, unless someone spoke first. Read by rowid, so a reply a page of tool rows away is found in a chat no store holds. */
+export function replyIdOn(handle: DatabaseSync, threadId: string, row: number): string | undefined {
   const next = handle.prepare(
     "SELECT id, role FROM messages WHERE thread_id = ? AND rowid > ? AND (role = 'user' OR (role = 'bot' AND kind = 'text' AND trim(ifnull(text, '')) != '' " +
       "AND json_extract(json, '$.summarized') IS NOT 1)) ORDER BY rowid LIMIT 1",
   );
-  const hits = best.map(({ row, ask, ...hit }) => {
-    // SAFETY: This SELECT list is id and role.
-    const reply = ask ? next.get(threadId, row) as { id: string; role: string } | undefined : undefined;
-    return reply?.role === "bot" ? { ...hit, replyId: reply.id } : hit;
-  });
-  return through === undefined ? { hits } : { hits, through };
+  // SAFETY: This SELECT list is id and role.
+  const reply = next.get(threadId, row) as { id: string; role: string } | undefined;
+  return reply?.role === "bot" ? reply.id : undefined;
 }
 
 /** Test/shutdown hook — closes the handle so a wiped DATA_DIR starts clean. */

@@ -6,7 +6,7 @@ import { estimateContextTokens, paneNotesForTurn, prepareModelContext } from "./
 import type { RuntimeEvent } from "./contracts.ts";
 import { recallInChat } from "./cold-thread.ts";
 import { messageDatabase, recallHitsOn } from "./message-db.ts";
-import { myChatsRoute, ownerChats, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, searchOwnerChats, writeRoomEcho } from "./one-mind.ts";
+import { myChatsRoute, ownerChats, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, searchOwnerChats, searchOwnerChatsFromRoom, writeRoomEcho } from "./one-mind.ts";
 import { Store, type Message } from "./store.ts";
 
 vi.mock("./message-db.ts", async (actual) => ({
@@ -143,16 +143,16 @@ describe("search_my_chats", () => {
     expect(rows).not.toContain(CANARY);
   });
 
-  it("opens to the owner's own turn only, never a teammate bot's ask in the 1:1", async () => {
+  it("opens to the owner's own typed turn only, never a teammate bot's ask, a routine or a wake in the 1:1", async () => {
     const { store, rando } = starzum();
     // the chat's token outlives the owner's turn: the peer turn dispatched after it is refused at the search
     const peer = await myChats(store, () => undefined)({ botId: rando.id, threadId: rando.threadId });
     expect(peer.status).toBe(403);
     expect(JSON.stringify(peer.body)).not.toContain("starzum.com");
     expect(store.messagesFor(rando.threadId).some((row) => row.kind === "activity")).toBe(false);
-    expect(ownerSearchOpen(rando, rando.threadId, new Set(), 0, false)).toBe(true);
-    expect(ownerSearchOpen(rando, rando.threadId, new Set(), 1, false)).toBe(false);
-    expect(ownerSearchOpen(rando, rando.threadId, new Set(), 0, true)).toBe(false);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set(), true, false)).toBe(true);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set(), false, false)).toBe(false);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set(), true, true)).toBe(false);
   });
 
   it("names a teammate bot's ask in the 1:1 as that bot's, never the owner's", async () => {
@@ -213,6 +213,43 @@ describe("search_my_chats", () => {
     const reopened = new Store(selection);
     expect(reopened.loaded(deep.threadId)).toBe(false);
     expect(await searchOwnerChats(reopened, threads, "pelican", "Edward")).toContain("You replied: Approved the Friday release.");
+  });
+});
+
+describe("search_my_chats from a room", () => {
+  it("keeps the results rooms always had: six long hits, long replies, no budget, the room header and miss line", async () => {
+    const { store, rando, say } = world();
+    vi.mocked(recallInChat).mockClear();
+    const room = store.createGroup("Shared", [rando.id]);
+    const filler = "The team reviewed the notes and agreed on the next steps for the week. ";
+    for (let entry = 0; entry < 7; entry++) say(rando.threadId, "user", `archiveword entry number ${entry}`);
+    say(rando.threadId, "user", `heronfact ${filler.repeat(6)}the door code is 7731.`);
+    say(rando.threadId, "user", "ospreyask what is the plan for the offsite");
+    say(rando.threadId, "bot", `${filler.repeat(3)}The deadline is March 9 and the venue is the east hall.`);
+    // SAFETY: every query here is answered 200 with the result text.
+    const search = async (query: string) => (await myChats(store)({ botId: rando.id, threadId: room.threadId }, query)).body.text as string;
+    const head = "[Private: from your 1:1 with Edward. Share only what this task needs.]";
+    const six = await search("archiveword");
+    expect(six).toBe([head, ...[6, 5, 4, 3, 2, 1].map((entry) => `- ${new Date().toISOString().slice(0, 10)}, Edward: archiveword entry number ${entry}`)].join("\n"));
+    expect(await search("heronfact")).toContain("the door code is 7731.");
+    const reply = await search("ospreyask");
+    expect(reply).toContain("You replied: The team reviewed");
+    expect(reply).toContain("The deadline is March 9 and the venue is the east hall.");
+    expect(await search("nothingmatches")).toBe(`${head}\nNo match for "nothingmatches".`);
+    expect(recallInChat).not.toHaveBeenCalled();
+  });
+
+  it("ranks a room's word search the way rooms always did", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "For kestrel the launch moved to May 2.");
+    say(rando.threadId, "user", "wrenplan ship the small fix first");
+    say(rando.threadId, "bot", "Agreed, small fix first.");
+    const text = await searchOwnerChatsFromRoom(store, [rando.threadId], "what did we decide about the kestrel launch date", "Edward");
+    expect(text.split("\n").slice(1)).toEqual([
+      expect.stringMatching(/, Edward: For kestrel the launch moved to May 2\.$/),
+      expect.stringMatching(/, Edward: wrenplan ship the small fix first$/),
+      "  You replied: Agreed, small fix first.",
+    ]);
   });
 });
 

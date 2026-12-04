@@ -33,8 +33,8 @@ describe.skipIf(process.platform !== "win32")("one mind between a room and its b
     return { status: res.status, body: (await res.json()) as any };
   };
   const state = async () => (await api("GET", "/api/bots")).body;
-  const waitFor = async (predicate: () => Promise<boolean>, what: string) => {
-    const deadline = Date.now() + 30_000;
+  const waitFor = async (predicate: () => Promise<boolean>, what: string, ms = 30_000) => {
+    const deadline = Date.now() + ms;
     while (!(await predicate())) {
       if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}. stderr: ${stderr.slice(-2000)}`);
       await new Promise((r) => setTimeout(r, 50));
@@ -134,4 +134,54 @@ describe.skipIf(process.platform !== "win32")("one mind between a room and its b
     expect(turns().at(-1).input.text).not.toContain(ECHO_HEAD);
     expect((await echoes())[0].roomEcho.noted).toBe(true);
   }, 120_000);
+
+  it("never opens the owner's 1:1 search to a routine or a wake_me turn there", async () => {
+    // SAFETY: POST /api/bots answers with the new bot record.
+    const wren = (await api("POST", "/api/bots")).body.bot.id as string;
+    await api("PATCH", `/api/bots/${wren}`, { name: "Wren", notifications: false, modelSelection: { instanceId: "claude", model: "claude-fake" } });
+    // SAFETY: GET /api/bots lists the bot just made, with its 1:1 thread id.
+    const chat = (await state()).bots.find((bot: any) => bot.id === wren).threadId as string;
+    const idle = async () => !(await state()).bots.find((bot: any) => bot.id === wren).busy;
+    const wrens = () => turns().filter((line) => line.input.integrations?.agents?.env?.OMB_BOT_ID === wren);
+    const nextTurn = async (start: () => Promise<void>, what: string, ms?: number) => {
+      const before = wrens().length;
+      await start();
+      await waitFor(async () => wrens().length > before && await idle(), what, ms);
+      const turn = wrens().at(-1);
+      expect(turn.input.threadId).toBe(chat);
+      return turn.input.integrations.agents.env;
+    };
+    const search = async (token: string) => api("POST", "/api/internal/my-chats", { query: "starzum" }, token);
+
+    await say(wren, `Plan for starzum.com: a waitlist page. ${CANARY}`);
+    const typed = wrens().at(-1).input.integrations.agents.env;
+    expect(typed.OMB_OWNER_CHATS).toBe("1");
+    expect((await search(typed.OMB_COMMS_TOKEN)).status).toBe(200);
+
+    const made = await api("POST", "/api/routines", { name: "Daily starzum check", prompt: "Summarize the starzum plan.", botId: wren, schedule: { type: "once", at: Date.now() + 3_000 } });
+    expect(made.status, JSON.stringify(made.body)).toBeLessThan(300);
+    const scheduled = await nextTurn(async () => {}, "the scheduled routine turn");
+    expect(scheduled.OMB_OWNER_CHATS).not.toBe("1");
+    const refused = await search(scheduled.OMB_COMMS_TOKEN);
+    expect(refused.status).toBe(403);
+    expect(JSON.stringify(refused.body)).not.toContain(CANARY);
+
+    const later = await api("POST", "/api/routines", { name: "Weekly starzum check", prompt: "Summarize the starzum plan.", botId: wren, schedule: { type: "once", at: Date.now() + 3_600_000 } });
+    const runNow = await nextTurn(async () => { await api("POST", `/api/routines/${later.body.routine.id}/run`); }, "the run-now routine turn");
+    expect(runNow.OMB_OWNER_CHATS).not.toBe("1");
+    expect((await search(runNow.OMB_COMMS_TOKEN)).status).toBe(403);
+
+    // wake_me rings a minute out at the soonest
+    const at = new Date(Date.now() + 61_000).toISOString().replace("Z", "+00:00");
+    const wake = await nextTurn(async () => {
+      expect((await api("POST", "/api/internal/wake", { fromBotId: wren, fromThreadId: chat, at, note: "check the starzum plan" }, typed.OMB_COMMS_TOKEN)).status).toBe(200);
+    }, "the wake_me turn", 150_000);
+    expect(wake.OMB_OWNER_CHATS).not.toBe("1");
+    expect((await search(wake.OMB_COMMS_TOKEN)).status).toBe(403);
+
+    await say(wren, "ok");
+    const again = wrens().at(-1).input.integrations.agents.env;
+    expect(again.OMB_OWNER_CHATS).toBe("1");
+    expect((await search(again.OMB_COMMS_TOKEN)).body.text).toContain("Plan for starzum.com");
+  }, 240_000);
 });

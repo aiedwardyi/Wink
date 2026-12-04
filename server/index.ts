@@ -6439,10 +6439,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           sectionKey(candidate.section) === sectionKey(bot.section),
       );
       if (instance.adapter.capabilities.agentsMcp === true && opts?.webReader !== true) {
-        integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, ownerSearchOpen(bot, threadId, notOwnerChats(), commsDepth, readOnly), readOnly, false, importMemory);
+        integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts), readOnly), readOnly, false, importMemory);
       }
-      // a teammate bot's ask runs here on the same token, so it is refused at the search too; a typed turn's search stops short of its own ask
-      grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1", turnStartedByUser(opts) ? store.activePath(threadId).findLast((row) => row.role === "user")?.id : undefined);
+      // a teammate bot's ask, a routine or a wake runs here on the same token, so it is refused at the search too; a typed turn's search stops short of its own ask
+      grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1", store.activePath(threadId).findLast((row) => row.role === "user")?.id);
       const canMessage = !readOnly && Boolean(integrations.agents) && commsDepth < MAX_COMMS_DEPTH;
       // @mentions in the user's message (the composer's tagging UI) become
       // an explicit delegation nudge — the agent still does the ask_bot call
