@@ -200,7 +200,7 @@ it("reads the reset value for a managed account when an open view's report reach
 
 it("dates an answer from the CLI's saved reading by its save, so a newer reading stays", async () => {
   let now = Date.parse("2026-12-04T13:47:00Z");
-  const reset = "2026-12-07T08:00:00.089666+00:00";
+  const reset = `${new Date(now + 66 * 3_600_000 + 13 * 60_000).toISOString().slice(0, 19)}.089666+00:00`;
   const target = { ...account, id: "acct_saved", home: join(DATA_DIR, "saved-reading") };
   mkdirSync(target.home, { recursive: true });
   writeFileSync(join(target.home, ".claude.json"), JSON.stringify({ cachedUsageUtilization: { fetchedAtMs: now - 55 * 60_000, accountUuid: "fixture",
