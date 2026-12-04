@@ -78,12 +78,21 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     : null;
   const me = room?.me.id;
   const composerPeople = room?.state ? roomMentionPeople(room.state.people.filter((person) => person.id !== me), room.state.host) : undefined;
+  // an older host sends neither the switch nor Who answers
+  const readOnly = room?.state && !meHost && room.state.people.find((person) => person.id === me)?.works === false ? { host: room.state.host, rule: room.state.answers ?? { kind: "mentions" as const } } : undefined;
   const joined = phase === "connecting" || phase === "live" || phase === "offline";
+  // a teammate's first look: what they can do here, until they say something
+  const myWorks = room?.state?.people.find((person) => person.id === me)?.works;
+  const firstLook = status === null && !meHost && myWorks !== undefined && !entries?.some((entry) => roomAuthorIsMine(entry.author, room?.me));
   const myTurns = (status === null ? myBots ?? [] : []).map((bot) => {
     const listed = teamBots?.find((candidate) => candidate.id === bot.id);
     return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle };
   });
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
+  const others = (status === null ? room?.working ?? [] : []).flatMap((work) => {
+    const bot = bots?.find((candidate) => candidate.id === work.id);
+    return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle }] : [];
+  });
   const chain = status === null ? room?.botChain : undefined;
   const skin = useSkin();
   const scene = sceneOf(skin);
@@ -140,12 +149,21 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
             label={t("teamRoom.botWorking", { name: bot.name })}
             since={bot.since}
           />
-        ))}
+        )).concat(others.map((bot) => (
+          <TurnPresence
+            key={bot.id}
+            avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
+            visible
+            label={t("teamRoom.botWorking", { name: bot.name })}
+            since={bot.since}
+          />
+        )))}
       />
       <div className={cn("w-full shrink-0", CHAT_COLUMN_CLASS)}>
         {joined ? (
           <>
             {status !== null && <div role="status" className="mb-2 px-5 text-center text-[13px] text-ink-secondary">{status}</div>}
+            {firstLook && <div data-room-can role="status" className="mb-2 px-5 text-center text-[13px] text-ink-secondary">{t(myWorks ? "teamRoom.joinedCanWork" : "teamRoom.joinedReadOnly", { host: host ?? "" })}</div>}
             <TeamRoomComposer
               key={roomId}
               name={name}
@@ -162,6 +180,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
               onStop={stoppable ? () => void request(`${base}/stop`, { method: "POST" }).catch(() => {}) : undefined}
               onSend={() => sceneSend.current?.()}
               chain={chain}
+              readOnly={readOnly}
               call={call}
             />
           </>

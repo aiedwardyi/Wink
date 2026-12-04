@@ -1,5 +1,6 @@
 // People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
 import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
+import type { RoomRule } from "../../shared/room-routing";
 
 import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 
@@ -74,7 +75,7 @@ export interface JoinedView {
   status: "joined" | "removed" | "left";
   link: JoinedLink | null;
   me: JoinedPerson & { host?: true };
-  state: { roomName: string; host: string; hostSeats?: string[]; people: JoinedPerson[]; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
+  state: { roomName: string; host: string; hostSeats?: string[]; people: Array<JoinedPerson & { works?: boolean }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
   unread?: number;
   lastEntry?: JoinedEntry;
   /** False for an older host: no emoji row and no notice pin. */
@@ -85,6 +86,10 @@ export interface JoinedView {
   myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: "failed" }>;
   /** Bot lines in a live handoff, for the strip. */
   botChain?: number;
+  /** Other bots answering now, on the host's PC or a teammate's. */
+  working?: Array<{ id: string; since: number }>;
+  /** People with the room open now. */
+  online?: string[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
 }
@@ -201,6 +206,15 @@ export async function inviteToRoom(roomId: string): Promise<RoomInviteCode | Ref
     return res.ok && typeof body?.code === "string" ? { code: body.code, ...shortOf(body) } : refused(res.status, body);
   } catch {
     return { status: 0, error: "" };
+  }
+}
+
+/** Invite's one tap: Phone Access on, as its Settings switch does. False when this PC has to be set up there first. */
+export async function turnOnPhoneAccess(): Promise<boolean> {
+  try {
+    return (await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) })).ok;
+  } catch {
+    return false;
   }
 }
 

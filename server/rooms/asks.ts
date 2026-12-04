@@ -60,7 +60,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const LIVE: readonly AskState[] = ["queued", "running"];
 const NEXT: Record<AskState, readonly AskState[]> = {
   held: ["queued", "failed", "cancelled"],
-  queued: ["running", "failed", "cancelled"],
+  queued: ["running", "done", "failed", "cancelled"],
   running: ["stopping", "done", "failed"],
   stopping: ["done", "failed", "cancelled"],
   done: [],

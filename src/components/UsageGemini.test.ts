@@ -36,18 +36,18 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it.each(["en", "ko"] as const)("hides Gemini everywhere without quota windows in %s", async (locale) => {
+it.each(["en", "ko"] as const)("shows a signed-in Gemini account without quota windows in Usage, never in chat, in %s", async (locale) => {
   persistPreference(locale);
   const gemini = h.board!.engines.find((engine) => engine.engine === "gemini")!;
   gemini.accounts.forEach((account) => { account.windows = []; });
   await render();
-  expect(host.querySelector('[data-usage-engine="gemini"]')).toBeNull();
-  expect(host.textContent).not.toMatch(/Gemini|한도를 읽지|can't read/);
+  expect(host.querySelector('[data-usage-engine="gemini"] [data-account-row="gemini"]')).not.toBeNull();
+  expect(host.querySelector('[data-usage-engine="gemini"] [data-cells]')).toBeNull();
   await act(async () => localStorage.setItem("openmausbot.usageFolds.v1", JSON.stringify({ gemini: true })));
   await act(async () => root.unmount());
   root = createRoot(host);
   await render();
-  expect(host.querySelector('[data-usage-engine="gemini"]')).toBeNull();
+  expect(host.querySelector('[data-usage-engine="gemini"] [data-engine-summary]')?.textContent).toBe(locale === "en" ? "No usage yet" : "아직 사용량 없음");
   await act(async () => root.render(createElement(I18nProvider, null, createElement(ChatPlanMeters, {
     windows: [], driverKind: "antigravityAgent", instanceId: "gemini", now: usageBoardNow, onOpenUsage: () => {},
   }))));
@@ -66,21 +66,27 @@ it.each(["en", "ko"] as const)("shows real Gemini quota bars in rows and folded 
   expect(section.querySelector("[data-engine-summary] [data-left]")?.textContent).toContain("82%");
 });
 
-it("keeps an unread Gemini account hidden when another account has quota", async () => {
+it("shows an unread Gemini account beside one with quota, with no bars", async () => {
   const gemini = h.board!.engines.find((engine) => engine.engine === "gemini")!;
   gemini.accounts.push({ ...gemini.accounts[0]!, id: "gemini-plan", main: false });
   gemini.accounts[0]!.windows = [];
   await render();
-  expect(host.querySelector('[data-account-row="gemini"]')).toBeNull();
+  expect(host.querySelector('[data-account-row="gemini"]')).not.toBeNull();
+  expect(host.querySelector('[data-account-row="gemini"] [data-cells]')).toBeNull();
   expect(host.querySelector('[data-account-row="gemini-plan"] [data-cells]')).not.toBeNull();
 });
 
-it.each(["signed-out", "cli-missing", "unknown"] as const)("a Gemini reading with sign-in %s: hidden only once signed out", async (signIn) => {
+it.each([["signed-out", true], ["signed-out", false], ["cli-missing", true], ["unknown", true]] as const)("a Gemini account with sign-in %s and a held reading %s: signed out shows only that", async (signIn, held) => {
   const gemini = h.board!.engines.find((engine) => engine.engine === "gemini")!;
   expect(gemini.accounts[0]!.windows.length).toBeGreaterThan(0);
   gemini.accounts[0]!.signIn = signIn;
+  if (!held) gemini.accounts[0]!.windows = [];
   await render();
-  // Only a confirmed sign-out hides the reading; an unconfirmed state keeps the last real one, as on base.
-  if (signIn === "signed-out") expect(host.querySelector('[data-usage-engine="gemini"]')).toBeNull();
-  else expect(host.querySelector('[data-usage-engine="gemini"]')).not.toBeNull();
+  const section = host.querySelector('[data-usage-engine="gemini"]');
+  expect(section).not.toBeNull();
+  // A confirmed sign-out never shows the stale reading; an unconfirmed state keeps the last real one, as on base.
+  if (signIn !== "signed-out") return;
+  expect(section!.querySelector("[data-cells]")).toBeNull();
+  expect(host.textContent).not.toContain("82%");
+  expect(section!.querySelector('[data-account-row="gemini"]')?.textContent).toContain("Not signed in");
 });

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { UserPlus } from "lucide-react";
 
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { inviteErrorKey, inviteToRoom, isTeamRoom, letBackIn, removeFromRoom, roomPeople, roomRemoved, setCanWork, setJoinedCanWork, shareErrorKey, shareGroup, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
+import { inviteErrorKey, inviteToRoom, isTeamRoom, letBackIn, removeFromRoom, roomPeople, roomRemoved, setCanWork, setJoinedCanWork, shareErrorKey, shareGroup, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, type Group } from "@/state/store";
 
@@ -26,10 +26,13 @@ export function HostPeople({ group }: { group: Group }) {
   const [codeChanged, setCodeChanged] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const confirm = usePresence(removing);
+  const [askingOn, setAskingOn] = useState(false);
+  const turnOn = usePresence(askingOn);
   const alive = useRef(true);
   const sharedHere = useRef(false);
   const people = roomPeople(group);
   const removed = roomRemoved(group);
+  const online = new Set(group.room && "online" in group.room ? group.room.online : []);
 
   const fetchCode = async (): Promise<Coded> => {
     if (teamRoom) {
@@ -43,15 +46,26 @@ export function HostPeople({ group }: { group: Group }) {
     return { code: result.code, short: result.short };
   };
 
-  // Phone Access off says so only after a tap on Invite, never on open.
-  const invite = async (tapped: boolean) => {
+  // Phone Access off asks only after a tap on Invite, never on open.
+  const invite = async (tapped: boolean, turnedOn = false) => {
     setBusy(true);
     setProblem(null);
     const result = await fetchCode();
     if (!alive.current) return;
     setBusy(false);
+    if (tapped && !turnedOn && "problem" in result && result.problem === "teamRoom.phoneOff") return setAskingOn(true);
     if ("problem" in result) return void (tapped && setProblem(result.problem));
     setCode({ code: result.code, short: result.short });
+  };
+
+  const turnOnAndInvite = async () => {
+    setAskingOn(false);
+    setBusy(true);
+    const on = await turnOnPhoneAccess();
+    if (!alive.current) return;
+    if (on) return invite(true, true);
+    setBusy(false);
+    setProblem("teamRoom.phoneOff");
   };
 
   useEffect(() => {
@@ -118,6 +132,7 @@ export function HostPeople({ group }: { group: Group }) {
           <PersonRow
             key={person.id}
             name={person.name}
+            online={online.has(person.id)}
             below={
               <div className="mt-1 flex items-center justify-between gap-3 pl-[34px]">
                 <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
@@ -167,6 +182,17 @@ export function HostPeople({ group }: { group: Group }) {
       {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
       {problem === "teamRoom.phoneOff" && <button type="button" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "companion" })} className="mt-1 px-3 text-[12.5px] font-medium text-accent hover:underline">{t("teamRoom.openPhoneAccess")}</button>}
+      {turnOn.mounted && (
+        <ConfirmDialog
+          closing={turnOn.closing}
+          title={t("teamRoom.turnOnTitle")}
+          body={t("teamRoom.turnOnBody")}
+          confirmLabel={t("teamRoom.turnOnInvite")}
+          danger={false}
+          onCancel={() => setAskingOn(false)}
+          onConfirm={() => void turnOnAndInvite()}
+        />
+      )}
       {confirm.mounted && confirm.value && (
         <ConfirmDialog
           closing={confirm.closing}
@@ -218,20 +244,24 @@ export function JoinedPeople({ room }: { room: JoinedView }) {
   return (
     <>
       <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")}>
-        <PersonRow name={room.state?.host ?? ""} below={canWork("host", room.state?.host ?? "")}>
+        <PersonRow name={room.state?.host ?? ""} online={room.link === "live"} below={canWork("host", room.state?.host ?? "")}>
           <span className="shrink-0 text-[12px] text-ink-secondary">{t("teamRoom.host")}</span>
         </PersonRow>
-        {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} below={canWork(person.id, person.name)} />)}
+        {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} online={room.online?.includes(person.id)} below={canWork(person.id, person.name)} />)}
       </ul>
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
     </>
   );
 }
 
-function PersonRow({ name, gone = false, below, children }: { name: string; gone?: boolean; below?: React.ReactNode; children?: React.ReactNode }) {
+function PersonRow({ name, gone = false, online = false, below, children }: { name: string; gone?: boolean; online?: boolean; below?: React.ReactNode; children?: React.ReactNode }) {
+  const { t } = useI18n();
   const row = (
     <>
-      <InitialsAvatar initials={profileInitials({ name })} size={24} tone="bg-control" />
+      <span data-room-online={online || undefined} className="relative shrink-0">
+        <InitialsAvatar initials={profileInitials({ name })} size={24} tone="bg-control" />
+        {online && <span role="img" aria-label={t("team.online")} className="absolute -bottom-px -right-px size-2 rounded-full bg-success shadow-[0_0_0_2px_var(--color-card)]" />}
+      </span>
       <span className={`min-w-0 flex-1 truncate text-[14px] ${gone ? "text-ink-secondary" : "text-ink"}`}>{name}</span>
       {children}
     </>

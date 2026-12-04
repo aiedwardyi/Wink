@@ -1,15 +1,16 @@
-// This PC's own bots in rooms it joined. Anyone in the room wakes one by @name
-// or a reply to its line, and a room bot by @name; it works here in one hidden
+// This PC's own bots in rooms it joined. Anyone in the room wakes them by @name
+// or a reply to their line, and a room bot by @name; it works here in one hidden
 // task per room and its answer goes back through the door under its room name.
 import { readFile } from "node:fs/promises";
 
 import { botChain, CHAIN_LINES, handoffTarget, republishWhenLapsed, type ChainLapses } from "../../shared/bot-chain.ts";
-import { roomResponder, typedText } from "../../shared/room-routing.ts";
+import { roomResponders, typedText } from "../../shared/room-routing.ts";
 import { asIs, inert, PromptText } from "../replies.ts";
 import type { Message } from "../store.ts";
 import type { GuestClient } from "./guest-client.ts";
-import { joinedEntries, joinedEntry, joinedRoom, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
+import { joinedBotReplies, joinedEntries, joinedEntry, joinedRoom, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
 import { collabLine, REACH_LINE } from "./multiplayer.ts";
+import { roomTurnRoot } from "./turn-root.ts";
 import { WINDOW_CHARS, WINDOW_ENTRIES } from "./windows.ts";
 
 export type MyBotTurn = { working?: boolean; since?: number; waiting?: boolean; error?: "failed" };
@@ -87,16 +88,17 @@ export class MyRoomBotTurns {
     if (entry.author.kind !== "bot" && senderId(entry) === room?.me.id) this.memberLine(roomId, entry);
   }
 
-  /** The host's or a teammate's line wakes this PC's bot it @'s or replies to, like its owner's. */
+  /** The host's or a teammate's line wakes this PC's bots it @'s or replies to, like its owner's. */
   private memberLine(roomId: string, entry: JoinedEntry): void {
     const room = joinedRoom(roomId);
     const state = room?.state;
     if (room?.status !== "joined" || !state?.teamBots || entry.author.kind === "bot") return;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
-    // resolve against every bot first so each PC picks the same one
-    const hit = roomResponder(typedText(entry.typed ?? entry.text), [...state.bots, ...state.teamBots], [state.host, ...state.people.map((person) => person.name)], quote?.author.kind === "bot" ? quote.author.id : undefined, false);
-    const own = hit && state.teamBots.some((bot) => bot.id === hit.id && bot.owner === room.me.id);
-    this.queue(roomId, own ? myRoomBots(roomId).find((bot) => bot.id === hit.id) : undefined, entry);
+    // resolve against every bot with the host's rule, so each PC wakes its share of the same set
+    const hits = roomResponders(typedText(entry.typed ?? entry.text), [...state.bots, ...state.teamBots], { kind: "mentions" }, quote, undefined, [state.host, ...state.people.map((person) => person.name)]);
+    for (const hit of hits) {
+      if (state.teamBots.some((bot) => bot.id === hit.id && bot.owner === room.me.id)) this.queue(roomId, myRoomBots(roomId).find((bot) => bot.id === hit.id), entry);
+    }
   }
 
   /** A live line from someone else: a member's wakes this PC's bot like its owner's; a bot's wakes the bot it @'s when that bot is this PC's. */
@@ -163,7 +165,9 @@ export class MyRoomBotTurns {
   }
 
   private queue(roomId: string, bot: MyRoomBot | null | undefined, entry: JoinedEntry): void {
-    if (!bot || entry.seq <= bot.seenSeq || this.waiting.some((row) => row.roomId === roomId && row.entry.id === entry.id) || [...this.active.values()].some((row) => row.roomId === roomId && row.entry.id === entry.id)) return;
+    if (!bot || entry.seq <= bot.seenSeq) return;
+    const sameTurn = (row: Waiting) => row.roomId === roomId && row.entry.id === entry.id && row.id === bot.id;
+    if (this.waiting.some(sameTurn) || [...this.active.values()].some(sameTurn)) return;
     this.waiting.push({ roomId, id: bot.id, botId: bot.botId, after: bot.seenSeq, entry });
     this.drain();
   }
@@ -178,6 +182,13 @@ export class MyRoomBotTurns {
       if (room?.status !== "joined" || !asker || !bot || !listed || !this.deps.bot(row.botId)) {
         this.waiting.splice(this.waiting.indexOf(row), 1);
         this.set(row.roomId, row.id, undefined);
+        continue;
+      }
+      const find = (id: string) => joinedEntry(row.roomId, id);
+      const root = roomTurnRoot(row.entry, find);
+      if (root && joinedBotReplies(row.roomId, row.id, find(root)?.seq ?? 0).some((reply) => roomTurnRoot(reply, find) === root)) {
+        this.waiting.splice(this.waiting.indexOf(row), 1);
+        if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, undefined);
         continue;
       }
       if (this.active.has(row.botId) || this.deps.busy(row.botId)) {

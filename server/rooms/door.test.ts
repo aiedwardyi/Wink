@@ -153,7 +153,7 @@ function openStream(roomId: string, key: string, after: number | string, withRea
           if (block.startsWith(": ")) stream.pings += 1;
           else if (block.startsWith("data: ")) {
             const frame = JSON.parse(block.slice(6)) as DoorFrame;
-            if (withReactions || frame.kind !== "reactions") stream.frames.push(frame);
+            if ((withReactions || frame.kind !== "reactions") && frame.kind !== "status") stream.frames.push(frame);
           }
         }
       });
@@ -642,6 +642,7 @@ describe("join", () => {
 
 describe("snapshot and stream", () => {
   it("snapshot: head, the last 200 entries and full state, 30 a minute", async () => {
+    configureRoomDoor({ store, hostName: () => "Hana" });
     const group = peopleRoom();
     store.patchGroup(group.id, { bulletin: "Be kind" });
     const { key, personId } = await joined(group, "Mina");
@@ -652,7 +653,7 @@ describe("snapshot and stream", () => {
     expect(res.body.entries).toHaveLength(200);
     expect(res.body.entries[0]).toEqual({ seq: 6, id: expect.any(String), at: expect.any(Number), author: { kind: "host", id: "host", name: "Edward" }, text: "line 6" });
     expect(res.body.state).toEqual({
-      version: expect.any(Number), roomName: "Team", instructions: "Be kind", host: "Edward",
+      version: expect.any(Number), roomName: "Team", instructions: "Be kind", answers: { kind: "everyone" }, host: "Hana",
       me: { id: personId, name: "Mina" }, people: [{ id: personId, name: "Mina", works: false }], bots: [], teamBots: [], myAsks: [],
     });
     for (let i = 1; i < 30; i += 1) expect((await call(`/room/v1/rooms/${group.hosted.roomId}/snapshot`, { key })).status).toBe(200);

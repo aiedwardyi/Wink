@@ -33,7 +33,7 @@ import { isAskUserCard, pinnedQuestion, shownAnswer } from "@/lib/open-question"
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
-import { groupResponseHint } from "@/lib/group-routing";
+import { groupResponseHint, taggedResponder } from "@/lib/group-routing";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { ChatOptionChips } from "./ChatOptionChips";
@@ -183,6 +183,7 @@ export function RoomToolChip({
       usageLimit={tool.usageLimit}
       usageWait={tool.usageWait}
       signIn={tool.signIn}
+      accountRefused={tool.accountRefused}
       identities={state.instances.map((instance) => instance.snapshot.account)}
     />
   );
@@ -1075,7 +1076,6 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     placeholder: true,
     from: speaker ? { botId: speaker.id, name: speaker.name, color: speaker.color } : undefined,
   } : null, [waiting, turn.ended, turn.replying, group.threadId, lastGroupMessage?.id, lastGroupMessage?.at, speaker]);
-  const presenceSpeaker = speaker ?? members[0];
 
   // Windowed transcript, mirroring ChatView: only a tail of the room mounts;
   // the anchored boundary re-tails on a render-phase reset when the room (or
@@ -1087,6 +1087,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // a hosted room draws in room-log order, the order every member sees
   const hosted = Boolean(group.hosted);
   const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
+  const presenceSpeaker = speaker ?? taggedResponder(messages.at(-1), group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
@@ -1176,6 +1177,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockSlot = docked?.slot;
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
+  const room = group.room && "teamBots" in group.room ? group.room : undefined;
+  const teamWorking = (room?.working ?? []).flatMap((work) => {
+    const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
+    return bot ? [{ ...work, bot }] : [];
+  });
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
@@ -1586,6 +1592,15 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               since={noReply ? undefined : since}
             />
           )}
+          {!jump.messages && teamWorking.map(({ id, since: started, bot }) => (
+            <TurnPresence
+              key={id}
+              avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
+              visible
+              label={t("teamRoom.botWorking", { name: bot.name })}
+              since={started}
+            />
+          ))}
           <div ref={setHeldSlot} className="contents" />
         </div>
         )}

@@ -63,6 +63,8 @@ export interface SecretRequestCardData {
   provided?: boolean;
   dismissed?: boolean;
   resumed?: boolean;
+  /** Asked again below: the newer box is the open one. */
+  retired?: boolean;
   error?: string;
 }
 
@@ -97,6 +99,7 @@ export interface Message {
     detail?: ToolDetail;
     setup?: boolean;
     signIn?: boolean;
+    accountRefused?: boolean;
     accountId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
@@ -134,6 +137,8 @@ export interface Message {
   replyToId?: string;
   /** Stable client identity for at-most-once chat POST retries. */
   sendId?: string;
+  /** rooms: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
+  mentionIds?: string[];
   /** rooms: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: MausColor };
   /** Team rooms: the room log entry this line mirrors, its author and files. */
@@ -213,7 +218,7 @@ export interface Group {
   hasMore?: boolean;
   /** A team room this PC hosts; `room` is its live roster. */
   hosted?: { roomId: string };
-  room?: { name: string; people: Array<{ id: string; name: string; works?: boolean }>; joins: RoomJoin[]; teamBots?: TeamBot[]; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
+  room?: { name: string; people: Array<{ id: string; name: string; works?: boolean }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number }>; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
 }
 
 /** A teammate's own bot in a team room; it runs on its owner's PC. */

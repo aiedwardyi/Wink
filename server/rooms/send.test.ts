@@ -55,6 +55,7 @@ afterEach(() => {
 
 describe("hostedSend", () => {
   it("posts plain lines with no ask and no call, and marks the room unread for people only", () => {
+    store.patchGroup(group.id, { defaultResponder: { kind: "mentions" } });
     const sent = hostedSend(group, person("sora"), "lunch at noon?");
     expect(sent.ask).toBeNull();
     expect(sent.message).toMatchObject({ role: "user", origin: "person", text: "lunch at noon?" });
@@ -240,6 +241,7 @@ describe("teamBotSend", () => {
   });
 
   it("goes on past many bot lines until Stop, then waits for a person", () => {
+    store.patchGroup(group.id, { defaultResponder: { kind: "mentions" } });
     for (let n = 0; n < 20; n++) winkLine(`@스타줌 turn ${n}`);
     said("@Wink still going");
     expect(asks()).toHaveLength(1);

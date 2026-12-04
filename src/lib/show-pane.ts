@@ -251,7 +251,8 @@ export function showCheck(threadId: string) {
 
 export const checkThread = () => checking;
 
-let parked: { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null } | null = null;
+type PaneAt = { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null };
+let parked: PaneAt | null = null;
 
 /** Shuts the pane but keeps the tab it was on, for unparkShow. */
 export function parkShow() {
@@ -268,6 +269,28 @@ export function unparkShow(threadId?: string): boolean {
   ({ showing, media, checking, mapping, working, timeline, tools, terminal } = was);
   emit();
   return true;
+}
+
+export type PaneHop = { threadId: string; at: PaneAt; terminalTab: boolean };
+
+/** Where this chat's pane stood before the terminal took it, for endPaneHop; null while it was shut. */
+export function paneHop(threadId: string): PaneHop | null {
+  if (!paneOpen(threadId) && checking !== threadId) return null;
+  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal }, terminalTab: paneTabs(threadId).includes("terminal") };
+}
+
+/** Puts the pane back where paneHop found it, without the Terminal tab the hop added; a tab closed meanwhile falls to another tab, else the tool list. */
+export function endPaneHop(hop: PaneHop) {
+  if (!hop.terminalTab) keepTabs(hop.threadId, paneTabs(hop.threadId).filter((tab) => tab !== "terminal"));
+  const { at, threadId } = hop;
+  const was = at.showing?.threadId === threadId ? tabKey(at.showing) : at.media === threadId ? "media" : at.checking === threadId ? "check" : at.mapping === threadId ? "map" : at.working === threadId ? "workers" : at.timeline === threadId ? "timeline" : null;
+  const tabs = paneTabs(threadId);
+  if (was && !tabs.some((tab) => tabKey(tab) === was)) {
+    openEntry(threadId, tabs.find((tab) => tab !== "terminal") ?? "tools");
+    return;
+  }
+  ({ showing, media, checking, mapping, working, timeline, tools, terminal } = at);
+  emit();
 }
 
 export function closeShow() {
