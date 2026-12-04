@@ -161,14 +161,15 @@ describe.skipIf(process.platform !== "win32")("one mind between a room and its b
     const made = await api("POST", "/api/routines", { name: "Daily starzum check", prompt: "Summarize the starzum plan.", botId: wren, schedule: { type: "once", at: Date.now() + 3_000 } });
     expect(made.status, JSON.stringify(made.body)).toBeLessThan(300);
     const scheduled = await nextTurn(async () => {}, "the scheduled routine turn");
-    expect(scheduled.OMB_OWNER_CHATS).not.toBe("1");
+    // the tool list stays as the typed turn's, so the chat keeps one engine; the search is what refuses
+    expect(scheduled.OMB_OWNER_CHATS).toBe(typed.OMB_OWNER_CHATS);
     const refused = await search(scheduled.OMB_COMMS_TOKEN);
     expect(refused.status).toBe(403);
     expect(JSON.stringify(refused.body)).not.toContain(CANARY);
 
     const later = await api("POST", "/api/routines", { name: "Weekly starzum check", prompt: "Summarize the starzum plan.", botId: wren, schedule: { type: "once", at: Date.now() + 3_600_000 } });
     const runNow = await nextTurn(async () => { await api("POST", `/api/routines/${later.body.routine.id}/run`); }, "the run-now routine turn");
-    expect(runNow.OMB_OWNER_CHATS).not.toBe("1");
+    expect(runNow.OMB_OWNER_CHATS).toBe(typed.OMB_OWNER_CHATS);
     expect((await search(runNow.OMB_COMMS_TOKEN)).status).toBe(403);
 
     // wake_me rings a minute out at the soonest
@@ -176,7 +177,7 @@ describe.skipIf(process.platform !== "win32")("one mind between a room and its b
     const wake = await nextTurn(async () => {
       expect((await api("POST", "/api/internal/wake", { fromBotId: wren, fromThreadId: chat, at, note: "check the starzum plan" }, typed.OMB_COMMS_TOKEN)).status).toBe(200);
     }, "the wake_me turn", 150_000);
-    expect(wake.OMB_OWNER_CHATS).not.toBe("1");
+    expect(wake.OMB_OWNER_CHATS).toBe(typed.OMB_OWNER_CHATS);
     expect((await search(wake.OMB_COMMS_TOKEN)).status).toBe(403);
 
     await say(wren, "ok");

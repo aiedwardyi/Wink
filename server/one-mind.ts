@@ -48,9 +48,14 @@ export function ownerChats(bot: Chats, skip: ReadonlySet<string>): string[] {
   return ids.filter((id) => !skip.has(id));
 }
 
+/** A 1:1 chat lists the search tool on every turn: an engine whose env changes between turns is respawned, so the grant does the gating. */
+export function ownerSearchListed(bot: Chats, threadId: string, skip: ReadonlySet<string>, readOnly: boolean): boolean {
+  return !readOnly && ownerChats(bot, skip).includes(threadId);
+}
+
 /** A 1:1 turn's search grant: a turn the owner typed in one of their chats, never a teammate bot's ask, a routine, a wake or a resume, nor a read-only turn. */
 export function ownerSearchOpen(bot: Chats, threadId: string, skip: ReadonlySet<string>, typed: boolean, readOnly: boolean): boolean {
-  return typed && !readOnly && ownerChats(bot, skip).includes(threadId);
+  return typed && ownerSearchListed(bot, threadId, skip, readOnly);
 }
 
 /** A room only gets the search tool when there is something of the owner's to search. */

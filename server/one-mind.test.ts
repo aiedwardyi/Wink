@@ -6,7 +6,7 @@ import { estimateContextTokens, paneNotesForTurn, prepareModelContext } from "./
 import type { RuntimeEvent } from "./contracts.ts";
 import { recallInChat } from "./cold-thread.ts";
 import { messageDatabase, recallHitsOn } from "./message-db.ts";
-import { myChatsRoute, ownerChats, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, searchOwnerChats, searchOwnerChatsFromRoom, writeRoomEcho } from "./one-mind.ts";
+import { myChatsRoute, ownerChats, ownerSearchListed, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, searchOwnerChats, searchOwnerChatsFromRoom, writeRoomEcho } from "./one-mind.ts";
 import { Store, type Message } from "./store.ts";
 
 vi.mock("./message-db.ts", async (actual) => ({
@@ -153,6 +153,9 @@ describe("search_my_chats", () => {
     expect(ownerSearchOpen(rando, rando.threadId, new Set(), true, false)).toBe(true);
     expect(ownerSearchOpen(rando, rando.threadId, new Set(), false, false)).toBe(false);
     expect(ownerSearchOpen(rando, rando.threadId, new Set(), true, true)).toBe(false);
+    expect(ownerSearchListed(rando, rando.threadId, new Set(), false)).toBe(true);
+    expect(ownerSearchListed(rando, rando.threadId, new Set(), true)).toBe(false);
+    expect(ownerSearchListed(rando, rando.threadId, new Set([rando.threadId]), false)).toBe(false);
   });
 
   it("names a teammate bot's ask in the 1:1 as that bot's, never the owner's", async () => {
