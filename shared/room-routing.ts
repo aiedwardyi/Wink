@@ -71,6 +71,19 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   return [];
 }
 
+/** Every bot a group line wakes on the whole roster: this PC's members and teammates' bots, with people as tags that wake no one. */
+export function groupLineResponders<T extends { id: string; name: string; hidden?: boolean }, B extends { id: string; name: string; owner: string }>(
+  text: string,
+  members: readonly T[],
+  teamBots: readonly B[],
+  people: readonly string[],
+  rule: RoomRule,
+  replyTo?: RoomReplyTo | null,
+  picked?: readonly string[],
+): Array<T | B> {
+  return roomResponders<T | B>(text, [...members, ...teamBots], rule, replyTo, picked, people);
+}
+
 export function roomAuthorIsMine(author: { kind: string; id: string }, me?: { id: string; host?: boolean }): boolean {
   return me !== undefined && (me.host ? author.kind === "host" && author.id === "host" : author.kind === "person" && author.id === me.id);
 }

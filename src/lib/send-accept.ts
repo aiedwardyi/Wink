@@ -21,6 +21,7 @@ export type AcceptedSend = {
   waited?: boolean;
   replyToId?: string;
   answersCard?: string;
+  mentionIds?: string[];
   /** The POST has not answered: an idle snapshot cannot say whether the server has this send yet. */
   posting?: true;
 };
@@ -54,6 +55,7 @@ export function withAcceptedMessages(
       sentAfterId: entry.sentAfterId,
       waited: entry.waited,
       answersCard: entry.answersCard,
+      mentionIds: entry.mentionIds,
       placeholder: true,
     });
   }
