@@ -2305,6 +2305,12 @@ describe("memory pass filters", () => {
     expect(notePrompt("", [{ text: "I think I'll move to bun" }])).toContain("- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.");
   });
 
+  it("keeps the fact rule right before the quote rule, so the reply keys stay fact and quote", () => {
+    const rules = notePrompt("", [{ text: "I sold the Civic" }]).split("\n");
+    const fact = rules.findIndex((line) => line.startsWith("- fact:"));
+    expect(rules[fact + 1]).toMatch(/^- quote:/);
+  });
+
   it("accepts only typed user text rows", () => {
     expect(eligibleRow(row())).toBe(true);
     for (const patch of [
