@@ -7,7 +7,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { redactRoomMemory } from "./redact.ts";
-import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
+import { isOpenAsk, lastAskIdOf, type TaskAsk } from "./task-asks.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { WORKSPACES_DIR } from "./workspace.ts";
 
@@ -103,7 +103,7 @@ export function doneLines(before: TaskResumePacket | null | undefined, after: Ta
     const prev = was.get(ask.id);
     const parked = isOpenAsk(ask) && ask.until !== undefined && ask.until > now;
     // a copy the record already held, closed or trimmed, is old news
-    const changed = prev ? prev.status !== ask.status || prev.until !== ask.until : ask.changedAt > (before?.updatedAt ?? -1);
+    const changed = prev ? prev.status !== ask.status || prev.until !== ask.until : Number(ask.id.slice(1)) > lastAskIdOf(before ?? undefined) || ask.changedAt > (before?.updatedAt ?? -1);
     if (ask.kind === "question" || !changed || (isOpenAsk(ask) && !parked)) continue;
     // slashes, not dashes: recall dates a done row by the first dated stamp in it, and a return day must not be read as that
     const verb = parked ? `parked until ${localDay(ask.until!).replaceAll("-", "/")}` : ask.status;
@@ -143,4 +143,10 @@ export function appendDoneLog(botId: string, lines: readonly string[], now = Dat
 /** Test seam: every done-log line already queued is on disk. */
 export async function flushDoneLog(): Promise<void> {
   await Promise.all(doneWrites.values());
+}
+
+/** Shutdown: engines stopping can still save a close, so flush only once they settle, fulfilled or not. */
+export async function flushDoneLogAfter(stopping: Promise<unknown>): Promise<void> {
+  await Promise.allSettled([stopping]);
+  await flushDoneLog();
 }
