@@ -279,12 +279,29 @@ export function antigravityCredentialStore(env: Record<string, string | undefine
   };
 }
 
-function latestLogEvent(env: Record<string, string | undefined>): LogEvent | undefined {
+/** The logs written last: an older run still open after LOG_FILES newer ones started is among them. Stats every log. */
+function lastWritten(dir: string, names: string[]): string[] {
+  const written = names.flatMap((name) => {
+    try {
+      return [{ name, at: statSync(join(dir, name)).mtimeMs }];
+    } catch (error) {
+      // A run's log can be deleted between the listing and its stat.
+      // SAFETY: Filesystem failures expose Node's errno code.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  });
+  return written.sort((a, b) => b.at - a.at).slice(0, LOG_FILES).map(({ name }) => name);
+}
+
+/** `written` also reads the logs written last, not only the runs started last. */
+function latestLogEvent(env: Record<string, string | undefined>, written = false): LogEvent | undefined {
   const dir = logDir(env);
   try {
     const stamp = (name: string) => LOG_NAME.exec(name)![1];
-    const names = readdirSync(dir).filter((name) => LOG_NAME.test(name))
-      .sort((a, b) => stamp(b).localeCompare(stamp(a)) || b.localeCompare(a)).slice(0, LOG_FILES);
+    const all = readdirSync(dir).filter((name) => LOG_NAME.test(name));
+    const started = all.toSorted((a, b) => stamp(b).localeCompare(stamp(a)) || b.localeCompare(a)).slice(0, LOG_FILES);
+    const names = written ? [...new Set([...started, ...lastWritten(dir, all)])] : started;
     const listed = new Set(names.map((name) => join(dir, name)));
     for (const path of logResults.keys()) if (dirname(path) === dir && !listed.has(path)) logResults.delete(path);
     // An older run that is still open can log a sign-in after a newer run's: the newest event wins, not the newest log.
@@ -313,9 +330,10 @@ export function readAntigravityLogSignIn(env: Record<string, string | undefined>
   return last === undefined ? undefined : last.account !== null;
 }
 
-/** When agy last signed in, by its logs; undefined when they end on a logout or record neither. */
+/** When agy last signed in, by its logs; undefined when they end on a logout or record neither.
+ * Reads the logs written last too, so a sign-in in a run left open counts: it stats every log, so only a held refusal asks. */
 export function readAntigravitySignedInAt(env: Record<string, string | undefined> = process.env): number | undefined {
-  const last = latestLogEvent(env);
+  const last = latestLogEvent(env, true);
   return last?.account ? last.at : undefined;
 }
 

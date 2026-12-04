@@ -1354,6 +1354,35 @@ describe("ProviderRegistry", () => {
       await registry.disposeAll();
     }
   });
+
+  it("shows a turn's sign-out even when the last check could not reach the CLI", async () => {
+    const fake = makeFakeDriver();
+    let changed: Parameters<NonNullable<ProviderInstance["onSignInChanged"]>>[0] | undefined;
+    const create = fake.driver.create;
+    fake.driver.create = async (input) => {
+      const instance = await create(input);
+      instance.onSignInChanged = (listener) => { changed = listener; return () => {}; };
+      return instance;
+    };
+    const registry = new ProviderRegistry([fake.driver]);
+    try {
+      await registry.load({ a: { driver: "fake" } });
+      let answers = true;
+      registry.get("a")!.snapshot = async (): Promise<ProviderSnapshot> => answers
+        ? { state: "available", authenticated: true, account: "ed@example.com" }
+        : { state: "unavailable", reason: "`agy` did not answer --version" };
+      await registry.describe();
+      // A check during a busy turn times out, then that turn says the saved sign-in is refused.
+      answers = false;
+      await registry.describe({ refresh: true });
+      changed!({ authenticated: false, account: undefined });
+      const row = (await registry.describeKnown()).find((entry) => entry.instanceId === "a")!.snapshot;
+      expect(row).toEqual(expect.objectContaining({ state: "unavailable", authenticated: false }));
+      expect(registry.signedIn("a")).toBe(false);
+    } finally {
+      await registry.disposeAll();
+    }
+  });
 });
 
 describe("sign-in from a device that cannot see the PC's browser", () => {

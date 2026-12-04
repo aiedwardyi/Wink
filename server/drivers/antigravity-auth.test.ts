@@ -579,6 +579,24 @@ describe("Antigravity account from agy's logs", () => {
     expect(await auth.check(true)).toBe(true);
   });
 
+  it("sees a sign-in from an older run that is still open after 20 newer runs started", async () => {
+    const line = (clock: string) => `I1204 ${clock}.123000 1 server_oauth.go:221] applyAuthResult: email=ed@example.com, authMethod=consumer, quotaProject=\n`;
+    const at = (hour: number, minute = 0, second = 0) => new Date(2026, 11, 4, hour, minute, second).getTime();
+    const newer = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`cli-20261204_1000${String(i).padStart(2, "0")}.log`, line(`10:00:${String(i).padStart(2, "0")}`)]));
+    const env = home({ "cli-20261204_090000.log": line("09:00:00"), ...newer });
+    const dir = join(env.HOME, ".gemini", "antigravity-cli", "log");
+    for (const name of Object.keys(newer)) utimesSync(join(dir, name), at(10) / 1000, at(10) / 1000);
+    const auth = antigravitySignIn(async () => true, () => true, () => readAntigravitySignedInAt(env), () => at(11));
+    auth.refuse();
+    expect(await auth.check(true)).toBe(false);
+    // The 09:00 run (a terminal left open) signs in again at noon, after the refusal.
+    const open = join(dir, "cli-20261204_090000.log");
+    appendFileSync(open, line("12:00:00"));
+    utimesSync(open, at(12) / 1000, at(12) / 1000);
+    expect(readAntigravitySignedInAt(env)).toBe(at(12) + 123);
+    expect(await auth.check(true)).toBe(true);
+  });
+
   it("forgets logs that are no longer listed", () => {
     const env = home({});
     const dir = join(env.HOME, ".gemini", "antigravity-cli", "log");

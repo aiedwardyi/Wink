@@ -343,10 +343,11 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
-  /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check. */
+  /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
+   * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
   private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
     const probe = this.probed.get(id);
-    if (this.get(id) !== live || this.accounts.has(id) || probe?.snapshot.state !== "available") return;
+    if (this.get(id) !== live || this.accounts.has(id) || !probe) return;
     if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
     this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
     this.probeVersion += 1;
