@@ -748,8 +748,9 @@ export class GuestClient {
     sync.link = link;
     sync.status = undefined;
     sync.statusQueued = undefined;
-    // The host clears working bots on stream open. A late POST can overwrite that reset.
-    if (link !== "live") sync.statusConfirmed = undefined;
+    // The host clears working bots on stream open. A late POST can overwrite that reset,
+    // so a POST with no reply keeps the list unknown until a later POST confirms it.
+    if (link !== "live" && sync.statusConfirmed?.working !== "?") sync.statusConfirmed = undefined;
     if (link === "live") this.botsWorking(roomId);
     this.changed(roomId);
   }

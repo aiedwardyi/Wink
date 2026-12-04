@@ -397,6 +397,38 @@ describe("sync", () => {
     expect(remote).toEqual([]);
   });
 
+  it("clears a finished bot when its working POST lands after the host reset and the reply is lost", async () => {
+    let stream!: ServerResponse;
+    let reopen!: () => void;
+    let apply!: () => void;
+    let remote: string[] = [];
+    const received: string[][] = [];
+    const { c, set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      if (ids.length) apply = () => { remote = ids; res.destroy(); };
+      else { remote = ids; reply(res, 200, {}); }
+    }, (req, res) => {
+      remote = [];
+      if (stream) reopen = () => quietDoor(req, res);
+      else quietDoor(req, res);
+      stream = res;
+    });
+    set("tb-a");
+    await until(() => !!apply);
+    stream.destroy();
+    await until(() => !!reopen);
+    expect(c.room("r1")?.link).toBe("offline");
+    set("");
+    const old = statusTail(c);
+    apply();
+    await old;
+    expect(remote).toEqual(["tb-a"]);
+    reopen();
+    await until(() => c.room("r1")?.link === "live");
+    await statusTail(c);
+    expect({ received, remote }).toEqual({ received: [["tb-a"], []], remote: [] });
+  });
+
   it("sends the idle list again after the host transiently rejects the final clear", async () => {
     let remote: string[] = [];
     let count = 0;
