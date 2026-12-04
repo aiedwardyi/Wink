@@ -361,6 +361,18 @@ describe("Usage auto refresh", () => {
       expect(refreshed()).toEqual([]);
     });
 
+    it("keeps one failed account's reading without the failure line while the others refresh", async () => {
+      const second = board.engines[0]!.accounts[1]!.id;
+      mockState.instances.push(engine(second, "claudeAgent", "Claude 2", { accountState: "ready", rateLimits: freshReading() }));
+      await open(quick());
+      await act(async () => { button()!.click(); });
+      expect(refreshed()).toEqual(["/api/usage/refresh/claude?fresh=1", `/api/usage/refresh/${second}?fresh=1`].sort());
+      await act(async () => { settle("/api/usage/refresh/claude?fresh=1", "ok"); settle(`/api/usage/refresh/${second}?fresh=1`, { error: "This account is stopped" }); });
+      expect(document.body.querySelector('[role="alert"]')).toBeNull();
+      expect(mockState.instances.find((each) => each.instanceId === "claude")!.rateLimits!.windows[0]!.usedPercent).toBe(10);
+      expect(mockState.instances.find((each) => each.instanceId === second)!.rateLimits!.windows[0]!.usedPercent).toBe(90);
+    });
+
     it("shows the failure line and keeps the old reading", async () => {
       await open(quick());
       await act(async () => { button()!.click(); });
