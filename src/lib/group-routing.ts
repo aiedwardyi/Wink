@@ -1,7 +1,8 @@
 import type { Bot, Group, GroupDefaultResponder, Message } from "@/state/store";
-import { mentionedBots, roomResponders, typedText } from "../../shared/room-routing";
+import { groupLineResponders, roomResponders } from "../../shared/room-routing";
 
 import { t, type Translate } from "./i18n";
+import { roomPeople, roomTeamBots } from "./team-rooms";
 
 /** Be defensive around rooms loaded while an older server is still running,
  * and around a lead removed by another client before the group patch arrives. */
@@ -60,8 +61,8 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   return roomResponders(text, members, effectiveDefaultResponder(group, members.filter((member) => !member.hidden)), replyTo, picked);
 }
 
-/** Who a room's working indicator shows before the room names the responder: an @mentioned member, else none. */
-export function taggedResponder<T extends { id: string; name: string; hidden?: boolean }>(line: Pick<Message, "role" | "text"> | undefined, members: T[]): T | undefined {
+/** Who a room's working indicator shows before the room names the responder: the first bot the line tags, on routing's roster and picks. */
+export function taggedResponder<T extends { id: string; name: string; hidden?: boolean }>(line: Pick<Message, "role" | "text" | "mentionIds"> | undefined, group: Group, members: T[]) {
   if (line?.role !== "user" || !line.text) return undefined;
-  return mentionedBots(typedText(line.text), members)[0];
+  return groupLineResponders(line.text, members, roomTeamBots(group), roomPeople(group).map((person) => person.name), { kind: "mentions" }, null, line.mentionIds)[0];
 }

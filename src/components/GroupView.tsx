@@ -1086,7 +1086,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // a hosted room draws in room-log order, the order every member sees
   const hosted = Boolean(group.hosted);
   const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
-  const presenceSpeaker = speaker ?? taggedResponder(messages.at(-1), members);
+  const presenceSpeaker = speaker ?? taggedResponder(messages.at(-1), group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
   const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
