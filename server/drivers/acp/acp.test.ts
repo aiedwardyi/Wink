@@ -2926,8 +2926,8 @@ describe("ACP create-time handshake prewarm", () => {
       enabled: true,
       config: { cli: FAKE_CLI, fullAuto: true, workspace: scratch, prewarm: true },
     });
-    await expect.poll(() => JSON.parse(readFileSync(rpcDump, "utf8"))).toContain("authenticate");
     await instance.prepare!();
+    expect(JSON.parse(readFileSync(rpcDump, "utf8"))).toContain("authenticate");
     await instance.adapter.sendTurn({ threadId: "t-hs-borrowed", text: "hi" });
     await expect.poll(() => JSON.parse(readFileSync(rpcDump, "utf8"))).toContain("session/prompt");
     await new Promise((resolve) => setTimeout(resolve, 600));
