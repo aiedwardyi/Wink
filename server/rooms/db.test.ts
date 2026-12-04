@@ -67,7 +67,14 @@ describe("room log writer", () => {
     const entry = appendRoomEntry(group.hosted.roomId, { author: bot, text });
     expect(entry.text.length).toBeLessThanOrEqual(20_000);
     expect(entry.text).not.toContain(TOKEN.slice(0, 9));
-    expect(appendRoomEntry(group.hosted.roomId, { author: mina, text: "y".repeat(20_001) }).text).toHaveLength(20_000);
+  });
+
+  it("refuses a person's or host's line past the limit instead of cutting it", () => {
+    for (const author of [mina, host]) {
+      expect(() => appendRoomEntry(group.hosted.roomId, { author, text: "y".repeat(20_001) })).toThrow(expect.objectContaining({ status: 413 }));
+      expect(appendRoomEntry(group.hosted.roomId, { author, text: ` ${"y".repeat(20_000)}\r\n` }).text).toHaveLength(20_000);
+    }
+    expect(recentRoomEntries(group.hosted.roomId, 5)).toHaveLength(2);
   });
 
   it("refuses <attached- from people and defangs it in bot text", () => {

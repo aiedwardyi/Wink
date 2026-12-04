@@ -3,7 +3,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getRoomHolds } from "@/lib/drafts";
+import { fileAttachment } from "@/lib/composer-attachments";
+import { getRoomHolds, setDraftAttachments } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
 
 import { Composer } from "./Composer";
@@ -85,10 +86,10 @@ async function mount(members: Bot[], group: Group) {
   };
   const sent = () => posts.filter((post) => post.path === `/api/groups/${group.id}/messages`).map((post) => post.body);
   const holds = () => getRoomHolds(localStorage, `group:${group.id}:${group.threadId}`);
-  const pick = async (label: string) => {
+  const pick = async (label: string, typed = "@Mi") => {
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "@Mi");
-      box.setSelectionRange(3, 3);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, typed);
+      box.setSelectionRange(typed.length, typed.length);
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const options = [...host.querySelectorAll<HTMLElement>('[role="option"]')];
@@ -153,5 +154,27 @@ describe("two bots with one name", () => {
     await act(async () => rows[1]!.click());
     await ui.send("@Mira after this", { ctrlKey: true });
     expect(ui.holds()).toEqual([expect.objectContaining({ requestText: "@Mira after this", mentionIds: [muse.id] })]);
+  });
+});
+
+describe("a shared group", () => {
+  const shared = { ...idle([codex.id]), hosted: { roomId: "r1" }, room: { name: "Team", people: [], joins: [], hostSeats: ["second-pc"] } };
+
+  it("sends the picked owner's id with the line", async () => {
+    const ui = await mount([codex], shared);
+    await ui.pick("Host", "@Ho");
+    await ui.send("@Host meeting today?");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Host meeting today?", mentionIds: ["host"] })]);
+  });
+
+  it("sends a note at the limit with a PDF, and holds one past it", async () => {
+    setDraftAttachments(localStorage, `group:${shared.id}:${shared.threadId}`, [fileAttachment("agenda.pdf", "C:/meeting/agenda.pdf", 16, "application/pdf")]);
+    const ui = await mount([codex], shared);
+    const note = `${"가".repeat(19_996)}끝입니다`;
+    await ui.send(`${note}!`);
+    expect(ui.sent()).toEqual([]);
+    expect(ui.host.textContent).toContain("20,000");
+    await ui.send(`${note}`);
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: expect.stringContaining(note) })]);
   });
 });

@@ -8,6 +8,18 @@ const fold = (text: string) => text.normalize("NFC").toLowerCase();
 // One limit for every sender. Every joiner build parses entry text up to this; one longer line fails their whole snapshot.
 export const ROOM_TEXT_MAX = 20_000;
 
+/** The line as every side counts and stores it: line ends and control characters normalized, edges trimmed, in UTF-16 units. */
+export const cleanRoomText = (text: string) =>
+  text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+
+export const roomTextTooLong = (text: string) => cleanRoomText(text).length > ROOM_TEXT_MAX;
+
+/** A host's attachment in a composed message. The room gets the file itself, so its tag is no part of the line. */
+export const LOCAL_TAG = /<attached-(image|file)\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g;
+
+/** What a picker calls the host while the profile has no name. */
+export const HOST_LABELS = ["Host", "호스트"];
+
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
 export const typedText = (text: string) => text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
 

@@ -9,7 +9,7 @@ import { RateLimiter, rateKey } from "../phone-auth.ts";
 import { parseSendId } from "../send-idempotency.ts";
 import type { Message, Store } from "../store.ts";
 import { revalidatePersonAsks, type HostedGroup } from "./asks.ts";
-import { committedRoomText, noticeText, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, type RoomPerson } from "./db.ts";
+import { committedAs, committedRoomText, noticeText, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
 import {
   anyDoorStreams,
   broadcastDoorReactions,
@@ -36,8 +36,8 @@ import { recordRoomJoin } from "./share.ts";
 import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots } from "./team-bots.ts";
 
 const MINUTE = 60_000;
-/** A line, a person's or a bot's, is up to 20k characters of any script. */
-const BODY_BYTES = 96 * 1024;
+/** A line at the limit in any script (JSON spends at most 6 bytes a unit) and its other fields. */
+const BODY_BYTES = ROOM_TEXT_MAX * 6 + 16 * 1024;
 const JOIN_BODY_BYTES = 1024;
 const SNAPSHOT_ENTRIES = 200;
 /** Under the 4 MiB reply cap older guests read, with room left for state. */
@@ -551,7 +551,7 @@ async function sendLine(req: IncomingMessage, res: ServerResponse, roomId: strin
     const earlier = sendId ? door!.deps.store.messagesFor(group.threadId).find((message) => message.sendId === sendId && message.author?.id === (still.person.host ? "host" : person.id)) : undefined;
     if (earlier) {
       const entry = earlier.roomEntryId ? roomEntry(roomId, earlier.roomEntryId) : null;
-      if (!entry || (still.person.host && entry.seat !== person.id) || entry.text !== committedRoomText("person", text) || entry.replyToId !== replyToId || !sameFiles((entry.files ?? []).map((file) => file.id), fileIds)) {
+      if (!entry || (still.person.host && entry.seat !== person.id) || !committedAs(entry.text, text) || entry.replyToId !== replyToId || !sameFiles((entry.files ?? []).map((file) => file.id), fileIds)) {
         return send(res, 409, { error: "sendId was used for another message" });
       }
       return send(res, 200, { entry: doorEntry(entry) });

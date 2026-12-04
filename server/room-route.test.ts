@@ -5,6 +5,8 @@ import { Readable } from "node:stream";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { en, ko } from "../src/lib/i18n-catalog.ts";
+import { HOST_LABELS } from "../shared/room-routing.ts";
 import { composeMessage, fileAttachment } from "../src/lib/composer-attachments.ts";
 import { ATTACHMENTS_DIR } from "./attachments.ts";
 import { DATA_DIR } from "./config.ts";
@@ -92,11 +94,11 @@ function room(busy: boolean) {
     broadcast: vi.fn(),
     userName: () => "Edward",
   } as unknown as Parameters<typeof createGroupRoutes>[0]);
-  const send = async (text: string) => {
+  const send = async (text: string, mentionIds?: string[], status = 202) => {
     const res = { writeHead: vi.fn(), end: vi.fn() };
-    await routes.postMessage(Readable.from([JSON.stringify({ text, sendId: `send-${String(++sends).padStart(16, "0")}` })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
+    await routes.postMessage(Readable.from([JSON.stringify({ text, mentionIds, sendId: `send-${String(++sends).padStart(16, "0")}` })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
     await groupQueues.get(group.id);
-    expect(res.writeHead.mock.calls[0]?.[0]).toBe(202);
+    expect(res.writeHead.mock.calls[0]?.[0]).toBe(status);
     return {
       woke: runGroupMemberTurn.mock.calls.map((call) => call[2]),
       steered: store.messagesFor(group.threadId).filter((message) => message.steered),
@@ -132,6 +134,34 @@ describe("a host's line in a shared group with a person", () => {
     expect(await room(false).send("@Edward are we meeting here?")).toEqual({ woke: [], steered: [] });
     expect((await room(false).send("@Lead are we meeting here?")).woke).toEqual([lead.id]);
     expect((await room(false).send("are we meeting here?")).woke).toEqual([lead.id]);
+  });
+
+  const ownerIs = (name: string) =>
+    configureRoomAsks({ store, hostName: () => name, instance: () => null, dispatch: vi.fn(), stopTurn: vi.fn(async () => {}), endSession: vi.fn(async () => {}) });
+
+  it.each([["The host", "Host"], ["The host", "호스트"], ["Lead Kim", "Lead Kim"]])("wakes no bot for a line to the owner %s as @%s", async (name, tag) => {
+    ownerIs(name);
+    expect((await room(false).send(`@${tag} meeting today?`)).woke).toEqual([]);
+    const busy = room(true);
+    expect((await busy.send(`@${tag} meeting today?`)).steered).toEqual([]);
+    expect(busy.steer).not.toHaveBeenCalled();
+  });
+
+  it("sends a tag to whoever was picked when the owner and a bot share a name", async () => {
+    ownerIs("Lead");
+    expect((await room(false).send("@Lead meeting today?", ["host"])).woke).toEqual([]);
+    expect((await room(false).send("@Lead meeting today?", [lead.id])).woke).toEqual([lead.id]);
+  });
+
+  it("knows the owner by the label every picker shows", () => {
+    expect(HOST_LABELS).toEqual([en["teamRoom.host"], ko["teamRoom.host"]]);
+  });
+
+  it("refuses a line past the limit before it steers, wakes or posts", async () => {
+    const busy = room(true);
+    expect(await busy.send("가".repeat(20_001), undefined, 413)).toEqual({ woke: [], steered: [] });
+    expect(busy.steer).not.toHaveBeenCalled();
+    expect(store.messagesFor(group.threadId)).toEqual([]);
   });
 
   it("still steers a plain line into the busy lead", async () => {

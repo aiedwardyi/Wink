@@ -5,12 +5,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 
 import { botChain, CHAIN_LINES, handoffTarget, republishWhenLapsed, type ChainLapses } from "../../shared/bot-chain.ts";
-import { roomMentionsHost, roomResponder, typedText } from "../../shared/room-routing.ts";
+import { LOCAL_TAG, roomMentionsHost, roomResponder, typedText } from "../../shared/room-routing.ts";
 import { sharableLocalFile } from "../attachments.ts";
 import type { BotRecord, Message, Store } from "../store.ts";
 import { alertWhenUnread, roomLineText, type RoomAlert } from "./alerts.ts";
 import { broadcastDoorEntry, broadcastDoorStop } from "./door-streams.ts";
-import { appendRoomEntry, committedRoomText, recentRoomEntries, roomById, roomEntry, roomHostSeats, roomPeople, RoomError, type RoomAuthor, type RoomEntry, type RoomPerson } from "./db.ts";
+import { appendRoomEntry, checkRoomText, committedRoomText, recentRoomEntries, roomById, roomEntry, roomHostSeats, roomPeople, RoomError, type RoomAuthor, type RoomEntry, type RoomPerson } from "./db.ts";
 import { copyRoomFile, discardUnpostedRoomFile, MAX_MESSAGE_FILES, ownRoomFiles } from "./files.ts";
 import { writeRoomEntry, type LocalRow } from "./mirror.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
@@ -151,7 +151,6 @@ const roomCopy = (text: string) => text
   .replace(/<attached-image\s[^>]*>/g, "[image]")
   .replace(/<attached-file\s[^>]*>/g, (tag) => `[file: ${/\sname="([^"]*)"/.exec(tag)?.[1] ?? "file"}]`);
 
-const LOCAL_TAG = /<attached-(image|file)\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g;
 const ENTITY: Record<string, string> = { quot: "\"", lt: "<", gt: ">", amp: "&" };
 const attribute = (value = "") => value.replace(/&(?:#(\d+)|(\w+));/g, (entity, code?: string, name?: string) => (code ? String.fromCharCode(Number(code)) : ENTITY[name!] ?? entity));
 
@@ -187,13 +186,18 @@ function localFiles(text: string): Array<{ path: string; name: string; copy: str
     .map(({ path, name, copy }) => ({ path, name: name || path.split(/[\\/]/).pop()!, copy }));
 }
 
-/** Copies the host's attached files into a room with people and bots, as a teammate's upload; a retry of `sendId` reuses them. */
-export async function hostRoomFiles(group: HostedGroup, text: string, sendId?: string): Promise<string[]> {
+/** The room's copy of the host's line: a shared file's tag goes, any other reads as its name. */
+const hostRoomText = (group: HostedGroup, text: string, shared: boolean) =>
+  shared ? text.replace(LOCAL_TAG, (tag, _kind, path: string, rest: string) => (sharable(group, attribute(path), attribute(/\scopy="([^"]*)"/.exec(rest)?.[1])) ? "" : roomCopy(tag))).trim() : roomCopy(text);
+
+/** Copies the host's attached files into a room with people and bots, as a teammate's upload; a retry of `sendId` reuses them. A line too long for the room is refused first. */
+export async function hostRoomFiles(group: HostedGroup, text: string, sendId?: string, own = true): Promise<string[]> {
   if (peopleOnlyRoom(group.hosted.roomId)) return [];
-  const files = localFiles(text).flatMap((file) => {
+  const files = (own ? localFiles(text) : []).flatMap((file) => {
     const path = sharable(group, file.path, file.copy);
     return path ? [{ ...file, path }] : [];
   });
+  checkRoomText(hostRoomText(group, text, files.length > 0));
   if (files.length > MAX_MESSAGE_FILES) throw Object.assign(new RoomError(400, `at most ${MAX_MESSAGE_FILES} files per message`), { code: "ROOM_FILE" });
   const ids: string[] = [];
   for (const [at, file] of files.entries()) {
@@ -235,10 +239,10 @@ export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "mess
   };
 }
 
-/** The host's line from the group box. In a bot group the thread row keeps the full text for the bots; the room gets a capped copy, with `fileIds` from hostRoomFiles in place of the tags. */
+/** The host's line from the group box. In a bot group the thread row keeps the full text for the bots; the room gets a tag-free copy, with `fileIds` from hostRoomFiles in place of the tags. */
 export function hostSend(group: HostedGroup, text: string, replyTo?: Pick<Message, "id" | "roomEntryId">, sendId?: string, fileIds: readonly string[] = []) {
   const full = !peopleOnlyRoom(group.hosted.roomId);
-  const room = !full ? text : fileIds.length ? text.replace(LOCAL_TAG, (tag, _kind, path: string, rest: string) => (sharable(group, attribute(path), attribute(/\scopy="([^"]*)"/.exec(rest)?.[1])) ? "" : roomCopy(tag))).trim() : roomCopy(text);
+  const room = full ? hostRoomText(group, text, fileIds.length > 0) : text;
   // a file label is display only: teammates route on what the host typed
   return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, fileIds, { ...(full ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, room === text ? undefined : typedText(text));
 }

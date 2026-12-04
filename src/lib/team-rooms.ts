@@ -1,7 +1,7 @@
 // People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
 import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
 
-import { ROOM_TEXT_MAX } from "../../shared/room-routing";
+import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 
 import { fetchResponse, request, responseBody } from "./api-request";
 import { t, type MessageKey } from "./i18n";
@@ -280,7 +280,7 @@ export function filesProblem(files: readonly Pick<File, "name" | "size" | "type"
   return big ? { key: "teamRoom.tooBig", vars: { name: big.name } } : null;
 }
 
-export const roomTextProblem = (text: string): RoomProblem | null => (text.length > ROOM_TEXT_MAX ? { key: "teamRoom.tooLong" } : null);
+export const roomTextProblem = (text: string): RoomProblem | null => (roomTextTooLong(text) ? { key: "teamRoom.tooLong" } : null);
 
 function uploadProblem(status: number, name: string, error?: string): RoomProblem {
   if (status === 413) return { key: "teamRoom.tooBig", vars: { name } };
@@ -291,9 +291,10 @@ function uploadProblem(status: number, name: string, error?: string): RoomProble
   return { key: "teamRoom.sendFailed" };
 }
 
-/** A group send the room refused over the host's files, in a teammate upload's words; null for any other failure. */
+/** A group send the room refused over its length or the host's files, in a teammate send's words; null for any other failure. */
 export function roomFileRefusal(error: unknown): string | null {
   const { code, status, file, message } = error as { code?: string; status?: number; file?: string; message?: string };
+  if (code === "ROOM_TEXT") return t("teamRoom.tooLong");
   if (code !== "ROOM_FILE") return null;
   const problem = file === undefined ? { key: "teamRoom.tooMany" as const } : uploadProblem(status ?? 500, file, message);
   return t(problem.key, problem.vars);
@@ -321,7 +322,11 @@ export async function sendToRoom(base: string, text: string, files: readonly Fil
       fileIds.push(held.id!);
     }
     const res = await fetchResponse(`${base}/send`, { method: "POST", body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}) }) });
-    if (res.ok) return null;
+    if (res.ok) {
+      // an older host PC cuts a line and still answers 200
+      const kept = (await responseBody(res))?.entry?.text;
+      return typeof kept === "string" && kept.length < cleanRoomText(text).length ? { key: "teamRoom.cut" } : null;
+    }
     if (res.status === 404) for (const file of files) uploaded.delete(file);
     return { key: res.status === 429 ? "teamRoom.askLimit" : "teamRoom.sendFailed" };
   } catch {

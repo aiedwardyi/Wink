@@ -112,6 +112,8 @@ import { Bubble, versionProps } from "./ChatBubble";
 import { MessageMenu, type MessageMenuRequest } from "./MessageMenu";
 import { trackFeature } from "@/lib/usage-stats";
 
+import { LOCAL_TAG } from "../../shared/room-routing";
+
 /** The active @mention query at the caret: the text between an `@` that
  * starts a word and the caret. null = no mention being typed. */
 function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
@@ -334,10 +336,15 @@ export function Composer({
   const failedSends = useFailedComposerSends(draftId);
   const textRef = useRef(text);
   textRef.current = text;
+  const hostName = state.config?.profile?.name;
+  const people = useMemo(
+    () => room?.people ?? (group?.hosted ? roomMentionPeople(roomPeople(group), roomHostSeats(group)?.length ? hostName || t("teamRoom.host") : undefined) : []),
+    [room?.people, group, hostName, t],
+  );
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
-      if (group) keepMentionPicks(draftId, next, members ?? []);
+      if (group) keepMentionPicks(draftId, next, [...(members ?? []), ...people]);
       const before = textRef.current;
       textRef.current = next;
       setText(next);
@@ -347,7 +354,7 @@ export function Composer({
       attachmentsRef.current = moved;
       setAttachments(moved);
     },
-    [draftId, setText, setAttachments, group, members],
+    [draftId, setText, setAttachments, group, members, people],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -636,10 +643,8 @@ export function Composer({
 
   // ── @mention picker (tag another bot; the agent reaches it via ask_bot) ──
   const mention = mentionQueryAt(text, caret);
-  const hostName = state.config?.profile?.name;
   const candidates = useMemo(() => {
     if (!mention || mention.start === dismissedAt) return [];
-    const people = room?.people ?? (group?.hosted ? roomMentionPeople(roomPeople(group), roomHostSeats(group)?.length ? hostName || t("teamRoom.host") : undefined) : []);
     const pool: MentionChoice[] = room
       ? [
           ...(room.bots ?? []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
@@ -663,7 +668,7 @@ export function Composer({
       const owner = peer.owner && people.find((person) => person.id === peer.owner);
       return owner ? { ...peer, label: t("teamRoom.botOwner", { name: peer.name, owner: owner.name }) } : peer;
     });
-  }, [mention, dismissedAt, state.bots, bot?.id, group, members, room?.people, room?.bots, hostName, t]);
+  }, [mention, dismissedAt, state.bots, bot?.id, group, members, people, room?.people, room?.bots, t]);
   const pickerOpen = candidates.length > 0;
   useBackLayer(!preview && pickerOpen, () => setDismissedAt(mention?.start ?? null));
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -691,7 +696,7 @@ export function Composer({
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
     editText(next);
-    if (peer.bot && group) noteMentionPick(draftId, peer.id, mention.start, next);
+    if (group && (peer.bot || peer.person)) noteMentionPick(draftId, peer.id, mention.start, next);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends
@@ -899,7 +904,7 @@ export function Composer({
       showNotice(tooLongNotice);
       return;
     }
-    const roomTooLong = group?.hosted ? roomTextProblem(t) : null;
+    const roomTooLong = group?.hosted ? roomTextProblem(t.replace(LOCAL_TAG, "")) : null;
     if (roomTooLong) {
       showRoomProblem(roomTooLong);
       return;

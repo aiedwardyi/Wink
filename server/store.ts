@@ -776,18 +776,20 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   defaultResponder: GroupDefaultResponder,
   replyTo?: Pick<Message, "from" | "author">,
   picked?: readonly string[],
-  others: readonly string[] = [],
+  others: ReadonlyArray<{ id: string; name: string }> = [],
 ): T[] {
   const available = members.filter((member) => !member.hidden);
   const typed = typedText(text);
   if (/(?:^|\s)@everyone\b/i.test(typed)) return available;
-  const mentioned = mentionedBots(typed, available, picked);
+  // others are candidates too, so a tag for "Lead Kim" never half-matches a bot called Lead
+  const tagged = mentionedBots<{ id: string; name: string; hidden?: boolean }>(typed, [...available, ...others], picked);
+  const mentioned = tagged.flatMap((hit) => available.find((member) => member === hit) ?? []);
   if (mentioned.length) return mentioned;
   const replied = members.find((member) => member.id === replyTo?.from?.botId);
   if (replied) return replied.hidden ? [] : [replied];
   if (replyTo?.author?.owner) return [];
   // a line to a person or a teammate's bot is not for this PC's bots
-  if (mentionedBots(typed, others.map((name) => ({ name }))).length) return [];
+  if (tagged.length || others.some((other) => picked?.includes(other.id))) return [];
   if (defaultResponder.kind === "everyone") return available;
   if (defaultResponder.kind === "member") {
     const lead = available.find((member) => member.id === defaultResponder.botId);

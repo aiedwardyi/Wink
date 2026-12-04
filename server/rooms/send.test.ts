@@ -6,7 +6,7 @@ import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store } from "../store.ts";
 import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
 import { copyRoomFile } from "./files.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostSend, liveBotChain, stopBotChain, teamBotSend } from "./send.ts";
@@ -121,10 +121,10 @@ describe("hostedSend", () => {
     expect(store.messagesFor(group.threadId).find((row) => row.id === message.id)?.sendId).toBe("send-0000000001");
   });
 
-  it("routes only on the committed text", () => {
-    const sent = hostedSend(group, person("mina"), `${"a".repeat(ROOM_TEXT_MAX)} @Wink do the work`);
-    expect(sent.entry.text).toBe("a".repeat(ROOM_TEXT_MAX));
-    expect(sent.ask).toBeNull();
+  it("refuses a line past the limit and wakes nobody for it", () => {
+    expect(() => hostedSend(group, person("mina"), `@Wink do the work ${"a".repeat(ROOM_TEXT_MAX)}`)).toThrow(expect.objectContaining({ status: 413 }));
+    expect(recentRoomEntries(group.hosted.roomId, 5)).toEqual([]);
+    expect(roomAsks(group.hosted.roomId, ["held", "queued"])).toEqual([]);
     expect(deps.dispatch).not.toHaveBeenCalled();
   });
 
@@ -134,12 +134,12 @@ describe("hostedSend", () => {
     expect(hostedSend(group, person("mina"), note).entry.text).toBe(note);
   });
 
-  it("keeps the host's full text on the thread row and caps a tag-free copy for the room", () => {
-    const text = `see <attached-image path="C:\\a.png" />\n<attached-file path="C:\\b.log" name="b.log" size="9" />\n${"x".repeat(ROOM_TEXT_MAX)}`;
+  it("keeps the host's full text on the thread row and a tag-free copy in the room", () => {
+    const text = `see <attached-image path="C:\\a.png" />\n<attached-file path="C:\\b.log" name="b.log" size="9" />\n${"x".repeat(9_000)}`;
     const { entry, message } = hostSend(group, text);
     expect(message.text).toBe(text);
-    expect(entry.text).toMatch(/^see \[image\]\n\[file: b\.log\]\nx+$/);
-    expect(entry.text).toHaveLength(ROOM_TEXT_MAX);
+    expect(entry.text).toBe(`see [image]\n[file: b.log]\n${"x".repeat(9_000)}`);
+    expect(() => hostSend(group, `${text}${"x".repeat(ROOM_TEXT_MAX)}`)).toThrow(expect.objectContaining({ status: 413 }));
     expect(hostSend(group, '<attached-image path="C:\\a.png" />').entry.text).toBe("[image]");
   });
 
