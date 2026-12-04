@@ -7,6 +7,7 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { roomPeople, roomTeamBots } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { api, useStore, type Bot, type Group } from "@/state/store";
+import type { TeamBot } from "@/state/store-types";
 
 import { BotAvatar } from "./Avatar";
 import { BotModelLine, useBotModel } from "./BotModelLine";
@@ -15,9 +16,11 @@ import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
 import { NewBotRow, type NewRow } from "./GroupWizard";
 import { WhoAnswersRow } from "./RoomDetailsRows";
+import { SUB_LIST, SUB_ROW } from "./RoomRoster";
 import { TeammateBotRows } from "./RoomTeamBots";
 
-export function RoomDetailsBots({ group }: { group: Group }) {
+/** `nested`: the rows under your name in the one roster, with your synced PCs' bots. */
+export function RoomDetailsBots({ group, nested }: { group: Group; nested?: readonly TeamBot[] }) {
   const { t } = useI18n();
   const { state, dispatch, refreshInstances } = useStore();
   const [rows, setRows] = useState<NewRow[]>([]);
@@ -85,10 +88,10 @@ export function RoomDetailsBots({ group }: { group: Group }) {
 
   return (
     <>
-      <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
+      <ul className={nested ? SUB_LIST : DETAILS_BOX} aria-label={t("chrome.bots")}>
         {inRoom.map((b) => (
-          <li key={b.id} data-room-bot={b.id} className={`${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
-            <BotAvatar bot={b} state="happy" size={28} />
+          <li key={b.id} data-room-bot={b.id} className={nested ? SUB_ROW : `${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
+            <BotAvatar bot={b} state="happy" size={nested ? 24 : 28} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[14px] text-ink">{b.name}</span>
               <BotModelLine bot={b} />
@@ -96,8 +99,8 @@ export function RoomDetailsBots({ group }: { group: Group }) {
             <RemoveBotButton bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} onClick={() => setRemoving(b)} />
           </li>
         ))}
-        {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={roomTeamBots(group)} people={roomPeople(group)} onProblem={() => setProblem(true)} />}
-        <li className={DETAILS_ROW}>
+        {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={nested ?? roomTeamBots(group)} people={roomPeople(group)} sub={Boolean(nested)} onProblem={() => setProblem(true)} />}
+        <li className={nested ? "py-1.5" : DETAILS_ROW}>
           <button type="button" data-room-add-bot aria-expanded={adding} onClick={() => setAdding(!adding)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
             + {t("groupWizard.addBot")}
           </button>
@@ -149,9 +152,15 @@ export function RoomDetailsBots({ group }: { group: Group }) {
           </button>
         </div>
       )}
-      {group.memberIds.length > 0 && <div className={`${DETAILS_BOX} mt-2`}><WhoAnswersRow group={group} bots={inRoom} /></div>}
+      {!nested && <RoomWhoAnswers group={group} />}
     </>
   );
+}
+
+export function RoomWhoAnswers({ group }: { group: Group }) {
+  const { state } = useStore();
+  if (!group.memberIds.length) return null;
+  return <div className={`${DETAILS_BOX} mt-2`}><WhoAnswersRow group={group} bots={state.bots.filter((b) => group.memberIds.includes(b.id))} /></div>;
 }
 
 function RemoveBotButton({ bot, sameName, onClick }: { bot: Bot; sameName: boolean; onClick: () => void }) {

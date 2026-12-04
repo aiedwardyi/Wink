@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Pencil } from "lucide-react";
 
 import { composerEnterIntent } from "@/lib/composer-enter";
@@ -10,7 +10,7 @@ import { InitialsAvatar, profileInitials } from "./Avatar";
 import { DETAILS_ROW } from "./BotDetailsRows";
 import { RenameActions } from "./RenameActions";
 
-export function RoomOwnName({ name, fallback = "" }: { name: string; fallback?: string }) {
+export function RoomOwnName({ name, fallback = "", below }: { name: string; fallback?: string; below?: ReactNode }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const [editing, setEditing] = useState(false);
@@ -66,6 +66,7 @@ export function RoomOwnName({ name, fallback = "" }: { name: string; fallback?: 
       </div>
       {editing && <p className="mt-1 text-[12px] text-ink-secondary">{t("teamRoom.nameEverywhere")}</p>}
       {error && <p role="alert" className="mt-1 text-[12px] text-danger">{t("settings.profile.saveError")}</p>}
+      {below}
     </li>
   );
 }
