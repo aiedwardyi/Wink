@@ -446,7 +446,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         asks: Map<string, (behavior: string, source?: "user" | "timeout" | "system") => string | null>;
       }
       const active = new Map<string, Turn>();
-      const systemHeld = systemLedger(false, instanceId);
+      const systemHeld = systemLedger(true, instanceId, { anchored: true });
       const billingStops = new Set<() => void>();
       const billing = billingThrottle();
       const pool = support.warmPool ?? sharedWarmPool;
@@ -473,6 +473,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         onPromptWrite?: () => void;
         setupStarted?: boolean;
         closing?: Promise<void>;
+        // This process delivered the system text its session holds, so a
+        // change can travel as changed lines. A load proves no such thing.
+        delivered?: boolean;
       };
       const entries = new WeakMap<Lease, WarmEntry>();
       const preparing = new Set<Promise<void>>();
@@ -609,6 +612,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         }), (dir, msg: any) => {
           appendNative(turn.threadId, { dir, source: SOURCE, msg });
           if (dir === "out" && msg.method === "session/prompt") entry.onPromptWrite?.();
+          // Seen whichever handler is installed: a compacted session no
+          // longer holds the text this process delivered.
+          if (dir === "in" && entry.sessionId && support.compacted?.(msg) && msg.params?._meta?.isReplay !== true) {
+            systemHeld.forget(entry.sessionId);
+          }
         });
         entry = { connection, ready: Promise.resolve(), init: null, sessionId: null,
           model: null, session: { kind: "argv" }, loaded: false, resumeFailed: false };
@@ -1018,8 +1026,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           state.settled = true;
           if (quietEnd && ok) stopReason = null;
           if (sessionId && compacted) systemHeld.forget(sessionId);
-          else if (sessionId && systemSent && state.promptAccepted) systemHeld.record(sessionId, systemSent);
-          else if (sessionId) systemHeld.keep(sessionId);
+          else if (sessionId && systemSent && state.promptAccepted) {
+            systemHeld.record(sessionId, systemSent);
+            entry.delivered = true;
+          } else if (sessionId) systemHeld.keep(sessionId);
           if (interruptTimer) clearTimeout(interruptTimer);
           for (const finish of [...asks.values()]) finish("cancel", "system");
           for (const finish of interjectionWaiters.values()) finish(false);
@@ -1389,16 +1399,19 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               ? { ...cliTurn, text: turn.resumeFallback.text }
               : cliTurn;
             // A new session always gets the system text; a resumed one only
-            // when it might not hold this exact text. Engines that never report
-            // their own compaction keep it on every turn.
+            // when it might not hold this exact text, and only what changed
+            // when this process delivered the text it holds. Engines that
+            // never report their own compaction keep it on every turn.
             const resumed = entry.session.kind === "loaded" || loaded;
-            const system = fallbackTurn.system
-              && (!resumed || !support.compacted || !systemHeld.holds(activeSessionId, fallbackTurn.system))
-              ? fallbackTurn.system
-              : undefined;
+            const system = resumed && support.compacted && entry.delivered
+              ? systemHeld.prompt(activeSessionId, fallbackTurn.system)
+              : fallbackTurn.system
+                && (!resumed || !support.compacted || !systemHeld.holds(activeSessionId, fallbackTurn.system))
+                ? fallbackTurn.system
+                : undefined;
             if (system) {
               systemHeld.forget(activeSessionId);
-              systemSent = system;
+              systemSent = fallbackTurn.system ?? null;
             } else systemHeld.begin(activeSessionId);
             const promptTurn = { ...fallbackTurn, system };
             const text = support.buildPromptText

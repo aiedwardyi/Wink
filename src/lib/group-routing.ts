@@ -1,4 +1,4 @@
-import type { Bot, Group, GroupDefaultResponder, Message } from "@/state/store";
+import type { Bot, Group, GroupDefaultResponder, Message, TeamBot } from "@/state/store-types";
 import { groupLineResponders, roomResponders } from "../../shared/room-routing";
 
 import { t, type Translate } from "./i18n";
@@ -57,8 +57,11 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   group: Pick<Group, "defaultResponder">,
   replyTo?: Pick<Message, "from" | "author"> | null,
   picked?: readonly string[],
+  people?: readonly string[],
+  teamBots: readonly TeamBot[] = [],
 ): T[] {
-  return roomResponders(text, members, effectiveDefaultResponder(group, members.filter((member) => !member.hidden)), replyTo, picked);
+  const rule = effectiveDefaultResponder(group, members.filter((member) => !member.hidden));
+  return roomResponders(text, [...members, ...teamBots], rule, replyTo, picked, people).filter((member): member is T => members.includes(member as T));
 }
 
 /** Who a room's working indicator shows before the room names the responder: the first bot the line tags, on routing's roster and picks. */
