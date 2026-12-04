@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botLineResponder, roomResponder, unwrapPastes } from "./room-routing.ts";
+import { botLineResponder, roomResponder, roomResponders, unwrapPastes } from "./room-routing.ts";
 
 const wink = { id: "b-wink", name: "Wink" };
 const helper = { id: "b-helper", name: "위키" };
@@ -56,6 +56,14 @@ describe("roomResponder", () => {
 
   it("ignores an address glued to a word", () => {
     expect(roomResponder("mail me at user@Wink", bots, [])).toBeNull();
+  });
+});
+
+describe("roomResponders", () => {
+  it("wakes no bot for a picked person named everyone, and every bot for a typed @everyone", () => {
+    const person = { id: "p-everyone", name: "everyone" };
+    expect(roomResponders("@everyone lunch?", bots, { kind: "mentions" }, null, [person.id], [person])).toEqual([]);
+    expect(roomResponders("@everyone lunch?", bots, { kind: "mentions" }, null, [], [person])).toEqual(bots);
   });
 });
 

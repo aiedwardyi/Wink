@@ -349,7 +349,7 @@ export function Composer({
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
-      if (group || room) keepMentionPicks(draftId, next, [...(members ?? []), ...(room?.bots ?? []), ...people]);
+      if (group || room) keepMentionPicks(draftId, next, [...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
       const before = textRef.current;
       textRef.current = next;
       setText(next);
@@ -359,7 +359,7 @@ export function Composer({
       attachmentsRef.current = moved;
       setAttachments(moved);
     },
-    [draftId, setText, setAttachments, group, room, members, people],
+    [draftId, setText, setAttachments, group, room, members, teammateBots, people],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -705,7 +705,7 @@ export function Composer({
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
     editText(next);
-    if ((group || room) && (peer.bot || peer.person)) noteMentionPick(draftId, peer.id, mention.start, next);
+    if ((group || room) && (peer.bot || peer.person || peer.agent)) noteMentionPick(draftId, peer.id, mention.start, next);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends

@@ -167,6 +167,30 @@ describe("a shared group", () => {
     expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Host meeting today?", mentionIds: ["host"] })]);
   });
 
+  it("sends the picked teammate bot's id when two share a name", async () => {
+    const team = { ...shared, room: { ...shared.room, people: [{ id: "p-jj", name: "JJ" }], teamBots: [{ id: "tb-mina-1", name: "Mina", owner: "p-jj", color: "blue" }, { id: "tb-mina-2", name: "Mina", owner: "p-jj", color: "blue" }] } };
+    const ui = await mount([codex], team);
+    await ui.type("@Min");
+    const rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    await ui.send("@Mina hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mina hi", mentionIds: ["tb-mina-2"] })]);
+  });
+
+  it("swaps a person's pick for the teammate bot picked in its place", async () => {
+    const team = { ...shared, room: { ...shared.room, people: [{ id: "p-mina", name: "Mina" }, { id: "p-jj", name: "JJ" }], teamBots: [{ id: "tb-mina", name: "Mina", owner: "p-jj", color: "blue" }] } };
+    const ui = await mount([codex], team);
+    await ui.type("@Min");
+    let rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    expect(ui.box.value).toBe("@Mina ");
+    await ui.type("@Mina");
+    rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[0]!.click());
+    await ui.send("@Mina hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mina hi", mentionIds: ["tb-mina"] })]);
+  });
+
   it("posts a pasted note at the limit once", async () => {
     const note = `${"x".repeat(19_965)} BOOK`;
     setDraftAttachments(localStorage, `group:${shared.id}:${shared.threadId}`, [pasteAttachment(note)]);

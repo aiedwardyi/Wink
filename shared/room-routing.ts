@@ -62,7 +62,7 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     const chosen = named.filter((p) => p.key.length === first.key.length && p.id !== undefined && picked.includes(p.id));
     const hit = chosen.find((p) => !p.bot || !bots.includes(p.bot)) ?? chosen[0] ?? first;
     if (!hit.bot) {
-      if (hit.key === "everyone") everyone = true;
+      if (hit.key === "everyone" && !chosen.includes(hit)) everyone = true;
       else other = true;
       continue;
     }

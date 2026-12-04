@@ -476,7 +476,7 @@ describe("room mentions", () => {
     joined.view!.state = { roomName: "Design team", host: "Edward", people: [], bots: [{ id: "b1", name: "Edward", color: "blue" }] } as NonNullable<JoinedView["state"]>;
     await render("joined");
     const sent = () => JSON.parse(String(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("/send")).at(-1)?.[1]?.body));
-    for (const [row, mentionIds] of [["EdwardPerson", ["host"]], ["EdwardAgent", undefined]] as const) {
+    for (const [row, mentionIds] of [["EdwardPerson", ["host"]], ["EdwardAgent", ["b1"]]] as const) {
       const options = await openMentions("@Ed");
       await act(async () => options.find((option) => option.textContent === row)!.click());
       await type(`${box().value}meeting today?`);
