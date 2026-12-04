@@ -174,6 +174,30 @@ describe("owning desktop key saves", () => {
     expect(f.ownerStore.read()[target]).toBe("fixture-new");
   });
 
+  it("keeps the replacement's key when the retired box's save was still waiting on the desktop", async () => {
+    const access = { url: "http://127.0.0.1:1", token: BOOT_TOKEN };
+    const cards = { older: { target: "xaiApiKey" }, newer: { target: "xaiApiKey" } };
+    const card = (messageId) => ({ botId: "owner-bot", threadId: "thread", messageId });
+    let stored;
+    let releaseOlder;
+    // The desktop stores a key when it answers: the older save answers only once released.
+    const fetchImpl = vi.fn(async (_url, init) => {
+      const { value } = JSON.parse(init.body);
+      if (value === "fixture-old") await new Promise((resolve) => { releaseOlder = resolve; });
+      stored = value;
+      return new Response(JSON.stringify({ saved: true }));
+    });
+    const save = (value, messageId) => credentialSaveResponse(access, { target: "xaiApiKey", value, card: card(messageId) }, fetchImpl, (c) => cards[c.messageId]);
+    const older = save("fixture-old", "older");
+    await vi.waitFor(() => expect(releaseOlder).toBeTypeOf("function"));
+    cards.older.retired = true;
+    const newer = save("fixture-new", "newer");
+    releaseOlder();
+    expect((await older).status).toBe(200);
+    expect((await newer).status).toBe(200);
+    expect(stored).toBe("fixture-new");
+  });
+
   it("fails closed on a headless server without calling a config writer", async () => {
     const fetchImpl = vi.fn();
     expect(await credentialSaveResponse(null, custom, fetchImpl)).toEqual({ status: 503, body: { error: "desktop-unavailable" } });

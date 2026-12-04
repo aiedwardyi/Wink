@@ -11,16 +11,36 @@ const inputSchema = z.object({
 });
 const confirmationSchema = z.object({ saved: z.literal(true) });
 const rejectionSchema = z.object({ error: z.literal("credential-rejected") });
+type SaveReply = { status: number; body: { saved: true } | { error: string } };
+
+// One save per credential at a time: a box's open check and its write land as one step,
+// so a save still waiting on the desktop can't land after the box that replaced it.
+const saving = new Map<string, Promise<unknown>>();
+function oneAtATime(target: string, work: () => Promise<SaveReply>): Promise<SaveReply> {
+  const turn = (saving.get(target) ?? Promise.resolve()).then(work);
+  const done = turn.catch(() => {});
+  saving.set(target, done);
+  void done.then(() => { if (saving.get(target) === done) saving.delete(target); });
+  return turn;
+}
 
 export async function credentialSaveResponse(
   access: TerminalBridgeAccess | null,
   input: unknown,
   fetchImpl: typeof fetch = fetch,
   cardSecret: (card: { botId: string; threadId: string; messageId: string }) => { dismissed?: boolean; retired?: boolean } | undefined = () => undefined,
-): Promise<{ status: number; body: { saved: true } | { error: string } }> {
+): Promise<SaveReply> {
   const parsed = inputSchema.safeParse(input);
   if (!parsed.success) return { status: 400, body: { error: "invalid-credential" } };
-  const { target, value, card } = parsed.data;
+  return oneAtATime(parsed.data.target, () => saveNow(access, parsed.data, fetchImpl, cardSecret));
+}
+
+async function saveNow(
+  access: TerminalBridgeAccess | null,
+  { target, value, card }: z.infer<typeof inputSchema>,
+  fetchImpl: typeof fetch,
+  cardSecret: (card: { botId: string; threadId: string; messageId: string }) => { dismissed?: boolean; retired?: boolean } | undefined,
+): Promise<SaveReply> {
   // A box asked again below must not overwrite the key its replacement saved.
   if (card) {
     const secret = cardSecret(card);
