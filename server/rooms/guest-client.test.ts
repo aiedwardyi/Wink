@@ -1050,3 +1050,32 @@ describe("reactions", () => {
     expect(c.room("r1")?.entries[0]?.reactions).toHaveLength(2);
   });
 });
+
+it("clears a finished bot when the host applied working but its response was lost", async () => {
+  const received: string[][] = [];
+  let hostWorking: string[] = [];
+  let working = false;
+  route = (req, res, body) => {
+    if (!req.url?.endsWith("/status")) return quietDoor(req, res);
+    hostWorking = JSON.parse(body).working;
+    received.push(hostWorking);
+    if (received.length === 1) return res.destroy();
+    reply(res, 200, {});
+  };
+  const c = guest({ botTurn: () => ({ working }) });
+  const drain = () => (c as unknown as { statusPosts: Map<string, Promise<unknown>> }).statusPosts.get("r1");
+  await c.join(CODE);
+  await until(() => c.room("r1")?.link === "live");
+  saveMyRoomBot("r1", "tb-a", "a");
+  working = true;
+  c.botsWorking("r1");
+  await drain();
+  expect(hostWorking).toEqual(["tb-a"]);
+  expect(c.room("r1")?.link).toBe("live");
+  working = false;
+  c.botsWorking("r1");
+  await drain();
+  c.botsWorking("r1");
+  await drain();
+  expect({ received, hostWorking }).toEqual({ received: [["tb-a"], []], hostWorking: [] });
+});

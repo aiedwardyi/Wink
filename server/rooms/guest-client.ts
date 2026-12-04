@@ -774,6 +774,8 @@ export class GuestClient {
     const next = (previous ?? Promise.resolve()).then(async () => {
       if (sync.stopped || sync.req !== stream || sync.link !== "live" || joinedKey(roomId)?.key !== creds.key) return;
       if (previous && queued === undefined && isConfirmed()) return;
+      // The host applies before replying, so a lost reply leaves its list unknown until the next post lands.
+      sync.statusConfirmed = { stream, working: "?" };
       const result = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working }));
       const current = this.syncs.get(roomId);
       if (result.ok && current && joinedKey(roomId)?.key === creds.key) current.statusConfirmed = { stream, working: wanted };
