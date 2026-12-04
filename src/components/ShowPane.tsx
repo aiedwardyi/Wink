@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
 import type { VerifyCardData } from "../../shared/live-verify";
@@ -14,7 +14,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { canWatch, closePane, closeVerifyWatch, openPaneTool } from "@/lib/verify-watch";
-import { edgeFade, scrollEnds } from "./Segmented";
+import { edgeFade } from "./Segmented";
 import { PaneEdge } from "./PaneEdge";
 import { FILE_ICON, PaneTabs, PaneToolList, PaneToolMenu, TOOL_ICON, TOOL_LABEL, type TabView, type ToolRow } from "./PaneTabs";
 import { MediaFiles, ShowMedia } from "./ShowMedia";
@@ -133,6 +133,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const [ends, setEnds] = useState<readonly boolean[]>([false, false]);
   // The hovered edge: 0 the start, 1 the end.
   const [peek, setPeek] = useState<number | null>(null);
+  const pointer = useRef<{ x: number; y: number; side: number | null } | null>(null);
   const dock = useRef<number | undefined>(undefined);
   // The sidebar unfolds as this closes; its open width keeps the content from reflowing mid-exit.
   if (!closing) dock.current = undefined;
@@ -164,12 +165,43 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
   }, [tab, order]);
 
-  // An edge that has more tabs past it fades; once it has none its hint goes with it.
+  // An edge that has more tabs past it fades; a resting pointer keeps its hint only while the row still points that way under it.
   const faded = (row: HTMLDivElement) => {
     setFade(edgeFade(row, TAB_FADE));
-    const [start, end] = scrollEnds(row);
+    const [start, end] = beyond(row);
     setEnds((was) => was[0] === start && was[1] === end ? was : [start, end]);
-    setPeek((side) => side === null || [start, end][side] ? side : null);
+    const at = pointer.current;
+    if (at) point(at, document.elementFromPoint(at.x, at.y));
+  };
+  // A row only a few px too long hides no more than its fade shows, so that edge gets no hint.
+  const beyond = (row: HTMLElement) => [row.scrollLeft > TAB_FADE, row.scrollWidth - row.clientWidth - row.scrollLeft > TAB_FADE];
+  // The edge a pointer at x points through: within the fade of a side with a hint, but never on a close x.
+  const edgeAt = (x: number, target: EventTarget | null): number | null => {
+    const row = strip.current;
+    if (phone || !row || !(target instanceof Element) || !row.contains(target) || target.closest("[data-tab-close]")) return null;
+    const box = row.getBoundingClientRect();
+    const side = x < box.left + TAB_FADE ? 0 : x > box.right - TAB_FADE ? 1 : null;
+    return side !== null && beyond(row)[side] ? side : null;
+  };
+  const point = (at: { x: number; y: number } | null, target: EventTarget | null) => {
+    pointer.current = at && { ...at, side: edgeAt(at.x, target) };
+    setPeek(pointer.current?.side ?? null);
+  };
+  // A press is a tap or a drag, never a hover, and a finger has none.
+  const hover = (event: PointerEvent<HTMLDivElement>) => {
+    if (!event.buttons && event.pointerType !== "touch") point({ x: event.clientX, y: event.clientY }, event.target);
+  };
+  // The edge a press or click goes through: where the arrow shows, or anywhere on it for a finger.
+  const aimed = (event: MouseEvent<HTMLDivElement>) => {
+    const side = edgeAt(event.clientX, event.target);
+    return side !== null && (("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch") || pointer.current?.side === side) ? side : null;
+  };
+  const edgeClick = (event: MouseEvent<HTMLDivElement>) => {
+    const row = strip.current;
+    const side = aimed(event);
+    if (!row || !event.detail || side === null) return;
+    event.stopPropagation();
+    slide(row, (side ? 1 : -1) * (row.clientWidth - 2 * TAB_FADE));
   };
   const slide = (row: HTMLDivElement, by: number) => {
     const from = aim.current ?? row.scrollLeft;
@@ -178,12 +210,10 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     aim.current = to;
     row.scrollTo({ left: to, behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   };
-  // A mouse wheel only turns up and down, so over the row it moves the row sideways; a trackpad's own sideways swipe is left alone, and over an edge hint it is passed on.
+  // A mouse wheel only turns up and down, so over the row it moves the row sideways; a trackpad's own sideways swipe is left alone.
   const wheel = (event: WheelEvent<HTMLDivElement>) => {
     const row = strip.current;
-    if (!row) return;
-    if (!event.deltaX) slide(row, event.deltaY);
-    else if (!(event.target instanceof Node && row.contains(event.target))) row.scrollBy({ left: event.deltaX });
+    if (row && !event.deltaX) slide(row, event.deltaY);
   };
 
   // A phone sheet goes off to the right like Bot Details; the tab row, the Timeline canvas and the Media thumb keep their own drags.
@@ -209,13 +239,13 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
       <div className="show-pane-head">
-        {threadId && views.length > 0 && <div className="show-pane-row" onWheel={wheel}>
+        {threadId && views.length > 0 && <div className="show-pane-row" onWheel={wheel} onPointerMove={hover} onPointerLeave={() => point(null, null)} onPointerDownCapture={(event) => { if (aimed(event) !== null) event.stopPropagation(); }} onClickCapture={edgeClick}>
           <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onScroll={(event) => faded(event.currentTarget)} style={{ maskImage: fade, WebkitMaskImage: fade }}>
             <PaneTabs row={strip} threadId={threadId} tabs={views} active={active} onOpen={open} onClose={close} onSay={setSaid} />
           </div>
-          {/* A faded edge with more tabs past it: hovered it shows which way they are, and a click goes there. A phone swipes instead. */}
+          {/* A faded edge with more tabs past it: hovered it shows which way they are. It takes no pointer, so the tab under it keeps its own; a phone swipes instead. */}
           {!phone && ends.map((more, side) => more && (
-            <span key={side} aria-hidden data-tab-edge={side ? "right" : "left"} className="show-pane-more" onPointerEnter={(event) => { if (event.pointerType !== "touch") setPeek(side); }} onPointerLeave={() => setPeek(null)} onClick={() => strip.current && slide(strip.current, (side ? 1 : -1) * (strip.current.clientWidth - 2 * TAB_FADE))}>
+            <span key={side} aria-hidden data-tab-edge={side ? "right" : "left"} className="show-pane-more">
               {peek === side && (side ? <ChevronRight size={14} /> : <ChevronLeft size={14} />)}
             </span>
           ))}
