@@ -5,6 +5,7 @@ import {
   credentialCardTarget,
   credentialResumeOutcome,
   customKeyRecord,
+  isOpenSecret,
   type CredentialId,
 } from "../../shared/credential-request";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
@@ -97,7 +98,7 @@ export function SecretRequestCard({
   const outcome = credentialResumeOutcome(secret);
   const provided = outcome === "provided";
   const declined = outcome === "dismissed";
-  const open = !provided && !declined && !secret.retired;
+  const open = isOpenSecret(secret);
   const description = provided
     ? secret.resumed
       ? t("secret.savedContinuing")

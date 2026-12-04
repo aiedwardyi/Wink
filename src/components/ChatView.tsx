@@ -125,6 +125,7 @@ import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { activeRunForBot, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
@@ -1067,7 +1068,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
-  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => row.secret?.target === "geminiApiKey" && !row.secret.provided && !row.secret.dismissed);
+  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
     () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),

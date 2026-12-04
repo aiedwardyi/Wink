@@ -903,9 +903,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (configured && !replace) {
         return json(res, 200, { alreadyConfigured: true, label: target.label });
       }
-      // One open box per chat: a repeat ask retires the one above and posts a fresh box where the user is.
+      // One open box per chat: a repeat ask posts a fresh box where the user is, then retires the one above.
       const open = store.messagesFor(fromThreadId).filter((message) => isOpenCredentialRequest(message, credentialId, from.id, Boolean(owner.group)));
-      for (const message of open) store.patchRow(fromThreadId, message.id, { secret: { ...message.secret!, retired: true } });
       const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
       const message = store.appendMessage(fromThreadId, {
         role: "bot",
@@ -922,6 +921,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           ...(replace ? { replace } : {}),
         },
       });
+      // Only once the replacement landed: a failed post leaves the open box as it was.
+      for (const row of open) store.patchRow(fromThreadId, row.id, { secret: { ...row.secret!, retired: true } });
       return json(res, 201, { messageId: message.id, label: target.label });
     },
     connectorMcp: async (req: IncomingMessage, res: ServerResponse) => {

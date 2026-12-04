@@ -1,4 +1,5 @@
 // What the voice knows of the bot's state: the brief's STATUS at call start, and the same lines again as silent updates.
+import { isOpenSecret } from "./credential-request.ts";
 import { answersQuestion, scanQuestion } from "./open-question.ts";
 import { parsePaneNote } from "./pane-note.ts";
 
@@ -73,7 +74,7 @@ export function firstNeed(messages: readonly Row[]): { id: string; short: string
       return { id: row.id, short: card.subtitle?.trim() ? `${head}: ${clip(card.subtitle, QUESTION_CHARS)}` : head };
     }
     const secret = row.secret;
-    if (row.kind === "secret" && secret && !secret.provided && !secret.dismissed && !secret.retired && !secret.requestKey.startsWith("call-")) return { id: row.id, short: secret.label };
+    if (row.kind === "secret" && secret && isOpenSecret(secret) && !secret.requestKey.startsWith("call-")) return { id: row.id, short: secret.label };
   }
   return undefined;
 }
