@@ -14,8 +14,10 @@ export const PHONE_COOKIE_MAX_AGE_S = 34_560_000;
 /** Routes that only the PC itself may use. */
 const LOCAL_ONLY_EXACT = new Set(["/api/mailbox", "/remote", "/api/remote-link"]);
 const LOCAL_ONLY_PREFIXES = ["/api/internal/", "/api/phone-relay/", "/api/phone/"];
+/** The Wink app claiming a browser's Google sign-in for its own PC window. */
+export const APP_CLAIM_PATH = "/api/phone/app-claim";
 /** Pre-auth phone routes under /api/phone/. */
-const PHONE_PUBLIC = new Set(["/api/phone/pair", "/api/phone/google/start", "/api/phone/google"]);
+const PHONE_PUBLIC = new Set(["/api/phone/pair", "/api/phone/google/start", "/api/phone/google", APP_CLAIM_PATH]);
 /** A relay browser signing itself out. */
 const SIGN_OUT_PATH = "/api/phone/sign-out";
 /** Whether a short code is still this PC's, for the sign-in page. */
@@ -34,6 +36,7 @@ export type RelayVerdict =
   | { kind: "pair" }
   | { kind: "google-start" }
   | { kind: "google" }
+  | { kind: "app-claim" }
   | { kind: "room" }
   | { kind: "open-code" }
   | { kind: "sign-out" }
@@ -65,6 +68,11 @@ export function relayVerdict(req: RelayRequestLine, relayHost: string): RelayVer
   // The sign-in page asks this cross-origin; the answer is only yes or no, and opens nothing.
   if (path === OPEN_CODE_PATH) return method === "GET" ? { kind: "open-code" } : { kind: "deny", status: 404, error: "not found" };
   const origins = headerValues(req.rawHeaders, "origin");
+  // The app proves itself with a secret in the body, never a cookie, so it sends no Origin; a page may still only send its own.
+  if (path === APP_CLAIM_PATH) {
+    if (origins.length > 1 || (origins.length === 1 && origins[0] !== `https://${relayHost}`)) return { kind: "deny", status: 403, error: "forbidden: cross-origin request" };
+    return method === "POST" || method === "HEAD" ? { kind: "app-claim" } : { kind: "deny", status: 404, error: "not found" };
+  }
   if (origins.length > 1 || (origins.length === 1 && origins[0] !== `https://${relayHost}` && !(origins[0] === "null" && linkedFileGrant(method, path, (holder) => holder !== PC_HOLDER)))) {
     return { kind: "deny", status: 403, error: "forbidden: cross-origin request" };
   }
