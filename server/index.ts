@@ -287,7 +287,7 @@ import "../shared/task-resume.ts";
 import { ASKS_LIST, asksNudge, fileLeftovers, isStatusTurn, MORE_PROMISES, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type AskBook, type SavedAsks, type TaskAsk } from "./task-asks.ts";
 import "./task-state.ts";
 import type { TaskResumePacket } from "./task-state.ts";
-import { sweepDroppedAsks } from "./task-dropped.ts";
+import { flushDoneLogAfter, sweepDroppedAsks } from "./task-dropped.ts";
 import * as tts from "./tts/index.ts";
 import { narrateTool, toUtterances } from "./tts/speech-text.ts";
 import {
@@ -10429,7 +10429,8 @@ hostShutdown = () => {
   memoryPass.dispose();
   memorySleep.dispose();
   accountRuntime.dispose();
-  void registry.disposeAll().finally(() => {
+  // a close saved just before quitting still reaches the bot's done log
+  void flushDoneLogAfter(registry.disposeAll()).finally(() => {
     store.flushSaves();
     process.exit(0);
   });
