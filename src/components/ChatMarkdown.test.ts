@@ -74,6 +74,39 @@ describe("web links", () => {
   });
 });
 
+describe("embedded pictures", () => {
+  const img = (props: Record<string, unknown>) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { threadId: "t1", ...props } as Parameters<typeof ChatMarkdown>[0]));
+    return host;
+  };
+
+  it.each([
+    ["![x](<C:\\Users\\me\\pic.png>)", undefined, "C:\\Users\\me\\pic.png"],
+    ["![x](file:///C:/Users/me/pic.png)", undefined, "C:/Users/me/pic.png"],
+    ["![x](/home/me/pic.png)", undefined, "/home/me/pic.png"],
+    ["![x](shots/pic.png)", "C:\\bot", "C:\\bot\\shots\\pic.png"],
+  ])("draws %s through the linked-file route", (text, baseDir, path) => {
+    expect(img({ text, baseDir }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
+  });
+
+  it.each(["![x](<C:\\Users\\me\\pic.png>)", "![x](shots/pic.png)"])("draws only the alt text of %s where local links are off", (text) => {
+    const host = img({ text, baseDir: "C:\\bot", localLinks: false });
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.textContent).toBe("x");
+  });
+
+  it("draws only the alt text of a relative picture with no folder", () => {
+    const host = img({ text: "![x](shots/pic.png)" });
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.textContent).toBe("x");
+  });
+
+  it.each(["https://example.com/a.png", "//cdn.example.com/a.png", "/api/attachments/a.png"])("keeps %s as the picture's own address", (src) => {
+    expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
+  });
+});
+
 // warm-views swallows a throw, so a hook in react-markdown would silently undo the warm.
 it("warms the parser outside a render", () => {
   expect(() => warmMarkdown()).not.toThrow();
