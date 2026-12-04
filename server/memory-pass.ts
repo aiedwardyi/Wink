@@ -12,6 +12,7 @@ import { applyPicks, currentPicks, KEY_MAX, LABELED, parseTimeline, PICKS_FILE, 
 import { loadProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import { redactRoomMemory, redactSecretsInText } from "./redact.ts";
+import { typedByHost } from "./replies.ts";
 import type { Message, Store, StoreChange } from "./store.ts";
 import { chatSyncBotId } from "./thread-sync.ts";
 import { startTurnTrace, type UsageObserver } from "./turn-timing.ts";
@@ -82,7 +83,7 @@ export type NoteGenerator = ((prompt: string, signal: AbortSignal, onUsage?: Usa
 export type Fact = z.infer<typeof factsSchema>[number];
 export type Note = { line: string; replaces?: string; kind?: "decision" | "tweak"; pick?: PickChange };
 /** A user line, with the end of the bot's reply before it when the line is short, the pictures the bot showed before it, and the user's own attached images; typedAnswer: a card answer in the user's typed words, not a press of one of its own options; cardOnly: filed under its card in code, never sent to the note-taker. */
-export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; files?: string[]; at?: number; tap?: boolean; typedAnswer?: boolean; cardOnly?: boolean; thread?: string };
+export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; files?: string[]; at?: number; tap?: boolean; typedAnswer?: boolean; cardOnly?: boolean; thread?: string; repliedTo?: string };
 type DroppedCount = z.infer<typeof droppedSchema>;
 type Landed = z.infer<typeof landedSchema>;
 // the user's words it came from, so a restart checks it against MEMORY.md as a retry does
@@ -216,12 +217,13 @@ export function attachedImages(text: string): string[] {
 const promptPictures = (pictures: Picture[]) => pictures.map(({ path, caption }) =>
   (caption ? `${path} (${caption})` : path).replace(CONTEXT_TAGS, " ")).join("\n");
 
-const promptLine = ({ id, questionId, text, context, pictures, prior }: UserLine) =>
+const promptLine = ({ id, questionId, text, context, pictures, prior, repliedTo }: UserLine) =>
   [
     ...(id ? [`<source message_id="${id}" question_id="${questionId ?? id}" />`] : []),
     ...(prior ? [`<prior question_id="${prior.questionId}">\n${[prior.context, promptPictures(prior.pictures)].filter(Boolean).join("\n")}\n</prior>`] : []),
     ...(context ? [`<context>${context}</context>`] : []),
     ...(pictures?.length ? [`<pictures>\n${promptPictures(pictures)}\n</pictures>`] : []),
+    ...(repliedTo ? [`The user replied to ${repliedTo}:`] : []),
     text,
   ].join("\n");
 
@@ -1149,6 +1151,8 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     for (const [id, row] of pendingRows(messages, [...closed])) rows.set(id, row);
     const eligible = [...ids, ...closed].filter((id) => eligibleRow(rows.get(id), { roomTask }));
     const replies = replyTurns(messages, eligible, join(deps.dataDir, "attachments"));
+    // a group Reply names whose message it answers; the quoted words stay that author's and never reach the helper
+    const byId = deps.store.groupByThread(sourceThread(threadId)) && eligible.some((id) => rows.get(id)!.replyToId) ? new Map(messages.map((message) => [message.id, message])) : undefined;
     const typed = eligible.flatMap((id) => {
       const row = rows.get(id)!;
       const first = replies.get(id);
@@ -1179,6 +1183,10 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         line.choice = reply.choice;
         if (reply.prior) line.prior = { ...reply.prior, context: reply.prior.context ? replyContext(reply.prior.context) : undefined };
       }
+      const replyToId = rows.get(id)!.replyToId;
+      const target = replyToId ? byId?.get(replyToId) : undefined;
+      const author = target && !typedByHost(target) ? (target.author?.name ?? target.from?.name)?.replace(CONTEXT_TAGS, " ").replace(/\s+/g, " ").trim() : undefined;
+      if (author) line.repliedTo = author;
       if (files.length) line.files = files;
       return line;
     });

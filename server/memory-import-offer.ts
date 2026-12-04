@@ -6,7 +6,7 @@ import { aboutYouNote } from "../shared/about-you-note.ts";
 import { catalogs, type MessageKey } from "../src/lib/i18n-catalog.ts";
 import { aboutYouFacts, addToAboutYou, day, declineImport, importDeclined } from "./about-you.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { attributedToOther } from "./message-authorship.ts";
+import { typedByHost } from "./replies.ts";
 import type { Message } from "./store.ts";
 import type { TurnRegistry } from "./turn-registry.ts";
 
@@ -51,7 +51,7 @@ function pastedAnswer(messages: readonly Message[]): string {
   let latest: string | undefined;
   for (let i = messages.length - 1, seen = 0; i >= 0 && seen <= TOOL_TURNS; i--) {
     const message = messages[i];
-    if (message.role !== "user" || message.kind !== "text" || attributedToOther(message) || (message.quick && !message.steered)) continue;
+    if (message.role !== "user" || message.kind !== "text" || !typedByHost(message) || (message.quick && !message.steered)) continue;
     seen++;
     const text = message.text ?? "";
     if (/^\s*Source:/m.test(text)) return text;

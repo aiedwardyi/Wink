@@ -625,6 +625,63 @@ describe("memory pass", () => {
     for (const text of ["coworker", "from a bot", "routine prompt", "draft", "hunter2"]) expect(prompt).not.toContain(text);
   });
 
+  describe("authorship", () => {
+    const TEAMMATE = { kind: "person" as const, id: "p1", name: "Teammate" };
+    const settleRoom = async () => {
+      pass.onSettled("bot-t1", "room1");
+      await vi.advanceTimersByTimeAsync(3 * MINUTE);
+      await pass.idle();
+    };
+    beforeEach(() => {
+      Object.assign(store, {
+        // SAFETY: the pass reads only the member ids and the bot id.
+        groupByThread: (threadId: string) => (threadId.startsWith("room") ? ({ id: "g", memberIds: ["bot-t1"] } as never) : undefined),
+        // SAFETY: the pass reads only the bot id.
+        bot: (botId: string) => ({ id: botId }) as never,
+      });
+    });
+
+    it("keeps a teammate's preference in a hosted group out of the owner's notes", async () => {
+      generate.mockResolvedValue(facts(["Prefers tea", "I prefer tea"]));
+      say("room1", "I prefer tea", { author: TEAMMATE });
+      say("room1", "I prefer tea", { guest: true });
+      await settleRoom();
+      expect(generate).not.toHaveBeenCalled();
+      expect(memoryFileRaw("bot-t1")).not.toContain("Prefers tea");
+    });
+
+    it("notes a group Reply as the owner replying to its author, without the quoted message", async () => {
+      generate.mockResolvedValue(facts(["Prefers tea", "I prefer tea"], ["Prefers coffee", "I prefer coffee"]));
+      const quoted = say("room1", "I prefer tea", { author: TEAMMATE });
+      const asked = store.appendMessage("room1", { role: "bot", kind: "text", text: "Which do you use?", from: { botId: "b1", name: "Wink", color: "#fff" } });
+      say("room1", "I prefer coffee", { replyToId: quoted.id });
+      say("room1", "adada", { replyToId: asked.id });
+      await settleRoom();
+      const prompt = generate.mock.calls[0]![0];
+      expect(prompt).toContain("The user replied to Teammate:\nI prefer coffee");
+      expect(prompt).toContain("The user replied to Wink:\nadada");
+      expect(prompt).not.toContain("I prefer tea");
+      expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- Prefers coffee (noted 2026-10-15)\n`);
+    });
+
+    it("saves quoted words the owner typed in a group as the owner's own", async () => {
+      generate.mockResolvedValue(facts(["Prefers tea", "I prefer tea"], ["Prefers coffee", "I prefer coffee"]));
+      say("room1", 'My draft says "I prefer tea" and I prefer coffee');
+      await settleRoom();
+      expect(memoryFileRaw("bot-t1")).toContain("- Prefers tea (noted 2026-10-15)");
+      expect(memoryFileRaw("bot-t1")).toContain("- Prefers coffee (noted 2026-10-15)");
+    });
+
+    it("leaves a 1:1 Reply as the owner's plain text", async () => {
+      generate.mockResolvedValue(facts(["Prefers coffee", "I prefer coffee"]));
+      const asked = store.appendMessage("t1", { role: "bot", kind: "text", text: "Which do you use?" });
+      say("t1", "I prefer coffee", { replyToId: asked.id });
+      await settle("t1", 3 * MINUTE);
+      expect(generate.mock.calls[0]![0]).not.toContain("replied to");
+      expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- Prefers coffee (noted 2026-10-15)\n`);
+    });
+  });
+
   it("rechecks who spoke before saving a held batch from disk", async () => {
     pass.dispose();
     const guest = say("t1", "I prefer tea", { guest: true });
