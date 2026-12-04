@@ -173,12 +173,16 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     const at = pointer.current;
     if (at) point(at, document.elementFromPoint(at.x, at.y));
   };
-  // A row only a few px too long hides no more than its fade shows, so that edge gets no hint.
-  const beyond = (row: HTMLElement) => [row.scrollLeft > TAB_FADE, row.scrollWidth - row.clientWidth - row.scrollLeft > TAB_FADE];
-  // The edge a pointer at x points through: within the fade of a side with a hint, but never on a close x.
-  const edgeAt = (x: number, target: EventTarget | null): number | null => {
+  // A row only a few px too long hides no more than its fade shows, so that edge gets no hint; the end keeps one while the last x is cut off.
+  const beyond = (row: HTMLElement) => {
+    const last = Array.from(row.querySelectorAll("[data-pane-tab] [data-tab-close]")).at(-1);
+    return [row.scrollLeft > TAB_FADE, Boolean(last && last.getBoundingClientRect().right > row.getBoundingClientRect().right)];
+  };
+  // The edge a pointer at x points through: within the fade of a side with a hint, but never on a close x it can see.
+  const edgeAt = (x: number, target: EventTarget | null, touch = false): number | null => {
     const row = strip.current;
-    if (phone || !row || !(target instanceof Element) || !row.contains(target) || target.closest("[data-tab-close]")) return null;
+    const close = target instanceof Element ? target.closest("[data-tab-close]") : null;
+    if (phone || !row || !(target instanceof Element) || !row.contains(target) || (close && (!touch || getComputedStyle(close).opacity !== "0"))) return null;
     const box = row.getBoundingClientRect();
     const side = x < box.left + TAB_FADE ? 0 : x > box.right - TAB_FADE ? 1 : null;
     return side !== null && beyond(row)[side] ? side : null;
@@ -191,10 +195,11 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const hover = (event: PointerEvent<HTMLDivElement>) => {
     if (!event.buttons && event.pointerType !== "touch") point({ x: event.clientX, y: event.clientY }, event.target);
   };
-  // The edge a press or click goes through: where the arrow shows, or anywhere on it for a finger.
+  // The edge a press or click goes through: where the arrow shows, or anywhere on it for a finger, whose tap shows no x.
   const aimed = (event: MouseEvent<HTMLDivElement>) => {
-    const side = edgeAt(event.clientX, event.target);
-    return side !== null && (("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch") || pointer.current?.side === side) ? side : null;
+    const touch = "pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch";
+    const side = edgeAt(event.clientX, event.target, touch);
+    return side !== null && (touch || pointer.current?.side === side) ? side : null;
   };
   const edgeClick = (event: MouseEvent<HTMLDivElement>) => {
     const row = strip.current;

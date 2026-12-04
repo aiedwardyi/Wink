@@ -1505,9 +1505,9 @@ const layTabs = (width: number, scrollWidth = 404) => {
   const under = (x: number) => [...host.querySelectorAll("[data-tab-edge]"), ...row.querySelectorAll("[data-tab-close]"), ...row.querySelectorAll('[role="tab"]'), ...row.querySelectorAll("[data-pane-tab]"), row]
     .find((el) => { const b = box(el); return x >= b.left && x < b.right && getComputedStyle(el).pointerEvents !== "none"; }) ?? null;
   vi.spyOn(document, "elementFromPoint").mockImplementation((x) => under(x));
-  const fire = (x: number, ...types: string[]) => act(async () => { for (const type of types) under(x)!.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 15, pointerType: "mouse", button: 0, buttons: type === "pointerdown" ? 1 : 0, detail: type === "click" ? 1 : 0 })); });
+  const fire = (x: number, ...types: string[]) => act(async () => { for (const type of types) under(x)!.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 15, pointerType: types.includes("pointerover") ? "mouse" : "touch", button: 0, buttons: type === "pointerdown" ? 1 : 0, detail: type === "click" ? 1 : 0 })); });
   const scrolled = (to: number) => act(async () => { row.scrollLeft = to; row.dispatchEvent(new Event("scroll")); });
-  return { row, under, scrolled, move: (x: number) => fire(x, "pointerover", "pointermove"), click: (x: number) => fire(x, "pointerover", "pointermove", "pointerdown", "pointerup", "click") };
+  return { row, under, scrolled, move: (x: number) => fire(x, "pointerover", "pointermove"), click: (x: number) => fire(x, "pointerover", "pointermove", "pointerdown", "pointerup", "click"), tap: (x: number) => fire(x, "pointerdown", "pointerup", "click") };
 };
 const arrow = (side: string) => Boolean(host.querySelector(`[data-tab-edge="${side}"] svg`));
 
@@ -1571,6 +1571,42 @@ it("x under the strip closes on the first click: after an edge click, at the lef
   await lay.click(17);
   expect(tabs()).toEqual(["a.png", "Code", "Timeline"]);
   expect(scrollTo).toHaveBeenCalledTimes(1);
+});
+
+it("a finger on a faded edge scrolls past an x it cannot see, and closes a tab whose x shows", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(300);
+  const scrollTo = vi.spyOn(lay.row, "scrollTo");
+  await lay.scrolled(0);
+  expect(lay.under(288)!.matches("[data-tab-close]")).toBe(true);
+  await lay.tap(288);
+  expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
+  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 104 }));
+  await lay.scrolled(104);
+  const timeline = lay.under(288)!.closest("[data-pane-tab]")!;
+  expect(timeline.querySelector('[role="tab"]')!.textContent).toBe("Timeline");
+  await act(async () => timeline.querySelector<HTMLElement>('[role="tab"]')!.focus());
+  await lay.tap(288);
+  expect(tabs()).toEqual(["a.png", "Media", "Code"]);
+  expect(scrollTo).toHaveBeenCalledTimes(1);
+});
+
+it("the end keeps its hint while the last tab's x is cut off, and a click there scrolls to the end", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(220);
+  const scrollTo = vi.spyOn(lay.row, "scrollTo");
+  await lay.scrolled(0);
+  await lay.click(205);
+  expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ left: 172 }));
+  await lay.scrolled(172);
+  expect(arrow("right")).toBe(true);
+  await lay.click(205);
+  expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ left: 184 }));
+  await lay.scrolled(184);
+  expect(host.querySelector('[data-pane-tab][data-selected] [role="tab"]')!.textContent).toBe("a.png");
+  expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
 });
 
 it("a phone gets no edge hint: its row only swipes", async () => {
