@@ -1549,6 +1549,12 @@ export function Composer({
               send(enter === "send-after");
             }
             if (e.key === "Escape" && recording) setRecording(false);
+            else if (e.key === "Escape" && replyTo && onClearReply && !composingRef.current && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+              // stopPropagation keeps one press from also closing a window or document listener's panel
+              e.preventDefault();
+              e.stopPropagation();
+              onClearReply();
+            }
           }}
           disabled={locked}
           placeholder={
