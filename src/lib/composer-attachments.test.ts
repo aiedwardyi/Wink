@@ -198,6 +198,12 @@ describe("paste marks", () => {
     expect(pasteSpans("edited the paste", ["the pasted"])).toEqual([]);
   });
 
+  it("finds a paste with line breaks as a Windows clipboard hands it over, \\r\\n against the box's \\n", () => {
+    const box = "what do you think?\n\nHey Edward, quick heads up.\nI prefer async updates in Notion over calls.";
+    expect(pasteSpans(box, ["Hey Edward, quick heads up.\r\nI prefer async updates in Notion over calls.\r\n"])).toEqual([[20, 92]]);
+    expect(pasteSpans("a.b\r\nc and a.b\nc", ["a.b\nc"])).toEqual([[0, 6], [11, 16]]);
+  });
+
   it("moves a draft's pastes onto its send once, so a retry with the same sendId still carries them", () => {
     notePaste("draft-a", "Mina's note");
     markPastes("draft-a", "send-1", "this okay?\n\nMina's note");

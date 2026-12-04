@@ -49,17 +49,25 @@ const OVERFLOW_HEAD = "# Auto notes overflow\n\nAuto Notes saved here while MEMO
 const OVERFLOW_POINTER = `memory/${OVERFLOW_FILE}: Auto Notes saved while this file was full; read it when a fact seems missing`;
 export const SENTENCE = /(?<=[.!?。])\s+/;
 // the owner asking the bot to keep something, not "do you remember?", "I just remember" or "so I don't forget"
-const ASK_START = String.raw`(?:^|[.!,;:\n]\s*|\b(?:please|pls|plz|and|also|so|ok|okay|hey|btw|now|just|always|oh|yes|yeah|yea|but|then)\s+|\b(?:you|u)\s+(?:should|must|need to|have to|gotta)\s+)`;
+const ASK_START = String.raw`(?:^|[.!,;:\n]\s*|\b(?:please|pls|plz|and|also|so|ok|okay|hey|btw|now|just|always|oh|yes|yeah|yea|but|then|anyway|anyways)\s+|\b(?:you|u)\s+(?:should|must|need to|have to|gotta)\s+|\bmake sure\s+(?:(?:you|u)\s+)?)`;
 const NOT_ME = String.raw`(?<!\b(?:i|we|they|he|she)(?:'ll|'d|ll)?\s+(?:(?:will|would|shall|can|could|might|do|did|still|just|really|always|also)\s+)?)`;
 // the bot's memory, not "in memory instead of redis" or "the memory of that VM"
-const BOT_MEMORY = String.raw`(?:(?:your|ur) memory\b|(?:the )?memory(?=\s*(?:$|[.!?,;:)]|\s(?:please|pls|too|now|as well|for (?:me|later|next time))\b)))`;
+const BOT_MEMORY = String.raw`(?:(?:your|ur) memory\b|(?:the )?memory(?=\s*(?:$|[.!?,;:)&+]|\s(?:please|pls|plz|too|now|as well|for (?:me|later|next time)|so|and|on|that|thats|to|with|about|in case|because|cause|since|bc|asap|again|accordingly|ok|okay|never|always)\b)))`;
+// a report of an earlier ask: "i asked you to save them to memory"
+const ASKED_BEFORE = String.raw`(?<!\b(?:asked|told)\s+(?:for\s+)?(?:you|u)\s+to\s+)`;
+// "update memory" closing a run-on line, also "update docs and memory"; not "did you update memory" or "don't update memory"
+const UPDATE_ASK = String.raw`(?<!\b(?:did|do|does|not|never|(?!(?:want|went|meant|sent|spent|front|point|print)\b)\w*n'?t)\s+(?:(?:you|u|we|i|it|they)\s+)?)${ASKED_BEFORE}${NOT_ME}\bupdate\s+(?:(?:the\s+)?docs?\s+(?:and|&|\+)\s+)?${BOT_MEMORY}`;
+// what the speaker says or asks each time, not a past event: "remember when I say frontier I mean...", "remember how I like my reports"
+const HABIT = String.raw`\s+(?:when|what|how)\s+(?:i|we)\s+(?:say|ask|tell|want|need|like|prefer|use|type|write|send|mention|mean|call|said|told|do)\b`;
 // 나/내가 + 기억해 is the speaker remembering, 한 말 기억해 asks whether the bot does
-const KO_NOT_ME = String.raw`(?<!(?:^|\s)(?:나|난|내가|저|전|제가)\s+(?:\S+\s+){0,3})(?<!(?:한|했던|하던|던)\s+(?:말|거|것|적|일)\s*)`;
+const KO_NOT_ME = String.raw`(?<!(?:^|\s)(?:나|난|내가|저|전|제가)\s+(?:(?!\S*(?:야|다|요)\s)\S+\s+){0,3})(?<!(?:한|했던|하던|던)\s+(?:말|거|것|적|일)\s*)`;
 const REMEMBER_ASK = new RegExp([
   String.raw`\b(?:can|could|will|would)\s+(?:you|u)\s+(?:please\s+|pls\s+)?(?:remember|memori[sz]e)\b(?:\s+(?:this|that|it|these|those)(?:\s+for\s+(?:me|later|next\s+time))?\s*[?.!]|(?!\s+(?:when|what|where|how|why|if|whether|which|who)\b)(?![^.!?\n]*\?))`,
-  String.raw`${ASK_START}${NOT_ME}(?:remember|memori[sz]e|keep (?:(?:this|that|it|these|those) )?in mind)\b(?!\s+(?:when|what|where|how|why|if|whether|which|who)\b)(?![^.!?\n]*\?)`,
-  String.raw`${ASK_START}(?:note (?:this|that|it)|(?:make|take) (?:a )?notes?|update ${BOT_MEMORY})`,
-  String.raw`(?<!\b(?:did|do|does|have|has|had)\s+(?:you|u|we|i|it)\s+)\b(?:save|add|put|write|store|keep)\b[^.?!\n]{0,40}\b(?:(?:to|in|into) (?:your|ur) memory\b|(?:to|into) ${BOT_MEMORY})`,
+  String.raw`${ASK_START}${NOT_ME}(?:remember|memori[sz]e|keep (?:(?:this|that|it|these|those) )?in mind)\b(?:(?=${HABIT})|(?!\s+(?:when|what|where|how|why|if|whether|which|who)\b))(?![^.!?\n]*\?)`,
+  // the ask closing a run-on line: "squash before merge remember that"
+  String.raw`${NOT_ME}(?<!\b(?:do|did|does|you|u|can'?t|cant|couldn'?t|to|if)\s+)\b(?:remember|memori[sz]e)(?:\s+(?:this|that|it|these|those))?(?:\s+(?:for (?:me|later|next time)|too|pls|please|plz|ok|okay|as well))?[ \t.!~)]*(?:\n|$)`,
+  String.raw`${ASK_START}(?:note (?:this|that|it)|(?:make|take) (?:a )?notes?)|${UPDATE_ASK}`,
+  String.raw`(?<!\b(?:did|do|does|have|has|had)\s+(?:you|u|we|i|it)\s+)${ASKED_BEFORE}\b(?:save|add|put|write|store|keep)\b[^.?!\n]{0,40}\b(?:(?:to|in|into) (?:your|ur) memory\b|(?:to|into) ${BOT_MEMORY})|(?<!\b(?:did|do|does|have|has|had)\s+(?:you|u|we|i|it)\s+)\b(?:save|write|add|note)\s+(?:(?:this|that|it|these|those|everything|all (?:of )?(?:this|that))\s+)?in ${BOT_MEMORY}`,
   String.raw`${NOT_ME}\b(?:don'?t|do not|never)\s+forget\b`,
   String.raw`기억\s*(?:해\s*(?:줘|주세요|둬|두세요|놔)|하세요(?!\s*[?？]))|${KO_NOT_ME}기억\s*해(?!요?\s*[?？])|잊지\s*(?:마|말)|명심\s*해|메모\s*해(?!\s*(?:뒀|놨|두었|놓았))`,
 ].join("|"), "i");
@@ -67,7 +75,7 @@ const REMEMBER_ASK = new RegExp([
 const QUOTED_SPAN = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`|「[^」\n]*」/g;
 const SIGNED = /\s[-–—]\s*\p{Lu}[\p{L}'.-]*(?:\s\p{Lu}[\p{L}'.-]*)?\s*$/u;
 // the words of an ask and what it points with, not what it asks to keep: "ok remember this for next time", "이거 기억해줘"
-const POINTER = /\b(?:ok(?:ay)?|hey|so|and|also|now|just|please|pls|plz|can|could|will|would|you|u|remember|memori[sz]e|keep|in|mind|note|notes|make|take|a|update|save|add|put|write|store|to|into|your|ur|the|memory|don'?t|do|not|never|forget|this|that|it|these|those|for|next|time|later|me|too)\b|기억\s*(?:해\s*(?:줘|주세요|둬|두세요|놔)?|하세요)|잊지\s*(?:마|말)\S*|명심\s*해|메모\s*해\S*|이거|이것|이건|그거|그것|꼭|좀|잘/gi;
+const POINTER = /\b(?:ok(?:ay)?|hey|so|and|also|now|just|please|pls|plz|can|could|will|would|you|u|remember|memori[sz]e|keep|in|mind|note|notes|make|take|a|update|save|add|put|write|store|to|into|your|ur|the|memory|docs?|don'?t|do|not|never|forget|this|that|it|these|those|for|next|time|later|me|too)\b|기억\s*(?:해\s*(?:줘|주세요|둬|두세요|놔)?|하세요)|잊지\s*(?:마|말)\S*|명심\s*해|메모\s*해\S*|이거|이것|이건|그거|그것|꼭|좀|잘/gi;
 const ASKED_LINE = "Asked to remember: ";
 
 const listSchema = z.union([z.array(z.string()), z.string()]).nullish();
@@ -365,6 +373,13 @@ const TOKEN_TALK = [
 export const LABEL_WORDS = /\b(?:pw|pwd|pass|passphrase|passkey|p\/w|log[- ]?in|sign[- ]?in|user ?name|admin|wi-?fi|router|modem|nas|door|gate|lock|unlock|safe|vault|alarm|garage|locker|combo|ssh|ftp|sftp)\b|\b(?:license|product|encryption|recovery|backup|secret|access|security|auth)\s+(?:keys?|codes?|phrase|answer|word)\b|\b[A-Z][A-Z0-9]*_(?:PASS|PWD|KEY|SECRET|TOKEN)\w*|로그인|아이디|와이파이|공유기|도어락|현관|금고|비밀/i;
 /** A secret, login word or value-like word: such text is never written down in the user's words. */
 const holdsLogin = (text: string) => secretLike(text) || LABEL_WORDS.test(text) || holdsValue(text);
+// a value after a login, lock or key word in the same clause: "the door code is 4821", "the wifi is Blue-Horse-Staple", "login is edward / Hunter22x"
+const LOGIN_VALUE = new RegExp(`(?:${LABEL_WORDS.source})[^.!?;\\n]*?(?:\\d(?:[ #*/.-]?\\d){2,}|(?<!\\S)(?!\\d+(?:st|nd|rd|th|am|pm|k|m|gb|mb|s|h|x)\\b)(?=\\S*[a-z가-힣])(?=\\S*\\d)\\S{4,}|\\b(?:codes?|pins?|combos?|keys?|phrases?|words?|numbers?)\\s*(?:is|was|are|=|:)\\s*\\S|번호|(?:\\s(?:is|was|are)|[:=])\\s*\\S+[\\s.!]*$)|\\b(?:pw|pwd|pass|passphrase|passkey|p/w|combo|(?:license|product|encryption|recovery|backup|secret|access|security|auth)\\s+(?:keys?|codes?|phrase|answer|word))\\s*(?:is|was|are|=|:)\\s*\\S`, "i");
+// a password shape with no label: mixed case and digits, letters around a symbol, Blue-Horse-Staple, card digits, letters spelled out
+const passwordShape = (text: string) => text.split(/\s+/).some((word) => word.length >= 6 && ((/\p{Lu}/u.test(word) && /\p{Ll}/u.test(word) && /\d/.test(word)) || (valueWord(word) && !/\d/.test(word)))) ||
+  /\d(?:[ -]?\d){9,}/.test(text) || /(?<!\S)(?:\S[ \t]+){5,}\S(?!\S)/u.test(text);
+/** What an ask to remember may not write: a secret, or a value given with its login word or in a password's shape; the login word alone is fine ("the gate review has to pass"). */
+const secretAsk = (text: string) => secretLike(text) || LOGIN_VALUE.test(text) || passwordShape(text);
 // token talk clears a message base drops only when no login word, value handed over on its line or bare code sits in it
 const VALUE_HINT = new RegExp(`${LABEL_WORDS.source}|\\b(?:below|next line|last line|coming|incoming|here(?:'s| is| are))\\b|:[ \\t]*\\S|(?<![\\w#$.,:/-])(?<!\\bPR )\\d{4,9}(?![\\w%.,:/-])`, "i");
 
@@ -583,20 +598,36 @@ function confirmed(sources: UserLine[], said: string, picked: string, before: Pi
   return sameOption(option, picked) ? answer : undefined;
 }
 
+/** The message with every pasted part, and each paragraph of one, blanked in place: same length and line breaks, typed words only. */
+function ownTyping(text: string, pasted: readonly string[]): string {
+  const parts = pasted.flatMap((part) => [part, ...part.split(/\n\s*\n/)]).map((part) => part.trim()).filter(Boolean);
+  return parts.reduce((rest, part) => rest.replace(new RegExp(part.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"), "g"), (hit) => hit.replace(/\S/g, " ")), text);
+}
+
 const pointerOnly = (paragraph: string) => !/[\p{L}\p{N}]/u.test(paragraph.replace(POINTER, " "));
 
-/** An ask to remember in the user's words: the paragraph, or from the asking sentence on as far as a note line holds. */
+/** An ask to remember in the user's words: the paragraph, or from the asking sentence on as far as a note line holds; an ask that closes what it keeps ("... update memory") takes the words before it. */
 function askedWords(paragraph: string): string {
   const max = FACT_MAX - ASKED_LINE.length - 2;
   const flat = paragraph.replace(/\s+/g, " ").trim();
   if (flat.length <= max) return flat;
   const sentences = flat.split(SENTENCE);
+  const ask = Math.max(0, sentences.findIndex((sentence) => REMEMBER_ASK.test(sentence)));
+  const hit = REMEMBER_ASK.exec(sentences[ask]!);
+  const back = pointerOnly(sentences[ask]!) || (hit !== null && hit.index * 2 > sentences[ask]!.length);
   let out = "";
-  for (const sentence of sentences.slice(Math.max(0, sentences.findIndex((sentence) => REMEMBER_ASK.test(sentence))))) {
-    if (`${out} ${sentence}`.trim().length > max) break;
-    out = `${out} ${sentence}`.trim();
+  for (const sentence of back ? sentences.slice(0, ask + 1).reverse() : sentences.slice(ask)) {
+    const next = (back ? `${sentence} ${out}` : `${out} ${sentence}`).trim();
+    if (next.length > max) {
+      // "... do u get it? update memory": the end of the sentence before, not the ask alone
+      if (back && out && pointerOnly(out)) out = `…${[...sentence].slice(out.length + 3 - max).join("").replace(/^\S*\s+/, "")} ${out}`;
+      break;
+    }
+    out = next;
   }
-  return out || `${[...flat].slice(0, max - 1).join("").replace(/\s+\S*$/, "")}…`;
+  if (out) return out;
+  const chars = [...sentences[ask]!];
+  return back ? `…${chars.slice(1 - max).join("").replace(/^\S*\s+/, "")}` : `${chars.slice(0, max - 1).join("").replace(/\s+\S*$/, "")}…`;
 }
 
 /** Facts that quote one non-sensitive user paragraph verbatim, carry no secret, and are not already noted. Decisions first, each picked in the user's own words; a tweak only on a current pick. A fact on a decision's quote yields to it. */
@@ -727,16 +758,21 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
   const written = [...lines, ...archived.split("\n"), ...accepted.map(({ line }) => line)].map(words);
   for (const { text, pasted = [] } of sources.filter(({ cardOnly }) => !cardOnly)) {
     const own = text.split(/\n\s*\n/);
+    // the ask is in the owner's own typing, not in a paste, a quote or code: each paste is blanked where it sits in the whole message, so a paste of several paragraphs leaves none of them
+    const typing = ownTyping(text, pasted);
+    let end = 0;
     own.forEach((paragraph, at) => {
-      // the ask is in the owner's own typing, not in a paste, a quote or code
-      const typed = pasted.reduce((rest, part) => rest.split(part).join(" "), paragraph).replace(QUOTED_SPAN, " ");
+      const start = text.indexOf(paragraph, end);
+      end = start + paragraph.length;
+      const typed = typing.slice(start, end).replace(QUOTED_SPAN, " ");
       if (secretValue(paragraph) || SIGNED.test(paragraph) || !REMEMBER_ASK.test(typed)) return;
-      // "remember this" keeps what it points at: the paragraph or paste beside it
-      const kept = pointerOnly(paragraph) ? own[at + 1] ?? own[at - 1] ?? pasted.at(-1) : paragraph;
+      // "remember this" keeps what it points at: the paragraph or paste beside it, "remember that" the one before
+      const back = /\b(?:that|those|it)\b|그거|그것/i.test(paragraph) && !/\b(?:this|these)\b|:\s*$|이거|이것|이건/i.test(paragraph);
+      const kept = pointerOnly(paragraph) ? (back ? own[at - 1] ?? own[at + 1] : own[at + 1] ?? own[at - 1]) ?? pasted.at(-1) : paragraph;
       if (!kept || secretValue(kept) || said.some((quote) => quotes(kept, quote))) return;
       const asked = askedWords(kept);
       const needed = contentWords(asked);
-      if (holdsLogin(asked) || (needed.length && written.some((note) => needed.every((word) => note.includes(word))))) return;
+      if (pointerOnly(asked) || secretAsk(asked) || (needed.length && written.some((note) => needed.every((word) => note.includes(word))))) return;
       accepted.push({ line: `${ASKED_LINE}"${asked}"` });
       written.push(words(asked));
     });

@@ -176,11 +176,13 @@ export function notePaste(draftId: string, text: string): void {
   draftPastes.set(draftId, [...(draftPastes.get(draftId) ?? []), text]);
 }
 
-/** [from, to) of every place a paste still sits word for word in the sent text; one edited after pasting reads as typed. */
+/** [from, to) of every place a paste still sits word for word in the sent text; one edited after pasting reads as typed.
+ * Line ends are compared alike: a Windows clipboard hands the paste over with \r\n, the box holds \n. */
 export function pasteSpans(sent: string, pastes: readonly string[]): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  for (const paste of new Set(pastes.map((text) => text.trim()).filter(Boolean))) {
-    for (let at = sent.indexOf(paste); at >= 0; at = sent.indexOf(paste, at + paste.length)) spans.push([at, at + paste.length]);
+  for (const paste of new Set(pastes.map((text) => text.replace(/\r\n?/g, "\n").trim()).filter(Boolean))) {
+    const at = new RegExp(paste.split("\n").map((line) => line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("(?:\\r\\n?|\\n)"), "g");
+    for (const hit of sent.matchAll(at)) spans.push([hit.index, hit.index + hit[0].length]);
   }
   return spans.sort((a, b) => a[0] - b[0]);
 }

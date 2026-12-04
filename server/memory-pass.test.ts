@@ -2376,6 +2376,48 @@ describe("memory pass filters", () => {
     expect(asked([{ id: "m1", text: line, pasted: [line] }])).toEqual([]);
     expect(asked([{ id: "m1", text: `remember this link ${"https://example.com/staging"}`, pasted: ["https://example.com/staging"] }])).toEqual(['Asked to remember: "remember this link https://example.com/staging"']);
   });
+  it("reads no ask to remember anywhere in a marked paste of several paragraphs", () => {
+    const letter = "Hey Edward, quick heads up from my side.\n\nPlease remember that the vendor contract renews on the 15th.\n\nThanks so much for covering my shift last week";
+    const text = `can you check this for me\n\n${letter}`;
+    expect(asked([{ id: "m1", text, pasted: pastedParts({ text, pasted: [[27, 27 + letter.length]] }) }])).toEqual([]);
+    expect(asked([{ id: "m1", text: `${text}\n\nalso remember I only deploy on Tuesdays`, pasted: [letter] }])).toEqual(['Asked to remember: "also remember I only deploy on Tuesdays"']);
+  });
+
+  it("saves the owner's ask to remember however it is put, and a login word with no value after it", () => {
+    for (const said of [
+      "btw if u dont know, ask me. update memory so u follow this rule",
+      "codex dies tomorrow, we need to burn that account first. Update memory on this",
+      "okay update memory so that we know to only use the work account for now",
+      "we decided to drop grok from the frontier list update memory",
+      "neon is back so use it for audits, update docs and memory",
+      "always check finished work before launching workers do u get what im saying? update memory",
+      "i want all commits squashed before merge remember that",
+      "okay great thank u so much save in memory so we know what to do if this issue arises",
+      "remember when i say frontier models i mean opus sol astra and fable",
+      "use fable5.2 for audits too dont forget",
+      "remember the gate review has to pass before we merge",
+      "remember the admin dashboard is the first thing clients see",
+      "remember the wifi at the office is slow so I upload from home",
+      "remember the release is v1.0.317 and the model id is claude-opus-5-5",
+      "remember to never pass null into that helper",
+      "난 채식주의자야 기억해",
+    ]) expect(asked(said), said).toEqual([`Asked to remember: "${said}"`]);
+    for (const said of [
+      "dont update memory about burning out, just know the timeframe",
+      "did you update memory?",
+      "i asked for you to save them to memory so load it and tell me",
+      "so update the memory limit to 4GB on the worker",
+      "keep the cache in memory, do not write it to disk",
+      "remember my locker combo 24-7-13",
+      "please remember the alarm code 9912",
+      "remember the wifi is HomeNet",
+      "remember the safe code is 4821 and the gate one is the same",
+    ]) expect(asked(said), said).toEqual([]);
+    const runOn = "make sure you check against work we already did so it doesnt conflict and we are not redoing work and always check this every time we do these huge list checks and you launch a bunch of workers, do u get what im saying? update memory and docs";
+    expect(asked(runOn)).toEqual([expect.stringMatching(/^Asked to remember: "….*launch a bunch of workers, do u get what im saying\? update memory and docs"$/)]);
+    expect(asked("the staging server is the blue box\n\nremember that\n\nanyway what's the weather like today")).toEqual(['Asked to remember: "the staging server is the blue box"']);
+  });
+
   it("asks the note-taker to keep the user's certainty words", () => {
     expect(notePrompt("", [{ text: "I think I'll move to bun" }])).toContain("- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.");
   });
