@@ -457,9 +457,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
         }
         const tool = PANE_TOOLS.find((tool) => tool !== "workers" && tool !== "terminal" && e.code === `Key${PANE_KEY[tool]}`);
         if (tool) {
-          // A terminal or a text field keeps its own Alt keys (xterm types through a textarea); the chat box hands them over, as it does Alt+W.
-          const field = e.target instanceof Element ? e.target.closest("input, textarea, select, [contenteditable]") : null;
-          if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || field && !field.matches("[data-orbit-composer]")) return;
+          // Only a terminal keeps its Alt keys (xterm types through a textarea); every other box hands them over, as it does Alt+W.
+          const inTerminal = e.target instanceof Element && e.target.closest(".xterm");
+          if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || inTerminal) return;
           e.preventDefault();
           e.stopPropagation();
           togglePaneTool(tool, watchChat.threadId, paneCard);

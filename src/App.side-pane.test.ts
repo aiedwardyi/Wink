@@ -237,17 +237,36 @@ describe("side pane", () => {
     expect(await shut()).toBe(true);
   });
 
-  it.each([".xterm-helper-textarea", "input[data-other-field]"])("leaves Alt+P, C, K and L to a focused %s", async (field) => {
+  it("leaves Alt+P, C, K and L to a focused terminal", async () => {
     await act(async () => root.render(createElement(App)));
     await until(() => document.querySelector("textarea[data-orbit-composer]"));
-    const fields = document.body.appendChild(Object.assign(document.createElement("div"), { className: "xterm" }));
-    fields.innerHTML = '<textarea class="xterm-helper-textarea"></textarea><input data-other-field>';
-    const target = fields.querySelector<HTMLElement>(field)!;
+    const terminal = document.body.appendChild(Object.assign(document.createElement("div"), { className: "xterm" }));
+    terminal.innerHTML = '<textarea class="xterm-helper-textarea"></textarea>';
+    const target = terminal.querySelector<HTMLElement>("textarea")!;
     await act(async () => target.focus());
     for (const key of ["P", "C", "K", "L"]) expect(await press(target, key)).toBe(false);
     expect(watchPanel()).toBeNull();
     expect(document.activeElement).toBe(target);
-    fields.remove();
+    terminal.remove();
+  });
+
+  it.each(["W", "P", "C", "K", "L"])("Alt+%s answers in every box Alt+W does: chat box, the Timeline search, the Code filter and any other field", async (key) => {
+    const entry = { id: "2026-11-19 11:00", key: "Background", picked: "Blue", over: ["Purple"], overPictures: [], files: [], tweaks: [] };
+    vi.stubGlobal("fetch", vi.fn((url: string) => String(url).includes("/memory/topics/decisions.md") ? Promise.resolve(new Response(JSON.stringify({ entries: [entry] }))) : new Promise<Response>(() => {})));
+    await act(async () => root.render(createElement(App)));
+    await until(() => document.querySelector("textarea[data-orbit-composer]"));
+    await act(async () => pane.showTimeline("t1"));
+    const search = (await until(() => watchPanel()?.querySelector<HTMLInputElement>(".timeline-search input")))!;
+    const filter = document.body.appendChild(Object.assign(document.createElement("label"), { className: "code-filter" }));
+    filter.innerHTML = '<input type="search">';
+    const other = document.body.appendChild(document.createElement("input"));
+    const places = { search, composer: document.querySelector<HTMLElement>("textarea[data-orbit-composer]")!, filter: filter.querySelector("input")!, other };
+    for (const [place, target] of Object.entries(places)) {
+      await act(async () => target.focus());
+      expect([place, await press(target, key)]).toEqual([place, true]);
+    }
+    filter.remove();
+    other.remove();
   });
 
   it("opens nothing on Alt+G or Alt+V", async () => {
