@@ -733,7 +733,7 @@ export function searchMessages(
   query: string,
   limit = 40,
   threadId?: string,
-  options: { before?: string; place?: FindPlace; chips?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[] } = {},
+  options: { before?: string; place?: FindPlace; chips?: boolean; texts?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[] } = {},
 ): SearchHit[] {
   return searchMessagesOn(db(), query, limit, threadId, options);
 }
@@ -744,7 +744,7 @@ export function searchMessagesOn(
   query: string,
   limit = 40,
   threadId?: string,
-  { before, place, chips = false, skip, ids }: { before?: string; place?: FindPlace; chips?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[] } = {},
+  { before, place, chips = false, texts = false, skip, ids }: { before?: string; place?: FindPlace; chips?: boolean; texts?: boolean; skip?: ReadonlySet<string>; ids?: readonly string[] } = {},
 ): SearchHit[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
@@ -780,12 +780,14 @@ export function searchMessagesOn(
   const gate = chips
     ? "(lower(ifnull(json_extract(json, '$.tool.name'), '')) LIKE ?1 ESCAPE '\\' OR lower(ifnull(json_extract(json, '$.tool.summary'), '')) LIKE ?1 ESCAPE '\\')"
     : `lower(json_extract(json, '$.tool.name', '$.tool.summary', '$.tool.detail.input', '$.tool.detail.output', '$.tool.detail.diff')) LIKE ?2 ESCAPE '\\'${decoded}`;
+  // `texts` skips tool rows: their json is most of a long chat's bytes
+  const activity = texts ? ""
+    : " OR (kind = 'activity' AND ((text IS NOT NULL AND json_extract(json, '$.comm') IS NOT NULL AND lower(text) LIKE ?1 ESCAPE '\\') " +
+      `OR (lower(json) LIKE ?2 ESCAPE '\\' AND ${gate})))`;
   // Sorts row ids only; the hit loop reads each row once it needs it.
   const ordered = handle.prepare(
     "SELECT rowid AS row, thread_id FROM messages " +
-      `WHERE ${scope}((kind = 'text' AND text IS NOT NULL AND lower(text) LIKE ?1 ESCAPE '\\' AND json_extract(json, '$.summarized') IS NOT 1) ` +
-      "   OR (kind = 'activity' AND ((text IS NOT NULL AND json_extract(json, '$.comm') IS NOT NULL AND lower(text) LIKE ?1 ESCAPE '\\') " +
-      `     OR (lower(json) LIKE ?2 ESCAPE '\\' AND ${gate})))) ORDER BY ${order}at DESC, rowid DESC`,
+      `WHERE ${scope}((kind = 'text' AND text IS NOT NULL AND lower(text) LIKE ?1 ESCAPE '\\' AND json_extract(json, '$.summarized') IS NOT 1)${activity}) ORDER BY ${order}at DESC, rowid DESC`,
   );
   const fetch = handle.prepare(
     "SELECT thread_id, id, at, role, kind, CASE WHEN kind != 'activity' OR json_extract(json, '$.comm') IS NOT NULL THEN text END AS text, " +

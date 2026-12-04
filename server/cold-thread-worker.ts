@@ -7,7 +7,7 @@ import { newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, search
 import type { Message } from "./store.ts";
 
 /** In-chat find: searchMessages' arguments for one chat, `skip` as a list. */
-export type FindRead = { query: string; limit: number; before?: string; place?: FindPlace; chips?: boolean; skip: string[] };
+export type FindRead = { query: string; limit: number; before?: string; place?: FindPlace; chips?: boolean; texts?: boolean; skip: string[] };
 
 /** The newest `count` rows (before the rowid `before` when given), with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor, with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, or with `openCredentials` every unanswered key card. */
 export type TailRead = { openCredentials: true } | ({ threadId: string } & ({ count: number; before?: number } | { writes: true } | { notesSince: number } | { after: number } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead }));
@@ -52,7 +52,7 @@ parentPort!.on("message", (request: TailRequest) => {
       : "sendIds" in request ? sendIdsOn(open.db, request.threadId)
       : "newest" in request ? newestStampOn(open.db, request.threadId)
       : "asks" in request ? quickAsksOn(open.db, request.threadId)
-      : "find" in request ? searchMessagesOn(open.db, request.find.query, request.find.limit, request.threadId, { before: request.find.before, place: request.find.place, chips: request.find.chips, skip: new Set(request.find.skip) })
+      : "find" in request ? searchMessagesOn(open.db, request.find.query, request.find.limit, request.threadId, { before: request.find.before, place: request.find.place, chips: request.find.chips, texts: request.find.texts, skip: new Set(request.find.skip) })
       : request.before !== undefined ? threadPageBeforeOn(open.db, request.threadId, request.before, request.count) : threadTailOn(open.db, request.threadId, request.count);
     parentPort!.postMessage({ id, value });
   } catch (error) {

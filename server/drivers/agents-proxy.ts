@@ -28,7 +28,7 @@
 //   wake_me(at, note) / wake_me(cancel)   → one-off wake of this bot in this chat, no card
 //   update_task_state(...)                → save goal, progress, blockers, and next action
 //   set_keep_going(on, start_after?)      → approve this task or delay an already-on switch
-//   search_my_chats(query)                → room turns only: search the owner's own chats with this bot
+//   search_my_chats(query)                → search the owner's own chats with this bot
 //   board_search(query, project_id?)      → the Board's posts: past blockers and their fixes
 //   board_post(kind, title, body, …)      → leave a stuck, fix, tip or handoff post on the Board
 //   hand_off()                            → a busy bot's room reply: run the asked work once it is free
@@ -227,7 +227,7 @@ const ROUTINE_FIELDS_SCHEMA = {
 
 const SEARCH_MY_CHATS_TOOL = {
   name: "search_my_chats",
-  description: "Search your own 1:1 chats with the person who runs you, for something they told you there: a plan, a name, a decision. Results are private: share only what this room's task needs. Search with a distinctive word, like a project or product name.",
+  description: "Search your own 1:1 chats with the person who runs you, for something said or done there: a plan, a name, a decision, past work. Search when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. No match means only that this PC's chats lack those words: say you searched, never that it didn't happen. Results are private: in a room, share only what the task needs. Search with a distinctive word, like a project or product name.",
   inputSchema: {
     type: "object",
     properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find, like a project name." } },

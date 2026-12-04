@@ -122,6 +122,7 @@ describe.skipIf(process.platform !== "win32")("one mind between a room and its b
     await replied;
     expect(JSON.stringify((await room()).messages)).not.toContain("zebra-route");
     const own = turns().filter((line) => line.input.threadId !== group.threadId).at(-1).input.integrations.agents.env;
+    expect(own.OMB_OWNER_CHATS).toBe("1");
     const fromOwn = await api("POST", "/api/internal/my-chats", { query: "starzum" }, own.OMB_COMMS_TOKEN);
     expect(fromOwn.status).toBe(200);
     expect(fromOwn.body.text).toContain("Plan for starzum.com");
