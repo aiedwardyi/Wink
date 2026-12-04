@@ -97,6 +97,7 @@ export interface Message {
     detail?: ToolDetail;
     setup?: boolean;
     signIn?: boolean;
+    accountRefused?: boolean;
     accountId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };

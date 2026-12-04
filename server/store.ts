@@ -180,6 +180,8 @@ export interface Message {
     writes?: string[];
     setup?: boolean;
     signIn?: boolean;
+    /** the provider refuses this signed-in account; `name` carries its own line */
+    accountRefused?: boolean;
     accountId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };

@@ -107,7 +107,8 @@ export function setupErrorAction(
   signIn?: boolean,
 ): "cli" | "retry" {
   if (instance && needsCli(instance)) return "cli";
-  if (instance && (needsSignIn(instance) || signIn)) return "cli";
+  // Gemini's driver publishes each turn's sign-in answer, so a Gemini sign-in error on an engine that reads signed in by now is ready to retry.
+  if (instance && (needsSignIn(instance) || (signIn && !(instance.driverKind === "antigravityAgent" && accountReady(instance))))) return "cli";
   return "retry";
 }
 
