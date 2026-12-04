@@ -446,10 +446,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         asks: Map<string, (behavior: string, source?: "user" | "timeout" | "system") => string | null>;
       }
       const active = new Map<string, Turn>();
-      const systemHeld = systemLedger(true, instanceId, { anchored: true, diffRestored: false });
-      const compactedIn = (msg: any, sessionId: string | null) => support.compacted?.(msg) === true
-        && msg.params?._meta?.isReplay !== true
-        && (!msg.params?.sessionId || msg.params.sessionId === sessionId);
+      const systemHeld = systemLedger(true, instanceId, { anchored: true });
       const billingStops = new Set<() => void>();
       const billing = billingThrottle();
       const pool = support.warmPool ?? sharedWarmPool;
@@ -476,6 +473,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         onPromptWrite?: () => void;
         setupStarted?: boolean;
         closing?: Promise<void>;
+        // This process delivered the system text its session holds, so a
+        // change can travel as changed lines. A load proves no such thing.
+        delivered?: boolean;
       };
       const entries = new WeakMap<Lease, WarmEntry>();
       const preparing = new Set<Promise<void>>();
@@ -612,14 +612,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         }), (dir, msg: any) => {
           appendNative(turn.threadId, { dir, source: SOURCE, msg });
           if (dir === "out" && msg.method === "session/prompt") entry.onPromptWrite?.();
+          // Seen whichever handler is installed: a compacted session no
+          // longer holds the text this process delivered.
+          if (dir === "in" && entry.sessionId && support.compacted?.(msg) && msg.params?._meta?.isReplay !== true) {
+            systemHeld.forget(entry.sessionId);
+          }
         });
         entry = { connection, ready: Promise.resolve(), init: null, sessionId: null,
           model: null, session: { kind: "argv" }, loaded: false, resumeFailed: false };
         connection.onRequest = (msg) => connection.send({ jsonrpc: "2.0", id: msg.id,
           error: { code: -32600, message: "no active turn" } });
-        connection.onNotification = (msg) => {
-          if (entry.sessionId && compactedIn(msg, entry.sessionId)) systemHeld.forget(entry.sessionId);
-        };
         connection.child.stdout.once("end", () => release(entry, "stdout closed"));
         connection.onError = () => release(entry, "transport error");
         connection.onClose = () => entry.lease?.release("process closed");
@@ -973,7 +975,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         let systemSent: string | null = null;
         let compacted = false;
         const { send, request } = connection;
-        const compactedHere = (msg: any) => compactedIn(msg, sessionId);
         const stop = () => {
           canceledBeforePrompt = true;
           controller.abort();
@@ -1025,8 +1026,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           state.settled = true;
           if (quietEnd && ok) stopReason = null;
           if (sessionId && compacted) systemHeld.forget(sessionId);
-          else if (sessionId && systemSent && state.promptAccepted) systemHeld.record(sessionId, systemSent);
-          else if (sessionId) systemHeld.keep(sessionId);
+          else if (sessionId && systemSent && state.promptAccepted) {
+            systemHeld.record(sessionId, systemSent);
+            entry.delivered = true;
+          } else if (sessionId) systemHeld.keep(sessionId);
           if (interruptTimer) clearTimeout(interruptTimer);
           for (const finish of [...asks.values()]) finish("cancel", "system");
           for (const finish of interjectionWaiters.values()) finish(false);
@@ -1035,9 +1038,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // cannot attach after completion. Untagged same-session chunks that
           // arrive after the next turn arms promptSent cannot be distinguished
           // from that turn's chunks — ACP gives no Orbit turnId on the wire.
-          connection.onNotification = (msg) => {
-            if (sessionId && compactedHere(msg)) systemHeld.forget(sessionId);
-          };
+          connection.onNotification = () => {};
           // askPermission-shaped cancel is only valid for session/request_permission;
           // other methods get a JSON-RPC error so the CLI does not mis-parse the result.
           connection.onRequest = (msg) => {
@@ -1240,9 +1241,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             else interjections.add(msg.params.interjectionId);
           }
           const p = msg.params ?? {};
-          if (compactedHere(msg)) {
-            if (state.promptSent && !state.settled) compacted = true;
-            else if (sessionId) systemHeld.forget(sessionId);
+          if (
+            support.compacted?.(msg)
+            && state.promptSent
+            && !state.settled
+            && p._meta?.isReplay !== true
+            && (!p.sessionId || p.sessionId === sessionId)
+          ) {
+            compacted = true;
           }
           if (msg.method !== "session/update") return;
           // Evidence-supported gates only: prompt arming, explicit replay flag,
@@ -1393,12 +1399,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               ? { ...cliTurn, text: turn.resumeFallback.text }
               : cliTurn;
             // A new session always gets the system text; a resumed one only
-            // what changed since the text it holds. Engines that never report
-            // their own compaction keep it on every turn.
+            // when it might not hold this exact text, and only what changed
+            // when this process delivered the text it holds. Engines that
+            // never report their own compaction keep it on every turn.
             const resumed = entry.session.kind === "loaded" || loaded;
-            const system = resumed && support.compacted
+            const system = resumed && support.compacted && entry.delivered
               ? systemHeld.prompt(activeSessionId, fallbackTurn.system)
-              : fallbackTurn.system;
+              : fallbackTurn.system
+                && (!resumed || !support.compacted || !systemHeld.holds(activeSessionId, fallbackTurn.system))
+                ? fallbackTurn.system
+                : undefined;
             if (system) {
               systemHeld.forget(activeSessionId);
               systemSent = fallbackTurn.system ?? null;

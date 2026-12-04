@@ -6,17 +6,15 @@ import { createHash } from "node:crypto";
 import { dropSessionSystem, readSessionSystem, writeSessionSystem } from "../session-system.ts";
 import { anchoredSystemChanges, systemLinesReordered, withSystemChanges } from "../turn-context.ts";
 
-// diffRestored false: a text read back after a restart names the cursor but
-// proves nothing about what the provider kept, so a change resends it whole.
-export function systemLedger(keepText = false, instanceId?: string, { anchored = false, diffRestored = true } = {}) {
-  const held = new Map<string, { hash: string; text: string; restored?: boolean }>();
+export function systemLedger(keepText = false, instanceId?: string, { anchored = false } = {}) {
+  const held = new Map<string, { hash: string; text: string }>();
   const digest = (system: string) => createHash("sha256").update(system).digest("hex");
   const entry = (sessionId: string) => {
     const known = held.get(sessionId);
     if (known || instanceId === undefined) return known;
     const text = readSessionSystem(instanceId, sessionId);
     if (text === undefined) return undefined;
-    const loaded = { hash: digest(text), text, restored: true };
+    const loaded = { hash: digest(text), text };
     held.set(sessionId, loaded);
     return loaded;
   };
@@ -27,7 +25,7 @@ export function systemLedger(keepText = false, instanceId?: string, { anchored =
       const previous = sessionId ? entry(sessionId) : undefined;
       if (!previous) return system;
       if (previous.hash === digest(system)) return undefined;
-      if (!keepText || (previous.restored && !diffRestored)) return system;
+      if (!keepText) return system;
       const update = anchored
         ? anchoredSystemChanges(previous.text, system)
         : systemLinesReordered(previous.text, system) ? null : withSystemChanges("", previous.text, system);

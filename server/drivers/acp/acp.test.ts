@@ -243,6 +243,80 @@ describe("Grok warm leases (recorded transport)", () => {
     expect(prompts().at(-1)!.params.prompt[0].text).toContain(pick);
   });
 
+  const loadWithCompaction = async (during: "prewarm" | "turn", system: string) => {
+    held.add("1:session/load");
+    const prepared = during === "prewarm" ? instance.prepare!({ ...shape(), resumeCursor: "recorded-session" }) : undefined;
+    const turn = during === "turn" ? send({ resumeCursor: "recorded-session", text: "continue", system }) : undefined;
+    await drain();
+    expect(peers[1].pending.has("session/load")).toBe(true);
+    peers[1].child.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "_x.ai/session/update", params: { sessionId: "recorded-session", update: { sessionUpdate: "auto_compact_completed" } } }) + "\n");
+    await drain();
+    peers[1].pending.get("session/load")!();
+    held.delete("1:session/load");
+    await (prepared ?? turn);
+    await drain();
+    if (during === "prewarm") await send({ resumeCursor: "recorded-session", text: "continue", system });
+  };
+
+  for (const during of ["prewarm", "turn"] as const) {
+    it(`a compaction reported while the ${during} loads the session gets the whole changed text`, async () => {
+      const original = "Keep these project decisions. ".repeat(40) + "\n- Shipping choice (11-01): send the blue crate.";
+      const next = original + "\n- Label choice (11-02): printed labels.";
+      await start();
+      await send({ system: original });
+      peers[0].end(0);
+      await drain();
+      await loadWithCompaction(during, next);
+      expect(peers).toHaveLength(2);
+      expect(prompts().at(-1)!.params.prompt[0].text).toBe(next + "\n\ncontinue");
+    });
+  }
+
+  it("the first changed turn after a load sends the whole text, and later changes on that process only what changed", async () => {
+    const original = "Keep these project decisions. ".repeat(40) + "\n- Shipping choice (11-01): send the blue crate.";
+    const next = original + "\n- Label choice (11-02): printed labels.";
+    const last = next + "\n- Box choice (11-03): double walls.";
+    await start();
+    await send({ system: original });
+    peers[0].end(0);
+    await drain();
+    await send({ resumeCursor: "recorded-session", text: "same", system: original });
+    await send({ resumeCursor: "recorded-session", text: "continue", system: next });
+    await send({ resumeCursor: "recorded-session", text: "again", system: last });
+    await send({ resumeCursor: "recorded-session", text: "unchanged", system: last });
+    expect(peers).toHaveLength(2);
+    expect(methods(peers[1])).toContain("session/load");
+    const sent = prompts().map((p) => p.params.prompt[0].text as string);
+    expect(sent.slice(1, 3)).toEqual(["same", next + "\n\ncontinue"]);
+    expect(sent[3]).toContain('[Added below the line "- Label choice (11-02): printed labels.":]\n- Box choice (11-03): double walls.');
+    expect(sent[3]!.length).toBeLessThan(1_000);
+    expect(sent[4]).toBe("unchanged");
+  });
+
+  it("sends a live session only the picks added to its system, and every pick stays in the session", async () => {
+    const persona = "You are Testy.";
+    const pick = (i: number): PickChange => ({ kind: "pick", at: Date.UTC(2026, 10, 1, 9, i), key: `topic ${String(i).padStart(4, "0")} layout`, picked: `option ${i}: keep the chosen layout for area ${i} intact`, said: `go with option ${i}` });
+    let timeline = applyPicks("", Array.from({ length: 160 }, (_, i) => pick(i)))!.text;
+    const block = picksBlock(timeline);
+    expect(block.length).toBeGreaterThan(12_000);
+    await start();
+    await send({ text: "one", system: `${persona}\n\n${block}` });
+    const sent = [prompts().at(-1)!.params.prompt[0].text as string];
+    for (let i = 160; i < 163; i++) {
+      timeline = applyPicks(timeline, [pick(i)])!.text;
+      await send({ text: `turn ${i}`, system: `${persona}\n\n${picksBlock(timeline)}`, resumeCursor: "recorded-session" });
+      const text = prompts().at(-1)!.params.prompt[0].text as string;
+      expect(text.length).toBeLessThan(1_000);
+      expect(text).toContain(`topic ${String(i).padStart(4, "0")} layout`);
+      expect(text.endsWith(`turn ${i}`)).toBe(true);
+      sent.push(text);
+    }
+    for (const entry of currentPicks(timeline)) expect(sent.join("\n")).toContain(`${entry.key} (${entry.id.slice(5, 10)}): ${entry.picked}`);
+    await send({ text: "which layout for topic 0003?", system: `${persona}\n\n${picksBlock(timeline)}`, resumeCursor: "recorded-session" });
+    expect(prompts().at(-1)!.params.prompt[0].text).toBe("which layout for topic 0003?");
+    expect(peers).toHaveLength(1);
+  });
+
   it("a Grok compaction while idle restores every current pick on the next changed turn", async () => {
     const pick = "- Shipping choice (11-01): send the blue crate.";
     const original = "Keep these project decisions. ".repeat(40) + "\n" + pick;
@@ -2721,25 +2795,6 @@ describe("ACP system text once per session (fake CLI)", () => {
       resumeFallback: { text: "durable summary\n\nthree" },
     });
     expect(text).toBe(`${persona}\n\ndurable summary\n\nthree`);
-  });
-
-  it("sends a live session only the picks added to its system, and every pick stays in the session", async () => {
-    const grok = await start();
-    const pick = (i: number): PickChange => ({ kind: "pick", at: Date.UTC(2026, 10, 1, 9, i), key: `topic ${String(i).padStart(4, "0")} layout`, picked: `option ${i}: keep the chosen layout for area ${i} intact`, said: `go with option ${i}` });
-    let timeline = applyPicks("", Array.from({ length: 160 }, (_, i) => pick(i)))!.text;
-    const block = picksBlock(timeline);
-    expect(block.length).toBeGreaterThan(12_000);
-    const sent = [await prompted(grok, { threadId: "t-picks", text: "one", system: `${persona}\n\n${block}` })];
-    for (let i = 160; i < 163; i++) {
-      timeline = applyPicks(timeline, [pick(i)])!.text;
-      const text = await prompted(grok, { threadId: "t-picks", text: `turn ${i}`, system: `${persona}\n\n${picksBlock(timeline)}`, resumeCursor: "fake-acp-session" });
-      expect(text.length).toBeLessThan(1_000);
-      expect(text).toContain(`topic ${String(i).padStart(4, "0")} layout`);
-      expect(text.endsWith(`turn ${i}`)).toBe(true);
-      sent.push(text);
-    }
-    for (const entry of currentPicks(timeline)) expect(sent.join("\n")).toContain(`${entry.key} (${entry.id.slice(5, 10)}): ${entry.picked}`);
-    expect(await prompted(grok, { threadId: "t-picks", text: "which layout for topic 0003?", system: `${persona}\n\n${picksBlock(timeline)}`, resumeCursor: "fake-acp-session" })).toBe("which layout for topic 0003?");
   });
 
   it("re-sends on the turn after Grok compacted its context", async () => {
