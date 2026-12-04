@@ -39,6 +39,9 @@ describe("windows path links", () => {
     ["C:/bot\\[plots]\\chart.png", "C:/bot\\[plots]\\chart.png"],
     ["C:\\bot\\[draft]\\chart.png", "C:\\bot\\[draft]\\chart.png"],
     ["C:\\Users\\me\\.orbit\\(x\\clip.mp4", "C:\\Users\\me\\.orbit(x\\clip.mp4"],
+    ["<C:\\bot\\leaf\\(final).png>", "C:\\bot\\leaf(final).png"],
+    ["C:\\bot\\literal\\R&amp;D\\chart.png", "C:\\bot\\literal\\R&D\\chart.png"],
+    ["C:/bot/weekly\\_report/weekly.png", "C:/bot/weekly\\_report/weekly.png"],
   ])("reads %s as %s in a link and a picture", (target, path) => {
     expect(urls(`[x](${target}) ![x](${target})`)).toEqual([path, path]);
   });

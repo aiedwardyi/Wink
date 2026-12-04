@@ -1017,6 +1017,27 @@ describe("linked files", () => {
     }
   });
 
+  it("serves a picture whose file name holds an escape or character reference, and not one it does not link", async () => {
+    const root = temp("linked-escaped-name-").replaceAll("\\", "/");
+    const pic = Buffer.from("escaped-name-bytes");
+    for (const name of ["plot(1).png", "A&B.png", "plot(2).png"]) writeFileSync(join(root, name), pic);
+    const server = await listen((req, res) => serveLinkedFile(req, res, {
+      bearerOk: true,
+      remoteKey: undefined,
+      threadId: "t1",
+      messages: () => [{ id: "m1", text: `![preview](${root}/plot\\(1\\).png)\n![preview](${root}/A&amp;B.png)` }],
+      deviceId: "this-pc",
+      writerDeviceId: () => null,
+      rootsFor: () => [root],
+    }));
+    try {
+      const status = async (name: string) => (await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(`${root}/${name}`)}`)).status;
+      expect([await status("plot(1).png"), await status("A&B.png"), await status("plot(2).png")]).toEqual([200, 200, 404]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("still refuses a path the message names but does not link", async () => {
     const root = join(temp("linked-named-"), ".orbit");
     mkdirSync(root);

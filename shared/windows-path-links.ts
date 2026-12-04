@@ -7,7 +7,7 @@ const ESCAPE_OR_REFERENCE = /\\([()<>])|&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7}
 // In a drive path a backslash is a separator, also after a forward slash ("C:/bot\\.orbit" from
 // os.path.join), so CommonMark would eat it before "." "_" "-". Only ( ) < > need escaping in a target,
 // so "\\(" "\\)" "\\<" "\\>" are read as escapes; character references decode as usual.
-const readPath = (target: string) =>
+export const readPath = (target: string) =>
   target.replace(ESCAPE_OR_REFERENCE, (raw, escaped?: string, hex?: string, decimal?: string, name?: string) => {
     if (escaped) return escaped;
     if (name) return decodeNamedCharacterReference(name) || raw;

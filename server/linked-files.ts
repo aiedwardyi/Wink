@@ -9,7 +9,7 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 
 import { cardFile } from "../shared/file-cards.ts";
-import { windowsPathLinks } from "../shared/windows-path-links.ts";
+import { readPath, windowsPathLinks } from "../shared/windows-path-links.ts";
 import { byteRange } from "./byte-range.ts";
 import { PAGE_KIT_MAX, withPageKit } from "./page-kit.ts";
 import { apiRequestAuthorized } from "./remote-access.ts";
@@ -283,6 +283,7 @@ function linkingMessages(options: ServeLinkedFileOptions, target: string, folder
   const forms = nameForms(target);
   const hits: { id: string; roots: readonly string[] }[] = [];
   const attached = !folder && (options.own || mediaType(target)?.startsWith("image/"));
+  const names = (text: string) => forms.some((form) => text.includes(form)) || Boolean(forms[0] && decodedRuns(text).includes(forms[0]));
   for (const message of options.messages(target)) {
     // A picture the user attached by path shows on its own file chip.
     if (attached && message.role === "user" && attachedFiles(message.text ?? "").some((path) => samePath(path, target))) {
@@ -291,8 +292,8 @@ function linkingMessages(options: ServeLinkedFileOptions, target: string, folder
     }
     if (message.role !== undefined && message.role !== "bot") continue;
     const text = message.text ?? "";
-    // Parsing every message of a long chat took seconds; only a message naming the file can link it.
-    if (!forms.some((form) => text.includes(form)) && !(forms[0] && decodedRuns(text).includes(forms[0]))) continue;
+    // Parsing every message of a long chat took seconds; only a message naming the file, read as a link target reads, can link it.
+    if (!names(text) && !names(readPath(text))) continue;
     const roots = options.rootsFor(message);
     if (!linkTargets(text, roots).some((link) => samePath(folder ? link.replace(/[\\/]+$/, "") : link, target))) continue;
     hits.push({ id: message.id, roots });
