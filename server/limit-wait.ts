@@ -16,7 +16,7 @@ type Deps = {
   file?: string; store?: LimitWaitStore; now?(): number; deviceId(): string;
   current(botId: string, instanceId?: string): Current | null;
   canRead?(selection: ModelSelection): boolean;
-  usage(row: LimitWait): Promise<{ report?: RateLimitsReport; error?: string; retryAt: number }>;
+  usage(row: LimitWait): Promise<{ report?: RateLimitsReport; error?: string; retryAt: number; stored?: RateLimitsReport }>;
   dispatch(row: LimitWait, prompt: string): Promise<void>;
   changed?(row: LimitWait, view: UsageWaitView): void;
   released?(row: LimitWait): void;
@@ -157,10 +157,14 @@ export class LimitWaits {
       const report = "report" in result ? result.report : undefined;
       const windows = report?.windows.filter((window) => applicable(window.id, row.selection.model)) ?? [];
       const observed = Date.parse(report?.observedAt ?? "");
-      const fresh = !("error" in result && result.error) && observed >= since && observed <= this.now()
+      const spent = windows.filter((window) => window.usedPercent >= 100);
+      // A stored reading can only veto: one as recent as the wait's own read with an applicable window spent blocks it.
+      const stored = "stored" in result ? result.stored : undefined;
+      const vetoed = spent.length === 0 && Date.parse(stored?.observedAt ?? "") >= observed
+        && Boolean(stored?.windows.some((window) => applicable(window.id, row.selection.model) && window.usedPercent >= 100));
+      const fresh = !("error" in result && result.error) && !vetoed && observed >= since && observed <= this.now()
         && windows.length > 0 && row.requiredWindows.filter((id) => applicable(id, row.selection.model)).every((id) => windows.some((window) => window.id === id))
         && windows.every((window) => Number.isFinite(window.usedPercent) && window.usedPercent >= 0);
-      const spent = windows.filter((window) => window.usedPercent >= 100);
       const evidence = { ...row, requiredWindows: fresh ? [...new Set([...row.requiredWindows, ...windows.map((window) => window.id)])] : row.requiredWindows };
       if (fresh && spent.length === 0) {
         const claimed = { ...evidence, state: "dispatching" as const, attempts: row.attempts + 1 };

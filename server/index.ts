@@ -1465,7 +1465,7 @@ const limitWaits = new LimitWaits({
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.recordReport(row.selection.instanceId, result.report);
     }
-    return result;
+    return { ...result, stored: rateLimitsByInstance.get(row.selection.instanceId) };
   },
   dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
   changed: (row, usageWait) => {

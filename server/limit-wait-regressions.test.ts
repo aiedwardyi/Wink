@@ -221,6 +221,37 @@ it("keeps a waiting Sonnet turn on a full shared week when Opus is full too", as
   expect(h.waits.store.all()[0]).toMatchObject({ state: "waiting", resetsAt: week, attempts: 0 });
 });
 
+it("keeps waiting when the wait's own Claude read is the CLI's save from before a live limit hit", async () => {
+  const h = harness(); const reset = h.state.now + 60 * MINUTE; const week = reset + 24 * 60 * MINUTE;
+  const state = { weekly: 99, saved: undefined as { at: number; weekly: number } | undefined };
+  const utilization = (weekly: number) => ({ five_hour: { utilization: 0, resets_at: new Date(reset + 300 * MINUTE).toISOString() },
+    seven_day: { utilization: weekly, resets_at: new Date(week).toISOString() } });
+  // The CLI answers from its own save while it is under 60 s old.
+  const claude = vi.fn(async () => {
+    if (!state.saved || h.state.now - state.saved.at >= 60_000) {
+      state.saved = { at: h.state.now, weekly: state.weekly };
+      writeFileSync(join(h.dir, ".claude.json"), JSON.stringify({ cachedUsageUtilization: { fetchedAtMs: h.state.now, utilization: utilization(state.weekly) } }));
+    }
+    return [{ id: "five_hour", usedPercent: 0, resetsAt: reset + 300 * MINUTE, windowMinutes: 300 }, { id: "seven_day", usedPercent: state.saved.weekly, resetsAt: week, windowMinutes: 10_080 }];
+  });
+  const limits = new Map<string, RateLimitsReport>();
+  const wired = wiring("claudeAgent", limits, createUsageRefresh({ now: () => h.state.now, claude, random: () => 0.5 }), h.dir);
+  h.usage.mockImplementation(wired.usage);
+  h.arm(reset, "sonnet");
+  h.state.now = reset + 10_000;
+  await wired.view("claude", { driverKind: "claudeAgent" }, { config: {}, environment: { CLAUDE_CONFIG_DIR: h.dir } }, ["", "refresh", "claude"], new URL("http://localhost/api/usage/refresh/claude"));
+  h.state.now = reset + 20_000; state.weekly = 100;
+  wired.live({ type: "account.rate-limits.updated", providerInstanceId: "claude", createdAt: new Date(h.state.now).toISOString(), windows: claudeRateLimitWindows({ unifiedWindows: {
+    five_hour: { utilization: 0, resetsAt: (reset + 300 * MINUTE) / 1_000 }, seven_day: { utilization: 1, resetsAt: week / 1_000 } } }) });
+  h.state.now = reset + 30_000;
+  await h.waits.tick();
+  expect(claude).toHaveBeenCalledTimes(2);
+  expect((await h.usage.mock.results[0]!.value).report!.observedAt).toBe(new Date(reset + 10_000).toISOString());
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(h.waits.store.all()[0]).toMatchObject({ state: "waiting", attempts: 0 });
+  expect(limits.get("claude")!.windows[1]!.usedPercent).toBe(100);
+});
+
 it("an undated read neither resumes the wait nor replaces a dated reading", async () => {
   const h = harness();
   const undated = { windows: h.report().windows } as RateLimitsReport;
