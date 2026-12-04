@@ -44,7 +44,7 @@ import {
   writeTaskResumePacket,
   type TaskResumePacket,
 } from "./task-state.ts";
-import { logDroppedAsks } from "./task-dropped.ts";
+import { appendDoneLog, doneLines, logDroppedAsks } from "./task-dropped.ts";
 import { lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
 import {
   botAvatarChoiceSchema,
@@ -2320,7 +2320,23 @@ export class Store {
     const saved = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(packet) : writeTaskResumePacket(packet);
     this.taskPackets.set(packet.threadId, saved);
     logDroppedAsks(saved, before?.asks, seen, packet.asks);
+    this.logDoneWork(before, packet, seen);
     return saved;
+  }
+
+  // closes, parks, finished notes and skipped steps go to the bot's done log; the owner's words ride only from a 1:1
+  private logDoneWork(before: TaskResumePacket | null | undefined, packet: TaskResumePacket, seen: readonly TaskAsk[]): void {
+    try {
+      const said = () => {
+        const id = packet.instructionId;
+        const message = id && !this.groupByThread(packet.threadId) ? this.row(packet.threadId, id) : undefined;
+        return message?.role === "user" ? message.text : undefined;
+      };
+      const writer = packet.updatedBy === "bot" ? this.bot(packet.botId)?.name ?? packet.botId : "Wink";
+      appendDoneLog(packet.botId, doneLines(before, packet, seen, { writer, said }));
+    } catch (error) {
+      console.error("task state: done log failed", error);
+    }
   }
 
   settleTaskPacket(threadId: string): void {
