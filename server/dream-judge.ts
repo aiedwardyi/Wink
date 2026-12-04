@@ -34,8 +34,6 @@ const RULE_CAPS = /^[-*+]\s+(?:\*\*)?[A-Z][A-Z0-9&/'+-]{2,}(?:\s+[A-Z0-9&/'+-]+)
 const RULE_WORDS = /\b(?:never|always|must|rules?|don['’]?t|do not)\b/i;
 const QUOTED = /"[^"\n]{2,}"|“[^”\n]{2,}”|「[^」\n]{2,}」/;
 const PINNED = /\bpin(?:ned|s)?\b|\block(?:ed)?\b|\bpicks?\b|\bdecisions?\b|📌/i;
-// how sure the user was: a guess, a plan or someone else's word
-const UNSURE = /\b(?:i think|thinks?|thought|maybe|perhaps|probably|possibly|likely|might|may|unsure|not sure|guess(?:es)?|plans?|planning|considering|says|said|hopes?|for now)\b|아마|같아|듯|생각|계획|예정|고민/gi;
 
 const ref = (line: NoteLine) => `L${line.at + 1}`;
 const withoutStamp = (text: string) => text.replace(STAMP, " ");
@@ -181,9 +179,6 @@ export function planDream(raw: string, flags: readonly Flag[], today: string, mo
         const newer = (each: NoteLine) => (line.date && each.date ? each.date > line.date : each.at > line.at);
         if (!keep.every(newer) || (line.at < head && keep.some((each) => each.at >= head))) continue;
         if (!covers(line.text, keep.map(({ text }) => text)) || !factsSurvive(line.text, keep.map(({ text }) => text))) continue;
-        // a merge never makes a guess sound sure: each keeper says it as unsurely
-        const unsure = withoutStamp(line.text).toLowerCase().match(UNSURE) ?? [];
-        if (keep.some(({ text }) => unsure.some((word) => !text.toLowerCase().includes(word)))) continue;
       } else if (keep.length !== 1 || !replaces(keep[0]!, line)) continue;
     }
     moves.push({ at: line.at, text: line.text, by: keep.map(({ text }) => text).join("\n"), why: flag.kind === "repeat" ? "duplicate" : flag.kind });
