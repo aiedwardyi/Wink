@@ -494,8 +494,27 @@ export function configOptionValue(result: unknown, configId: string): unknown {
  * stats instead of sync-reading+hashing on every turn. */
 type AuthHashCache = { dev: number; ino: number; mtimeMs: number; size: number; hash: string };
 const authHashByPath = new Map<string, AuthHashCache>();
+const grokIdentitySchema = z.record(z.string(), z.object({
+  key: z.string().optional(), refresh_token: z.string().optional(), user_id: z.unknown().optional(), email: z.unknown().optional(),
+}));
 
-export function hashGrokAuthJson(path: string): string {
+// The CLI rewrites key, refresh_token and expires_at on its own refresh, so only who signed in counts.
+function grokAuthDigest(buf: Buffer): string {
+  let accounts: string[] = [];
+  try {
+    const parsed = grokIdentitySchema.safeParse(JSON.parse(buf.toString("utf8")));
+    if (parsed.success) {
+      accounts = Object.entries(parsed.data)
+        .filter(([, entry]) => entry.key?.trim() || entry.refresh_token?.trim())
+        .map(([name, entry]) => JSON.stringify([name, entry.user_id ?? null,
+          typeof entry.email === "string" ? entry.email.toLowerCase() : null]))
+        .sort();
+    }
+  } catch { /* not JSON: hash the bytes */ }
+  return createHash("sha256").update(accounts.length ? accounts.join("\n") : buf).digest("hex");
+}
+
+export function grokAuthIdentity(path: string): string {
   const before = statSync(path);
   const cached = authHashByPath.get(path);
   if (
@@ -512,7 +531,7 @@ export function hashGrokAuthJson(path: string): string {
   // atomic replace with same size in the same mtime tick could otherwise
   // store a new digest under the old key.
   const buf = readFileSync(path);
-  const hash = createHash("sha256").update(buf).digest("hex");
+  const hash = grokAuthDigest(buf);
   const after = statSync(path);
   if (
     after.dev === before.dev
@@ -577,7 +596,7 @@ export const grokSupport: AcpSupport = {
   grokInterjections: true,
   warmSessionIdentity: (env) => {
     try {
-      return hashGrokAuthJson(join(grokHome(env), "auth.json"));
+      return grokAuthIdentity(join(grokHome(env), "auth.json"));
     } catch { return null; }
   },
   rateLimits: true,

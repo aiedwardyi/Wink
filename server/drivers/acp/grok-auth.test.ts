@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { clearGrokAuthHashCache, grokIsAuthenticated, grokSupport, hashGrokAuthJson } from "./grok.ts";
+import { clearGrokAuthHashCache, grokIsAuthenticated, grokSupport, grokAuthIdentity } from "./grok.ts";
 
 const scratchDirs: string[] = [];
 
@@ -55,7 +55,7 @@ describe("Grok subscription authentication", () => {
     clearGrokAuthHashCache();
     writeFileSync(authPath, JSON.stringify({ token: "one" }));
     const first = grokSupport.warmSessionIdentity!({ GROK_HOME: join(home, ".grok") });
-    expect(first).toBe(hashGrokAuthJson(authPath));
+    expect(first).toBe(grokAuthIdentity(authPath));
     // same mtime+size: second call must reuse cache (same digest)
     const second = grokSupport.warmSessionIdentity!({ GROK_HOME: join(home, ".grok") });
     expect(second).toBe(first);
@@ -63,7 +63,22 @@ describe("Grok subscription authentication", () => {
     writeFileSync(authPath, JSON.stringify({ token: "two-different-length" }));
     const third = grokSupport.warmSessionIdentity!({ GROK_HOME: join(home, ".grok") });
     expect(third).not.toBe(first);
-    expect(third).toBe(hashGrokAuthJson(authPath));
+    expect(third).toBe(grokAuthIdentity(authPath));
+  });
+
+  it("keeps one identity across a token refresh and changes it for another account", () => {
+    const home = scratchHome(true);
+    const authPath = join(home, ".grok", "auth.json");
+    const signIn = (id: string, token: string) => writeFileSync(authPath, JSON.stringify({
+      [`https://auth.x.ai::${id}`]: { key: `access-${token}`, refresh_token: `refresh-${token}`, expires_at: token, user_id: id, email: `${id}@example.test` },
+    }));
+    clearGrokAuthHashCache();
+    signIn("one", "launch");
+    const first = grokAuthIdentity(authPath);
+    signIn("one", "refreshed");
+    expect(grokAuthIdentity(authPath)).toBe(first);
+    signIn("two", "refreshed");
+    expect(grokAuthIdentity(authPath)).not.toBe(first);
   });
 
   it("invalidates the hash when equal-size auth content gets a new file identity", () => {
@@ -73,7 +88,7 @@ describe("Grok subscription authentication", () => {
     clearGrokAuthHashCache();
     writeFileSync(authPath, '{"token":"one"}');
     const original = statSync(authPath);
-    const first = hashGrokAuthJson(authPath);
+    const first = grokAuthIdentity(authPath);
 
     writeFileSync(replacement, '{"token":"two"}');
     utimesSync(replacement, original.atime, original.mtime);
@@ -83,6 +98,6 @@ describe("Grok subscription authentication", () => {
     const replaced = statSync(authPath);
     expect(replaced.size).toBe(original.size);
     expect(replaced.mtimeMs).toBeCloseTo(original.mtimeMs, 0);
-    expect(hashGrokAuthJson(authPath)).not.toBe(first);
+    expect(grokAuthIdentity(authPath)).not.toBe(first);
   });
 });
