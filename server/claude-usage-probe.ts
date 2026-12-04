@@ -135,9 +135,8 @@ export function createClaudeUsageProbe(deps: {
     const cached = reads.get(id);
     if (cached) {
       const sameGeneration = cached.generation === generation;
-      // The CLI gives no retry hint for a failed read, so only a successful read can be bypassed.
-      const stale = sameGeneration && cached.observedAt !== undefined
-        && (fresh || (maxAgeMs !== undefined && now() - cached.observedAt >= maxAgeMs));
+      // A tap reads again after any finished read; automatic checks wait out a failed one, which gives no retry hint.
+      const stale = fresh || (sameGeneration && cached.observedAt !== undefined && maxAgeMs !== undefined && now() - cached.observedAt >= maxAgeMs);
       if (!cached.settled || (!stale && now() < cached.retryAt)) return sameGeneration ? cached.pending : Promise.resolve(undefined);
     }
     const entry: ProbeRead = { generation, retryAt: Infinity, settled: false, pending: Promise.resolve(undefined) };

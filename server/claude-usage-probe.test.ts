@@ -296,7 +296,7 @@ it("reads an account again on a tap while automatic checks keep the five minute 
   expect(claude).toHaveBeenCalledTimes(2);
 });
 
-it("joins an in-flight CLI read and waits out a failed probe even on a tap", async () => {
+it("joins an in-flight CLI read, and a tap reads again after a failed one while automatic checks wait", async () => {
   let now = 0;
   let fail!: (error: Error) => void;
   const read = vi.fn(() => new Promise<typeof windows>((_, reject) => { fail = reject; }));
@@ -307,10 +307,9 @@ it("joins an in-flight CLI read and waits out a failed probe even on a tap", asy
   expect(tap()).toBe(first);
   fail(new Error("Claude usage unavailable"));
   expect(await first).toBeUndefined();
-  now = 314_999;
-  expect(await tap()).toBeUndefined();
+  now = 1_000;
+  expect(await probe("fake", {}, account)).toBeUndefined();
   expect(read).toHaveBeenCalledTimes(1);
-  now = 315_000;
   read.mockResolvedValue(windows);
   expect((await tap())?.windows).toEqual(windows);
   expect(read).toHaveBeenCalledTimes(2);
