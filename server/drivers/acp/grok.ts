@@ -535,6 +535,8 @@ export function grokAuthIdentity(path: string): string {
   // matches the bytes we hashed — closes the stat→read TOCTOU where an
   // atomic replace with same size in the same mtime tick could otherwise
   // store a new digest under the old key.
+  // Settled is judged before the read: a same-tick write landing mid-read must not pass a later clock.
+  const settled = Date.now() - before.mtimeMs >= AUTH_MTIME_SETTLE_MS;
   const buf = readFileSync(path);
   const hash = grokAuthDigest(buf);
   const after = statSync(path);
@@ -544,7 +546,7 @@ export function grokAuthIdentity(path: string): string {
     && after.mtimeMs === before.mtimeMs
     && after.size === before.size
     && after.size === buf.length
-    && Date.now() - after.mtimeMs >= AUTH_MTIME_SETTLE_MS
+    && settled
   ) {
     authHashByPath.set(path, { dev: after.dev, ino: after.ino, mtimeMs: after.mtimeMs, size: after.size, hash });
   }

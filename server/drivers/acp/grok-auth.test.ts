@@ -5,6 +5,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { clearGrokAuthHashCache, grokIsAuthenticated, grokSupport, grokAuthIdentity } from "./grok.ts";
 
+let duringRead: (() => void) | null = null;
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    readFileSync: ((...args: Parameters<typeof fs.readFileSync>) => {
+      const out = fs.readFileSync(...args);
+      duringRead?.();
+      return out;
+    }) as typeof fs.readFileSync,
+  };
+});
+
 const scratchDirs: string[] = [];
 
 afterEach(() => {
@@ -117,6 +130,33 @@ describe("Grok subscription authentication", () => {
       utimesSync(authPath, tick, tick);
       expect(grokAuthIdentity(authPath)).not.toBe(first);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never caches a read that started before auth.json's mtime settled", () => {
+    const home = scratchHome(true);
+    const authPath = join(home, ".grok", "auth.json");
+    const signIn = (id: string, tick: Date) => {
+      writeFileSync(authPath, JSON.stringify({ [`https://auth.x.ai::${id}`]: { key: "access", user_id: id } }));
+      utimesSync(authPath, tick, tick);
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      clearGrokAuthHashCache();
+      signIn("one", new Date());
+      const tick = new Date(statSync(authPath).mtimeMs);
+      vi.setSystemTime(tick.getTime() + 100);
+      // A same-tick in-place switch lands mid-read, then the check stalls past the settle window.
+      duringRead = () => {
+        duringRead = null;
+        signIn("two", tick);
+        vi.setSystemTime(tick.getTime() + 5_000);
+      };
+      const first = grokAuthIdentity(authPath);
+      expect(grokAuthIdentity(authPath)).not.toBe(first);
+    } finally {
+      duringRead = null;
       vi.useRealTimers();
     }
   });
