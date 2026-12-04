@@ -453,6 +453,10 @@ describe("Team rooms for the host", () => {
     await boot({ groups: [teamRoom()], route: (call) => call.path === "/api/rooms/r1/files" ? Response.json({ files: [{ id, name: "map.png", type: "image/png", bytes: 2048, at: 1, sender: "Edward" }], used: 0, capacity: 1, error: null }) : undefined });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await click(button("Show and media"));
+    // the header opens the group's Workers; Media is one pick away
+    // ShowPane loads lazily on its first open
+    await vi.waitFor(() => expect($("[data-pane-add]")).not.toBeNull(), { timeout: 5_000 });
+    await click($("[data-pane-add]"));
     await click(await found(() => $("[data-pane-tool=media]")));
     await vi.waitFor(() => expect($("[data-media-grid] img")?.getAttribute("src")).toBe(`/api/rooms/r1/files/${id}/preview`));
     await click(button("Show and media"));
@@ -834,7 +838,7 @@ describe("Team rooms for a teammate", () => {
     const main = $('[data-team-room="joined"]')!;
     expect(main.querySelector("[data-orbit-composer]")).not.toBeNull();
     const labels = [...main.querySelectorAll("button")].filter((each) => !each.closest("[data-mid]")).map((each) => each.getAttribute("aria-label") ?? each.textContent);
-    expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Attach a file"]);
+    expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Show and media", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Settings|Manage members|Find in conversation|approve|model/i);
     const details = await openDetails();
     expect(details.textContent).toContain("Edward");
@@ -860,5 +864,72 @@ describe("Team rooms for a teammate", () => {
     const box = $<HTMLInputElement>('input[aria-label="그룹 코드 1"]')!;
     await paste(box, "아무거나");
     expect($('[role="dialog"] [role="alert"]')!.textContent).toBe("사용할 수 없는 코드예요.");
+  });
+});
+
+describe("Group Workers tab", () => {
+  const minute = Date.UTC(2026, 10, 11, 9, 0);
+  const ben = { kind: "person" as const, id: "p-ben", name: "Ben" };
+  const mochi = { id: "mochi", name: "Mochi", color: "pink", owner: "p-ben" };
+
+  async function openWorkers() {
+    // the sidebar folds for the pane, and happy-dom reports a canceled fold as unhandled
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query));
+    await click(await found(() => $("main [data-show-pane-button]")));
+    // ShowPane loads lazily on its first open
+    await vi.waitFor(() => expect($("[data-group-jobs] [data-group-job]")).not.toBeNull(), { timeout: 5_000 });
+    return [...$("[data-group-jobs]")!.querySelectorAll<HTMLButtonElement>("[data-group-job]")];
+  }
+
+  const shown = (rows: HTMLElement[]) => rows.map((row) => [row.querySelector("span span")!.textContent, row.querySelector("[data-job-meta]")!.textContent!.replace(/ · \d+(m \d+)?s$/, ""), row.querySelector("[data-worker-state]")!.textContent]);
+
+  async function jumpsTo(row: HTMLElement, id: string) {
+    const seen = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    await click(row);
+    expect((seen.mock.contexts as HTMLElement[]).map((el) => el.dataset.mid)).toContain(id);
+    seen.mockRestore();
+  }
+
+  it("opens on a joined PC from the header, with who asked, whose PC and the status, and jumps to the ask or the answer", async () => {
+    const view = {
+      roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
+      state: { roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }], answers: { kind: "mentions" }, bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [mochi] },
+      myBots: [{ id: "mochi", botId: "local-mochi", working: true, since: Date.now() - 5_000 }], working: [], online: ["p-ben"],
+    };
+    const entries = [
+      { seq: 1, id: "j1", at: minute, author: { kind: "host", id: "host", name: "Ada" }, text: "@Pixel check CI" },
+      { seq: 2, id: "j2", at: minute + 60_000, author: { kind: "bot", id: "pixel", name: "Pixel" }, text: "CI is green", turnRootId: "j1" },
+      { seq: 3, id: "j3", at: minute + 120_000, author: ben, text: "@Mochi summarize the thread" },
+    ];
+    await boot({ route: (call) => {
+      if (call.path === "/api/joined/rooms") return reply({ rooms: [view] });
+      if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...view, entries } });
+      return undefined;
+    } });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+    await vi.waitFor(() => expect($("[data-mid=j3]")).not.toBeNull());
+    expect($("[data-group-jobs]")).toBeNull();
+    const rows = await openWorkers();
+    expect(shown(rows)).toEqual([["Mochi", "for you · On your PC", "Working"], ["Pixel", "for Ada · On Ada's PC", "Done"]]);
+    expect(rows[1]!.querySelector("[data-job-meta]")!.textContent).toBe("for Ada · On Ada's PC · 1m 0s");
+    expect($("[data-side-panel]")!.textContent).not.toMatch(/token|\$/i);
+    expect($("[data-pane-tool=media]")).toBeNull();
+    await jumpsTo(rows[0]!, "j3");
+    await jumpsTo(rows[1]!, "j2");
+  });
+
+  it("opens on the host with a teammate's bot, for whom and on whose PC", async () => {
+    const ask = line("m1", { kind: "host", id: "host", name: "Ben" }, "@Mochi draft the notes");
+    const answer = { ...line("m2", { kind: "bot", id: "mochi", name: "Mochi", owner: "p-ada" } as never, "Notes are up"), role: "bot" as const, replyToId: "m1", at: minute + 30_000 };
+    const theirs = { ...line("m3", { kind: "person", id: "p-ada", name: "Ada" }, "@Mochi and the agenda"), at: minute + 60_000 };
+    const room = { ...teamRoom([{ id: "p-ada", name: "Ada" }], [ask, answer, theirs]), room: { name: "Design team", people: [{ id: "p-ada", name: "Ada" }], joins: [], teamBots: [{ ...mochi, owner: "p-ada" }], working: [{ id: "mochi", since: Date.now() }], online: ["p-ada"] } } as unknown as Group;
+    await boot({ groups: [room] });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    await vi.waitFor(() => expect($("[data-mid=m3]")).not.toBeNull());
+    const rows = await openWorkers();
+    expect(shown(rows)).toEqual([["Mochi", "for Ada · On Ada's PC", "Working"], ["Mochi", "for you · On Ada's PC", "Done"]]);
+    await jumpsTo(rows[0]!, "m3");
+    await jumpsTo(rows[1]!, "m2");
   });
 });

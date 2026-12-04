@@ -108,6 +108,8 @@ export interface JoinedEntry {
   text: string;
   files?: RoomFile[];
   replyToId?: string;
+  /** A host bot's answer: the line its turn started from. */
+  turnRootId?: string;
   reactions?: ReactionMark[];
 }
 
