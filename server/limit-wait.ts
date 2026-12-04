@@ -150,13 +150,14 @@ export class LimitWaits {
       if (!this.valid(row)) { this.cancel(row.botId, row.id); continue; }
       if (row.state === "waiting" && this.deps.canRead?.(row.selection) === false) { this.save({ ...row, state: "manual" }); continue; }
       if (row.state !== "waiting" || this.now() < row.nextCheckAt || this.deps.current(row.botId)?.busy) continue;
-      const started = Math.max(this.now(), (this.lastDispatch.get(row.selection.instanceId) ?? 0) + 1);
+      // A read this check joined, or a Claude CLI answer from its own save, counts once it postdates the reset.
+      const since = Math.max(row.resetsAt ?? this.now(), (this.lastDispatch.get(row.selection.instanceId) ?? 0) + 1);
       const result = await this.deps.usage(row).catch(() => ({ retryAt: this.now() + MARGIN }));
       if (this.store.get(row.id) !== row || this.faulted.has(row.id) || !this.valid(row) || this.deps.current(row.botId, row.selection.instanceId)?.busy) continue;
       const report = "report" in result ? result.report : undefined;
       const windows = report?.windows.filter((window) => applicable(window.id, row.selection.model)) ?? [];
       const observed = Date.parse(report?.observedAt ?? "");
-      const fresh = !("error" in result && result.error) && observed >= started && observed <= this.now()
+      const fresh = !("error" in result && result.error) && observed >= since && observed <= this.now()
         && windows.length > 0 && row.requiredWindows.filter((id) => applicable(id, row.selection.model)).every((id) => windows.some((window) => window.id === id))
         && windows.every((window) => Number.isFinite(window.usedPercent) && window.usedPercent >= 0);
       const spent = windows.filter((window) => window.usedPercent >= 100);

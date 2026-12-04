@@ -2,13 +2,16 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import { isVoiceLine } from "../shared/live-call.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { claudeRateLimitWindows, codexRateLimitWindows } from "./drivers/rate-limits.ts";
 import { KeepGoing, KEEP_GOING_INTERVAL_MS } from "./keep-going.ts";
 import { LimitWaits } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
 import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS } from "./pane-wake.ts";
+import type { RateLimitsReport } from "./rate-limits-store.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 
 const dirs: string[] = [];
@@ -28,8 +31,8 @@ function harness(options: Partial<ConstructorParameters<typeof LimitWaits>[0]> =
   const released = vi.fn();
   const waits = new LimitWaits({ file: join(dir, "limit-waits.json"), now: () => state.now, deviceId: () => "pc-a",
     current: () => ({ threadId: "chat", controlKey: "request", busy: false }), usage, dispatch, changed, released, ...options });
-  function arm(reset: number | null = state.now + 60 * MINUTE) {
-    waits.track("bot", "chat", selection); waits.bind("chat", "turn");
+  function arm(reset: number | null = state.now + 60 * MINUTE, model = selection.model) {
+    waits.track("bot", "chat", { ...selection, model }); waits.bind("chat", "turn");
     waits.failed("chat", "turn", { resetsAt: reset }, "message", ["five_hour", "seven_day"]);
     waits.settled("chat", "turn", false);
     return waits.store.all()[0]!;
@@ -126,6 +129,119 @@ it("L5: retains a known reset after an inconclusive post-wake read and retries a
   expect(h.waits.store.get(row.id)).toMatchObject({ resetsAt: row.resetsAt, nextCheckAt: h.state.now + 30_000, probe: 0 });
   h.state.now += 30_000; await h.waits.tick();
   expect(h.dispatch).toHaveBeenCalledTimes(1);
+});
+
+it("resumes on a reading from after the reset that an open Usage view took before the check", async () => {
+  const h = harness(); const row = h.arm(); h.state.now = row.nextCheckAt;
+  h.usage.mockResolvedValueOnce({ report: { ...h.report(), observedAt: new Date(row.resetsAt! + 1_000).toISOString() }, retryAt: h.state.now + 30_000 });
+  await h.waits.tick();
+  expect(h.dispatch).toHaveBeenCalledTimes(1);
+});
+
+// Importing index.ts boots the server; run only the wait's usage callback, the live-event store and the Usage route's store.
+function wiring(driverKind: string, rateLimitsByInstance: Map<string, RateLimitsReport>, refreshUsage: (...args: any[]) => Promise<any>, dir: string) {
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const usage = source.split("const limitWaits = new LimitWaits({")[1]!.split("\n  usage: ")[1]!.split("\n  dispatch: (row, prompt)")[0]!.replace(/,\s*$/, "");
+  const liveAt = source.indexOf('if (event.type === "account.rate-limits.updated" && event.providerInstanceId)');
+  const live = source.slice(liveAt, source.indexOf("\n  }\n", liveAt) + 4);
+  const routeAt = source.indexOf("const previous = rateLimitsByInstance.get(instanceId);", source.indexOf("/^\\/api\\/usage\\/(refresh|check)"));
+  const route = source.slice(routeAt, source.indexOf("const newest = rateLimitsByInstance.get(instanceId);", routeAt));
+  const scope = { registry: { get: () => ({ driverKind }) }, instanceConfigs: () => ({ claude: { config: {}, environment: { CLAUDE_CONFIG_DIR: dir } } }), cfg: {}, accounts: { snapshot: [] },
+    refreshUsage, z, rateLimitsByInstance, scheduleSaveRateLimits: () => {}, DATA_DIR: dir, usageBoard: { recordReport: () => {}, touch: () => {} } };
+  const compile = (javascript: string, ...names: string[]) => new Function(...Object.keys(scope), ...names, javascript).bind(null, ...Object.values(scope));
+  return {
+    usage: compile(`return (${usage})(row);`, "row") as ConstructorParameters<typeof LimitWaits>[0]["usage"],
+    live: compile(live, "event") as (event: object) => void,
+    view: compile(`return (async () => { ${route} return result; })();`, "instanceId", "instance", "config", "m", "url") as (...route: unknown[]) => Promise<{ report?: RateLimitsReport }>,
+  };
+}
+
+function weeklyCodex(h: ReturnType<typeof harness>) {
+  const reset = h.state.now + 60 * MINUTE;
+  const weekReset = reset + 24 * 60 * MINUTE;
+  const state = { weekly: 99, hold: undefined as Promise<void> | undefined };
+  const snapshot = () => ({
+    primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: (reset + 300 * MINUTE) / 1_000 },
+    secondary: { usedPercent: state.weekly, windowDurationMins: 10_080, resetsAt: weekReset / 1_000 },
+  });
+  const rpc = vi.fn(async () => { const rateLimits = snapshot(); await state.hold; return { rateLimits }; });
+  const refreshUsage = createUsageRefresh({ now: () => h.state.now, rpc });
+  const limits = new Map<string, RateLimitsReport>();
+  const wired = wiring("codex", limits, refreshUsage, h.dir);
+  h.usage.mockImplementation(wired.usage);
+  const view = () => wired.view("claude", { driverKind: "codex" }, { config: {} }, ["", "refresh", "claude"], new URL("http://localhost/api/usage/refresh/claude"));
+  const live = () => wired.live({ type: "account.rate-limits.updated", providerInstanceId: "claude", createdAt: new Date(h.state.now).toISOString(), windows: codexRateLimitWindows(snapshot()) });
+  return { reset, weekReset, state, rpc, limits, view, live };
+}
+
+it.each([["after", 20_000], ["in the same millisecond as", 10_000]])("keeps waiting when a live turn spends the week %s the open view's read", async (_kind, liveAt) => {
+  const h = harness(); const c = weeklyCodex(h); h.arm(c.reset);
+  h.state.now = c.reset + 10_000;
+  await c.view();
+  h.state.now = c.reset + liveAt; c.state.weekly = 100; c.live();
+  h.state.now = c.reset + 30_000;
+  await h.waits.tick();
+  expect(c.rpc).toHaveBeenCalledTimes(2);
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(h.waits.store.all()[0]).toMatchObject({ state: "waiting", resetsAt: c.weekReset, attempts: 0 });
+  expect(c.limits.get("claude")!.windows[1]!.usedPercent).toBe(100);
+});
+
+it("keeps waiting when an open view's read lands with 99% in the same millisecond as a live limit hit", async () => {
+  const h = harness(); const c = weeklyCodex(h); h.arm(c.reset);
+  let finish!: () => void; c.state.hold = new Promise((resolve) => { finish = resolve; });
+  h.state.now = c.reset + 9_000;
+  const viewing = c.view();
+  h.state.now = c.reset + 10_000; c.state.weekly = 100; c.live();
+  c.state.hold = undefined; finish();
+  expect((await viewing).report!.windows[1]!.usedPercent).toBe(99);
+  h.state.now = c.reset + 30_000;
+  await h.waits.tick();
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(h.waits.store.all()[0]).toMatchObject({ state: "waiting", resetsAt: c.weekReset, attempts: 0 });
+});
+
+it("keeps a waiting Sonnet turn on a full shared week when Opus is full too", async () => {
+  const h = harness(); const reset = h.state.now + 60 * MINUTE; const week = reset + 24 * 60 * MINUTE;
+  const windows = (weekly: number) => claudeRateLimitWindows({ unifiedWindows: {
+    five_hour: { utilization: 0, resetsAt: (reset + 300 * MINUTE) / 1_000 },
+    seven_day: { utilization: weekly / 100, resetsAt: week / 1_000 },
+    seven_day_opus: { utilization: 1, resetsAt: week / 1_000 },
+  } });
+  const claude = vi.fn(async () => windows(100));
+  const limits = new Map<string, RateLimitsReport>();
+  const wired = wiring("claudeAgent", limits, createUsageRefresh({ now: () => h.state.now, claude, random: () => 0.5 }), h.dir);
+  h.usage.mockImplementation(wired.usage);
+  const row = h.arm(reset, "sonnet");
+  h.state.now = row.nextCheckAt;
+  wired.live({ type: "account.rate-limits.updated", providerInstanceId: "claude", createdAt: new Date(h.state.now).toISOString(), windows: windows(99) });
+  await h.waits.tick();
+  expect(claude).toHaveBeenCalledTimes(1);
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(h.waits.store.all()[0]).toMatchObject({ state: "waiting", resetsAt: week, attempts: 0 });
+});
+
+it("an undated read neither resumes the wait nor replaces a dated reading", async () => {
+  const h = harness();
+  const undated = { windows: h.report().windows } as RateLimitsReport;
+  const dated = h.report();
+  const refreshUsage = vi.fn().mockResolvedValueOnce({ report: undated, retryAt: 0 }).mockResolvedValueOnce({ report: undated, retryAt: 0 })
+    .mockResolvedValueOnce({ report: dated, retryAt: 0 });
+  const limits = new Map<string, RateLimitsReport>();
+  const wired = wiring("codex", limits, refreshUsage, h.dir);
+  h.usage.mockImplementation(wired.usage);
+  const row = h.arm(); h.state.now = row.nextCheckAt;
+  await h.waits.tick();
+  expect(h.dispatch).not.toHaveBeenCalled();
+  expect(limits.has("claude")).toBe(false);
+  const spent = { ...dated, windows: [{ ...dated.windows[0]!, usedPercent: 100 }, dated.windows[1]!] };
+  limits.set("claude", spent);
+  expect((await wired.usage(row)).report).toBe(undated);
+  expect(limits.get("claude")).toBe(spent);
+  limits.set("claude", undated);
+  expect((await wired.usage(row)).report).toBe(dated);
+  expect(limits.get("claude")).toBe(dated);
+  expect(refreshUsage.mock.calls.every(([, options]) => options.instanceId === "claude" && options.fresh)).toBe(true);
 });
 
 it.each(['{"v":2,"rows":[]}', '{broken', '{"v":1,"rows":[{}]}'])("L9: starts empty with an unreadable wait file: %s", (content) => {

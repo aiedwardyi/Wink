@@ -1457,8 +1457,10 @@ const limitWaits = new LimitWaits({
       cli: z.object({ cli: z.string().optional() }).catch({}).parse(config.config).cli,
       environment: config.environment,
       account: config.account,
+      fresh: true,
     });
-    if (result.report && !result.error) {
+    const current = rateLimitsByInstance.get(row.selection.instanceId);
+    if (result.report && !result.error && Date.parse(result.report.observedAt) > (Date.parse(current?.observedAt ?? "") || 0)) {
       rateLimitsByInstance.set(row.selection.instanceId, result.report);
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.recordReport(row.selection.instanceId, result.report);
