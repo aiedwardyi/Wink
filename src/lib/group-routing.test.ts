@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, it } from "vitest";
 
 import { groupResponders } from "../../server/group-responders";
+import { configureRoomAsks } from "../../server/rooms/asks";
 import { closeRoomsDb, createRoom } from "../../server/rooms/db";
 import { addTeamBot } from "../../server/rooms/team-bots";
-import { roomResponders } from "../../server/store.ts";
+import { roomResponders, Store } from "../../server/store.ts";
 
 import { imageSupportForTargets } from "./composer-attachments";
 import { roomLineSteers } from "./composer-busy";
@@ -11,7 +12,10 @@ import { groupComposerHint, groupResponseHint, roomRespondersForComposer } from 
 import { translate } from "./i18n";
 import { roomPeople, roomTeamBots } from "./team-rooms";
 
-afterAll(closeRoomsDb);
+afterAll(() => {
+  configureRoomAsks(null);
+  closeRoomsDb();
+});
 
 describe("roomRespondersForComposer", () => {
   const members = [
@@ -72,6 +76,7 @@ describe("the composer routes a room line as the server does", () => {
   });
 
   it.each([false, true])("allows a picture for a teammate's bot (picked: %s)", (usePick) => {
+    configureRoomAsks({ store: new Store(() => ({ instanceId: "fake", model: "m" })), hostName: () => "Edward", instance: () => null, dispatch: () => {}, stopTurn: async () => {}, endSession: async () => {} });
     const local = { id: "scout", name: "Scout", modelSelection: { instanceId: "text" } };
     const members = [local];
     const defaultResponder = { kind: "member", botId: local.id } as const;

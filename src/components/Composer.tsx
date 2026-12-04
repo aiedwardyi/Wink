@@ -135,6 +135,8 @@ export type RoomBotStatus = { id: string; text: string; failed?: boolean };
 
 /** A people room: same box, but its sends upload through the room route. `offline` keeps the box but holds Send and files. `onStop` backs the box's Stop. `chain` counts a live bot handoff. `readOnly`: the host's bots only answer this sender, by `rule`. */
 export type ComposerRoom = { name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; offline?: boolean; status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; readOnly?: { host: string; rule: RoomRule } };
+/** One empty list, so a bot chat's editText keeps its identity and a running dictation stays on. */
+const NO_PEOPLE: readonly RoomPerson[] = [];
 
 
 const roomPicture = (id: string) => {
@@ -341,7 +343,7 @@ export function Composer({
   textRef.current = text;
   const hostName = state.config?.profile?.name;
   const people = useMemo(
-    () => room?.people ?? (group?.hosted ? roomMentionPeople(roomPeople(group), roomHostSeats(group)?.length ? hostName || t("teamRoom.host") : undefined) : []),
+    () => room?.people ?? (group?.hosted ? roomMentionPeople(roomPeople(group), roomHostSeats(group)?.length ? hostName || t("teamRoom.host") : undefined) : NO_PEOPLE),
     [room?.people, group, hostName, t],
   );
   const editText = useCallback(
