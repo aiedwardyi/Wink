@@ -6,6 +6,7 @@ import { noteMemoryFrame, noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { forgetMemory } from "@/lib/memory-last";
 import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
+import { pasteMarks } from "@/lib/composer-attachments";
 import { activeLocale } from "@/lib/i18n";
 import {
   createContext,
@@ -1614,6 +1615,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 sendSeq: action.sendSeq,
                 sentAfterId: action.sentAfterId,
                 locale: activeLocale(),
+                pasted: pasteMarks(sendId),
               }),
             });
           const settle = async (body: any) => {
@@ -1985,7 +1987,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const sending = api(`/api/groups/${action.groupId}/messages`, {
             method: "POST",
-            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, mentionIds: action.mentionIds, cardId: action.cardId, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, mentionIds: action.mentionIds, cardId: action.cardId, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, pasted: pasteMarks(sendId) }),
           })
             .then((body) => {
               if (receiptRejectsAcceptedSend(body)) {

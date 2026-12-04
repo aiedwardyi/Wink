@@ -230,6 +230,8 @@ export interface Message {
   replyToId?: string;
   /** Stable client identity for at-most-once chat POST retries. */
   sendId?: string;
+  /** user rows: [from, to) spans of text the composer saw pasted, not typed; the bot reads the text as sent. */
+  pasted?: Array<[number, number]>;
   /** group threads: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
@@ -781,6 +783,8 @@ export class Store {
   /** Threads a driver still owns after Stop marked its bot idle; the cache keeps them. */
   private heldThreads: () => Iterable<string> = () => [];
   private taskPackets = new Map<string, TaskResumePacket | null>();
+  /** A send's paste marks until its row is written, by sendId: every route that writes the row carries the sendId. */
+  private pastedSends = new Map<string, Array<[number, number]>>();
   private defaultSelection: () => ModelSelection;
   private listeners = new Set<(change: StoreChange) => void>();
   private writeListeners = new Set<(threadId: string) => void>();
@@ -1520,7 +1524,22 @@ export class Store {
     return this.threads.has(threadId) ? this.thread(threadId).messages.filter((m) => m.kind === "note").toReversed() : mdb.notesBack(threadId);
   }
 
+  /** Keeps a send's paste marks for the row it writes; a send that never lands is forgotten after 100 more. */
+  notePasted(sendId: string, pasted: Array<[number, number]>): void {
+    this.pastedSends.delete(sendId);
+    this.pastedSends.set(sendId, pasted);
+    for (const oldest of this.pastedSends.keys()) {
+      if (this.pastedSends.size <= 100) break;
+      this.pastedSends.delete(oldest);
+    }
+  }
+
   appendMessage(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }): Message {
+    const pasted = message.role === "user" && message.sendId ? this.pastedSends.get(message.sendId) : undefined;
+    if (pasted) {
+      this.pastedSends.delete(message.sendId!);
+      if (pasted.every(([, to]) => to <= (message.text?.length ?? 0))) message = { ...message, pasted };
+    }
     // mail is matched by key against every row and a screen frame prunes older ones; both need the transcript
     const head = this.threads.has(threadId) || message.comm?.mailKey || message.kind === "screen" ? undefined : this.diskHead(threadId);
     if (head !== undefined) return this.appendRow(threadId, message, head);

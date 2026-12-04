@@ -18,7 +18,7 @@ import { roomBotsRefusal } from "./rooms/guards.ts";
 import { roomFile } from "./rooms/files.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoster, setPeopleOnly } from "./rooms/people-only.ts";
 import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
-import { acceptedSendMatch, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
+import { acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
 import { scanQuestion } from "../shared/open-question.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
@@ -450,6 +450,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         return json(res, 409, { error: "the channel switched tasks before it could receive the message" });
       }
       const sendId = parseSendId(body.sendId);
+      const pasted = sendId && parsePasted(body.pasted, text);
+      if (pasted) store.notePasted(sendId!, pasted);
       const replyTo = resolveReplyTarget(threadId, body.replyToId);
       const acted = typeof body.actedAt === "number" && Number.isFinite(body.actedAt) && body.actedAt >= 0 ? body.actedAt : undefined;
       // the clock is read as the send arrives: waiting for the chat below must not raise the cap a stamp ahead of it is held to

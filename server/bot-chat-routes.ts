@@ -25,7 +25,7 @@ import { isOrder } from "./quick-route.ts";
 import { composeUserTurnPrompt, promptWithReply, replyExcerpt, userTurnReactionKeys } from "./replies.ts";
 import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";
-import { acceptedSendMatch, KeyedTurns, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
+import { acceptedSendMatch, KeyedTurns, parsePasted, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
 import { sendPostReceipt, type StartedTurn } from "./send-receipt.ts";
 import { cancelQueuedSends, cancelSteeredMessage, isSendCancelled, queuedSteeredMessage, queueMark, queueSteeredMessage, withQueuedSend } from "./steer-queue.ts";
 import type { BotRecord, Message, Store, TaskRecord } from "./store.ts";
@@ -386,6 +386,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       await quickAskRecovery(threadId)?.catch(() => {});
       const sendId = parseSendId(body.sendId);
       const queueId = parseSendId(body.queueId);
+      const pasted = sendId && parsePasted(body.pasted, text);
+      if (pasted) store.notePasted(sendId!, pasted);
       if (sendId) {
         ensureChatLatency({ sendId, threadId });
         markChatLatency({ sendId, threadId }, "post.received");

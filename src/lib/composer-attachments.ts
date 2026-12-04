@@ -168,6 +168,39 @@ export function isLongPaste(text: string): boolean {
   return text.length >= PASTE_CHARS || countLines(text) >= PASTE_LINES;
 }
 
+// A shorter paste stays in the box and the bot reads it as typed; Auto Notes learns it was pasted from the send's marks.
+const draftPastes = new Map<string, string[]>();
+const sendPastes = new Map<string, Array<[number, number]>>();
+
+export function notePaste(draftId: string, text: string): void {
+  draftPastes.set(draftId, [...(draftPastes.get(draftId) ?? []), text]);
+}
+
+/** [from, to) of every place a paste still sits word for word in the sent text; one edited after pasting reads as typed. */
+export function pasteSpans(sent: string, pastes: readonly string[]): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  for (const paste of new Set(pastes.map((text) => text.trim()).filter(Boolean))) {
+    for (let at = sent.indexOf(paste); at >= 0; at = sent.indexOf(paste, at + paste.length)) spans.push([at, at + paste.length]);
+  }
+  return spans.sort((a, b) => a[0] - b[0]);
+}
+
+/** Moves a draft's pastes onto its send; a retry with the same sendId carries them again. */
+export function markPastes(draftId: string, sendId: string, sent: string): void {
+  const spans = pasteSpans(sent, draftPastes.get(draftId) ?? []);
+  draftPastes.delete(draftId);
+  if (!spans.length) return;
+  sendPastes.set(sendId, spans);
+  for (const oldest of sendPastes.keys()) {
+    if (sendPastes.size <= 50) break;
+    sendPastes.delete(oldest);
+  }
+}
+
+export function pasteMarks(sendId: string): Array<[number, number]> | undefined {
+  return sendPastes.get(sendId);
+}
+
 export function countLines(text: string): number {
   return text.split("\n").length;
 }

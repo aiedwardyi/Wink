@@ -80,6 +80,18 @@ describe("Store", () => {
     expect(reloaded?.tool?.detail?.output?.[0]).toContain("redacted");
   });
 
+  it("writes a send's paste marks onto the row it lands as, only where they fit its text", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    store.notePasted("send_paste_000000000001", [[4, 9]]);
+    store.notePasted("send_paste_000000000002", [[0, 99]]);
+    const marked = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "see hello", sendId: "send_paste_000000000001" });
+    const unfit = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "short", sendId: "send_paste_000000000002" });
+    const again = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "see hello", sendId: "send_paste_000000000001" });
+    expect([marked.pasted, unfit.pasted, again.pasted]).toEqual([[[4, 9]], undefined, undefined]);
+    expect(marked.text).toBe("see hello");
+  });
+
   it("keeps a tool verb through completion folding", async () => {
     const { completedTool } = await import("./tool-activity.ts");
     const store = new Store(selection);
