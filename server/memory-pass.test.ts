@@ -2301,6 +2301,10 @@ describe("memory pass", () => {
 });
 
 describe("memory pass filters", () => {
+  it("asks the note-taker to keep the user's certainty words", () => {
+    expect(notePrompt("", [{ text: "I think I'll move to bun" }])).toContain("- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.");
+  });
+
   it("accepts only typed user text rows", () => {
     expect(eligibleRow(row())).toBe(true);
     for (const patch of [
@@ -2620,8 +2624,8 @@ describe("memory pass filters", () => {
     expect(notePrompt("", [{ text: "x" }])).toContain("key is the thing decided, never the option");
   });
 
-  it("grows the note prompt by 1.3 KB at most", () => {
-    expect(Buffer.byteLength(notePrompt("", [{ text: "x" }]), "utf8") - 992).toBeLessThanOrEqual(1_300);
+  it("grows the note prompt by 1.45 KB at most", () => {
+    expect(Buffer.byteLength(notePrompt("", [{ text: "x" }]), "utf8") - 992).toBeLessThanOrEqual(1_450);
   });
 
   it("finds pending rows from the newest end without reading older rows", () => {
