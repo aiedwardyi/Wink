@@ -12,7 +12,6 @@ import { applyPicks, currentPicks, KEY_MAX, LABELED, parseTimeline, PICKS_FILE, 
 import { loadProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import { redactRoomMemory, redactSecretsInText } from "./redact.ts";
-import { typedByHost } from "./replies.ts";
 import type { Message, Store, StoreChange } from "./store.ts";
 import { chatSyncBotId } from "./thread-sync.ts";
 import { startTurnTrace, type UsageObserver } from "./turn-timing.ts";
@@ -1183,9 +1182,11 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         line.choice = reply.choice;
         if (reply.prior) line.prior = { ...reply.prior, context: reply.prior.context ? replyContext(reply.prior.context) : undefined };
       }
-      const replyToId = rows.get(id)!.replyToId;
+      const { replyToId, repliedTo } = rows.get(id)!;
       const target = replyToId ? byId?.get(replyToId) : undefined;
-      const author = target && !typedByHost(target) ? (target.author?.name ?? target.from?.name)?.replace(CONTEXT_TAGS, " ").replace(/\s+/g, " ").trim() : undefined;
+      // the Reply line names its target; the target's words never also reach the helper as context
+      if (target && reply && (target.id === reply.questionId || target.id === reply.contextId)) line.context = undefined;
+      const author = (target ? target.author?.name ?? target.from?.name : repliedTo)?.replace(CONTEXT_TAGS, " ").replace(/\s+/g, " ").trim();
       if (author) line.repliedTo = author;
       if (files.length) line.files = files;
       return line;

@@ -680,6 +680,29 @@ describe("memory pass", () => {
       expect(generate.mock.calls[0]![0]).not.toContain("replied to");
       expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- Prefers coffee (noted 2026-10-15)\n`);
     });
+
+    it("sends a bot Reply target only as the reply line, never also as context", async () => {
+      generate.mockResolvedValue(facts(["Prefers coffee", "I prefer coffee"]));
+      const asked = store.appendMessage("room1", { role: "bot", kind: "text", text: "Should we use the cobalt cover?", from: { botId: "b1", name: "Wink", color: "#fff" } });
+      say("room1", "I prefer coffee", { replyToId: asked.id });
+      await settleRoom();
+      const prompt = generate.mock.calls[0]![0];
+      expect(prompt).toContain("The user replied to Wink:\nI prefer coffee");
+      expect(prompt).not.toContain("cobalt cover");
+      expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- Prefers coffee (noted 2026-10-15)\n`);
+    });
+
+    it("names the owner when they Reply to their own earlier message", async () => {
+      const OWNER = { kind: "host" as const, id: "host", name: "Owner" };
+      const draft = say("room1", "First draft.", { author: OWNER });
+      await settleRoom();
+      generate.mockClear();
+      generate.mockResolvedValue(facts(["Prefers the revised draft", "I prefer the revised draft"]));
+      say("room1", "I prefer the revised draft", { author: OWNER, replyToId: draft.id });
+      await settleRoom();
+      expect(generate.mock.calls[0]![0]).toContain("The user replied to Owner:\nI prefer the revised draft");
+      expect(memoryFileRaw("bot-t1")).toContain("- Prefers the revised draft (noted 2026-10-15)");
+    });
   });
 
   it("rechecks who spoke before saving a held batch from disk", async () => {

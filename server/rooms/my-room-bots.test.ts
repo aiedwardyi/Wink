@@ -318,6 +318,37 @@ describe("this PC's bot in a joined room", () => {
     }
   });
 
+  it("notes the owner's Reply to this PC's bot as a reply to that bot", async () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const bot = store.createBot();
+    const task = store.createTask(bot.id, "Team", false)!;
+    saveMyRoomBot(ROOM, PETE.id, bot.id);
+    deps.bot = (id) => store.bot(id);
+    deps.hasTask = (_botId, threadId) => threadId === task.threadId;
+    deps.createTask.mockReturnValue(task);
+    deps.messagesFor = (threadId) => store.messagesFor(threadId);
+    deps.startTurn.mockImplementation(async (_botId, threadId, _prompt, typed, _failed, _readOnly, guest, repliedTo) => {
+      store.appendMessage(threadId, { role: "user", kind: "text", text: typed, guest, repliedTo });
+    });
+    const generate = vi.fn(async (_prompt: string) => JSON.stringify([{ fact: "Prefers coffee", quote: "I prefer coffee in the morning" }]));
+    const pass = createMemoryPass({ store, dataDir: DATA_DIR, generate: () => generate, enabled: () => true, busy: () => false,
+      isRoomTask: (threadId) => roomTaskThreads().has(threadId) });
+    const turns = new MyRoomBotTurns(deps);
+    try {
+      const asked = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "Which cover do you prefer?");
+      turns.sent(ROOM, line(peter, "I prefer coffee in the morning", { replyToId: asked.id }));
+      await settle();
+      pass.onSettled(bot.id, task.threadId, true);
+      await pass.idle();
+      const prompt = generate.mock.calls[0]![0];
+      expect(prompt).toContain("The user replied to Pete-Coder:\nI prefer coffee in the morning");
+      expect(prompt).not.toContain("Which cover");
+      expect(memoryFileRaw(bot.id)).toContain("Prefers coffee");
+    } finally {
+      pass.dispose();
+    }
+  });
+
   it("runs a switched-off ask read-only on this PC and tells its bot its owner has to turn it on", async () => {
     setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "Mina" }], bots: [], teamBots: [PETE] });
     const turns = new MyRoomBotTurns(deps);
