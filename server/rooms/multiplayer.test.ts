@@ -263,8 +263,8 @@ describe("a teammate's line in a shared bot group", () => {
     let busy = scenario === "busy Lead" ? lead.id : scenario === "busy Helper" ? helper.id : undefined;
     const select = vi.fn(async () => { throw new Error("model unavailable"); });
     const actualClaimed = load("runClaimedGroupMemberTurn", {
-      store, hostedTurnRefused, cfg: {}, currentTurnEpoch: () => 0, roomTurnInstruction: new Map(),
-      roomTurnRoots: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select,
+      store, hostedTurnRefused, askById, cfg: {}, currentTurnEpoch: () => 0, roomTurnInstruction: new Map(),
+      roomTurnRoots: new Map(), roomTurnLines: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select,
     });
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
     const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));

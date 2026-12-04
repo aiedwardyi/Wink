@@ -3,6 +3,7 @@
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import type { AskEnd } from "../../shared/ask-end.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import type { RoomNotice } from "../store.ts";
 import type { RoomAuthor, RoomEntry, RoomFile } from "./db.ts";
@@ -24,6 +25,7 @@ export interface DoorEntry {
   turnRootId?: string;
   files?: RoomFile[];
   typed?: string;
+  askEnd?: AskEnd;
 }
 
 export interface DoorState {
@@ -105,6 +107,7 @@ export const doorEntry = (entry: RoomEntry, bots = true): DoorEntry => ({
   ...(bots && entry.turnRootId ? { turnRootId: entry.turnRootId } : {}),
   ...(entry.files ? { files: entry.files } : {}),
   ...(entry.typed === undefined ? {} : { typed: entry.typed }),
+  ...(entry.askEnd ? { askEnd: entry.askEnd } : {}),
 });
 
 /** The only types builds before video and audio parse; any other fails their whole line or snapshot. */

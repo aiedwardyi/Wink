@@ -1,5 +1,5 @@
 // A group's bot jobs, one per bot a line woke, read from the synced transcript and the live status frame on every PC.
-import { askEndOf, type AskEnd } from "../../shared/ask-end";
+import { legacyAskEnd, type AskEnd } from "../../shared/ask-end";
 import { handoffTarget } from "../../shared/bot-chain";
 import { roomResponders, type RoomReplyTo, type RoomRule } from "../../shared/room-routing";
 import type { Message } from "@/state/store";
@@ -20,6 +20,8 @@ export interface JobLine {
   files?: number;
   /** Bots picked from the @ menu, which settle same-named bots. */
   picked?: readonly string[];
+  /** The bot whose open question this typed line answers. */
+  askedBy?: string;
   /** Sent into the bot's running turn, which answers it too. */
   steered?: true;
   /** Part of a turn whose answer is another row: never an answer of its own. */
@@ -102,6 +104,27 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     jobs.push(job);
     return job;
   };
+  // A bot takes its asks in order: one it answered past ended without an answer. Stop leaves no line for a host's ask,
+  // while a teammate's ask that ends unanswered always gets one, so it was answered along.
+  const passOlder = (queue: readonly Job[], job: Job) => {
+    for (const older of queue) {
+      if (older.line >= job.line || lines[older.line]!.steered) continue;
+      const author = lines[older.line]!.author;
+      older.state = author.kind === "person" || author.owner ? "done" : "cancelled";
+      older.final = true;
+    }
+  };
+  // A row from before turnLineId: the bot's rows up to the next person's line answer its newest asks.
+  const untied = (queue: Job[], at: number, bot: JobBot): Job | undefined => {
+    const leads = queue.filter((job) => !lines[job.line]!.steered);
+    if (leads.length < 2) return queue[0];
+    let more = 0;
+    for (let next = at + 1; next < lines.length && lines[next]!.author.kind === "bot"; next++) {
+      const row = lines[next]!;
+      if (row.author.id === bot.id && !row.progress && !row.end && (row.turnRootId ?? row.replyToId) === undefined) more++;
+    }
+    return leads[Math.max(0, leads.length - 1 - more)];
+  };
   const settle = (job: Job, row: JobLine) => {
     job.final = Boolean(row.final);
     if (row.end) {
@@ -128,14 +151,15 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
       const tiedAt = index.get(tie);
       if (tiedAt === undefined) return undefined;
       job = queue.find((each) => each.askId === tie) ?? queue.find((each) => each.root === tie);
-      // a bot takes its asks in order: one it answered past ended without an answer
-      if (job) for (const older of queue) if (older.line < job.line && !lines[older.line]!.steered) { older.state = "done"; older.final = true; }
+      if (job) passOlder(queue, job);
       if (!job && lines[tiedAt]!.author.kind !== "bot") job = claim(tiedAt, bot);
       if (!job) return lastJob.get(bot.id)?.askId === tie ? lastJob.get(bot.id) : undefined;
     } else {
       const after = lastRow.get(bot.id) ?? -1;
       const routed = [...ruled].find((line) => line > after && line < at && !jobs.some((each) => each.line === line && each.botId === bot.id));
-      job = queue[0] ?? (routed === undefined ? undefined : claim(routed, bot));
+      job = untied(queue, at, bot);
+      if (job) passOlder(queue, job);
+      else if (routed !== undefined) job = claim(routed, bot);
     }
     if (!job) {
       // more of the same answer: its last row is the one to open
@@ -154,9 +178,12 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   lines.forEach((line, at) => {
     if (line.author.kind !== "bot") {
       const replyTo = replyOf(line, lines, index);
-      const woke = roomResponders(line.text, bots, rule, replyTo, line.picked, names);
-      const tagged = rule.kind === "mentions" ? woke : roomResponders(line.text, bots, MENTIONS, replyTo, line.picked, names);
-      const byRule = !tagged.length && (rule.kind === "everyone" ? woke : roomResponders(line.text, bots, EVERYONE, replyTo, line.picked, names)).length > 0;
+      // a typed answer to a bot's question goes to that bot; a tag still wins
+      const asked = line.askedBy === undefined ? undefined : own.find((bot) => bot.id === line.askedBy && !bot.hidden);
+      const lineRule: RoomRule = asked ? { kind: "member", botId: asked.id } : rule;
+      const woke = roomResponders(line.text, bots, lineRule, replyTo, line.picked, names);
+      const tagged = lineRule.kind === "mentions" ? woke : roomResponders(line.text, bots, MENTIONS, replyTo, line.picked, names);
+      const byRule = !tagged.length && (lineRule.kind === "everyone" ? woke : roomResponders(line.text, bots, EVERYONE, replyTo, line.picked, names)).length > 0;
       if (byRule) ruled.add(at);
       const asker = mine(line.author) ? null : nameOf(line.author);
       for (const bot of woke) add(line, at, bot, asker, line.id, byRule);
@@ -177,7 +204,8 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     if (line.end) return;
     // the handoffs this room dispatches for a settled turn's words
     const target = handoffTarget({ ...line, text, files: Array(line.files ?? 0) }, bots, names);
-    const woke = bot.owner
+    // a file post's caption hands off nothing, from any bot
+    const woke = bot.owner || line.files
       ? (target ? [target] : [])
       : [...roomResponders(text, own.filter((each) => each !== bot), MENTIONS, null, undefined, names), ...(target?.owner ? [target] : [])];
     for (const next of woke) {
@@ -227,12 +255,10 @@ function replyOf(line: JobLine, lines: readonly JobLine[], index: ReadonlyMap<st
   return quoted ? { author: quoted.author } : null;
 }
 
-const botEnd = (line: { author: { kind: string; name: string }; text: string }) => line.author.kind === "bot" ? askEndOf(line.text, line.author.name) : undefined;
-
 /** A joined PC's log lines: each bot entry is a settled turn's answer. */
 export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
   entries.map((entry) => {
-    const end = botEnd(entry);
+    const end = entry.author.kind === "bot" ? entry.askEnd ?? legacyAskEnd(entry.text, entry.author.name) : undefined;
     return {
       id: entry.id, at: entry.at, author: entry.author, text: entry.text,
       ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
@@ -249,7 +275,7 @@ export function hostJobLines(messages: readonly Message[], hostName: string, hos
   for (const message of messages) {
     if (message.role === "user" && message.kind === "text" && !message.placeholder) {
       const author = message.author ?? { kind: "host" as const, id: "host", name: hostName };
-      out.push({ id: message.id, at: message.at, author, text: message.text ?? "", ...(message.replyToId ? { replyToId: message.replyToId } : {}), ...(message.mentionIds?.length ? { picked: message.mentionIds } : {}), ...(message.steered ? { steered: true as const } : {}) });
+      out.push({ id: message.id, at: message.at, author, text: message.text ?? "", ...(message.replyToId ? { replyToId: message.replyToId } : {}), ...(message.mentionIds?.length ? { picked: message.mentionIds } : {}), ...(message.askedBy ? { askedBy: message.askedBy } : {}), ...(message.steered ? { steered: true as const } : {}) });
       continue;
     }
     if (message.role !== "bot") continue;
@@ -257,6 +283,7 @@ export function hostJobLines(messages: readonly Message[], hostName: string, hos
     const author = message.author ?? (message.from ? { kind: "bot" as const, id: message.from.botId, name: message.from.name } : { kind: "bot" as const, id: "", name: "" });
     if (author.kind !== "bot") continue;
     const posted = Boolean(message.roomEntryId);
+    const tie = message.turnLineId ? { turnRootId: message.turnLineId } : {};
     if (message.kind === "activity" && message.tool?.name.startsWith("error:")) {
       out.push({ id: message.id, at: message.at, author, text: "", end: "failed", final: true });
       continue;
@@ -265,14 +292,15 @@ export function hostJobLines(messages: readonly Message[], hostName: string, hos
     if (message.kind === "screen") {
       // a turn's closing picture shows the answer above it
       const closing = hosted ? own && !posted : before?.author.kind === "bot" && before.author.id === author.id;
-      if (author.id) out.push({ id: message.id, at: message.at, author, text: "", ...(closing ? { progress: true as const } : {}), ...(posted ? { final: true as const } : {}) });
+      if (author.id) out.push({ id: message.id, at: message.at, author, text: "", ...tie, ...(closing ? { progress: true as const } : {}), ...(posted ? { final: true as const } : {}) });
       continue;
     }
     if (message.kind !== "text" || !message.text?.trim() || message.quick || message.comm || message.summarized) continue;
-    const end = askEndOf(message.text, author.name);
+    const end = message.askEnd ?? (message.stopped ? "cancelled" : posted ? legacyAskEnd(message.text, author.name) : undefined);
     out.push({
       id: message.id, at: message.at, author, text: message.text,
       ...(message.replyToId ? { replyToId: message.replyToId } : {}),
+      ...tie,
       ...(message.roomFiles?.length ? { files: message.roomFiles.length } : {}),
       ...(hosted && own && author.id && !posted && !end ? { progress: true as const } : {}),
       ...(posted || end ? { final: true as const } : {}),

@@ -3357,6 +3357,7 @@ void startupTiming.track("memoryHealth", () => memoryHealthCheck.refreshAll(stor
 // Room thread → the instruction id its running turn was dispatched against.
 const roomTurnInstruction = new Map<string, string>();
 const roomTurnRoots = new Map<string, string>();
+const roomTurnLines = new Map<string, string>();
 const interruptedTurnIds = new Set<string>();
 
 function turnOwnsTaskPacket(threadId: string, packet: { instructionId?: string } | null | undefined): boolean {
@@ -4128,7 +4129,8 @@ bus.subscribe((event: RuntimeEvent) => {
   }
 
   const pushMessage = (m: Omit<Message, "id" | "at">) => {
-    const message = store.appendMessage(event.threadId, group && m.role === "bot" ? { ...m, from: speaker } : m);
+    const line = roomTurnLines.get(event.threadId);
+    const message = store.appendMessage(event.threadId, group && m.role === "bot" ? { ...m, from: speaker, ...(line ? { turnLineId: line } : {}) } : m);
     return message;
   };
 
@@ -4650,6 +4652,7 @@ bus.subscribe((event: RuntimeEvent) => {
       turnUsage.delete(event.threadId);
       roomTurnInstruction.delete(event.threadId);
       roomTurnRoots.delete(event.threadId);
+      roomTurnLines.delete(event.threadId);
       // group turns run on the room's thread - the speaking bot's task
       // tally is not the right home for a shared room's spend, so only
       // 1:1 task turns are tallied for now.
@@ -7461,6 +7464,11 @@ async function runClaimedGroupMemberTurn(
   else roomTurnInstruction.delete(threadId);
   if (turnRootId) roomTurnRoots.set(threadId, turnRootId);
   else roomTurnRoots.delete(threadId);
+  // the line this turn answers, for the rows it posts: a teammate's ask, else the instruction it was dispatched against
+  const askEntry = authority ?? chainAsk ? askById((authority ?? chainAsk)!)?.entryId : undefined;
+  const answering = askEntry ? store.messagesFor(threadId).find((message) => message.roomEntryId === askEntry)?.id : dispatchedInstructionId;
+  if (answering) roomTurnLines.set(threadId, answering);
+  else roomTurnLines.delete(threadId);
   // sendTurn emits turn.completed, which drops the binding. Every other
   // exit from this function must drop it too, or a failed setup leaks it.
   let keepRoomTurnInstruction = false;
@@ -7894,6 +7902,7 @@ async function runClaimedGroupMemberTurn(
     if (!keepRoomTurnInstruction) {
       roomTurnInstruction.delete(threadId);
       roomTurnRoots.delete(threadId);
+      roomTurnLines.delete(threadId);
     }
   }
 }

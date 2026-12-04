@@ -95,6 +95,7 @@ const entrySchema = z.object({
   turnRootId: id.optional(),
   files: z.array(fileSchema).max(MAX_FILES).optional(),
   typed: z.string().max(20_000).optional(),
+  askEnd: z.enum(["failed", "cancelled"]).optional().catch(undefined),
 });
 const marksSchema = z.array(z.object({ emoji: z.string().max(16), by: z.string().max(80) })).max(2_000);
 const stateSchema = z.object({

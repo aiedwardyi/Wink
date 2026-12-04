@@ -238,6 +238,10 @@ export interface Message {
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
   askedBy?: string;
+  /** group threads: the line the bot's turn that posted this row answers. */
+  turnLineId?: string;
+  /** Team room rows: an ask's line that ended it without an answer. */
+  askEnd?: import("../shared/ask-end.ts").AskEnd;
   /** group threads: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
   /** A tapped choice's line: the ask_user card it answers. */

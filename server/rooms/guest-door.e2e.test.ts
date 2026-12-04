@@ -995,6 +995,14 @@ describe("bots in two homes hand work to each other", () => {
     home.c.stop();
   });
 
+  it("tells a teammate's PC how an ask ended, as a field on its line", async () => {
+    const home = await homes(() => "", () => "Done.");
+    hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando deploy");
+    await until(() => joinedEntries(home.roomId, 100).some((entry) => entry.askEnd === "failed"));
+    expect(joinedEntries(home.roomId, 100).at(-1)).toMatchObject({ text: "Rando couldn't finish this.", askEnd: "failed" });
+    home.c.stop();
+  });
+
   /** JJ's own show_image route, as JJ's PC wires it for a room turn. */
   async function showOnJJ(home: Awaited<ReturnType<typeof homes>>, threadId: string, folder: string, path: string, caption: string) {
     const bot = { id: "jj-local", threadId: "jj-main", name: "스타줌", color: "teal", cwd: folder } as BotRecord;

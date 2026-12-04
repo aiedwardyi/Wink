@@ -112,6 +112,8 @@ export interface JoinedEntry {
   replyToId?: string;
   /** A host bot's answer: the line its turn started from. */
   turnRootId?: string;
+  /** An ask's line that ended it without an answer. */
+  askEnd?: "failed" | "cancelled";
   reactions?: ReactionMark[];
 }
 

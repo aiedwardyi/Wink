@@ -5,6 +5,7 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import type { AskEnd } from "../../shared/ask-end.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId } from "../contracts.ts";
@@ -55,6 +56,8 @@ export interface RoomEntry {
   replyToId?: string;
   turnRootId?: string;
   askId?: string;
+  /** An ask's line that ended it without an answer. */
+  askEnd?: AskEnd;
   grant?: RoomGrant;
   clean?: boolean;
   files?: RoomFile[];
@@ -152,6 +155,7 @@ function open(): DatabaseSync {
   if (!columns.includes("author_owner")) db.exec("ALTER TABLE log ADD COLUMN author_owner TEXT");
   if (!columns.includes("author_seat")) db.exec("ALTER TABLE log ADD COLUMN author_seat TEXT");
   if (!columns.includes("typed")) db.exec("ALTER TABLE log ADD COLUMN typed TEXT");
+  if (!columns.includes("ask_end")) db.exec("ALTER TABLE log ADD COLUMN ask_end TEXT");
   // DEFAULT 1 keeps everyone already in a room at full power; every join inserts 0.
   if (!(db.prepare("PRAGMA table_info(people)").all() as Array<{ name: string }>).some((column) => column.name === "works")) {
     db.exec("ALTER TABLE people ADD COLUMN works INTEGER NOT NULL DEFAULT 1");
@@ -242,9 +246,10 @@ type LogRow = {
   host_name?: string | null;
   author_seat: string | null;
   typed: string | null;
+  ask_end: AskEnd | null;
 };
 
-const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed";
+const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end";
 const READ_LOG_COLUMNS = `${LOG_COLUMNS}, (SELECT host_name FROM room_host_seats WHERE room_id = log.room_id AND person_id = log.author_id AND log.author_kind = 'person') AS host_name`;
 
 // An unquoted host bot answer uses the existing reply link with no ask or clean quote.
@@ -259,6 +264,7 @@ const rowToEntry = (row: LogRow): RoomEntry => ({
   text: row.text,
   ...(row.reply_to_id ? turnLink(row) ? { turnRootId: row.reply_to_id } : { replyToId: row.reply_to_id } : {}),
   ...(row.ask_id ? { askId: row.ask_id } : {}),
+  ...(row.ask_end ? { askEnd: row.ask_end } : {}),
   ...(row.grant_kind ? { grant: row.grant_kind } : {}),
   ...(row.clean === null ? {} : { clean: row.clean === 1 }),
   ...(row.files ? { files: (JSON.parse(row.files) as RoomFile[]).map((file) => ({
@@ -333,14 +339,15 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
   const parentId = draft.turnRootId ?? draft.replyToId;
   if (parentId !== undefined && !roomEntry(roomId, parentId)) throw new RoomError(404, "no such message in this room");
   const row = db().prepare(`
-    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed)
-    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end)
+    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${LOG_COLUMNS}
   `).get(
     roomId, roomId, newId(), at, draft.author.kind, draft.author.id, draft.author.name, text,
     parentId ?? null, draft.askId ?? null, draft.grant ?? null, draft.turnRootId ? 0 : draft.clean === undefined ? null : Number(draft.clean),
     draft.files?.length ? JSON.stringify(draft.files) : null, draft.author.owner ?? null, draft.seat ?? null,
     draft.typed === undefined ? null : committedRoomText(draft.seat ? "person" : draft.author.kind, draft.typed),
+    draft.askEnd ?? null,
   ) as LogRow;
   return rowToEntry(row);
 }

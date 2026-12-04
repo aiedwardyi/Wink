@@ -143,6 +143,12 @@ export interface Message {
   from?: { botId: string; name: string; color: MausColor };
   /** rooms: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
+  /** rooms: the bot whose question card this typed line answers. */
+  askedBy?: string;
+  /** rooms: the line the bot's turn that posted this row answers. */
+  turnLineId?: string;
+  /** Team rooms: an ask's line that ended it without an answer. */
+  askEnd?: "failed" | "cancelled";
   /** Team rooms: the room log entry this line mirrors, its author and files. */
   author?: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   roomEntryId?: string;

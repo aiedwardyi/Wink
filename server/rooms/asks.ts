@@ -4,7 +4,7 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { askEndLine, type AskEnd } from "../../shared/ask-end.ts";
+import { askEndLine, cantWorkLine, restartLine, type AskEnd } from "../../shared/ask-end.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId, type ProviderInstance } from "../contracts.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
@@ -16,6 +16,7 @@ import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
 
 export type AskState = "held" | "queued" | "running" | "stopping" | "done" | "failed" | "cancelled";
 export type { AskEnd };
+export { cantWorkLine };
 
 export interface RoomAsker {
   kind: "host" | "person";
@@ -304,15 +305,13 @@ export function readOnlyAskTurn(roomId: string, threadId: string, botId: string)
   return teammateAsks(roomId, threadId, botId).some((ask) => !askerWorks(ask));
 }
 
-export const cantWorkLine = (bot: string, host: string) => `${bot} can't take requests from you yet. ${host} has to turn on "Can make bots work" for you.`;
-
 /** A queued hand-off of a teammate's settled ask, as it starts: the asker must still be in the room with work on. A refusal writes the line the live ask would have. */
 export function handOffRefused(id: string): boolean {
   const ask = askById(id);
   if (!ask) return true;
   const invalid = askInvalid(ask);
   if (!invalid && askerWorks(ask)) return false;
-  writeEnd(ask, invalid ? invalid.line ?? endLine(ask, invalid.end) : cantWorkLine(botName(ask), need().hostName()));
+  writeEnd(ask, invalid?.end ?? "failed", invalid ? invalid.line ?? endLine(ask, invalid.end) : cantWorkLine(botName(ask), need().hostName()));
   return true;
 }
 
@@ -321,7 +320,7 @@ export function failTeammateAskTurn(roomId: string, threadId: string, botId: str
   for (const ask of teammateAsks(roomId, threadId, botId)) void endAsk(ask.id, "failed");
 }
 
-function writeEnd(ask: RoomAsk, text: string): void {
+function writeEnd(ask: RoomAsk, end: AskEnd, text: string): void {
   if (peopleOnlyRoom(ask.roomId)) return;
   const { store } = need();
   const group = store.groupByThread(ask.threadId);
@@ -330,6 +329,7 @@ function writeEnd(ask: RoomAsk, text: string): void {
     text,
     replyToId: ask.entryId,
     askId: ask.id,
+    askEnd: end,
     ...(ask.grant ? { grant: ask.grant } : {}),
     clean: ask.clean,
   };
@@ -347,7 +347,7 @@ const endLine = (ask: RoomAsk, end: AskEnd) => askEndLine(end, botName(ask));
 export function settleAsk(id: string, answered: boolean): RoomAsk | null {
   const ask = askById(id);
   if (!ask || !moveAsk(id, "running", answered ? "done" : "failed")) return null;
-  if (!answered) writeEnd(ask, endLine(ask, "failed"));
+  if (!answered) writeEnd(ask, "failed", endLine(ask, "failed"));
   endRiders(id, answered);
   return ask;
 }
@@ -359,7 +359,7 @@ export function beginEnd(id: string, end: AskEnd, line?: string): "ended" | "sto
   if (ask.state === "held" || ask.state === "queued") {
     if (!moveAsk(id, ask.state, end, line)) return null;
     if (ask.state === "queued") cancelQueuedAsk(id);
-    writeEnd(ask, line ?? endLine(ask, end));
+    writeEnd(ask, end, line ?? endLine(ask, end));
     return "ended";
   }
   if (ask.state !== "running" || !moveAsk(id, "running", "stopping", line ? `${end}:${line}` : end)) return null;
@@ -367,7 +367,7 @@ export function beginEnd(id: string, end: AskEnd, line?: string): "ended" | "sto
   const lead = [...riding].find(([, riders]) => riders.includes(id));
   if (!lead) return "stopping";
   riding.set(lead[0], lead[1].filter((rider) => rider !== id));
-  if (moveAsk(id, "stopping", end)) writeEnd(ask, line ?? endLine(ask, end));
+  if (moveAsk(id, "stopping", end)) writeEnd(ask, end, line ?? endLine(ask, end));
   return "ended";
 }
 
@@ -378,7 +378,7 @@ export async function finishEnd(id: string): Promise<boolean> {
   await need().endSession(ask).catch(() => {});
   const [end, ...line] = (ask.reason ?? "failed").split(":") as [AskEnd, ...string[]];
   if (!moveAsk(id, "stopping", end)) return false;
-  writeEnd(ask, line.length ? line.join(":") : endLine(ask, end));
+  writeEnd(ask, end, line.length ? line.join(":") : endLine(ask, end));
   endRiders(id, false);
   return true;
 }
@@ -418,7 +418,7 @@ export function failInterruptedAsks(): number {
       .run(Date.now(), ask.id, ask.state).changes === 1;
     if (!moved) continue;
     failed += 1;
-    writeEnd(ask, `Stopped: ${need().hostName()}'s PC restarted. Ask again.`);
+    writeEnd(ask, "failed", restartLine(need().hostName()));
   }
   return failed;
 }
