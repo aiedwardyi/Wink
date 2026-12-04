@@ -8,7 +8,8 @@ import type { Message } from "./store.ts";
 export type ClaimKind = "state" | "amount" | "errand" | "others" | "absence";
 /** what a claim is about, the only part of its target the log keeps */
 export type TargetClass = "app" | "site" | "pr" | "version" | "pc" | "memory" | "disk" | "feature" | "name" | "code";
-export interface Claim { kind: ClaimKind; line: string; targets: string[]; on: TargetClass[]; backed: boolean }
+/** history "cold": a fixed fact the reply did not read, left unbacked because its chat was not in memory */
+export interface Claim { kind: ClaimKind; line: string; targets: string[]; on: TargetClass[]; backed: boolean; history?: "cold" }
 
 const FENCE = /(^|\n)(```|~~~)([^\n]*)\n([\s\S]*?)(\n\2[^\n]*|$)/g;
 const CODEY = /[{};=<>$]|^\s*(?:#!|import |const |let |def |class |function |cd |git |npm |pnpm |ssh |curl |powershell )/m;
@@ -60,6 +61,11 @@ const DONE = /\b(?:done|works|working|ready|fixed|live|good to go)\b|됐어요|�
 // a look that checks nothing outside: a chip, a write, a spawn, a note to self, another bot's word
 const NOT_LOOK = /^(?:auto-approved |Write\b|Edit\b|MultiEdit\b|NotebookEdit\b|memory\.|ToolSearch\b|TodoWrite\b|Reply from\b|@\S+ replied|error:)|update_task_state|no_reply_needed|wake_me|delegate_bot|terminal_spawn|terminal_send|propose_|ask_user/i;
 const NOTES = /[\\/]memory[\\/]|MEMORY\.md|[\\/]\.orbit[\\/]workspaces[\\/]/i;
+// a command that puts the bot's own words on disk, on GitHub or on screen reads nothing back: a redirect, tee, a write cmdlet, a commit or comment, a bare print
+const WRITES = /(?<![\d&<=>-])>{1,2}(?!\s*(?:&|\/dev\/null\b|\$null\b|nul\b))|\btee(?:-object)?\b|\b(?:add|set)-content\b|\bout-file\b|\b(?:write|append)all(?:text|lines|bytes)\b|\bsed\s+(?:-\w+\s+)*-i\b|\bgit commit\b|\bgh (?:pr|issue) (?:create|comment|edit)\b|^\s*(?:echo|printf|write-(?:host|output))\b[^|;&\n]*$/i;
+// a fixed fact leans on the chat's last rows from the last week, never a whole long chat
+const HISTORY_ROWS = 2000;
+const HISTORY_MS = 7 * 24 * 60 * 60 * 1000;
 const ENCODED = /-(?:e|ec|enc|encodedcommand)\s+([A-Za-z0-9+/=]{16,})/gi;
 const PRONOUN = /^(?:it|it['’]s|its|they|they['’]re|그게|그거|이게)(?![\p{L}])/iu;
 // "Most are fixed": a word that names no feature
@@ -101,17 +107,18 @@ function targetsOf(line: string): string[] {
   return [...found];
 }
 
+const decoded = (text: string) => text.replace(ENCODED, (match, code: string) => {
+  try { return " " + Buffer.from(code, "base64").toString("utf16le") + " "; } catch { return match; }
+});
+
 /** What one tool row looked at, lowercased, its encoded PowerShell read as text; "" when it is no look. */
 export function lookOf(row: Message): string {
   const tool = row.kind === "activity" ? row.tool : undefined;
   if (!tool || tool.approval || NOT_LOOK.test(tool.name)) return "";
   if (tool.ok === false || FAILED.test((tool.detail?.output ?? []).join("\n"))) return "";
-  const input = tool.detail?.input ?? "";
-  if (NOTES.test(input) && !/\bssh\b/.test(input)) return "";
-  const text = [tool.name, tool.summary ?? "", input, ...(tool.detail?.output ?? [])].join("\n");
-  return text.replace(ENCODED, (match, code: string) => {
-    try { return " " + Buffer.from(code, "base64").toString("utf16le") + " "; } catch { return match; }
-  }).toLowerCase();
+  const input = decoded(tool.detail?.input ?? "");
+  if (NOTES.test(input) && !/\bssh\b/.test(input) || WRITES.test(input)) return "";
+  return decoded([tool.name, tool.summary ?? "", input, ...(tool.detail?.output ?? [])].join("\n")).toLowerCase();
 }
 
 const hostsIn = (look: string) => new Set([...look.matchAll(SITE)].map(([, host]) => host.replace(/^www\./, "")));
@@ -141,17 +148,26 @@ const namesOf = (said: string) => {
 const STOP = new Set("the and your this that with from into about there their they them what which have has had been were was are for not but all its it's now still just also only then than when where while after before again your you our".split(" "));
 const termsOf = (subject: string) => (subject.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}-]{3,}/gu) ?? []).filter((word) => !STOP.has(word));
 
-/** Each state claim in a finished reply, marked backed when one of this reply's successful tool rows read its target and property; a fixed fact may lean on earlier rows. */
-export function checkClaims(text: string, rows: readonly Message[], options: { room?: boolean; before?: () => readonly Message[] } = {}): Claim[] {
+/** Each state claim in a finished reply, marked backed when one of this reply's successful tool rows read its target and property; a fixed fact may lean on the chat's recent rows, which `before` gives once, or undefined when the chat is not in memory. */
+export function checkClaims(text: string, rows: readonly Message[], options: { room?: boolean; before?: () => readonly Message[] | undefined } = {}): Claim[] {
   const { own, handed } = replyLines(text);
   if (!own.length && !handed.length) return [];
   let looks: string[] | undefined;
   const now = () => (looks ??= rows.map(lookOf).filter(Boolean));
+  let history: readonly Message[] | null | undefined;
+  const earlier = () => {
+    if (history !== undefined) return history;
+    const all = options.before ? options.before() : [];
+    if (!all) return (history = null);
+    const tail = all.slice(-HISTORY_ROWS);
+    const since = (tail.at(-1)?.at ?? 0) - HISTORY_MS;
+    return (history = tail.filter((row) => row.kind === "activity" && row.at >= since));
+  };
   const past = (target: string, state?: string) => {
     const needle = target.replace(/^#|^pc:/, "");
-    // a plain mention first, so a long chat costs one includes per row
-    const mentions = (row: Message) => row.kind === "activity" && [row.tool?.summary, row.tool?.detail?.input, ...(row.tool?.detail?.output ?? [])].some((part) => part?.toLowerCase().includes(needle));
-    return (options.before?.() ?? []).findLast((row) => mentions(row) && touched(target, lookOf(row), state)) !== undefined;
+    // a plain mention first, so the look-back costs one includes per row
+    const mentions = (row: Message) => [row.tool?.summary, row.tool?.detail?.input, ...(row.tool?.detail?.output ?? [])].some((part) => part?.toLowerCase().includes(needle));
+    return earlier()?.findLast((row) => mentions(row) && touched(target, lookOf(row), state)) !== undefined;
   };
   const seen = (target: string, fixed: boolean, line: string) => {
     const state = target.startsWith("#") ? PR_STATE.exec(line)?.[1].toLowerCase() : undefined;
@@ -187,7 +203,8 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
       if (PLAN.test(line)) continue;
       if (targets.length && LIVE.test(line)) {
         const fixed = FIXED.test(line) && !/\b(?:open|running|down|online|offline|stuck|works|working|broken|fixed|failing|passing)\b/i.test(line);
-        claims.push({ kind: "state", line, targets, on: classesOf(targets), backed: targets.every((target) => seen(target, fixed, line)) });
+        const backed = targets.every((target) => seen(target, fixed, line));
+        claims.push({ kind: "state", line, targets, on: classesOf(targets), backed, ...(!backed && fixed && earlier() === null ? { history: "cold" as const } : {}) });
         continue;
       }
       const names = ABSENT.test(line) ? namesOf(said) : [];
@@ -212,7 +229,7 @@ export const CLAIM_LOG = join("diag", "claim-check.jsonl");
 const CLAIM_LOG_MAX_BYTES = 8 * 1024 * 1024;
 const CLAIM_QUEUE_MAX = 64;
 
-export interface FinishedReply { threadId: string; messageId?: string; botId?: string; room?: boolean; quick?: boolean; text: string; rows: readonly Message[]; before?: () => readonly Message[] }
+export interface FinishedReply { threadId: string; messageId?: string; botId?: string; room?: boolean; quick?: boolean; text: string; rows: readonly Message[]; before?: () => readonly Message[] | undefined }
 
 let queue: Promise<void> = Promise.resolve();
 let queued = 0;
@@ -233,7 +250,7 @@ export const claimLogIdle = (): Promise<void> => queue;
 
 async function writeReplyClaims(dataDir: string, { threadId, messageId, botId, room, quick, text, rows, before }: FinishedReply): Promise<void> {
   const start = performance.now();
-  const claims = checkClaims(text, rows, { room, before }).map(({ kind, on, backed }) => ({ kind, on, backed }));
+  const claims = checkClaims(text, rows, { room, before }).map(({ kind, on, backed, history }) => ({ kind, on, backed, history }));
   const ms = Math.round((performance.now() - start) * 1000) / 1000;
   const file = join(dataDir, CLAIM_LOG);
   await mkdir(dirname(file), { recursive: true });

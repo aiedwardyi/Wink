@@ -90,6 +90,50 @@ describe("claim check", () => {
     expect(unbacked(fixed, [tool("Bash", "gh pr list --json title", ["fix: Live Verify blank pictures"])])).toEqual(["state"]);
   });
 
+  it("never backs a claim with a row that writes or prints the claimed words, in the turn or in history", () => {
+    const merged = "PR #294 is merged.";
+    for (const [input, output] of [
+      ["echo 'PR #294 merged, per teammate' >> notes.md", ""],
+      ["printf 'PR #294 merged\\n' >> notes.md", ""],
+      ["cat >> notes.md <<'EOF'\nPR #294 merged\nEOF", ""],
+      ["Add-Content notes.md 'PR #294 merged'", ""],
+      ["Set-Content -Path notes.md -Value 'PR #294 merged'", ""],
+      ["'PR #294 merged' | Out-File -Append notes.md", ""],
+      ["echo 'PR #294 merged' | tee -a notes.md", "PR #294 merged"],
+      ["echo 'PR #294 merged'", "PR #294 merged"],
+      [`powershell -EncodedCommand ${encoded("Add-Content notes.md 'PR #294 merged'")}`, ""],
+    ]) {
+      const row = tool("Bash", input, [output]);
+      expect(unbacked(merged, [row])).toEqual(["state"]);
+      expect(unbacked(merged, [], { before: () => [row] })).toEqual(["state"]);
+    }
+    expect(unbacked("getwink.dev is live.", [tool("Bash", "echo 'getwink.dev is live' >> built.md", [""])])).toEqual(["state"]);
+    expect(unbacked(merged, [tool("Write", "C:\\notes.md", ["PR #294 merged"])])).toEqual(["state"]);
+    expect(unbacked(merged, [], { before: () => [tool("Edit", "C:\\notes.md", ["PR #294 merged"])] })).toEqual(["state"]);
+    // real reads still back, and a redirect of errors or to nowhere is no write
+    expect(unbacked(merged, [tool("Bash", "gh pr view 294 --json state 2>&1", ['{"state":"MERGED"}'])])).toEqual([]);
+    expect(unbacked(merged, [tool("PowerShell", "gh pr view 294 --json state 2>$null", ['{"state":"MERGED"}'])])).toEqual([]);
+    expect(unbacked(merged, [tool("PowerShell", "Select-String -Path CHANGELOG.md -Pattern '#294'", ["CHANGELOG.md:12: #294 merged"])])).toEqual([]);
+    expect(unbacked(merged, [tool("Bash", "rg -n '#294' CHANGELOG.md > /dev/null && cat CHANGELOG.md", ["#294 merged"])])).toEqual([]);
+    expect(unbacked("getwink.dev is live.", [tool("Bash", "curl -sI https://getwink.dev 2>/dev/null | head -1", ["HTTP/2 200"])])).toEqual([]);
+  });
+
+  it("reads a chat's history once a reply, only its recent rows, and never a chat that is not loaded", () => {
+    const filler = Array.from({ length: 350_000 }, (_, i) => tool("Bash", "git status --short " + i, ["M server/index.ts"]));
+    let calls = 0;
+    const start = performance.now();
+    const claims = checkClaims("PR #99999 is merged.\nPR #99998 is merged.\nPR #99997 is merged.", [], { before: () => { calls++; return filler; } });
+    expect(performance.now() - start).toBeLessThan(20);
+    expect(calls).toBe(1);
+    expect(claims.map(({ backed }) => backed)).toEqual([false, false, false]);
+    const merge = tool("Bash", "gh pr merge 2437 --squash", ["Merged #2437"]);
+    expect(unbacked("PR #2437 is merged.", [], { before: () => [merge, ...filler.slice(0, 1999)] })).toEqual([]);
+    expect(unbacked("PR #2437 is merged.", [], { before: () => [merge, ...filler.slice(0, 2000)] })).toEqual(["state"]);
+    expect(unbacked("PR #2437 is merged.", [], { before: () => [{ ...merge, at: 0 }, { ...filler[0], at: 8 * 24 * 60 * 60 * 1000 }] })).toEqual(["state"]);
+    expect(checkClaims("PR #2437 is merged.", [], { before: () => undefined })).toEqual([expect.objectContaining({ backed: false, history: "cold" })]);
+    expect(checkClaims("PR #2437 is merged.", [], { before: () => [] })[0].history).toBeUndefined();
+  });
+
   it("flags an absence a stale or case-bound search cannot back, and backs one a case-blind search of shipped code does", () => {
     const said = 'I don\'t know. I searched the Wink code in Desktop\\Orbit for "Inkwell" and found no theme with that name, so I can\'t compare it to Precision.';
     expect(unbacked(said)).toEqual(["absence"]);
