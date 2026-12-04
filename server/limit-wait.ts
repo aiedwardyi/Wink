@@ -186,8 +186,16 @@ export class LimitWaits {
   }
 }
 
+// The model-only week each Claude family draws on; null spends only the shared week.
+const MODEL_WEEKS: Record<string, string | null> = { fable: null, opus: "seven_day_opus", sonnet: "seven_day_sonnet", haiku: null };
+
+/** undefined: no known family, so every window applies. */
+export function modelWeek(model: string): string | null | undefined {
+  const family = Object.keys(MODEL_WEEKS).find((name) => model.toLowerCase().includes(name));
+  return family === undefined ? undefined : MODEL_WEEKS[family];
+}
+
 function applicable(id: string, model: string): boolean {
-  if (id === "seven_day_opus" && /sonnet|haiku/i.test(model)) return false;
-  if (id === "seven_day_sonnet" && /opus|haiku/i.test(model)) return false;
-  return true;
+  const week = modelWeek(model);
+  return week === undefined || !Object.values(MODEL_WEEKS).includes(id) || week === id;
 }

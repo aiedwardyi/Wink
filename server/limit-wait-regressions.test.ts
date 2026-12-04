@@ -6,9 +6,10 @@ import { z } from "zod";
 
 import { isVoiceLine } from "../shared/live-call.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { STATIC_CLAUDE_MODELS } from "./drivers/claude.ts";
 import { claudeRateLimitWindows, codexRateLimitWindows } from "./drivers/rate-limits.ts";
 import { KeepGoing, KEEP_GOING_INTERVAL_MS } from "./keep-going.ts";
-import { LimitWaits } from "./limit-wait.ts";
+import { LimitWaits, modelWeek } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
 import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS } from "./pane-wake.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
@@ -250,6 +251,35 @@ it("keeps waiting when the wait's own Claude read is the CLI's save from before 
   expect(h.dispatch).not.toHaveBeenCalled();
   expect(h.waits.store.all()[0]).toMatchObject({ state: "waiting", attempts: 0 });
   expect(limits.get("claude")!.windows[1]!.usedPercent).toBe(100);
+});
+
+it.each([["Opus", 0, "seven_day_opus"], ["Opus", 1, "seven_day_opus"], ["Sonnet", 1, "seven_day_sonnet"]] as const)("resumes a Fable turn when the %s week fills %i ms after its own read starts", async (_name, offset, id) => {
+  const h = harness(); const reset = h.state.now + 60 * MINUTE; const week = reset + 24 * 60 * MINUTE;
+  let started!: () => void, finish!: () => void;
+  const began = new Promise<void>((resolve) => { started = resolve; }); const exit = new Promise<void>((resolve) => { finish = resolve; });
+  const claude = vi.fn(async () => {
+    writeFileSync(join(h.dir, ".claude.json"), JSON.stringify({ cachedUsageUtilization: { fetchedAtMs: h.state.now, utilization: {
+      five_hour: { utilization: 0, resets_at: new Date(reset + 300 * MINUTE).toISOString() }, seven_day: { utilization: 40, resets_at: new Date(week).toISOString() } } } }));
+    started(); await exit;
+    return [{ id: "five_hour", usedPercent: 0, resetsAt: reset + 300 * MINUTE, windowMinutes: 300 }, { id: "seven_day", usedPercent: 40, resetsAt: week, windowMinutes: 10_080 }];
+  });
+  const limits = new Map<string, RateLimitsReport>();
+  const wired = wiring("claudeAgent", limits, createUsageRefresh({ now: () => h.state.now, claude, random: () => 0.5 }), h.dir);
+  h.usage.mockImplementation(wired.usage);
+  const row = h.arm(reset, "claude-fable-5-2");
+  h.state.now = row.nextCheckAt;
+  const check = h.waits.tick(); await began;
+  h.state.now += offset;
+  wired.live({ type: "account.rate-limits.updated", providerInstanceId: "claude", createdAt: new Date(h.state.now).toISOString(),
+    windows: claudeRateLimitWindows({ rateLimitType: id, utilization: 1, resetsAt: week / 1_000 }) });
+  h.state.now = row.nextCheckAt + 2_000; finish(); await check;
+  expect(limits.get("claude")!.windows).toContainEqual(expect.objectContaining({ id, usedPercent: 100 }));
+  expect(h.dispatch).toHaveBeenCalledTimes(1);
+  expect(h.waits.store.all()[0]).toMatchObject({ state: "dispatching", attempts: 1 });
+});
+
+it.each(STATIC_CLAUDE_MODELS.options.map((option) => option.id))("knows which weekly window %s draws on", (model) => {
+  expect(modelWeek(model)).not.toBeUndefined();
 });
 
 it("an undated read neither resumes the wait nor replaces a dated reading", async () => {
