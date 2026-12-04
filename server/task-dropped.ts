@@ -90,9 +90,9 @@ export function doneLines(before: TaskResumePacket | null | undefined, after: Ta
   // recall withholds a row holding a key-shaped word like a full id, so the ids ride on a receipt line under each entry
   const chat = `chat ${after.threadId.slice(0, 8)}`;
   const by = `\n  - by ${receipt.writer}${after.instructionId ? `, msg ${after.instructionId}` : ""}, chat ${after.threadId}`;
-  let said: string | undefined | null = null;
+  let said: string | null = null;
   const why = () => {
-    said ??= receipt.said?.();
+    if (said === null) said = receipt.said?.() ?? "";
     return said ? ` — owner's last message: "${flat(said).slice(0, SAID_CHARS)}"` : "";
   };
   const was = new Map((before?.asks ?? []).map((ask) => [ask.id, ask]));

@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { sweepDroppedAsks } from "./task-dropped.ts";
+import { doneLines, sweepDroppedAsks } from "./task-dropped.ts";
+import type { TaskResumePacket } from "./task-state.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -28,5 +29,17 @@ describe("task drop log", () => {
     expect(existsSync(join(dir, "thread-2.jsonl"))).toBe(false);
     const boot = readFileSync(new URL("./index.ts", import.meta.url), "utf8").split(/\r?\n/).filter((code) => code.includes("sweepDroppedAsks("));
     expect(boot).toEqual(['startupTiming.afterPaint("droppedAsks", async () => sweepDroppedAsks());']);
+  });
+});
+
+describe("doneLines", () => {
+  it("asks for the owner's last message once per save, even when there is none", () => {
+    const ask = (n: number) => ({ id: "A" + n, ask: "Ask " + n, status: "open" as const, at: 1, changedAt: 1 });
+    const before: TaskResumePacket = { v: 1, threadId: "5f57ec8b-225d-429f-bdf0-78bd1a31d75b", botId: "b", goal: "g", plan: [], completed: [], evidence: [], artifacts: [], blockers: [], nextAction: "", updatedAt: 1, updatedBy: "bot", flushReason: "progress", turnsAtWrite: 0, asks: [ask(1), ask(2), ask(3)], lastAskId: 3 };
+    const after = { ...before, updatedAt: 2, asks: before.asks!.map((a) => ({ ...a, status: "declined" as const, changedAt: 2 })) };
+    let calls = 0;
+    const lines = doneLines(before, after, [], { writer: "Mira", said: () => { calls += 1; return undefined; } }, 2);
+    expect(lines.length).toBeGreaterThanOrEqual(3);
+    expect(calls).toBe(1);
   });
 });
