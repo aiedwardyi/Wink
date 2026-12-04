@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
-import { Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
 import type { VerifyCardData } from "../../shared/live-verify";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -14,7 +14,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { canWatch, closePane, closeVerifyWatch, openPaneTool } from "@/lib/verify-watch";
-import { edgeFade } from "./Segmented";
+import { edgeFade, scrollEnds } from "./Segmented";
 import { PaneEdge } from "./PaneEdge";
 import { FILE_ICON, PaneTabs, PaneToolList, PaneToolMenu, TOOL_ICON, TOOL_LABEL, type TabView, type ToolRow } from "./PaneTabs";
 import { MediaFiles, ShowMedia } from "./ShowMedia";
@@ -130,6 +130,9 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const placed = useRef(false);
   const aim = useRef<number | null>(null);
   const [fade, setFade] = useState<string>();
+  const [ends, setEnds] = useState<readonly boolean[]>([false, false]);
+  // The hovered edge: 0 the start, 1 the end.
+  const [peek, setPeek] = useState<number | null>(null);
   const dock = useRef<number | undefined>(undefined);
   // The sidebar unfolds as this closes; its open width keeps the content from reflowing mid-exit.
   if (!closing) dock.current = undefined;
@@ -150,7 +153,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
         }
       }
       placed.current = true;
-      setFade(edgeFade(row, TAB_FADE));
+      faded(row);
     };
     place();
     const settle = () => { aim.current = null; };
@@ -161,15 +164,26 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
   }, [tab, order]);
 
-  // A mouse wheel only turns up and down, so over the row it moves the row sideways; a trackpad's own sideways swipe is left alone.
-  const wheel = (event: WheelEvent<HTMLDivElement>) => {
-    const row = event.currentTarget;
-    if (event.deltaX) return;
+  // An edge that has more tabs past it fades; once it has none its hint goes with it.
+  const faded = (row: HTMLDivElement) => {
+    setFade(edgeFade(row, TAB_FADE));
+    const [start, end] = scrollEnds(row);
+    setEnds((was) => was[0] === start && was[1] === end ? was : [start, end]);
+    setPeek((side) => side === null || [start, end][side] ? side : null);
+  };
+  const slide = (row: HTMLDivElement, by: number) => {
     const from = aim.current ?? row.scrollLeft;
-    const to = Math.max(0, Math.min(row.scrollWidth - row.clientWidth, from + event.deltaY));
+    const to = Math.max(0, Math.min(row.scrollWidth - row.clientWidth, from + by));
     if (to === from) return;
     aim.current = to;
     row.scrollTo({ left: to, behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  };
+  // A mouse wheel only turns up and down, so over the row it moves the row sideways; a trackpad's own sideways swipe is left alone, and over an edge hint it is passed on.
+  const wheel = (event: WheelEvent<HTMLDivElement>) => {
+    const row = strip.current;
+    if (!row) return;
+    if (!event.deltaX) slide(row, event.deltaY);
+    else if (!(event.target instanceof Node && row.contains(event.target))) row.scrollBy({ left: event.deltaX });
   };
 
   // A phone sheet goes off to the right like Bot Details; the tab row, the Timeline canvas and the Media thumb keep their own drags.
@@ -195,10 +209,18 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
       <div className="show-pane-head">
-        {threadId && views.length > 0 && <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onScroll={(event) => setFade(edgeFade(event.currentTarget, TAB_FADE))} onWheel={wheel} style={{ maskImage: fade, WebkitMaskImage: fade }}>
-          <PaneTabs row={strip} threadId={threadId} tabs={views} active={active} onOpen={open} onClose={close} onSay={setSaid} />
+        {threadId && views.length > 0 && <div className="show-pane-row" onWheel={wheel}>
+          <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onScroll={(event) => faded(event.currentTarget)} style={{ maskImage: fade, WebkitMaskImage: fade }}>
+            <PaneTabs row={strip} threadId={threadId} tabs={views} active={active} onOpen={open} onClose={close} onSay={setSaid} />
+          </div>
+          {/* A faded edge with more tabs past it: hovered it shows which way they are, and a click goes there. A phone swipes instead. */}
+          {!phone && ends.map((more, side) => more && (
+            <span key={side} aria-hidden data-tab-edge={side ? "right" : "left"} className="show-pane-more" onPointerEnter={(event) => { if (event.pointerType !== "touch") setPeek(side); }} onPointerLeave={() => setPeek(null)} onClick={() => strip.current && slide(strip.current, (side ? 1 : -1) * (strip.current.clientWidth - 2 * TAB_FADE))}>
+              {peek === side && (side ? <ChevronRight size={14} /> : <ChevronLeft size={14} />)}
+            </span>
+          ))}
         </div>}
-        {threadId && <PaneToolMenu rows={rows} onPick={open} />}
+        {threadId && <PaneToolMenu rows={rows.map((row) => views.some((view) => view.key === row.tool) ? { ...row, open: true } : row)} onPick={open} />}
         <span className="sr-only" aria-live="polite">{said}</span>
         <span className="verify-watch-grow" />
         {!phone && <button type="button" className="verify-watch-icon" onClick={() => setMaximized(!maximized)} aria-label={t(expanded ? "show.restore" : "show.maximize")} title={t(expanded ? "show.restore" : "show.maximize")}>{expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button>}

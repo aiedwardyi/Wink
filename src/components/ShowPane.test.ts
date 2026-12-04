@@ -1486,3 +1486,64 @@ it("shows the native error under the filename when Open, Save original HTML, or 
     Reflect.deleteProperty(window, "ogb");
   }
 });
+
+it("hints at more tabs only on the hovered edge that has them, and a click there scrolls that way", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const row = host.querySelector<HTMLElement>(".show-pane-tabs")!;
+  Object.defineProperties(row, { scrollWidth: { value: 600, configurable: true }, clientWidth: { value: 200, configurable: true } });
+  const scrollTo = vi.spyOn(row, "scrollTo");
+  await act(async () => { row.dispatchEvent(new Event("scroll")); });
+  const edge = (side: string) => host.querySelector<HTMLElement>(`[data-tab-edge="${side}"]`);
+  const hover = (el: HTMLElement, pointerType = "mouse") => act(async () => { el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType })); });
+  expect(edge("left")).toBeNull();
+  expect(edge("right")).not.toBeNull();
+  expect(edge("right")!.querySelector("svg")).toBeNull();
+  await hover(edge("right")!, "touch");
+  expect(edge("right")!.querySelector("svg")).toBeNull();
+  await hover(edge("right")!);
+  expect(edge("right")!.querySelector("svg")).not.toBeNull();
+  await act(async () => { edge("right")!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: row })); });
+  expect(edge("right")!.querySelector("svg")).toBeNull();
+  await act(async () => edge("right")!.click());
+  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 152 }));
+  row.scrollLeft = 152;
+  await act(async () => { row.dispatchEvent(new Event("scroll")); });
+  expect(edge("left")).not.toBeNull();
+  await hover(edge("left")!);
+  expect(edge("left")!.querySelector("svg")).not.toBeNull();
+  expect(edge("right")!.querySelector("svg")).toBeNull();
+  const css = readFileSync("src/components/ShowPane.css", "utf8");
+  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.show-pane-more > svg \{ animation: none; \} \}/);
+});
+
+it("a phone gets no edge hint: its row only swipes", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const row = document.querySelector<HTMLElement>(".show-pane-tabs")!;
+  Object.defineProperties(row, { scrollWidth: { value: 600, configurable: true }, clientWidth: { value: 200, configurable: true } });
+  await act(async () => { row.dispatchEvent(new Event("scroll")); });
+  expect(row.style.maskImage).not.toBe("");
+  expect(document.querySelector("[data-tab-edge]")).toBeNull();
+});
+
+it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const add = () => act(async () => host.querySelector<HTMLButtonElement>("[data-pane-add]")!.click());
+  const row = (tool: string) => document.querySelector<HTMLButtonElement>(`[data-pane-tools-menu] [data-pane-tool="${tool}"]`)!;
+  await add();
+  expect(row("media").getAttribute("aria-disabled")).toBe("true");
+  expect(row("media").className).toContain("opacity-45");
+  await act(async () => row("media").click());
+  expect(document.querySelector("[data-pane-tools-menu]")).not.toBeNull();
+  await add();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-pane-tab="media"] [data-tab-close]')!.click());
+  expect(tabs()).not.toContain("Media");
+  await add();
+  expect(row("media").hasAttribute("aria-disabled")).toBe(false);
+  expect(row("media").className).not.toContain("opacity-45");
+  await act(async () => row("media").click());
+  expect(tabs()).toContain("Media");
+});

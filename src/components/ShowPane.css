@@ -2,6 +2,14 @@
 .show-pane-head { display: flex; flex-shrink: 0; align-items: center; gap: 4px; height: var(--head); padding: 10px 6px 0 12px; }
 /* Tabs that do not fit scroll and fade at the edge like Segmented, so the Maximize and Close buttons stay in the pane. */
 .show-pane-tabs { position: relative; display: flex; min-width: 0; padding: 2px; border-radius: 8px; background: var(--color-inset); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+/* Over a faded edge, a hover shows a chevron that nudges once toward the hidden tabs; a click scrolls there. */
+.show-pane-row { position: relative; display: flex; min-width: 0; }
+.show-pane-more { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; width: 24px; color: var(--color-ink-secondary); cursor: default; }
+.show-pane-more[data-tab-edge="left"] { left: 0; --nudge: -3px; }
+.show-pane-more[data-tab-edge="right"] { right: 0; --nudge: 3px; }
+.show-pane-more > svg { animation: show-pane-nudge 420ms ease-out; }
+@keyframes show-pane-nudge { from { opacity: 0; } 45% { opacity: 1; translate: var(--nudge) 0; } }
+@media (prefers-reduced-motion: reduce) { .show-pane-more > svg { animation: none; } }
 /* A tab keeps room for its close x, so the x showing on hover never moves the row. */
 .show-pane-tab { position: relative; display: flex; flex-shrink: 0; align-items: center; height: 26px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 @media (hover: hover) { .show-pane-tab:hover { color: var(--color-ink); } }

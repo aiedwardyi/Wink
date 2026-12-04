@@ -18,17 +18,19 @@ export const TOOL_LABEL = { workers: "show.workers", media: "show.media", check:
 const ROW = "flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink";
 const LIFT_SHADOW = "0 8px 24px rgb(0 0 0 / .35)";
 
-export interface ToolRow { tool: PaneTool; off?: string }
+/** off: why the tool has nothing yet; open: its tab is already up, so the + menu cannot add another. */
+export interface ToolRow { tool: PaneTool; off?: string; open?: boolean }
 export interface TabView { key: string; entry: PaneEntry; name: string; icon: LucideIcon }
 
 function ToolRows({ rows, onPick }: { rows: readonly ToolRow[]; onPick: (tool: PaneTool) => void }) {
   const { t } = useI18n();
   return (
     <>
-      {rows.map(({ tool, off }) => {
+      {rows.map(({ tool, off, open }) => {
         const Icon = TOOL_ICON[tool];
+        const dim = Boolean(off) || open;
         return (
-          <button key={tool} type="button" role="menuitem" data-pane-tool={tool} aria-disabled={off ? true : undefined} title={off} onClick={() => { if (!off) onPick(tool); }} className={cn(ROW, off ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
+          <button key={tool} type="button" role="menuitem" data-pane-tool={tool} aria-disabled={dim || undefined} title={off} onClick={() => { if (!dim) onPick(tool); }} className={cn(ROW, dim ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
             <Icon size={16} aria-hidden className="shrink-0 text-ink-secondary" />
             <span className="flex-1">{t(TOOL_LABEL[tool])}</span>
             <kbd className="pl-6 font-sans text-[12px] text-ink-secondary pointer-coarse:hidden">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : `Alt+${PANE_KEY[tool]}`}</kbd>
