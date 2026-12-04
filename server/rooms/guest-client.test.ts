@@ -349,6 +349,98 @@ describe("join", () => {
 });
 
 describe("sync", () => {
+  const statusTail = (c: GuestClient) => (c as unknown as { statusPosts: Map<string, Promise<unknown>> }).statusPosts.get("r1");
+
+  async function liveRoom(onStatus: (res: ServerResponse, bots: string[]) => void, onStream = quietDoor) {
+    let active = "";
+    route = (req, res, body) => {
+      if (req.url?.endsWith("/status")) return onStatus(res, JSON.parse(body).working);
+      if (req.url?.includes("/stream")) return onStream(req, res);
+      return quietDoor(req, res);
+    };
+    const c = guest({ botTurn: (_, id) => ({ working: id === active }), timing: { retryMs: 20 } });
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-a", "a");
+    saveMyRoomBot("r1", "tb-b", "b");
+    const set = (id: string) => { active = id; c.botsWorking("r1"); };
+    return { c, set };
+  }
+
+  it("reasserts idle when a delayed working POST settles between host reset and guest live", async () => {
+    let stream!: ServerResponse;
+    let reopen!: () => void;
+    let apply!: () => void;
+    let remote: string[] = [];
+    const { c, set } = await liveRoom((res, ids) => {
+      const accept = () => { remote = ids; reply(res, 200, {}); };
+      if (ids.length) apply = accept;
+      else accept();
+    }, (req, res) => {
+      remote = [];
+      if (stream) reopen = () => quietDoor(req, res);
+      else quietDoor(req, res);
+      stream = res;
+    });
+    set("tb-a");
+    await until(() => !!apply);
+    stream.destroy();
+    await until(() => !!reopen);
+    expect(c.room("r1")?.link).toBe("offline");
+    set("");
+    const old = statusTail(c);
+    apply();
+    await old;
+    reopen();
+    await until(() => c.room("r1")?.link === "live");
+    await statusTail(c);
+    expect(remote).toEqual([]);
+  });
+
+  it("sends the idle list again after the host transiently rejects the final clear", async () => {
+    let remote: string[] = [];
+    let count = 0;
+    const { c, set } = await liveRoom((res, ids) => {
+      if (++count === 2) return reply(res, 503, {});
+      remote = ids;
+      reply(res, 200, {});
+    });
+    set("tb-a");
+    await statusTail(c);
+    set("");
+    await statusTail(c);
+    set("");
+    await statusTail(c);
+    expect(remote).toEqual([]);
+  });
+
+  it("discards a queued old working list after reconnecting with the same key", async () => {
+    const received: string[][] = [];
+    let held!: ServerResponse;
+    let stream!: ServerResponse;
+    let reopen!: () => void;
+    const { c, set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      if (received.length === 1) held = res;
+      else reply(res, 200, {});
+    }, (req, res) => {
+      if (stream) reopen = () => quietDoor(req, res);
+      else quietDoor(req, res);
+      stream = res;
+    });
+    set("tb-a");
+    await until(() => !!held);
+    set("tb-b");
+    stream.destroy();
+    await until(() => !!reopen);
+    set("");
+    reopen();
+    await until(() => c.room("r1")?.link === "live");
+    reply(held, 200, {});
+    await statusTail(c);
+    expect(received).toEqual([["tb-a"], []]);
+  });
+
   it("keeps a bot's finished status behind its delayed working status", async () => {
     const received: string[][] = [];
     route = (req, res, body) => {

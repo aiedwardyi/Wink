@@ -216,8 +216,8 @@ interface Sync {
   undropped: boolean;
   /** The host's last status frame on this stream. */
   status?: { working: Array<{ id: string; since: number }>; online: string[] };
-  /** The bots this PC last told the host were working, per live stream. */
-  said?: string;
+  statusConfirmed?: { stream: ClientRequest; working: string };
+  statusQueued?: string;
 }
 
 export class GuestClient {
@@ -747,8 +747,9 @@ export class GuestClient {
     if (sync.stopped || sync.link === link) return;
     sync.link = link;
     sync.status = undefined;
-    // an outstanding POST can outlast the host's reset when the stream opens
-    sync.said = this.statusPosts.has(roomId) ? undefined : "";
+    sync.statusQueued = undefined;
+    // The host clears working bots on stream open. A late POST can overwrite that reset.
+    if (link !== "live") sync.statusConfirmed = undefined;
     if (link === "live") this.botsWorking(roomId);
     this.changed(roomId);
   }
@@ -757,17 +758,29 @@ export class GuestClient {
   botsWorking(roomId: string): void {
     const creds = joinedKey(roomId);
     const sync = this.syncs.get(roomId);
-    if (!creds || sync?.link !== "live") return;
+    const stream = sync?.req;
+    if (!creds || sync?.link !== "live" || !stream) return;
     const working = myRoomBots(roomId).filter((bot) => this.deps.botTurn?.(roomId, bot.id)?.working).map((bot) => bot.id);
-    const said = working.join(",");
-    if (sync.said === said) return;
-    sync.said = said;
+    const wanted = working.join(",");
+    const previous = this.statusPosts.get(roomId);
+    const queued = sync.statusQueued;
+    const isConfirmed = () => {
+      const confirmed = sync.statusConfirmed;
+      return wanted ? confirmed?.stream === stream && confirmed.working === wanted : !confirmed?.working;
+    };
+    if (queued === wanted || (!previous && isConfirmed())) return;
+    sync.statusQueued = wanted;
     // Each POST replaces this PC's whole working list.
-    const next = (this.statusPosts.get(roomId) ?? Promise.resolve()).then(() => {
-      if (sync.stopped || sync.link !== "live" || joinedKey(roomId)?.key !== creds.key) return;
-      return this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working }));
+    const next = (previous ?? Promise.resolve()).then(async () => {
+      if (sync.stopped || sync.req !== stream || sync.link !== "live" || joinedKey(roomId)?.key !== creds.key) return;
+      if (previous && queued === undefined && isConfirmed()) return;
+      const result = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working }));
+      const current = this.syncs.get(roomId);
+      if (result.ok && current && joinedKey(roomId)?.key === creds.key) current.statusConfirmed = { stream, working: wanted };
     }).catch(() => {}).finally(() => {
-      if (this.statusPosts.get(roomId) === next) this.statusPosts.delete(roomId);
+      if (this.statusPosts.get(roomId) !== next) return;
+      this.statusPosts.delete(roomId);
+      sync.statusQueued = undefined;
     });
     this.statusPosts.set(roomId, next);
   }
