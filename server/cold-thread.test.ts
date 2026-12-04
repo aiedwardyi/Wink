@@ -264,6 +264,32 @@ describe("warm chats", () => {
     expect(coldLoading(bot.threadId)).toBeUndefined();
     expect({ warms: read.mock.calls.length, adopts: adopt.mock.calls.length, loaded: store.loaded(bot.threadId) }).toEqual({ warms: 1, adopts: 0, loaded: true });
   });
+
+  it("warms the chats behind one whose load is still reading", async () => {
+    const setup = fresh();
+    const [a, b] = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
+    for (const bot of [a!, b!]) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
+    const post = Worker.prototype.postMessage;
+    let release: (() => void) | undefined;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: { threadId?: string; after?: number }, transfer) {
+      if (!release && request.threadId === a!.threadId && request.after === 0) release = () => post.call(this, request, transfer);
+      else post.call(this, request, transfer);
+    });
+    const store = fresh();
+    const read = vi.spyOn(store, "warm");
+    let start!: () => Promise<void>;
+    warmChats(store, () => [a!, b!], (begin) => (start = begin));
+    const load = coldLoad(store, a!.threadId);
+    await start();
+    await vi.waitFor(() => expect(store.loaded(b!.threadId)).toBe(true));
+    expect(coldLoading(a!.threadId)).toBe(load);
+    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([b!.threadId]);
+    release!();
+    await load;
+    await new Promise(setImmediate);
+    expect([store.loaded(a!.threadId), store.loaded(b!.threadId)]).toEqual([true, true]);
+    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([b!.threadId]);
+  });
 });
 
 setFlagsFromString("--expose-gc");
