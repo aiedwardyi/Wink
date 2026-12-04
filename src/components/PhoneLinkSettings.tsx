@@ -8,7 +8,7 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { ConnectDevices } from "./ConnectDevices";
 import { DeviceRow, DevicesGroup, YourPcs } from "./DeviceRows";
 import { PhoneAccessSettings } from "./PhoneAccessSettings";
-import { PhonePairing } from "./PhonePairing";
+import { PhonePairing, pairingOwner } from "./PhonePairing";
 import { Fold } from "./Fold";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 
@@ -16,13 +16,16 @@ export function PhoneLinkSettings() {
   const { t } = useI18n();
   const [on, setOn] = useState(false);
   const [othersOpen, setOthersOpen] = useState(false);
-  const [pairOpen, setPairOpen] = useState(false);
+  const [pair, setPair] = useState({ open: false, id: 0 });
+  const [owner] = useState(pairingOwner);
   const [tailscaleOpen, setTailscaleOpen] = useState(false);
   const [paired, setPaired] = useState(0);
   const [signIn, setSignIn] = useState<(() => void) | null>(null);
   const onSignIn = useCallback((open: (() => void) | null) => setSignIn(() => open), []);
   const onPaired = useCallback(() => setPaired((count) => count + 1), []);
-  const closePairing = useCallback(() => setPairOpen(false), []);
+  // Each Get Code press mounts a fresh panel, even while the last one is still folding away.
+  const togglePairing = useCallback(() => setPair((now) => (now.open ? { ...now, open: false } : { open: true, id: now.id + 1 })), []);
+  const closePairing = useCallback(() => setPair((now) => ({ ...now, open: false })), []);
   const otherWays = useRef<HTMLElement>(null);
   const pairing = useRef<HTMLDivElement>(null);
   const tailscale = useRef<HTMLDivElement>(null);
@@ -49,9 +52,9 @@ export function PhoneLinkSettings() {
         <Fold open={othersOpen} id="devices-other" onOpened={() => revealOnOpen(otherWays.current?.querySelector<HTMLElement>("[role='group']") ?? null)}>
           <DevicesGroup label={t("settings.devices.otherWays")}>
             <DeviceRow name={t("settings.devices.codeInstead")} sub={t("settings.devices.codeInsteadHelp")}
-              control={<button type="button" disabled={!on && !signIn} aria-expanded={pairOpen} aria-controls="phone-pairing" onClick={() => (on || !signIn ? setPairOpen((open) => !open) : signIn())} className={ROW_BUTTON}>{t("settings.devices.getCode")}</button>}>
-              <Fold open={pairOpen} id="phone-pairing" onOpened={() => revealOnOpen(pairing.current)}>
-                <div ref={pairing} className="pt-3"><PhonePairing onPaired={onPaired} onClose={closePairing} /></div>
+              control={<button type="button" disabled={!on && !signIn} aria-expanded={pair.open} aria-controls="phone-pairing" onClick={() => (on || !signIn ? togglePairing() : signIn())} className={ROW_BUTTON}>{t("settings.devices.getCode")}</button>}>
+              <Fold open={pair.open} id="phone-pairing" onOpened={() => revealOnOpen(pairing.current)}>
+                <div ref={pairing} className="pt-3"><PhonePairing key={pair.id} owner={owner} onPaired={onPaired} onClose={closePairing} /></div>
               </Fold>
             </DeviceRow>
             <DeviceRow name={t("settings.devices.tailscale")} sub={t("settings.devices.tailscaleHelp")}
