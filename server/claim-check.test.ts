@@ -16,8 +16,8 @@ describe("claim check", () => {
   it("flags an app's live state on another PC that no tool looked at, and backs it once ssh did", () => {
     const said = "When you're at Work: quit ChatGPT from the system tray. It hides there instead of closing, and it's blocking a test there.";
     expect(unbacked(said, [tool("Bash", "cat GATE-COLD-CLOCK3B.md")])).toEqual(["errand", "state"]);
-    expect(unbacked(said, [tool("Bash", "ssh work \"powershell -NoProfile -Command Get-Process ChatGPT\"")])).toEqual([]);
-    expect(unbacked(said, [tool("Bash", `ssh work powershell -EncodedCommand ${encoded("Get-Process ChatGPT")}`)])).toEqual([]);
+    expect(unbacked(said, [tool("Bash", "ssh work \"powershell -NoProfile -Command Get-Process ChatGPT\"", ["   1204      88   154320   201112   12.50   9876   1 ChatGPT"])])).toEqual([]);
+    expect(unbacked(said, [tool("Bash", `ssh work powershell -EncodedCommand ${encoded("Get-Process ChatGPT")}`, ["   1204      88   154320   201112   12.50   9876   1 ChatGPT"])])).toEqual([]);
   });
 
   it("never counts the bot's own notes or a spawned helper's card as a look", () => {
@@ -57,7 +57,7 @@ describe("claim check", () => {
     const said = "1. 남부 크롬 프로필에서 railway.com/account/tokens 열기";
     const docs = tool("mcp__agents__web_read", JSON.stringify({ url: "https://docs.railway.com/integrations/api" }));
     expect(unbacked(said, [docs], { room: true })).toEqual(["errand"]);
-    expect(unbacked(said, [tool("mcp__agents__web_read", JSON.stringify({ url: "https://railway.com/account/tokens" }))], { room: true })).toEqual([]);
+    expect(unbacked(said, [tool("mcp__agents__web_read", JSON.stringify({ url: "https://railway.com/account/tokens" }), ["Account Tokens: create a token for this account"])], { room: true })).toEqual([]);
     expect(unbacked(said, [docs])).toEqual([]);
   });
 
@@ -90,32 +90,20 @@ describe("claim check", () => {
     expect(unbacked(fixed, [tool("Bash", "gh pr list --json title", ["fix: Live Verify blank pictures"])])).toEqual(["state"]);
   });
 
-  it("never backs a claim with a row that writes or prints the claimed words, in the turn or in history", () => {
-    const merged = "PR #294 is merged.";
-    for (const [input, output] of [
-      ["echo 'PR #294 merged, per teammate' >> notes.md", ""],
-      ["printf 'PR #294 merged\\n' >> notes.md", ""],
-      ["cat >> notes.md <<'EOF'\nPR #294 merged\nEOF", ""],
-      ["Add-Content notes.md 'PR #294 merged'", ""],
-      ["Set-Content -Path notes.md -Value 'PR #294 merged'", ""],
-      ["'PR #294 merged' | Out-File -Append notes.md", ""],
-      ["echo 'PR #294 merged' | tee -a notes.md", "PR #294 merged"],
-      ["echo 'PR #294 merged'", "PR #294 merged"],
-      [`powershell -EncodedCommand ${encoded("Add-Content notes.md 'PR #294 merged'")}`, ""],
-    ]) {
-      const row = tool("Bash", input, [output]);
-      expect(unbacked(merged, [row])).toEqual(["state"]);
-      expect(unbacked(merged, [], { before: () => [row] })).toEqual(["state"]);
+  it("backs a claim only with what a row read back, never with the bot's own words written or printed", () => {
+    const merged = "PR #294 is merged.", live = "getwink.dev is live.";
+    const marks = (said: string, row: Message, before = false) => checkClaims(said, before ? [] : [row], { before: () => [row] }).map(({ backed, unknown }) => [backed, unknown]);
+    for (const [said, row] of [[merged, tool("Bash", "printf '- 12-01 | PR #294 merged by squash' >> log.md")], [merged, tool("Bash", "python -c \"open('n.md','a').write('PR #294 merged')\"")], [live, tool("Bash", "cd site; echo 'getwink.dev is live'", ["getwink.dev is live"])]] as const) {
+      expect([...marks(said, row), ...marks(said, row, true)]).toEqual([[false, "silent"], [false, undefined]]);
     }
-    expect(unbacked("getwink.dev is live.", [tool("Bash", "echo 'getwink.dev is live' >> built.md", [""])])).toEqual(["state"]);
-    expect(unbacked(merged, [tool("Write", "C:\\notes.md", ["PR #294 merged"])])).toEqual(["state"]);
-    expect(unbacked(merged, [], { before: () => [tool("Edit", "C:\\notes.md", ["PR #294 merged"])] })).toEqual(["state"]);
-    // real reads still back, and a redirect of errors or to nowhere is no write
-    expect(unbacked(merged, [tool("Bash", "gh pr view 294 --json state 2>&1", ['{"state":"MERGED"}'])])).toEqual([]);
-    expect(unbacked(merged, [tool("PowerShell", "gh pr view 294 --json state 2>$null", ['{"state":"MERGED"}'])])).toEqual([]);
-    expect(unbacked(merged, [tool("PowerShell", "Select-String -Path CHANGELOG.md -Pattern '#294'", ["CHANGELOG.md:12: #294 merged"])])).toEqual([]);
-    expect(unbacked(merged, [tool("Bash", "rg -n '#294' CHANGELOG.md > /dev/null && cat CHANGELOG.md", ["#294 merged"])])).toEqual([]);
-    expect(unbacked("getwink.dev is live.", [tool("Bash", "curl -sI https://getwink.dev 2>/dev/null | head -1", ["HTTP/2 200"])])).toEqual([]);
+    expect(marks(merged, tool("Bash", 'git commit -m "PR #294 merged"', ["[main abc1234] PR #294 merged"]))).toEqual([[false, undefined]]);
+    for (const [said, input, output] of [
+      [live, "curl -s https://getwink.dev | grep -o '<title>.*</title>'", "<title>Wink</title>"],
+      [merged, 'echo "$(gh pr view 294 --json state -q .state)"', "MERGED"],
+      [merged, "gh pr view 294 --json state | tee pr.json", '{"state":"MERGED"}'],
+      [merged, "gh pr list --state merged --json number,state,url --jq '.[] | select(.number >= 294)'", '{"number":294,"state":"MERGED","url":"https://github.com/o/r/pull/294"}'],
+      [merged, "Select-String -Path CHANGELOG.md -Pattern '#294'", "CHANGELOG.md:12: #294 merged"],
+    ]) expect(unbacked(said, [tool("Bash", input, [output])])).toEqual([]);
   });
 
   it("reads a chat's history once a reply, only its recent rows, and never a chat that is not loaded", () => {
@@ -130,8 +118,8 @@ describe("claim check", () => {
     expect(unbacked("PR #2437 is merged.", [], { before: () => [merge, ...filler.slice(0, 1999)] })).toEqual([]);
     expect(unbacked("PR #2437 is merged.", [], { before: () => [merge, ...filler.slice(0, 2000)] })).toEqual(["state"]);
     expect(unbacked("PR #2437 is merged.", [], { before: () => [{ ...merge, at: 0 }, { ...filler[0], at: 8 * 24 * 60 * 60 * 1000 }] })).toEqual(["state"]);
-    expect(checkClaims("PR #2437 is merged.", [], { before: () => undefined })).toEqual([expect.objectContaining({ backed: false, history: "cold" })]);
-    expect(checkClaims("PR #2437 is merged.", [], { before: () => [] })[0].history).toBeUndefined();
+    expect(checkClaims("PR #2437 is merged.", [], { before: () => undefined })).toEqual([expect.objectContaining({ backed: false, unknown: "cold" })]);
+    expect(checkClaims("PR #2437 is merged.", [], { before: () => [] })[0].unknown).toBeUndefined();
   });
 
   it("flags an absence a stale or case-bound search cannot back, and backs one a case-blind search of shipped code does", () => {
@@ -151,15 +139,17 @@ describe("claim check", () => {
     try {
       logReplyClaims(dir, { threadId: "th1", messageId: "m1", botId: "b1", text: "At Work, quit ChatGPT from the system tray.", rows: [] });
       logReplyClaims(dir, { threadId: "th1", messageId: "m2", text: "Hi!", rows: [] });
+      logReplyClaims(dir, { threadId: "th1", messageId: "m4", text: "PR #294 is merged.", rows: [tool("Bash", "echo 'PR #294 merged' >> notes.md")] });
       logReplyClaims(dir, { threadId: "g1", messageId: "m3", room: true, text: "Project Bluebird Falcon Orchard Lantern: fixed.\nsk-ant-api03-Zq9xVb7KpL2mN4rT6wY8 is now live on mail.example.com.\nThere's no inbox named jane.doe@example.com.\nEverything for Bluebird works, tell your dad.", rows: [] });
       await claimLogIdle();
       const log = readFileSync(join(dir, CLAIM_LOG), "utf8");
       const entries = log.trim().split("\n").map((line) => JSON.parse(line));
-      expect(entries.slice(0, 2).map(({ messageId, unbacked: count, claims }) => ({ messageId, count, claims }))).toEqual([
-        { messageId: "m1", count: 1, claims: [{ kind: "errand", on: ["app", "pc"], backed: false }] },
-        { messageId: "m2", count: 0, claims: [] },
+      expect(entries.slice(0, 3).map(({ messageId, unbacked: count, unknown, claims }) => ({ messageId, count, unknown, claims }))).toEqual([
+        { messageId: "m1", count: 1, unknown: 0, claims: [{ kind: "errand", on: ["app", "pc"], backed: false }] },
+        { messageId: "m2", count: 0, unknown: 0, claims: [] },
+        { messageId: "m4", count: 0, unknown: 1, claims: [{ kind: "state", on: ["pr"], backed: false, unknown: "silent" }] },
       ]);
-      expect(entries[2].claims.map(({ kind }: { kind: string }) => kind)).toEqual(["state", "state", "absence", "others"]);
+      expect(entries[3].claims.map(({ kind }: { kind: string }) => kind)).toEqual(["state", "state", "absence", "others"]);
       for (const word of secrets) expect(log.toLowerCase()).not.toContain(word.toLowerCase());
     } finally {
       rmSync(dir, { recursive: true, force: true });

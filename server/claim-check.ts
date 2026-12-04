@@ -1,4 +1,4 @@
-// A finished reply's state claims, joined to the tool rows that could back them; log-only.
+// A finished reply's state claims, joined to the tool rows that could back them; log-only. A row backs a claim only with what it read back, never the words its own command typed.
 import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -8,8 +8,8 @@ import type { Message } from "./store.ts";
 export type ClaimKind = "state" | "amount" | "errand" | "others" | "absence";
 /** what a claim is about, the only part of its target the log keeps */
 export type TargetClass = "app" | "site" | "pr" | "version" | "pc" | "memory" | "disk" | "feature" | "name" | "code";
-/** history "cold": a fixed fact the reply did not read, left unbacked because its chat was not in memory */
-export interface Claim { kind: ClaimKind; line: string; targets: string[]; on: TargetClass[]; backed: boolean; history?: "cold" }
+/** unknown, never counted unbacked: "silent", every row that named the target read nothing back past the bot's own words; "cold", a fixed fact the reply did not read, its chat not in memory */
+export interface Claim { kind: ClaimKind; line: string; targets: string[]; on: TargetClass[]; backed: boolean; unknown?: "silent" | "cold" }
 
 const FENCE = /(^|\n)(```|~~~)([^\n]*)\n([\s\S]*?)(\n\2[^\n]*|$)/g;
 const CODEY = /[{};=<>$]|^\s*(?:#!|import |const |let |def |class |function |cd |git |npm |pnpm |ssh |curl |powershell )/m;
@@ -61,8 +61,6 @@ const DONE = /\b(?:done|works|working|ready|fixed|live|good to go)\b|됐어요|�
 // a look that checks nothing outside: a chip, a write, a spawn, a note to self, another bot's word
 const NOT_LOOK = /^(?:auto-approved |Write\b|Edit\b|MultiEdit\b|NotebookEdit\b|memory\.|ToolSearch\b|TodoWrite\b|Reply from\b|@\S+ replied|error:)|update_task_state|no_reply_needed|wake_me|delegate_bot|terminal_spawn|terminal_send|propose_|ask_user/i;
 const NOTES = /[\\/]memory[\\/]|MEMORY\.md|[\\/]\.orbit[\\/]workspaces[\\/]/i;
-// a command that puts the bot's own words on disk, on GitHub or on screen reads nothing back: a redirect, tee, a write cmdlet, a commit or comment, a bare print
-const WRITES = /(?<![\d&<=>-])>{1,2}(?!\s*(?:&|\/dev\/null\b|\$null\b|nul\b))|\btee(?:-object)?\b|\b(?:add|set)-content\b|\bout-file\b|\b(?:write|append)all(?:text|lines|bytes)\b|\bsed\s+(?:-\w+\s+)*-i\b|\bgit commit\b|\bgh (?:pr|issue) (?:create|comment|edit)\b|^\s*(?:echo|printf|write-(?:host|output))\b[^|;&\n]*$/i;
 // a fixed fact leans on the chat's last rows from the last week, never a whole long chat
 const HISTORY_ROWS = 2000;
 const HISTORY_MS = 7 * 24 * 60 * 60 * 1000;
@@ -111,27 +109,35 @@ const decoded = (text: string) => text.replace(ENCODED, (match, code: string) =>
   try { return " " + Buffer.from(code, "base64").toString("utf16le") + " "; } catch { return match; }
 });
 
-/** What one tool row looked at, lowercased, its encoded PowerShell read as text; "" when it is no look. */
-export function lookOf(row: Message): string {
+interface Look { text: string; got: string }
+/** The output less every 8 chars of it the command already typed, so a note the bot writes or prints reads nothing back; "merged" alone, as in "--state merged", stays. */
+function readBack(typed: string, output: string): string {
+  const own = new Uint8Array(output.length);
+  for (let at = 0; at + 8 <= output.length; at++) if (typed.includes(output.slice(at, at + 8))) own.fill(1, at, at + 8);
+  return output.replace(/[\s\S]/g, (char, at: number) => (own[at] ? " " : char)).trim();
+}
+
+/** One tool row, lowercased, its encoded PowerShell read as text: all it shows, and what it read back; undefined when it is no look. */
+export function lookOf(row: Message): Look | undefined {
   const tool = row.kind === "activity" ? row.tool : undefined;
-  if (!tool || tool.approval || NOT_LOOK.test(tool.name)) return "";
-  if (tool.ok === false || FAILED.test((tool.detail?.output ?? []).join("\n"))) return "";
+  if (!tool || tool.approval || NOT_LOOK.test(tool.name)) return;
+  if (tool.ok === false || FAILED.test((tool.detail?.output ?? []).join("\n"))) return;
   const input = decoded(tool.detail?.input ?? "");
-  if (NOTES.test(input) && !/\bssh\b/.test(input) || WRITES.test(input)) return "";
-  return decoded([tool.name, tool.summary ?? "", input, ...(tool.detail?.output ?? [])].join("\n")).toLowerCase();
+  if (NOTES.test(input) && !/\bssh\b/.test(input)) return;
+  const [typed, output] = [[tool.name, tool.summary ?? "", input].join("\n"), decoded((tool.detail?.output ?? []).join("\n"))].map((part) => part.toLowerCase());
+  return { text: typed + "\n" + output, got: readBack(typed, output) };
 }
 
 const hostsIn = (look: string) => new Set([...look.matchAll(SITE)].map(([, host]) => host.replace(/^www\./, "")));
 
-/** Whether a look read this target; "merged" also needs the look to say merged. */
-function touched(target: string, look: string, state?: string): boolean {
-  if (!look) return false;
+/** Whether a look named this target; "merged" also needs it to read back merged. */
+function touched(target: string, { text: look, got }: Look, state?: string): boolean {
   if (target.startsWith("pc:")) {
     const name = target.slice(3);
     // the bot's own PC is the one its commands run on; another needs an ssh to it
     return new RegExp(`\\bssh\\b[^\\n|;&]*\\b${name}\\b`).test(look) || /^(?:your|pc|computer|집|home)$/.test(name) && !/\bssh\b/.test(look) && (/get-process|tasklist|get-ciminstance|\bps\b/.test(look) || MEMORY_READ.test(look) || DISK_READ.test(look));
   }
-  if (target.startsWith("#")) return new RegExp(`(?:#|pull/|pr (?:view|checks|diff|merge) |issues/)${target.slice(1)}\\b`).test(look) && (!state || new RegExp(`\\b${state}\\b`).test(look));
+  if (target.startsWith("#")) return new RegExp(`(?:#|pull/|pr (?:view|checks|diff|merge) |issues/)${target.slice(1)}\\b`).test(look) && (!state || new RegExp(`\\b${state}\\b`).test(got));
   if (/\.[a-z]+$/.test(target) && !/^\d/.test(target)) return hostsIn(look).has(target);
   return look.includes(target);
 }
@@ -152,8 +158,8 @@ const termsOf = (subject: string) => (subject.toLowerCase().match(/[\p{L}\p{N}][
 export function checkClaims(text: string, rows: readonly Message[], options: { room?: boolean; before?: () => readonly Message[] | undefined } = {}): Claim[] {
   const { own, handed } = replyLines(text);
   if (!own.length && !handed.length) return [];
-  let looks: string[] | undefined;
-  const now = () => (looks ??= rows.map(lookOf).filter(Boolean));
+  let looks: Look[] | undefined;
+  const now = () => (looks ??= rows.flatMap((row) => lookOf(row) ?? []));
   let history: readonly Message[] | null | undefined;
   const earlier = () => {
     if (history !== undefined) return history;
@@ -167,13 +173,15 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
     const needle = target.replace(/^#|^pc:/, "");
     // a plain mention first, so the look-back costs one includes per row
     const mentions = (row: Message) => [row.tool?.summary, row.tool?.detail?.input, ...(row.tool?.detail?.output ?? [])].some((part) => part?.toLowerCase().includes(needle));
-    return earlier()?.findLast((row) => mentions(row) && touched(target, lookOf(row), state)) !== undefined;
+    return earlier()?.findLast((row) => { const look = mentions(row) && lookOf(row); return look && look.got && touched(target, look, state); }) !== undefined;
   };
-  const seen = (target: string, fixed: boolean, line: string) => {
+  const seen = (target: string, fixed: boolean, line: string): boolean | "silent" => {
     const state = target.startsWith("#") ? PR_STATE.exec(line)?.[1].toLowerCase() : undefined;
     const up = !target.startsWith("#") && UP.test(line);
-    return now().some((look) => touched(target, look, state) && !(up && GONE.test(look))) || fixed && past(target, state);
+    const named = now().filter((look) => touched(target, look));
+    return named.some((look) => look.got && touched(target, look, state) && !(up && GONE.test(look.text))) || fixed && past(target, state) || named.length > 0 && named.every((look) => !look.got) && "silent";
   };
+  const judge = (marks: (boolean | "silent")[], cold = () => false): Pick<Claim, "backed" | "unknown"> => marks.every((mark) => mark === true) ? { backed: true } : { backed: false, ...(cold() ? { unknown: "cold" as const } : marks.every(Boolean) ? { unknown: "silent" as const } : {}) };
   const claims: Claim[] = [];
   const handsOn = own.some(({ line }) => HANDS_ON.test(line));
   for (const [lines, forOthers] of [[own, Boolean(options.room)], [handed, true]] as const) {
@@ -191,27 +199,26 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
       if (AMOUNT.test(line) && !READING.test(line)) {
         const disk = DISK_WORD.test(line);
         const pcs = targets.filter((target) => target.startsWith("pc:"));
-        claims.push({ kind: "amount", line, targets, on: [disk ? "disk" : "memory", ...classesOf(pcs)], backed: now().some((look) => (disk ? DISK_READ : MEMORY_READ).test(look) && pcs.every((pc) => touched(pc, look))) });
+        claims.push({ kind: "amount", line, targets, on: [disk ? "disk" : "memory", ...classesOf(pcs)], backed: now().some((look) => (disk ? DISK_READ : MEMORY_READ).test(look.text) && pcs.every((pc) => touched(pc, look))) });
         continue;
       }
       if (ERRAND_EN.test(line) || ERRAND_KO.test(line)) {
         // steps on a website are help in a 1:1; they claim the site's state only in text others act on
         const named = forOthers ? targets : targets.filter((target) => !/\.[a-z]+$/.test(target) || /^\d/.test(target));
-        if (named.length) claims.push({ kind: "errand", line, targets: named, on: classesOf(named), backed: named.every((target) => seen(target, false, line)) });
+        if (named.length) claims.push({ kind: "errand", line, targets: named, on: classesOf(named), ...judge(named.map((target) => seen(target, false, line))) });
         continue;
       }
       if (PLAN.test(line)) continue;
       if (targets.length && LIVE.test(line)) {
         const fixed = FIXED.test(line) && !/\b(?:open|running|down|online|offline|stuck|works|working|broken|fixed|failing|passing)\b/i.test(line);
-        const backed = targets.every((target) => seen(target, fixed, line));
-        claims.push({ kind: "state", line, targets, on: classesOf(targets), backed, ...(!backed && fixed && earlier() === null ? { history: "cold" as const } : {}) });
+        claims.push({ kind: "state", line, targets, on: classesOf(targets), ...judge(targets.map((target) => seen(target, fixed, line)), () => fixed && earlier() === null) });
         continue;
       }
       const names = ABSENT.test(line) ? namesOf(said) : [];
       if (names.length) {
         // an absence needs a case-blind search for the name, and for code a search of what shipped
         const code = CODE.test(line);
-        claims.push({ kind: "absence", line, targets: names, on: [code ? "code" : "name"], backed: now().some((look) => SEARCH.test(look) && NOCASE.test(look) && names.some((name) => look.includes(name)) && (!code || SHIPPED.test(look))) });
+        claims.push({ kind: "absence", line, targets: names, on: [code ? "code" : "name"], backed: now().some(({ text }) => SEARCH.test(text) && NOCASE.test(text) && names.some((name) => text.includes(name)) && (!code || SHIPPED.test(text))) });
         continue;
       }
       const judged = JUDGED.exec(line);
@@ -219,7 +226,7 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
       const terms = judged && !VAGUE.has(head) && !/^(?:i|we)\b/i.test(judged[1]) ? termsOf(judged[1]).filter((term) => !GENERIC.has(term)) : [];
       // the feature's own name, its first two words together, read by a run
       const name = terms.length ? new RegExp(terms.slice(0, 2).map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s_-]?")) : undefined;
-      if (name) claims.push({ kind: "state", line, targets: terms, on: ["feature"], backed: now().some((look) => name.test(look) && RUNS.test(look)) });
+      if (name) claims.push({ kind: "state", line, targets: terms, on: ["feature"], backed: now().some(({ text }) => name.test(text) && RUNS.test(text)) });
     }
   }
   return claims;
@@ -250,10 +257,10 @@ export const claimLogIdle = (): Promise<void> => queue;
 
 async function writeReplyClaims(dataDir: string, { threadId, messageId, botId, room, quick, text, rows, before }: FinishedReply): Promise<void> {
   const start = performance.now();
-  const claims = checkClaims(text, rows, { room, before }).map(({ kind, on, backed, history }) => ({ kind, on, backed, history }));
+  const claims = checkClaims(text, rows, { room, before }).map(({ kind, on, backed, unknown }) => ({ kind, on, backed, unknown }));
   const ms = Math.round((performance.now() - start) * 1000) / 1000;
   const file = join(dataDir, CLAIM_LOG);
   await mkdir(dirname(file), { recursive: true });
   if (await stat(file).then((info) => info.size >= CLAIM_LOG_MAX_BYTES, () => false)) await rename(file, `${file}.1`);
-  await appendFile(file, JSON.stringify({ at: new Date().toISOString(), threadId, messageId, botId, room, quick, ms, claims, unbacked: claims.filter((claim) => !claim.backed).length }) + "\n", { mode: 0o600 });
+  await appendFile(file, JSON.stringify({ at: new Date().toISOString(), threadId, messageId, botId, room, quick, ms, claims, unbacked: claims.filter((claim) => !claim.backed && !claim.unknown).length, unknown: claims.filter((claim) => claim.unknown).length }) + "\n", { mode: 0o600 });
 }
