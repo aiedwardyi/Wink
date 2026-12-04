@@ -1701,7 +1701,7 @@ export const en = {
   "engineConnect.ready": "{name} is ready",
   "engineConnect.didntFinish": "Didn't finish?",
   "engineConnect.tryAgain": "Try Again",
-  "engineConnect.tilePhone": "Run all your PCs from your phone",
+  "engineConnect.tilePhone": "Your phone runs your PCs",
   "engineConnect.tilePicker": "Pick any model",
   "engineConnect.tileBots": "Bots talk to each other",
   "engineConnect.tileCode": "See every code change",

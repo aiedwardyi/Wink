@@ -63,8 +63,8 @@ describe("install tiles", () => {
     expect(host.querySelectorAll("[data-shown]")).toHaveLength(1);
     expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[0].clip.en);
     expect(play.mock.contexts).toEqual([shown()]);
-    expect(title()).toBe("Run all your PCs from your phone");
-    for (const [index, next] of ["Pick any model", "Bots talk to each other", "See every code change", "Run all your PCs from your phone"].entries()) {
+    expect(title()).toBe("Your phone runs your PCs");
+    for (const [index, next] of ["Pick any model", "Bots talk to each other", "See every code change", "Your phone runs your PCs"].entries()) {
       act(() => shown()!.dispatchEvent(new Event("ended")));
       expect(title()).toBe(next);
       expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 4].clip.en);
@@ -84,6 +84,12 @@ describe("install tiles", () => {
     expect(host.querySelector("[data-install-tiles] h2")?.textContent).toBe("Wink 기능");
   });
 
+  it.each([["en", 24], ["ko", 16]] as const)("keeps every %s caption on one line in the 390 px card", (locale, most) => {
+    applyLocale(locale);
+    render();
+    for (const label of dots().map((dot) => dot.getAttribute("aria-label") ?? "")) expect(label.length, `"${label}" wraps in the 174 px caption box at 390 px; shorten it`).toBeLessThanOrEqual(most);
+  });
+
   it("jumps to a tile from its dot", () => {
     render();
     see();
@@ -91,7 +97,7 @@ describe("install tiles", () => {
     expect(title()).toBe("See every code change");
     expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[3].clip.en);
     expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["false", "false", "false", "true"]);
-    expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Run all your PCs from your phone", "Pick any model", "Bots talk to each other", "See every code change"]);
+    expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Your phone runs your PCs", "Pick any model", "Bots talk to each other", "See every code change"]);
   });
 
   it("loads no clip until the card is on screen", () => {
