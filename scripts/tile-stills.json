@@ -1,8 +1,8 @@
 {
-  "build": "f61b9dba3ca604cd7b8d60092cfa07c5bcebd9d0",
+  "build": "da92037e8aab4bb83648ba0eb027ce5d7f06ebf3",
   "stills": {
     "samurai-ink": "7de9c594bc513e11",
-    "night-rain": "c3008842f929298e",
+    "night-rain": "758de3d91fb95c07",
     "warp": "71acd769b2b068d8",
     "circuit": "38690dcfa9227ccb",
     "neon-grid": "109ad3b2eec73a3d",
@@ -14,7 +14,7 @@
   "widths": {
     "360": {
       "samurai-ink": 0.011,
-      "night-rain": 0.007,
+      "night-rain": 0.006,
       "warp": 0.008,
       "circuit": 0.005,
       "neon-grid": 0.003,
@@ -25,7 +25,7 @@
     },
     "375": {
       "samurai-ink": 0.011,
-      "night-rain": 0.007,
+      "night-rain": 0.006,
       "warp": 0.008,
       "circuit": 0.005,
       "neon-grid": 0.002,
@@ -37,7 +37,7 @@
     "390": {
       "samurai-ink": 0.011,
       "night-rain": 0.006,
-      "warp": 0.008,
+      "warp": 0.007,
       "circuit": 0.005,
       "neon-grid": 0.002,
       "lagoon": 0.002,
@@ -49,7 +49,7 @@
       "samurai-ink": 0.011,
       "night-rain": 0.006,
       "warp": 0.007,
-      "circuit": 0.005,
+      "circuit": 0.004,
       "neon-grid": 0.002,
       "lagoon": 0.002,
       "lagoon-night": 0.002,
@@ -58,7 +58,7 @@
     },
     "412": {
       "samurai-ink": 0.012,
-      "night-rain": 0.007,
+      "night-rain": 0.006,
       "warp": 0.008,
       "circuit": 0.005,
       "neon-grid": 0.002,
@@ -69,8 +69,8 @@
     },
     "430": {
       "samurai-ink": 0.013,
-      "night-rain": 0.007,
-      "warp": 0.008,
+      "night-rain": 0.006,
+      "warp": 0.007,
       "circuit": 0.005,
       "neon-grid": 0.002,
       "lagoon": 0.002,
@@ -80,13 +80,13 @@
     },
     "900x1000": {
       "samurai-ink": 0.018,
-      "night-rain": 0.033,
-      "warp": 0.078,
+      "night-rain": 0.03,
+      "warp": 0.077,
       "circuit": 0.005,
       "neon-grid": 0.004,
-      "lagoon": 0.001,
+      "lagoon": 0.002,
       "lagoon-night": 0.001,
-      "snow": 0.007,
+      "snow": 0.006,
       "snow-night": 0.023
     }
   }
