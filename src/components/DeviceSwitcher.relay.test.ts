@@ -75,7 +75,7 @@ describe("relay PC switching", () => {
     expect(document.querySelector("[data-sidebar-footer] [data-pc-picker]")).toBeNull();
     const menu = await openMenu();
     const link = menu?.lastElementChild?.querySelector<HTMLAnchorElement>("[data-pc-picker]");
-    expect(link?.getAttribute("href")).toBe("https://app.getwink.dev/?pick=1");
+    expect(link?.getAttribute("href")).toBe(`https://app.getwink.dev/?pick=1&lang=${locale}`);
     expect(link?.textContent).toBe(locale === "ko" ? "다른 PC 선택…" : "Choose another PC…");
   });
 

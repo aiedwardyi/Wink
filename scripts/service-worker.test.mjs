@@ -365,14 +365,14 @@ describe("service worker", () => {
       URL,
       location: { hostname: RELAY, href: `https://${RELAY}/` },
       history: {},
-      navigator: { onLine: false, language: lang },
+      navigator: { onLine: false, language: lang === "ko" ? "en-US" : "ko-KR" },
       localStorage: { getItem: () => lang },
       document: { documentElement: {}, getElementById: element },
       window: { addEventListener() {} },
       setInterval() {},
       setTimeout() {},
     });
-    expect(element("pick").href).toBe("https://wink.test/?pick=1");
+    expect(element("pick").href).toBe(`https://wink.test/?pick=1&lang=${lang}`);
     expect(element("pick").textContent).toBe(text);
     expect(element("pick").hidden).toBe(false);
   });

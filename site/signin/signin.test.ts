@@ -498,6 +498,26 @@ describe("phone sign-in page", () => {
       expect(document.documentElement.lang).toBe("en");
       expect(document.getElementById("subtitle")?.textContent).toBe("Reach Wink on your PC from this phone.");
     });
+
+    // Wink saves its language on the PC's own address, which this page cannot read, so it comes on the link.
+    it.each([
+      ["ko-KR", "en", "Sign in", "Choose a PC", "Opening Wink…"],
+      ["en-US", "ko", "로그인", "PC 선택", "Wink 여는 중…"],
+    ])("follows Wink's language on the link over the phone's, through Google and back (phone %s, Wink %s)", async (phone, wink, signIn, choose, opening) => {
+      korean(phone);
+      open(`/?pick=1&lang=${wink}`, [{ label: LABEL_A, name: "Ada" }, { label: LABEL_B, name: "Zed" }]);
+      expect(document.documentElement.lang).toBe(wink);
+      prompts[0]!(hiddenMoment());
+      expect(title()).toBe(signIn);
+      inits[0]!.callback({ credential: DIR_TOKEN });
+      await vi.waitFor(() => expect(document.querySelectorAll("#list button")).toHaveLength(2));
+      expect(title()).toBe(choose);
+      dispatchEvent(new Event("pagehide"));
+      open(`/signin?pc=${LABEL_A}&m=${M}`, []);
+      await vi.waitFor(() => expect(inits).toHaveLength(1));
+      expect(document.documentElement.lang).toBe(wink);
+      expect(title()).toBe(opening);
+    });
   });
 
   it.each(["/signin", "/?pick=1"])("offers no link back to itself while signed out (%s)", (url) => {

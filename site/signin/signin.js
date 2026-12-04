@@ -18,13 +18,15 @@
     /\bwv\b/.test(navigator.userAgent) &&
     /Android/.test(navigator.userAgent) &&
     globalThis.matchMedia?.("(max-width: 800px) and (min-aspect-ratio: 4/5) and (max-aspect-ratio: 5/4)").matches === true;
-  // Same language pick as public/pair.html: Wink's saved choice, else the phone's.
+  const LANG = "wink-signin-lang";
+  // Wink saves its language on the PC's own address, so it comes on the link and is held for the trip through Google and back; else the phone's.
   const systemLang = /^(?:ko|kor)(?:$|[-_])/i.test(String(navigator.language || "").trim()) ? "ko" : "en";
-  let lang = systemLang;
+  let lang = new URLSearchParams(location.search).get("lang");
   try {
-    const saved = localStorage.getItem("omb-locale");
-    lang = saved === "ko" ? "ko" : saved === "en" ? "en" : systemLang;
+    if (lang === "ko" || lang === "en") sessionStorage.setItem(LANG, lang);
+    else lang = sessionStorage.getItem(LANG) || localStorage.getItem("omb-locale");
   } catch {}
+  if (lang !== "ko" && lang !== "en") lang = systemLang;
   const WORDS = {
     en: {
       signIn: "Sign in",
