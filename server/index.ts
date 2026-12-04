@@ -234,6 +234,7 @@ import {
   queueMark,
   queueRoomParticipation,
   queuedRoomBotIds,
+  queuedRoomItems,
   waitingSends,
   type Hands,
 } from "./steer-queue.ts";
@@ -2108,6 +2109,18 @@ function cancelGroupTurnOperations(groupId: string, threadId: string) {
   }
 }
 
+// The lines the Workers tab shows as running or queued: the ones the server's turns answer, never a guess.
+function groupJobLines(group: GroupRecord): { busyLineId?: string; queuedLines?: Array<{ id: string; lineId?: string }> } {
+  const busy = group.busyBotId ? roomTurnLines.get(group.threadId) : undefined;
+  // a queued turn answers as runClaimedGroupMemberTurn will: a teammate's ask, else its instruction
+  const lineOf = (item: { instructionId?: string; ask?: string }) => {
+    const askEntry = item.ask ? askById(item.ask)?.entryId : undefined;
+    return askEntry ? store.messagesFor(group.threadId).find((message) => message.roomEntryId === askEntry)?.id : item.instructionId;
+  };
+  const queued = group.hosted ? queuedRoomItems(group.id, group.threadId).map((item) => ({ id: item.botId, lineId: lineOf(item) })) : [];
+  return { ...(busy ? { busyLineId: busy } : {}), ...(queued.length ? { queuedLines: queued } : {}) };
+}
+
 const wireGroupTask = (task: GroupTaskRecord) => ({
   ...task,
   taskState: store.taskPacket(task.threadId) ?? undefined,
@@ -2119,6 +2132,7 @@ function publicGroupState(group: GroupRecord) {
     ...groupClears(group),
     working: groupIsWorking(group),
     waitingBotIds: group.hosted ? queuedRoomBotIds(group.id, group.threadId) : [],
+    ...groupJobLines(group),
     taskState: store.taskPacket(group.threadId) ?? undefined,
     ...(group.hosted ? { room: hostedRoomView(group.hosted, group.notice), botChain: liveBotChain(group as HostedGroup) } : {}),
   };
@@ -7277,7 +7291,7 @@ configureRoomAsks({
   endSession: async (ask) => { const bot = store.bot(ask.botId); await (bot && botAccounts.instance(bot, ask.threadId)?.adapter.endSession?.(ask.threadId)); },
   alert: roomAlert,
 });
-configureRoomDoor({ store, hostName: () => cfg.profile?.name?.trim() || "The host", onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
+configureRoomDoor({ store, hostName: () => cfg.profile?.name?.trim() || "The host", turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
 sweepRoomFiles(store.groups);
 const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
   client: { botSend: (...args) => guestClient.botSend(...args), botPicture: (...args) => guestClient.botPicture(...args), file: (...args) => guestClient.file(...args) },

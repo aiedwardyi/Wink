@@ -50,7 +50,6 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
     return {
       lines: hostJobLines(group.messages, host ?? "", true),
       bots: teamBots,
-      rule: group.defaultResponder,
       people: room?.people ?? [],
       host: host ?? "",
       me: { id: "host", host: true },

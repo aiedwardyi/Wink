@@ -9,190 +9,72 @@ const ben = { kind: "person" as const, id: "p-ben", name: "Ben" };
 const pixel = { kind: "bot" as const, id: "pixel", name: "Pixel" };
 const mochi = { kind: "bot" as const, id: "mochi", name: "Mochi", owner: "p-ben" };
 const bots = [{ id: "pixel", name: "Pixel" }, { id: "mochi", name: "Mochi", owner: "p-ben" }];
+const own = [{ id: "pixel", name: "Pixel" }, { id: "mochi", name: "Mochi" }];
 
-const say = (id: string, at: number, author: JobLine["author"], text: string, more: Partial<JobLine> = {}): JobLine => ({ id, at, author, text, ...more });
-
+const say = (id: string, at: number, author: JobLine["author"], more: Partial<JobLine> = {}): JobLine => ({ id, at, author, ...more });
 const input = (lines: JobLine[], more: Partial<GroupJobsInput> = {}): GroupJobsInput => ({
-  lines, bots, rule: { kind: "mentions" }, people: [{ id: "p-ben", name: "Ben" }], host: "Ada", me: { id: "p-ben" }, working: [], online: ["p-ben"], ...more,
+  lines, bots, people: [{ id: "p-ben", name: "Ben" }], host: "Ada", me: { id: "p-ben" }, working: [], online: ["p-ben"], ...more,
 });
+const host = { me: { id: "host", host: true }, bots: own, online: [] };
+const shape = (jobs: GroupJob[]) => jobs.map(({ askId, bot, asker, state, answerId }) => [askId, bot, asker, state, answerId]);
+const hostSays = (id: string, at: number, text: string, more: Partial<Message> = {}) => ({ id, at, role: "user", kind: "text", text, ...more }) as Message;
+const botSays = (id: string, at: number, bot: { id: string; name: string } | null, text: string, more: Partial<Message> = {}) =>
+  ({ id, at, role: "bot", kind: "text", text, ...(bot ? { from: { botId: bot.id, name: bot.name, color: "blue" } } : {}), ...more }) as Message;
 
-const rows = (jobs: ReturnType<typeof groupJobs>) => jobs.map(({ bot, asker, pc, state, askId, answerId }) => ({ bot, asker, pc, state, askId, answerId }));
-
-describe("groupJobs", () => {
-  it("says who asked, whose PC runs it, and links a done job to its answer", () => {
-    const jobs = groupJobs(input([
-      say("a1", 1_000, ada, "@Pixel check CI"),
-      say("a2", 61_000, pixel, "CI is green", { turnRootId: "a1" }),
-      say("a3", 62_000, ben, "@Mochi summarize the thread"),
-    ], { working: [{ id: "mochi", since: 63_000 }] }));
-    expect(rows(jobs)).toEqual([
-      { bot: "Mochi", asker: null, pc: null, state: "working", askId: "a3", answerId: undefined },
-      { bot: "Pixel", asker: "Ada", pc: "Ada", state: "done", askId: "a1", answerId: "a2" },
-    ]);
-    expect(jobs[0]!.since).toBe(63_000);
+describe("groupJobs: finished jobs from the rows a turn posted", () => {
+  it("says who asked, whose PC ran it, and links a done job to its answer", () => {
+    const jobs = groupJobs(input([say("a1", 1_000, ada), say("r1", 61_000, pixel, { tie: "a1" }), say("a2", 62_000, ben), say("r2", 70_000, mochi, { tie: "a2" })]));
+    expect(shape(jobs)).toEqual([["a2", "Mochi", null, "done", "r2"], ["a1", "Pixel", "Ada", "done", "r1"]]);
+    expect(jobs.map((job) => job.pc)).toEqual([null, "Ada"]);
     expect(jobs[1]!.took).toBe(60_000);
   });
 
-  it("queues a second ask behind the one a bot is on", () => {
-    const jobs = groupJobs(input([say("a1", 1, ada, "@Pixel one"), say("a2", 2, ben, "@Pixel two")], { working: [{ id: "pixel", since: 5 }] }));
-    expect(rows(jobs).map(({ askId, state }) => [askId, state])).toEqual([["a2", "queued"], ["a1", "working"]]);
+  it("makes no job from a person's line alone, tagged or not", () => {
+    expect(groupJobs(input([say("a1", 1, ada), say("a2", 2, ben)]))).toEqual([]);
   });
 
-  it("shows a bot waiting on a person as needing someone", () => {
-    expect(groupJobs(input([say("a1", 1, ben, "@Pixel deploy")], { needs: new Set(["pixel"]) }))[0]!.state).toBe("waiting");
+  it("makes no job from a row with no tie, as rows saved before this update", () => {
+    const messages = [hostSays("m1", 1, "@Pixel check the cover"), botSays("r1", 2, own[0]!, "Cover checked."), hostSays("m2", 3, "thanks")];
+    expect(groupJobs(input(hostJobLines(messages, "Ada"), host))).toEqual([]);
   });
 
-  it("marks a turn that ended on an error as couldn't finish", () => {
-    const jobs = groupJobs(input([say("a1", 1, ben, "@Pixel deploy"), say("e1", 2, pixel, "", { end: "failed", final: true })]));
-    expect(jobs[0]!.state).toBe("failed");
-    expect(groupJobs(input([say("a1", 1, ben, "@Mochi go")], { failed: new Set(["mochi"]) }))[0]!.state).toBe("failed");
+  it("opens the turn's last row, and the last row says how it ended", () => {
+    const lines = [say("a1", 1, ben), say("r1", 2, pixel, { tie: "a1" }), say("r2", 3, pixel, { tie: "a1" })];
+    expect(shape(groupJobs(input(lines)))).toEqual([["a1", "Pixel", null, "done", "r2"]]);
+    expect(shape(groupJobs(input([...lines, say("e1", 4, pixel, { tie: "a1", end: "failed" })])))).toEqual([["a1", "Pixel", null, "failed", undefined]]);
   });
 
-  it("can't reach a teammate's PC that is off, or the host while this PC can't hear it", () => {
-    const off = groupJobs(input([say("a1", 1_000, ada, "@Mochi notes")], { me: { id: "host", host: true }, online: ["p-ada"], heard: 120_000 }));
-    expect(rows(off)[0]).toMatchObject({ bot: "Mochi", pc: "Ben", state: "unreachable" });
-    expect(off[0]!.since).toBe(120_000);
-    const host = groupJobs(input([say("a1", 1, ben, "@Pixel check")], { live: false }));
-    expect(rows(host)[0]).toMatchObject({ pc: "Ada", state: "unreachable" });
-    // this PC's own bots run here whatever the host does
-    expect(groupJobs(input([say("a1", 1, ben, "@Mochi go")], { live: false }))[0]!.state).toBe("queued");
+  it("orders newest ask first, and lists the 20 newest finished jobs", () => {
+    const lines = Array.from({ length: 25 }, (_, n) => [say("a" + n, n * 2, ben), say("r" + n, n * 2 + 1, pixel, { tie: "a" + n })]).flat();
+    const jobs = groupJobs(input(lines));
+    expect(jobs).toHaveLength(20);
+    expect(jobs[0]!.askId).toBe("a24");
   });
 
-  it("posts no answer when the bot's next line belongs to a later ask", () => {
-    const jobs = groupJobs(input([say("a1", 1, ben, "@Pixel one"), say("a2", 2, ada, "@Pixel two"), say("r2", 3, pixel, "two done", { turnRootId: "a2" })]));
-    expect(rows(jobs).map(({ askId, state, answerId }) => [askId, state, answerId])).toEqual([["a2", "done", "r2"], ["a1", "done", undefined]]);
-  });
-
-  it("keeps an ask open while its bot answers an older one, busy or idle", () => {
-    const lines = [say("a1", 1, ben, "@Pixel one"), say("a2", 2, ada, "@Pixel two"), say("r1", 3, pixel, "one done", { turnRootId: "a1" })];
-    expect(groupJobs(input(lines, { working: [{ id: "pixel", since: 3 }] }))[0]).toMatchObject({ askId: "a2", state: "working" });
-    expect(rows(groupJobs(input(lines))).map(({ askId, state, answerId }) => [askId, state, answerId])).toEqual([["a2", "queued", undefined], ["a1", "done", "r1"]]);
-  });
-
-  it("follows Who answers, a reply, and a handoff, which is for the person who asked", () => {
-    const jobs = groupJobs(input([
-      say("a1", 1, ben, "can someone check CI"),
-      say("r1", 2, pixel, "On it. @Mochi run the tests", { turnRootId: "a1" }),
-      say("r2", 3, mochi, "Tests pass", { replyToId: "r1" }),
-      say("a2", 4, ada, "thanks", { replyToId: "r2" }),
-    ], { rule: { kind: "member", botId: "pixel" } }));
-    expect(rows(jobs).map(({ bot, asker, askId, state }) => [bot, asker, askId, state])).toEqual([
-      ["Mochi", "Ada", "a2", "queued"],
-      ["Mochi", null, "r1", "done"],
-      ["Pixel", null, "a1", "done"],
-    ]);
-  });
-
-  it("wakes no bot for a line that tags only a person", () => {
-    expect(groupJobs(input([say("a1", 1, ada, "@Ben can you look")]))).toEqual([]);
-  });
-});
-
-describe("groupJobs on what the room really ran", () => {
-  const own = [{ id: "pixel", name: "Pixel" }, { id: "mochi", name: "Mochi" }];
-  const host = { me: { id: "host", host: true }, bots: own, online: [] };
-  const hostSays = (id: string, at: number, text: string, more: Partial<Message> = {}) => ({ id, at, role: "user", kind: "text", text, ...more }) as Message;
-  const botSays = (id: string, at: number, bot: { id: string; name: string } | null, text: string, more: Partial<Message> = {}) =>
-    ({ id, at, role: "bot", kind: "text", text, ...(bot ? { from: { botId: bot.id, name: bot.name, color: "blue" } } : {}), ...more }) as Message;
-  const shape = (jobs: GroupJob[]) => jobs.map(({ askId, bot, asker, state, answerId }) => [askId, bot, asker, state, answerId]);
-
-  it("keeps a finished reply that lost its bot on its job, so the next ask is the one working", () => {
-    const messages = [
-      hostSays("m1", 1, "@Pixel @Mochi check the cover"),
-      botSays("m2", 2, own[0]!, "Cover looks fine"),
-      botSays("m3", 3, null, "Cover text is short"),
-      hostSays("m4", 4, "@Mochi now the index", { author: ben }),
-    ];
-    expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), { ...host, working: [{ id: "mochi", since: 5 }] })))).toEqual([
-      ["m4", "Mochi", "Ben", "working", undefined],
-      ["m1", "Mochi", null, "done", "m3"],
-      ["m1", "Pixel", null, "done", "m2"],
-    ]);
-  });
-
-  it("counts a posted picture as the answer", () => {
-    const messages = [hostSays("m1", 1, "@Pixel sketch the logo"), botSays("m2", 2, own[0]!, "", { kind: "screen", roomEntryId: "e2" })];
-    expect(shape(groupJobs(input(hostJobLines(messages, "Ada", true), host)))).toEqual([["m1", "Pixel", null, "done", "m2"]]);
-  });
-
-  it("opens each queued ask's own answer", () => {
-    const jobs = groupJobs(input([
-      say("a1", 1, ada, "@Pixel check the cover"), say("a2", 2, ada, "@Pixel check the index"),
-      say("r1", 3, pixel, "Cover checked."), say("r2", 4, pixel, "Index checked."),
-    ]));
-    expect(shape(jobs)).toEqual([["a2", "Pixel", "Ada", "done", "r2"], ["a1", "Pixel", "Ada", "done", "r1"]]);
-  });
-
-  it("never marks a job done on a progress line, only on the answer the turn posted", () => {
-    const asked = [hostSays("m1", 1, "@Pixel check the build"), botSays("m2", 2, own[0]!, "I am checking the build")];
-    expect(shape(groupJobs(input(hostJobLines(asked, "Ada", true), { ...host, working: [{ id: "pixel", since: 2 }] })))).toEqual([["m1", "Pixel", null, "working", undefined]]);
-    const posted = [...asked, botSays("m3", 3, own[0]!, "Build is green", { roomEntryId: "e3" })];
-    expect(shape(groupJobs(input(hostJobLines(posted, "Ada", true), host)))).toEqual([["m1", "Pixel", null, "done", "m3"]]);
-  });
-
-  it("reads how an ask ended from its line's askEnd, never its words", () => {
-    const jobs = groupJobs(input(joinedJobLines([
+  it("reads how an ask ended from askEnd, and an older host's end lines from their words", () => {
+    const tagged = joinedJobLines([
       { seq: 1, id: "j1", at: 1, author: ben, text: "@Pixel deploy" },
-      { seq: 2, id: "j2", at: 2, author: pixel, text: "Stopped: Ada's PC restarted. Ask again.", replyToId: "j1", askEnd: "failed" },
-      { seq: 3, id: "j3", at: 3, author: ben, text: "@Pixel retry" },
-      { seq: 4, id: "j4", at: 4, author: pixel, text: "Cancelled.", replyToId: "j3", askEnd: "cancelled" },
-      { seq: 5, id: "j5", at: 5, author: ben, text: "@Pixel ship it" },
-      { seq: 6, id: "j6", at: 6, author: pixel, text: 'Pixel can\'t take requests from you yet. Ada has to turn on "Can make bots work" for you.', replyToId: "j5", askEnd: "failed" },
-    ])));
-    expect(shape(jobs)).toEqual([
-      ["j5", "Pixel", null, "failed", undefined], ["j3", "Pixel", null, "cancelled", undefined], ["j1", "Pixel", null, "failed", undefined],
-    ]);
-    const mirrored = [hostSays("m1", 1, "@Pixel deploy", { author: ben, roomEntryId: "e1" }), botSays("m2", 2, own[0]!, "Cancelled.", { author: pixel, roomEntryId: "e2", replyToId: "m1", askEnd: "cancelled" })];
-    expect(shape(groupJobs(input(hostJobLines(mirrored, "Ada", true), host)))).toEqual([["m1", "Pixel", "Ben", "cancelled", undefined]]);
-  });
-
-  it("trusts askEnd over words that say otherwise", () => {
-    const jobs = groupJobs(input(joinedJobLines([
-      { seq: 1, id: "j1", at: 1, author: ben, text: "@Pixel try once more" },
       { seq: 2, id: "j2", at: 2, author: pixel, text: "Cancelled.", replyToId: "j1", askEnd: "failed" },
-      { seq: 3, id: "j3", at: 3, author: ben, text: "@Pixel last go" },
+      { seq: 3, id: "j3", at: 3, author: ben, text: "@Pixel retry" },
       { seq: 4, id: "j4", at: 4, author: pixel, text: "Pixel couldn't finish this.", replyToId: "j3", askEnd: "cancelled" },
-    ])));
-    expect(shape(jobs).map(([askId, , , state]) => [askId, state])).toEqual([["j3", "cancelled"], ["j1", "failed"]]);
-  });
-
-  it("reads an older host's end lines, which carry no askEnd, from their words", () => {
-    const jobs = groupJobs(input(joinedJobLines([
+    ]);
+    expect(shape(groupJobs(input(tagged))).map(([askId, , , state]) => [askId, state])).toEqual([["j3", "cancelled"], ["j1", "failed"]]);
+    const older = joinedJobLines([
       { seq: 1, id: "j1", at: 1, author: ben, text: "@Pixel deploy" },
       { seq: 2, id: "j2", at: 2, author: pixel, text: "Stopped: Ada's PC restarted. Ask again.", replyToId: "j1" },
       { seq: 3, id: "j3", at: 3, author: ben, text: "@Pixel retry" },
       { seq: 4, id: "j4", at: 4, author: pixel, text: "Cancelled.", replyToId: "j3" },
-      { seq: 5, id: "j5", at: 5, author: ben, text: "@Pixel ship it" },
-      { seq: 6, id: "j6", at: 6, author: pixel, text: 'Pixel can\'t take requests from you yet. Ada has to turn on "Can make bots work" for you.', replyToId: "j5" },
-    ])));
-    expect(shape(jobs).map(([askId, , , state]) => [askId, state])).toEqual([["j5", "failed"], ["j3", "cancelled"], ["j1", "failed"]]);
+    ]);
+    expect(shape(groupJobs(input(older))).map(([askId, , , state]) => [askId, state])).toEqual([["j3", "cancelled"], ["j1", "failed"]]);
   });
 
-  it("ties each answer to the line its turn answered, after a Stop or a silent turn, on every PC", () => {
-    const messages = [
-      hostSays("m1", 1, "@Pixel check the cover"),
-      hostSays("m2", 2, "@Pixel check the index"),
-      botSays("r2", 3, own[0]!, "Index checked.", { turnLineId: "m2" }),
-      hostSays("m3", 4, "@Pixel third thing"),
-      botSays("r3", 5, own[0]!, "Third done.", { turnLineId: "m3" }),
-    ];
-    const want = [["m3", "Pixel", null, "done", "r3"], ["m2", "Pixel", null, "done", "r2"], ["m1", "Pixel", null, "cancelled", undefined]];
-    expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), host)))).toEqual(want);
-    const shared = messages.map((message) => ({ ...message, roomEntryId: "e-" + message.id, ...(message.role === "user" ? { author: ada } : {}) }));
-    expect(shape(groupJobs(input(hostJobLines(shared, "Ada", true), host)))).toEqual(want);
-    const joined = joinedJobLines([
-      { seq: 1, id: "m1", at: 1, author: ada, text: "@Pixel check the cover" },
-      { seq: 2, id: "m2", at: 2, author: ada, text: "@Pixel check the index" },
-      { seq: 3, id: "r2", at: 3, author: pixel, text: "Index checked.", turnRootId: "m2" },
-      { seq: 4, id: "m3", at: 4, author: ada, text: "@Pixel third thing" },
-      { seq: 5, id: "r3", at: 5, author: pixel, text: "Third done.", turnRootId: "m3" },
-    ]);
-    expect(shape(groupJobs(input(joined, { bots: own })))).toEqual(want.map(([askId, bot, , state, answerId]) => [askId, bot, "Ada", state, answerId]));
+  it("reads a Stop that kept some words as cancelled; a Stop before any words leaves no job", () => {
     const stopped = [hostSays("m1", 1, "@Pixel check the cover"), botSays("r1", 2, own[0]!, "Checking the co", { turnLineId: "m1", stopped: true })];
     expect(shape(groupJobs(input(hostJobLines(stopped, "Ada"), host)))).toEqual([["m1", "Pixel", null, "cancelled", undefined]]);
+    expect(groupJobs(input(hostJobLines([hostSays("m1", 1, "@Pixel check the cover")], "Ada"), host))).toEqual([]);
   });
 
-  it("opens the answer a turn tied to when a later ask for the bot came first", () => {
+  it("ties each answer to the line its turn answered, on the host and a joined PC", () => {
     const messages = [
       hostSays("m1", 1, "@Pixel @Mochi check the cover"),
       hostSays("m2", 2, "@Mochi now the index"),
@@ -200,89 +82,115 @@ describe("groupJobs on what the room really ran", () => {
       botSays("r2", 4, own[1]!, "Cover text is short.", { turnLineId: "m1" }),
       botSays("r3", 5, own[1]!, "Index is fine.", { turnLineId: "m2" }),
     ];
-    expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), host)))).toEqual([
-      ["m2", "Mochi", null, "done", "r3"], ["m1", "Mochi", null, "done", "r2"], ["m1", "Pixel", null, "done", "r1"],
-    ]);
+    const want = [["m2", "Mochi", null, "done", "r3"], ["m1", "Mochi", null, "done", "r2"], ["m1", "Pixel", null, "done", "r1"]];
+    expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), host)))).toEqual(want);
+    const joined = joinedJobLines(messages.map((message, n) => ({ seq: n + 1, id: message.id, at: message.at, text: message.text ?? "",
+      author: message.role === "user" ? ada : { kind: "bot" as const, id: message.from!.botId, name: message.from!.name }, ...(message.turnLineId ? { turnRootId: message.turnLineId } : {}) })));
+    expect(shape(groupJobs(input(joined, { bots: own })))).toEqual(want.map(([askId, bot, , state, answerId]) => [askId, bot, "Ada", state, answerId]));
   });
 
-  it("gives a typed answer to a bot's question to that bot only, unless it tags another", () => {
+  it("adds nothing for a line the server sent into a running turn, or a typed answer to one bot", () => {
     const messages = [
-      hostSays("m1", 1, "@Pixel pick a headline"),
-      botSays("r1", 2, own[0]!, "Which one?", { turnLineId: "m1" }),
-      hostSays("m2", 3, "the bold one please", { askedBy: "pixel" }),
-      hostSays("m3", 4, "@Mochi you pick", { askedBy: "pixel" }),
+      hostSays("m1", 1, "@Pixel job one"),
+      hostSays("m2", 2, "also check the footer", { steered: true }),
+      botSays("r1", 3, own[0]!, "Job one done.", { turnLineId: "m1" }),
+      hostSays("m3", 4, "the bold one please"),
+      botSays("r2", 5, own[0]!, "Bold it is.", { turnLineId: "m3" }),
     ];
-    const jobs = groupJobs(input(hostJobLines(messages, "Ada"), { ...host, rule: { kind: "everyone" } }));
-    expect(jobs.map((job) => `${job.askId}:${job.botId}`)).toEqual(["m3:mochi", "m2:pixel", "m1:pixel"]);
+    expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), host)))).toEqual([["m3", "Pixel", null, "done", "r2"], ["m1", "Pixel", null, "done", "r1"]]);
   });
 
-  it("shows the bot picked from the menu when two share a name", () => {
-    const twins = [{ id: "pixel", name: "Pixel" }, { id: "pixel-2", name: "Pixel" }];
-    const jobs = groupJobs(input(hostJobLines([hostSays("m1", 1, "@Pixel check", { mentionIds: ["pixel-2"] })], "Ada"), { ...host, bots: twins }));
-    expect(jobs.map((job) => job.botId)).toEqual(["pixel-2"]);
+  it("never finishes a job on a progress row; the posted row or picture is the answer", () => {
+    const asked = [hostSays("m1", 1, "@Pixel check the build"), botSays("m2", 2, own[0]!, "I am checking the build", { turnLineId: "m1" })];
+    expect(groupJobs(input(hostJobLines(asked, "Ada", true), host))).toEqual([]);
+    const posted = [...asked, botSays("m3", 3, own[0]!, "Build is green", { turnLineId: "m1", roomEntryId: "e3" })];
+    expect(shape(groupJobs(input(hostJobLines(posted, "Ada", true), host)))).toEqual([["m1", "Pixel", null, "done", "m3"]]);
+    const picture = [hostSays("m1", 1, "@Pixel sketch the logo"), botSays("m2", 2, own[0]!, "", { kind: "screen", turnLineId: "m1", roomEntryId: "e2" })];
+    expect(shape(groupJobs(input(hostJobLines(picture, "Ada", true), host)))).toEqual([["m1", "Pixel", null, "done", "m2"]]);
   });
 
-  it("keeps who took an untagged ask when Who answers changes later", () => {
-    const lines = [say("a1", 1, ben, "check CI"), say("r1", 2, pixel, "CI is green", { turnRootId: "a1" })];
-    for (const botId of ["pixel", "mochi"]) expect(shape(groupJobs(input(lines, { rule: { kind: "member", botId } })))).toEqual([["a1", "Pixel", null, "done", "r1"]]);
-  });
-
-  it("gives a handoff the person who asked, on the host and on their PC", () => {
+  it("gives a handoff the person who asked", () => {
     const messages = [
       hostSays("m1", 1, "@Pixel look at the draft", { author: ben }),
-      botSays("m2", 2, own[0]!, "@Mochi can you proofread"),
-      botSays("m3", 3, own[1]!, "Proofread done"),
+      botSays("m2", 2, own[0]!, "@Mochi can you proofread", { turnLineId: "m1" }),
+      botSays("m3", 3, own[1]!, "Proofread done", { turnLineId: "m1" }),
     ];
-    expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), host)))).toEqual([["m2", "Mochi", "Ben", "done", "m3"], ["m1", "Pixel", "Ben", "done", "m2"]]);
+    expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), host)))).toEqual([["m1", "Mochi", "Ben", "done", "m3"], ["m1", "Pixel", "Ben", "done", "m2"]]);
     const joined = joinedJobLines([
       { seq: 1, id: "j1", at: 1, author: ben, text: "@Pixel look at the draft" },
       { seq: 2, id: "j2", at: 2, author: pixel, text: "@Mochi can you proofread", turnRootId: "j1" },
+      { seq: 3, id: "j3", at: 3, author: { kind: "bot", id: "mochi", name: "Mochi" }, text: "Proofread done", replyToId: "j2" },
     ]);
-    expect(shape(groupJobs(input(joined, { bots: own })))).toEqual([["j2", "Mochi", null, "queued", undefined], ["j1", "Pixel", null, "done", "j2"]]);
+    expect(shape(groupJobs(input(joined, { bots: own, me: { id: "p-ada" } })))).toEqual([["j2", "Mochi", "Ben", "done", "j3"], ["j1", "Pixel", "Ben", "done", "j2"]]);
   });
 
-  it("makes no job from a file post's caption", () => {
-    const lines = joinedJobLines([
-      { seq: 1, id: "j1", at: 1, author: ben, text: "@Pixel share the logo" },
-      { seq: 2, id: "j2", at: 2, author: pixel, text: "@Mochi here is the logo", turnRootId: "j1", files: [{ id: "f1", name: "logo.png", type: "image/png", bytes: 10 }] },
-    ] as JoinedEntry[]);
-    for (const set of [bots, own]) expect(groupJobs(input(lines, { bots: set })).map((job) => job.bot)).toEqual(["Pixel"]);
+  it("lists the bot whose row it is when two share a name", () => {
+    const twins = [{ id: "pixel", name: "Pixel" }, { id: "pixel-2", name: "Pixel" }];
+    const messages = [hostSays("m1", 1, "@Pixel check"), botSays("r1", 2, twins[1]!, "Checked.", { turnLineId: "m1" })];
+    expect(groupJobs(input(hostJobLines(messages, "Ada"), { ...host, bots: twins })).map((job) => job.botId)).toEqual(["pixel-2"]);
+  });
+});
+
+describe("groupJobs: live jobs from the status frame", () => {
+  it("shows the line the server says a working bot answers, from when it started", () => {
+    const jobs = groupJobs(input([say("a1", 1, ada), say("a2", 2, ben)], { working: [{ id: "pixel", since: 5, lineId: "a1" }] }));
+    expect(shape(jobs)).toEqual([["a1", "Pixel", "Ada", "working", undefined]]);
+    expect(jobs[0]!.since).toBe(5);
   });
 
-  it("shows every bot a host bot's line hands off to", () => {
-    const three = [...own, { id: "pixel-two", name: "Pixel Two" }];
-    const jobs = groupJobs(input([say("a1", 1, ada, "@Mochi plan it"), say("r1", 2, mochi, "@Pixel draw it, @Pixel Two write it")], { ...host, bots: three }));
-    expect(shape(jobs).filter(([askId]) => askId === "r1")).toEqual([["r1", "Pixel Two", null, "queued", undefined], ["r1", "Pixel", null, "queued", undefined]]);
+  it("with no line in the frame, takes the newest person's line sent before the turn began", () => {
+    const lines = [say("a1", 1, ada), say("a2", 2, ada), say("a3", 9, ben)];
+    expect(shape(groupJobs(input(lines, { working: [{ id: "pixel", since: 5 }] })))).toEqual([["a2", "Pixel", "Ada", "working", undefined]]);
   });
 
-  it("puts a host bot on the host's PC for the owner's other PC, and can't reach it while the host is off", () => {
-    const jobs = groupJobs(input([say("a1", 1, ben, "@Pixel check")], { me: { id: "p-ben", host: true }, here: new Set(), live: false }));
-    expect(rows(jobs)[0]).toMatchObject({ pc: "Ada", state: "unreachable" });
+  it("puts a running turn back on its line and shows queued bots on theirs", () => {
+    const lines = [say("a1", 1, ben), say("r1", 2, pixel, { tie: "a1" }), say("a2", 3, ada)];
+    const jobs = groupJobs(input(lines, { working: [{ id: "pixel", since: 4, lineId: "a1" }], queued: [{ id: "pixel", lineId: "a2" }, { id: "mochi", lineId: "a2" }] }));
+    expect(shape(jobs)).toEqual([["a2", "Mochi", "Ada", "queued", undefined], ["a2", "Pixel", "Ada", "queued", undefined], ["a1", "Pixel", null, "working", undefined]]);
   });
 
-  it("can't reach a teammate's PC once the last one leaves, as when one of two leaves", () => {
-    for (const online of [[], ["p-cy"]]) {
-      const jobs = groupJobs(input([say("a1", 1, ada, "@Mochi notes")], { me: { id: "host", host: true }, online }));
-      expect(rows(jobs)[0]).toMatchObject({ pc: "Ben", state: "unreachable" });
-    }
+  it("leaves nothing working or queued once the frame clears, as after Stop", () => {
+    const lines = [say("a1", 1, ben), say("a2", 2, ben)];
+    expect(groupJobs(input(lines, { working: [{ id: "pixel", lineId: "a1" }], queued: [{ id: "mochi", lineId: "a2" }] }))).toHaveLength(2);
+    expect(groupJobs(input(lines))).toEqual([]);
+  });
+
+  it("shows a bot waiting on a person as needing someone, running or not", () => {
+    const lines = [say("a1", 1, ben), say("r1", 2, pixel, { tie: "a1" }), say("a2", 3, ben), say("r2", 4, pixel, { tie: "a2" })];
+    expect(shape(groupJobs(input(lines, { needs: new Set(["pixel"]) })))).toEqual([["a2", "Pixel", null, "waiting", "r2"], ["a1", "Pixel", null, "done", "r1"]]);
+    expect(groupJobs(input(lines, { working: [{ id: "pixel", lineId: "a2" }], needs: new Set(["pixel"]) }))[0]!.state).toBe("waiting");
+  });
+
+  it("can't reach a teammate's PC that is off, or the host while this PC can't hear it", () => {
+    const off = groupJobs(input([say("a1", 1_000, ada)], { me: { id: "host", host: true }, online: ["p-ada"], heard: 120_000, working: [{ id: "mochi", lineId: "a1" }] }));
+    expect(off[0]).toMatchObject({ bot: "Mochi", pc: "Ben", state: "unreachable", since: 120_000 });
+    expect(groupJobs(input([say("a1", 1, ben)], { live: false, working: [{ id: "pixel", lineId: "a1" }] }))[0]).toMatchObject({ pc: "Ada", state: "unreachable" });
+    // this PC's own bots run here whatever the host does
+    expect(groupJobs(input([say("a1", 1, ben)], { live: false, working: [{ id: "mochi", lineId: "a1" }] }))[0]!.state).toBe("working");
+    const other = groupJobs(input([say("a1", 1, ben)], { me: { id: "p-ben", host: true }, here: new Set(), live: false, working: [{ id: "pixel", lineId: "a1" }] }));
+    expect(other[0]).toMatchObject({ pc: "Ada", state: "unreachable" });
   });
 });
 
 describe("job lines", () => {
-  it("reads a joined log with its answer links", () => {
-    expect(joinedJobLines([{ seq: 1, id: "j1", at: 1, author: pixel, text: "hi", turnRootId: "j0" }])).toEqual([{ id: "j1", at: 1, author: pixel, text: "hi", turnRootId: "j0", final: true }]);
+  it("reads a joined log: a bot entry answers the line it replies to", () => {
+    expect(joinedJobLines([
+      { seq: 1, id: "j1", at: 1, author: ben, text: "hi", replyToId: "j0" },
+      { seq: 2, id: "j2", at: 2, author: pixel, text: "hi", turnRootId: "j1" },
+      { seq: 3, id: "j3", at: 3, author: pixel, text: "hi", replyToId: "j1" },
+    ] as JoinedEntry[])).toEqual([{ id: "j1", at: 1, author: ben }, { id: "j2", at: 2, author: pixel, tie: "j1" }, { id: "j3", at: 3, author: pixel, tie: "j1" }]);
   });
 
-  it("reads the host's thread: people, bot words and errors, never tool rows", () => {
+  it("reads the host's thread: people, bot words and errors with their ties, never tool rows", () => {
     const messages = [
       { id: "m1", at: 1, role: "user", kind: "text", text: "@Pixel go" },
-      { id: "m2", at: 2, role: "bot", kind: "activity", from: { botId: "pixel", name: "Pixel", color: "blue" }, tool: { name: "Read" } },
-      { id: "m3", at: 3, role: "bot", kind: "activity", from: { botId: "pixel", name: "Pixel", color: "blue" }, tool: { name: "error: usage limit" } },
-      { id: "m4", at: 4, role: "bot", kind: "text", text: "done", from: { botId: "pixel", name: "Pixel", color: "blue" } },
+      { id: "m2", at: 2, role: "bot", kind: "activity", from: { botId: "pixel", name: "Pixel", color: "blue" }, tool: { name: "Read" }, turnLineId: "m1" },
+      { id: "m3", at: 3, role: "bot", kind: "activity", from: { botId: "pixel", name: "Pixel", color: "blue" }, tool: { name: "error: usage limit" }, turnLineId: "m1" },
+      { id: "m4", at: 4, role: "bot", kind: "text", text: "done", from: { botId: "pixel", name: "Pixel", color: "blue" }, turnLineId: "m1" },
       { id: "m5", at: 5, role: "user", kind: "text", text: "@Mochi go", author: ben },
     ] as Message[];
-    expect(hostJobLines(messages, "Ada").map(({ id, author, end }) => [id, author.kind, author.name, end === "failed"])).toEqual([
-      ["m1", "host", "Ada", false], ["m3", "bot", "Pixel", true], ["m4", "bot", "Pixel", false], ["m5", "person", "Ben", false],
+    expect(hostJobLines(messages, "Ada").map(({ id, author, tie, end }) => [id, author.kind, author.name, tie, end])).toEqual([
+      ["m1", "host", "Ada", undefined, undefined], ["m3", "bot", "Pixel", "m1", "failed"], ["m4", "bot", "Pixel", "m1", undefined], ["m5", "person", "Ben", undefined, undefined],
     ]);
   });
 });

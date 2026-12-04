@@ -34,7 +34,7 @@ import { isOpenRequest } from "../../shared/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
-import { effectiveDefaultResponder, groupResponseHint, taggedResponder } from "@/lib/group-routing";
+import { groupResponseHint, taggedResponder } from "@/lib/group-routing";
 import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
@@ -1190,11 +1190,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     return {
       lines: hostJobLines(group.messages, hostName, Boolean(group.hosted)),
       bots: [...members, ...(room?.teamBots ?? [])],
-      rule: effectiveDefaultResponder(group, members.filter((member) => !member.hidden)),
       people: room?.people ?? [],
       host: hostName,
       me: { id: "host", host: true },
-      working: [...(group.busyBotId ? [{ id: group.busyBotId, since }] : []), ...(room?.working ?? [])],
+      working: [...(group.busyBotId ? [{ id: group.busyBotId, since, lineId: group.busyLineId }] : []), ...(room?.working ?? [])],
+      queued: group.queuedLines,
       online: room ? room.online ?? [] : undefined,
       needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
     };

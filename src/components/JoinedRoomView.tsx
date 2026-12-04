@@ -102,7 +102,6 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const readJobs = useCallback((): GroupJobsInput => ({
     lines: joinedJobLines(entries ?? []),
     bots: bots ?? [],
-    rule: room?.state?.answers ?? { kind: "mentions" },
     people: people ?? [],
     host: host ?? "",
     me: { id: meId ?? "", host: meHost },
@@ -112,9 +111,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     online: phase === "live" && room?.online?.length ? room.online : undefined,
     live: phase === "live",
     needs: new Set(room?.waiting),
-    failed: new Set((myBots ?? []).filter((bot) => bot.error).map((bot) => bot.id)),
     heard: entries?.at(-1)?.at,
-  }), [entries, bots, room?.state?.answers, people, host, meId, meHost, room?.working, myBots, room?.online, room?.waiting, phase]);
+  }), [entries, bots, people, host, meId, meHost, room?.working, myBots, room?.online, room?.waiting, phase]);
   const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) } }), [name, readJobs]);
   const skin = useSkin();
   const scene = sceneOf(skin);

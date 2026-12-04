@@ -357,6 +357,14 @@ export function queuedRoomBotIds(groupId: string, threadId: string): string[] {
     .map((entry) => entry.botId);
 }
 
+/** Each bot's next queued turn for a group: what it will answer, for the Workers tab. */
+export function queuedRoomItems(groupId: string, threadId: string): Array<{ botId: string; instructionId?: string; ask?: string }> {
+  return [...queues.values()].flatMap((entry) => {
+    const item = entry.threadId === threadId ? entry.items.find((each): each is RoomItem => isRoomItem(each) && each.groupId === groupId) : undefined;
+    return item ? [{ botId: entry.botId, ...(item.instructionId ? { instructionId: item.instructionId } : {}), ...(item.askId ?? item.chainAsk ? { ask: item.askId ?? item.chainAsk } : {}) }] : [];
+  });
+}
+
 // a queued quick handoff's ask row, or a requeued call or promised order row, already shows this line
 const showsQueued = (message: Message, queueId: string) => message.queueId === queueId && (message.quick?.state === "handoff" || message.queued === true || Boolean(message.call?.order || message.call?.ask));
 

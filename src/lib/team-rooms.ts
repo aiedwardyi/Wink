@@ -86,7 +86,7 @@ export interface JoinedView {
   /** Bot lines in a live handoff, for the strip. */
   botChain?: number;
   /** Other bots answering now, on the host's PC or a teammate's. */
-  working?: Array<{ id: string; since: number }>;
+  working?: Array<{ id: string; since: number; lineId?: string }>;
   /** People with the room open now. */
   online?: string[];
   /** Host bots waiting on a person's answer or approval. */

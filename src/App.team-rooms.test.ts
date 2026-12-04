@@ -925,7 +925,10 @@ describe("Group Workers tab", () => {
       state: { roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }], answers: { kind: "mentions" }, bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [] },
       myBots: [], working: [], online: ["p-ben"], waiting: ["pixel"],
     };
-    const entries = [{ seq: 1, id: "j1", at: minute, author: ben, text: "@Pixel pick a headline" }];
+    const entries = [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Pixel pick a headline" },
+      { seq: 2, id: "j2", at: minute + 1_000, author: { kind: "bot", id: "pixel", name: "Pixel" }, text: "Bold or calm?", replyToId: "j1" },
+    ];
     await boot({ route: (call) => {
       if (call.path === "/api/joined/rooms") return reply({ rooms: [view] });
       if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...view, entries } });
