@@ -390,8 +390,8 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   );
 }
 
-const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
-const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", waiting: "groupJobs.needsSomeone", done: "workers.done", failed: "groupJobs.couldntFinish", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;
+const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", cancelled: "ended", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
+const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", waiting: "groupJobs.needsSomeone", done: "workers.done", failed: "groupJobs.couldntFinish", cancelled: "groupJobs.cancelled", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;
 
 /** A group's bot jobs: a tap lands on the ask, or on a finished job's answer. */
 function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: (messageId: string) => void; onClose: () => void }) {

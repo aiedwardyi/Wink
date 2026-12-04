@@ -58,7 +58,7 @@ export interface RoomWorking {
 
 /** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. `status` is who is on now and which bots are answering. */
 export type DoorFrame =
-  | { kind: "status"; working: RoomWorking[]; online: string[] }
+  | { kind: "status"; working: RoomWorking[]; online: string[]; waiting?: string[] }
   | { kind: "entry"; entry: DoorEntry }
   | { kind: "state"; state: DoorState }
   | { kind: "reactions"; reset?: true; lines: LineReactions[] }
@@ -223,7 +223,7 @@ export function sendDoorState(roomId: string, stateFor: (personId: string) => Do
   }
 }
 
-export function broadcastDoorStatus(roomId: string, status: { working: RoomWorking[]; online: string[] }): void {
+export function broadcastDoorStatus(roomId: string, status: { working: RoomWorking[]; online: string[]; waiting?: string[] }): void {
   for (const stream of roomStreams(roomId)) deliver(stream, { kind: "status", ...status });
 }
 

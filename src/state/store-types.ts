@@ -141,6 +141,8 @@ export interface Message {
   mentionIds?: string[];
   /** rooms: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: MausColor };
+  /** rooms: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
+  mentionIds?: string[];
   /** Team rooms: the room log entry this line mirrors, its author and files. */
   author?: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   roomEntryId?: string;

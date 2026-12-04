@@ -1188,14 +1188,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const readJobs = useCallback((): GroupJobsInput => {
     const open = needsYou(group.messages);
     return {
-      lines: hostJobLines(group.messages, hostName),
+      lines: hostJobLines(group.messages, hostName, Boolean(group.hosted)),
       bots: [...members, ...(room?.teamBots ?? [])],
       rule: effectiveDefaultResponder(group, members.filter((member) => !member.hidden)),
       people: room?.people ?? [],
       host: hostName,
       me: { id: "host", host: true },
       working: [...(group.busyBotId ? [{ id: group.busyBotId, since }] : []), ...(room?.working ?? [])],
-      online: room?.online,
+      online: room ? room.online ?? [] : undefined,
       needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
     };
   }, [group, members, room, hostName, since]);

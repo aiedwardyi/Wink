@@ -4,6 +4,7 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { askEndLine, type AskEnd } from "../../shared/ask-end.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId, type ProviderInstance } from "../contracts.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
@@ -14,7 +15,7 @@ import { writeRoomEntry } from "./mirror.ts";
 import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
 
 export type AskState = "held" | "queued" | "running" | "stopping" | "done" | "failed" | "cancelled";
-export type AskEnd = "failed" | "cancelled";
+export type { AskEnd };
 
 export interface RoomAsker {
   kind: "host" | "person";
@@ -340,7 +341,7 @@ function writeEnd(ask: RoomAsk, text: string): void {
   }
 }
 
-const endLine = (ask: RoomAsk, end: AskEnd) => (end === "cancelled" ? "Cancelled." : `${botName(ask)} couldn't finish this.`);
+const endLine = (ask: RoomAsk, end: AskEnd) => askEndLine(end, botName(ask));
 
 /** A running ask whose turn settled on its own: done with an answer, else failed with its line. Null once stopping took it. */
 export function settleAsk(id: string, answered: boolean): RoomAsk | null {

@@ -919,11 +919,28 @@ describe("Group Workers tab", () => {
     await jumpsTo(rows[1]!, "j2");
   });
 
+  it("shows a joined PC the host bot waiting on a person, as the host sees it", async () => {
+    const view = {
+      roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
+      state: { roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }], answers: { kind: "mentions" }, bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [] },
+      myBots: [], working: [], online: ["p-ben"], waiting: ["pixel"],
+    };
+    const entries = [{ seq: 1, id: "j1", at: minute, author: ben, text: "@Pixel pick a headline" }];
+    await boot({ route: (call) => {
+      if (call.path === "/api/joined/rooms") return reply({ rooms: [view] });
+      if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...view, entries } });
+      return undefined;
+    } });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+    await vi.waitFor(() => expect($("[data-mid=j1]")).not.toBeNull());
+    expect(shown(await openWorkers())).toEqual([["Pixel", "for you · On Ada's PC", "Needs someone"]]);
+  });
+
   it("opens on the host with a teammate's bot, for whom and on whose PC", async () => {
     const ask = line("m1", { kind: "host", id: "host", name: "Ben" }, "@Mochi draft the notes");
     const answer = { ...line("m2", { kind: "bot", id: "mochi", name: "Mochi", owner: "p-ada" } as never, "Notes are up"), role: "bot" as const, replyToId: "m1", at: minute + 30_000 };
     const theirs = { ...line("m3", { kind: "person", id: "p-ada", name: "Ada" }, "@Mochi and the agenda"), at: minute + 60_000 };
-    const room = { ...teamRoom([{ id: "p-ada", name: "Ada" }], [ask, answer, theirs]), room: { name: "Design team", people: [{ id: "p-ada", name: "Ada" }], joins: [], teamBots: [{ ...mochi, owner: "p-ada" }], working: [{ id: "mochi", since: Date.now() }], online: ["p-ada"] } } as unknown as Group;
+    const room = { ...teamRoom([{ id: "p-ada", name: "Ada" }], [ask, answer, theirs]), defaultResponder: { kind: "everyone" }, room: { name: "Design team", people: [{ id: "p-ada", name: "Ada" }], joins: [], teamBots: [{ ...mochi, owner: "p-ada" }], working: [{ id: "mochi", since: Date.now() }], online: ["p-ada"] } } as unknown as Group;
     await boot({ groups: [room] });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await vi.waitFor(() => expect($("[data-mid=m3]")).not.toBeNull());

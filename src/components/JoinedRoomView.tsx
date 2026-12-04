@@ -106,12 +106,15 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     people: people ?? [],
     host: host ?? "",
     me: { id: meId ?? "", host: meHost },
+    here: new Set((myBots ?? []).map((bot) => bot.id)),
     working: [...(room?.working ?? []), ...(myBots ?? []).filter((bot) => bot.working)],
-    online: room?.online,
+    // an older host sends no list, and an offline one says nothing about who is here
+    online: phase === "live" && room?.online?.length ? room.online : undefined,
     live: phase === "live",
+    needs: new Set(room?.waiting),
     failed: new Set((myBots ?? []).filter((bot) => bot.error).map((bot) => bot.id)),
     heard: entries?.at(-1)?.at,
-  }), [entries, bots, room?.state?.answers, people, host, meId, meHost, room?.working, myBots, room?.online, phase]);
+  }), [entries, bots, room?.state?.answers, people, host, meId, meHost, room?.working, myBots, room?.online, room?.waiting, phase]);
   const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) } }), [name, readJobs]);
   const skin = useSkin();
   const scene = sceneOf(skin);

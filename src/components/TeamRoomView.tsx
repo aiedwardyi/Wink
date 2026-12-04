@@ -48,14 +48,14 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const readJobs = useCallback((): GroupJobsInput => {
     const room = group.room && "people" in group.room ? group.room : undefined;
     return {
-      lines: hostJobLines(group.messages, host ?? ""),
+      lines: hostJobLines(group.messages, host ?? "", true),
       bots: teamBots,
       rule: group.defaultResponder,
       people: room?.people ?? [],
       host: host ?? "",
       me: { id: "host", host: true },
       working: room?.working ?? [],
-      online: room?.online,
+      online: room ? room.online ?? [] : undefined,
     };
   }, [group, teamBots, host]);
   const workers = useMemo(() => ({ name: group.name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) } }), [group.name, readJobs]);
