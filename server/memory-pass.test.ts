@@ -2301,6 +2301,28 @@ describe("memory pass", () => {
 });
 
 describe("memory pass filters", () => {
+  it("asks the note-taker to keep the user's certainty words", () => {
+    expect(notePrompt("", [{ text: "I think I'll move to bun" }])).toContain("- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.");
+  });
+
+  it("saves an owner's ask to remember in their words when no note took it", () => {
+    const saved = (text: string, notes = "", facts: Parameters<typeof acceptFacts>[0] = []) => acceptFacts(facts, [{ text, id: "m1" }], notes).map(({ line }) => line);
+    for (const said of [
+      "Can you remember this? The staging server is the blue box under the desk.",
+      "remember you're supposed to add the rating and a link for each movie",
+      "ok and dont forget the dentist moved to thursdays",
+      "please keep in mind that my sister reads these reports too",
+      "the blue box is the staging server, update memory",
+      "금요일까지 끝내야 하는 프로젝트야, 기억해 둬",
+    ]) expect(saved(said)).toEqual([`Asked to remember: "${said}"`]);
+    for (const said of ["do you remember what I said yesterday?", "i dont remember the name", "remember our post last night?", "어제 한 말 기억해?", "so i dont forget"]) expect(saved(said)).toEqual([]);
+    // a note that quotes the ask, an ask already noted, and a long one cut at its own sentences
+    expect(saved("ok and dont forget the dentist moved to thursdays", "", [{ fact: "Dentist is on Thursdays", quote: "the dentist moved to thursdays" }])).toEqual(["Dentist is on Thursdays"]);
+    expect(saved("ok and dont forget the dentist moved to thursdays", '- Asked to remember: "dont forget the dentist moved to thursdays" (noted 2026-12-01)\n')).toEqual([]);
+    const long = `We went over the release plan for a long time today. ${"The beta goes to the twelve testers first and they get a week. ".repeat(2)}Please remember the store page waits for the new screenshots. Then the launch post goes up on Tuesday.`;
+    expect(saved(long)).toEqual(['Asked to remember: "Please remember the store page waits for the new screenshots. Then the launch post goes up on Tuesday."']);
+  });
+
   it("accepts only typed user text rows", () => {
     expect(eligibleRow(row())).toBe(true);
     for (const patch of [
@@ -2328,6 +2350,13 @@ describe("memory pass filters", () => {
       "1\n2\n3\n4\n5\n6\n7",
     ].join("\n\n");
     expect(userTyping(text)).toBe("i'm 38\n\nhe said  ok");
+  });
+
+  it("keeps the sentences of a long typed paragraph, dropping only a run with no sentence end", () => {
+    const brief = "For the glasses app the header shows the person brief first. Put the top three competitors under it, never more than three. Keep one news line at the bottom of the card. Dark theme always, with large type so I can read it while walking. Ship the first version before the CEO meeting on Friday and skip the settings page for now. Use the same font as the website, and show the date in the corner of every card.";
+    expect(brief.length).toBeGreaterThan(400);
+    expect(userTyping(brief)).toBe(brief);
+    expect(userTyping(`${brief} ${"x".repeat(401)}`)).toBe(brief);
   });
 
   it("keeps a message whose only secret word is token talk, unless it hints at a value", () => {
@@ -2620,8 +2649,8 @@ describe("memory pass filters", () => {
     expect(notePrompt("", [{ text: "x" }])).toContain("key is the thing decided, never the option");
   });
 
-  it("grows the note prompt by 1.3 KB at most", () => {
-    expect(Buffer.byteLength(notePrompt("", [{ text: "x" }]), "utf8") - 992).toBeLessThanOrEqual(1_300);
+  it("grows the note prompt by 1.45 KB at most", () => {
+    expect(Buffer.byteLength(notePrompt("", [{ text: "x" }]), "utf8") - 992).toBeLessThanOrEqual(1_450);
   });
 
   it("finds pending rows from the newest end without reading older rows", () => {

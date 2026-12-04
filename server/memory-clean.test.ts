@@ -52,9 +52,9 @@ describe("cleanerSkip", () => {
 });
 
 describe("capture after the label split", () => {
-  it("answers every review case byte for byte as base 9f2983532 did", () => {
+  it("answers every review case byte for byte as base 9f2983532 did, but E4d's long clean paragraph now reaching the note-taker", () => {
     const capture = [...CASES.map(([id, text]) => [id, secretValue(text), secretLike(text), userTyping(text)]), ...S32_ROWS.map((row) => userTyping(row))];
-    expect(sha(capture)).toBe("ca8ca8029b3fa06b5b80eef61da2e9958e1dc02c7238045b57a6d0fe5c9d8240");
+    expect(sha(capture)).toBe("3128111d9f4078f374c25f1e1791f66ba96278aa1bf188454104f405de2616f5");
     expect(sha([[...BASE_SENDS], [...TOKEN_TALK_LIMITS]])).toBe("f0033db9d824ef201d7db063f7bd5af30512f2da63f7da2291a72304b6ad69ba");
   });
 });

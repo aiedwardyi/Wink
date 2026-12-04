@@ -47,6 +47,18 @@ const BARE_LIMIT_MS = 5 * 60 * 60_000;
 export const OVERFLOW_FILE = "auto-notes-overflow.md";
 const OVERFLOW_HEAD = "# Auto notes overflow\n\nAuto Notes saved here while MEMORY.md was full.\n\n";
 const OVERFLOW_POINTER = `memory/${OVERFLOW_FILE}: Auto Notes saved while this file was full; read it when a fact seems missing`;
+export const SENTENCE = /(?<=[.!?。])\s+/;
+// the owner asking the bot to keep something, not "do you remember?" or "so I don't forget"
+const ASK_START = String.raw`(?:^|[.!,;:\n]\s*|\b(?:please|pls|plz|and|also|so|ok|okay|hey|btw|now|just|always|oh|yes|yeah|yea|but|then)\s+|\b(?:you|u)\s+(?:should|must|need to|have to|gotta)\s+)`;
+const REMEMBER_ASK = new RegExp([
+  String.raw`\b(?:can|could|will|would)\s+(?:you|u)\s+(?:please\s+|pls\s+)?(?:remember|memori[sz]e)\b(?!\s+(?:when|what|where|how|why|if|whether|which|who)\b)`,
+  String.raw`${ASK_START}(?:remember|memori[sz]e|keep (?:(?:this|that|it|these|those) )?in mind)\b(?!\s+(?:when|what|where|how|why|if|whether|which|who)\b)(?![^.!?\n]*\?)`,
+  String.raw`${ASK_START}(?:note (?:this|that|it)|(?:make|take) (?:a )?notes?|update (?:your |ur |the )?memory)\b`,
+  String.raw`\b(?:save|add|put|write|store|keep)\b[^.?!\n]{0,40}\b(?:to|in|into) (?:your |ur |the )?memory\b`,
+  String.raw`(?<!\b(?:i|we|ill|i'll|i'd)\s)\b(?:don'?t|do not|never)\s+forget\b`,
+  String.raw`기억\s*(?:해\s*(?:줘|주세요|둬|두세요|놔)|하세요|해(?!요?\s*[?？]))|잊지\s*(?:마|말)|명심\s*해|메모\s*해`,
+].join("|"), "i");
+const ASKED_LINE = "Asked to remember: ";
 
 const listSchema = z.union([z.array(z.string()), z.string()]).nullish();
 const factsSchema = z
@@ -187,8 +199,10 @@ export function userTyping(text: string, dropSensitive = true, keepImages = fals
   const unwrapped = typed.replace(/(?<!=)"[^"\n]{81,}"|“[^”\n]{81,}”|'[^'\n]{81,}'/g, "");
   const kept = unwrapped
     .split(/\n\s*\n/)
-    .filter((paragraph) => paragraph.length <= 400 && paragraph.split("\n").length <= 6)
+    .filter((paragraph) => paragraph.split("\n").length <= 6)
     .map((paragraph) => paragraph.split("\n").filter((line) => !line.trimStart().startsWith(">")).join("\n").trim())
+    // for the note-taker a long typed paragraph keeps its sentences unless a login word or value sits in it, and recall's search terms stay as they were
+    .map((paragraph) => (paragraph.length <= 400 ? paragraph : !dropSensitive || secretLike(paragraph) || LABEL_WORDS.test(paragraph) || holdsValue(paragraph) ? "" : paragraph.split(SENTENCE).filter((sentence) => sentence.length <= 400).join(" ")))
     .filter(Boolean);
   return redactSecretsInText(kept.join("\n\n"));
 }
@@ -240,6 +254,7 @@ export function notePrompt(notes: string, lines: UserLine[], picks = ""): string
     "- tweak: a change the user asked for on a pick, like \"make the header smaller\"; key: that pick's key. Never a new pick.",
     "- Never record passwords, PINs, codes, keys, tokens, account numbers or one-time codes.",
     "- fact: one short plain line about the user, for example \"38 years old\" or \"Can't read Korean\".",
+    "- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.",
     `- quote: the user's exact words that state the fact, copied verbatim from a user line, never from CONTEXT, ${QUOTE_MAX} characters max.`,
     "- Copy the decision's message_id from <source>. Use <prior> and its question_id only for a continued question.",
     "- replaces: only when the fact makes a CURRENT NOTES line untrue or outdated, that whole line copied exactly. Otherwise leave it out.",
@@ -542,6 +557,20 @@ function confirmed(sources: UserLine[], said: string, picked: string, before: Pi
   return sameOption(option, picked) ? answer : undefined;
 }
 
+/** An ask to remember in the user's words: the paragraph, or from the asking sentence on as far as a note line holds. */
+function askedWords(paragraph: string): string {
+  const max = FACT_MAX - ASKED_LINE.length - 2;
+  const flat = paragraph.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const sentences = flat.split(SENTENCE);
+  let out = "";
+  for (const sentence of sentences.slice(Math.max(0, sentences.findIndex((sentence) => REMEMBER_ASK.test(sentence))))) {
+    if (`${out} ${sentence}`.trim().length > max) break;
+    out = `${out} ${sentence}`.trim();
+  }
+  return out || `${[...flat].slice(0, max - 1).join("").replace(/\s+\S*$/, "")}…`;
+}
+
 /** Facts that quote one non-sensitive user paragraph verbatim, carry no secret, and are not already noted. Decisions first, each picked in the user's own words; a tweak only on a current pick. A fact on a decision's quote yields to it. */
 export function acceptFacts(facts: Fact[], userText: string | UserLine[], notes: string, archived = ""): Note[] {
   return acceptQuoted(facts, userText, notes, archived).map(({ quote: _quote, ...note }) => note);
@@ -664,7 +693,19 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
   for (const { pick } of cards) for (const key of [pick?.key, pick?.kind === "pick" ? pick.noted : undefined]) if (key) live.add(pickKey(key));
   for (const { fact, index } of order) if (fact.kind !== "decision") kept.set(index, accept(fact));
   const picked = (decision: boolean) => facts.flatMap((fact, index) => (fact.kind === "decision") === decision ? kept.get(index) ?? [] : []);
-  return [...picked(true), ...cards, ...picked(false)];
+  const accepted = [...picked(true), ...cards, ...picked(false)];
+  // an ask to remember lands in the owner's words when no note quotes it
+  const said = accepted.flatMap(({ quote, pick }) => quote ?? (pick && "said" in pick ? pick.said : []));
+  const written = [...lines, ...archived.split("\n"), ...accepted.map(({ line }) => line)].map(words);
+  for (const paragraph of paragraphs) {
+    if (!REMEMBER_ASK.test(paragraph) || said.some((quote) => quotes(paragraph, quote))) continue;
+    const asked = askedWords(paragraph);
+    const needed = contentWords(asked);
+    if (secretLike(asked) || (needed.length && written.some((note) => needed.every((word) => note.includes(word))))) continue;
+    accepted.push({ line: `${ASKED_LINE}"${asked}"` });
+    written.push(words(asked));
+  }
+  return accepted;
 }
 
 // a long card question is cut in the middle: two questions that open alike differ at the end, a topic set first stays; a cut another card holds is a different question, cut at the end

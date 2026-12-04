@@ -12,7 +12,7 @@ import { hasMachineKey, redactRoomMemory } from "../shared/redact.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { secretLike } from "./memory-pass.ts";
+import { secretLike, SENTENCE } from "./memory-pass.ts";
 import { ensureWorkspace, IMPORT_FILE, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, workspaceDir } from "./workspace.ts";
 
 /** A bigger paste is refused whole, never trimmed. */
@@ -20,7 +20,6 @@ export const ABOUT_YOU_MAX_PASTE = 4 * 1024 * 1024;
 const TAG = / \(from ([^(),\n]+), (\d{4}-\d{2}-\d{2})\)$/;
 const SKIP = /^(?:#|```|wink memory export\b|source\s*:)/i;
 const SOURCE = /^[ \t]*Source:[ \t]*(.*?)\s*$/im;
-const SENTENCE = /(?<=[.!?。])\s+/;
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 export const aboutYouFile = () => join(DATA_DIR, "about-you", "MEMORY.md");
