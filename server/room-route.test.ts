@@ -88,15 +88,15 @@ function room(busy: boolean) {
     store,
     instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer } }) as unknown as ProviderInstance,
     sendSequencer: new SendSequencer(),
-    resolveReplyTarget: () => undefined,
+    resolveReplyTarget: (threadId: string, id: unknown) => store.messagesFor(threadId).find((message) => message.id === id),
     startGroupTurn,
     groupIsWorking: () => busy,
     broadcast: vi.fn(),
     userName: () => "Edward",
   } as unknown as Parameters<typeof createGroupRoutes>[0]);
-  const send = async (text: string, mentionIds?: string[], status = 202) => {
+  const send = async (text: string, mentionIds?: string[], status = 202, replyToId?: string) => {
     const res = { writeHead: vi.fn(), end: vi.fn() };
-    await routes.postMessage(Readable.from([JSON.stringify({ text, mentionIds, sendId: `send-${String(++sends).padStart(16, "0")}` })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
+    await routes.postMessage(Readable.from([JSON.stringify({ text, mentionIds, replyToId, sendId: `send-${String(++sends).padStart(16, "0")}` })]) as unknown as IncomingMessage, res as unknown as ServerResponse, ["", group.id] as RegExpMatchArray);
     await groupQueues.get(group.id);
     expect(res.writeHead.mock.calls[0]?.[0]).toBe(status);
     return {
@@ -151,6 +151,12 @@ describe("a host's line in a shared group with a person", () => {
     ownerIs("Lead");
     expect((await room(false).send("@Lead meeting today?", ["host"])).woke).toEqual([]);
     expect((await room(false).send("@Lead meeting today?", [lead.id])).woke).toEqual([lead.id]);
+  });
+
+  it("wakes no bot for the picked owner in a reply to a bot, while a typed tag keeps the reply", async () => {
+    const answer = store.appendMessage(group.threadId, { role: "bot", kind: "text", from: { botId: lead.id, name: lead.name, color: lead.color }, text: "Wednesday at noon." });
+    expect((await room(false).send("@Edward can you confirm the time?", ["host"], 202, answer.id)).woke).toEqual([]);
+    expect((await room(false).send("@Edward can you confirm the time?", undefined, 202, answer.id)).woke).toEqual([lead.id]);
   });
 
   it("knows the owner by the label every picker shows", () => {

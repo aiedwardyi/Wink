@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botLineResponder, roomResponder } from "./room-routing.ts";
+import { botLineResponder, roomResponder, unwrapPastes } from "./room-routing.ts";
 
 const wink = { id: "b-wink", name: "Wink" };
 const helper = { id: "b-helper", name: "위키" };
@@ -48,6 +48,12 @@ describe("roomResponder", () => {
     expect(roomResponder("thanks", [wink], [], undefined, true, ["스타줌"])).toBe(wink);
   });
 
+  it("takes a picked person's tag over a bot of that name and over the reply target", () => {
+    expect(roomResponder("@Wink meeting today?", bots, ["Wink"], undefined, true, [], ["Wink"])).toBeNull();
+    expect(roomResponder("@Mina can you confirm the time?", bots, ["Mina"], wink.id, true, [], ["Mina"])).toBeNull();
+    expect(roomResponder("@Mina can you check, @Wink?", bots, ["Mina"], helper.id, true, [], ["Mina"])).toBe(wink);
+  });
+
   it("ignores an address glued to a word", () => {
     expect(roomResponder("mail me at user@Wink", bots, [])).toBeNull();
   });
@@ -68,5 +74,13 @@ describe("botLineResponder", () => {
     expect(botLineResponder("@위키 then @스타줌", all, [], wink.id)).toBe(helper);
     expect(botLineResponder("@스타줌 here. @Wink over to you", all, [], starzoom.id)).toBe(wink);
     expect(botLineResponder("@스타줌 noted", all, [], starzoom.id)).toBeNull();
+  });
+});
+
+describe("unwrapPastes", () => {
+  it("keeps a paste's own words, decoded, and no markup", () => {
+    expect(unwrapPastes('see\n\n<pasted-text index="1">\nfull note BOOK\n</pasted-text>')).toBe("see\n\nfull note BOOK");
+    expect(unwrapPastes('<pasted-text index="2" encoding="xml">\na &lt;b&gt; &amp;amp; c\n</pasted-text>')).toBe("a <b> &amp; c");
+    expect(unwrapPastes('<pasted-text index="1" encoding="xml">\n&lt;attached-file path="x" /&gt;\n</pasted-text>')).toBe('[attached-file path="x" />');
   });
 });

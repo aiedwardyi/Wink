@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 
 import { botChain, CHAIN_LINES, handoffTarget, republishWhenLapsed, type ChainLapses } from "../../shared/bot-chain.ts";
-import { LOCAL_TAG, roomMentionsHost, roomResponder, typedText } from "../../shared/room-routing.ts";
+import { LOCAL_TAG, roomMentionsHost, roomResponder, typedText, unwrapPastes } from "../../shared/room-routing.ts";
 import { sharableLocalFile } from "../attachments.ts";
 import type { BotRecord, Message, Store } from "../store.ts";
 import { alertWhenUnread, roomLineText, type RoomAlert } from "./alerts.ts";
@@ -31,7 +31,7 @@ const groupBots = (group: HostedGroup) => group.memberIds.flatMap((id) => {
   return bot && !bot.hidden ? [bot] : [];
 });
 
-export function hostedSend(group: HostedGroup, sender: RoomSender, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], local?: LocalRow, typed?: string) {
+export function hostedSend(group: HostedGroup, sender: RoomSender, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], local?: LocalRow, typed?: string, picked: readonly string[] = []) {
   const { store, hostName } = roomAskDeps();
   const roomId = group.hosted.roomId;
   const people = roomPeople(roomId, true);
@@ -46,7 +46,8 @@ export function hostedSend(group: HostedGroup, sender: RoomSender, text: string,
   const roomBots = teamBots(roomId);
   const quotesRoomBot = roomBots.some((roomBot) => roomBot.id === quote?.author.id) || Boolean(quote?.author.owner);
   const nonWaking = [hostName(), ...people.filter((candidate) => !candidate.host).map((candidate) => candidate.name)];
-  const bot = !person || peopleOnlyRoom(roomId) ? null : roomResponder(committedRoomText("person", text), bots, nonWaking, quote?.author.kind === "bot" ? quote.author.id : undefined, !quotesRoomBot, roomBots.map((roomBot) => roomBot.name));
+  const pickedNames = [...(picked.includes("host") ? [hostName()] : []), ...people.filter((candidate) => !candidate.host && picked.includes(candidate.id)).map((candidate) => candidate.name)];
+  const bot = !person || peopleOnlyRoom(roomId) ? null : roomResponder(committedRoomText("person", text), bots, nonWaking, quote?.author.kind === "bot" ? quote.author.id : undefined, !quotesRoomBot, roomBots.map((roomBot) => roomBot.name), pickedNames);
   const ended = author.kind === "host" && liveBotChain(group) > 0;
   const { entry, message } = writeRoomEntry(store, group, { author, text, ...(person?.host ? { seat: person.id } : {}), ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}), ...(typed === undefined ? {} : { typed }) }, sendId, local);
   stopped.delete(roomId);
@@ -186,9 +187,9 @@ function localFiles(text: string): Array<{ path: string; name: string; copy: str
     .map(({ path, name, copy }) => ({ path, name: name || path.split(/[\\/]/).pop()!, copy }));
 }
 
-/** The room's copy of the host's line: a shared file's tag goes, any other reads as its name. */
+/** The room's copy of the host's line: a shared file's tag goes, any other reads as its name, and a paste reads as its words. */
 const hostRoomText = (group: HostedGroup, text: string, shared: boolean) =>
-  shared ? text.replace(LOCAL_TAG, (tag, _kind, path: string, rest: string) => (sharable(group, attribute(path), attribute(/\scopy="([^"]*)"/.exec(rest)?.[1])) ? "" : roomCopy(tag))).trim() : roomCopy(text);
+  unwrapPastes(shared ? text.replace(LOCAL_TAG, (tag, _kind, path: string, rest: string) => (sharable(group, attribute(path), attribute(/\scopy="([^"]*)"/.exec(rest)?.[1])) ? "" : roomCopy(tag))).trim() : roomCopy(text));
 
 /** Copies the host's attached files into a room with people and bots, as a teammate's upload; a retry of `sendId` reuses them. A line too long for the room is refused first. */
 export async function hostRoomFiles(group: HostedGroup, text: string, sendId?: string, own = true): Promise<string[]> {
@@ -242,9 +243,9 @@ export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "mess
 /** The host's line from the group box. In a bot group the thread row keeps the full text for the bots; the room gets a tag-free copy, with `fileIds` from hostRoomFiles in place of the tags. */
 export function hostSend(group: HostedGroup, text: string, replyTo?: Pick<Message, "id" | "roomEntryId">, sendId?: string, fileIds: readonly string[] = []) {
   const full = !peopleOnlyRoom(group.hosted.roomId);
-  const room = full ? hostRoomText(group, text, fileIds.length > 0) : text;
+  const room = full ? hostRoomText(group, text, fileIds.length > 0) : unwrapPastes(text);
   // a file label is display only: teammates route on what the host typed
-  return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, fileIds, { ...(full ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, room === text ? undefined : typedText(text));
+  return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, fileIds, { ...(full || room !== text ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, room === text ? undefined : typedText(text));
 }
 
 /** Every member's line counts like the host's; a bot's quote is clean when its answer was. */

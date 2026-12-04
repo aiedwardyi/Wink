@@ -785,11 +785,13 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   const tagged = mentionedBots<{ id: string; name: string; hidden?: boolean }>(typed, [...available, ...others], picked);
   const mentioned = tagged.flatMap((hit) => available.find((member) => member === hit) ?? []);
   if (mentioned.length) return mentioned;
+  // a picked person was chosen on purpose, over the bot the line quotes
+  if (others.some((other) => picked?.includes(other.id))) return [];
   const replied = members.find((member) => member.id === replyTo?.from?.botId);
   if (replied) return replied.hidden ? [] : [replied];
   if (replyTo?.author?.owner) return [];
   // a line to a person or a teammate's bot is not for this PC's bots
-  if (tagged.length || others.some((other) => picked?.includes(other.id))) return [];
+  if (tagged.length) return [];
   if (defaultResponder.kind === "everyone") return available;
   if (defaultResponder.kind === "member") {
     const lead = available.find((member) => member.id === defaultResponder.botId);

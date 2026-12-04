@@ -304,7 +304,7 @@ export function roomFileRefusal(error: unknown): string | null {
 const uploaded = new WeakMap<File, { base: string; uploadId: string; id?: string }>();
 
 /** Uploads each file, then sends one message. A retry reuses `sendId`, so it never posts twice. */
-export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string): Promise<RoomProblem | null> {
+export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[]): Promise<RoomProblem | null> {
   const ahead = roomTextProblem(text) ?? filesProblem(files);
   if (ahead) return ahead;
   try {
@@ -321,7 +321,7 @@ export async function sendToRoom(base: string, text: string, files: readonly Fil
       }
       fileIds.push(held.id!);
     }
-    const res = await fetchResponse(`${base}/send`, { method: "POST", body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}) }) });
+    const res = await fetchResponse(`${base}/send`, { method: "POST", body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}) }) });
     if (res.ok) {
       // an older host PC cuts a line and still answers 200
       const kept = (await responseBody(res))?.entry?.text;

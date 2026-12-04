@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fileAttachment } from "@/lib/composer-attachments";
+import { fileAttachment, pasteAttachment } from "@/lib/composer-attachments";
 import { getRoomHolds, setDraftAttachments } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
 
@@ -165,6 +165,14 @@ describe("a shared group", () => {
     await ui.pick("Host", "@Ho");
     await ui.send("@Host meeting today?");
     expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Host meeting today?", mentionIds: ["host"] })]);
+  });
+
+  it("posts a pasted note at the limit once", async () => {
+    const note = `${"x".repeat(19_965)} BOOK`;
+    setDraftAttachments(localStorage, `group:${shared.id}:${shared.threadId}`, [pasteAttachment(note)]);
+    const ui = await mount([codex], shared);
+    await ui.send("");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: expect.stringContaining(note) })]);
   });
 
   it("sends a note at the limit with a PDF, and holds one past it", async () => {

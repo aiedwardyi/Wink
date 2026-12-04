@@ -9,9 +9,10 @@ import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAs
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
 import { copyRoomFile } from "./files.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
-import { hostedSend, hostSend, liveBotChain, stopBotChain, teamBotSend } from "./send.ts";
+import { hostedSend, hostRoomFiles, hostSend, liveBotChain, stopBotChain, teamBotSend } from "./send.ts";
 import { addTeamBot, type TeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { composeMessage, pasteAttachment } from "../../src/lib/composer-attachments.ts";
 
 let store: Store;
 let group: HostedGroup;
@@ -77,6 +78,19 @@ describe("hostedSend", () => {
     expect(hostedSend(group, person("minjun"), "and the rest?", answer.id).ask).toMatchObject({ botId: korean.botId, quoteId: answer.id });
   });
 
+  it("wakes no bot for a picked owner or person, even in a reply to a bot", () => {
+    const answer = appendRoomEntry(group.hosted.roomId, { author: { kind: "bot", id: wink, name: "Wink" }, text: "Wednesday at noon." });
+    expect(hostedSend(group, person("sora"), "@Edward can you confirm the time?", answer.id, undefined, [], undefined, undefined, ["host"]).ask).toBeNull();
+    expect(hostedSend(group, person("sora"), "@Mina can you confirm the time?", answer.id, undefined, [], undefined, undefined, [people.mina.id]).ask).toBeNull();
+    expect(hostedSend(group, person("sora"), "@Mina can you confirm the time?", answer.id).ask).toMatchObject({ botId: wink });
+  });
+
+  it("wakes no bot for a picked owner who shares its name", () => {
+    store.patchBot(wink, { name: "Edward" });
+    expect(hostedSend(group, person("sora"), "@Edward meeting today?", undefined, undefined, [], undefined, undefined, ["host"]).ask).toBeNull();
+    expect(hostedSend(group, person("sora"), "@Edward meeting today?").ask).toMatchObject({ botId: wink });
+  });
+
   it("does not wake the host's reply target for an explicit teammate bot tag", () => {
     addTeamBot(group.hosted.roomId, people.sora.id, "스타줌", "teal", []);
     const answer = appendRoomEntry(group.hosted.roomId, { author: { kind: "bot", id: wink, name: "Wink" }, text: "handoff" });
@@ -132,6 +146,16 @@ describe("hostedSend", () => {
     const note = `${"a".repeat(4_118)} Please book the meeting room for Wednesday at noon.`;
     expect(hostSend(group, note).entry.text).toBe(note);
     expect(hostedSend(group, person("mina"), note).entry.text).toBe(note);
+  });
+
+  it("posts a pasted note at the limit whole, without the paste markup", async () => {
+    const note = `${"x".repeat(19_965)} BOOK`;
+    const text = composeMessage("", [pasteAttachment(note)]);
+    expect(text.length).toBeGreaterThan(ROOM_TEXT_MAX);
+    await expect(hostRoomFiles(group, text)).resolves.toEqual([]);
+    const { entry, message } = hostSend(group, text);
+    expect(entry.text).toBe(note);
+    expect(message.text).toBe(text);
   });
 
   it("keeps the host's full text on the thread row and a tag-free copy in the room", () => {

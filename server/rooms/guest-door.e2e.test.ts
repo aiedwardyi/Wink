@@ -415,6 +415,28 @@ describe("teammate and the real door", () => {
     expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual([note, korean]);
   });
 
+  it.each(["owner's other PC", "guest"])("wakes no bot for the owner picked on the %s, by a shared name or in a reply", async (who) => {
+    const edward = store.patchBot(store.createBot().id, { name: "Edward" })!;
+    const group = store.createGroup("Crew", [edward.id], false, undefined, undefined, { roomId: createRoom("Crew").id }) as HostedGroup;
+    const { roomId } = group.hosted;
+    const c = teammate();
+    if (who === "guest") {
+      c.start();
+      expect((await c.join(codeFor(group, "Mina"))).ok).toBe(true);
+    } else {
+      ownName = "Edward";
+      expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    }
+    await live(c, roomId);
+    const answer = appendRoomEntry(roomId, { author: { kind: "bot", id: edward.id, name: "Edward" }, text: "Wednesday at noon." });
+    const send = (body: Record<string, unknown>) => joinedRoute("POST", `/api/joined/rooms/${roomId}/send`, c, async () => body);
+    expect((await send({ text: "@Edward meeting today?", mentionIds: ["host"] }))?.status).toBe(200);
+    expect((await send({ text: "@Edward can you confirm the time?", replyToId: answer.id, mentionIds: ["host"] }))?.status).toBe(200);
+    expect(roomAsks(roomId, ["queued"])).toEqual([]);
+    expect((await send({ text: "@Edward meeting today?" }))?.status).toBe(200);
+    expect(roomAsks(roomId, ["queued"])).toEqual([expect.objectContaining({ botId: edward.id })]);
+  });
+
   it("delivers @Edward only on the host PC", async () => {
     const group = teamRoom();
     const { roomId } = group.hosted;

@@ -556,7 +556,8 @@ async function sendLine(req: IncomingMessage, res: ServerResponse, roomId: strin
       }
       return send(res, 200, { entry: doorEntry(entry) });
     }
-    const { entry } = hostedSend(group, { kind: "person", id: person.id }, text, replyToId, sendId, fileIds);
+    const picked = Array.isArray(fields?.mentionIds) ? fields.mentionIds.filter((id): id is string => typeof id === "string") : [];
+    const { entry } = hostedSend(group, { kind: "person", id: person.id }, text, replyToId, sendId, fileIds, undefined, undefined, picked);
     send(res, 200, { entry: doorEntry(entry) });
   } catch (error) {
     const status = (error as { status?: number }).status;

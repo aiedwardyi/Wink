@@ -17,6 +17,14 @@ export const roomTextTooLong = (text: string) => cleanRoomText(text).length > RO
 /** A host's attachment in a composed message. The room gets the file itself, so its tag is no part of the line. */
 export const LOCAL_TAG = /<attached-(image|file)\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g;
 
+const PASTED = /<pasted-text(?:\s+index="\d+")?(\s+encoding="xml")?>\n?([\s\S]*?)\n?<\/pasted-text>/g;
+const XML: Record<string, string> = { lt: "<", gt: ">", amp: "&" };
+
+/** A composer paste as people read it: its words, not the markup around them. An encoded tag inside stays words. */
+export const unwrapPastes = (text: string) =>
+  text.replace(PASTED, (_block, xml: string | undefined, inner: string) =>
+    xml ? inner.replace(/&lt;(attached-)/gi, "[$1").replace(/&(lt|gt|amp);/g, (_entity, name: string) => XML[name]!) : inner);
+
 /** What a picker calls the host while the profile has no name. */
 export const HOST_LABELS = ["Host", "호스트"];
 
@@ -38,10 +46,14 @@ export function roomResponder<T extends { id: string; name: string }>(
   replyToBotId?: string,
   soloWakes = true,
   otherBots: readonly string[] = [],
+  picked: readonly string[] = [],
 ): T | null {
   const otherNames = new Set(otherBots.map((name) => fold(name.trim())));
+  const pickedNames = new Set(picked.map((name) => fold(name.trim())));
   // People and "everyone" are candidates too, so "@Mina Kim" never half-matches a bot called Mina.
+  // a picked person sorts ahead of a bot with the same name, so the tag stays theirs
   const names = [
+    ...picked.map((name) => ({ bot: null, key: fold(name.trim()) })),
     ...bots.map((bot) => ({ bot, key: fold(bot.name.trim()) })),
     ...[...people, ...otherBots, "everyone"].map((name) => ({ bot: null, key: fold(name.trim()) })),
   ].filter(({ key }) => key).sort((a, b) => b.key.length - a.key.length);
@@ -55,7 +67,7 @@ export function roomResponder<T extends { id: string; name: string }>(
     if (hit?.bot) return hit.bot;
     if (hit) {
       tagged = true;
-      if (otherNames.has(hit.key)) replyToBotId = undefined;
+      if (otherNames.has(hit.key) || pickedNames.has(hit.key)) replyToBotId = undefined;
     }
   }
   return bots.find((bot) => bot.id === replyToBotId) ?? (soloWakes && !tagged && bots.length === 1 ? bots[0]! : null);

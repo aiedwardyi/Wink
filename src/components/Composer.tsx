@@ -112,7 +112,7 @@ import { Bubble, versionProps } from "./ChatBubble";
 import { MessageMenu, type MessageMenuRequest } from "./MessageMenu";
 import { trackFeature } from "@/lib/usage-stats";
 
-import { LOCAL_TAG } from "../../shared/room-routing";
+import { LOCAL_TAG, unwrapPastes } from "../../shared/room-routing";
 
 /** The active @mention query at the caret: the text between an `@` that
  * starts a word and the caret. null = no mention being typed. */
@@ -344,7 +344,7 @@ export function Composer({
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
-      if (group) keepMentionPicks(draftId, next, [...(members ?? []), ...people]);
+      if (group || room) keepMentionPicks(draftId, next, [...(members ?? []), ...(room?.bots ?? []), ...people]);
       const before = textRef.current;
       textRef.current = next;
       setText(next);
@@ -354,7 +354,7 @@ export function Composer({
       attachmentsRef.current = moved;
       setAttachments(moved);
     },
-    [draftId, setText, setAttachments, group, members, people],
+    [draftId, setText, setAttachments, group, room, members, people],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -696,7 +696,7 @@ export function Composer({
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
     editText(next);
-    if (group && (peer.bot || peer.person)) noteMentionPick(draftId, peer.id, mention.start, next);
+    if ((group || room) && (peer.bot || peer.person)) noteMentionPick(draftId, peer.id, mention.start, next);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends
@@ -820,15 +820,17 @@ export function Composer({
     const files = sent.flatMap((attachment) => roomFile(attachment.id) ?? []);
     if (!liveText && !files.length) return;
     const sentReply = replyTo ?? null;
-    const request = startRoomSend(draftId, (sendId) => sendToRoom(target.base, liveText, files, sendId, sentReply?.roomEntryId ?? sentReply?.id));
+    const picks = mentionPicks(draftId);
+    const request = startRoomSend(draftId, (sendId) => sendToRoom(target.base, liveText, files, sendId, sentReply?.roomEntryId ?? sentReply?.id, picks));
     if (!request) return;
+    setMentionPicks(draftId, undefined);
     hapticTick();
     onSend?.();
     onConsumeReply?.();
     restoreComposerDraft(draftId, { text: "", attachments: held });
     const failed = await request;
     showRoomProblem(failed);
-    settleRoomSend(draftId, liveText, new Set(held.map((attachment) => attachment.id)), Boolean(failed));
+    settleRoomSend(draftId, liveText, new Set(held.map((attachment) => attachment.id)), Boolean(failed), picks);
     if (failed) {
       if (sentReply) onRestoreReply?.(sentReply, target.base);
       return;
@@ -904,7 +906,7 @@ export function Composer({
       showNotice(tooLongNotice);
       return;
     }
-    const roomTooLong = group?.hosted ? roomTextProblem(t.replace(LOCAL_TAG, "")) : null;
+    const roomTooLong = group?.hosted ? roomTextProblem(unwrapPastes(t.replace(LOCAL_TAG, ""))) : null;
     if (roomTooLong) {
       showRoomProblem(roomTooLong);
       return;
