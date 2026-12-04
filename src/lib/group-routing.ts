@@ -1,5 +1,5 @@
 import type { Bot, Group, GroupDefaultResponder, Message } from "@/state/store";
-import { roomResponders } from "../../shared/room-routing";
+import { mentionedBots, roomResponders, typedText } from "../../shared/room-routing";
 
 import { t, type Translate } from "./i18n";
 
@@ -58,4 +58,10 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   picked?: readonly string[],
 ): T[] {
   return roomResponders(text, members, effectiveDefaultResponder(group, members.filter((member) => !member.hidden)), replyTo, picked);
+}
+
+/** Who a room's working indicator shows before the room names the responder: an @mentioned member, else none. */
+export function taggedResponder<T extends { id: string; name: string; hidden?: boolean }>(line: Pick<Message, "role" | "text"> | undefined, members: T[]): T | undefined {
+  if (line?.role !== "user" || !line.text) return undefined;
+  return mentionedBots(typedText(line.text), members)[0];
 }
