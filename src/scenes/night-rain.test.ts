@@ -59,4 +59,8 @@ describe("night rain", () => {
   it("never copies the backdrop's live transform", () => {
     expect(source.match(/getTransform\(\)/g) ?? [], "paint resets it while compositing, so a copy taken later is 1:1 and halves everything on hi-dpi: use g.canvas.width / w").toEqual([]);
   });
+
+  it("draws no lettering over the plates", () => {
+    expect(source.match(/\b(fillText|strokeText)\(/g) ?? [], "the signs are painted into the plates: words drawn on top read as pasted on").toEqual([]);
+  });
 });
