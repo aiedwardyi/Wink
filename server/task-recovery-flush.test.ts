@@ -225,7 +225,7 @@ describe("normal-reopen shutdown stamps", () => {
   });
 
   it("waits for the done log before quitting", () => {
-    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void Promise\.allSettled\(\[registry\.disposeAll\(\), flushDoneLog\(\)\]\)\.finally\(\(\) => \{\n\s*store\.flushSaves\(\);\n\s*process\.exit\(0\);/);
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void flushDoneLogAfter\(registry\.disposeAll\(\)\)\.finally\(\(\) => \{\n\s*store\.flushSaves\(\);\n\s*process\.exit\(0\);/);
   });
 });
 
