@@ -14,7 +14,7 @@ const CORRECTION = /^(?:actually\b|(?:no[,\s]+)?wait\b|i changed my mind\b)/i;
 const CONFIRMATION = /^(?:option\s+)?[a-z1-9]\s+it is\b[^?]*$/i;
 
 export type ShownPicture = Picture & { original?: string };
-type PictureTurn = { questionId: string; context?: string; contextId?: string; options?: string[]; pictures: ShownPicture[] };
+type PictureTurn = { questionId: string; context?: string; contextIds?: string[]; options?: string[]; pictures: ShownPicture[] };
 export type ReplyPictures = PictureTurn & {
   prior?: PictureTurn & { kind: "preview" | "correction" }; previousAnswerId?: string; invalidCard?: boolean; question?: string;
   /** the card the reply answers, by its id or as the chat reads the reply */
@@ -77,10 +77,12 @@ function picturesIn(turn: Message[], attachments: string, answered?: Message): P
   const questionId = question?.id ?? lastScreen;
   if (!questionId) return undefined;
   const card = question?.card;
-  // a question with no buttons can lean on the bot's words before it, as an unanswered one does
-  const context = [answered && card?.options?.length ? card.subtitle : reply?.text ?? card?.subtitle, ...(card?.options ?? [])].filter(Boolean).join("\n");
-  const contextId = (answered && card?.options?.length) || !reply ? question?.id : reply.id;
-  return { questionId, context, contextId, options: card?.options, pictures: pictures.slice(-PICTURES_MAX) };
+  // a question with no buttons can lean on the bot's words before it, as an unanswered one does; an answered one keeps its own too
+  const lead = (answered && card?.options?.length) || !reply ? question : reply;
+  const own = answered && lead !== question && !card?.options?.length ? card?.subtitle : undefined;
+  const context = [lead === reply ? reply?.text : card?.subtitle, own, ...(card?.options ?? [])].filter(Boolean).join("\n");
+  const contextIds = [...new Set([lead, ...(own || card?.options?.length ? [question] : [])].flatMap((row) => row ? [row.id] : []))];
+  return { questionId, context, contextIds, options: card?.options, pictures: pictures.slice(-PICTURES_MAX) };
 }
 
 export const labeledOptions = (context = "") => [...context.matchAll(/(?:^|\s)([a-h]|\d{1,2})\s*[-.):]\s+(.+?)(?=\s+(?:or\s+)?(?:[a-h]|\d{1,2})\s*[-.):]\s+|$)/gi)]

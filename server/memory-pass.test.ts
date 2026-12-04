@@ -627,6 +627,8 @@ describe("memory pass", () => {
 
   describe("authorship", () => {
     const TEAMMATE = { kind: "person" as const, id: "p1", name: "Teammate" };
+    const WINK = { botId: "b1", name: "Wink", color: "#fff" };
+    const ownerWords = (prompt: string, name: string) => prompt.split(`The user replied to ${name}:\n`)[1]!.split("\n")[0];
     const settleRoom = async () => {
       pass.onSettled("bot-t1", "room1");
       await vi.advanceTimersByTimeAsync(3 * MINUTE);
@@ -681,15 +683,64 @@ describe("memory pass", () => {
       expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- Prefers coffee (noted 2026-10-15)\n`);
     });
 
-    it("sends a bot Reply target only as the reply line, never also as context", async () => {
+    it("labels a bot Reply target's words as the bot's context, never as the owner's", async () => {
       generate.mockResolvedValue(facts(["Prefers coffee", "I prefer coffee"]));
-      const asked = store.appendMessage("room1", { role: "bot", kind: "text", text: "Should we use the cobalt cover?", from: { botId: "b1", name: "Wink", color: "#fff" } });
+      const asked = store.appendMessage("room1", { role: "bot", kind: "text", text: "Should we use the cobalt cover?", from: WINK });
       say("room1", "I prefer coffee", { replyToId: asked.id });
       await settleRoom();
       const prompt = generate.mock.calls[0]![0];
-      expect(prompt).toContain("The user replied to Wink:\nI prefer coffee");
-      expect(prompt).not.toContain("cobalt cover");
+      expect(prompt).toContain('<context from="Wink">Should we use the cobalt cover?</context>\nThe user replied to Wink:\nI prefer coffee');
+      expect(ownerWords(prompt, "Wink")).toBe("I prefer coffee");
       expect(memoryFileRaw("bot-t1")).toBe(`${MEMORY_SEED}- Prefers coffee (noted 2026-10-15)\n`);
+    });
+
+    it("labels a corrected question in <prior> as the bot's when the owner Replies to it", async () => {
+      const original = store.appendMessage("room1", { role: "bot", kind: "text", text: "Which cover, cobalt or ochre?", from: WINK });
+      say("room1", "A");
+      await settleRoom();
+      generate.mockClear();
+      store.appendMessage("room1", { role: "bot", kind: "text", text: "A it is.", from: WINK });
+      say("room1", "Actually B", { replyToId: original.id });
+      await settleRoom();
+      const prompt = generate.mock.calls[0]![0];
+      expect(prompt).toContain(`<prior question_id="${original.id}" from="Wink">\nWhich cover, cobalt or ochre?\n</prior>\n<context from="Wink">A it is.</context>\nThe user replied to Wink:\nActually B`);
+      expect(ownerWords(prompt, "Wink")).toBe("Actually B");
+    });
+
+    it("labels a joined bot's posted question with the bot's name when the owner Replies to it", async () => {
+      // SAFETY: the pass reads only the bot's id and name.
+      vi.spyOn(store, "botByThread").mockReturnValue({ id: "bot-t1", name: "Pete-Coder" } as never);
+      store.appendMessage("t1", { role: "bot", kind: "text", text: "Which cover do you prefer?" });
+      say("t1", "I prefer coffee in the morning", { guest: false, repliedTo: "Pete-Coder" });
+      await settle("t1", 3 * MINUTE);
+      const prompt = generate.mock.calls[0]![0];
+      expect(prompt).toContain('<context from="Pete-Coder">Which cover do you prefer?</context>\nThe user replied to Pete-Coder:\nI prefer coffee in the morning');
+      expect(ownerWords(prompt, "Pete-Coder")).toBe("I prefer coffee in the morning");
+    });
+
+    it("keeps a separate choice card's options as the bot's context beside a Reply to its lead-in", async () => {
+      const intro = store.appendMessage("room1", { role: "bot", kind: "text", text: "Here is the palette picker.", from: WINK });
+      store.appendMessage("room1", { role: "bot", kind: "options", from: WINK, card: { title: "Your bot has a question", askUser: true, subtitle: "Which palette?", options: ["Cobalt", "Ochre"], staysOpen: true } });
+      say("room1", "the second one", { replyToId: intro.id });
+      await settleRoom();
+      expect(generate.mock.calls[0]![0]).toContain('<context from="Wink">Here is the palette picker. Cobalt Ochre</context>\nThe user replied to Wink:\nthe second one');
+    });
+
+    it("keeps a separate free-answer card's question as the bot's context beside a Reply to its lead-in", async () => {
+      const intro = store.appendMessage("room1", { role: "bot", kind: "text", text: "Here is the next question.", from: WINK });
+      store.appendMessage("room1", { role: "bot", kind: "options", from: WINK, card: { title: "Your bot has a question", askUser: true, subtitle: "Which palette?", options: [] } });
+      say("room1", "cobalt", { replyToId: intro.id });
+      await settleRoom();
+      expect(generate.mock.calls[0]![0]).toContain('<context from="Wink">Here is the next question. Which palette?</context>\nThe user replied to Wink:\ncobalt');
+    });
+
+    it("names the owner when they Reply to their own row in a local group", async () => {
+      const draft = say("room1", "First draft.");
+      await settleRoom();
+      generate.mockClear();
+      say("room1", "I prefer the revised draft", { replyToId: draft.id });
+      await settleRoom();
+      expect(generate.mock.calls[0]![0]).toContain("The user replied to themselves:\nI prefer the revised draft");
     });
 
     it("names the owner when they Reply to their own earlier message", async () => {
@@ -2288,7 +2339,7 @@ describe("memory pass", () => {
     store.appendMessage("t1", { role: "bot", kind: "options", card: card("Pick 1, 2 or 3.", []) });
     say("t1", "the second one");
     await settle("t1", 3 * MINUTE);
-    expect(generate.mock.calls[0]![0]).toContain("<context>1. Always dark 2. Follow the app theme 3. Always light.</context>\nthe second one");
+    expect(generate.mock.calls[0]![0]).toContain("<context>1. Always dark 2. Follow the app theme 3. Always light. Pick 1, 2 or 3.</context>\nthe second one");
     store.appendMessage("t1", { role: "bot", kind: "options", card: card("Which look?", ["Dark", "Light"]) });
     say("t1", "light");
     await settle("t1", 3 * MINUTE);
