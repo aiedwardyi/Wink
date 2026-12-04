@@ -1,16 +1,26 @@
+import { decodeNamedCharacterReference } from "decode-named-character-reference";
 import type { Extension } from "mdast-util-from-markdown";
 
-const BACKSLASH_PATH = /^[a-zA-Z]:\\/;
+const WINDOWS_PATH = /^[a-zA-Z]:[\\/]/;
+const ESCAPE_OR_REFERENCE = /\\([()<>])|&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z][a-zA-Z0-9]{0,30}));/g;
 
-// CommonMark reads "\." in a link target as an escaped ".", so "C:\Users\me\.orbit"
-// became "C:\Users\me.orbit"; a path whose backslashes are separators keeps the target exactly as written.
-// A forward-slash path keeps CommonMark's reading, so "C:/a/Export\(1\)" and "C:/a/R&amp;D" mean "Export(1)" and "R&D".
+// In a drive path a backslash is a separator, also after a forward slash ("C:/bot\\.orbit" from
+// os.path.join), so CommonMark would eat it before "." "_" "-". Only ( ) < > need escaping in a target,
+// so "\\(" "\\)" "\\<" "\\>" are read as escapes; character references decode as usual.
+const readPath = (target: string) =>
+  target.replace(ESCAPE_OR_REFERENCE, (raw, escaped?: string, hex?: string, decimal?: string, name?: string) => {
+    if (escaped) return escaped;
+    if (name) return decodeNamedCharacterReference(name) || raw;
+    const code = hex ? parseInt(hex, 16) : Number(decimal);
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : raw;
+  });
+
 export const windowsPathLinks: Extension = {
   exit: {
     resourceDestination(token) {
       const target = this.sliceSerialize(token).replace(/^<(.*)>$/, "$1");
       const node = this.stack.at(-1);
-      if ((node?.type === "link" || node?.type === "image") && BACKSLASH_PATH.test(target)) node.url = target;
+      if ((node?.type === "link" || node?.type === "image") && WINDOWS_PATH.test(target)) node.url = readPath(target);
     },
   },
 };
