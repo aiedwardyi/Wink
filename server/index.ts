@@ -9958,7 +9958,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const googleSyncReply = await googleSyncRoute(method, path, { relay, bearerOk: credentials.bearerOk, phoneSession: credentials.phoneSession, remoteCookie: apiRequestAuthorized(false, req.headers.cookie, credentials.remoteKey, path) }, googleSync, () => readBody(req));
     if (googleSyncReply) return json(res, googleSyncReply.status, googleSyncReply.body);
     if (method === "POST" && path === "/api/credentials") {
-      const reply = await credentialSaveResponse(terminalBridgeAccess, await readBody(req));
+      const reply = await credentialSaveResponse(terminalBridgeAccess, await readBody(req), fetch, (card) => secretMessage(card.botId, card.threadId, card.messageId)?.secret);
       return json(res, reply.status, reply.status === 200 ? { ...reply.body, config: configStatus() } : reply.body);
     }
     if ((method === "PUT" || method === "PATCH") && path === "/api/config") {

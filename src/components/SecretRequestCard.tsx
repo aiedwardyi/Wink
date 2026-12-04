@@ -151,7 +151,7 @@ export function SecretRequestCard({
         const next = value.trim();
         const result: { saved: boolean; config: ConfigStatus } = await api("/api/credentials", {
           method: "POST",
-          body: JSON.stringify({ target: credentialCardTarget(secret), value: service ? JSON.stringify(customKeyRecord(service, next)) : next }),
+          body: JSON.stringify({ target: credentialCardTarget(secret), value: service ? JSON.stringify(customKeyRecord(service, next)) : next, card: { botId, threadId, messageId: message.id } }),
         });
         if (result.saved !== true) throw new Error("credential-save-failed");
         dispatch({ type: "configStatus", config: result.config });

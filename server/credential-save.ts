@@ -7,6 +7,7 @@ import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 const inputSchema = z.object({
   target: z.string().refine((id) => isCredentialTargetId(id) || isCustomCredentialId(id) || id === "composioApiKey" || id === "openaiCompatKey"),
   value: z.string().trim().max(8_192),
+  card: z.object({ botId: z.string(), threadId: z.string(), messageId: z.string() }).optional(),
 });
 const confirmationSchema = z.object({ saved: z.literal(true) });
 const rejectionSchema = z.object({ error: z.literal("credential-rejected") });
@@ -15,10 +16,16 @@ export async function credentialSaveResponse(
   access: TerminalBridgeAccess | null,
   input: unknown,
   fetchImpl: typeof fetch = fetch,
+  cardSecret: (card: { botId: string; threadId: string; messageId: string }) => { dismissed?: boolean; retired?: boolean } | undefined = () => undefined,
 ): Promise<{ status: number; body: { saved: true } | { error: string } }> {
   const parsed = inputSchema.safeParse(input);
   if (!parsed.success) return { status: 400, body: { error: "invalid-credential" } };
-  const { target, value } = parsed.data;
+  const { target, value, card } = parsed.data;
+  // A box asked again below must not overwrite the key its replacement saved.
+  if (card) {
+    const secret = cardSecret(card);
+    if (!secret || secret.dismissed || secret.retired) return { status: 409, body: { error: "credential-request-closed" } };
+  }
   try {
     if (isCredentialTargetId(target)) {
       parseConfigPatch(credentialConfigPatch(target, value));

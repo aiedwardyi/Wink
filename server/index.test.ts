@@ -3875,6 +3875,37 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("keeps one open Gemini box when a call and the bot both ask for the key", async () => {
+    const bot = (await api("POST", "/api/bots", { name: "Caller" })).body.bot;
+    const headers = { authorization: `Bearer ${await harnessToken(BASE)}`, "content-type": "application/json" };
+    const call = async () => {
+      const response = await api("POST", `/api/bots/${bot.id}/call/token`, {});
+      expect(response.status).toBe(409);
+      return response.body.cardId;
+    };
+    const open = async () => (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id).messages
+      .filter((row: { secret?: { target: string; retired?: boolean; provided?: boolean; dismissed?: boolean } }) =>
+        row.secret?.target === "geminiApiKey" && !row.secret.retired && !row.secret.provided && !row.secret.dismissed)
+      .map((row: { id: string }) => row.id);
+    try {
+      const first = await call();
+      expect(await call()).toBe(first);
+      expect(await open()).toEqual([first]);
+      const asked = await fetch(`${BASE}/api/internal/request-credential`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, credentialId: "geminiApiKey" }),
+      });
+      expect(asked.status).toBe(201);
+      const box = z.object({ messageId: z.string() }).parse(await asked.json()).messageId;
+      expect(await open()).toEqual([box]);
+      expect(await call()).toBe(box);
+      expect(await open()).toEqual([box]);
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
   it("does not post a custom credential card when its host already has a key", async () => {
     const bot = (await api("POST", "/api/bots", {})).body.bot;
     const host = "api.already-saved.example";

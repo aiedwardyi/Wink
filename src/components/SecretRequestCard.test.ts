@@ -160,6 +160,7 @@ it("saves through the owner's server even when the viewing PC has a credential p
   expect(viewerSave).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(fetchMock.mock.calls[0][0]).toBe("/api/credentials");
+  expect(JSON.parse((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string).card).toEqual({ botId: "owner-bot", threadId: "owner-thread", messageId: "card" });
   expect(input.value).toBe("test-only-key");
   expect(host.textContent).not.toContain("Saved");
   await act(async () => confirm(new Response(JSON.stringify({ saved: true, config: { customKeys: [{ host: "api.acme.dev", name: "Acme" }] } }))));

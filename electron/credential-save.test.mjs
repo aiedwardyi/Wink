@@ -62,7 +62,7 @@ async function fixture(mode, input, { encryptionAvailable = true, packaged = tru
       return json(res, 200, { configured: true });
     }
     if (req.url === "/api/credentials") {
-      const reply = await credentialSaveResponse(access, await readBody(req));
+      const reply = await credentialSaveResponse(access, await readBody(req), fetch, () => message.secret);
       return json(res, reply.status, reply.body);
     }
     return routes.secretCard(req, res, ["", "owner-bot", "card", "provided"]);
@@ -96,7 +96,7 @@ async function fixture(mode, input, { encryptionAvailable = true, packaged = tru
     req.on("error", reject);
     req.end(JSON.stringify(body));
   });
-  return { post, ownerStore, viewerStore, persisted, cfg, resume, applications, bridge };
+  return { message, post, ownerStore, viewerStore, persisted, cfg, resume, applications, bridge };
 }
 
 describe("owning desktop key saves", () => {
@@ -156,6 +156,22 @@ describe("owning desktop key saves", () => {
     expect(await response.json()).toEqual({ error: "desktop-unavailable" });
     expect(f.persisted).toEqual([]);
     expect(f.applications).toEqual([]);
+  });
+
+  it("refuses a retired box's save before any write, so the newer key stays", async () => {
+    const target = "xaiApiKey";
+    const input = { target, value: "fixture-new" };
+    const f = await fixture("local PC", input);
+    const card = { botId: "owner-bot", threadId: "thread", messageId: "card" };
+    expect((await f.post("/api/credentials", { target, value: "fixture-new", card })).status).toBe(200);
+    input.value = "fixture-old";
+    f.message.secret.retired = true;
+    const stale = await f.post("/api/credentials", { target, value: "fixture-old", card });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "credential-request-closed" });
+    expect((await f.post("/api/bots/owner-bot/secret-cards/card/provided", { threadId: "thread" })).status).toBe(409);
+    expect(f.persisted).toHaveLength(1);
+    expect(f.ownerStore.read()[target]).toBe("fixture-new");
   });
 
   it("fails closed on a headless server without calling a config writer", async () => {
@@ -233,7 +249,7 @@ describe("owning desktop key saves", () => {
   it("wires credential saves after the existing session gate and keeps encrypted persistence", () => {
     const server = readFileSync(new URL("../server/index.ts", import.meta.url), "utf8");
     expect(server.indexOf('path === "/api/credentials"')).toBeGreaterThan(server.indexOf("!credentials.phoneSession &&"));
-    expect(server).toContain("credentialSaveResponse(terminalBridgeAccess, await readBody(req))");
+    expect(server).toContain("credentialSaveResponse(terminalBridgeAccess, await readBody(req), fetch, (card) => secretMessage(card.botId, card.threadId, card.messageId)?.secret)");
     expect(server).toContain('externalSecretStorage && !credentials.bearerOk');
     expect(server).toContain("customKeyStorageError(patch, req.headers, REMOTE_HOST, externalSecretStorage, relay, !credentials.bearerOk)");
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
