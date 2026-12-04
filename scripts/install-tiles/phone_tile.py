@@ -1,5 +1,7 @@
-# phone_tile.py <lang> <theme> <out.rgb|-> [t,t,...]: phone tile (phone2.py, d461aafca) plus a pointer from the phone to the PC it is
-# driving. POINTER=none (d461aafca as shipped) | line | echo | path. Nothing else differs: same devices, glow, timing, loop. SCALE=2 renders 2112x1320.
+# phone_tile.py <lang> <theme> <out.rgb|-> [t,t,...]: the phone install tile. One phone and one PC (the monitor): the phone sends,
+# a wire lights from the phone to the PC, the PC wakes and does the work, the answer lands on the phone, the wire pulls back.
+# POINTER=path is what ships (ship.sh); POINTER=none is the same clip without the wire. SCALE=2 renders 2112x1320.
+# Devices, screen wake and loop are d461aafca's; the laptop, the PC switcher and the other pointers (6a0631866) are gone.
 import sys, os, json, math, tempfile
 sys.dont_write_bytecode = True   # importing dv must not leave __pycache__ in the repo
 import numpy as np
@@ -20,7 +22,9 @@ stills = [float(t) for t in sys.argv[4].split(",")] if len(sys.argv) > 4 else No
 skin = "precision" if theme == "dark" else "messenger"
 rep = json.load(open(os.path.join(CAP, "report-%s.json" % lang), encoding="utf-8"))
 SB1, PW1 = 34, 306
-LAY1 = {"pho": (64, 30, PW1, SB1 + round(660 * PW1 / 360)), "mon": (590, 46, 432, 243), "lap": (470, 334, 352, 220)}
+# the monitor keeps d461aafca's size and x; with the laptop gone it sits lower, its stand and base showing, centred on the phone
+MON_Y = int(os.environ.get("MONY", 150))
+LAY1 = {"pho": (64, 30, PW1, SB1 + round(660 * PW1 / 360)), "mon": (590, MON_Y, 432, 243)}
 LAY = {k: tuple(v * K for v in b) for k, b in LAY1.items()}
 SB, PS = SB1 * K, PW1 * K / 360
 TIME = {("en", "dark"): "12:00", ("en", "light"): "11:01", ("ko", "dark"): "11:02", ("ko", "light"): "11:04"}[(lang, theme)]
@@ -121,45 +125,32 @@ def tap(fr, x, y, age):
     reg = fr[y0:y1, x0:x1]
     reg[:] = reg * (1 - A) + np.asarray(COL["tap"], np.float32) * A
 
-# ---- timeline
-L = rep["lap-%s-%s" % (lang, skin)]
+# ---- timeline: one beat. The freed time (no laptop beat, no switch) is rest before the tap and after the wire pulls back.
 D = rep["mon-%s-%s" % (lang, skin)]
-n1, n2 = L["typed"], D["typed"]
+n2 = D["typed"]
 WF = 8
-ASK = {"en": ("Run the tests", "Fix the signup page"), "ko": ("테스트 돌려 줘", "회원가입 페이지 고쳐 줘")}[lang]
+ASK = {"en": "Fix the signup page", "ko": "회원가입 페이지 고쳐 줘"}[lang]
 def word_ends(s):
     return [i for i in range(1, len(s) + 1) if i == len(s) or s[i] == " "]
-W1, W2 = word_ends(ASK[0]), word_ends(ASK[1])
-assert W1[-1] == n1 and W2[-1] == n2, (W1, W2, n1, n2)
+W2 = word_ends(ASK)
+assert W2[-1] == n2, (W2, n2)
 ARR, LAND = 6, 10
-WAKE, SLEEP = int(os.environ.get("WAKE", 8)), int(os.environ.get("SLEEP", 10))
-E = {}
-E["tapC1"] = 6
-E["type1"] = E["tapC1"] + 6
-E["send1"] = E["type1"] + len(W1) * WF + 4
-E["sent1"] = E["send1"] + 3
-E["arr1"] = E["sent1"] + ARR
-E["tool1"] = E["arr1"] + 12
-E["rep1"] = E["tool1"] + 38
-E["land1"] = E["rep1"] + LAND
-E["tapM"] = E["land1"] + 30
-E["drw"] = E["tapM"] + 4
-E["tapS"] = E["drw"] + 16
-E["menu"] = E["tapS"] + 4
-E["tapD"] = E["menu"] + 16
-E["sw"] = E["tapD"] + 5
-E["tapC2"] = E["sw"] + 12
-E["type2"] = E["tapC2"] + 6
-E["send2"] = E["type2"] + len(W2) * WF + 4
-E["sent2"] = E["send2"] + 3
-E["arr2"] = E["sent2"] + ARR
-E["tool2"] = E["arr2"] + 12
-E["rep2"] = E["tool2"] + 38
-E["land2"] = E["rep2"] + LAND
-E["end"] = E["land2"] + int(os.environ.get("TAIL", 30))
+WAKE = int(os.environ.get("WAKE", 8))
 HOLD = int(os.environ.get("HOLD", 0))
 DIS = int(os.environ.get("DIS", 8))
-N = HOLD + DIS + E["end"]
+N = int(os.environ.get("FRAMES", 351))     # loop length, d461aafca's
+E = {}
+E["tapC"] = int(os.environ.get("LEAD", 50))
+E["type"] = E["tapC"] + 6
+E["send"] = E["type"] + len(W2) * WF + 4
+E["sent"] = E["send"] + 3
+E["arr"] = E["sent"] + ARR
+E["tool"] = E["arr"] + 12
+E["rep"] = E["tool"] + 38
+E["land"] = E["rep"] + LAND
+E["back"] = E["land"] + int(os.environ.get("BACK", 75))   # the wire stays lit while the answer is read, then pulls back
+E["end"] = N - HOLD - DIS
+assert E["end"] >= E["back"] + 40, E
 
 def ph(x, y):
     return (px + x * PS, py + SB + y * PS)
@@ -167,39 +158,16 @@ def ph(x, y):
 def center(b):
     return (b[0] + b[2] / 2, b[1] + b[3] / 2)
 
-SEND1, SEND2 = ph(*center(L["send"])), ph(*center(D["send"]))
-COMP1, COMP2 = ph(150, center(L["send"])[1]), ph(150, center(D["send"])[1])
-MENU_BTN = ph(29, 30)
-SWITCH = ph(53, 34)
-desk = [r for r in L.get("menuRows", []) if r["id"] == "desk"]
-DESK_ROW = ph(*center(desk[0]["box"])) if desk else ph(120, 120)
+SEND = ph(*center(D["send"]))
+COMP = ph(150, center(D["send"])[1])
 
 def phone_at(f):
-    if f < E["sw"]:
-        k = "lap"
-        if f < E["tapC1"] + 3: return phone(k, "0")
-        if f < E["type1"]: return phone(k, "focus")
-        if f < E["sent1"]: return phone(k, "t%02d" % W1[min(len(W1) - 1, (f - E["type1"]) // WF)])
-        if f < E["tool1"]: return phone(k, "1")
-        if f < E["land1"]: return phone(k, "2")
-        if f < E["drw"]: return phone(k, "3")
-        if f < E["drw"] + 2:
-            u = ease(ramp(f, E["drw"], E["drw"] + 2))
-            return phone(k, "3") * (1 - u) + phone(k, "drawer") * u
-        if f < E["menu"]: return phone(k, "drawer")
-        if f < E["menu"] + 2:
-            u = ease(ramp(f, E["menu"], E["menu"] + 2))
-            return phone(k, "drawer") * (1 - u) + phone(k, "menu") * u
-        return phone(k, "menu")
     k = "mon"
-    if f < E["sw"] + 2:
-        u = ease(ramp(f, E["sw"], E["sw"] + 2))
-        return phone("lap", "menu") * (1 - u) + phone(k, "0") * u
-    if f < E["tapC2"] + 3: return phone(k, "0")
-    if f < E["type2"]: return phone(k, "focus")
-    if f < E["sent2"]: return phone(k, "t%02d" % W2[min(len(W2) - 1, (f - E["type2"]) // WF)])
-    if f < E["tool2"]: return phone(k, "1")
-    if f < E["land2"]: return phone(k, "2")
+    if f < E["tapC"] + 3: return phone(k, "0")
+    if f < E["type"]: return phone(k, "focus")
+    if f < E["sent"]: return phone(k, "t%02d" % W2[min(len(W2) - 1, (f - E["type"]) // WF)])
+    if f < E["tool"]: return phone(k, "1")
+    if f < E["land"]: return phone(k, "2")
     return phone(k, "3")
 
 def pc_state(key, f, arr, tool, rp):
@@ -209,11 +177,9 @@ def pc_state(key, f, arr, tool, rp):
     if f < rp + 20: return pc(key, "3")
     return pc(key, "4")
 
-# idle screens sit dimmed; a PC wakes as the phone's line reaches it and dims again once the phone moves to the other PC
+# the idle screen sits dimmed; the PC wakes as the phone's line reaches it
 def awake(key, f):
-    if key == "lap":
-        return ease(ramp(f, E["arr1"], E["arr1"] + WAKE)) * (1 - ease(ramp(f, E["sw"], E["sw"] + SLEEP)))
-    return ease(ramp(f, E["arr2"], E["arr2"] + WAKE))
+    return ease(ramp(f, E["arr"], E["arr"] + WAKE))
 
 def bump(f, arr):
     if f < arr or f > arr + 40: return 0.0
@@ -221,23 +187,23 @@ def bump(f, arr):
 
 EDGEHOLD = os.environ.get("EDGEHOLD") == "1"
 def glow(key, f):
-    a, b = (E["arr1"], E["land1"]) if key == "lap" else (E["arr2"], E["land2"])
-    return ease(ramp(f, a, a + 6)) * (1 - ease(ramp(f, b, b + 10)))
+    return ease(ramp(f, E["arr"], E["arr"] + 6)) * (1 - ease(ramp(f, E["land"], E["land"] + 10)))
 
 def over(dst, rgba):
     a = rgba[..., 3:4].astype(np.float32) / 255
     dst[:] = dst * (1 - a) + rgba[..., :3].astype(np.float32) * a
-BASE = os.path.join(CACHE, "base4-%s-K%d.npy" % (theme, K))
+LAYKEY = "1pc-y%d" % MON_Y
+BASE = os.path.join(CACHE, "base-%s-%s-K%d.npy" % (LAYKEY, theme, K))
 if os.path.exists(BASE):
     base = np.load(BASE)
 else:
     base = np.empty((H, W, 3), np.float32)
     base[:] = (19, 20, 24) if theme == "dark" else (238, 240, 243)
-    for dev in (dv.monitor(theme, *LAY1["mon"], base=False), dv.laptop(theme, *LAY1["lap"]), dv.phone(theme, *LAY1["pho"])):
+    for dev in (dv.monitor(theme, *LAY1["mon"]), dv.phone(theme, *LAY1["pho"])):
         over(base, dev.layer)
     np.save(BASE, base)
 MASK = screen_mask()
-EDGES = {k: edge_map(k) for k in ("lap", "mon")} if EDGE else None
+EDGES = {"mon": edge_map("mon")} if EDGE else None
 
 def paste_pc(fr, key, img, f, arr):
     x, y, w, h = LAY[key]
@@ -253,25 +219,24 @@ def paste_pc(fr, key, img, f, arr):
         fr[:] = fr * (1 - a) + np.asarray(COL["accent"], np.float32) * a
 
 
-# ---- pointer: what ties the phone to the PC it is driving. POINTER=none keeps d461aafca's clip; line | echo | path are the three variations.
+# ---- pointer: the wire that ties the phone to the PC it is driving. POINTER=none leaves it out.
 import cv2
 POINTER = os.environ.get("POINTER", "none")
 DARK = theme == "dark"
 ACC = np.asarray(COL["accent"], np.float32)
-INK = np.asarray((255, 255, 255) if DARK else (14, 16, 20), np.float32)
 SUB = [-0.25, -0.083, 0.083, 0.25]     # sub-frame times: a 180-degree shutter, so a moving head or bubble blurs like film instead of strobing
 
 def eout(t):
     t = min(1.0, max(0.0, t))
     return 1 - (1 - t) ** 3
 
-# device bodies without their soft shadows: lines run behind the devices, so they leave one device's edge and go into the other's
-OCCF = os.path.join(CACHE, "occ4-%s-K%d.npy" % (theme, K))
+# device bodies without their soft shadows: the wire runs behind the devices, so it leaves the phone's edge and goes into the PC's
+OCCF = os.path.join(CACHE, "occ-%s-%s-K%d.npy" % (LAYKEY, theme, K))
 if os.path.exists(OCCF):
     OCC = np.load(OCCF)
 elif POINTER == "path":
     OCC = np.zeros((H, W), np.float32)
-    for dev in (dv.monitor(theme, *LAY1["mon"], base=False), dv.laptop(theme, *LAY1["lap"]), dv.phone(theme, *LAY1["pho"])):
+    for dev in (dv.monitor(theme, *LAY1["mon"]), dv.phone(theme, *LAY1["pho"])):
         OCC = np.maximum(OCC, np.clip((dev.layer[..., 3].astype(np.float32) / 255 - 0.72) / 0.26, 0, 1))
     np.save(OCCF, OCC)
 
@@ -351,184 +316,40 @@ def rounded(pts, r):
     out.append(pts[-1])
     return out
 
-# 1x anchors: the phone body's right edge, the laptop lid's and the monitor panel's left edges; each line reaches a few px into
-# the bodies so it meets the edges with no gap, and its draw is timed on the visible stretch
-PH_X, LAP_X, MON_X = 384.5, 458.8, 581.6
-def cssy(key, y):
-    return (334 + y * 0.4) if key == "lap" else (46 + y * 432 / 1024)
-ASK_Y = {k: cssy(k, rep["%s-%s-%s" % (k, lang, skin)]["at1"]["C"]["ask"][1] + rep["%s-%s-%s" % (k, lang, skin)]["at1"]["C"]["ask"][3] / 2) for k in ("lap", "mon")}
-PH_ASK_Y = 64 + (rep["lap-%s-%s" % (lang, skin)]["at1"]["P"]["ask"][1] + rep["lap-%s-%s" % (lang, skin)]["at1"]["P"]["ask"][3] / 2) * 0.85
-BEATS = (("lap", E["send1"], E["sent1"], E["arr1"], E["rep1"], E["land1"]), ("mon", E["send2"], E["sent2"], E["arr2"], E["rep2"], E["land2"]))
+# 1x anchors: the phone body's right edge and the monitor panel's left edge; the wire reaches a few px into both bodies so it
+# meets the edges with no gap
+PH_X, MON_X = 384.5, 581.6
+PH_ASK_Y = py / K + SB1 + center(D["at1"]["P"]["ask"])[1] * PS / K        # the sent message on the phone
+MON_ASK_Y = MON_Y + center(D["at1"]["C"]["ask"])[1] * 432 / 1024         # the same message on the monitor
 
-# V1 line, in getwink.dev's "07 Phone" look: a thin gray dashed line floating in the gap between the phone and the PC it is
-# driving, a whole number of dashes centred in the gap. It draws from the phone as the message goes out, holds while that PC
-# works and fades; when the answer comes back it draws from the PC to the phone and fades.
-DASH, GAP = float(os.environ.get("DASH", 6)), float(os.environ.get("GAP", 6))
-LW = float(os.environ.get("LW", 0.8))         # half width, 1x px
-SOFT = float(os.environ.get("SOFT", 8))       # the drawing end fades over this many 1x px, so dashes arrive instead of popping
-LGRAY = np.asarray([float(v) for v in os.environ.get("LG", "86,89,98" if DARK else "160,164,172").split(",")], np.float32)
-class Dashes:
-    def __init__(self, x0, x1, y):
-        per = DASH + GAP
-        n = int((x1 - x0 - GAP) // per)
-        self.run = n * per - GAP
-        a = x0 + (x1 - x0 - self.run) / 2
-        X0, X1 = int(np.floor((a - 2) * K)), int(np.ceil((a + self.run + 2) * K))
-        Y0, Y1 = int(np.floor((y - LW - 2) * K)), int(np.ceil((y + LW + 2) * K))
-        self.box = (X0, Y0, X1, Y1)
-        xx = (np.arange(X0, X1) + 0.5) / K - a            # 1x px along the line from its phone end
-        yy = (np.arange(Y0, Y1) + 0.5) / K - y
-        k = np.clip(np.round((xx - DASH / 2) / per), 0, n - 1)
-        dd = np.abs(xx - (k * per + DASH / 2)) - DASH / 2   # 1x px outside the nearest dash
-        self.dash = np.clip(0.5 - dd * K, 0, 1).astype(np.float32)[None, :]
-        self.cp = np.clip(LW * K + 0.5 - np.abs(yy) * K, 0, 1).astype(np.float32)[:, None]
-        self.s = xx.astype(np.float32)[None, :]
-
-    def draw(self, fr, f, head_at, back, a):
-        """head_at(t) -> drawn length in 1x px; back draws from the PC end"""
-        if a <= 0:
-            return
-        rv = 0
-        for dt in SUB:
-            h = head_at(f + dt)
-            rv = rv + np.clip(((self.s - (self.run - h)) if back else (h - self.s)) / SOFT, 0, 1)
-        A = (self.cp * (self.dash * rv / len(SUB)) * a)[..., None]
-        if not A.any():
-            return
-        X0, Y0, X1, Y1 = self.box
-        reg = fr[Y0:Y1, X0:X1]
-        reg[:] = reg * (1 - A) + LGRAY * A
-
-if POINTER == "line":
-    LINES = {"lap": Dashes(PH_X, LAP_X, ASK_Y["lap"]), "mon": Dashes(PH_X, MON_X, ASK_Y["mon"])}
-
-def draw_line(fr, f):
-    for key, snd, sent, arr, rp, land in BEATS:
-        d = LINES[key]
-        full = d.run + SOFT
-        if snd < f + 1 <= rp + 1:
-            d.draw(fr, f, lambda t: full * eout(ramp(t, snd + 1, arr)), False, 1 - ease(ramp(f, rp - 10, rp)))
-        if rp < f + 1 <= land + 17:
-            d.draw(fr, f, lambda t: full * eout(ramp(t, rp, land)), True, 1 - ease(ramp(f, land + 4, land + 16)))
-
-# V3 path: quiet routes from the phone to both PCs are always there; the route to the PC the phone is driving lights from the
-# phone as it sends, stays lit while the phone is on that PC, and pulls back into the phone when the phone switches PCs.
-V3G = os.environ.get("V3G", "bus")
-PW_BASE, PW_LIT = float(os.environ.get("PWB", 0.5)), float(os.environ.get("PWL", 0.8))
-PBASE = float(os.environ.get("PBASE", 0.16 if DARK else 0.18))
+# The wire: nothing is drawn until the phone sends. A rounded trace then draws itself, lit, out of the phone's edge at the sent
+# message's height and into the monitor's edge at the height where that message shows up, stays lit while the monitor works and
+# the answer is read, and pulls back into the phone. No route is laid down ahead of time, so it reads as a wire lighting up.
+PW_LIT = float(os.environ.get("PWL", 0.8))
 PGLOW = float(os.environ.get("PGLOW", 0.5 if DARK else 0.0))
-def v3_route(key):
-    ty, xj, r = float(os.environ.get("PTY", 306)), float(os.environ.get("PXJ", 421)), float(os.environ.get("PR", 12))
-    y1 = 443 if key == "lap" else 170.5
-    x1 = LAP_X if key == "lap" else MON_X
-    if V3G == "bus":
-        return Stroke(rounded([(PH_X - 6, ty), (xj, ty), (xj, y1), (x1 + 6, y1)], r))
-    # curve: a cubic from the phone's port leaving and arriving level
-    p0, p3 = np.array([PH_X - 6, ty]), np.array([x1 + 6, y1])
-    dx = p3[0] - p0[0]
-    p1, p2 = p0 + [dx * 0.55, 0], p3 - [dx * 0.55, 0]
-    ts = np.linspace(0, 1, 64)[:, None]
-    return Stroke(list((1 - ts) ** 3 * p0 + 3 * (1 - ts) ** 2 * ts * p1 + 3 * (1 - ts) * ts ** 2 * p2 + ts ** 3 * p3))
+def route():
+    xj, r = float(os.environ.get("PXJ", 421)), float(os.environ.get("PR", 12))
+    return Stroke(rounded([(PH_X - 6, PH_ASK_Y), (xj, PH_ASK_Y), (xj, MON_ASK_Y), (MON_X + 6, MON_ASK_Y)], r))
 if POINTER == "path":
-    ROUTES = {k: v3_route(k) for k in ("lap", "mon")}
+    ROUTE = route()
 
 def draw_path(fr, f):
-    for key in ("lap", "mon"):
-        st = ROUTES[key]
-        lay(fr, st, st.cover(0, st.L, PW_BASE), INK, PBASE)
-    for key, snd, sent, arr, rp, land in BEATS:
-        st = ROUTES[key]
-        if f + 1 <= snd:
-            continue
-        if key == "lap":
-            part = lambda t: (0.0, st.L * eout(ramp(t, snd + 1, arr)) * (1 - ease(ramp(t, E["sw"], E["sw"] + 12))))
-        else:
-            part = lambda t: (0.0, st.L * eout(ramp(t, snd + 1, arr)))
-        lay(fr, st, st.blurred(f, part, PW_LIT), ACC, 0.95, PGLOW)
-
-# V2 echo: the message itself is the pointer. The sent bubble on the phone takes a thin accent ring, drawn out from the side
-# that faces the PCs; as the PC wakes, the same message there takes the same ring, drawn from the side that faces the phone.
-# Both hold while that PC works and fade. When the answer comes back, the PC's answer rings, then the phone's as it lands.
-def bubble_rect(img, tb, dpr):
-    """outer rect (CSS px, border included) of the chat bubble around text box tb"""
-    im = np.asarray(img, np.int32)
-    cy, bx = int((tb[1] + tb[3] / 2) * dpr), int((tb[0] - 4) * dpr)
-    fill = im[cy, bx]
-    same = lambda c: np.abs(c - fill).max() <= 6
-    L, R, T, B = bx, int((tb[0] + tb[2] + 4) * dpr), cy, cy
-    while L > 0 and same(im[cy, L - 1]): L -= 1
-    while R < im.shape[1] - 1 and same(im[cy, R + 1]): R += 1
-    while T > 0 and same(im[T - 1, bx]): T -= 1
-    while B < im.shape[0] - 1 and same(im[B + 1, bx]): B += 1
-    bg = im[cy, max(0, L - int(5 * dpr))]
-    e = dpr if np.abs(im[cy, L - 1] - bg).max() > 6 else 0
-    return ((L - e) / dpr, (T - e) / dpr, (R - L + 1 + 2 * e) / dpr, (B - T + 1 + 2 * e) / dpr)
-
-def frame_rect(key, css):
-    x, y, w, h = css
-    if key == "pho":
-        return (px + x * PS, py + SB + y * PS, w * PS, h * PS)
-    X, Y, Wd, Hd = LAY[key]
-    sc = Wd / (880 if key == "lap" else 1024)
-    return (X + x * sc, Y + y * sc, w * sc, h * sc)
-
-RAD = 16                                     # chat bubble corner radius, CSS px
-EW = float(os.environ.get("EW", 0.7))        # ring half width, 1x px
-EGLOW = float(os.environ.get("EGLOW", 0.45 if DARK else 0.0))
-def pill(rect, g, rad, start):
-    """closed rounded-rect outline g px outside rect (1x px), from the middle of its left or right side round to it again"""
-    x, y, w, h = rect
-    x0, y0, x1, y1 = x - g, y - g, x + w + g, y + h + g
-    r = min(rad + g, (y1 - y0) / 2, (x1 - x0) / 2)
-    pts = []
-    for cx, cy, a0 in ((x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
-        pts += [(cx + r * math.cos(math.radians(a0 + 90 * k / 12)), cy + r * math.sin(math.radians(a0 + 90 * k / 12))) for k in range(13)]
-    mid = (y0 + y1) / 2
-    if start == "right":
-        return [(x1, mid)] + pts[13:] + pts[:13] + [(x1, mid)]
-    return [(x0, mid)] + pts[39:] + pts[:39] + [(x0, mid)]
-
-def ring(key, shot, tb, on_phone):
-    img = load(key, shot)
-    dpr = 3 if on_phone else img.width / (880 if key == "lap" else 1024)
-    css = bubble_rect(img, tb, dpr)
-    x, y, w, h = [v / K for v in frame_rect("pho" if on_phone else key, css)]
-    return Stroke(pill((x, y, w, h), 2.5 if on_phone else 1.5, RAD * w / css[2], "right" if on_phone else "left"))
-
-if POINTER == "echo":
-    RINGS = []    # (outline, starts drawing, starts fading, gone)
-    for key, snd, sent, arr, rp, land in BEATS:
-        R = rep["%s-%s-%s" % (key, lang, skin)]
-        RINGS += [(ring(key, "P1", R["at1"]["P"]["ask"], True), sent, rp - 10, rp),
-                  (ring(key, "C1", R["at1"]["C"]["ask"], False), arr, rp - 10, rp),
-                  (ring(key, "C3", R["at4"]["C"]["reply"], False), rp, land + 3, land + 13),
-                  (ring(key, "P3", R["at4"]["P"]["reply"], True), land, land + 7, land + 15)]
-
-def draw_echo(fr, f):
-    for st, t0, f0, f1 in RINGS:
-        if f + 0.25 < t0 or f >= f1:
-            continue
-        cov = 0
-        for dt in SUB:
-            q = eout(ramp(f + dt, t0, t0 + 6)) * st.L / 2      # two ends run round from the start and meet on the far side
-            cov = cov + np.maximum(st.cover(0, q, EW), st.cover(st.L - q, st.L, EW))
-        lay(fr, st, cov / len(SUB), ACC, 0.95 * (1 - ease(ramp(f, f0, f1))), EGLOW)
+    if f + 1 <= E["send"]:
+        return
+    st = ROUTE
+    part = lambda t: (0.0, st.L * eout(ramp(t, E["send"] + 1, E["arr"])) * (1 - ease(ramp(t, E["back"], E["back"] + 12))))
+    lay(fr, st, st.blurred(f, part, PW_LIT), ACC, 0.95, PGLOW)
 
 def pointer(fr, f):
-    if POINTER == "line":
-        draw_line(fr, f)
-    elif POINTER == "path":
+    if POINTER == "path":
         draw_path(fr, f)
-    elif POINTER == "echo":
-        draw_echo(fr, f)
 
 def render(f):
     fr = base.copy()
-    paste_pc(fr, "lap", pc_state("lap", f, E["arr1"], E["tool1"], E["rep1"]), f, E["arr1"])
-    paste_pc(fr, "mon", pc_state("mon", f, E["arr2"], E["tool2"], E["rep2"]), f, E["arr2"])
+    paste_pc(fr, "mon", pc_state("mon", f, E["arr"], E["tool"], E["rep"]), f, E["arr"])
     reg = fr[py:py + VIS, px:px + pw]
     reg[:] = reg * (1 - MASK) + phone_at(f) * MASK
-    for (t, p) in ((E["tapC1"], COMP1), (E["send1"], SEND1), (E["tapM"], MENU_BTN), (E["tapS"], SWITCH), (E["tapD"], DESK_ROW), (E["tapC2"], COMP2), (E["send2"], SEND2)):
+    for (t, p) in ((E["tapC"], COMP), (E["send"], SEND)):
         tap(fr, p[0], p[1], f - t)
     pointer(fr, f)
     return fr
