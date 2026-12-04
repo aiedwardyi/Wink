@@ -1428,7 +1428,6 @@ describe("Usage desk", () => {
     }));
     await rerender();
     for (const id of ids) {
-      if (id === "gemini") { expect(row(id)).toBeNull(); continue; }
       expect(text(row(id))).toContain("new@example.test");
       expect(row(id)?.querySelector("[data-account-bars], [data-window], [data-pace]")).toBeNull();
       expect(text(row(id)?.querySelector("[data-window-empty]"))).toBe(locale === "en" ? "No usage yet" : "아직 사용량 없음");

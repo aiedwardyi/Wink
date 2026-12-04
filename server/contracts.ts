@@ -529,8 +529,8 @@ export interface ProviderInstance {
   signingIn?(): Promise<(succeeded: boolean) => void>;
   /** Its logout command succeeded: whatever sign-out was still pending is done. */
   signedOutByCli?(): void;
-  /** Its CLI answered that it cannot sign in with what is saved: it reads signed out until the CLI signs in again. */
-  signInRefused?(): void;
+  /** A turn changed its sign-in (the CLI refused what is saved, or a turn went through): snapshot() now reads this, with no check. */
+  onSignInChanged?(listener: (signIn: Pick<ProviderSnapshot, "authenticated" | "account">) => void): () => void;
   readonly adapter: ProviderAdapter;
   /** `rescan` = the user asked (Check again, saved a CLI): probes that
    * would start WSL are allowed to, where a passive refresh may not.

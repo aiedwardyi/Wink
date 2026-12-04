@@ -25,7 +25,7 @@ let stderr = "";
 let agyAnswer = "";
 const origin = () => `http://127.0.0.1:${port}`;
 
-type Body = { name: string } | { modelSelection: { instanceId: string; model: string } } | { text: string; threadId: string; actedAt: number };
+type Body = { name: string } | { modelSelection: { instanceId: string; model: string } } | { text: string; threadId?: string; actedAt?: number };
 const api = async (method: "GET" | "POST" | "PATCH", path: string, body?: Body) => {
   const init: RequestInit = { method };
   if (body) {
@@ -37,7 +37,7 @@ const api = async (method: "GET" | "POST" | "PATCH", path: string, body?: Body) 
 };
 
 const toolSchema = z.object({ name: z.string(), ok: z.boolean().optional(), signIn: z.boolean().optional(), accountRefused: z.boolean().optional() }).passthrough();
-const messageSchema = z.object({ kind: z.string(), tool: toolSchema.optional() }).passthrough();
+const messageSchema = z.object({ id: z.string(), role: z.string(), kind: z.string(), text: z.string().optional(), tool: toolSchema.optional() }).passthrough();
 const instanceSchema = z.object({ instanceId: z.string(), snapshot: z.object({ authenticated: z.boolean().optional(), account: z.string().optional() }).passthrough() }).passthrough();
 const boardSchema = z.object({ engines: z.array(z.object({ engine: z.string(), accounts: z.array(z.object({ signIn: z.string() }).passthrough()) }).passthrough()) }).passthrough();
 
@@ -57,34 +57,49 @@ function agySignedIn(at: Date) {
     `I${day} ${time}.${pad(at.getMilliseconds(), 3)}000       1 server_oauth.go:221] applyAuthResult: email=ed@example.com, authMethod=consumer, quotaProject=\n`);
 }
 
+let bot = { id: "", threadId: "" };
+const messages = async () => z.object({ messages: z.array(messageSchema) }).parse((await api("GET", `/api/threads/${bot.threadId}/messages`)).body).messages;
+
 /** One message to a new Gemini bot whose agy answers `error`; resolves with the error row's tool. */
 async function failedTurn(error: string) {
   writeFileSync(agyAnswer, error);
-  const bot = z.object({ bot: z.object({ id: z.string(), threadId: z.string() }).passthrough() }).parse((await api("POST", "/api/bots", { name: "Nova" })).body).bot;
+  bot = z.object({ bot: z.object({ id: z.string(), threadId: z.string() }).passthrough() }).parse((await api("POST", "/api/bots", { name: "Nova" })).body).bot;
   expect((await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "gemini", model: "gemini-4-neon-medium" } })).status).toBe(200);
   expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "hi", threadId: bot.threadId, actedAt: Date.now() })).status).toBeLessThan(300);
   return vi.waitFor(async () => {
-    const rows = z.object({ messages: z.array(messageSchema) }).parse((await api("GET", `/api/threads/${bot.threadId}/messages`)).body).messages;
-    const row = rows.find((message) => message.kind === "activity" && message.tool?.ok === false);
+    const row = (await messages()).find((message) => message.kind === "activity" && message.tool?.ok === false);
     if (!row?.tool) throw new Error("no error row yet");
     return row.tool;
   }, { timeout: 20_000, interval: 150 });
 }
 
-beforeAll(async () => {
-  port = await freePortBlock([0, 1]);
-  home = createFixtureHome("omb-gemini-signin-route-");
-  agyAnswer = join(home, "agy-answer.txt");
-  mkdirSync(join(home, ".orbit"), { recursive: true });
-  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { gemini: {
-    driver: "antigravityAgent", displayName: "Fixture Gemini", environment: { FAKE_AGY_RESULT_ERROR_FILE: agyAnswer },
-    config: { cli: join(SERVER_DIR, "testing", "fake-agy-cli.ts"), fullAuto: true },
-  } } }));
-  // A saved sign-in agy's token file holds, and the sign-in agy logged an hour ago.
-  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
-  writeFileSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "not-a-token");
-  agySignedIn(new Date(Date.now() - 3_600_000));
+/** Retry as the chat's button sends it: the same message again through the edit route; agy answers `error`, or a reply when empty. */
+async function retry(error: string) {
+  writeFileSync(agyAnswer, error);
+  const asked = (await messages()).find((message) => message.role === "user")!;
+  expect((await api("POST", `/api/bots/${bot.id}/messages/${asked.id}/edit`, { text: "hi" })).status).toBeLessThan(300);
+  const row = await vi.waitFor(async () => {
+    const found = (await messages()).find((message) => error ? message.tool?.accountRefused : message.role === "bot" && message.text?.includes("done from fake agy"));
+    if (!found) throw new Error("no answer yet");
+    return found;
+  }, { timeout: 20_000, interval: 150 });
+  await vi.waitFor(async () => {
+    const bots = z.object({ bots: z.array(z.object({ id: z.string(), busy: z.boolean().optional() }).passthrough()) }).parse((await api("GET", "/api/bots?messages=0")).body).bots;
+    expect(bots.find((each) => each.id === bot.id)?.busy).toBeFalsy();
+  }, { timeout: 10_000, interval: 100 });
+  return row;
+}
 
+/** A sign-in agy logged just now, then agy's signed-out answer to a turn. */
+async function refusedSignIn() {
+  agySignedIn(new Date());
+  expect((await gemini("?refresh=1")).authenticated).toBe(true);
+  expect((await failedTurn(SIGNED_OUT)).signIn).toBe(true);
+  expect((await gemini()).authenticated).toBe(false);
+  expect(await usageSignIn()).toEqual(["signed-out"]);
+}
+
+async function boot() {
   child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
     cwd: ROOT,
     env: { ...process.env, HOME: home, USERPROFILE: home, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1) },
@@ -105,6 +120,22 @@ beforeAll(async () => {
     if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
     await new Promise((r) => setTimeout(r, 150));
   }
+}
+
+beforeAll(async () => {
+  port = await freePortBlock([0, 1]);
+  home = createFixtureHome("omb-gemini-signin-route-");
+  agyAnswer = join(home, "agy-answer.txt");
+  mkdirSync(join(home, ".orbit"), { recursive: true });
+  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { gemini: {
+    driver: "antigravityAgent", displayName: "Fixture Gemini", environment: { FAKE_AGY_RESULT_ERROR_FILE: agyAnswer },
+    config: { cli: join(SERVER_DIR, "testing", "fake-agy-cli.ts"), fullAuto: true },
+  } } }));
+  // A saved sign-in agy's token file holds, and the sign-in agy logged an hour ago.
+  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  writeFileSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "not-a-token");
+  agySignedIn(new Date(Date.now() - 3_600_000));
+  await boot();
 }, 30_000);
 
 afterAll(async () => {
@@ -135,5 +166,33 @@ describe("Gemini with a saved sign-in agy will not use", () => {
     agySignedIn(new Date());
     expect(await gemini("?refresh=1")).toMatchObject({ authenticated: true, account: "ed@example.com" });
     await vi.waitFor(async () => expect(await usageSignIn()).toEqual(["ready"]), { timeout: 10_000, interval: 150 });
+  });
+
+  it("a Retry that goes through: the engine list and Usage say signed in, with no check", { timeout: 60_000 }, async () => {
+    await refusedSignIn();
+    await retry("");
+    expect((await gemini()).authenticated).toBe(true);
+    expect(await usageSignIn()).toEqual(["ready"]);
+  });
+
+  it("a Retry Google refuses: the account is signed in, so nothing says signed out", { timeout: 60_000 }, async () => {
+    await refusedSignIn();
+    const row = await retry(NOT_ELIGIBLE);
+    expect(row.tool).toMatchObject({ name: `error: ${NOT_ELIGIBLE}`, accountRefused: true });
+    expect(row.tool?.signIn).toBeUndefined();
+    expect((await gemini()).authenticated).toBe(true);
+    expect(await usageSignIn()).toEqual(["ready"]);
+    expect((await gemini("?refresh=1")).authenticated).toBe(true);
+  });
+
+  it("a refused sign-in stays refused when Wink opens again, until agy signs in again", { timeout: 90_000 }, async () => {
+    await refusedSignIn();
+    await waitForExit(child, { signal: "SIGTERM" });
+    port = await freePortBlock([0, 1]);
+    await boot();
+    expect((await gemini("?refresh=1")).authenticated).toBe(false);
+    expect(await usageSignIn()).toEqual(["signed-out"]);
+    agySignedIn(new Date());
+    expect((await gemini("?refresh=1")).authenticated).toBe(true);
   });
 });

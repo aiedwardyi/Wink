@@ -200,6 +200,7 @@ export class ProviderRegistry {
           // A provider reload defers like a cold load where the check would start the CLI in a missing home; Sign In creates it.
           ...(entry.account && (options?.deferAccountAuth || missingAccountHome(entry.account)) ? { deferAccountAuth: true } : {}),
         });
+        live.onSignInChanged?.((signIn) => this.signInChanged(instanceId, live, signIn));
         return { entry: { instanceId, live }, rawCli, incarnation } satisfies { entry: RegistryEntry; rawCli?: string; incarnation?: string };
       } catch (e) {
         return {
@@ -342,14 +343,12 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
-  /** The engine's own answer that its saved sign-in does not work: rows show it now, not at the next check. Only for a driver that then keeps to that answer. */
-  signInRefused(id: InstanceId) {
-    const live = this.get(id);
-    if (!live?.signInRefused) return;
-    live.signInRefused();
+  /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check. */
+  private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
     const probe = this.probed.get(id);
-    if (this.accounts.has(id) || probe?.snapshot.state !== "available" || probe.snapshot.authenticated === false) return;
-    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated: false, account: undefined } });
+    if (this.get(id) !== live || this.accounts.has(id) || probe?.snapshot.state !== "available") return;
+    if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
+    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
     this.probeVersion += 1;
     for (const listener of this.probedListeners) listener(id);
   }

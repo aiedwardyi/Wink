@@ -8,6 +8,7 @@ import { removeTestData, testHome } from "../testing/test-home.ts";
 
 import { findCliCandidates, refreshPathCache, resetPathCacheForTests } from "../env-path.ts";
 import * as procs from "../procs.ts";
+import type { ProviderInstance, ProviderSnapshot } from "../contracts.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { ProviderRegistry } from "./registry.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
@@ -1318,27 +1319,37 @@ describe("ProviderRegistry", () => {
     }
   });
 
-  it("shows an engine's own refused sign-in in its row at once, only for a driver that keeps to that answer", async () => {
+  it("shows the sign-in a driver's turn reports in its row at once, both ways, with no check", async () => {
     const fake = makeFakeDriver();
+    type Changed = Parameters<NonNullable<ProviderInstance["onSignInChanged"]>>[0];
+    let changed: Changed | undefined;
+    const create = fake.driver.create;
+    fake.driver.create = async (input) => {
+      const instance = await create(input);
+      instance.onSignInChanged = (listener) => { changed = listener; return () => {}; };
+      return instance;
+    };
     const registry = new ProviderRegistry([fake.driver]);
     try {
-      await registry.load({ a: { driver: "fake" }, b: { driver: "fake" } });
-      let refused = false;
-      const a = registry.get("a")!;
-      a.snapshot = async () => refused ? { state: "available", authenticated: false } : { state: "available", authenticated: true, account: "ed@example.com" };
-      a.signInRefused = () => { refused = true; };
-      registry.get("b")!.snapshot = async () => ({ state: "available", authenticated: true });
+      await registry.load({ a: { driver: "fake" } });
+      let signedIn = true;
+      const snapshot = vi.fn(async (): Promise<ProviderSnapshot> => signedIn ? { state: "available", authenticated: true, account: "ed@example.com" } : { state: "available", authenticated: false });
+      registry.get("a")!.snapshot = snapshot;
       await registry.describe();
       const probed: string[] = [];
       registry.onProbed((id) => probed.push(id));
-      const shown = async (id: string) => (await registry.describeKnown()).find((row) => row.instanceId === id)!.snapshot;
-      registry.signInRefused("a");
-      registry.signInRefused("b");
-      expect(await shown("a")).toEqual(expect.objectContaining({ authenticated: false, account: undefined }));
+      const shown = async () => (await registry.describeKnown()).find((row) => row.instanceId === "a")!.snapshot;
+      signedIn = false;
+      changed!({ authenticated: false, account: undefined });
+      expect(await shown()).toEqual(expect.objectContaining({ authenticated: false, account: undefined }));
       expect(registry.signedIn("a")).toBe(false);
-      expect((await shown("b")).authenticated).toBe(true);
-      expect(probed).toEqual(["a"]);
-      expect((await registry.describe({ refresh: true })).find((row) => row.instanceId === "a")!.snapshot.authenticated).toBe(false);
+      signedIn = true;
+      changed!({ authenticated: true, account: "ed@example.com" });
+      changed!({ authenticated: true, account: "ed@example.com" });
+      expect(await shown()).toEqual(expect.objectContaining({ authenticated: true, account: "ed@example.com" }));
+      expect(registry.signedIn("a")).toBe(true);
+      expect(probed).toEqual(["a", "a"]);
+      expect(snapshot).toHaveBeenCalledTimes(1);
     } finally {
       await registry.disposeAll();
     }

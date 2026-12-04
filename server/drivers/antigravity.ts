@@ -830,7 +830,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const env = () => antigravityEnvironment(input.environment, keyMode);
     sweepAntigravityMcpLeftover(env());
     const credentials = () => credentialStore(env());
-    const signIn = antigravitySignIn(() => credentials().has(), () => readAntigravityLogSignIn(env()), () => readAntigravitySignedInAt(env()));
+    const signIn = antigravitySignIn(() => credentials().has(), () => readAntigravityLogSignIn(env()), () => readAntigravitySignedInAt(env()), Date.now,
+      signedOutMarkFile(join(DATA_DIR, "gemini-sign-in-refused")));
     const forgetSignedOut = keyringSignOut.onSignedOut(() => {
       dropAntigravityHelperToken(env());
       signIn.record(false);
@@ -887,8 +888,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const children = new Set<ChildProcess>();
 
     const emit = (event: RuntimeEvent) => {
-      if (event.type === "turn.completed" && event.ok) signIn.record(true);
-      else if (event.type === "runtime.error" && event.signIn) signIn.refuse();
+      // A key's answer says nothing about agy's own sign-in. Google refusing the account means agy signed in.
+      if (!keyMode && event.type === "turn.completed" && event.ok) signIn.record(true);
+      else if (!keyMode && event.type === "runtime.error" && event.signIn) signIn.refuse();
+      else if (!keyMode && event.type === "runtime.error" && event.accountRefused) signIn.record(true);
       if (event.type === "turn.started") keyringSignOut.turnStarted(`${instanceId}\0${event.turnId}`);
       else if (event.type === "turn.completed") keyringSignOut.turnEnded(`${instanceId}\0${event.turnId}`);
       finishNative(event);
@@ -1689,7 +1692,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           ended(succeeded);
         };
       },
-      signInRefused: () => signIn.refuse(),
+      onSignInChanged: (listener) => signIn.onChange((authenticated) => listener({ authenticated, account: authenticated ? credentials().account() : undefined })),
       signedOutByCli: () => {
         dropAntigravityHelperToken(env());
         void retireStandbys("signed out");

@@ -64,6 +64,16 @@ it("never says Sign in beside Connected: a sign-in error on an engine that is si
   expect(html).not.toContain("Connected");
 });
 
+it.each([["claude", "claudeAgent", "Claude"], ["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"], ["muse", "museAgent", "Muse"]])("keeps %s's sign-in error a sign-in card even once it reads signed in", (instanceId, driverKind, displayName) => {
+  for (const authenticated of [true, false]) {
+    const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(ErrorRow, { botId: "bot", message: `${displayName} is not signed in.`, signIn: true, onRetry: () => {},
+      setupInstance: { ...instance({ state: "available", authenticated }), instanceId, driverKind, displayName, install: { login: { args: ["login"] }, signInCommand: `${instanceId} login` } } })));
+    expect(html).toContain(`Sign in to ${displayName}`);
+    expect(html).toContain("Retry");
+    expect(html).not.toContain(`${displayName} is ready`);
+  }
+});
+
 it.each([false, undefined])("offers Sign In for a sign-in error while the engine does not read signed in: %s", (authenticated) => {
   const html = signInRow({ state: "available", authenticated });
   expect(html).toContain("Sign in to Gemini (Antigravity)");

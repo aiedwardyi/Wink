@@ -287,10 +287,13 @@ function latestLogEvent(env: Record<string, string | undefined>): LogEvent | und
       .sort((a, b) => stamp(b).localeCompare(stamp(a)) || b.localeCompare(a)).slice(0, LOG_FILES);
     const listed = new Set(names.map((name) => join(dir, name)));
     for (const path of logResults.keys()) if (dirname(path) === dir && !listed.has(path)) logResults.delete(path);
+    // An older run that is still open can log a sign-in after a newer run's: the newest event wins, not the newest log.
+    let latest: LogEvent | undefined;
     for (const name of names) {
       const last = logEvent(join(dir, name), stamp(name));
-      if (last !== undefined) return last;
+      if (last && (!latest || last.at > latest.at)) latest = last;
     }
+    return latest;
   } catch (error) {
     // SAFETY: Filesystem failures expose Node's errno code.
     const code = (error as NodeJS.ErrnoException).code;
@@ -316,17 +319,33 @@ export function readAntigravitySignedInAt(env: Record<string, string | undefined
   return last?.account ? last.at : undefined;
 }
 
-/** `probe` only says a sign-in is saved, not that agy can use it: agy's refusal holds until agy signs in after it (`signedInAt`) or `record(true)`. */
+/** `probe` only says a sign-in is saved, not that agy can use it: agy's refusal holds, across restarts through `refusal`,
+ * until agy signs in after it (`signedInAt`) or `record(true)`. */
 export function antigravitySignIn(
   probe = probeAntigravitySignIn,
   unprobed: () => boolean | undefined = () => undefined,
   signedInAt: () => number | undefined = () => undefined,
   now: () => number = Date.now,
+  refusal?: SignedOutMark,
 ) {
   let revision = 0;
   let applied = 0;
   let authenticated: boolean | undefined;
-  let refusedAt: number | undefined;
+  let refusedAt = refusal?.read();
+  const listeners = new Set<(authenticated: boolean | undefined) => void>();
+  const current = () => refusedAt === undefined ? authenticated : false;
+  const refused = (at: number | undefined) => {
+    refusedAt = at;
+    try {
+      refusal?.write(at);
+    } catch (error) {
+      console.warn("[antigravity] could not save agy's refused sign-in", error);
+    }
+  };
+  const changed = (before: boolean | undefined) => {
+    const after = current();
+    if (after !== before) for (const listener of listeners) listener(after);
+  };
   const check = cachedSignIn(async () => {
     const started = ++revision;
     const result = (await probe()) ?? unprobed();
@@ -339,17 +358,26 @@ export function antigravitySignIn(
   return {
     async check(refresh = false) {
       await check(refresh);
-      if (refusedAt !== undefined && (signedInAt() ?? -Infinity) > refusedAt) refusedAt = undefined;
-      return refusedAt === undefined ? authenticated : false;
+      if (refusedAt !== undefined && (signedInAt() ?? -Infinity) > refusedAt) refused(undefined);
+      return current();
     },
     record(signedIn: boolean) {
+      const before = current();
       applied = ++revision;
       authenticated = signedIn;
-      if (signedIn) refusedAt = undefined;
+      if (signedIn && refusedAt !== undefined) refused(undefined);
+      changed(before);
     },
     /** agy said it cannot sign in with what is saved. */
     refuse() {
-      refusedAt = now();
+      const before = current();
+      refused(now());
+      changed(before);
+    },
+    /** record() or refuse() changed what check() reads. */
+    onChange(listener: (authenticated: boolean | undefined) => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
   };
 }
