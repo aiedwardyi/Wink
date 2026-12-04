@@ -1182,6 +1182,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
     return bot ? [{ ...work, bot }] : [];
   });
+  // the host's idle covers only this PC: a teammate's tagged bot stays shown until its owner's PC reports it, while that PC is on
+  const teamAsked = !speaker && !teamWorking.some(({ id }) => id === presenceSpeaker?.id)
+    && Boolean(room?.teamBots?.some((bot) => bot.id === presenceSpeaker?.id && room.online?.includes(bot.owner)));
+  const presenceShown = waiting || teamAsked;
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
@@ -1571,7 +1575,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               </button>
             </div>
           )}
-          {(speaker || waiting) && !jump.messages && (
+          {(speaker || presenceShown) && !jump.messages && (
             <TurnPresence
               avatar={
                 <RoomBotAvatar
@@ -1583,7 +1587,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
                   trackPointer={false}
                 />
               }
-              visible={waiting && !dockLive}
+              visible={presenceShown && !dockLive}
               docked={dockLive}
               label={activityLabel}
               instant={responding}

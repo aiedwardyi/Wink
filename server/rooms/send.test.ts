@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
-import { Store } from "../store.ts";
+import { Store, type Message } from "../store.ts";
 import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, PERSON_TEXT_MAX, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
 import { copyRoomFile } from "./files.ts";
@@ -137,6 +137,15 @@ describe("hostedSend", () => {
     expect(entry.text).toMatch(/^see \[image\]\n\[file: b\.log\]\nx+$/);
     expect(entry.text).toHaveLength(ROOM_TEXT_MAX);
     expect(hostSend(group, '<attached-image path="C:\\a.png" />').entry.text).toBe("[image]");
+  });
+
+  it("writes the host's send marks with the line itself", () => {
+    const writes: Message[] = [];
+    store.onChange((change) => {
+      if (change.type === "message") writes.push(change.message);
+    });
+    hostSend(group, "@Wink look", undefined, "s1", [], { mentionIds: [wink], waited: true });
+    expect(writes).toEqual([expect.objectContaining({ text: "@Wink look", sendId: "s1", mentionIds: [wink], waited: true })]);
   });
 
   it("keeps the host's reply to a row the room log never got as a local reply", () => {

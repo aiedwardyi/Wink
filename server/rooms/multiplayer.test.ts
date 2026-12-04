@@ -232,7 +232,7 @@ describe("a teammate's line in a shared bot group", () => {
     const kit = addTeamBot(group.hosted.roomId, sora.id, "Kit", "teal", ["Wink", "Pip"]);
     const send = (text: string) => {
       const shared = store.group(group.id) as HostedGroup;
-      const host = groupResponders(shared, text, [store.bot(wink)!, store.bot(pip)!], shared.defaultResponder, undefined, undefined, hostName).map((bot) => bot.id);
+      const host = groupResponders(shared, text, [store.bot(wink)!, store.bot(pip)!], shared.defaultResponder).map((bot) => bot.id);
       const { entry } = hostedSend(shared, said(sora), text);
       expect(roomAsks(group.hosted.roomId, ["queued"]).filter((ask) => ask.entryId === entry.id).map((ask) => ask.botId)).toEqual(host);
       return host;

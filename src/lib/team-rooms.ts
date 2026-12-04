@@ -31,6 +31,7 @@ export type TeamRoom = Group & { hosted: { roomId: string } };
 export const isTeamRoom = (group: Group | undefined): group is TeamRoom => Boolean(group?.hosted && group.memberIds.length === 0);
 
 export const roomPeople = (group: Group) => (group.room && "people" in group.room ? group.room.people : []);
+export const roomHost = (group: Group) => (group.room && "people" in group.room ? group.room.host : undefined);
 export const roomHostSeats = (group: Group) => (group.room && "people" in group.room ? group.room.hostSeats : undefined);
 
 export const roomMentionPeople = (people: JoinedPerson[], host?: string): JoinedPerson[] => host ? [{ id: "host", name: host }, ...people] : people;

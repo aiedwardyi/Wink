@@ -54,7 +54,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-type Frame = { kind: "hello"; resumed: boolean; cursor: string } | { kind: "message"; threadId: string; message: Message } | { kind: "group"; group: Partial<Group> };
+type Frame = { kind: "hello"; resumed: boolean; cursor: string } | { kind: "message"; threadId: string; message: Message } | { kind: "group"; group: Partial<Group> } | { kind: "group.send.idle"; threadId: string; sendId: string };
 const frame = (value: Frame) => act(async () => FakeEventSource.last.onmessage?.({ data: JSON.stringify(value), lastEventId: "" }));
 async function mount(group: Group = room, roster: Bot[] = bots) {
   // the send POST never answers, so the room waits to hear who took the turn
@@ -130,6 +130,41 @@ describe("GroupView working indicator before the room names who answers", () => 
     await mount({ ...room, hosted: { roomId: "r1" }, room: { name: "Room", people: [{ id: "p1", name: "Sam" }], joins: [], teamBots } });
     await send("@Scout hello");
     expect(faces).toEqual(["Scout avatar"]);
+  });
+
+  it("shows no teammate's bot for the host's own name that starts with it", async () => {
+    const teamBots = [{ id: "tb1", name: "Scout", color: "purple", owner: "p1" }];
+    await mount({ ...room, memberIds: ["b1"], hosted: { roomId: "r1" }, room: { name: "Room", host: "Scout Lee", people: [{ id: "p1", name: "Sam" }], joins: [], teamBots } }, [member("b1", "Juno", "blue")]);
+    await send("@Scout Lee @Juno check the dates");
+    expect(faces).toEqual(["Juno avatar"]);
+  });
+
+  it("keeps a teammate's tagged bot from the host's idle until its PC reports it working", async () => {
+    const teamBots = [{ id: "tb1", name: "Scout", color: "purple", owner: "p1" }];
+    const shared = { name: "Room", people: [{ id: "p1", name: "Sam" }], joins: [], teamBots, online: ["p1"] };
+    await mount({ ...room, hosted: { roomId: "r1" }, room: shared });
+    await send("@Scout hello");
+    await frame({ kind: "message", threadId: "gt", message: line("m1", "@Scout hello", `s${sends}`) });
+    await frame({ kind: "group.send.idle", threadId: "gt", sendId: `s${sends}` });
+    await act(async () => vi.advanceTimersByTime(1_000));
+    record();
+    expect(host.querySelectorAll("[data-turn-mascot] img")).toHaveLength(1);
+    await frame({ kind: "group", group: { id: "g1", threadId: "gt", room: { ...shared, working: [{ id: "tb1", since: 100_000 }] } } });
+    await act(async () => vi.advanceTimersByTime(1_000));
+    record();
+    expect(faces).toEqual(["Scout avatar"]);
+    expect(host.querySelectorAll("[data-turn-mascot] img")).toHaveLength(1);
+  });
+
+  it("drops a teammate's tagged bot at the host's idle while its PC is off", async () => {
+    const teamBots = [{ id: "tb1", name: "Scout", color: "purple", owner: "p1" }];
+    await mount({ ...room, hosted: { roomId: "r1" }, room: { name: "Room", people: [{ id: "p1", name: "Sam" }], joins: [], teamBots } });
+    await send("@Scout hello");
+    expect(faces).toEqual(["Scout avatar"]);
+    await frame({ kind: "message", threadId: "gt", message: line("m1", "@Scout hello", `s${sends}`) });
+    await frame({ kind: "group.send.idle", threadId: "gt", sendId: `s${sends}` });
+    await act(async () => vi.advanceTimersByTime(1_000));
+    expect(host.querySelectorAll("[data-turn-mascot] img")).toHaveLength(0);
   });
 
   it("shows the bot picked from the mention menu over a same-named one", async () => {
