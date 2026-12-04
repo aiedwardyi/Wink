@@ -4,7 +4,7 @@ import { Worker } from "node:worker_threads";
 
 import { offscreenLimit } from "./chat-tail.ts";
 import type { TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadVersion, type FindPlace, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadVersion, type FindPlace, type RecallHit, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars } from "./thread-cache.ts";
@@ -150,7 +150,7 @@ export async function coldWriteRows(store: Pick<Store, "loaded">, threadId: stri
 }
 
 /** A page of searchMessages for one chat, read on the scan worker: a gigabyte chat's find held the thread that serves the app ~4 s, its jump to the first hit included. */
-export async function findInChat(threadId: string, query: string, limit: number, options: { before?: string; place?: FindPlace; chips?: boolean; texts?: boolean; skip: ReadonlySet<string> }): Promise<{ hits: SearchHit[]; more: boolean }> {
+export async function findInChat(threadId: string, query: string, limit: number, options: { before?: string; place?: FindPlace; chips?: boolean; skip: ReadonlySet<string> }): Promise<{ hits: SearchHit[]; more: boolean }> {
   await committed();
   // the worker reads the chat as it stood when it began; a hit's row edited or removed since is read again here, as it stands now
   const changed = new Set<string>();
@@ -159,7 +159,7 @@ export async function findInChat(threadId: string, query: string, limit: number,
   });
   const live = (found: SearchHit[]) => {
     const ids = found.filter((hit) => changed.has(hit.messageId)).map((hit) => hit.messageId);
-    const now = new Map(ids.length ? searchMessages(query, ids.length, threadId, { chips: options.chips, texts: options.texts, skip: options.skip, ids }).map((hit) => [hit.messageId, hit]) : []);
+    const now = new Map(ids.length ? searchMessages(query, ids.length, threadId, { chips: options.chips, skip: options.skip, ids }).map((hit) => [hit.messageId, hit]) : []);
     return found.flatMap((hit) => (!changed.has(hit.messageId) ? [hit] : now.has(hit.messageId) ? [now.get(hit.messageId)!] : []));
   };
   const found: SearchHit[] = [];
@@ -170,7 +170,7 @@ export async function findInChat(threadId: string, query: string, limit: number,
       const wanted = limit + 1 - hits.length;
       let page: SearchHit[];
       try {
-        page = await (scans ??= startReader())({ threadId, find: { query, limit: wanted, before, place, chips: options.chips, texts: options.texts, skip: [...options.skip] } });
+        page = await (scans ??= startReader())({ threadId, find: { query, limit: wanted, before, place, chips: options.chips, skip: [...options.skip] } });
       } catch (error) {
         console.error("chat find read failed; the server thread reads it", threadId, error);
         page = searchMessages(query, wanted, threadId, { ...options, before, place });
@@ -186,6 +186,12 @@ export async function findInChat(threadId: string, query: string, limit: number,
     stop();
   }
   return { hits: hits.slice(0, limit), more: hits.length > limit };
+}
+
+/** search_my_chats' hits in one chat, read on the scan worker; a failed read throws, never falling back to the thread that serves the app. */
+export async function recallInChat(threadId: string, read: RecallRead): Promise<{ hits: RecallHit[]; through?: number }> {
+  await committed();
+  return (scans ??= startReader())({ threadId, recall: read });
 }
 
 /** A Map row's reason from an unloaded chat, or null when the store must answer (loaded, no rows here, or the read failed). */

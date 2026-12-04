@@ -227,10 +227,10 @@ const ROUTINE_FIELDS_SCHEMA = {
 
 const SEARCH_MY_CHATS_TOOL = {
   name: "search_my_chats",
-  description: "Search your own 1:1 chats with the person who runs you, for something said or done there: a plan, a name, a decision, past work. Search when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. No match means only that this PC's chats lack those words: say you searched, never that it didn't happen. Results are private: in a room, share only what the task needs. Search with a distinctive word, like a project or product name.",
+  description: "Search your own 1:1 chats with the person who runs you when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. Use a distinctive word, like a project name. No match means only that those words weren't found: say you searched, never that it didn't happen. Results are private: in a room, share only what the task needs.",
   inputSchema: {
     type: "object",
-    properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find, like a project name." } },
+    properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find." } },
     required: ["query"],
     additionalProperties: false,
   },

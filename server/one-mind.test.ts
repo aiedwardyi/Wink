@@ -4,13 +4,20 @@ import { describe, expect, it, vi } from "vitest";
 
 import { estimateContextTokens, paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
-import { myChatsRoute, ownerChats, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, searchOwnerChats, writeRoomEcho } from "./one-mind.ts";
+import { recallInChat } from "./cold-thread.ts";
+import { messageDatabase, recallHitsOn } from "./message-db.ts";
+import { myChatsRoute, ownerChats, ownerSearchOpen, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, searchOwnerChats, writeRoomEcho } from "./one-mind.ts";
 import { Store, type Message } from "./store.ts";
 
 vi.mock("./message-db.ts", async (actual) => ({
   ...await actual<typeof import("./message-db.ts")>(),
   searchMessages: () => { throw new Error("searched on the server thread"); },
 }));
+
+vi.mock("./cold-thread.ts", async (actual) => {
+  const real = await actual<typeof import("./cold-thread.ts")>();
+  return { ...real, recallInChat: vi.fn(real.recallInChat) };
+});
 
 const CANARY = "canary-7f3e1b9d";
 const selection = () => ({ instanceId: "claude", model: "opus" });
@@ -24,13 +31,13 @@ function world() {
   return { store, rando, other, say };
 }
 
-function myChats(store: Store) {
+function myChats(store: Store, grant: () => { before?: string } | undefined = () => ({})) {
   return async (caller: { botId: string; threadId: string } | undefined, query = "starzum") => {
     const req = Object.assign(Readable.from([JSON.stringify({ query })]), { headers: { authorization: "Bearer t" } }) as unknown as IncomingMessage;
     let status = 0;
     let body: any;
     const res = { writeHead: (code: number) => { status = code; return res; }, setHeader: () => res, end: (data: string) => { body = JSON.parse(data); } } as unknown as ServerResponse;
-    await myChatsRoute(req, res, { store, caller: () => caller, sideThreads: () => new Set(), owner: () => "Edward" });
+    await myChatsRoute(req, res, { store, caller: () => caller, grant, sideThreads: () => new Set(), owner: () => "Edward" });
     return { status, body };
   };
 }
@@ -134,6 +141,78 @@ describe("search_my_chats", () => {
     const rows = JSON.stringify(store.messagesFor(room.threadId));
     expect(rows).not.toContain("starzum");
     expect(rows).not.toContain(CANARY);
+  });
+
+  it("opens to the owner's own turn only, never a teammate bot's ask in the 1:1", async () => {
+    const { store, rando } = starzum();
+    // the chat's token outlives the owner's turn: the peer turn dispatched after it is refused at the search
+    const peer = await myChats(store, () => undefined)({ botId: rando.id, threadId: rando.threadId });
+    expect(peer.status).toBe(403);
+    expect(JSON.stringify(peer.body)).not.toContain("starzum.com");
+    expect(store.messagesFor(rando.threadId).some((row) => row.kind === "activity")).toBe(false);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set(), 0, false)).toBe(true);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set(), 1, false)).toBe(false);
+    expect(ownerSearchOpen(rando, rando.threadId, new Set(), 0, true)).toBe(false);
+  });
+
+  it("names a teammate bot's ask in the 1:1 as that bot's, never the owner's", async () => {
+    const { store, rando, other, say } = world();
+    const channel = store.createGroup("Review channel", [rando.id, other.id]);
+    store.appendMessage(rando.threadId, { role: "user", kind: "text", text: "The demo slides are blue.", from: { botId: other.id, name: "Other", color: "" }, comm: { groupId: channel.id, withBotId: other.id, withName: "Other", withColor: "" } });
+    say(rando.threadId, "bot", "Noted: blue slides.");
+    const text = await searchOwnerChats(store, [rando.threadId], "demo slides", "Edward");
+    expect(text).toContain("Other (a bot): The demo slides are blue.");
+    expect(text).toContain("You replied: Noted: blue slides.");
+    expect(text).not.toContain("Edward:");
+  });
+
+  it("searches only before the ask that searches, so the question can't hide its answer", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "For bluejay we picked Friday as the release date.");
+    const ask = say(rando.threadId, "user", "What was the bluejay release date?");
+    const { body } = await myChats(store, () => ({ before: ask.id }))({ botId: rando.id, threadId: rando.threadId }, "bluejay release");
+    expect(body.text).toContain("Edward: For bluejay we picked Friday");
+    expect(body.text).not.toContain("What was the bluejay");
+  });
+
+  it("reads each chat once per search, and a scan out of time says how far back it read instead of no match", async () => {
+    const { store, rando, say } = world();
+    say(rando.threadId, "user", "the heron plan is approved");
+    for (let turn = 0; turn < 1100; turn++) say(rando.threadId, "user", `filler ${turn}`);
+    vi.mocked(recallInChat).mockClear();
+    expect(await searchOwnerChats(store, [rando.threadId], "what did we decide on the heron plan", "Edward")).toContain("Edward: the heron plan is approved");
+    expect(recallInChat).toHaveBeenCalledTimes(1);
+    const read = recallHitsOn(messageDatabase(), rando.threadId, { phrase: "heron", terms: [], limit: 3, until: 0 });
+    expect(read.hits).toEqual([]);
+    const stop = `${new Date(read.through!).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    vi.mocked(recallInChat).mockResolvedValueOnce(read);
+    const text = await searchOwnerChats(store, [rando.threadId], "heron", "Edward");
+    expect(text).toContain(`Searched this PC's chats for "heron": no match in messages after ${stop}; older ones were not searched.`);
+  });
+
+  it("keeps three long Korean asks with their replies inside the result's token budget", async () => {
+    const { store, rando, say } = world();
+    const ko = "지난 회의에서 확정한 출시 일정과 고객 지원 시간을 문서에 기록했습니다. ";
+    for (let turn = 0; turn < 3; turn++) {
+      say(rando.threadId, "user", `번역확인 ${ko.repeat(12)}`);
+      say(rando.threadId, "bot", ko.repeat(8));
+    }
+    const text = await searchOwnerChats(store, [rando.threadId], "번역확인", "Edward");
+    expect(text.split("\n").filter((line) => line.startsWith("- "))).toHaveLength(3);
+    expect(estimateContextTokens([{ text }])).toBeLessThanOrEqual(400);
+  });
+
+  it("keeps an ask's reply past a page of tool rows, warm and after the chat is reopened", async () => {
+    const { store, rando, say } = world();
+    const deep = store.createTask(rando.id, "Archive tools", false)!;
+    say(deep.threadId, "user", "pelican approval sought");
+    for (let run = 0; run < 270; run++) store.appendMessage(deep.threadId, { role: "bot", kind: "activity", tool: { name: "read", ok: true } });
+    say(deep.threadId, "bot", "Approved the Friday release.");
+    const threads = ownerChats(store.bot(rando.id)!, new Set());
+    expect(await searchOwnerChats(store, threads, "pelican", "Edward")).toContain("You replied: Approved the Friday release.");
+    const reopened = new Store(selection);
+    expect(reopened.loaded(deep.threadId)).toBe(false);
+    expect(await searchOwnerChats(reopened, threads, "pelican", "Edward")).toContain("You replied: Approved the Friday release.");
   });
 });
 
