@@ -33,6 +33,43 @@ describe("claim check", () => {
     expect(unbacked("Home had 7.7 GB free at 13:34, so it can start.")).toEqual([]);
   });
 
+  it("backs an amount or a feature only with what its read or run printed back", () => {
+    const marks = (said: string, row: Message) => checkClaims(said, [row]).map(({ backed, unknown }) => [backed, unknown]);
+    const free = "Home has 6.5 GB free.", fixed = "Live Verify blank pictures: Fixed.";
+    expect(marks(free, tool("Bash", "echo FreePhysicalMemory"))).toEqual([[false, "silent"]]);
+    expect(marks(free, tool("Bash", "echo 'FreePhysicalMemory: Home has 6.5 GB free'", ["FreePhysicalMemory: Home has 6.5 GB free"]))).toEqual([[false, "silent"]]);
+    expect(marks(fixed, tool("Bash", 'echo "vitest live-verify"'))).toEqual([[false, "silent"]]);
+    expect(marks(free, tool("PowerShell", "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory", ["6815744"]))).toEqual([[true, undefined]]);
+    expect(marks(fixed, tool("Bash", "npx vitest run src/lib/live-verify.test.ts", ["Tests  3 passed (3)"]))).toEqual([[true, undefined]]);
+  });
+
+  it("backs a state only with a read that shows that state, and never with one that shows the opposite", () => {
+    const listed = tool("Bash", 'ssh work "powershell Get-Process ChatGPT"', ["   1204      88   154320   201112   12.50   9876   1 ChatGPT"]);
+    const gone = tool("Bash", 'ssh work "powershell Get-Process ChatGPT"', ['Get-Process : Cannot find a process with the name "ChatGPT"']);
+    const service = tool("PowerShell", "Get-Service com.docker.service", ["Stopped  com.docker.service  Docker Desktop Service"]);
+    expect(unbacked("ChatGPT is open on Work.", [listed])).toEqual([]);
+    expect(unbacked("ChatGPT is closed on Work.", [listed])).toEqual(["state"]);
+    expect(unbacked("ChatGPT isn't running on Work.", [listed])).toEqual(["state"]);
+    expect(unbacked("ChatGPT is closed on Work.", [gone])).toEqual([]);
+    expect(unbacked("ChatGPT is open on Work.", [gone])).toEqual(["state"]);
+    expect(unbacked("Docker is stopped.", [service])).toEqual([]);
+    expect(unbacked("Docker is running.", [service])).toEqual(["state"]);
+    // a state word about something else, or both ways at once, asks nothing of the read
+    expect(unbacked("The window is closed, and two ChatGPT processes are still running on Work.", [listed])).toEqual([]);
+    expect(unbacked("So Home isn't set up on example.dev yet.", [tool("Bash", "curl -s https://example.dev/ | head -3", ["<title>Example</title>"])])).toEqual([]);
+    expect(unbacked("1.0.315 refuses them now that the helper is closed.", [tool("Bash", "git grep -n AUTH v1.0.315 -- server", ["v1.0.315:server/mailbox.ts:12: AUTH"])])).toEqual([]);
+  });
+
+  it("reads one- and two-digit PR numbers, never a build number, a time or a year", () => {
+    expect(unbacked("PR #42 is merged.")).toEqual(["state"]);
+    expect(unbacked("PR 7 is merged.")).toEqual(["state"]);
+    expect(unbacked("PR #42 is merged.", [tool("Bash", "gh pr view 42 --json state", ['{"state":"MERGED"}'])])).toEqual([]);
+    expect(unbacked("PR #42 is merged.", [tool("Bash", "gh pr view 420 --json state", ['{"state":"MERGED"}'])])).toEqual(["state"]);
+    for (const said of ["Build #4.2 is released.", "The #12:30 run is live.", "It shipped in 2024 and is live.", "The server is up on port 8787."]) {
+      expect(checkClaims(said, []).flatMap(({ targets }) => targets.filter((target) => target.startsWith("#")))).toEqual([]);
+    }
+  });
+
   it("flags a named feature called fixed when nothing this reply touched it", () => {
     const said = "| Your ask | Status |\n|---|---|\n| Live Verify blank pictures (SOM's page) | Fixed, not pushed |";
     expect(unbacked(said)).toEqual(["state"]);
@@ -152,6 +189,24 @@ describe("claim check", () => {
       expect(entries[3].claims.map(({ kind }: { kind: string }) => kind)).toEqual(["state", "state", "absence", "others"]);
       for (const word of secrets) expect(log.toLowerCase()).not.toContain(word.toLowerCase());
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("says once when a burst fills the queue, and again only after it drained", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claim-check-"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const burst = () => { for (let i = 0; i < 80; i++) logReplyClaims(dir, { threadId: "th1", messageId: `m${i}`, text: "Hi!", rows: [] }); };
+      burst();
+      await claimLogIdle();
+      expect(warn).toHaveBeenCalledTimes(1);
+      burst();
+      await claimLogIdle();
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(readFileSync(join(dir, CLAIM_LOG), "utf8").trim().split("\n")).toHaveLength(128);
+    } finally {
+      warn.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   });

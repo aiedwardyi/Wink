@@ -117,7 +117,7 @@ export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow">, event:
 }
 
 export interface QuickDeps {
-  store: Pick<Store, "bot" | "activePath" | "messagesFor" | "appendMessage" | "patchMessage" | "patchRow">;
+  store: Pick<Store, "bot" | "activePath" | "messagesFor" | "loaded" | "appendMessage" | "patchMessage" | "patchRow">;
   instance(bot: BotRecord, threadId: string): ProviderInstance | null | undefined;
   ask: QuickAsk;
   userName: string;
@@ -384,7 +384,7 @@ async function land(store: QuickDeps["store"], instance: ProviderInstance | null
   const quick: NonNullable<Message["quick"]> = { state: "answer", askId: ask.id };
   if (receipt) quick.receipt = true;
   const answer = store.appendMessage(threadId, { role: "bot", kind: "text", text, engine: instance?.driverKind, quick });
-  if (!receipt) logReplyClaims(DATA_DIR, { threadId, messageId: answer.id, botId: current.id, quick: true, text, rows: [] });
+  if (!receipt) logReplyClaims(DATA_DIR, { threadId, messageId: answer.id, botId: current.id, quick: true, text, rows: [], before: () => store.loaded(threadId) ? store.messagesFor(threadId) : undefined });
   if (!current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
   const note = `${NOTE_HEAD} Q: ${ask.text?.trim()} A: ${text}`;
   await steerUntilTaken(instance?.adapter, threadId, note, () => {

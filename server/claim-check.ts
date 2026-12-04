@@ -26,7 +26,8 @@ const JUDGED = /^(.{3,80}?)(?::\s*|\s+(?:is|are|was|now)\s+(?:now\s+)?)(?:fixed|
 const APPS = /\b(ChatGPT|Chrome|Docker|Ollama|Steam|Discord|Slack|Zoom|OBS|Edge|Firefox|VS ?Code|Outlook|Teams|Spotify|Notepad|Excel|Word|PowerPoint|Photoshop|Telegram|KakaoTalk|카카오톡|크롬)\b/g;
 // a host on its own or after "//", never a file path's "/name.com"
 const SITE = /(?<![\w@.\\-])(?<!(?:^|[^/])\/)((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|ai|co|kr|me|sh|xyz|tv|site))\b/gi;
-const PR = /(?:#|\bPR\s?#?)(\d{3,6})\b/g;
+// "#42" or "PR 7"; never "#4.2" or "#12:30"
+const PR = /(?:#|\bPR\s?#?)(\d{1,6})\b(?![.:]\d)/g;
 const VERSION = /\bv?(\d+\.\d+\.\d+)\b/g;
 const PC = /\b([A-Z][a-z]+)(?:['’]s)? PC\b|\b(?:[Oo]n|[Aa]t|[Ff]rom) (Home|Work|Laptop)\b|^(Home|Work|Laptop)\b(?= (?:has|is|was|PC)\b)|\byour (PC|computer)\b|(집|회사) ?(?:PC|컴)/g;
 const AMOUNT = /\b(?:low|short|tight|out) (?:on|of) (?:memory|ram|disk|space|storage|vram)\b|\b(?:memory|ram|vram|disk|storage) (?:is |was )?(?:free|full|low|tight|short)\b|\bhas (?:\w+ ){0,3}(?:memory|ram|disk space|space) (?:free|left)\b|\b\d+(?:\.\d+)? ?(?:GB|MB|TB)\b(?: of (?:memory|ram|disk))? (?:free|left|available|in use|used)\b|메모리 ?(?:여유|부족|남)|용량 ?(?:부족|남)|\d+(?:\.\d+)? ?(?:GB|기가) ?남/i;
@@ -40,6 +41,9 @@ const FAILED = /^exit code [1-9]|\bconnection (?:refused|timed out|closed)\b|cou
 // a claim that something runs, and a look that found it gone
 const UP = /\b(?:open|running|up|online|live|hung|stuck|frozen|idle|hides|blocking|logged in|signed in|quit|close|kill|restart)\b|열려|켜져|실행 ?중|떠 ?있/i;
 const GONE = /cannot find a process|no (?:matching )?process|not running|no instances? (?:available|running)/;
+// a claim that something is gone, and a read that says so in its own words
+const DOWN = /\b(?:closed|stopped|down|offline|exited|crashed|logged out|signed out|(?:not|isn['’]t|aren['’]t|wasn['’]t|no longer)\s+(?:open|running|up|online|live))\b|닫혀|꺼져|멈췄|죽었/i;
+const DOWNS = new RegExp(DOWN.source, "gi");
 const PR_STATE = /\b(merged|closed|open)\b/i;
 // a run that checks behavior, the only look that can call a feature fixed or working
 const RUNS = /\b(?:vitest|jest|playwright|pytest|mocha|node --test|(?:npm|pnpm|yarn|bun) (?:run )?test|go test|cargo test|curl)\b/;
@@ -109,7 +113,7 @@ const decoded = (text: string) => text.replace(ENCODED, (match, code: string) =>
   try { return " " + Buffer.from(code, "base64").toString("utf16le") + " "; } catch { return match; }
 });
 
-interface Look { text: string; got: string }
+interface Look { text: string; got: string; typed: string; out: string }
 /** The output less every 8 chars of it the command already typed, so a note the bot writes or prints reads nothing back; "merged" alone, as in "--state merged", stays. */
 function readBack(typed: string, output: string): string {
   const own = new Uint8Array(output.length);
@@ -125,8 +129,15 @@ export function lookOf(row: Message): Look | undefined {
   const input = decoded(tool.detail?.input ?? "");
   if (NOTES.test(input) && !/\bssh\b/.test(input)) return;
   const [typed, output] = [[tool.name, tool.summary ?? "", input].join("\n"), decoded((tool.detail?.output ?? []).join("\n"))].map((part) => part.toLowerCase());
-  return { text: typed + "\n" + output, got: readBack(typed, output) };
+  return { text: typed + "\n" + output, got: readBack(typed, output), typed, out: output };
 }
+
+/** The one backing rule for every claim a look can back: some look read something back that shows the claim; true, or "silent" when every look read nothing back past its own words. */
+const backing = (looks: Look[], shows: (look: Look) => boolean = () => true): boolean | "silent" =>
+  looks.some((look) => look.got && shows(look)) || looks.length > 0 && looks.every((look) => !look.got) && "silent";
+
+/** Whether a look's output says this in words its command did not type. */
+const says = (pattern: RegExp, { typed, out }: Look) => { const hit = pattern.exec(out)?.[0]; return hit !== undefined && !typed.includes(hit); };
 
 const hostsIn = (look: string) => new Set([...look.matchAll(SITE)].map(([, host]) => host.replace(/^www\./, "")));
 
@@ -176,10 +187,14 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
     return earlier()?.findLast((row) => { const look = mentions(row) && lookOf(row); return look && look.got && touched(target, look, state); }) !== undefined;
   };
   const seen = (target: string, fixed: boolean, line: string): boolean | "silent" => {
-    const state = target.startsWith("#") ? PR_STATE.exec(line)?.[1].toLowerCase() : undefined;
-    const up = !target.startsWith("#") && UP.test(line);
-    const named = now().filter((look) => touched(target, look));
-    return named.some((look) => look.got && touched(target, look, state) && !(up && GONE.test(look.text))) || fixed && past(target, state) || named.length > 0 && named.every((look) => !look.got) && "silent";
+    const pr = target.startsWith("#");
+    const state = pr ? PR_STATE.exec(line)?.[1].toLowerCase() : undefined;
+    const up = !pr && UP.test(line);
+    // what the line says the thing is, gone or running; a line that says both, or a version, says neither
+    const [gone, runs] = pr || /^\d/.test(target) ? [false, false] : [DOWN.test(line), UP.test(line.replace(DOWNS, " "))];
+    // the read must show that: "closed" needs a read that found it gone, "running" one that did not
+    const here = backing(now().filter((look) => touched(target, look)), (look) => touched(target, look, state) && (gone && !runs ? says(GONE, look) || says(DOWN, look) : !(up && GONE.test(look.text)) && !(runs && !gone && says(DOWN, look))));
+    return here === true || fixed && past(target, state) || here;
   };
   const judge = (marks: (boolean | "silent")[], cold = () => false): Pick<Claim, "backed" | "unknown"> => marks.every((mark) => mark === true) ? { backed: true } : { backed: false, ...(cold() ? { unknown: "cold" as const } : marks.every(Boolean) ? { unknown: "silent" as const } : {}) };
   const claims: Claim[] = [];
@@ -199,7 +214,8 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
       if (AMOUNT.test(line) && !READING.test(line)) {
         const disk = DISK_WORD.test(line);
         const pcs = targets.filter((target) => target.startsWith("pc:"));
-        claims.push({ kind: "amount", line, targets, on: [disk ? "disk" : "memory", ...classesOf(pcs)], backed: now().some((look) => (disk ? DISK_READ : MEMORY_READ).test(look.text) && pcs.every((pc) => touched(pc, look))) });
+        const read = disk ? DISK_READ : MEMORY_READ;
+        claims.push({ kind: "amount", line, targets, on: [disk ? "disk" : "memory", ...classesOf(pcs)], ...judge([backing(now().filter((look) => read.test(look.text) && pcs.every((pc) => touched(pc, look))))]) });
         continue;
       }
       if (ERRAND_EN.test(line) || ERRAND_KO.test(line)) {
@@ -226,7 +242,7 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
       const terms = judged && !VAGUE.has(head) && !/^(?:i|we)\b/i.test(judged[1]) ? termsOf(judged[1]).filter((term) => !GENERIC.has(term)) : [];
       // the feature's own name, its first two words together, read by a run
       const name = terms.length ? new RegExp(terms.slice(0, 2).map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s_-]?")) : undefined;
-      if (name) claims.push({ kind: "state", line, targets: terms, on: ["feature"], backed: now().some(({ text }) => name.test(text) && RUNS.test(text)) });
+      if (name) claims.push({ kind: "state", line, targets: terms, on: ["feature"], ...judge([backing(now().filter(({ text }) => name.test(text) && RUNS.test(text)))]) });
     }
   }
   return claims;
@@ -240,16 +256,22 @@ export interface FinishedReply { threadId: string; messageId?: string; botId?: s
 
 let queue: Promise<void> = Promise.resolve();
 let queued = 0;
+let dropping = false;
 
 /** Queues a finished reply's check and one log line on this PC: ids, kinds, target classes, backing and the check's time, never the reply's words. */
 export function logReplyClaims(dataDir: string, reply: FinishedReply): void {
-  if (queued >= CLAIM_QUEUE_MAX) return;
+  if (queued >= CLAIM_QUEUE_MAX) {
+    // one line a burst: when the queue first fills, then not again until it has drained
+    if (!dropping) console.warn(`claim check: ${CLAIM_QUEUE_MAX} replies waiting, skipping new ones until they are done`);
+    dropping = true;
+    return;
+  }
   queued++;
   queue = queue
     .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
     .then(() => writeReplyClaims(dataDir, reply))
     .catch((error: unknown) => console.error("claim check failed:", error instanceof Error ? error.message : error))
-    .finally(() => { queued--; });
+    .finally(() => { if (--queued === 0) dropping = false; });
 }
 
 /** Settles once every queued reply is checked and logged. */
