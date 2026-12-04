@@ -5,6 +5,9 @@
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
+// One limit for every sender. Every joiner build parses entry text up to this; one longer line fails their whole snapshot.
+export const ROOM_TEXT_MAX = 20_000;
+
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
 export const typedText = (text: string) => text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
 

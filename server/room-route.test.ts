@@ -13,6 +13,7 @@ import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./rooms/asks.ts";
 import { addPerson, closeRoomsDb, createRoom } from "./rooms/db.ts";
+import { closeInvitesDb, joinRoom, ownerRoomCode } from "./rooms/invites.ts";
 import { peopleOnlyRoom } from "./rooms/people-only.ts";
 import { hostSend } from "./rooms/send.ts";
 import { SendSequencer } from "./send-idempotency.ts";
@@ -35,6 +36,7 @@ let sends = 0;
 beforeEach(() => {
   closeRoomsDb();
   closeAsksDb();
+  closeInvitesDb();
   removeTestData(DATA_DIR);
   store = new Store(() => ({ instanceId: "fake", model: "m" }));
   lead = store.patchBot(store.createBot().id, { name: "Lead" })!;
@@ -47,6 +49,7 @@ beforeEach(() => {
 afterEach(() => {
   configureRoomAsks(null);
   closeAsksDb();
+  closeInvitesDb();
   closeRoomsDb();
 });
 
@@ -120,6 +123,15 @@ describe("a host's line in a shared group with a person", () => {
     const busy = room(true);
     expect(await busy.send("@민지 다음 회의는 몇 시예요?")).toEqual({ woke: [], steered: [] });
     expect(busy.steer).not.toHaveBeenCalled();
+  });
+
+  it("wakes no bot for a line to the owner's other PC, while a bot tag or an untagged line wakes the lead once", async () => {
+    const device = "owner-pc-0123456789";
+    const { id, secret } = ownerRoomCode(group.hosted.roomId, device);
+    expect(joinRoom(id, secret, ["Edward", "Lead", "Helper"], { device }).ok).toBe(true);
+    expect(await room(false).send("@Edward are we meeting here?")).toEqual({ woke: [], steered: [] });
+    expect((await room(false).send("@Lead are we meeting here?")).woke).toEqual([lead.id]);
+    expect((await room(false).send("are we meeting here?")).woke).toEqual([lead.id]);
   });
 
   it("still steers a plain line into the busy lead", async () => {

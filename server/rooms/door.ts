@@ -36,9 +36,8 @@ import { recordRoomJoin } from "./share.ts";
 import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots } from "./team-bots.ts";
 
 const MINUTE = 60_000;
-const BODY_BYTES = 16 * 1024;
-/** A bot answer is up to 20k characters of any script. */
-const BOT_BODY_BYTES = 96 * 1024;
+/** A line, a person's or a bot's, is up to 20k characters of any script. */
+const BODY_BYTES = 96 * 1024;
 const JOIN_BODY_BYTES = 1024;
 const SNAPSHOT_ENTRIES = 200;
 /** Under the 4 MiB reply cap older guests read, with room left for state. */
@@ -319,7 +318,7 @@ function pictureMetadata(value: string | string[] | undefined): unknown {
 // a picture has its own action: an older host's bot-send would post its caption and drop the file
 async function botSend(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson, picture = false): Promise<void> {
   const upload = picture && req.headers["content-type"] === "application/octet-stream";
-  const body = upload ? { ok: true as const, value: pictureMetadata(req.headers["x-orbit-room-picture"]) } : await readJson(req, BOT_BODY_BYTES);
+  const body = upload ? { ok: true as const, value: pictureMetadata(req.headers["x-orbit-room-picture"]) } : await readJson(req, BODY_BYTES);
   if (!body.ok) return bodyError(res, body.status);
   const answer = (status: number, value: unknown) =>
     upload && !req.readableEnded ? replyRoomFile(res, status, value, req) : send(res, status, value);

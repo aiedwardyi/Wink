@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { redactSecretsInText } from "../../shared/redact.ts";
+import { ROOM_TEXT_MAX } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId } from "../contracts.ts";
 import { checkedRoomName, joinerName } from "./names.ts";
@@ -63,9 +64,7 @@ export interface RoomEntry {
 
 export type RoomEntryDraft = Omit<RoomEntry, "seq" | "id" | "at">;
 
-export const PERSON_TEXT_MAX = 4_000;
-// Every joiner build parses entry text up to this; one longer line fails their whole snapshot.
-export const ROOM_TEXT_MAX = 20_000;
+export { ROOM_TEXT_MAX };
 
 export class RoomError extends Error {
   readonly status: 400 | 404 | 409;
@@ -308,7 +307,7 @@ export function committedRoomText(author: RoomAuthor["kind"], text: string): str
   const clean = cleanText(text);
   if (author !== "bot") {
     if (ATTACHED.test(clean)) throw new RoomError(400, "team rooms don't take attachments");
-    return clean.slice(0, author === "host" ? ROOM_TEXT_MAX : PERSON_TEXT_MAX);
+    return clean.slice(0, ROOM_TEXT_MAX);
   }
   // Mask before the cap, so the cut can never leave half a secret unmasked.
   return redactSecretsInText(clean.replace(/<(attached-)/gi, "[$1")).slice(0, ROOM_TEXT_MAX);

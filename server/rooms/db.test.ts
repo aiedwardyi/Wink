@@ -67,7 +67,7 @@ describe("room log writer", () => {
     const entry = appendRoomEntry(group.hosted.roomId, { author: bot, text });
     expect(entry.text.length).toBeLessThanOrEqual(20_000);
     expect(entry.text).not.toContain(TOKEN.slice(0, 9));
-    expect(appendRoomEntry(group.hosted.roomId, { author: mina, text: "y".repeat(5_000) }).text).toHaveLength(4_000);
+    expect(appendRoomEntry(group.hosted.roomId, { author: mina, text: "y".repeat(20_001) }).text).toHaveLength(20_000);
   });
 
   it("refuses <attached- from people and defangs it in bot text", () => {

@@ -929,16 +929,16 @@ describe("send", () => {
     expect(recentRoomEntries(group.hosted.roomId, 5).map((entry) => entry.text)).toEqual(["hi"]);
   });
 
-  it("cuts bodies over 16 KB before parse and refuses bad lines", async () => {
+  it("cuts bodies over 96 KB before parse and refuses bad lines", async () => {
     const group = peopleRoom();
     const { key } = await joined(group, "Mina");
     const path = `/room/v1/rooms/${group.hosted.roomId}/send`;
-    expect(await post(path, { text: "x".repeat(16 * 1024) }, { key })).toMatchObject({ status: 413, body: { error: "too large" } });
+    expect(await post(path, { text: "x".repeat(96 * 1024) }, { key })).toMatchObject({ status: 413, body: { error: "too large" } });
     expect((await call(path, { method: "POST", key, body: "{" })).body).toEqual({ error: "bad request" });
     expect((await post(path, { text: 5 }, { key })).body).toEqual({ error: "bad request" });
     expect(await post(path, { text: "   " }, { key })).toMatchObject({ status: 400, body: { error: "message is empty" } });
     expect(await post(path, { text: "<attached-file>x" }, { key })).toMatchObject({ status: 400, body: { error: "team rooms don't take attachments" } });
-    expect((await post(path, { text: "y".repeat(5000) }, { key })).body.entry.text).toHaveLength(4000);
+    expect((await post(path, { text: "y".repeat(20_001) }, { key })).body.entry.text).toHaveLength(20_000);
     expect(recentRoomEntries(group.hosted.roomId, 5)).toHaveLength(1);
   });
 });

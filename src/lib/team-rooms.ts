@@ -1,6 +1,8 @@
 // People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
 import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
 
+import { ROOM_TEXT_MAX } from "../../shared/room-routing";
+
 import { fetchResponse, request, responseBody } from "./api-request";
 import { t, type MessageKey } from "./i18n";
 
@@ -278,6 +280,8 @@ export function filesProblem(files: readonly Pick<File, "name" | "size" | "type"
   return big ? { key: "teamRoom.tooBig", vars: { name: big.name } } : null;
 }
 
+export const roomTextProblem = (text: string): RoomProblem | null => (text.length > ROOM_TEXT_MAX ? { key: "teamRoom.tooLong" } : null);
+
 function uploadProblem(status: number, name: string, error?: string): RoomProblem {
   if (status === 413) return { key: "teamRoom.tooBig", vars: { name } };
   if (status === 415) return { key: "teamRoom.fileKinds" };
@@ -300,7 +304,7 @@ const uploaded = new WeakMap<File, { base: string; uploadId: string; id?: string
 
 /** Uploads each file, then sends one message. A retry reuses `sendId`, so it never posts twice. */
 export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string): Promise<RoomProblem | null> {
-  const ahead = filesProblem(files);
+  const ahead = roomTextProblem(text) ?? filesProblem(files);
   if (ahead) return ahead;
   try {
     const fileIds: string[] = [];

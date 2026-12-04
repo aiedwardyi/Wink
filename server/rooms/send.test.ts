@@ -6,7 +6,7 @@ import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store } from "../store.ts";
 import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, PERSON_TEXT_MAX, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
 import { copyRoomFile } from "./files.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostSend, liveBotChain, stopBotChain, teamBotSend } from "./send.ts";
@@ -122,10 +122,16 @@ describe("hostedSend", () => {
   });
 
   it("routes only on the committed text", () => {
-    const sent = hostedSend(group, person("mina"), `${"a".repeat(PERSON_TEXT_MAX)} @Wink do the work`);
-    expect(sent.entry.text).toBe("a".repeat(PERSON_TEXT_MAX));
+    const sent = hostedSend(group, person("mina"), `${"a".repeat(ROOM_TEXT_MAX)} @Wink do the work`);
+    expect(sent.entry.text).toBe("a".repeat(ROOM_TEXT_MAX));
     expect(sent.ask).toBeNull();
     expect(deps.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a long note whole from the host and a person alike", () => {
+    const note = `${"a".repeat(4_118)} Please book the meeting room for Wednesday at noon.`;
+    expect(hostSend(group, note).entry.text).toBe(note);
+    expect(hostedSend(group, person("mina"), note).entry.text).toBe(note);
   });
 
   it("keeps the host's full text on the thread row and caps a tag-free copy for the room", () => {

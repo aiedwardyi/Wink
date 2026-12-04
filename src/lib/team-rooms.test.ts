@@ -5,6 +5,8 @@ import { t } from "./i18n";
 
 import type { Group, Message } from "@/state/store-types";
 
+import { ROOM_TEXT_MAX } from "../../shared/room-routing";
+
 import {
   filesProblem,
   hostLines,
@@ -22,6 +24,7 @@ import {
   roomFileRefusal,
   roomMessage,
   roomNoticeText,
+  roomTextProblem,
   sendToRoom,
   type JoinedView,
 } from "./team-rooms";
@@ -165,6 +168,15 @@ describe("sending to a room", () => {
     expect(filesProblem(many)).toEqual({ key: "teamRoom.tooMany" });
     expect(filesProblem([{ name: "huge.png", size: IMAGE_MAX_BYTES + 1, type: "image/png" }])).toEqual({ key: "teamRoom.tooBig", vars: { name: "huge.png" } });
     expect(filesProblem([{ name: "plan.pdf", size: DOCUMENT_MAX_BYTES, type: "application/pdf" }])).toBeNull();
+  });
+
+  it("refuses a line past the room's limit before anything leaves this PC", async () => {
+    const fetch = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await sendToRoom("/api/joined/rooms/r9", "x".repeat(ROOM_TEXT_MAX + 1), [], "send-0123456789abcdef")).toEqual({ key: "teamRoom.tooLong" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(roomTextProblem("x".repeat(ROOM_TEXT_MAX))).toBeNull();
+    expect(t("teamRoom.tooLong")).toContain("20,000");
   });
 
   it("uploads each file, then sends one message with their ids", async () => {

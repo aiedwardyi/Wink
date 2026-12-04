@@ -18,7 +18,7 @@ import { TestCa } from "../phone-relay/testing/pki.ts";
 import { isRelayRequest, markRelaySocket } from "../phone-relay/via.ts";
 import { Store, type BotRecord, type Message } from "../store.ts";
 import { asksWork, closeAsksDb, configureRoomAsks, readOnlyAskTurn, roomAskHooks, roomAsks, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk } from "./asks.ts";
-import { appendRoomEntry, closeRoomsDb, createRoom, PERSON_TEXT_MAX, recentRoomEntries, roomEntry, roomPeople, setPersonWorks } from "./db.ts";
+import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomEntry, roomPeople, ROOM_TEXT_MAX, setPersonWorks } from "./db.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged, removeRoomPerson } from "./door.ts";
 import { ENDED_FLUSH_MS } from "./door-streams.ts";
 import { listRoomFiles } from "./files.ts";
@@ -378,13 +378,31 @@ describe("teammate and the real door", () => {
     const c = teammate();
     expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
     await live(c, roomId);
-    const capped = `${"a".repeat(PERSON_TEXT_MAX - 1)} `;
+    const capped = `${"a".repeat(ROOM_TEXT_MAX - 1)} `;
     const text = `${capped}b`;
     const sendId = "seat-retry-capped-text";
     const first = await c.send(roomId, text, undefined, sendId);
     expect(await c.send(roomId, text, undefined, sendId)).toEqual(first);
     expect(first).toMatchObject({ ok: true, value: { text: capped } });
     expect(recentRoomEntries(roomId, 10)).toHaveLength(1);
+  });
+
+  it.each(["owner's other PC", "guest"])("lands a long note from the %s whole, and a Korean one at the room's limit", async (who) => {
+    const group = teamRoom();
+    const { roomId } = group.hosted;
+    const c = teammate();
+    if (who === "guest") {
+      c.start();
+      expect((await c.join(codeFor(group, "Mina"))).ok).toBe(true);
+    } else {
+      expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    }
+    await live(c, roomId);
+    const note = `${"a".repeat(4_118)} Please book the meeting room for Wednesday at noon.`;
+    const korean = "가".repeat(ROOM_TEXT_MAX);
+    expect(await c.send(roomId, note)).toMatchObject({ ok: true, value: { text: note } });
+    expect(await c.send(roomId, korean)).toMatchObject({ ok: true, value: { text: korean } });
+    expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual([note, korean]);
   });
 
   it("delivers @Edward only on the host PC", async () => {

@@ -92,7 +92,7 @@ import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
-import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
+import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
 import { holdReload } from "@/lib/reload-hold";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -897,6 +897,11 @@ export function Composer({
     if (!t) return;
     if (!fitsOneSend(t)) {
       showNotice(tooLongNotice);
+      return;
+    }
+    const roomTooLong = group?.hosted ? roomTextProblem(t) : null;
+    if (roomTooLong) {
+      showRoomProblem(roomTooLong);
       return;
     }
     hapticTick();
