@@ -669,7 +669,7 @@ describe("ProviderRegistry", () => {
     const start = vi.spyOn(registry.logins, "start").mockImplementation(() => new Promise((resolve) => { finish = () => resolve({}); }));
     vi.spyOn(registry.logins, "state").mockReturnValue("complete");
     const logout = registry.signOut("a");
-    await Promise.resolve();
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
     expect(cancel).toHaveBeenCalledWith("a");
     expect(start).toHaveBeenCalledWith("a", "fake-cli", ["logout"], expect.any(Object), [], { scope: "fake", account: undefined, mode: "sign-out" });
     expect(await registry.startSignIn("a", false, "pc:")).toBeNull();

@@ -52,6 +52,8 @@ const pressed = async (client: string) => {
   }
 };
 const logouts = () => existsSync(at("logouts")) ? readFileSync(at("logouts"), "utf8").trim().split("\n").length : 0;
+// A press is answered at once; the row shows "Signing out…" (its drain) until the sign-out ends, then how it ended.
+const settled = () => until(async () => (await claudeRow(""))?.drain === undefined, "sign-out end on the row");
 // Presses sent while the first sign-out's logout helper still runs; `early` counts any answered before it ends.
 const joined = async (clients: string[]) => {
   let early = 0;
@@ -136,15 +138,16 @@ describe("instance Sign Out route", () => {
     const first = pressed(tab);
     await until(() => existsSync(at("logout-started")), "logout helper start");
     const presses = await joined([otherTab, tab, "c".repeat(32)]);
-    expect({ ...presses, first: (await first).status }).toEqual({ early: 0, statuses: [200, 200, 200], first: 200 });
+    expect({ ...presses, first: (await first).status }).toEqual({ early: 3, statuses: [200, 200, 200], first: 200 });
+    await settled();
     expect(logouts()).toBe(1);
     expect(existsSync(at("auth.json"))).toBe(false);
-    expect(await authenticated()).toBe(false);
-    // The row's plain read after Sign Out relies on the 200 coming only once the cached probe says signed out.
+    // The row's plain read once it stops showing the sign-out.
     expect((await claudeRow(""))?.snapshot.authenticated).toBe(false);
+    expect(await authenticated()).toBe(false);
   }, 40_000);
 
-  it("gives every joined press the real failure when the logout fails, and a fresh press after it starts its own", async () => {
+  it("shows every joined press the real failure on the row when the logout fails, and a fresh press after it starts its own", async () => {
     for (const name of ["logouts", "logout-started", "release"]) rmSync(at(name), { force: true });
     writeFileSync(at("auth.json"), "");
     writeFileSync(at("refuse"), "");
@@ -153,12 +156,15 @@ describe("instance Sign Out route", () => {
     const first = pressed(tab);
     await until(() => existsSync(at("logout-started")), "logout helper start");
     const presses = await joined([otherTab, tab]);
-    expect({ ...presses, first: (await first).status }).toEqual({ early: 0, statuses: [502, 502], first: 502 });
+    expect({ ...presses, first: (await first).status }).toEqual({ early: 2, statuses: [200, 200], first: 200 });
+    await settled();
     expect(logouts()).toBe(1);
+    expect((await claudeRow(""))?.snapshot.authenticated).toBe(true);
     expect(await authenticated()).toBe(true);
 
     rmSync(at("refuse"));
     expect((await pressed(otherTab)).status).toBe(200);
+    await settled();
     expect(logouts()).toBe(2);
     expect(await authenticated()).toBe(false);
   }, 40_000);

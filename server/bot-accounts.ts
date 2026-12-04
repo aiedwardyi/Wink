@@ -77,7 +77,7 @@ export class BotAccounts {
       if (!account) return instance;
       return { ...instance, accountOf: account.of, accountMain: !account.error && this.accounts.isDefault(account.id),
         accountState: account.existing && this.registry.accountStopped(account.id) ? "stopped" as const : account.state,
-        ...(this.accounts.drains[account.id] ? { drain: this.accounts.drains[account.id] } : {}),
+        ...(this.accounts.shownDrain(account.id) ? { drain: this.accounts.shownDrain(account.id) } : {}),
       };
     });
   }

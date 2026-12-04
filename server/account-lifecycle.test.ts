@@ -775,10 +775,12 @@ describe("account lifecycle", () => {
     expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toMatchObject({ authenticated: true, account: "restored@example.test" });
   });
 
-  it.each([3_000, 0])("offers sign-in after an unanswered restore check (%i ms) while keeping sends blocked", async (deadline) => {
+  it.each([3_000, 0])("keeps the row's last answer after an unanswered restore check (%i ms) while keeping sends blocked", async (deadline) => {
     const f = await fixture();
     const account = await f.add();
     await f.registry.describe();
+    const answered = (await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot;
+    expect(answered).toMatchObject({ state: "available", authenticated: true });
     f.statuses.set(account.id, { state: "available" });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     if (deadline) vi.spyOn(f.registry.get(account.id)!, "snapshot").mockImplementationOnce(
@@ -791,7 +793,7 @@ describe("account lifecycle", () => {
     }
     await restored;
     await vi.advanceTimersByTimeAsync(180_000);
-    expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toEqual({ state: "available", authChecked: true });
+    expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toEqual(answered);
     expect(f.registry.accountAvailable(account.id)).toBe(false);
     expect(f.providers.started("unverified", account.id)).toBeNull();
     expect(f.accounts.get(account.id)).toEqual(account);
@@ -817,7 +819,7 @@ describe("account lifecycle", () => {
     expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot.state).toBe("unavailable");
   });
 
-  it.each([{ refresh: true }, { rescan: true }])("keeps a failed restore from showing an earlier sign-in during an explicit %j", async (options) => {
+  it.each([{ refresh: true }, { rescan: true }])("keeps the row's last answer through a restore that could not tell, during an explicit %j", async (options) => {
     const f = await fixture();
     const account = await f.add();
     f.statuses.set(account.id, { state: "available", authenticated: true, accountIdentity: account.identity, account: "old@example.test" });
@@ -825,7 +827,7 @@ describe("account lifecycle", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     f.statuses.set(account.id, { state: "available" });
     await f.controller.restore();
-    expect((await f.registry.describe(options)).find((row) => row.instanceId === account.id)?.snapshot).toEqual({ state: "available", authChecked: true });
+    expect((await f.registry.describe(options)).find((row) => row.instanceId === account.id)?.snapshot).toMatchObject({ state: "available", authenticated: true, account: "old@example.test" });
     expect(f.registry.accountAvailable(account.id)).toBe(false);
   });
 

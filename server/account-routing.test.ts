@@ -524,7 +524,7 @@ describe("account removal drain", () => {
     f.store.setActivity(next.id, "working", next.threadId);
     f.providers.settled("in-flight");
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(id, undefined);
     expect(f.providers.current(next.threadId)?.instanceId).toBe(destinationId);
     expect(f.resolve().instanceId).toBe(destinationId);
     f.providers.settled(next.threadId);
@@ -623,7 +623,7 @@ describe("account removal drain", () => {
     const before = JSON.stringify(f.bot.modelSelection);
     await f.controller.remove("claude");
     expect(JSON.stringify(f.bot.modelSelection)).toBe(before);
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith("claude", undefined);
   });
 
   it("moves the base default and every follower only after successful sign-out", async () => {
@@ -659,7 +659,7 @@ describe("account removal drain", () => {
     finish("done");
     await work;
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith("claude", undefined);
   });
 
   it.each(["turn", "claim", "queued", "routine", "helper", "pending"])("waits for a live %s before logout and moves only after success", async (kind) => {
@@ -685,7 +685,7 @@ describe("account removal drain", () => {
     f.providers.settled(f.bot.threadId); f.providers.settled("routine-thread");
     await f.controller.resumeDrains?.();
     if (kind === "pending") { f.bot.modelSelection = f.bot.pendingModelSelection!; delete f.bot.pendingModelSelection; }
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(f.accounts.get(f.added[0].id)).toBeUndefined();
     expect(f.resolve().instanceId).toBe(f.added[2].id);
   });
@@ -732,7 +732,7 @@ describe("account removal drain", () => {
     expect(f.logout).not.toHaveBeenCalled();
     expect(readFileSync(join(f.root, "accounts.json"), "utf8")).toBe(before);
     expect((await f.request("POST", `/api/accounts/${f.added[0].id}/sign-out`, selected.body)).status).toBe(200);
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
   });
 
   it.each(["claude", "codex"])("skips unconfirmed %s authentication when selecting a sign-out destination", async (of) => {
@@ -806,7 +806,7 @@ describe("account removal drain", () => {
     controllers.push(controller);
     f.active.clear();
     await controller.restore();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(accounts.get(f.added[0].id)).toBeUndefined();
     expect(controller.bots?.resolve(f.bot).instanceId).toBe(f.added[2].id);
   });
@@ -964,7 +964,7 @@ describe("account removal drain", () => {
     finish({ account: { type: "chatgpt", email: "fixture@example.test" }, rateLimits: { primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: 2000000000 } } });
     await reading;
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(f.resolve().instanceId).toBe(f.added[2].id);
   });
 
@@ -986,7 +986,7 @@ describe("account removal drain", () => {
     finish();
     await Promise.all([probing, polling]);
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
   });
 
   it("clears the default when a successful drain moves it to the base sign-in", async () => {
@@ -1006,7 +1006,7 @@ describe("account removal drain", () => {
     expect(f.logout).not.toHaveBeenCalled();
     f.active.clear();
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(f.resolve().instanceId).toBe(f.added[1].id);
   });
 

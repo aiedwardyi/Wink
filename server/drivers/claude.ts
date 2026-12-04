@@ -76,8 +76,48 @@ import { baseAccount } from "../worker-resume.ts";
 import { FREE_ACCESS, guestText, type AccessTurn, type TurnAccess } from "./turn-access.ts";
 
 const claudeAuthSchema = z.object({ loggedIn: z.boolean(), email: z.unknown().optional(), orgName: z.unknown().optional(), authMethod: z.string().optional(), configDirectory: z.string().optional() });
-// Never killed and one per config dir: the check can be renewing the OAuth token, and a renewal cut short signs the account out.
-const authChecks = new Map<string, Promise<string>>();
+// One line per login folder: its checks and its logout run one after another, never side by side, and a check asked
+// once a logout is queued starts after it. A check is never killed: it can be renewing the OAuth token, and a renewal cut short signs the account out.
+const authLines = new Map<string, { tail: Promise<unknown>; check?: Promise<string> }>();
+type ClaudeAuth = { signedIn?: boolean; account?: string; identity?: string; engineSignedIn?: boolean };
+
+function inAuthLine<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const line = authLines.get(key) ?? { tail: Promise.resolve() };
+  authLines.set(key, line);
+  const run = line.tail.then(work);
+  const tail = run.catch(() => {});
+  line.tail = tail;
+  void tail.then(() => { if (line.tail === tail) authLines.delete(key); });
+  return run;
+}
+
+// Joins the check that is running or waiting in the line, unless a logout was queued after it.
+function claudeAuthCheck(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, key: string): Promise<string> {
+  const waiting = authLines.get(key)?.check;
+  if (waiting) return waiting;
+  const check = inAuthLine(key, () => new Promise<string>((resolve) => {
+    const started = Date.now();
+    run(cli, ["auth", "status", "--json"], { env, ...(account ? { account, accountDriver: "claudeAgent" } : {}) }, (_error, stdout) => {
+      console.log(`claude: sign-in check answered in ${Date.now() - started} ms`);
+      resolve(stdout);
+    });
+  }));
+  const line = authLines.get(key)!;
+  line.check = check;
+  void check.finally(() => { if (line.check === check) line.check = undefined; }).catch(() => {});
+  return check;
+}
+
+function claudeAuthAnswer(stdout: string, account?: AccountContext): ClaudeAuth {
+  try {
+    const parsed = claudeAuthSchema.safeParse(JSON.parse(stdout));
+    if (!parsed.success) return {};
+    const admission = claudeAccountAdmission(parsed.data, account);
+    return { ...admission, account: admission.signedIn ? accountLabel(parsed.data.email, parsed.data.orgName) : undefined };
+  } catch {
+    return {};
+  }
+}
 
 /** Whether `claude` is signed in, and as whom.
  *
@@ -92,31 +132,22 @@ export function claudeAuthStatus(
   run: typeof execCli = execCli,
   account?: AccountContext,
   deadlineMs = 3000,
-): Promise<{ signedIn?: boolean; account?: string; identity?: string; engineSignedIn?: boolean }> {
-  const key = `${cli}\n${account?.home ?? claudeConfigDir(env)}`;
-  const check = authChecks.get(key) ?? new Promise<string>((resolve) => {
-    run(cli, ["auth", "status", "--json"], { env, ...(account ? { account, accountDriver: "claudeAgent" } : {}) }, (_error, stdout) => resolve(stdout));
-  });
-  if (!authChecks.has(key)) {
-    authChecks.set(key, check);
-    void check.finally(() => authChecks.delete(key)).catch(() => {});
-  }
+): Promise<ClaudeAuth> {
+  const check = claudeAuthCheck(cli, env, run, account, `${cli}\n${account?.home ?? claudeConfigDir(env)}`);
+  // How long a list waits before it draws what it has; the check itself runs on.
   return new Promise((resolve) => {
     const deadline = setTimeout(() => resolve({}), deadlineMs);
-    check.finally(() => clearTimeout(deadline)).then((stdout) => {
-      try {
-        const parsed = claudeAuthSchema.safeParse(JSON.parse(stdout));
-        if (!parsed.success) resolve({});
-        else {
-          const status = parsed.data;
-          const admission = claudeAccountAdmission(status, account);
-          resolve({ ...admission, account: admission.signedIn ? accountLabel(status.email, status.orgName) : undefined });
-        }
-      } catch {
-        resolve({});
-      }
-    });
+    void check.finally(() => clearTimeout(deadline)).then((stdout) => resolve(claudeAuthAnswer(stdout, account)));
   });
+}
+
+/** `work` runs alone in the login's line, right after a check that ends after this call, with that check's answer
+ * (the one running or waiting, else a new one); a check asked meanwhile starts after `work`. A sign-out logs out in `work`. */
+export function claudeAfterAuthCheck<T>(cli: string, env: NodeJS.ProcessEnv, run: typeof execCli, account: AccountContext | undefined, work: (status: ClaudeAuth) => Promise<T>): Promise<T> {
+  const key = `${cli}\n${account?.home ?? claudeConfigDir(env)}`;
+  const check = claudeAuthCheck(cli, env, run, account, key);
+  authLines.get(key)!.check = undefined;
+  return inAuthLine(key, () => check.then((stdout) => work(claudeAuthAnswer(stdout, account))));
 }
 
 export function claudeSignedIn(
@@ -2310,6 +2341,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       () => claudeAuthStatus(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account),
       (status) => status.signedIn === true,
     );
+    // An answer read in the sign-out's line is the newest one: it replaces the kept answer, as a check through snapshot() does.
+    const afterSignInCheck = <T,>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>) =>
+      claudeAfterAuthCheck(config.cli, claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account), execCli, input.account, (status) => {
+        authStatus.keep(status);
+        if (input.account) admitted = status.signedIn === true;
+        return work({ authenticated: status.signedIn, account: status.account, ...(input.account ? { accountIdentity: status.identity, accountAuthenticated: status.engineSignedIn } : {}) });
+      });
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
       const env = claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account);
       const version = await new Promise<string | null>((resolve) => cliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, resolve));
@@ -2437,6 +2475,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       ...(input.account ? { invalidateAccount: () => { admitted = false; listeners.clear(); } } : {}),
       ...(input.account ? { accountBusy: () => active.size > 0 || helpers > 0 } : {}),
       setAccountBlocked: (blocked: boolean) => { accountBlocked = blocked; },
+      afterSignInCheck,
       driverKind: DRIVER_KIND,
       displayName: input.displayName,
       enabled: input.enabled,

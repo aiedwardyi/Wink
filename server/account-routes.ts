@@ -7,7 +7,6 @@ import { AccountNameError, type AccountNames } from "./account-names.ts";
 import { LoginBusyError, logSignInRefusal, SIGNED_IN_ELSEWHERE } from "./engine-login.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { shownLogin } from "../shared/usage-identity.ts";
 
 const signInSchema = z.object({ device: z.boolean().optional() }).strict();
 const addSchema = signInSchema.extend({ of: z.string().refine(isInstanceId) });
@@ -88,7 +87,7 @@ export function createAccountRoutes(lifecycle: AccountLifecycle, registry: Provi
             ...(named ? { number: named.number, nickname: named.nickname, name: named.name } : {}),
             state: account.existing && registry.accountStopped(account.id) ? "stopped" : account.state,
             models: instance?.models, effortLevels: instance?.capabilities.effortLevels,
-            ...(lifecycle.accounts.drains[account.id] ? { drain: lifecycle.accounts.drains[account.id] } : {}),
+            ...(lifecycle.accounts.shownDrain(account.id) ? { drain: lifecycle.accounts.shownDrain(account.id) } : {}),
           };
         }) });
       } else if (!id && method === "POST") {
@@ -110,12 +109,7 @@ export function createAccountRoutes(lifecycle: AccountLifecycle, registry: Provi
       else if (id && ((action === "sign-out" && method === "POST") || (!action && method === "DELETE"))) {
         const parsed = removalSchema.safeParse(method === "POST" ? await body(req) : {});
         if (!parsed.success) throw new AccountError("destinationId must name an account", 400);
-        if (parsed.data.login !== undefined) {
-          await registry.recheck(id);
-          const now = (await registry.describeCached()).find((row) => row.instanceId === id)?.snapshot;
-          if (shownLogin(now ?? {}) !== parsed.data.login) throw new AccountError("This account's sign-in changed since it was shown", 409, "login-changed");
-        }
-        json(res, 200, await lifecycle.remove(id, parsed.data.destinationId, { owner, generation: registry.logins.generation(id) }));
+        json(res, 200, await lifecycle.remove(id, parsed.data.destinationId, { owner, generation: registry.logins.generation(id) }, parsed.data.login));
       } else {
         if (signIn) logSignInRefusal(405);
         json(res, 405, { error: "Unsupported account operation" });
