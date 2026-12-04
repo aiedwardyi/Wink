@@ -134,6 +134,8 @@ export interface Message {
   replyToId?: string;
   /** Stable client identity for at-most-once chat POST retries. */
   sendId?: string;
+  /** rooms: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
+  mentionIds?: string[];
   /** rooms: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: MausColor };
   /** Team rooms: the room log entry this line mirrors, its author and files. */
