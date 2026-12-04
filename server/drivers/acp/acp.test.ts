@@ -196,6 +196,53 @@ describe("Grok warm leases (recorded transport)", () => {
     expect(first).not.toEqual(second);
   });
 
+  it("the same rule added under two nested-bullet projects reaches the warm session differently", async () => {
+    const common = "Keep the existing project instructions. ".repeat(30);
+    const original = common + "\n# Memory\n- Project Atlas\n  - Use metric units.\n- Project Beacon\n  - Use imperial units.";
+    await start();
+    await send({ system: original, text: "begin" });
+    const warm = async (system: string) => {
+      await send({ system, text: "continue", resumeCursor: "recorded-session" });
+      return prompts().at(-1)!.params.prompt[0].text;
+    };
+    const first = await warm(original.replace("  - Use metric units.", "  - Use metric units.\n  - Round to two decimals."));
+    await warm(original);
+    const second = await warm(original + "\n  - Round to two decimals.");
+    expect(peers).toHaveLength(1);
+    expect(first).toContain('[Added above the line "- Project Beacon":]\n  - Round to two decimals.');
+    expect(second).toContain('[Added below the line "  - Use imperial units.":]\n  - Round to two decimals.');
+  });
+
+  it("a new pick reaches the warm session beside the other picks, not under the last memory section", async () => {
+    const pick = (i: number, key: string, picked: string): PickChange => ({ kind: "pick", at: Date.UTC(2026, 10, 1, 9, i), key, picked, said: "go with " + picked });
+    const one = applyPicks("", [pick(0, "Shipping choice", "send the blue crate")])!.text;
+    const two = applyPicks(one, [pick(1, "Label choice", "printed labels")])!.text;
+    const memory = "# Memory\n\n## Project Atlas\n- Use metric units.\n\n## Project Beacon\n- Use imperial units.";
+    const system = (timeline: string) => "Keep the existing project instructions. ".repeat(30) + "\n\nYour memory (MEMORY.md):\n" + memory + "\n\n" + picksBlock(timeline);
+    await start();
+    await send({ system: system(one), text: "begin" });
+    await send({ system: system(two), text: "continue", resumeCursor: "recorded-session" });
+    expect(peers).toHaveLength(1);
+    expect(prompts().at(-1)!.params.prompt[0].text).toContain('[Added above the line "- Shipping choice (11-01): send the blue crate":]\n- Label choice (11-01): printed labels');
+  });
+
+  it("a compaction on a prewarmed, loaded session before its first turn restores every pick", async () => {
+    const pick = "- Shipping choice (11-01): send the blue crate.";
+    const original = "Keep these project decisions. ".repeat(40) + "\n" + pick;
+    await start();
+    await send({ system: original });
+    peers[0].end(0);
+    await drain();
+    await instance.prepare!({ ...shape(), resumeCursor: "recorded-session" });
+    await drain();
+    expect(methods(peers[1])).toContain("session/load");
+    peers[1].child.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "_x.ai/session/update", params: { sessionId: "recorded-session", update: { sessionUpdate: "auto_compact_completed" } } }) + "\n");
+    await drain();
+    await send({ resumeCursor: "recorded-session", text: "continue", system: original + "\n- Label choice (11-02): printed labels." });
+    expect(peers).toHaveLength(2);
+    expect(prompts().at(-1)!.params.prompt[0].text).toContain(pick);
+  });
+
   it("a Grok compaction while idle restores every current pick on the next changed turn", async () => {
     const pick = "- Shipping choice (11-01): send the blue crate.";
     const original = "Keep these project decisions. ".repeat(40) + "\n" + pick;

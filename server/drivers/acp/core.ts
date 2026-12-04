@@ -446,7 +446,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         asks: Map<string, (behavior: string, source?: "user" | "timeout" | "system") => string | null>;
       }
       const active = new Map<string, Turn>();
-      const systemHeld = systemLedger(true, instanceId, { scoped: true, diffRestored: false });
+      const systemHeld = systemLedger(true, instanceId, { anchored: true, diffRestored: false });
+      const compactedIn = (msg: any, sessionId: string | null) => support.compacted?.(msg) === true
+        && msg.params?._meta?.isReplay !== true
+        && (!msg.params?.sessionId || msg.params.sessionId === sessionId);
       const billingStops = new Set<() => void>();
       const billing = billingThrottle();
       const pool = support.warmPool ?? sharedWarmPool;
@@ -614,6 +617,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           model: null, session: { kind: "argv" }, loaded: false, resumeFailed: false };
         connection.onRequest = (msg) => connection.send({ jsonrpc: "2.0", id: msg.id,
           error: { code: -32600, message: "no active turn" } });
+        connection.onNotification = (msg) => {
+          if (entry.sessionId && compactedIn(msg, entry.sessionId)) systemHeld.forget(entry.sessionId);
+        };
         connection.child.stdout.once("end", () => release(entry, "stdout closed"));
         connection.onError = () => release(entry, "transport error");
         connection.onClose = () => entry.lease?.release("process closed");
@@ -967,9 +973,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         let systemSent: string | null = null;
         let compacted = false;
         const { send, request } = connection;
-        const compactedHere = (msg: any) => support.compacted?.(msg) === true
-          && msg.params?._meta?.isReplay !== true
-          && (!msg.params?.sessionId || msg.params.sessionId === sessionId);
+        const compactedHere = (msg: any) => compactedIn(msg, sessionId);
         const stop = () => {
           canceledBeforePrompt = true;
           controller.abort();

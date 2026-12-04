@@ -430,30 +430,17 @@ export const SYSTEM_REMINDER_MAX_CHARS = 12_000;
 // Most of Wink's guidance is one long line; split such lines at sentence
 // ends so one changed rule does not resend the rest.
 const SYSTEM_LINE_SPLIT_CHARS = 2_000;
-const SYSTEM_LABEL_CHARS = 120;
 const SYSTEM_REMINDER_HEADER =
   "[Wink instructions update - your system prompt changed after this session started. Removed lines no longer apply; added lines are current and win over anything older.]";
 
-// Scoped lines carry their heading path, so a diffed rule keeps its section.
-function systemLines(text: string, scoped = false): string[] {
-  const headings: string[] = [];
-  let label = "";
+function systemLines(text: string): string[] {
   return text
     .split("\n")
     .flatMap((line) => {
       const trimmed = line.trimEnd();
-      const pieces = (trimmed.length > SYSTEM_LINE_SPLIT_CHARS ? trimmed.split(/(?<=[.!?])\s+/) : [trimmed])
-        .filter((piece) => piece.trim());
-      if (!scoped) return pieces;
-      const level = /^(#{1,6})\s/.exec(trimmed)?.[1].length;
-      const labels = !level && trimmed.endsWith(":") && trimmed.length <= SYSTEM_LABEL_CHARS;
-      if (level) headings.splice(level - 1);
-      if (level || labels || !trimmed.trim()) label = "";
-      const under = [...headings, label].filter(Boolean).join(" > ");
-      if (level) headings.push(trimmed);
-      if (labels) label = trimmed.trim();
-      return under ? pieces.map((piece) => `[Under ${under}] ${piece}`) : pieces;
-    });
+      return trimmed.length > SYSTEM_LINE_SPLIT_CHARS ? trimmed.split(/(?<=[.!?])\s+/) : [trimmed];
+    })
+    .filter((line) => line.trim());
 }
 
 function retainedLinesReordered(before: string[], after: string[]): boolean {
@@ -465,8 +452,8 @@ function retainedLinesReordered(before: string[], after: string[]): boolean {
     || retainedBefore.some((line, index) => line !== retainedAfter[index]);
 }
 
-export function systemLinesReordered(delivered: string, system: string, scoped = false): boolean {
-  return retainedLinesReordered(systemLines(delivered, scoped), systemLines(system, scoped));
+export function systemLinesReordered(delivered: string, system: string): boolean {
+  return retainedLinesReordered(systemLines(delivered), systemLines(system));
 }
 
 /** Lines of `from` that `other` does not also hold, in `from`'s order. */
@@ -488,11 +475,10 @@ export function withSystemChanges(
   delivered: string | undefined,
   system: string,
   maxChars = SYSTEM_REMINDER_MAX_CHARS,
-  scoped = false,
 ): string | null {
   if (delivered === undefined || delivered === system) return text;
-  const before = systemLines(delivered, scoped);
-  const after = systemLines(system, scoped);
+  const before = systemLines(delivered);
+  const after = systemLines(system);
   const reordered = retainedLinesReordered(before, after);
   const removed = reordered ? before : linesOnlyIn(before, after);
   const added = reordered ? after : linesOnlyIn(after, before);
@@ -509,6 +495,38 @@ export function withSystemChanges(
     "",
     text,
   ].join("\n");
+}
+
+/** What changed since `delivered`, each run of changed lines placed by a kept
+ * neighbour line that occurs once in both texts; null when a run has none. */
+export function anchoredSystemChanges(delivered: string, system: string): string | null {
+  const before = systemLines(delivered);
+  const after = systemLines(system);
+  if (retainedLinesReordered(before, after)) return null;
+  const oldLines = new Set(before);
+  const newLines = new Set(after);
+  const once = (line: string) => [delivered, system].every((text) => text.indexOf(line) === text.lastIndexOf(line));
+  const changes: string[] = [];
+  let anchor: string | undefined;
+  for (let i = 0, j = 0; i < before.length || j < after.length; i++, j++) {
+    const removed: string[] = [];
+    const added: string[] = [];
+    while (i < before.length && !newLines.has(before[i]!)) removed.push(before[i++]!);
+    while (j < after.length && !oldLines.has(after[j]!)) added.push(after[j++]!);
+    const next = after[j];
+    if (removed.length || added.length) {
+      const place = ([[anchor, "below"], [next, "above"]] as const)
+        .filter(([line]) => line !== undefined && once(line))
+        .map(([line, side]) => `${side} the line ${JSON.stringify(line)}`)
+        .sort((a, b) => a.length - b.length)[0];
+      if (!place) return null;
+      if (removed.length) changes.push(`[Removed ${place}:]`, ...removed);
+      if (added.length) changes.push(`[Added ${place}:]`, ...added);
+    }
+    anchor = next;
+  }
+  if (!changes.length) return null;
+  return ["<system-reminder>", SYSTEM_REMINDER_HEADER, ...changes, "</system-reminder>", "", ""].join("\n");
 }
 
 export function systemTurnInput(text: string, updated: string, driverKind: string) {

@@ -4,11 +4,11 @@
 // re-send the whole system into a session that already holds it.
 import { createHash } from "node:crypto";
 import { dropSessionSystem, readSessionSystem, writeSessionSystem } from "../session-system.ts";
-import { systemLinesReordered, withSystemChanges } from "../turn-context.ts";
+import { anchoredSystemChanges, systemLinesReordered, withSystemChanges } from "../turn-context.ts";
 
 // diffRestored false: a text read back after a restart names the cursor but
 // proves nothing about what the provider kept, so a change resends it whole.
-export function systemLedger(keepText = false, instanceId?: string, { scoped = false, diffRestored = true } = {}) {
+export function systemLedger(keepText = false, instanceId?: string, { anchored = false, diffRestored = true } = {}) {
   const held = new Map<string, { hash: string; text: string; restored?: boolean }>();
   const digest = (system: string) => createHash("sha256").update(system).digest("hex");
   const entry = (sessionId: string) => {
@@ -28,8 +28,9 @@ export function systemLedger(keepText = false, instanceId?: string, { scoped = f
       if (!previous) return system;
       if (previous.hash === digest(system)) return undefined;
       if (!keepText || (previous.restored && !diffRestored)) return system;
-      if (systemLinesReordered(previous.text, system, scoped)) return system;
-      const update = withSystemChanges("", previous.text, system, undefined, scoped);
+      const update = anchored
+        ? anchoredSystemChanges(previous.text, system)
+        : systemLinesReordered(previous.text, system) ? null : withSystemChanges("", previous.text, system);
       return update && update.length < system.length ? update : system;
     },
     /** A turn is running: a crash before settle may follow a compaction. */
