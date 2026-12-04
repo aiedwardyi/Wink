@@ -373,6 +373,18 @@ describe("Usage auto refresh", () => {
       expect(mockState.instances.find((each) => each.instanceId === second)!.rateLimits!.windows[0]!.usedPercent).toBe(90);
     });
 
+    it.each([
+      ["a quiet read failure", { report: reading(minutesAgo(0), 8), status: "no_observation" }],
+      ["a kept saved reading", { report: reading(minutesAgo(0), 8), status: "retained" }],
+    ])("shows the failure line when %s is one account's answer and the other fails", async (_name, quiet) => {
+      const second = board.engines[0]!.accounts[1]!.id;
+      mockState.instances.push(engine(second, "claudeAgent", "Claude 2", { accountState: "ready", rateLimits: freshReading() }));
+      await open(quick());
+      await act(async () => { button()!.click(); });
+      await act(async () => { settle("/api/usage/refresh/claude?fresh=1", quiet); settle(`/api/usage/refresh/${second}?fresh=1`, { error: "This account is stopped" }); });
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toBe("Could not refresh usage. Try again.");
+    });
+
     it("shows the failure line and keeps the old reading", async () => {
       await open(quick());
       await act(async () => { button()!.click(); });
