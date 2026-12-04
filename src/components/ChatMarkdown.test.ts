@@ -106,6 +106,15 @@ describe("embedded pictures", () => {
     expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent("C:\\Users\\me\\.orbit\\_a\\-b\\pic.png")}`);
   });
 
+  it.each([
+    ["![x](C:/bot/Export\\(final\\)/chart.png)", "C:/bot/Export(final)/chart.png"],
+    ["![x](C:/bot/Export(final)/chart.png)", "C:/bot/Export(final)/chart.png"],
+    ["![x](C:/bot/R&amp;D/chart.png)", "C:/bot/R&D/chart.png"],
+    ["![x](C:/bot/R&D/chart.png)", "C:/bot/R&D/chart.png"],
+  ])("reads %s's forward-slash path as Markdown", (text, path) => {
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
+  });
+
   it("draws the alt text of a local picture while the reply streams and the picture once it settles", () => {
     const text = "![x](C:\\Users\\me\\pic.png) and more";
     const live = img({ text, streaming: true });
