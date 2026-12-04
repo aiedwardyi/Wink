@@ -66,6 +66,8 @@ export interface MediaRef {
   ref: string;
   /** bytes, from an attached file's tag */
   size?: number;
+  /** a room file's sniffed type, which knows a clip its name doesn't */
+  type?: string;
 }
 
 /** The key the Media tab dedupes on: the picture's or file's URL, or an attached file's path. */
@@ -100,11 +102,11 @@ function markdownImages(text: string): Array<[url: string, alt: string]> {
 export function messageRefs(message: MediaMessage, roomId?: string): MediaRef[] {
   if (!isShownMessage(message)) return [];
   const refs = ownRefs(message);
-  const files = roomId ? message.roomFiles?.filter((file) => !file.deleted) : undefined;
-  if (!files?.length) return refs;
-  const base = hostRoomBase(roomId!);
+  const files = message.roomFiles?.filter((file) => !file.deleted);
+  if (!roomId || !files?.length) return refs;
+  const base = hostRoomBase(roomId);
   const pictures = files.filter(isRoomPicture).map((file): MediaRef => ({ kind: "u", name: file.name, ref: roomFileUrl(base, file, true) }));
-  const others = files.filter((file) => !isRoomPicture(file)).map((file): MediaRef => ({ kind: "r", name: file.name, ref: roomFileUrl(base, file, false), size: file.bytes }));
+  const others = files.filter((file) => !isRoomPicture(file)).map((file): MediaRef => ({ kind: "r", name: file.name, ref: roomFileUrl(base, file, false), size: file.bytes, type: file.type }));
   return [...pictures, ...refs, ...others];
 }
 

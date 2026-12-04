@@ -11,7 +11,8 @@ import { mediaKey, messageRefs } from "./chat-media";
 import { decodeMedia, loadMedia, mediaMonths, withLive, type MediaWire } from "./media-index";
 import { mediaList } from "./media-viewer";
 import { linkedFileSrc } from "./show-pane";
-import { chatMedia, type MediaFile } from "./show-media";
+import { tapOpen } from "./open-file";
+import { chatMedia, roomMedia, type MediaFile } from "./show-media";
 import { removeTestData } from "../../server/testing/test-home.ts";
 
 const mock = vi.hoisted(() => ({ request: vi.fn() }));
@@ -32,12 +33,24 @@ describe("media index", () => {
     const clip = "/api/rooms/room-1/files/v1";
     expect(chatMedia("t1", [message], "room-1")).toEqual([
       { key: picture, name: "image.png", at, src: picture, image: true },
-      { key: clip, name: "clip.mp4", at, src: clip, size: 4096, video: true, tap: { threadId: "t1", path: "clip.mp4", src: clip } },
+      { key: clip, name: "clip.mp4", at, src: clip, size: 4096, video: true, tap: { threadId: "t1", path: "clip.mp4", src: clip, type: "video/mp4" } },
     ]);
-    const wire: MediaWire = { v: "1", ids: ["m1", "m1"], at: [AT, AT], kind: "ur", name: ["image.png", "clip.mp4"], ref: [picture, clip], size: [null, 4096] };
+    const wire: MediaWire = { v: "1", ids: ["m1", "m1"], at: [AT, AT], kind: "ur", name: ["image.png", "clip.mp4"], ref: [picture, clip], size: [null, 4096], type: ["video/mp4"] };
     expect(decodeMedia("t1", wire)).toEqual(chatMedia("t1", [message], "room-1"));
     // a chat that is no hosted group's has no room to read from
     expect(chatMedia("t1", [message])).toEqual([]);
+  });
+
+  it("opens a hosted group's room clip by the type its room sniffed, as the room's own list does", () => {
+    const at = AT * 1000;
+    const recording = { id: "v2", name: "recording.bin", type: "video/mp4", bytes: 4096 };
+    const message = { id: "m1", at, role: "user", kind: "text", text: "", roomFiles: [recording] } as Message;
+    const [own] = roomMedia("t1", "room-1", [{ ...recording, at }]);
+    const live = chatMedia("t1", [message], "room-1");
+    expect(live).toEqual([{ ...own, key: own!.src }]);
+    expect(tapOpen(live[0]!.tap!)).toBe("video");
+    const wire = { v: "1", ids: ["m1"], at: [AT], kind: "r", name: ["recording.bin"], ref: [own!.src!], size: [4096], type: ["video/mp4"] } as MediaWire;
+    expect(decodeMedia("t1", wire)).toEqual(live);
   });
 
   it("draws each entry the way the Media tab drew it from messages", () => {

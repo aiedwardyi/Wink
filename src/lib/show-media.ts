@@ -38,7 +38,7 @@ export function mediaFile(threadId: string, ref: MediaRef, at: number): MediaFil
   const { kind, name, size } = ref;
   if (kind === "a" || kind === "u") return { key, name, at, src: key, image: true };
   // a room file opens as the room's own Media list opens it
-  if (kind === "r") return { key, name, at, src: key, size, video: VIDEO.test(name) || undefined, tap: { threadId, path: name, src: key } };
+  if (kind === "r") return { key, name, at, ...roomFile(threadId, key, { name, type: ref.type ?? "", bytes: size }) };
   const video = VIDEO.test(ref.ref) || undefined;
   // An attached file streams from its PC like a linked one, so a phone opens it too.
   const src = kind === "f" ? linkedFileSrc(threadId, ref.ref) : key;
@@ -68,12 +68,15 @@ export function chatMedia(threadId: string, messages: readonly Message[], roomId
   return files;
 }
 
+/** A room file that is no picture: a clip by the type the room sniffed, opened from the room. */
+function roomFile(threadId: string, src: string, file: { name: string; type: string; bytes?: number }): Pick<MediaFile, "src" | "size" | "video" | "tap"> {
+  return { src, size: file.bytes, video: file.type.startsWith("video/") || undefined, tap: { threadId, path: file.name, src, type: file.type } };
+}
+
 export function roomMedia(threadId: string, roomId: string, files: ReadonlyArray<RoomFile & { at: number; sender?: string }>): MediaFile[] {
   const base = hostRoomBase(roomId);
   return files.map((file) => {
     if (isRoomPicture(file)) return { key: file.id, name: file.name, at: file.at, src: roomFileUrl(base, file, true), image: true };
-    const src = roomFileUrl(base, file, false);
-    return { key: file.id, name: file.name, at: file.at, src, size: file.bytes, sender: file.sender, video: file.type.startsWith("video/") || undefined,
-      tap: { threadId, path: file.name, src, type: file.type } };
+    return { key: file.id, name: file.name, at: file.at, sender: file.sender, ...roomFile(threadId, roomFileUrl(base, file, false), file) };
   });
 }

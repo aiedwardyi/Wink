@@ -18,6 +18,8 @@ export interface MediaIndex {
   ref: string[];
   /** Bytes, when the attach tag or the disk says. */
   size: Array<number | null>;
+  /** One sniffed type per `r` entry, in order: a room file's name may not say it is a clip. */
+  type: string[];
 }
 
 type MediaList = Omit<MediaIndex, "v">;
@@ -31,7 +33,7 @@ const SLICE = 4096;
 
 /** `roomId`: the room a hosted group keeps its files in, which its messages name. */
 export async function buildMediaIndex(threadId: string, path: readonly Message[], roomId?: string): Promise<MediaList> {
-  const index: MediaList = { ids: [], at: [], kind: "", name: [], ref: [], size: [] };
+  const index: MediaList = { ids: [], at: [], kind: "", name: [], ref: [], size: [], type: [] };
   const seen = new Set<string>();
   for (let i = path.length - 1; i >= 0; i--) {
     if (i % SLICE === 0 && i) await new Promise((resolve) => setImmediate(resolve));
@@ -48,13 +50,14 @@ export async function buildMediaIndex(threadId: string, path: readonly Message[]
       index.name.push(ref.name);
       index.ref.push(ref.ref);
       index.size.push(ref.size ?? null);
+      if (ref.kind === "r") index.type.push(ref.type ?? "");
     }
   }
   return index;
 }
 
 function same(a: MediaList, b: MediaList): boolean {
-  return a.ids.length === b.ids.length && a.kind === b.kind && (["ids", "at", "name", "ref", "size"] as const).every((column) => a[column].every((value, n) => value === b[column][n]));
+  return a.ids.length === b.ids.length && a.kind === b.kind && (["ids", "at", "name", "ref", "size", "type"] as const).every((column) => a[column].every((value, n) => value === b[column][n]));
 }
 
 async function linkedSizes(list: MediaList): Promise<MediaList> {

@@ -144,6 +144,21 @@ describe("media index", () => {
     });
   });
 
+  it("sends each room file's sniffed type, so a clip with any name opens as a clip", async () => {
+    const store = new Store(selection);
+    const bot = store.createBot({}, { seedMessages: false });
+    const group = store.createGroup("TK", [bot.id], false, undefined, undefined, { roomId: "room-1" });
+    store.appendMessage(group.threadId, { role: "user", kind: "text", text: "", roomFiles: [
+      { id: "p1", name: "image.png", type: "image/png", bytes: 10, sha256: "x" },
+      { id: "v1", name: "recording.bin", type: "video/mp4", bytes: 4096, sha256: "x" },
+      { id: "d1", name: "plan.pdf", type: "application/pdf", bytes: 2048, sha256: "x" },
+    ] });
+
+    const index = await createMediaIndex(store)(group.threadId);
+
+    expect(index).toMatchObject({ kind: "urr", name: ["image.png", "recording.bin", "plan.pdf"], type: ["video/mp4", "application/pdf"] });
+  });
+
   it("never lets a slower, older build replace a newer one", async () => {
     const store = new Store(selection);
     const { threadId } = store.createBot({}, { seedMessages: false });
