@@ -4,8 +4,8 @@ import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { shortcutLabel } from "@/lib/shortcuts";
-import { showWorkers, togglePane, usePaneOpen, useWorkersThread } from "@/lib/show-pane";
-import { closePane, useVerifyWatch } from "@/lib/verify-watch";
+import { togglePane, usePaneOpen } from "@/lib/show-pane";
+import { closePane, togglePaneTool, useVerifyWatch } from "@/lib/verify-watch";
 import { openWorkerCount } from "@/lib/worker-status";
 import { COUNT_BADGE } from "./SidebarConversations";
 import { listedFor, useShareWorkers, WORKER_STATUS, workerCounts, type WorkerSource } from "./WorkerRows";
@@ -15,7 +15,6 @@ export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefine
 
 export function ShowPaneButton({ threadId, map, workers, className, inPane = false }: { threadId: string; map?: "idle" | "live"; workers?: WorkerSource; className?: string; inPane?: boolean }) {
   const { t } = useI18n();
-  const crew = useWorkersThread();
   const paneOpen = usePaneOpen(threadId);
   const watch = useVerifyWatch();
   const ref = useRef<HTMLButtonElement>(null);
@@ -29,23 +28,29 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
   const first = listed[0];
   const badge = first && counts.working > 0;
   const checking = watch?.threadId === threadId;
-  const onWorkers = crew === threadId;
   const open = checking || paneOpen;
   useLayoutEffect(() => {
     if (!open && restoreFocus.current) { restoreFocus.current = false; ref.current?.focus(); }
   }, [open]);
   useEffect(() => {
+    if (inPane) return;
+    // A tab key that shuts the pane from inside it hands the keyboard back here.
+    const onKeyClose = () => {
+      if (document.activeElement?.closest("[data-side-panel]")) restoreFocus.current = true;
+    };
+    window.addEventListener("orbit:pane-key-close", onKeyClose);
+    return () => window.removeEventListener("orbit:pane-key-close", onKeyClose);
+  }, [inPane]);
+  useEffect(() => {
     if (!workerTab || inPane) return;
     const onToggle = () => {
       // Chat stays mounted under the terminal, so only the button that is not inert answers Alt+W.
       if (ref.current?.closest("[inert]")) return;
-      if (!onWorkers) return showWorkers(threadId);
-      if (document.activeElement?.closest("[data-side-panel]")) restoreFocus.current = true;
-      closePane();
+      togglePaneTool("workers", threadId, undefined);
     };
     window.addEventListener("orbit:toggle-worker-menu", onToggle);
     return () => window.removeEventListener("orbit:toggle-worker-menu", onToggle);
-  }, [workerTab, inPane, onWorkers, threadId]);
+  }, [workerTab, inPane, threadId]);
   return (
     <button
       ref={ref}

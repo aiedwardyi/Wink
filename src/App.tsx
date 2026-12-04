@@ -40,7 +40,7 @@ import { LazyView, OverlayCover } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { I18nProvider, useI18n } from "@/lib/i18n";
-import { canWatch, closePane, followChat, openPaneTool, parkPane, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
+import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
@@ -460,7 +460,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           // A terminal or a text field keeps its own Alt keys; xterm types through a textarea.
           if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
           e.preventDefault();
-          openPaneTool(tool, watchChat.threadId, paneCard);
+          togglePaneTool(tool, watchChat.threadId, paneCard);
           return;
         }
       }

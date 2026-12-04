@@ -127,6 +127,73 @@ describe("side pane", () => {
     expect(openTab()).toBe(tool);
   });
 
+  const altKey = (key: string) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: `Key${key}`, altKey: true, bubbles: true, cancelable: true })); });
+  const shut = () => until(() => !watchPanel());
+  const toggles = async (key: string, tool: "workers" | "media" | "check" | "map" | "timeline") => {
+    await until(() => document.querySelector("button[data-show-pane-button]"));
+    await altKey(key);
+    expect(await onTab(tool)).toBeTruthy();
+    await altKey(key);
+    expect(await shut()).toBe(true);
+    const thread = JSON.parse(localStorage.getItem(SNAPSHOT_CACHE_KEY)!).selectedId === "g1" ? "gt1" : "t1";
+    await act(async () => { pane.closeTab(thread, tool, null); pane.closeShow(); });
+    await act(async () => tool === "media" ? pane.showWorkers(thread) : pane.showMedia(thread));
+    expect(await onTab(tool === "media" ? "workers" : "media")).toBeTruthy();
+    expect(pane.paneTabs(thread)).not.toContain(tool);
+    await altKey(key);
+    expect(await onTab(tool)).toBeTruthy();
+    expect(openTab()).toBe(tool);
+    expect(pane.paneTabs(thread)).toContain(tool);
+    await altKey(key);
+    expect(await shut()).toBe(true);
+  };
+
+  it.each([["W", "workers"], ["P", "media"], ["C", "check"], ["G", "map"], ["L", "timeline"]] as const)("Alt+%s opens %s, switches to it and shuts the pane from it", async (key, tool) => {
+    await act(async () => root.render(createElement(App)));
+    await toggles(key, tool);
+  });
+
+  it.each([["W", "workers"], ["P", "media"], ["C", "check"]] as const)("Alt+%s toggles %s in a group", async (key, tool) => {
+    const launch = { id: "l1", at: 1, role: "bot", kind: "launch", text: "Launched WORK\nLabel: WORK | Opus 5.5 | high\nWorking folder: C:\\repo\nSession: aaaaaaaa-1" };
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, groups: [{ ...chats.groups[0], messages: [launch, ...chats.bots[0].messages] }], selectedId: "g1" }));
+    await act(async () => root.render(createElement(App)));
+    await toggles(key, tool);
+  });
+
+  it("a grayed Check's Alt+C does nothing, with the pane shut or on another tab", async () => {
+    await act(async () => root.render(createElement(App)));
+    await pick("b2");
+    await altKey("C");
+    expect(watchPanel()).toBeNull();
+    await altKey("P");
+    expect(await onTab("media")).toBeTruthy();
+    await altKey("C");
+    expect(openTab()).toBe("media");
+    expect(pane.paneTabs("t2")).toEqual(["media"]);
+  });
+
+  it("Alt+C reopens a checker that shut itself instead of closing an unseen pane", async () => {
+    await act(async () => root.render(createElement(App)));
+    await until(() => document.querySelector("button[data-show-pane-button]"));
+    await altKey("C");
+    expect(await onTab("check")).toBeTruthy();
+    await act(async () => watch.closeVerifyWatch());
+    expect(await shut()).toBe(true);
+    await altKey("C");
+    expect(await onTab("check")).toBeTruthy();
+  });
+
+  it.each([["W", "workers"], ["P", "media"]] as const)("Alt+%s closing from inside the pane hands focus to the pane button", async (key, tool) => {
+    await act(async () => root.render(createElement(App)));
+    await until(() => document.querySelector("button[data-show-pane-button]"));
+    await altKey(key);
+    expect(await onTab(tool)).toBeTruthy();
+    await act(async () => watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-add]")!.focus());
+    await altKey(key);
+    expect(await shut()).toBe(true);
+    expect(document.activeElement).toBe(document.querySelector("button[data-show-pane-button]"));
+  });
+
   it("going back to a chat shows the tab left open there, not a file opened before it", async () => {
     await act(async () => root.render(createElement(App)));
     await act(async () => pane.showItem({ threadId: "t1", path: "C:\\work\\plan.pdf", kind: "pdf" }));
