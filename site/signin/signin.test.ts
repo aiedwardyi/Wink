@@ -442,6 +442,64 @@ describe("phone sign-in page", () => {
     expect(document.querySelectorAll("main a:not([hidden])")).toHaveLength(1);
   });
 
+  describe("on a Korean phone", () => {
+    const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36";
+    const korean = (language = "ko-KR") => {
+      vi.spyOn(navigator, "language", "get").mockReturnValue(language);
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ANDROID);
+    };
+    const title = () => document.querySelector("h1")?.textContent;
+
+    it("words sign-in, the PC list and the opening PC in Korean, as the pairing page does", async () => {
+      korean();
+      open("/?pick=1", [{ label: LABEL_A, name: "Ada" }, { label: LABEL_B, name: "Zed" }]);
+      expect(document.documentElement.lang).toBe("ko");
+      expect(document.getElementById("subtitle")?.textContent).toBe("이 휴대폰에서 PC의 Wink에 연결하세요.");
+      prompts[0]!(hiddenMoment());
+      expect(title()).toBe("로그인");
+      inits[0]!.callback({ credential: DIR_TOKEN });
+      await vi.waitFor(() => expect(document.querySelectorAll("#list button")).toHaveLength(2));
+      expect(title()).toBe("PC 선택");
+      const ada = document.querySelector<HTMLButtonElement>("#list button")!;
+      ada.click();
+      expect(ada.textContent).toBe("Ada 여는 중…");
+      expect(document.getElementById("usecode")?.textContent).toBe("PC의 Wink에 표시된 코드 사용");
+      expect(document.getElementById("pick")?.textContent).toBe("다른 PC 선택");
+    });
+
+    it("says an offline PC in Korean", async () => {
+      korean("ko");
+      open("/?pick=1", [{ label: LABEL_A, name: "Ada" }, { label: LABEL_B, name: "Zed" }], undefined, "down");
+      inits[0]!.callback({ credential: DIR_TOKEN });
+      await vi.waitFor(() => expect(document.querySelectorAll("#list button")).toHaveLength(2));
+      document.querySelector<HTMLButtonElement>("#list button")!.click();
+      await vi.waitFor(() => expect(document.getElementById("status")?.textContent).toBe("Ada은(는) 오프라인입니다."));
+    });
+
+    it("titles a return leg with no PC name in Korean", async () => {
+      korean();
+      open(`/signin?pc=${LABEL_A}&m=${M}`, []);
+      // Let the return leg reach Google here, not in the next test.
+      await vi.waitFor(() => expect(inits).toHaveLength(1));
+      expect(title()).toBe("Wink 여는 중…");
+    });
+
+    it("keeps an English phone in English, and Wink's saved choice wins", async () => {
+      korean("en-US");
+      open("/?pick=1", [{ label: LABEL_A, name: "Ada" }]);
+      expect(document.documentElement.lang).toBe("en");
+      expect(document.getElementById("subtitle")?.textContent).toBe("Reach Wink on your PC from this phone.");
+      prompts[0]!(hiddenMoment());
+      expect(title()).toBe("Sign in");
+      dispatchEvent(new Event("pagehide"));
+      korean();
+      localStorage.setItem("omb-locale", "en");
+      open("/?pick=1", [{ label: LABEL_A, name: "Ada" }]);
+      expect(document.documentElement.lang).toBe("en");
+      expect(document.getElementById("subtitle")?.textContent).toBe("Reach Wink on your PC from this phone.");
+    });
+  });
+
   it.each(["/signin", "/?pick=1"])("offers no link back to itself while signed out (%s)", (url) => {
     open(url, [{ label: LABEL_A, name: "Ada" }]);
     if (url.includes("pick")) prompts[0]!(hiddenMoment());
