@@ -141,6 +141,8 @@ export interface SecretRequestCardData {
   provided?: boolean;
   dismissed?: boolean;
   resumed?: boolean;
+  /** Asked again below: the newer box is the open one. */
+  retired?: boolean;
   error?: string;
 }
 

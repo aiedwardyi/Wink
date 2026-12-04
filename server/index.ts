@@ -21,7 +21,7 @@ import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
 import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
-import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
+import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
 
 import { approvalKey, autoVerdict, AWAY_DESKTOP_DENY_NOTE, BACKGROUND_DENY_NOTE, UNATTENDED_DENY_NOTE, UNCHECKED_DESKTOP_DENY_NOTE } from "./auto-approve.ts";
@@ -8331,8 +8331,8 @@ function resumeSecretCard(botId: string, threadId: string, messageId: string, ou
   }
   const group = Boolean(store.groupByThread(threadId));
   const siblings = outcome === "provided"
-    ? store.messagesFor(threadId).filter((row) => row.id !== messageId && row.kind === "secret" && row.secret && !row.secret.provided &&
-      !row.secret.dismissed && credentialCardTarget(row.secret) === target && (!group || row.from?.botId === botId)).map((row) => row.id)
+    ? store.messagesFor(threadId).filter((row) => row.id !== messageId && row.kind === "secret" && row.secret && isOpenSecret(row.secret) &&
+      credentialCardTarget(row.secret) === target && (!group || row.from?.botId === botId)).map((row) => row.id)
     : [];
   const entry = settleSecretCards(botId, threadId, [messageId, ...siblings], outcome);
   if (entry) dispatchSecretResume(entry);
@@ -8349,7 +8349,7 @@ async function resumeSavedCredentialCards(saved: CredentialConfig) {
   for (const { threadId, messageId } of await coldOpenCredentialCards()) {
     const message = store.row(threadId, messageId);
     const secret = message?.secret;
-    if (!secret || secret.provided || secret.dismissed) continue;
+    if (!secret || !isOpenSecret(secret)) continue;
     const target = credentialCardTarget(secret);
     if (!credentialIsConfigured(saved, target) || !credentialIsConfigured(cfg, target)) continue;
     const botId = store.groupByThread(threadId) ? message.from?.botId : store.botByThread(threadId)?.id;
@@ -9980,7 +9980,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const googleSyncReply = await googleSyncRoute(method, path, { relay, bearerOk: credentials.bearerOk, phoneSession: credentials.phoneSession, remoteCookie: apiRequestAuthorized(false, req.headers.cookie, credentials.remoteKey, path) }, googleSync, () => readBody(req));
     if (googleSyncReply) return json(res, googleSyncReply.status, googleSyncReply.body);
     if (method === "POST" && path === "/api/credentials") {
-      const reply = await credentialSaveResponse(terminalBridgeAccess, await readBody(req));
+      const reply = await credentialSaveResponse(terminalBridgeAccess, await readBody(req), fetch, (card) => secretMessage(card.botId, card.threadId, card.messageId)?.secret);
       return json(res, reply.status, reply.status === 200 ? { ...reply.body, config: configStatus() } : reply.body);
     }
     if ((method === "PUT" || method === "PATCH") && path === "/api/config") {

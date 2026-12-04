@@ -59,6 +59,15 @@ describe("SecretRequestCard", () => {
     expect(render({ target: "boxToken", label: "Box", helpUrl: "https://docs.ascii.dev/box/api-keys" })).toContain("How to get one");
   });
 
+  it("grays a box that was asked again below and drops its controls", () => {
+    const html = render({ retired: true });
+    expect(html).toContain("opacity-70");
+    expect(html).toContain("Asked again below");
+    expect(html).not.toContain("<input");
+    expect(html).not.toContain("Get API key");
+    expect(html).not.toContain('aria-label="Not now"');
+  });
+
   it("keeps built-in cards unchanged", () => {
     const html = render({});
     expect(html).not.toContain("will only be sent to");
@@ -151,6 +160,7 @@ it("saves through the owner's server even when the viewing PC has a credential p
   expect(viewerSave).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(fetchMock.mock.calls[0][0]).toBe("/api/credentials");
+  expect(JSON.parse((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string).card).toEqual({ botId: "owner-bot", threadId: "owner-thread", messageId: "card" });
   expect(input.value).toBe("test-only-key");
   expect(host.textContent).not.toContain("Saved");
   await act(async () => confirm(new Response(JSON.stringify({ saved: true, config: { customKeys: [{ host: "api.acme.dev", name: "Acme" }] } }))));
