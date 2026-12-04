@@ -446,7 +446,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         asks: Map<string, (behavior: string, source?: "user" | "timeout" | "system") => string | null>;
       }
       const active = new Map<string, Turn>();
-      const systemHeld = systemLedger(false, instanceId);
+      const systemHeld = systemLedger(true, instanceId);
       const billingStops = new Set<() => void>();
       const billing = billingThrottle();
       const pool = support.warmPool ?? sharedWarmPool;
@@ -1389,16 +1389,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               ? { ...cliTurn, text: turn.resumeFallback.text }
               : cliTurn;
             // A new session always gets the system text; a resumed one only
-            // when it might not hold this exact text. Engines that never report
+            // what changed since the text it holds. Engines that never report
             // their own compaction keep it on every turn.
             const resumed = entry.session.kind === "loaded" || loaded;
-            const system = fallbackTurn.system
-              && (!resumed || !support.compacted || !systemHeld.holds(activeSessionId, fallbackTurn.system))
-              ? fallbackTurn.system
-              : undefined;
+            const system = resumed && support.compacted
+              ? systemHeld.prompt(activeSessionId, fallbackTurn.system)
+              : fallbackTurn.system;
             if (system) {
               systemHeld.forget(activeSessionId);
-              systemSent = system;
+              systemSent = fallbackTurn.system ?? null;
             } else systemHeld.begin(activeSessionId);
             const promptTurn = { ...fallbackTurn, system };
             const text = support.buildPromptText

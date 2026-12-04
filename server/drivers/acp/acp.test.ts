@@ -17,6 +17,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 
 import { ensureDirs, PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../../config.ts";
 import type { PrepareTurn, ProviderDriver, ProviderInstance, SendTurnInput } from "../../contracts.ts";
+import { applyPicks, currentPicks, picksBlock, type PickChange } from "../../picks.ts";
 import { createQuietEnd } from "../../quiet-end.ts";
 import type { Message } from "../../store.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
@@ -2643,6 +2644,25 @@ describe("ACP system text once per session (fake CLI)", () => {
       resumeFallback: { text: "durable summary\n\nthree" },
     });
     expect(text).toBe(`${persona}\n\ndurable summary\n\nthree`);
+  });
+
+  it("sends a live session only the picks added to its system, and every pick stays in the session", async () => {
+    const grok = await start();
+    const pick = (i: number): PickChange => ({ kind: "pick", at: Date.UTC(2026, 10, 1, 9, i), key: `topic ${String(i).padStart(4, "0")} layout`, picked: `option ${i}: keep the chosen layout for area ${i} intact`, said: `go with option ${i}` });
+    let timeline = applyPicks("", Array.from({ length: 160 }, (_, i) => pick(i)))!.text;
+    const block = picksBlock(timeline);
+    expect(block.length).toBeGreaterThan(12_000);
+    const sent = [await prompted(grok, { threadId: "t-picks", text: "one", system: `${persona}\n\n${block}` })];
+    for (let i = 160; i < 163; i++) {
+      timeline = applyPicks(timeline, [pick(i)])!.text;
+      const text = await prompted(grok, { threadId: "t-picks", text: `turn ${i}`, system: `${persona}\n\n${picksBlock(timeline)}`, resumeCursor: "fake-acp-session" });
+      expect(text.length).toBeLessThan(1_000);
+      expect(text).toContain(`topic ${String(i).padStart(4, "0")} layout`);
+      expect(text.endsWith(`turn ${i}`)).toBe(true);
+      sent.push(text);
+    }
+    for (const entry of currentPicks(timeline)) expect(sent.join("\n")).toContain(`${entry.key} (${entry.id.slice(5, 10)}): ${entry.picked}`);
+    expect(await prompted(grok, { threadId: "t-picks", text: "which layout for topic 0003?", system: `${persona}\n\n${picksBlock(timeline)}`, resumeCursor: "fake-acp-session" })).toBe("which layout for topic 0003?");
   });
 
   it("re-sends on the turn after Grok compacted its context", async () => {
