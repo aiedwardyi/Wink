@@ -677,6 +677,13 @@ function LocalFileLink({
   return <DesktopFileLink filePath={filePath} base={base} threadId={threadId} card={Boolean(window.ogb && threadId && (showKind(filePath) || cardFile(filePath)))} inline={inline} pictured={pictured}>{children}</DesktopFileLink>;
 }
 
+/** A picture embedded by file path. Its file is only served once the reply is a saved message, so it waits for the stream to end. */
+function LocalPicture({ src, alt }: { src: string; alt?: string }) {
+  const streaming = useContext(StreamingContext);
+  if (streaming) return <>{alt}</>;
+  return <ReadableImage src={src} alt={alt ?? ""} loading="lazy" className="rounded-lg border border-hairline/30" />;
+}
+
 /** A picture a sentence links to, drawn under the reply with the card's pane mark and file menu. A click opens the viewer; one that can't load draws nothing. */
 function LinkedPicture({ threadId, path }: { threadId: string; path: string }) {
   const [failed, setFailed] = useState(false);
@@ -845,10 +852,10 @@ function ChatMarkdownComponent({
     img({ src, alt }: { src?: string; alt?: string }) {
       const local = src ? fileTarget(src, baseDir, localLinks, true) : "web";
       const linked = local !== "web" && local.path && threadId ? linkedFileSrc(threadId, local.path) : null;
-      if (local !== "web" && !linked) return <>{alt}</>;
+      if (local !== "web") return linked ? <LocalPicture src={linked} alt={alt} /> : <>{alt}</>;
       return (
         <ReadableImage
-          src={linked ?? src}
+          src={src}
           alt={alt ?? ""}
           loading="lazy"
           className="rounded-lg border border-hairline/30"

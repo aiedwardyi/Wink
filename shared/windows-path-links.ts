@@ -9,7 +9,7 @@ export const windowsPathLinks: Extension = {
     resourceDestination(token) {
       const target = this.sliceSerialize(token).replace(/^<(.*)>$/, "$1");
       const node = this.stack.at(-1);
-      if (node?.type === "link" && WINDOWS_PATH.test(target)) node.url = target;
+      if ((node?.type === "link" || node?.type === "image") && WINDOWS_PATH.test(target)) node.url = target;
     },
   },
 };

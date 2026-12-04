@@ -102,6 +102,22 @@ describe("embedded pictures", () => {
     expect(host.textContent).toBe("x");
   });
 
+  it.each(["![x](C:\\Users\\me\\.orbit\\_a\\-b\\pic.png)", "![x](<C:\\Users\\me\\.orbit\\_a\\-b\\pic.png>)"])("keeps every backslash of %s", (text) => {
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent("C:\\Users\\me\\.orbit\\_a\\-b\\pic.png")}`);
+  });
+
+  it("draws the alt text of a local picture while the reply streams and the picture once it settles", () => {
+    const text = "![x](C:\\Users\\me\\pic.png) and more";
+    const live = img({ text, streaming: true });
+    expect(live.querySelector("img")).toBeNull();
+    expect(live.textContent).toBe("x and more");
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent("C:\\Users\\me\\pic.png")}`);
+  });
+
+  it("draws a web picture while the reply streams", () => {
+    expect(img({ text: "![x](https://example.com/a.png)", streaming: true }).querySelector("img")?.getAttribute("src")).toBe("https://example.com/a.png");
+  });
+
   it.each(["https://example.com/a.png", "//cdn.example.com/a.png", "/api/attachments/a.png"])("keeps %s as the picture's own address", (src) => {
     expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
   });
