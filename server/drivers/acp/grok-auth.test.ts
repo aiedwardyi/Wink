@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { clearGrokAuthHashCache, grokIsAuthenticated, grokSupport, grokAuthIdentity } from "./grok.ts";
 
@@ -100,6 +100,25 @@ describe("Grok subscription authentication", () => {
     expect(grokAuthIdentity(authPath)).toBe(first);
     clearGrokAuthHashCache(authPath);
     expect(grokAuthIdentity(authPath)).not.toBe(first);
+  });
+
+  it("rereads a settled entry once the clock moves back before its mtime", () => {
+    const home = scratchHome(true);
+    const authPath = join(home, ".grok", "auth.json");
+    const tick = new Date(Date.now() - 3_000);
+    clearGrokAuthHashCache();
+    writeFileSync(authPath, '{"token":"one"}');
+    utimesSync(authPath, tick, tick);
+    const first = grokAuthIdentity(authPath);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(statSync(authPath).mtimeMs - 100);
+      writeFileSync(authPath, '{"token":"two"}');
+      utimesSync(authPath, tick, tick);
+      expect(grokAuthIdentity(authPath)).not.toBe(first);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("invalidates the hash when equal-size auth content gets a new file identity", () => {

@@ -527,7 +527,9 @@ export function grokAuthIdentity(path: string): string {
     && cached.mtimeMs === before.mtimeMs
     && cached.size === before.size
   ) {
-    return cached.hash;
+    // A clock moved back can make a settled mtime fresh again; drop the entry so it is never reused.
+    if (Date.now() - cached.mtimeMs >= AUTH_MTIME_SETTLE_MS) return cached.hash;
+    authHashByPath.delete(path);
   }
   // Read once into a buffer, then re-stat. Only cache when metadata still
   // matches the bytes we hashed — closes the stat→read TOCTOU where an
