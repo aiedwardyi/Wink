@@ -119,7 +119,7 @@ describe("side pane", () => {
     expect(openTab()).toBe("map");
   });
 
-  it.each([["W", "workers"], ["P", "media"], ["C", "check"], ["G", "map"], ["L", "timeline"]] as const)("Alt+%s opens %s as the open tab", async (key, tool) => {
+  it.each([["W", "workers"], ["P", "media"], ["K", "check"], ["C", "map"], ["L", "timeline"]] as const)("Alt+%s opens %s as the open tab", async (key, tool) => {
     await act(async () => root.render(createElement(App)));
     await until(() => document.querySelector("button[data-show-pane-button]"));
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: `Key${key}`, altKey: true, bubbles: true, cancelable: true })); });
@@ -148,38 +148,38 @@ describe("side pane", () => {
     expect(await shut()).toBe(true);
   };
 
-  it.each([["W", "workers"], ["P", "media"], ["C", "check"], ["G", "map"], ["L", "timeline"]] as const)("Alt+%s opens %s, switches to it and shuts the pane from it", async (key, tool) => {
+  it.each([["W", "workers"], ["P", "media"], ["K", "check"], ["C", "map"], ["L", "timeline"]] as const)("Alt+%s opens %s, switches to it and shuts the pane from it", async (key, tool) => {
     await act(async () => root.render(createElement(App)));
     await toggles(key, tool);
   });
 
-  it.each([["W", "workers"], ["P", "media"], ["C", "check"]] as const)("Alt+%s toggles %s in a group", async (key, tool) => {
+  it.each([["W", "workers"], ["P", "media"], ["K", "check"]] as const)("Alt+%s toggles %s in a group", async (key, tool) => {
     const launch = { id: "l1", at: 1, role: "bot", kind: "launch", text: "Launched WORK\nLabel: WORK | Opus 5.5 | high\nWorking folder: C:\\repo\nSession: aaaaaaaa-1" };
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, groups: [{ ...chats.groups[0], messages: [launch, ...chats.bots[0].messages] }], selectedId: "g1" }));
     await act(async () => root.render(createElement(App)));
     await toggles(key, tool);
   });
 
-  it("a grayed Check's Alt+C does nothing, with the pane shut or on another tab", async () => {
+  it("a grayed Check's Alt+K does nothing, with the pane shut or on another tab", async () => {
     await act(async () => root.render(createElement(App)));
     await pick("b2");
-    await altKey("C");
+    await altKey("K");
     expect(watchPanel()).toBeNull();
     await altKey("P");
     expect(await onTab("media")).toBeTruthy();
-    await altKey("C");
+    await altKey("K");
     expect(openTab()).toBe("media");
     expect(pane.paneTabs("t2")).toEqual(["media"]);
   });
 
-  it("Alt+C reopens a checker that shut itself instead of closing an unseen pane", async () => {
+  it("Alt+K reopens a checker that shut itself instead of closing an unseen pane", async () => {
     await act(async () => root.render(createElement(App)));
     await until(() => document.querySelector("button[data-show-pane-button]"));
-    await altKey("C");
+    await altKey("K");
     expect(await onTab("check")).toBeTruthy();
     await act(async () => watch.closeVerifyWatch());
     expect(await shut()).toBe(true);
-    await altKey("C");
+    await altKey("K");
     expect(await onTab("check")).toBeTruthy();
   });
 
@@ -209,7 +209,7 @@ describe("side pane", () => {
   it("a pane with only Check open comes back to its chat on Check", async () => {
     await act(async () => root.render(createElement(App)));
     await until(() => document.querySelector("button[data-show-pane-button]"));
-    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyC", altKey: true, bubbles: true, cancelable: true })); });
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyK", altKey: true, bubbles: true, cancelable: true })); });
     expect(await onTab("check")).toBeTruthy();
     expect(pane.paneTabs("t1")).toEqual(["check"]);
     await pick("b2");
@@ -220,20 +220,41 @@ describe("side pane", () => {
     expect(watchPanel()?.querySelector("[data-pane-tools]")).toBeNull();
   });
 
-  it.each(["textarea[data-orbit-composer]", ".xterm-helper-textarea"])("leaves Alt+P, C, G and L to a focused %s", async (field) => {
+  const press = async (target: Element, key: string) => {
+    const event = new KeyboardEvent("keydown", { code: `Key${key}`, altKey: true, bubbles: true, cancelable: true });
+    await act(async () => { target.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+
+  it.each([["P", "media"], ["C", "map"], ["K", "check"], ["L", "timeline"]] as const)("Alt+%s opens and shuts %s from the chat box, as Alt+W does", async (key, tool) => {
+    await act(async () => root.render(createElement(App)));
+    const composer = (await until(() => document.querySelector<HTMLTextAreaElement>("textarea[data-orbit-composer]")))!;
+    await act(async () => composer.focus());
+    expect(await press(composer, key)).toBe(true);
+    expect(await onTab(tool)).toBeTruthy();
+    expect(document.activeElement).toBe(composer);
+    expect(await press(composer, key)).toBe(true);
+    expect(await shut()).toBe(true);
+  });
+
+  it.each([".xterm-helper-textarea", "input[data-other-field]"])("leaves Alt+P, C, K and L to a focused %s", async (field) => {
     await act(async () => root.render(createElement(App)));
     await until(() => document.querySelector("textarea[data-orbit-composer]"));
-    const terminal = Object.assign(document.body.appendChild(document.createElement("div")), { className: "xterm" }).appendChild(Object.assign(document.createElement("textarea"), { className: "xterm-helper-textarea" }));
-    const target = document.querySelector<HTMLTextAreaElement>(field)!;
+    const fields = document.body.appendChild(Object.assign(document.createElement("div"), { className: "xterm" }));
+    fields.innerHTML = '<textarea class="xterm-helper-textarea"></textarea><input data-other-field>';
+    const target = fields.querySelector<HTMLElement>(field)!;
     await act(async () => target.focus());
-    for (const key of ["P", "C", "G", "L"]) {
-      const press = new KeyboardEvent("keydown", { code: `Key${key}`, altKey: true, bubbles: true, cancelable: true });
-      await act(async () => { target.dispatchEvent(press); });
-      expect(press.defaultPrevented).toBe(false);
-    }
+    for (const key of ["P", "C", "K", "L"]) expect(await press(target, key)).toBe(false);
     expect(watchPanel()).toBeNull();
     expect(document.activeElement).toBe(target);
-    terminal.parentElement!.remove();
+    fields.remove();
+  });
+
+  it("opens nothing on Alt+G or Alt+V", async () => {
+    await act(async () => root.render(createElement(App)));
+    await until(() => document.querySelector("button[data-show-pane-button]"));
+    for (const key of ["G", "V"]) expect(await press(document.body, key)).toBe(false);
+    expect(watchPanel()).toBeNull();
   });
 
   it("gives every tab one width, so switching to Check never resizes the pane", async () => {
@@ -342,6 +363,7 @@ describe("terminal tab", () => {
     await click("[data-pane-add]");
     const row = document.querySelector<HTMLButtonElement>('[data-pane-tools-menu] [data-pane-tool="terminal"]');
     expect(row?.textContent).toBe("TerminalCtrl+`");
+    expect(["check", "map"].map((tool) => document.querySelector(`[data-pane-tools-menu] [data-pane-tool="${tool}"]`)?.textContent)).toEqual(["CheckAlt+K", "CodeAlt+C"]);
     await act(async () => row!.click());
     expect(await onTab("terminal")).toBeTruthy();
     expect(tabs()).toEqual(["map", "terminal"]);
