@@ -190,10 +190,10 @@ export function savedKeysPrompt(config: CredentialConfig): string {
   return saved.length ? ` Saved keys: ${saved.join(", ")}. Use them without asking, with call_api on their own host; Box is for Cloud VM. Request missing keys with request_credential, never in chat.` : "";
 }
 
-export function isReusableCredentialRequest(
+export function isOpenCredentialRequest(
   message: {
     kind?: unknown;
-    secret?: { target?: unknown; provided?: unknown; dismissed?: unknown };
+    secret?: { target?: unknown; provided?: unknown; dismissed?: unknown; retired?: unknown };
     from?: { botId?: unknown };
   },
   target: CredentialId,
@@ -205,6 +205,7 @@ export function isReusableCredentialRequest(
     message.secret?.target === target &&
     message.secret.provided !== true &&
     message.secret.dismissed !== true &&
+    message.secret.retired !== true &&
     (!roomThread || message.from?.botId === requestingBotId)
   );
 }

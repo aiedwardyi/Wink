@@ -8310,7 +8310,7 @@ function resumeSecretCard(botId: string, threadId: string, messageId: string, ou
   const group = Boolean(store.groupByThread(threadId));
   const siblings = outcome === "provided"
     ? store.messagesFor(threadId).filter((row) => row.id !== messageId && row.kind === "secret" && row.secret && !row.secret.provided &&
-      !row.secret.dismissed && credentialCardTarget(row.secret) === target && (!group || row.from?.botId === botId)).map((row) => row.id)
+      !row.secret.dismissed && !row.secret.retired && credentialCardTarget(row.secret) === target && (!group || row.from?.botId === botId)).map((row) => row.id)
     : [];
   const entry = settleSecretCards(botId, threadId, [messageId, ...siblings], outcome);
   if (entry) dispatchSecretResume(entry);
@@ -8327,7 +8327,7 @@ async function resumeSavedCredentialCards(saved: CredentialConfig) {
   for (const { threadId, messageId } of await coldOpenCredentialCards()) {
     const message = store.row(threadId, messageId);
     const secret = message?.secret;
-    if (!secret || secret.provided || secret.dismissed) continue;
+    if (!secret || secret.provided || secret.dismissed || secret.retired) continue;
     const target = credentialCardTarget(secret);
     if (!credentialIsConfigured(saved, target) || !credentialIsConfigured(cfg, target)) continue;
     const botId = store.groupByThread(threadId) ? message.from?.botId : store.botByThread(threadId)?.id;
