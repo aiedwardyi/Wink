@@ -9,6 +9,8 @@ export interface MediaSource {
   hasMore?: boolean;
   /** a hosted room lists its files from the room */
   roomId?: string;
+  /** a hosted group with bots: its chat lists its files, the room's among them */
+  hostedRoomId?: string;
 }
 
 export interface MediaFile {
@@ -35,6 +37,8 @@ export function mediaFile(threadId: string, ref: MediaRef, at: number): MediaFil
   const key = mediaKey(threadId, ref);
   const { kind, name, size } = ref;
   if (kind === "a" || kind === "u") return { key, name, at, src: key, image: true };
+  // a room file opens as the room's own Media list opens it
+  if (kind === "r") return { key, name, at, src: key, size, video: VIDEO.test(name) || undefined, tap: { threadId, path: name, src: key } };
   const video = VIDEO.test(ref.ref) || undefined;
   // An attached file streams from its PC like a linked one, so a phone opens it too.
   const src = kind === "f" ? linkedFileSrc(threadId, ref.ref) : key;
@@ -42,20 +46,20 @@ export function mediaFile(threadId: string, ref: MediaRef, at: number): MediaFil
   return showKind(ref.ref) === "image" ? { key, name, at, src, path: ref.ref, image: true, tap } : { key, name, at, src, path: ref.ref, size, video, tap };
 }
 
-const seen = new WeakMap<Message, MediaFile[]>();
+const seen = new WeakMap<Message, { roomId?: string; files: MediaFile[] }>();
 
-function messageMedia(threadId: string, message: Message): MediaFile[] {
-  let files = seen.get(message);
-  if (!files) seen.set(message, files = messageRefs(message).map((ref) => mediaFile(threadId, ref, message.at)));
-  return files;
+function messageMedia(threadId: string, message: Message, roomId?: string): MediaFile[] {
+  let held = seen.get(message);
+  if (!held || held.roomId !== roomId) seen.set(message, held = { roomId, files: messageRefs(message, roomId).map((ref) => mediaFile(threadId, ref, message.at)) });
+  return held.files;
 }
 
-/** Every image and file in a chat's messages, newest first, each once. */
-export function chatMedia(threadId: string, messages: readonly Message[]): MediaFile[] {
+/** Every image and file in a chat's messages, newest first, each once; `roomId` adds a hosted group's room files. */
+export function chatMedia(threadId: string, messages: readonly Message[], roomId?: string): MediaFile[] {
   const keys = new Set<string>();
   const files: MediaFile[] = [];
   for (let i = messages.length - 1; i >= 0; i--) {
-    for (const file of messageMedia(threadId, messages[i]!)) {
+    for (const file of messageMedia(threadId, messages[i]!, roomId)) {
       if (keys.has(file.key)) continue;
       keys.add(file.key);
       files.push(file);

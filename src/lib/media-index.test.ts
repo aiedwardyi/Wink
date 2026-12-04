@@ -11,7 +11,7 @@ import { mediaKey, messageRefs } from "./chat-media";
 import { decodeMedia, loadMedia, mediaMonths, withLive, type MediaWire } from "./media-index";
 import { mediaList } from "./media-viewer";
 import { linkedFileSrc } from "./show-pane";
-import type { MediaFile } from "./show-media";
+import { chatMedia, type MediaFile } from "./show-media";
 import { removeTestData } from "../../server/testing/test-home.ts";
 
 const mock = vi.hoisted(() => ({ request: vi.fn() }));
@@ -21,6 +21,25 @@ const AT = 1_790_000_000;
 const file = (key: string, at = 0): MediaFile => ({ key, name: key, at, src: key, image: true });
 
 describe("media index", () => {
+  it("draws a hosted group's room files the way its room's own Media list draws them", () => {
+    const at = AT * 1000;
+    const roomFiles = [
+      { id: "p1", name: "image.png", type: "image/png", bytes: 10 },
+      { id: "v1", name: "clip.mp4", type: "video/mp4", bytes: 4096 },
+    ];
+    const message = { id: "m1", at, role: "user", kind: "text", text: "", roomFiles } as Message;
+    const picture = "/api/rooms/room-1/files/p1/preview";
+    const clip = "/api/rooms/room-1/files/v1";
+    expect(chatMedia("t1", [message], "room-1")).toEqual([
+      { key: picture, name: "image.png", at, src: picture, image: true },
+      { key: clip, name: "clip.mp4", at, src: clip, size: 4096, video: true, tap: { threadId: "t1", path: "clip.mp4", src: clip } },
+    ]);
+    const wire: MediaWire = { v: "1", ids: ["m1", "m1"], at: [AT, AT], kind: "ur", name: ["image.png", "clip.mp4"], ref: [picture, clip], size: [null, 4096] };
+    expect(decodeMedia("t1", wire)).toEqual(chatMedia("t1", [message], "room-1"));
+    // a chat that is no hosted group's has no room to read from
+    expect(chatMedia("t1", [message])).toEqual([]);
+  });
+
   it("draws each entry the way the Media tab drew it from messages", () => {
     const wire: MediaWire = {
       v: "1",

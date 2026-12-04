@@ -122,6 +122,28 @@ describe("media index", () => {
     expect(await media(threadId, first.v)).toMatchObject({ name: ["b.pdf", "a.pdf"] });
   });
 
+  it("lists a hosted group's room files with its own, at the room's own addresses", async () => {
+    const store = new Store(selection);
+    const bot = store.createBot({}, { seedMessages: false });
+    const group = store.createGroup("TK", [bot.id], false, undefined, undefined, { roomId: "room-1" });
+    const shared = { sha256: "x" };
+    store.appendMessage(group.threadId, { role: "user", kind: "text", text: "look", roomFiles: [
+      { id: "p1", name: "image.png", type: "image/png", bytes: 10, ...shared },
+      { id: "d1", name: "plan.pdf", type: "application/pdf", bytes: 2048, ...shared },
+      { id: "gone", name: "old.png", type: "image/png", bytes: 1, deleted: true, ...shared },
+    ] });
+    store.appendMessage(group.threadId, { role: "user", kind: "text", text: '<attached-image path="C:\\att\\abc-1.png" />' });
+
+    const index = await createMediaIndex(store)(group.threadId);
+
+    expect(index).toMatchObject({
+      kind: "aur",
+      name: ["abc-1.png", "image.png", "plan.pdf"],
+      ref: ["", "/api/rooms/room-1/files/p1/preview", "/api/rooms/room-1/files/d1"],
+      size: [null, null, 2048],
+    });
+  });
+
   it("never lets a slower, older build replace a newer one", async () => {
     const store = new Store(selection);
     const { threadId } = store.createBot({}, { seedMessages: false });

@@ -25,19 +25,20 @@ type MediaList = Omit<MediaIndex, "v">;
 // held per chat; the least recently asked go first
 const HELD = 16;
 const boot = Date.now().toString(36);
-const refsOf = new WeakMap<Message, MediaRef[]>();
+const refsOf = new WeakMap<Message, { roomId?: string; refs: MediaRef[] }>();
 // rows read between turns: a 208k-row chat's list held the server ~150 ms in one go
 const SLICE = 4096;
 
-export async function buildMediaIndex(threadId: string, path: readonly Message[]): Promise<MediaList> {
+/** `roomId`: the room a hosted group keeps its files in, which its messages name. */
+export async function buildMediaIndex(threadId: string, path: readonly Message[], roomId?: string): Promise<MediaList> {
   const index: MediaList = { ids: [], at: [], kind: "", name: [], ref: [], size: [] };
   const seen = new Set<string>();
   for (let i = path.length - 1; i >= 0; i--) {
     if (i % SLICE === 0 && i) await new Promise((resolve) => setImmediate(resolve));
     const message = path[i]!;
-    let refs = refsOf.get(message);
-    if (!refs) refsOf.set(message, refs = messageRefs(message));
-    for (const ref of refs) {
+    let held = refsOf.get(message);
+    if (!held || held.roomId !== roomId) refsOf.set(message, held = { roomId, refs: messageRefs(message, roomId) });
+    for (const ref of held.refs) {
       const key = mediaKey(threadId, ref);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -66,7 +67,7 @@ async function linkedSizes(list: MediaList): Promise<MediaList> {
 }
 
 /** Builds a chat's index on its first ask and again only after that chat changes; a held index answers without reading the chat. */
-export function createMediaIndex(store: Pick<Store, "activePath" | "onChange">, pathOf: (threadId: string) => readonly Message[] | Promise<readonly Message[]> = (threadId) => store.activePath(threadId)) {
+export function createMediaIndex(store: Pick<Store, "activePath" | "onChange" | "groupByThread">, pathOf: (threadId: string) => readonly Message[] | Promise<readonly Message[]> = (threadId) => store.activePath(threadId)) {
   const held = new Map<string, MediaIndex>();
   const dirty = new Set<string>();
   const building = new Set<string>();
@@ -85,7 +86,7 @@ export function createMediaIndex(store: Pick<Store, "activePath" | "onChange">, 
       dirty.delete(threadId);
       building.add(threadId);
       const build = ++builds;
-      const list = await Promise.resolve(pathOf(threadId)).then((path) => buildMediaIndex(threadId, path)).then(linkedSizes).finally(() => building.delete(threadId));
+      const list = await Promise.resolve(pathOf(threadId)).then((path) => buildMediaIndex(threadId, path, store.groupByThread(threadId)?.hosted?.roomId)).then(linkedSizes).finally(() => building.delete(threadId));
       index = held.get(threadId);
       if (!index || (builtBy.get(index) ?? 0) < build) {
         if (!index || !same(index, list)) index = { v: `${boot}.${++count}`, ...list };

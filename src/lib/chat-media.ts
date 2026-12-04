@@ -16,6 +16,15 @@ export function showKind(path: string): ShowKind | null {
 
 export const showName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
+/** A room this PC hosts, as its own routes serve it. */
+export const hostRoomBase = (roomId: string) => `/api/rooms/${roomId}`;
+
+export const roomFileUrl = (base: string, file: { id: string }, preview: boolean) => `${base}/files/${file.id}${preview ? "/preview" : ""}`;
+
+const PICTURE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+export const isRoomPicture = (file: { type: string }) => PICTURE_TYPES.has(file.type);
+
 export function linkedFileSrc(threadId: string, filePath: string): string {
   return `/api/threads/${encodeURIComponent(threadId)}/linked-file?path=${encodeURIComponent(filePath)}`;
 }
@@ -45,11 +54,13 @@ export interface MediaMessage {
   text?: string;
   image?: string;
   summarized?: boolean;
+  /** what a hosted room keeps for this message */
+  roomFiles?: ReadonlyArray<{ id: string; name: string; type: string; bytes: number; deleted?: boolean }>;
 }
 
-/** a: a saved attachment picture, u: a picture URL, l: a linked local file, f: a file the user attached. */
+/** a: a saved attachment picture, u: a picture URL, l: a linked local file, f: a file the user attached, r: a hosted room's other file, by its URL. */
 export interface MediaRef {
-  kind: "a" | "u" | "l" | "f";
+  kind: "a" | "u" | "l" | "f" | "r";
   name: string;
   /** the URL or path; empty for `a`, whose name is its address */
   ref: string;
@@ -85,9 +96,19 @@ function markdownImages(text: string): Array<[url: string, alt: string]> {
   return found;
 }
 
-/** One message's pictures, then its files, in the order the chat shows them. */
-export function messageRefs(message: MediaMessage): MediaRef[] {
+/** One message's pictures, then its files, in the order the chat shows them. `roomId`: the room a hosted group's messages keep their files in. */
+export function messageRefs(message: MediaMessage, roomId?: string): MediaRef[] {
   if (!isShownMessage(message)) return [];
+  const refs = ownRefs(message);
+  const files = roomId ? message.roomFiles?.filter((file) => !file.deleted) : undefined;
+  if (!files?.length) return refs;
+  const base = hostRoomBase(roomId!);
+  const pictures = files.filter(isRoomPicture).map((file): MediaRef => ({ kind: "u", name: file.name, ref: roomFileUrl(base, file, true) }));
+  const others = files.filter((file) => !isRoomPicture(file)).map((file): MediaRef => ({ kind: "r", name: file.name, ref: roomFileUrl(base, file, false), size: file.bytes }));
+  return [...pictures, ...refs, ...others];
+}
+
+function ownRefs(message: MediaMessage): MediaRef[] {
   const refs: MediaRef[] = [];
   const attached = (path: string) => { if (attachmentImageUrl(path)) refs.push({ kind: "a", name: attachmentBasename(path), ref: "" }); };
   if (message.image) attached(message.image);

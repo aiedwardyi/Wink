@@ -29,7 +29,7 @@ const ICONS: Array<[RegExp, LucideIcon]> = [
 ];
 
 /** Mounts only while the Media tab is open, so nothing here loads on a keystroke. */
-function useMediaFiles({ threadId, messages, roomId }: MediaSource) {
+function useMediaFiles({ threadId, messages, roomId, hostedRoomId }: MediaSource) {
   const [index, setIndex] = useState(() => heldMedia(threadId, roomId));
   const latest = roomId ? messages.findLast((message) => message.roomFiles?.length)?.id : undefined;
   const removed = useRoomFilesRemoved();
@@ -41,7 +41,7 @@ function useMediaFiles({ threadId, messages, roomId }: MediaSource) {
     return () => { alive = false; };
   }, [threadId, roomId, latest, removed]);
 
-  const files = useMemo(() => roomId || !index ? index?.files ?? null : withLive(index.files, chatMedia(threadId, messages)), [threadId, roomId, index, messages]);
+  const files = useMemo(() => roomId || !index ? index?.files ?? null : withLive(index.files, chatMedia(threadId, messages, hostedRoomId)), [threadId, roomId, hostedRoomId, index, messages]);
   return { files, room: index?.list ?? null };
 }
 
