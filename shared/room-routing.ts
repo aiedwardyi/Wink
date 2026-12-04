@@ -1,12 +1,75 @@
-// Which bot a team room message wakes: the first @bot by position, else the
-// bot whose entry it replies to, else the only bot for a line that tags no one.
-// @everyone and people's names wake nobody.
-// The server and the composer share it so the hint matches what runs.
+// Who a group line wakes. roomResponders is the one rule for a person's line,
+// the host's or a teammate's, on every PC: the host's PC runs its own bots and
+// each teammate's PC its own. roomResponder is a bot line's single hop.
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
 export const typedText = (text: string) => text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
+
+export type RoomRule = { kind: "everyone" } | { kind: "mentions" } | { kind: "member"; botId: string };
+export type RoomReplyTo = { from?: { botId: string }; author?: { kind: string; id: string; owner?: string } };
+
+/** Bots @'d by name, longest name first, in order; a picked id settles same-named bots. `others` are names that take a tag from a bot, never wake. */
+export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], picked: readonly string[] = [], others: readonly string[] = []): T[] {
+  return tags(text, peers, others, picked).bots;
+}
+
+function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly string[], picked: readonly string[]) {
+  const candidates = [
+    ...peers.filter((p) => !p.hidden && p.name.trim()).map((bot) => ({ bot, key: fold(bot.name.trim()) })),
+    ...[...others, "everyone"].map((name) => ({ bot: null, key: fold(name.trim()) })).filter(({ key }) => key),
+  ].sort((a, b) => b.key.length - a.key.length);
+  const lower = fold(text);
+  const bots: T[] = [];
+  let everyone = false;
+  let other = false;
+  let at = -1;
+  while ((at = lower.indexOf("@", at + 1)) !== -1) {
+    if (at > 0 && !/\s/.test(lower[at - 1]!)) continue;
+    const rest = lower.slice(at + 1);
+    const named = candidates.filter(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
+    const first = named[0];
+    if (!first) continue;
+    if (!first.bot) {
+      if (first.key === "everyone") everyone = true;
+      else other = true;
+      continue;
+    }
+    // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake
+    const chosen = named.filter((p) => p.bot && p.key.length === first.key.length && p.bot.id !== undefined && picked.includes(p.bot.id)).map((p) => p.bot!);
+    const hit = chosen.find((p) => !bots.includes(p)) ?? chosen[0] ?? first.bot;
+    if (!bots.includes(hit)) bots.push(hit);
+  }
+  return { bots, everyone, other };
+}
+
+/**
+ * Every bot a person's line wakes, the same for every sender: each @'d bot;
+ * else, for @everyone, every bot of the group's own; else the bot it replies to;
+ * else, unless it tags a person, the group's Who answers. Teammates' bots (they
+ * carry an owner) answer only to their name or a reply. Hidden bots never wake.
+ */
+export function roomResponders<T extends { id: string; name: string; hidden?: boolean; owner?: string }>(
+  text: string,
+  members: readonly T[],
+  rule: RoomRule,
+  replyTo?: RoomReplyTo | null,
+  picked?: readonly string[],
+  people: readonly string[] = [],
+): T[] {
+  const own = members.filter((member) => !member.hidden && !member.owner);
+  const found = tags(typedText(text), members, people, picked ?? []);
+  if (found.everyone) return [...own, ...found.bots.filter((bot) => !own.includes(bot))];
+  if (found.bots.length) return found.bots;
+  const repliedId = replyTo?.from?.botId ?? (replyTo?.author?.kind === "bot" ? replyTo.author.id : undefined);
+  const replied = members.find((member) => member.id === repliedId);
+  if (replied) return replied.hidden ? [] : [replied];
+  if (replyTo?.author?.owner || found.other) return [];
+  if (rule.kind === "everyone") return own;
+  if (rule.kind === "member") return own.filter((member) => member.id === rule.botId);
+  return [];
+}
 
 export function roomAuthorIsMine(author: { kind: string; id: string }, me?: { id: string; host?: boolean }): boolean {
   return me !== undefined && (me.host ? author.kind === "host" && author.id === "host" : author.kind === "person" && author.id === me.id);

@@ -1176,6 +1176,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockSlot = docked?.slot;
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
+  const room = group.room && "teamBots" in group.room ? group.room : undefined;
+  const teamWorking = (room?.working ?? []).flatMap((work) => {
+    const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
+    return bot ? [{ ...work, bot }] : [];
+  });
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
@@ -1586,6 +1591,15 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               since={noReply ? undefined : since}
             />
           )}
+          {!jump.messages && teamWorking.map(({ id, since: started, bot }) => (
+            <TurnPresence
+              key={id}
+              avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
+              visible
+              label={t("teamRoom.botWorking", { name: bot.name })}
+              since={started}
+            />
+          ))}
           <div ref={setHeldSlot} className="contents" />
         </div>
         )}

@@ -73,6 +73,7 @@ import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
 import { normalizeState } from "@/lib/mascot";
 import { groupComposerHint, roomRespondersForComposer } from "@/lib/group-routing";
+import { roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import { foldQuestion, HiddenQuestionDot, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
 import { DockCard } from "./DockCard";
@@ -130,8 +131,8 @@ export type RoomPerson = { id: string; name: string; owner?: string };
 
 export type RoomBotStatus = { id: string; text: string; failed?: boolean };
 
-/** A people room: same box, but its sends upload through the room route. `offline` keeps the box but holds Send and files. `onStop` backs the box's Stop. `chain` counts a live bot handoff. */
-export type ComposerRoom = { name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; offline?: boolean; status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number };
+/** A people room: same box, but its sends upload through the room route. `offline` keeps the box but holds Send and files. `onStop` backs the box's Stop. `chain` counts a live bot handoff. `readOnly`: the host's bots only answer this sender, by `rule`. */
+export type ComposerRoom = { name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; offline?: boolean; status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; readOnly?: { host: string; rule: RoomRule } };
 
 
 const roomPicture = (id: string) => {
@@ -612,6 +613,10 @@ export function Composer({
     return imageSupportForTargets(state.instances, responders);
   };
   const imageSupport = imageTargetsSupport(text, false, replyTo ?? null, mentionPicks(draftId));
+  // the host's bots this line wakes, told before Send that they can only answer
+  const readOnlyBots = room?.readOnly && text.trim()
+    ? roomResponders(text, room.bots ?? [], room.readOnly.rule, replyTo, mentionPicks(draftId), room.people?.map((person) => person.name)).filter((roomBot) => !roomBot.owner)
+    : [];
   const engineSupportsImages = imageSupport !== "unsupported";
   // `draft` marks a refusal of the box's own picture, sent with `after`
   const [imageNotice, setImageNotice] = useState<(ComposerThreadNotice & { draft?: { after: boolean } }) | null>(null);
@@ -1239,6 +1244,11 @@ export function Composer({
             {t("teamRoom.botChain", { n: chain })}
           </p>
         ) : null}
+        {room?.readOnly && readOnlyBots.length > 0 && (
+          <p data-room-read-only role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
+            {t("teamRoom.readOnlyHint", { name: readOnlyBots.map((roomBot) => roomBot.name).join(", "), host: room.readOnly.host })}
+          </p>
+        )}
         {room?.status?.map((row) => (
           <p key={row.id} data-my-bot-turn role="status" className={cn("mb-1.5 px-1 text-[12px]", row.failed ? "text-danger" : "text-ink-secondary")}>
             {row.text}

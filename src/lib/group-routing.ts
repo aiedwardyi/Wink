@@ -1,4 +1,6 @@
 import type { Bot, Group, GroupDefaultResponder, Message } from "@/state/store";
+import { roomResponders } from "../../shared/room-routing";
+
 import { t, type Translate } from "./i18n";
 
 /** Be defensive around rooms loaded while an older server is still running,
@@ -47,9 +49,7 @@ export function groupComposerHint(group: Pick<Group, "name" | "dm" | "defaultRes
   return translate("composer.roomLead", { name, lead });
 }
 
-/** Same routing sendGroup uses: explicit @mentions win, then the replied-to
- * member, otherwise the room's default responder. Keep this aligned with server/store.ts
- * `roomResponders` / `mentionedBots`. */
+/** The one rule every PC routes a person's line by (shared/room-routing.ts), with this group's effective Who answers. */
 export function roomRespondersForComposer<T extends { id: string; name: string; hidden?: boolean }>(
   text: string,
   members: T[],
@@ -57,41 +57,5 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   replyTo?: Pick<Message, "from" | "author"> | null,
   picked?: readonly string[],
 ): T[] {
-  const available = members.filter((member) => !member.hidden);
-  if (/(?:^|\s)@everyone\b/i.test(text)) return available;
-  const mentioned = mentionedMembers(text, available, picked);
-  if (mentioned.length) return mentioned;
-  const replied = members.find((member) => member.id === replyTo?.from?.botId);
-  if (replied) return replied.hidden ? [] : [replied];
-  if (replyTo?.author?.owner) return [];
-  const fallback = effectiveDefaultResponder(group, available);
-  if (fallback.kind === "everyone") return available;
-  if (fallback.kind === "member") {
-    const lead = available.find((member) => member.id === fallback.botId);
-    return lead ? [lead] : [];
-  }
-  return [];
-}
-
-function mentionedMembers<T extends { id?: string; name: string; hidden?: boolean }>(text: string, peers: T[], picked: readonly string[] = []): T[] {
-  const candidates = peers
-    .filter((p) => !p.hidden && p.name.trim())
-    .sort((a, b) => b.name.length - a.name.length);
-  const lower = text.toLowerCase();
-  const found: T[] = [];
-  let at = -1;
-  while ((at = lower.indexOf("@", at + 1)) !== -1) {
-    if (at > 0 && !/\s/.test(text[at - 1])) continue;
-    const rest = lower.slice(at + 1);
-    const named = candidates.filter((p) => {
-      const name = p.name.toLowerCase();
-      if (!rest.startsWith(name)) return false;
-      const after = rest[name.length];
-      return after === undefined || !/[a-z0-9]/i.test(after);
-    });
-    const chosen = named.filter((p) => p.name.length === named[0]!.name.length && p.id !== undefined && picked.includes(p.id));
-    const hit = chosen.find((p) => !found.includes(p)) ?? chosen[0] ?? named[0];
-    if (hit && !found.includes(hit)) found.push(hit);
-  }
-  return found;
+  return roomResponders(text, members, effectiveDefaultResponder(group, members.filter((member) => !member.hidden)), replyTo, picked);
 }

@@ -49,6 +49,7 @@ interface RoomItem {
   groupId: string;
   hop: number;
   rootId?: string;
+  turnRootId?: string;
   cardContinuation?: string;
   onDispatchError?: (message: string) => void;
   instructionId?: string;
@@ -296,6 +297,7 @@ export function queueRoomParticipation(
     groupId: string;
     hop?: number;
     rootId?: string;
+    turnRootId?: string;
     cardContinuation?: string;
     onDispatchError?: (message: string) => void;
     instructionId?: string;
@@ -308,7 +310,9 @@ export function queueRoomParticipation(
 ): QueuedSteer {
   const entry = entryFor(botId, threadId);
   // a chain hop folds only into its own ask's chain: a teammate's limits never ride on another's
-  const existing = options.askId ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId && item.hands === (options.hands || undefined) && item.chainAsk === options.chainAsk);
+  const existing = options.askId ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId &&
+    item.hands === (options.hands || undefined) && item.chainAsk === options.chainAsk && item.turnRootId === options.turnRootId &&
+    (!options.turnRootId || item.hop === (options.hop ?? 0)));
   if (existing) {
     // the lower hop keeps its root; a tie goes to the newer participation, rootless included
     if ((options.hop ?? 0) <= existing.hop) existing.rootId = options.rootId;
@@ -333,6 +337,7 @@ export function queueRoomParticipation(
     groupId: options.groupId,
     hop: options.hop ?? 0,
     rootId: options.rootId,
+    turnRootId: options.turnRootId,
     cardContinuation: options.cardContinuation,
     onDispatchError: options.onDispatchError,
     instructionId: options.instructionId,
