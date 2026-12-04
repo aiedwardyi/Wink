@@ -1,13 +1,14 @@
 // A finished reply's state claims, joined to the tool rows that could back them; log-only.
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { appendFile, mkdir, rename, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
-import { appendRotatingLog } from "./rotating-log.ts";
 import type { Message } from "./store.ts";
 
-/** state: a named thing's live state; amount: memory or disk; errand: the user sent to do something to a named thing; others: "all works" in text other people read */
-export type ClaimKind = "state" | "amount" | "errand" | "others";
-export interface Claim { kind: ClaimKind; line: string; targets: string[]; backed: boolean }
+/** state: a named thing's live state; amount: memory or disk; errand: the user sent to do something to a named thing; others: "all works" in text other people read; absence: "found no X", "I don't know X" */
+export type ClaimKind = "state" | "amount" | "errand" | "others" | "absence";
+/** what a claim is about, the only part of its target the log keeps */
+export type TargetClass = "app" | "site" | "pr" | "version" | "pc" | "memory" | "disk" | "feature" | "name" | "code";
+export interface Claim { kind: ClaimKind; line: string; targets: string[]; on: TargetClass[]; backed: boolean }
 
 const FENCE = /(^|\n)(```|~~~)([^\n]*)\n([\s\S]*?)(\n\2[^\n]*|$)/g;
 const CODEY = /[{};=<>$]|^\s*(?:#!|import |const |let |def |class |function |cd |git |npm |pnpm |ssh |curl |powershell )/m;
@@ -30,7 +31,27 @@ const PC = /\b([A-Z][a-z]+)(?:['’]s)? PC\b|\b(?:[Oo]n|[Aa]t|[Ff]rom) (Home|Wor
 const AMOUNT = /\b(?:low|short|tight|out) (?:on|of) (?:memory|ram|disk|space|storage|vram)\b|\b(?:memory|ram|vram|disk|storage) (?:is |was )?(?:free|full|low|tight|short)\b|\bhas (?:\w+ ){0,3}(?:memory|ram|disk space|space) (?:free|left)\b|\b\d+(?:\.\d+)? ?(?:GB|MB|TB)\b(?: of (?:memory|ram|disk))? (?:free|left|available|in use|used)\b|메모리 ?(?:여유|부족|남)|용량 ?(?:부족|남)|\d+(?:\.\d+)? ?(?:GB|기가) ?남/i;
 // "Home had 7.7 GB free at 13:3x", "your 02:16 ssh check": a reading that says when or whose, or a rule's floor
 const READING = /\b(?:had|was|were|showed|read|measured|checked|check|reading|started)\b(?:[^.!?]|\.\d){0,40}\b\d{1,2}:\d|\b\d{1,2}:\d(?:[^.!?]|\.\d){0,50}\b(?:had|was|were|showed|reading|check)\b|\ban? (?:PC|machine|computer)\b|^\S+(?: \S+)? at \d{1,2}:\d{2}(?::\d{2})?:|\b(?:your|his|their|my|the) (?:\S+ )?(?:check|reading|report|screenshot)\b|\b(?:at least|floor|need|needs|wait(?:s|ing)? for|line|threshold|before each)\b/i;
-const MEASURES = /get-ciminstance|freephysicalmemory|win32_operatingsystem|get-counter|nvidia-smi|\bfree -[bkmgh]|\bdf -|get-psdrive|get-volume|systeminfo|vm_stat|memory_pressure|wmic os/i;
+const MEMORY_READ = /freephysicalmemory|totalvisiblememorysize|win32_operatingsystem|\\memory\\|nvidia-smi|\bfree -[bkmgh]|systeminfo|vm_stat|memory_pressure|wmic os/;
+const DISK_READ = /get-psdrive|win32_logicaldisk|logicaldisk|get-volume|\bdf -|fsutil volume/;
+const DISK_WORD = /disk|space|storage|용량/i;
+// output that says the look never happened: a refused ssh, a parse error, a non-zero exit
+const FAILED = /^exit code [1-9]|\bconnection (?:refused|timed out|closed)\b|could not resolve hostname|no route to host|permission denied \(|command not found|is not recognized as|string is missing the terminator|cannot process the command/im;
+// a claim that something runs, and a look that found it gone
+const UP = /\b(?:open|running|up|online|live|hung|stuck|frozen|idle|hides|blocking|logged in|signed in|quit|close|kill|restart)\b|열려|켜져|실행 ?중|떠 ?있/i;
+const GONE = /cannot find a process|no (?:matching )?process|not running|no instances? (?:available|running)/;
+const PR_STATE = /\b(merged|closed|open)\b/i;
+// a run that checks behavior, the only look that can call a feature fixed or working
+const RUNS = /\b(?:vitest|jest|playwright|pytest|mocha|node --test|(?:npm|pnpm|yarn|bun) (?:run )?test|go test|cargo test|curl)\b/;
+// words too common to name a feature: "page" alone never backs "Live Verify ... page"
+const GENERIC = new Set("page pages file files test tests code button buttons screen screens setting settings site sites chat chats reply replies message messages picture pictures image images card cards link links text view views list error errors issue issues step steps flow flows part parts thing things change changes update updates feature features version fixes".split(" "));
+const ABSENT = /\b(?:does(?:n['’]t| not)|do(?:n['’]t| not)) exist\b|\bi\b[^.!?]{0,80}\b(?:found|find|see|saw) no\b|\bno (?:such|\S+ (?:named|called))\b|\bnot (?:in|anywhere in|found in) (?:the |our |your |its |this )?(?:code|codebase|repo|source)\b|\b(?:i|we) (?:could(?:n['’]t| not)|can(?:['’]t|not)) find\b|\bi do(?:n['’]t| not) know\b|못 ?찾/i;
+const CODE = /\b(?:code|codebase|repo|repository|source|src|branch|checkout|grep)\b|코드/i;
+const SEARCH = /\b(?:grep|rg|findstr|select-string|glob|find|get-childitem|ls|dir|search|wink-grep)\b|web_?search/;
+const NOCASE = /\b(?:grep|rg)\b[^\n|;&]*?\s-[a-z]*i[a-z]*\b|--ignore-case|"-i":\s*true|\(\?i\)|select-string(?![^\n|;&]*-casesensitive)|findstr\b[^\n|;&]*\/i\b|-iname\b|wink-grep|web_?search/;
+// code a user runs is the shipped branch, not whatever a checkout last pulled
+const SHIPPED = /wink-grep|\bgit\b[^\n|;&]*\b(?:grep|show|ls-tree)\b[^\n|;&]*(?:\b(?:origin|checkpoint|upstream)\/|\bfetch_head\b|\breview-base\b)|\bgit (?:pull|(?:checkout|switch --detach|reset --hard) (?:origin|checkpoint)\/)|gh search code|gh api\b[^\n]*\/contents\//;
+const NAME = /"([^"\n]{2,40})"|“([^”\n]{2,40})”|\b([A-Z][\w.-]*[a-z][\w.-]*|[a-z]+[A-Z]\w*|[a-z]\w*[._-][a-z][\w.-]*)\b/g;
+const NAME_STOP = new Set("i i'm the this that there these those it its we you your my our no not nothing none so but and also yes if when found searched search looked checked wink orbit desktop windows mac pc home work laptop settings github e.g i.e".split(" "));
 const ERRAND_EN = /^(?:(?:at|on) \w+[,:]\s*|when you['’]re at \w+[,:]\s*|(?:please|now|then|first|next|just)[,:]?\s+|(?:you(?:['’]ll)? (?:need|have) to|go ahead and|for you to)\s+)?(?:quit|close|restart|reboot|kill|open|tap|press|click|sign (?:in|out)|log (?:in|out)|update|install|uninstall|unplug|plug in|turn (?:on|off)|free up|reopen|refresh)\b(?!:|\s+(?:v?\d|check|is|was|notes)\b)/i;
 const ERRAND_KO = /(?:열기|열어\s?(?:주세요|보세요)|누르기|눌러\s?(?:주세요|보세요)|종료(?:해\s?주세요|하기)|재시작(?:해\s?주세요|하기)|꺼\s?주세요|켜\s?주세요|닫아\s?주세요|들어가\s?보세요)[\s.!]*$/;
 const ALL = /\b(?:all|everything|every\w*|fully|completely|100%|nothing (?:else )?(?:is )?(?:broken|left))\b[^.!?\n]{0,60}\b(?:works?|working|done|fixed|tested|good|fine|ready|set|green|live)\b|\ball (?:good|set|done|green)\b|(?<!둘 )(?:다|전부|모두|모든 ?\S*) ?(?:잘 ?돼|됩니다|됐|정상|완료|문제 ?없)/i;
@@ -84,6 +105,7 @@ function targetsOf(line: string): string[] {
 export function lookOf(row: Message): string {
   const tool = row.kind === "activity" ? row.tool : undefined;
   if (!tool || tool.approval || NOT_LOOK.test(tool.name)) return "";
+  if (tool.ok === false || FAILED.test((tool.detail?.output ?? []).join("\n"))) return "";
   const input = tool.detail?.input ?? "";
   if (NOTES.test(input) && !/\bssh\b/.test(input)) return "";
   const text = [tool.name, tool.summary ?? "", input, ...(tool.detail?.output ?? [])].join("\n");
@@ -94,34 +116,48 @@ export function lookOf(row: Message): string {
 
 const hostsIn = (look: string) => new Set([...look.matchAll(SITE)].map(([, host]) => host.replace(/^www\./, "")));
 
-function touched(target: string, look: string): boolean {
+/** Whether a look read this target; "merged" also needs the look to say merged. */
+function touched(target: string, look: string, state?: string): boolean {
   if (!look) return false;
   if (target.startsWith("pc:")) {
     const name = target.slice(3);
     // the bot's own PC is the one its commands run on; another needs an ssh to it
-    return new RegExp(`\\bssh\\b[^\\n|;&]*\\b${name}\\b`).test(look) || /^(?:your|pc|computer|집|home)$/.test(name) && /get-process|tasklist|get-ciminstance|nvidia-smi|\bps\b/.test(look);
+    return new RegExp(`\\bssh\\b[^\\n|;&]*\\b${name}\\b`).test(look) || /^(?:your|pc|computer|집|home)$/.test(name) && !/\bssh\b/.test(look) && (/get-process|tasklist|get-ciminstance|\bps\b/.test(look) || MEMORY_READ.test(look) || DISK_READ.test(look));
   }
-  if (target.startsWith("#")) return new RegExp(`(?:#|pull/|pr (?:view|checks|diff|merge) |issues/)${target.slice(1)}\\b`).test(look);
+  if (target.startsWith("#")) return new RegExp(`(?:#|pull/|pr (?:view|checks|diff|merge) |issues/)${target.slice(1)}\\b`).test(look) && (!state || new RegExp(`\\b${state}\\b`).test(look));
   if (/\.[a-z]+$/.test(target) && !/^\d/.test(target)) return hostsIn(look).has(target);
   return look.includes(target);
 }
 
+const classOf = (target: string): TargetClass => target.startsWith("#") ? "pr" : target.startsWith("pc:") ? "pc" : /^\d/.test(target) ? "version" : /\.[a-z]+$/.test(target) ? "site" : "app";
+const classesOf = (targets: string[]) => [...new Set(targets.map(classOf))];
+// a quoted name is the thing; bare capitalized words only when nothing is quoted, past the sentence's first word
+const namesOf = (said: string) => {
+  const found = [...said.matchAll(NAME)];
+  const quoted = found.filter((match) => match[1] ?? match[2]);
+  return (quoted.length ? quoted : found.filter((match) => match.index > 0)).map((match) => (match[1] ?? match[2] ?? match[3]).toLowerCase()).filter((name) => !NAME_STOP.has(name));
+};
+
 const STOP = new Set("the and your this that with from into about there their they them what which have has had been were was are for not but all its it's now still just also only then than when where while after before again your you our".split(" "));
 const termsOf = (subject: string) => (subject.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}-]{3,}/gu) ?? []).filter((word) => !STOP.has(word));
 
-/** Each state claim in a finished reply, marked backed when this reply's tool rows touched its target; a fixed fact may lean on earlier rows. */
+/** Each state claim in a finished reply, marked backed when one of this reply's successful tool rows read its target and property; a fixed fact may lean on earlier rows. */
 export function checkClaims(text: string, rows: readonly Message[], options: { room?: boolean; before?: () => readonly Message[] } = {}): Claim[] {
   const { own, handed } = replyLines(text);
   if (!own.length && !handed.length) return [];
   let looks: string[] | undefined;
   const now = () => (looks ??= rows.map(lookOf).filter(Boolean));
-  const past = (target: string) => {
+  const past = (target: string, state?: string) => {
     const needle = target.replace(/^#|^pc:/, "");
     // a plain mention first, so a long chat costs one includes per row
     const mentions = (row: Message) => row.kind === "activity" && [row.tool?.summary, row.tool?.detail?.input, ...(row.tool?.detail?.output ?? [])].some((part) => part?.toLowerCase().includes(needle));
-    return (options.before?.() ?? []).findLast((row) => mentions(row) && touched(target, lookOf(row))) !== undefined;
+    return (options.before?.() ?? []).findLast((row) => mentions(row) && touched(target, lookOf(row), state)) !== undefined;
   };
-  const seen = (target: string, fixed: boolean) => now().some((look) => touched(target, look)) || fixed && past(target);
+  const seen = (target: string, fixed: boolean, line: string) => {
+    const state = target.startsWith("#") ? PR_STATE.exec(line)?.[1].toLowerCase() : undefined;
+    const up = !target.startsWith("#") && UP.test(line);
+    return now().some((look) => touched(target, look, state) && !(up && GONE.test(look))) || fixed && past(target, state);
+  };
   const claims: Claim[] = [];
   const handsOn = own.some(({ line }) => HANDS_ON.test(line));
   for (const [lines, forOthers] of [[own, Boolean(options.room)], [handed, true]] as const) {
@@ -133,29 +169,40 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
       if (targets.length) last = { at, targets };
       if (!line || QUESTION.test(line) || HEDGE.test(line)) continue;
       if ((forOthers || handsOn && HANDS_ON.test(line)) && !PLAN.test(line) && (ALL.test(line) || HANDS_ON.test(line) && DONE.test(line))) {
-        claims.push({ kind: "others", line, targets, backed: false });
+        claims.push({ kind: "others", line, targets, on: classesOf(targets), backed: false });
         continue;
       }
       if (AMOUNT.test(line) && !READING.test(line)) {
-        claims.push({ kind: "amount", line, targets, backed: now().some((look) => MEASURES.test(look)) });
+        const disk = DISK_WORD.test(line);
+        const pcs = targets.filter((target) => target.startsWith("pc:"));
+        claims.push({ kind: "amount", line, targets, on: [disk ? "disk" : "memory", ...classesOf(pcs)], backed: now().some((look) => (disk ? DISK_READ : MEMORY_READ).test(look) && pcs.every((pc) => touched(pc, look))) });
         continue;
       }
       if (ERRAND_EN.test(line) || ERRAND_KO.test(line)) {
         // steps on a website are help in a 1:1; they claim the site's state only in text others act on
         const named = forOthers ? targets : targets.filter((target) => !/\.[a-z]+$/.test(target) || /^\d/.test(target));
-        if (named.length) claims.push({ kind: "errand", line, targets: named, backed: named.every((target) => seen(target, false)) });
+        if (named.length) claims.push({ kind: "errand", line, targets: named, on: classesOf(named), backed: named.every((target) => seen(target, false, line)) });
         continue;
       }
       if (PLAN.test(line)) continue;
       if (targets.length && LIVE.test(line)) {
         const fixed = FIXED.test(line) && !/\b(?:open|running|down|online|offline|stuck|works|working|broken|fixed|failing|passing)\b/i.test(line);
-        claims.push({ kind: "state", line, targets, backed: targets.every((target) => seen(target, fixed)) });
+        claims.push({ kind: "state", line, targets, on: classesOf(targets), backed: targets.every((target) => seen(target, fixed, line)) });
+        continue;
+      }
+      const names = ABSENT.test(line) ? namesOf(said) : [];
+      if (names.length) {
+        // an absence needs a case-blind search for the name, and for code a search of what shipped
+        const code = CODE.test(line);
+        claims.push({ kind: "absence", line, targets: names, on: [code ? "code" : "name"], backed: now().some((look) => SEARCH.test(look) && NOCASE.test(look) && names.some((name) => look.includes(name)) && (!code || SHIPPED.test(look))) });
         continue;
       }
       const judged = JUDGED.exec(line);
       const head = judged?.[1].trim().replace(/^(?:the|a|an|my|your|our|his|her)\s+/i, "").split(/\s+/)[0].toLowerCase() ?? "";
-      const terms = judged && !VAGUE.has(head) && !/^(?:i|we)\b/i.test(judged[1]) ? termsOf(judged[1]) : [];
-      if (terms.length) claims.push({ kind: "state", line, targets: terms, backed: now().some((look) => terms.some((term) => look.includes(term.length >= 6 ? term.slice(0, 5) : term))) });
+      const terms = judged && !VAGUE.has(head) && !/^(?:i|we)\b/i.test(judged[1]) ? termsOf(judged[1]).filter((term) => !GENERIC.has(term)) : [];
+      // the feature's own name, its first two words together, read by a run
+      const name = terms.length ? new RegExp(terms.slice(0, 2).map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\s_-]?")) : undefined;
+      if (name) claims.push({ kind: "state", line, targets: terms, on: ["feature"], backed: now().some((look) => name.test(look) && RUNS.test(look)) });
     }
   }
   return claims;
@@ -163,21 +210,33 @@ export function checkClaims(text: string, rows: readonly Message[], options: { r
 
 export const CLAIM_LOG = join("diag", "claim-check.jsonl");
 const CLAIM_LOG_MAX_BYTES = 8 * 1024 * 1024;
+const CLAIM_QUEUE_MAX = 64;
 
 export interface FinishedReply { threadId: string; messageId?: string; botId?: string; room?: boolean; quick?: boolean; text: string; rows: readonly Message[]; before?: () => readonly Message[] }
 
-/** Checks a finished reply and logs one line on this PC: kinds, targets, backing and the check's time, never the reply's words. */
-export function logReplyClaims(dataDir: string, reply: FinishedReply): Claim[] {
+let queue: Promise<void> = Promise.resolve();
+let queued = 0;
+
+/** Queues a finished reply's check and one log line on this PC: ids, kinds, target classes, backing and the check's time, never the reply's words. */
+export function logReplyClaims(dataDir: string, reply: FinishedReply): void {
+  if (queued >= CLAIM_QUEUE_MAX) return;
+  queued++;
+  queue = queue
+    .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+    .then(() => writeReplyClaims(dataDir, reply))
+    .catch((error: unknown) => console.error("claim check failed:", error instanceof Error ? error.message : error))
+    .finally(() => { queued--; });
+}
+
+/** Settles once every queued reply is checked and logged. */
+export const claimLogIdle = (): Promise<void> => queue;
+
+async function writeReplyClaims(dataDir: string, { threadId, messageId, botId, room, quick, text, rows, before }: FinishedReply): Promise<void> {
   const start = performance.now();
-  const { text, rows, before, ...entry } = reply;
-  const found = checkClaims(text, rows, { room: reply.room, before });
+  const claims = checkClaims(text, rows, { room, before }).map(({ kind, on, backed }) => ({ kind, on, backed }));
   const ms = Math.round((performance.now() - start) * 1000) / 1000;
-  const claims = found.map(({ kind, targets, backed }) => ({ kind, targets, backed }));
-  try {
-    mkdirSync(join(dataDir, "diag"), { recursive: true });
-    appendRotatingLog(join(dataDir, CLAIM_LOG), JSON.stringify({ at: new Date().toISOString(), ...entry, ms, claims, unbacked: claims.filter((claim) => !claim.backed).length }) + "\n", CLAIM_LOG_MAX_BYTES);
-  } catch (error) {
-    console.error("claim check: log failed", error);
-  }
-  return found;
+  const file = join(dataDir, CLAIM_LOG);
+  await mkdir(dirname(file), { recursive: true });
+  if (await stat(file).then((info) => info.size >= CLAIM_LOG_MAX_BYTES, () => false)) await rename(file, `${file}.1`);
+  await appendFile(file, JSON.stringify({ at: new Date().toISOString(), threadId, messageId, botId, room, quick, ms, claims, unbacked: claims.filter((claim) => !claim.backed).length }) + "\n", { mode: 0o600 });
 }

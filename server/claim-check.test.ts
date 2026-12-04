@@ -1,13 +1,13 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { CLAIM_LOG, checkClaims, logReplyClaims } from "./claim-check.ts";
+import { CLAIM_LOG, checkClaims, claimLogIdle, logReplyClaims } from "./claim-check.ts";
 import type { Message } from "./store.ts";
 
 let n = 0;
-const tool = (name: string, input = "", output: string[] = []): Message => ({ id: `t${++n}`, role: "bot", kind: "activity", at: n, tool: { name, ok: true, detail: { input, output } } });
+const tool = (name: string, input = "", output: string[] = [], ok = true): Message => ({ id: `t${++n}`, role: "bot", kind: "activity", at: n, tool: { name, ok, detail: { input, output } } });
 const unbacked = (text: string, rows: Message[] = [], options = {}) => checkClaims(text, rows, options).filter((claim) => !claim.backed).map((claim) => claim.kind);
 const encoded = (command: string) => Buffer.from(command, "utf16le").toString("base64");
 const FENCE = "```";
@@ -73,18 +73,67 @@ describe("claim check", () => {
     ]) expect(checkClaims(said, [])).toEqual([]);
   });
 
-  it("logs one line per reply with kinds and targets, never the reply's words", () => {
+  it("backs a claim only with a successful read of the same target, property and PC", () => {
+    const work = "ChatGPT is still open on Work.";
+    expect(unbacked(work, [tool("Bash", "ssh work \"powershell Get-Process ChatGPT\"", ["ssh: connect to host work port 22: Connection refused"])])).toEqual(["state"]);
+    expect(unbacked(work, [tool("Bash", "ssh work \"powershell Get-Process ChatGPT\"", [], false)])).toEqual(["state"]);
+    expect(unbacked(work, [tool("Bash", "ssh work \"powershell Get-Process ChatGPT\"", ["Get-Process : Cannot find a process with the name \"ChatGPT\""])])).toEqual(["state"]);
+    expect(unbacked("PR #2437 is merged.", [tool("Bash", "gh pr view 2437 --json state", ['{"state":"OPEN"}'])])).toEqual(["state"]);
+    expect(unbacked("PR #2437 is merged.", [], { before: () => [tool("Bash", "gh pr view 2437 --json state", ['{"state":"OPEN"}'])] })).toEqual(["state"]);
+    expect(unbacked("PR #2437 is merged.", [tool("Bash", "gh pr view 2437 --json state", ['{"state":"MERGED"}'])])).toEqual([]);
+    const home = "I held off because your Home PC was low on memory.";
+    expect(unbacked(home, [tool("Bash", "ssh work \"powershell Get-PSDrive C\"", ["C 120.5 GB free"])])).toEqual(["amount"]);
+    expect(unbacked(home, [tool("PowerShell", "Get-PSDrive C", ["C 120.5 GB free"])])).toEqual(["amount"]);
+    expect(unbacked(home, [tool("PowerShell", "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory", ["6291456"])])).toEqual([]);
+    const fixed = "| Your ask | Status |\n|---|---|\n| Live Verify blank pictures (SOM's page) | Fixed, not pushed |";
+    expect(unbacked(fixed, [tool("Bash", "sed -n 1,20p notes.md", ["the page loads"])])).toEqual(["state"]);
+    expect(unbacked(fixed, [tool("Bash", "gh pr list --json title", ["fix: Live Verify blank pictures"])])).toEqual(["state"]);
+  });
+
+  it("flags an absence a stale or case-bound search cannot back, and backs one a case-blind search of shipped code does", () => {
+    const said = 'I don\'t know. I searched the Wink code in Desktop\\Orbit for "Inkwell" and found no theme with that name, so I can\'t compare it to Precision.';
+    expect(unbacked(said)).toEqual(["absence"]);
+    expect(unbacked(said, [tool("Grep", JSON.stringify({ pattern: "Inkwell", path: "C:\\Users\\me\\Desktop\\Orbit", "-i": true }))])).toEqual(["absence"]);
+    expect(unbacked(said, [tool("Bash", "git -C /c/Users/me/Desktop/Orbit grep Inkwell checkpoint/review-base -- src")])).toEqual(["absence"]);
+    expect(unbacked(said, [tool("Bash", "git -C /c/Users/me/Desktop/Orbit grep -i inkwell checkpoint/review-base -- src", ["checkpoint/review-base:src/skins/fresh-dark.css:/* Inkwell */"])])).toEqual([]);
+    expect(unbacked("There's no file named report.pdf on your Desktop.", [tool("PowerShell", "Get-ChildItem ~/Desktop -Filter report.pdf")])).toEqual(["absence"]);
+    expect(unbacked("There's no file named report.pdf on your Desktop.", [tool("Bash", "find ~/Desktop -iname report.pdf")])).toEqual([]);
+    expect(checkClaims("I don't know.", [])).toEqual([]);
+  });
+
+  it("logs ids, kinds and target classes only, never the reply's words", async () => {
     const dir = mkdtempSync(join(tmpdir(), "claim-check-"));
+    const secrets = ["Bluebird", "Falcon", "Orchard", "Lantern", "sk-ant-api03-Zq9xVb7KpL2mN4rT6wY8", "jane.doe", "jane", "doe", "example", "system tray"];
     try {
       logReplyClaims(dir, { threadId: "th1", messageId: "m1", botId: "b1", text: "At Work, quit ChatGPT from the system tray.", rows: [] });
       logReplyClaims(dir, { threadId: "th1", messageId: "m2", text: "Hi!", rows: [] });
+      logReplyClaims(dir, { threadId: "g1", messageId: "m3", room: true, text: "Project Bluebird Falcon Orchard Lantern: fixed.\nsk-ant-api03-Zq9xVb7KpL2mN4rT6wY8 is now live on mail.example.com.\nThere's no inbox named jane.doe@example.com.\nEverything for Bluebird works, tell your dad.", rows: [] });
+      await claimLogIdle();
       const log = readFileSync(join(dir, CLAIM_LOG), "utf8");
-      expect(log.trim().split("\n").map((line) => JSON.parse(line)).map(({ messageId, unbacked: count, claims }) => ({ messageId, count, claims }))).toEqual([
-        { messageId: "m1", count: 1, claims: [{ kind: "errand", targets: ["chatgpt", "pc:work"], backed: false }] },
+      const entries = log.trim().split("\n").map((line) => JSON.parse(line));
+      expect(entries.slice(0, 2).map(({ messageId, unbacked: count, claims }) => ({ messageId, count, claims }))).toEqual([
+        { messageId: "m1", count: 1, claims: [{ kind: "errand", on: ["app", "pc"], backed: false }] },
         { messageId: "m2", count: 0, claims: [] },
       ]);
-      expect(log).not.toContain("system tray");
+      expect(entries[2].claims.map(({ kind }: { kind: string }) => kind)).toEqual(["state", "state", "absence", "others"]);
+      for (const word of secrets) expect(log.toLowerCase()).not.toContain(word.toLowerCase());
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does all file work after the caller returns and keeps a failing history reader inside the check", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claim-check-"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() => logReplyClaims(dir, { threadId: "th1", messageId: "m1", text: "PR #2437 is merged.", rows: [], before: () => { throw new Error("store closed"); } })).not.toThrow();
+      expect(existsSync(join(dir, "diag"))).toBe(false);
+      logReplyClaims(dir, { threadId: "th1", messageId: "m2", text: "PR #2438 is merged.", rows: [tool("Bash", "gh pr view 2438", ["state: MERGED"])] });
+      await claimLogIdle();
+      expect(error).toHaveBeenCalledWith("claim check failed:", "store closed");
+      expect(readFileSync(join(dir, CLAIM_LOG), "utf8").trim().split("\n").map((line) => JSON.parse(line).messageId)).toEqual(["m2"]);
+    } finally {
+      error.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   });
