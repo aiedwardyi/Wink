@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -338,13 +339,22 @@ describe("service worker", () => {
     expect(shown.asked).not.toContain("/manifest.json");
   });
 
+  it("renames the offline cache whenever the offline page changes", () => {
+    // Installed workers keep their saved offline page until the cache name changes.
+    const pinned = { "wink-offline-v4": "85a6874494dfe76175a6f0eb5f3f1c32fcaabef9a6a6353d5b8c7ab3b666046a" };
+    const name = /const OFFLINE_CACHE = "([^"]+)"/.exec(SOURCE)[1];
+    const page = readFileSync(join(ROOT, "public/offline.html"), "utf8").replace(/\r\n/g, "\n");
+    const hash = createHash("sha256").update(page).digest("hex");
+    expect(pinned[name], "offline.html changed: rename OFFLINE_CACHE in public/sw.js and pin the new hash here").toBe(hash);
+  });
+
   it("drops an older offline page when a new worker takes over", async () => {
     const { listeners, names } = worker(RELAY);
     await install(listeners);
     let done;
     listeners.activate({ waitUntil: (promise) => (done = promise) });
     await done;
-    expect([...names]).toEqual(["wink-offline-v3"]);
+    expect([...names]).toEqual(["wink-offline-v4"]);
   });
 
   it("lets a reachable PC answer the page load itself", async () => {

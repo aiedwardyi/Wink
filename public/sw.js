@@ -2,7 +2,7 @@
 // hashed assets; every network answer refreshes that copy. On a relay origin a page load that
 // cannot reach the PC at all gets offline.html.
 // A new name makes an installed worker update and fetch the current offline page.
-const OFFLINE_CACHE = "wink-offline-v3";
+const OFFLINE_CACHE = "wink-offline-v4";
 const OFFLINE_URL = "/offline.html";
 const SHELL_CACHE = "wink-shell-v1";
 const SHELL_URL = "/";
