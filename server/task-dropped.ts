@@ -9,7 +9,7 @@ import { DATA_DIR } from "./config.ts";
 import { redactRoomMemory } from "./redact.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
 import type { TaskResumePacket } from "./task-state.ts";
-import { DONE_LOG, WORKSPACES_DIR } from "./workspace.ts";
+import { WORKSPACES_DIR } from "./workspace.ts";
 
 const DROPPED_DIR = join(DATA_DIR, "task-state-dropped");
 export const DROPPED_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
@@ -51,7 +51,6 @@ function fresh(line: string, now: number): boolean {
 }
 
 export function sweepDroppedAsks(now = Date.now()): void {
-  sweepDoneLogs(now);
   let names: string[];
   try {
     names = readdirSync(DROPPED_DIR).filter((name) => name.endsWith(".jsonl"));
@@ -106,7 +105,7 @@ export function doneLines(before: TaskResumePacket | null | undefined, after: Ta
     // a copy the record already held, closed or trimmed, is old news
     const changed = prev ? prev.status !== ask.status || prev.until !== ask.until : ask.changedAt > (before?.updatedAt ?? -1);
     if (ask.kind === "question" || !changed || (isOpenAsk(ask) && !parked)) continue;
-    // slashes, not dashes: recall dates a row by the newest date in it, and a return day must not outrank a later close
+    // slashes, not dashes: recall dates a done row by the first dated stamp in it, and a return day must not be read as that
     const verb = parked ? `parked until ${localDay(ask.until!).replaceAll("-", "/")}` : ask.status;
     lines.push(`- Ask ${ask.id} (${chat}): ${verb} ${when} — ${flat(ask.ask)}${ask.ref ? ` (${flat(ask.ref)})` : ""}${ask.status === "done" ? "" : why()}${by}`);
   }
@@ -144,27 +143,4 @@ export function appendDoneLog(botId: string, lines: readonly string[], now = Dat
 /** Test seam: every done-log line already queued is on disk. */
 export async function flushDoneLog(): Promise<void> {
   await Promise.all(doneWrites.values());
-}
-
-// a month's file goes whole once its last day is past the drop log's keep window, so no line is ever rewritten
-function sweepDoneLogs(now: number): void {
-  let bots: string[];
-  try {
-    bots = readdirSync(WORKSPACES_DIR);
-  } catch {
-    return;
-  }
-  for (const bot of bots) {
-    const dir = join(WORKSPACES_DIR, bot, "memory");
-    let names: string[];
-    try {
-      names = readdirSync(dir).filter((name) => DONE_LOG.test(name));
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      const [year, month] = name.slice("done-".length, -".md".length).split("-").map(Number);
-      if (now - new Date(year!, month!, 1).getTime() > DROPPED_KEEP_MS) rmSync(join(dir, name), { force: true });
-    }
-  }
 }

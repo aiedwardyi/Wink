@@ -31,6 +31,8 @@ import { clearAccountSessions } from "./account-sessions.ts";
 import { validateProjectNotes } from "./project-notes.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { noticeText } from "./rooms/db.ts";
+import { roomTaskThreads } from "./rooms/joined.ts";
+import { typedByHost } from "./replies.ts";
 import { coalescedSave } from "./save-defer.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
@@ -2324,16 +2326,16 @@ export class Store {
     return saved;
   }
 
-  // closes, parks, finished notes and skipped steps go to the bot's done log; the owner's words ride only from a 1:1
+  // closes, parks, finished notes and skipped steps go to the bot's done log, never a joined room's; the owner's words ride only when he typed them
   private logDoneWork(before: TaskResumePacket | null | undefined, packet: TaskResumePacket, seen: readonly TaskAsk[]): void {
     try {
       const said = () => {
-        const id = packet.instructionId;
-        const message = id && !this.groupByThread(packet.threadId) ? this.row(packet.threadId, id) : undefined;
-        return message?.role === "user" ? message.text : undefined;
+        const message = packet.instructionId ? this.row(packet.threadId, packet.instructionId) : undefined;
+        return message && typedByHost(message) ? message.text : undefined;
       };
       const writer = packet.updatedBy === "bot" ? this.bot(packet.botId)?.name ?? packet.botId : "Wink";
-      appendDoneLog(packet.botId, doneLines(before, packet, seen, { writer, said }));
+      const lines = doneLines(before, packet, seen, { writer, said });
+      if (lines.length && !roomTaskThreads().has(packet.threadId)) appendDoneLog(packet.botId, lines);
     } catch (error) {
       console.error("task state: done log failed", error);
     }

@@ -10,6 +10,7 @@ import type { ModelSelection } from "./contracts.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { createMemoryLookup } from "./memory-lookup.ts";
 import { Store } from "./store.ts";
+import { setMyRoomBotTurn } from "./rooms/joined.ts";
 import { flushDoneLog, sweepDroppedAsks } from "./task-dropped.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -35,11 +36,11 @@ function setup() {
   }));
   const routes = createInternalRoutes({ store, readOnlyTurn: () => false, taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store) } as unknown as Parameters<typeof createInternalRoutes>[0]);
   // the bot's own update_task_state call, through the route it takes
-  const update = async (body: object) => {
+  const update = async (body: object, threadId = bot.threadId) => {
     const req = new EventEmitter() as IncomingMessage;
     let status = 0;
     const pending = routes.taskState(req, { writeHead(code: number) { status = code; }, getHeader() {}, setHeader() {}, end() {} } as unknown as ServerResponse);
-    req.emit("data", JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, ...body }));
+    req.emit("data", JSON.stringify({ fromBotId: bot.id, fromThreadId: threadId, ...body }));
     req.emit("end");
     await pending;
     await flushDoneLog();
@@ -54,7 +55,12 @@ function setup() {
     await lookup.refresh(bot.id);
     return lookup.take(bot.id, threadId, undefined, text).join("\n");
   };
-  return { store, bot, said, update, log, recall };
+  // a chat of this bot's other than its 1:1, holding one open ask the given message asked for
+  const otherChat = (threadId: string, message: Parameters<Store["appendMessage"]>[1], ask: string) => {
+    const said = store.appendMessage(threadId, message);
+    store.writeTaskPacket(taskPacket(bot.id, threadId, { instructionId: said.id, asks: [{ id: "A1", ask, status: "open", at: START - DAY, changedAt: START - DAY }], lastAskId: 1 }));
+  };
+  return { store, bot, said, update, log, recall, otherChat };
 }
 
 describe("done log", () => {
@@ -117,15 +123,66 @@ describe("done log", () => {
     ]);
   });
 
-  it("drops a month's file whole once it is past the 90-day keep, and the health check never asks for a pointer", () => {
-    const memory = join(workspaceDir("bot-1"), "memory");
-    mkdirSync(memory, { recursive: true });
+  it("dates a row by its own stamp, so a close later the same day wins over an owner's quoted day", async () => {
+    const { update, recall } = setup();
+    await update({ asks: [{ id: "A1", status: "parked", until: "2026-12-20" }] });
+    vi.setSystemTime(START + 2 * 60 * 60 * 1000);
+    await update({ asks: [{ id: "A1", status: "declined", ref: "burns quota" }] });
+    vi.setSystemTime(START + 5 * 60 * 60 * 1000);
+    await update({ asks: [{ id: "A1", status: "done", ref: "PR 2470" }] });
+
+    const row = await recall("Is the Gemini prewarm on chat open in?", "later");
+    expect(row).toContain("done 2026-12-04 15:00 — Gemini prewarm on chat open (PR 2470)");
+    expect(row).not.toContain("declined");
+    expect(row).not.toContain("parked");
+  });
+
+  it("logs nothing from a joined room", async () => {
+    const { store, bot, update, log, otherChat } = setup();
+    const room = store.createTask(bot.id, "Room task", false)!;
+    setMyRoomBotTurn("room-1", "seat-1", room.threadId, 1);
+    otherChat(room.threadId, { role: "user", kind: "text", text: "Dana here: skip the billing migration.", guest: true }, "Billing migration");
+
+    await update({ asks: [{ id: "A1", status: "declined", ref: "finance said no" }], completed_note: "Told the room the migration is off" }, room.threadId);
+
+    expect(existsSync(join(workspaceDir(bot.id), "memory", "done-2026-12.md"))).toBe(false);
+    await update({ asks: [{ id: "A1", status: "declined" }] });
+    expect(log()).not.toContain("Billing migration");
+  });
+
+  it("logs a local group's work, quoting only what the owner typed", async () => {
+    const { store, bot, update, log, otherChat } = setup();
+    const other = store.createBot();
+    const group = store.createGroup("Launch room", [bot.id, other.id]);
+    otherChat(group.threadId, { role: "user", kind: "text", text: "Team, drop the billing migration." }, "Billing migration");
+    await update({ asks: [{ id: "A1", status: "declined", ref: "finance said no" }] }, group.threadId);
+    otherChat(group.threadId, { role: "user", kind: "text", text: "Atlas to you: drop the cache rewrite, I am taking it over.", from: { botId: other.id, name: other.name, color: other.color } }, "Cache rewrite");
+    await update({ asks: [{ id: "A1", status: "declined", ref: "Atlas took it" }] }, group.threadId);
+    otherChat(group.threadId, { role: "user", kind: "text", text: "Dana here: skip the docs pass.", guest: true }, "Docs pass");
+    await update({ asks: [{ id: "A1", status: "declined", ref: "Dana skipped it" }] }, group.threadId);
+
+    const entries = log().split("\n").filter((line) => line.startsWith("- "));
+    expect(entries.map((line) => line.split(" — ").slice(1).join(" — "))).toEqual([
+      `Billing migration (finance said no) — owner's last message: "Team, drop the billing migration."`,
+      "Cache rewrite (Atlas took it)",
+      "Docs pass (Dana skipped it)",
+    ]);
+  });
+
+  it("keeps every month's file, recall reads the newest months first, and the health check never asks for a pointer", async () => {
+    const { bot, recall } = setup();
+    const memory = join(workspaceDir(bot.id), "memory");
     for (const month of ["08", "09"]) writeFileSync(join(memory, `done-2026-${month}.md`), "# Done and dropped\n");
 
     sweepDroppedAsks(START);
 
-    expect(existsSync(join(memory, "done-2026-08.md"))).toBe(false);
-    expect(existsSync(join(memory, "done-2026-09.md"))).toBe(true);
+    expect(existsSync(join(memory, "done-2026-08.md"))).toBe(true);
+    // two months that do not both fit recall's corpus: the older one is the one left out
+    const filler = (month: string) => Array.from({ length: 16_000 }, (_, n) => `- Finished 2026-${month}-01 09:00 (chat aaaaaaaa) — Polished sidebar item ${n}`).join("\n");
+    writeFileSync(join(memory, "done-2026-10.md"), `# Done and dropped\n\n${filler("10")}\n- Ask A9 (chat bbbbbbbb): declined 2026-10-02 09:00 — Quokka badge animation (stutters)\n`);
+    writeFileSync(join(memory, "done-2026-11.md"), `# Done and dropped\n\n${filler("11")}\n- Ask A7 (chat cccccccc): declined 2026-11-02 09:00 — Wombat banner animation (stutters)\n`);
+    expect(await recall("Should we add the wombat banner animation?", "later")).toContain("declined 2026-11-02");
+    expect(await recall("Should we add the quokka badge animation?", "later")).toBe("");
     expect(memoryHealthOf("", ["done-2026-12.md", "launch.md"]).orphans).toEqual(["launch.md"]);
   });
 });

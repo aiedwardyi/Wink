@@ -20,7 +20,7 @@ import { redactSecretsInText } from "./redact.ts";
 import { appendRotatingLog } from "./rotating-log.ts";
 import { parseJson } from "./schema.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
-import { IMPORT_FILE, loadMemory, memoryFileRaw, PARKED_COPY, workspaceDir } from "./workspace.ts";
+import { DONE_LOG, IMPORT_FILE, loadMemory, memoryFileRaw, PARKED_COPY, workspaceDir } from "./workspace.ts";
 
 // Its own file: bots.json and profile-sync.json are parsed strictly by older builds.
 const PICKS_SOURCE = `memory/${PICKS_FILE}`;
@@ -66,7 +66,8 @@ const localDay = (at: number) => new Date(at).toLocaleDateString("sv-SE");
 const yieldLoop = () => new Promise((resolve) => setImmediate(resolve));
 
 export type NoteFile = { source: string; tier: 0 | 1; text: string; mtime: number; firstLine?: number };
-type Piece = { key: string; ref: string; source: string; tier: 0 | 1; date: string; topic: string; title: string[]; text: string; tokens: string[] };
+// order: what decides the newest row of a topic, the date unless the row carries its own entry stamp
+type Piece = { key: string; ref: string; source: string; tier: 0 | 1; date: string; order: string; topic: string; title: string[]; text: string; tokens: string[] };
 export type RecallHit = Piece & { score: number };
 type Terms = { list: string[]; groups: string[][] };
 
@@ -90,6 +91,10 @@ function rowDate(text: string, mtime: number): string {
   }
   return newest || modified;
 }
+
+const isDoneLog = (source: string) => DONE_LOG.test(source.replace(/^memory\//, ""));
+// a done-log entry's own stamp, right after its status: "- Ask A1 (chat 63796fef): done 2026-12-04 15:00 — ..."
+const ENTRY_STAMP = /^[^—]*?\b(20\d{2}-\d{2}-\d{2}) (\d{2}:\d{2})\b/;
 
 function firstCell(text: string): string {
   const cells = text.replace(/^[-*]\s+/, "").split("|").map((cell) => cell.trim()).filter(Boolean);
@@ -132,12 +137,16 @@ function piecesOfFile(file: NoteFile): Piece[][] {
     // a timeline field like "Picked:", a goal or an archived note belongs to its own entry, never one topic across entries
     const label = file.source === DREAMED_FILE ? [] : table ? cell : file.source === PICKS_SOURCE || /^(?:[-*]\s+)?Goal:\s/i.test(text) ? [] : words(/^(?:[-*]\s+)?([^:]{2,60}):\s/.exec(text)?.[1] ?? "");
     const key = `${file.source}\0${text.slice(0, 80)}`;
+    // the owner's quoted words can name any day, so a done-log row is dated by its stamp alone, and the later line wins within a minute
+    const stamp = isDoneLog(file.source) ? ENTRY_STAMP.exec(text) : null;
+    const date = stamp ? stamp[1]! : rowDate(text, file.mtime);
     const shared = {
       key,
       ref: `${file.source}:${at + (file.firstLine ?? 1)}`,
       source: file.source,
       tier: file.tier,
-      date: rowDate(text, file.mtime),
+      date,
+      order: stamp ? `${stamp[1]} ${stamp[2]} ${String(at).padStart(7, "0")}` : date,
       topic: label.length ? label.join(" ") : key,
       title: table ? cell : [...cell, ...heading],
     };
@@ -193,8 +202,8 @@ function hasNearPair(positions: number[][]): boolean {
 export async function buildRecallIndex(files: NoteFile[]): Promise<RecallIndex> {
   const parsed = files.flatMap(piecesOfFile);
   const latest = new Map<string, string>();
-  for (const piece of parsed.flat()) if (piece.date > (latest.get(piece.topic) ?? "")) latest.set(piece.topic, piece.date);
-  const rows = parsed.filter((row) => row.every((piece) => piece.date === latest.get(piece.topic)));
+  for (const piece of parsed.flat()) if (piece.order > (latest.get(piece.topic) ?? "")) latest.set(piece.topic, piece.order);
+  const rows = parsed.filter((row) => row.every((piece) => piece.order === latest.get(piece.topic)));
   const pieces = rows.flat();
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE VIRTUAL TABLE notes USING fts5(text, tokenize='porter unicode61')");
@@ -480,6 +489,9 @@ function withinBudget(text: string, room: number): string {
   return kept.join("\n");
 }
 
+// the corpus cap skips what no longer fits, so the done log's oldest months leave recall first; their files stay
+const doneMonthsNewestFirst = (files: string[]) => [...files.filter((file) => !isDoneLog(file)), ...files.filter(isDoneLog).reverse()];
+
 async function readNoteFiles(botId: string, sources: Source[]): Promise<NoteFile[]> {
   const files: NoteFile[] = [];
   let bytes = 0;
@@ -546,7 +558,7 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
       ...(ownOverflow ? [statSource(IMPORT_SOURCE, 0, botImportFile(botId))] : []),
     ] : [
       statSource("MEMORY.md", 0, join(workspaceDir(botId), "MEMORY.md")),
-      ...(await sideFiles(memoryDir)).map((file) => statSource(file, 0, join(memoryDir, file.slice("memory/".length)))),
+      ...doneMonthsNewestFirst(await sideFiles(memoryDir)).map((file) => statSource(file, 0, join(memoryDir, file.slice("memory/".length)))),
       ...(notes ? [statSource(basename(notes), 1, notes)] : []),
       ...(overflow ? [statSource(ABOUT_YOU_SOURCE, 0, aboutYouFile())] : []),
     ]);
