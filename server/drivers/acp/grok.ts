@@ -492,6 +492,9 @@ export function configOptionValue(result: unknown, configId: string): unknown {
 
 /** SHA-256 of auth.json, cached by path+file identity+mtime+size so sendTurn hot path
  * stats instead of sync-reading+hashing on every turn. */
+// A same-size rewrite in the hashed write's mtime tick leaves stat unchanged, so only cache
+// once mtime is older than the coarsest fs timestamp resolution (FAT: 2s), as git does.
+const AUTH_MTIME_SETTLE_MS = 2_000;
 type AuthHashCache = { dev: number; ino: number; mtimeMs: number; size: number; hash: string };
 const authHashByPath = new Map<string, AuthHashCache>();
 const grokIdentitySchema = z.record(z.string(), z.object({
@@ -539,6 +542,7 @@ export function grokAuthIdentity(path: string): string {
     && after.mtimeMs === before.mtimeMs
     && after.size === before.size
     && after.size === buf.length
+    && Date.now() - after.mtimeMs >= AUTH_MTIME_SETTLE_MS
   ) {
     authHashByPath.set(path, { dev: after.dev, ino: after.ino, mtimeMs: after.mtimeMs, size: after.size, hash });
   }

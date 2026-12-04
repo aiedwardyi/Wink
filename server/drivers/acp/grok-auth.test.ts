@@ -69,15 +69,36 @@ describe("Grok subscription authentication", () => {
   it("keeps one identity across a token refresh and changes it for another account", () => {
     const home = scratchHome(true);
     const authPath = join(home, ".grok", "auth.json");
-    const signIn = (id: string, token: string) => writeFileSync(authPath, JSON.stringify({
-      [`https://auth.x.ai::${id}`]: { key: `access-${token}`, refresh_token: `refresh-${token}`, expires_at: token, user_id: id, email: `${id}@example.test` },
-    }));
+    // Every write lands in one mtime tick, so stat alone cannot tell the accounts apart.
+    const tick = new Date();
+    const signIn = (id: string, token: string) => {
+      writeFileSync(authPath, JSON.stringify({
+        [`https://auth.x.ai::${id}`]: { key: `access-${token}`, refresh_token: `refresh-${token}`, expires_at: token, user_id: id, email: `${id}@example.test` },
+      }));
+      utimesSync(authPath, tick, tick);
+    };
     clearGrokAuthHashCache();
     signIn("one", "launch");
     const first = grokAuthIdentity(authPath);
     signIn("one", "refreshed");
     expect(grokAuthIdentity(authPath)).toBe(first);
     signIn("two", "refreshed");
+    expect(grokAuthIdentity(authPath)).not.toBe(first);
+  });
+
+  it("reuses the cached digest once auth.json's mtime has settled", () => {
+    const home = scratchHome(true);
+    const authPath = join(home, ".grok", "auth.json");
+    const settled = new Date(Date.now() - 60_000);
+    clearGrokAuthHashCache();
+    writeFileSync(authPath, '{"token":"one"}');
+    utimesSync(authPath, settled, settled);
+    const first = grokAuthIdentity(authPath);
+    // Equal stat with new bytes: only a cache hit returns the old digest.
+    writeFileSync(authPath, '{"token":"two"}');
+    utimesSync(authPath, settled, settled);
+    expect(grokAuthIdentity(authPath)).toBe(first);
+    clearGrokAuthHashCache(authPath);
     expect(grokAuthIdentity(authPath)).not.toBe(first);
   });
 
