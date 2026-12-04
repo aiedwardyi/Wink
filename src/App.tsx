@@ -43,7 +43,7 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { hopTab, PANE_KEY, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { endPaneHop, hopTab, PANE_KEY, paneHop, type PaneHop, PANE_TOOLS, useAutoShow, useCheckThread, useMapThread, useMediaThread, useShowItem, useTerminalThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { LIVE_VERIFY_V0 } from "../shared/live-verify";
 import { buildTerminalNotification, showNotification, type NotificationTarget } from "@/lib/notify";
 import { terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -193,9 +193,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const [terminalViews, setTerminalViews] = useState<Record<string, boolean>>({});
   const [paneFocus, setPaneFocus] = useState<{ sessionId: string | null; botId?: string } | null>(null);
   const paneRequest = useRef(0);
-  const shownPaneOrder = useRef<{ botId: string; order: string[] } | null>(null);
-  const onPaneOrder = useCallback((botId: string, order: string[] | null) => {
-    if (order) shownPaneOrder.current = { botId, order };
+  const terminalHop = useRef<PaneHop | null>(null);
+  const shownPaneOrder = useRef<{ botId: string; order: string[]; pane?: string | null } | null>(null);
+  const onPaneOrder = useCallback((botId: string, order: string[] | null, pane?: string | null) => {
+    if (order) shownPaneOrder.current = { botId, order, pane };
     else if (shownPaneOrder.current?.botId === botId) shownPaneOrder.current = null;
   }, []);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -225,11 +226,17 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const botThreadId = bot?.threadId;
   const openTerminal = useCallback(() => {
     if (!botId || !botThreadId) return;
-    if (!phoneMenuVisible) return openPaneTool("terminal", botThreadId, undefined);
+    if (!phoneMenuVisible) {
+      if (terminalThread !== botThreadId) terminalHop.current = paneHop(botThreadId);
+      return openPaneTool("terminal", botThreadId, undefined);
+    }
     trackScreen("terminal");
     trackFeature("terminal.open");
     setTerminalViews((views) => ({ ...views, [botId]: true }));
-  }, [botId, botThreadId, phoneMenuVisible]);
+  }, [botId, botThreadId, phoneMenuVisible, terminalThread]);
+  useEffect(() => {
+    if (!terminalOpen) terminalHop.current = null;
+  }, [terminalOpen]);
   // The first open mounts the view; it then stays mounted, so the shell never reloads.
   useLayoutEffect(() => {
     if (botId && terminalOpen && terminalViews[botId] === undefined) setTerminalViews((views) => ({ ...views, [botId]: false }));
@@ -470,14 +477,15 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           : e.code === "Digit9" || e.code === "Numpad9" ? 9
           : null;
         if (n !== null && e.altKey) {
-          if (!altDigitSelectsPane(Boolean(window.ogb?.terminal), !window.ogb) || !bot || group || nativeViewOverlayOpen || onboardingOpen) return;
+          if (!altDigitSelectsPane(Boolean(window.ogb?.terminal), !window.ogb) || !bot || group || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing) return;
           e.preventDefault();
           e.stopPropagation();
           const request = ++paneRequest.current;
           const shown = shownPaneOrder.current;
           if (shown?.botId === bot.id) {
             const sessionId = shown.order[n - 1];
-            if (sessionId) openTerminalPane(sessionId);
+            if (sessionId && sessionId === shown.pane) leaveTerminal(true);
+            else if (sessionId) openTerminalPane(sessionId);
             return;
           }
           const roster = window.ogb?.terminal
@@ -503,7 +511,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [state.appSettingsOpen, state.appSettingsSection, state.settingsOpen, bot, group, paneCard, openTerminalPane, nativeViewOverlayOpen, onboardingOpen, dispatch]);
+  }, [state.appSettingsOpen, state.appSettingsSection, state.settingsOpen, bot, group, paneCard, openTerminalPane, nativeViewOverlayOpen, onboardingOpen, phoneMenuVisible, dispatch]);
 
   useEffect(() => {
     if (!themeToast) return;
@@ -737,14 +745,19 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     });
   }, [bot?.id, bot?.cwd, chatShown]);
 
-  const closeTerminal = () => {
+  // A second Alt+number goes back to the pane tab the terminal took over; every other close shuts the pane.
+  const leaveTerminal = (back: boolean) => {
     paneRequest.current++;
-    if (!phoneMenuVisible) closePane();
-    else if (bot) setTerminalViews((views) => ({ ...views, [bot.id]: false }));
+    const hop = back ? terminalHop.current : null;
+    if (phoneMenuVisible) {
+      if (bot) setTerminalViews((views) => ({ ...views, [bot.id]: false }));
+    } else if (hop) endPaneHop(hop);
+    else closePane();
     requestAnimationFrame(() => {
       if (!composerNeedsTap()) conversationRef.current?.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")?.focus();
     });
   };
+  const closeTerminal = () => leaveTerminal(false);
 
   // Crossing the phone width carries an open terminal over: the Terminal tab on desktop, the cover on a phone.
   const crossed = useRef(phoneMenuVisible);

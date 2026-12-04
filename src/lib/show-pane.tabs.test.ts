@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
-import { closeShow, closeTab, moveTab, paneTabs, showItem, showMap, showMedia, showTimeline, togglePane, useAutoShow, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, type ShowItem } from "./show-pane";
+import { closeShow, closeTab, endPaneHop, moveTab, paneHop, paneTabs, showItem, showMap, showMedia, showTerminal, showTimeline, tabKey, togglePane, useAutoShow, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, type ShowItem } from "./show-pane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -88,4 +88,19 @@ it("a file that opens on its own becomes a tab but not the chat's last tab, and 
   await act(async () => closeShow());
   await act(async () => togglePane("t4", "idle"));
   expect(open).toEqual([deck("t4"), null, null, null, null]);
+});
+
+it("going back from the terminal skips a tab closed meanwhile for another tab, else the tool list", async () => {
+  await act(async () => { showMedia("t5"); showItem(deck("t5")); });
+  const hop = paneHop("t5")!;
+  await act(async () => { showTerminal("t5"); closeTab("t5", tabKey(deck("t5")), null); });
+  await act(async () => endPaneHop(hop));
+  await render("t5");
+  expect(open).toEqual([null, "t5", null, null, null]);
+  await act(async () => { showItem(deck("t6")); });
+  const only = paneHop("t6")!;
+  await act(async () => { showTerminal("t6"); closeTab("t6", tabKey(deck("t6")), null); });
+  await act(async () => endPaneHop(only));
+  await render("t6");
+  expect(open).toEqual([null, null, null, null, "t6"]);
 });
