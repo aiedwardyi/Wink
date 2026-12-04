@@ -429,14 +429,15 @@ export function warmChats(
   // each chat once: the thread cache may evict a warmed chat, and warming it again would never end
   const tried = new Set<string>();
   const next = () => {
-    // a chat coldLoad is reading lands on its own; a warm would read it whole on this thread
-    const cold = chats().filter((chat) => !store.loaded(chat.threadId) && !loads.has(chat.threadId) && !tried.has(chat.threadId));
+    const cold = chats().filter((chat) => !store.loaded(chat.threadId) && !tried.has(chat.threadId));
     return cold.find((chat) => chat.id === first) ?? cold[0];
   };
   const warm = async () => {
     for (let chat = next(); chat; chat = next()) {
       tried.add(chat.threadId);
       await new Promise((resolve) => setImmediate(resolve));
+      // a chat coldLoad is reading lands off this thread, and a warm would read it whole here; one that ends without landing it is still warmed
+      while (loads.has(chat.threadId)) await loads.get(chat.threadId);
       try {
         if (!store.loaded(chat.threadId) && !threadOver(chat.threadId, WARM_ROW_CAP)) store.warm(chat.threadId);
       } catch (error) {
