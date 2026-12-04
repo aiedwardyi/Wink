@@ -56,6 +56,7 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   group: Pick<Group, "defaultResponder">,
   replyTo?: Pick<Message, "from" | "author"> | null,
   picked?: readonly string[],
+  people?: readonly string[],
 ): T[] {
-  return roomResponders(text, members, effectiveDefaultResponder(group, members.filter((member) => !member.hidden)), replyTo, picked);
+  return roomResponders(text, members, effectiveDefaultResponder(group, members.filter((member) => !member.hidden)), replyTo, picked, people);
 }

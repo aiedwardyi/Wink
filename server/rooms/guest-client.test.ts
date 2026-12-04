@@ -7,12 +7,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { botChain } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
+import * as transport from "../phone-relay/https.ts";
 import { loopbackLookup } from "../phone-relay/testing/fake-relay.ts";
 import { listenLocal } from "../phone-relay/testing/net.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
 import { GuestClient, movedHosts, roomCodeHost, uploadDeadline, type GuestClientDeps } from "./guest-client.ts";
 import * as joinedFiles from "./joined-files.ts";
-import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntries, joinedKey, joinedRoom, removeJoined, saveJoined, seatTaken, setJoinedSentName, setJoinedState, type JoinedEntry } from "./joined.ts";
+import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntries, joinedKey, joinedRoom, removeJoined, saveJoined, saveMyRoomBot, seatTaken, setJoinedSentName, setJoinedState, type JoinedEntry } from "./joined.ts";
 import { joinedRoute } from "./joined-routes.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
@@ -348,6 +349,46 @@ describe("join", () => {
 });
 
 describe("sync", () => {
+  it("keeps a bot's finished status behind its delayed working status", async () => {
+    const received: string[][] = [];
+    route = (req, res, body) => {
+      if (!req.url?.endsWith("/status")) return quietDoor(req, res);
+      received.push(JSON.parse(body).working);
+      reply(res, 200, { ok: true });
+    };
+    let working = false;
+    const c = guest({ botTurn: () => ({ working }) });
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-pete", "pete");
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const request = transport.httpsRequest;
+    let statusPosts = 0;
+    const send = vi.spyOn(transport, "httpsRequest").mockImplementation(async (req, deps) => {
+      if (req.url.endsWith("/status")) {
+        statusPosts += 1;
+        if (statusPosts === 1) await held;
+      }
+      return request(req, deps);
+    });
+    try {
+      working = true;
+      c.botsWorking("r1");
+      await until(() => statusPosts === 1);
+      working = false;
+      c.botsWorking("r1");
+      expect(statusPosts).toBe(1);
+      release();
+      await until(() => received.length === 2);
+      expect(received).toEqual([["tb-pete"], []]);
+    } finally {
+      release();
+      send.mockRestore();
+    }
+  });
+
   it.each([false, true])("identifies this PC when resuming an existing membership with cached state %s", async (cached) => {
     route = quietDoor;
     saveJoined("r1", HOST, STATE.me, KEY);

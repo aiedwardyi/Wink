@@ -53,6 +53,16 @@ describe("the composer routes a room line as the server does", () => {
     expect(roomLineSteers("why?", members, "scout", botLine("scout"))).toBe(true);
     for (const replyTo of [botLine("pixel"), botLine("ray"), teamLine]) expect(roomLineSteers("why?", members, "scout", replyTo)).toBe(false);
   });
+
+  it("posts a teammate mention to the room while a mention of the busy bot still steers", () => {
+    const defaultResponder = { kind: "member", botId: "scout" } as const;
+    const people = ["Mina Park"];
+    const text = "@Mina Park lunch?";
+    expect(roomResponders(text, members, defaultResponder, undefined, undefined, people)).toEqual([]);
+    expect(roomLineSteers(text, members, "scout", undefined, undefined, people)).toBe(false);
+    expect(roomRespondersForComposer(text, members, { defaultResponder }, undefined, undefined, people)).toEqual([]);
+    expect(roomLineSteers("@Scout lunch?", members, "scout", undefined, undefined, people)).toBe(true);
+  });
 });
 
 

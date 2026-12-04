@@ -33,9 +33,10 @@ export function roomLineSteers<T extends { id: string; name: string; hidden?: bo
   busyBotId: string | null | undefined,
   replyTo?: Pick<Message, "from" | "author"> | null,
   picked?: readonly string[],
+  people?: readonly string[],
 ): boolean {
   if (!busyBotId) return false;
-  const responders = roomRespondersForComposer(text, members, { defaultResponder: { kind: "member", botId: busyBotId } }, replyTo, picked);
+  const responders = roomRespondersForComposer(text, members, { defaultResponder: { kind: "member", botId: busyBotId } }, replyTo, picked, people);
   return responders.length === 1 && responders[0]!.id === busyBotId;
 }
 

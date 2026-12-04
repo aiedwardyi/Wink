@@ -224,6 +224,7 @@ export class GuestClient {
   private readonly renaming = new Map<string, Promise<void>>();
   private readonly oldNames = new Set<string>();
   private readonly syncs = new Map<string, Sync>();
+  private readonly statusPosts = new Map<string, Promise<unknown>>();
   private readonly sending = new Map<string, Promise<unknown>>();
   private readonly pending = new Map<string, number>();
   private readonly alerts = new Map<string, RoomAlert>();
@@ -746,8 +747,8 @@ export class GuestClient {
     if (sync.stopped || sync.link === link) return;
     sync.link = link;
     sync.status = undefined;
-    // the host forgets this PC's working bots when its stream opens
-    sync.said = "";
+    // an outstanding POST can outlast the host's reset when the stream opens
+    sync.said = this.statusPosts.has(roomId) ? undefined : "";
     if (link === "live") this.botsWorking(roomId);
     this.changed(roomId);
   }
@@ -761,8 +762,14 @@ export class GuestClient {
     const said = working.join(",");
     if (sync.said === said) return;
     sync.said = said;
-    // an older host has no status route and answers 404
-    void this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working })).catch(() => {});
+    // Each POST replaces this PC's whole working list.
+    const next = (this.statusPosts.get(roomId) ?? Promise.resolve()).then(() => {
+      if (sync.stopped || sync.link !== "live" || joinedKey(roomId)?.key !== creds.key) return;
+      return this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working }));
+    }).catch(() => {}).finally(() => {
+      if (this.statusPosts.get(roomId) === next) this.statusPosts.delete(roomId);
+    });
+    this.statusPosts.set(roomId, next);
   }
 
   private retry(roomId: string, sync: Sync): void {
