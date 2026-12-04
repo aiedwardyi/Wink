@@ -96,6 +96,23 @@ const isDoneLog = (source: string) => DONE_LOG.test(source.replace(/^memory\//, 
 // a done-log entry's own stamp, right after its status: "- Ask A1 (chat 63796fef): done 2026-12-04 15:00 — ..."
 const ENTRY_STAMP = /^[^—]*?\b(20\d{2}-\d{2}-\d{2}) (\d{2}:\d{2})\b/;
 
+const ASK_LINE = /^(- Ask [^:]{1,60}: [^—]*?) — (.*)$/;
+function doneHead(line: string): string {
+  const match = ASK_LINE.exec(line);
+  if (!match) return "";
+  let ask = match[2]!.split(` — owner's last message: "`)[0]!;
+  // the ref is the last bracketed part
+  for (let at = ask.length - 1, depth = 0; ask.endsWith(")") && at >= 0; at--) {
+    if (ask[at] === ")") depth++;
+    else if (ask[at] === "(" && !--depth) {
+      ask = ask.slice(0, at).trimEnd();
+      break;
+    }
+  }
+  const head = `${match[1]} — ${ask}`;
+  return !hiddenFromRecall(head) ? head : !hiddenFromRecall(match[1]!) ? match[1]! : "";
+}
+
 function firstCell(text: string): string {
   const cells = text.replace(/^[-*]\s+/, "").split("|").map((cell) => cell.trim()).filter(Boolean);
   return (/^\d+$/.test(cells[0] ?? "") ? cells[1] : cells[0]) ?? "";
@@ -130,8 +147,9 @@ function piecesOfFile(file: NoteFile): Piece[][] {
       heading = words(clean(line));
       return;
     }
-    if (hiddenFromRecall(line)) return;
-    const text = clean(line);
+    // a hidden done-log line still decides its ask's state, so Wink's own head of it stays: state, time and ask, never the ref or the quote
+    const text = clean(hiddenFromRecall(line) ? (isDoneLog(file.source) && doneHead(line)) || "" : line);
+    if (!text) return;
     const table = line.startsWith("|");
     const cell = words(firstCell(text).slice(0, TITLE_CHARS));
     // a timeline field like "Picked:", a goal or an archived note belongs to its own entry, never one topic across entries

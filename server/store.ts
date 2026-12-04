@@ -19,7 +19,7 @@ import { syncPathChanged } from "./thread-sync-path.ts";
 import { THREAD_CACHE_CHARS, ThreadCache, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
-import { mentionedBots, roomResponders } from "../shared/room-routing.ts";
+import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
 
 export { mentionedBots, roomResponders };
 import { removeWorkspace } from "./workspace.ts";
@@ -2331,7 +2331,8 @@ export class Store {
     try {
       const said = () => {
         const message = packet.instructionId ? this.row(packet.threadId, packet.instructionId) : undefined;
-        return message && typedByHost(message) ? message.text : undefined;
+        // a pasted block or an attached file's tag is not the owner's words
+        return message && typedByHost(message) ? typedText(message.text ?? "").trim() || undefined : undefined;
       };
       const writer = packet.updatedBy === "bot" ? this.bot(packet.botId)?.name ?? packet.botId : "Wink";
       const lines = doneLines(before, packet, seen, { writer, said });

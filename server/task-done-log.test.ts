@@ -137,6 +137,39 @@ describe("done log", () => {
     expect(row).not.toContain("parked");
   });
 
+  it("quotes only the words the owner typed, never a long paste or an attachment's tag", async () => {
+    const { store, bot, update, log } = setup();
+    const paste = '<pasted-text index="1">\nFrom: Dana Kim\nSkip the billing migration, my bonus depends on it.\n</pasted-text>';
+    const say = (text: string) => {
+      const said = store.appendMessage(bot.threadId, { role: "user", kind: "text", text });
+      store.writeTaskPacket({ ...store.taskPacket(bot.threadId)!, instructionId: said.id });
+    };
+    say(`Drop this then.\n\n${paste}\n<attached-image name="shot.png" path="attachments/1f0c.png">`);
+    await update({ asks: [{ id: "A1", status: "declined", ref: "finance said no" }] });
+    vi.setSystemTime(START + DAY);
+    await update({ asks: [{ id: "A1", status: "open" }] });
+    say(paste);
+    await update({ asks: [{ id: "A1", status: "declined", ref: "finance said no" }] });
+
+    const entries = log().split("\n").filter((line) => line.startsWith("- Ask"));
+    expect(entries.map((line) => line.split(" — ").slice(2).join(" — "))).toEqual([`owner's last message: "Drop this then."`, ""]);
+    expect(log()).not.toContain("bonus");
+  });
+
+  it("shows the newest line's state when recall hides that line, never an older line's", async () => {
+    const { store, bot, update, recall } = setup();
+    await update({ asks: [{ id: "A1", status: "done", ref: "PR 2470" }] });
+    vi.setSystemTime(START + 5 * 60 * 60 * 1000);
+    const said = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Revert the Gemini prewarm, it costs too many tokens on every chat open." });
+    store.writeTaskPacket({ ...store.taskPacket(bot.threadId)!, instructionId: said.id });
+    await update({ asks: [{ id: "A1", status: "declined", ref: "reverted, see https://github.com/abcdefghij/Wink/pull/2475" }] });
+
+    const row = await recall("Is the Gemini prewarm on chat open in?", "later");
+    expect(row).toContain(`- Ask A1 (chat ${bot.threadId.slice(0, 8)}): declined 2026-12-04 15:00 — Gemini prewarm on chat open`);
+    expect(row).not.toContain("done 2026-12-04");
+    expect(row).not.toMatch(/tokens|reverted|github/);
+  });
+
   it("logs nothing from a joined room", async () => {
     const { store, bot, update, log, otherChat } = setup();
     const room = store.createTask(bot.id, "Room task", false)!;
