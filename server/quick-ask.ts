@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { isVoiceLine } from "../shared/live-call.ts";
 import { isOpenRequest, scanQuestion } from "../shared/open-question.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { logReplyClaims } from "./claim-check.ts";
 import { DATA_DIR } from "./config.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
 import { callLinesSinceLastUserTurn } from "./live-call.ts";
@@ -383,6 +384,7 @@ async function land(store: QuickDeps["store"], instance: ProviderInstance | null
   const quick: NonNullable<Message["quick"]> = { state: "answer", askId: ask.id };
   if (receipt) quick.receipt = true;
   const answer = store.appendMessage(threadId, { role: "bot", kind: "text", text, engine: instance?.driverKind, quick });
+  if (!receipt) logReplyClaims(DATA_DIR, { threadId, messageId: answer.id, botId: current.id, quick: true, text, rows: [] });
   if (!current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
   const note = `${NOTE_HEAD} Q: ${ask.text?.trim()} A: ${text}`;
   await steerUntilTaken(instance?.adapter, threadId, note, () => {
