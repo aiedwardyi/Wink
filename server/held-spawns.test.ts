@@ -1,26 +1,29 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 
 import { paneNotesSinceLastUserTurn } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { createPlaybookGate, launchCard } from "./harness-playbook.ts";
 import { createHeldSpawns, heldSpawnNote } from "./held-spawns.ts";
-import { PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, PaneWakeScheduler } from "./pane-wake.ts";
+import { PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, PaneWakeScheduler, type WakeAdmission } from "./pane-wake.ts";
 import { createQuietEnd } from "./quiet-end.ts";
 import { Store } from "./store.ts";
 
 const CARD = "C:\\cards\\FIX.md";
 const HOLD = `Held: ${CARD} is a fix card that names no change to undo. Fill ## Undo first. Then send the spawn again.`;
 
+type Wake = (botId: string, threadId: string, admission: WakeAdmission) => void;
+type EndTurn = (threadId: string, turnId: string) => Promise<void>;
+
 describe("held spawns", () => {
   let store: Store;
   let botId: string;
   let threadId: string;
   let live: Set<string>;
-  let wake: ReturnType<typeof vi.fn>;
-  let endTurn: ReturnType<typeof vi.fn>;
+  let wake: Mock<Wake>;
+  let endTurn: Mock<EndTurn>;
   let held: ReturnType<typeof createHeldSpawns>;
   let emit: (patch: Record<string, unknown>) => void;
 
@@ -29,8 +32,8 @@ describe("held spawns", () => {
     store = new Store(() => ({ instanceId: "fake", model: "fake" }));
     ({ id: botId, threadId } = store.createBot());
     live = new Set();
-    wake = vi.fn();
-    endTurn = vi.fn(async () => {});
+    wake = vi.fn<Wake>();
+    endTurn = vi.fn<EndTurn>(async () => {});
     const scheduler = new PaneWakeScheduler({
       enabled: () => true,
       busy: () => live.size > 0,
