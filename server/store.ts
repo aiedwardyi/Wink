@@ -205,6 +205,8 @@ export interface Message {
   quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
   roomEcho?: { groupId: string; noted?: true };
+  /** A group line its owner took home, kept under its real author. */
+  takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
   /** Hidden: a later text of its turn says the same, so replay skips it. */
@@ -381,6 +383,8 @@ export interface TaskRecord {
    * taken turns since — so this is what decides an inline replay. Absent
    * on tasks from before the field existed. */
   lastInstanceId?: string;
+  /** A private chat holding lines its owner took home from one group; group turns never read it. */
+  notesFrom?: { id: string; name: string };
   /** model used by the most recent dispatch; absent on older tasks */
   lastModel?: string;
   /** what this task has spent: banked once per turn from turn.completed */
@@ -2357,7 +2361,7 @@ export class Store {
 
   /** A fresh context on the same bot: new thread, new session, same
    * persona/tools/computer. Becomes the active task. */
-  createTask(botId: string, title?: string, activate = true): TaskRecord | null {
+  createTask(botId: string, title?: string, activate = true, notesFrom?: TaskRecord["notesFrom"]): TaskRecord | null {
     const bot = this.bot(botId);
     if (!bot) return null;
     const task: TaskRecord = {
@@ -2365,6 +2369,7 @@ export class Store {
       title: title?.trim() || UNTITLED_TASK,
       createdAt: Date.now(),
       resumeCursors: {},
+      ...(notesFrom ? { notesFrom } : {}),
     };
     bot.tasks = [task, ...(bot.tasks ?? [])];
     if (activate) {

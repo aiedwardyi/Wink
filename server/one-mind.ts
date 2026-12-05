@@ -8,6 +8,7 @@ import { estimateContextTokens, isFallbackSummary } from "./context-compaction.t
 import type { RuntimeEvent } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { searchMessages, type SearchHit } from "./message-db.ts";
+import { isNotesThread } from "./notes-thread.ts";
 import { redactRoomMemory } from "./redact.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { replayEngineTag } from "./turn-context.ts";
@@ -24,6 +25,8 @@ const TOPIC_CHARS = 120;
 const ECHO_ASK = 600;
 const ECHO_ANSWER = 2_000;
 const ECHO_TOKENS = 4_000;
+const NOTE_NAME_CHARS = 120;
+const NOTE_CHARS = 8_000;
 const MODEL_EVENTS: ReadonlySet<string> = new Set(["content.delta", "item.started", "item.completed"]);
 
 type Chats = Pick<BotRecord, "threadId" | "tasks">;
@@ -31,9 +34,9 @@ type Chats = Pick<BotRecord, "threadId" | "tasks">;
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
 const said = (message: Message) => message.kind === "text" && !message.summarized && Boolean(message.text?.trim());
 
-/** The bot's own task threads with its owner; `skip` holds side threads (routine runs, joined rooms' tasks). */
+/** The bot's own task threads with its owner; `skip` holds side threads (routine runs, joined rooms' tasks). A group's notes chat is never one. */
 export function ownerChats(bot: Chats, skip: ReadonlySet<string>): string[] {
-  const ids = bot.tasks?.length ? bot.tasks.map((task) => task.threadId) : [bot.threadId];
+  const ids = bot.tasks?.length ? bot.tasks.filter((task) => !isNotesThread(task)).map((task) => task.threadId) : [bot.threadId];
   return ids.filter((id) => !skip.has(id));
 }
 
@@ -110,6 +113,88 @@ export function ownerTopics(messages: readonly Message[], owner: string): string
   if (!lines.length) return "";
   const topics = lines.slice(-TOPICS).map((line) => `- ${clip(line, TOPIC_CHARS)}`);
   return redactRoomMemory([`[Private: recent topics from your 1:1 with ${owner}. ${SEARCH_TOOL} finds the details. Share only what this task needs.]`, ...topics].join("\n"));
+}
+
+/** The open 1:1's topics for a room turn; none while the open chat is a group's notes. */
+export function activeOwnerTopics(store: Pick<Store, "activePath" | "taskByThread">, bot: Pick<BotRecord, "id" | "threadId">, owner: string): string {
+  return isNotesThread(store.taskByThread(bot.id, bot.threadId)) ? "" : ownerTopics(store.activePath(bot.threadId), owner);
+}
+
+/** Where taken-home lines go: the Chief of Staff, else the first bot made. */
+export function notesHomeBot(bots: readonly BotRecord[]): BotRecord | undefined {
+  const shown = bots.filter((bot) => !bot.hidden);
+  return shown.find((bot) => bot.chiefOfStaff) ?? shown.reduce<BotRecord | undefined>((first, bot) => (!first || (bot.createdAt ?? 0) < (first.createdAt ?? 0) ? bot : first), undefined);
+}
+
+/** Copies one group line, under its real author, into the owner's private notes chat for that group; the group itself is never written. */
+export function takeNoteHome(
+  store: Pick<Store, "tasks" | "createTask" | "appendMessage">,
+  botId: string,
+  group: { id: string; name: string },
+  author: string,
+  text: string,
+  repliedTo?: string,
+): { threadId: string; message: Message } | null {
+  const task = store.tasks(botId).find((candidate) => candidate.notesFrom?.id === group.id)
+    ?? store.createTask(botId, `Notes from ${group.name}`, false, { id: group.id, name: group.name });
+  if (!task) return null;
+  const said = repliedTo ? `${author} replied to ${repliedTo} in ${group.name}` : `${author} in ${group.name}`;
+  // quiet: a saved line waits for the owner's next message and never wakes the bot on its own
+  const message = store.appendMessage(task.threadId, { role: "bot", kind: "note", quiet: true, takenHome: true, text: `${said}: ${text}` });
+  return { threadId: task.threadId, message };
+}
+
+type People = readonly { id: string; name: string }[];
+type GroupLine = { role?: string; kind?: string; from?: { name: string }; author?: { kind: string; name: string; owner?: string }; text?: string; replyToId?: string };
+
+/** Room rows the store does not hold: a hosted room's people, and a joined room's own log. */
+export interface RoomReads {
+  people(roomId: string): People;
+  joined(roomId: string): { name: string; people: People; line(id: string): GroupLine | undefined } | null;
+}
+
+function lineAuthor(line: GroupLine, owner: string, people: People): string {
+  const author = line.author;
+  if (!author) return line.role === "user" ? owner : line.from?.name ?? "A bot";
+  const ownedBy = author.kind === "bot" && author.owner ? people.find((person) => person.id === author.owner)?.name : undefined;
+  return ownedBy ? `${author.name} (${ownedBy}'s bot)` : author.name || owner;
+}
+
+/** A group line as this PC holds it: the group's name, who wrote it and who it replied to; null when either is not here. */
+export function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms: RoomReads, groupId: string, messageId: string, owner: string) {
+  const group = store.group(groupId);
+  const source = !group ? rooms.joined(groupId) : group.dm ? null : {
+    name: group.name,
+    people: group.hosted ? rooms.people(group.hosted.roomId) : [],
+    line: (id: string): GroupLine | undefined => store.messagesFor(group.threadId).find((row) => row.id === id),
+  };
+  const line = source?.line(messageId);
+  if (!source || !line?.text?.trim() || (line.kind && line.kind !== "text")) return null;
+  const target = line.replyToId ? source.line(line.replyToId) : undefined;
+  return {
+    group: { id: groupId, name: clip(source.name, NOTE_NAME_CHARS) },
+    author: clip(lineAuthor(line, owner, source.people), NOTE_NAME_CHARS),
+    text: clip(line.text.trim(), NOTE_CHARS),
+    ...(target ? { repliedTo: clip(lineAuthor(target, owner, source.people), NOTE_NAME_CHARS) } : {}),
+  };
+}
+
+/** POST /api/notes-home: the owner keeps one group line in their own bot's notes chat for that group. The line is read here, never taken from the caller. */
+export async function notesHomeRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: { store: Pick<Store, "bots" | "tasks" | "createTask" | "appendMessage" | "group" | "messagesFor">; rooms: RoomReads; owner: () => string },
+): Promise<void> {
+  const body = await readBody(req);
+  const groupId = typeof body?.groupId === "string" ? body.groupId : "";
+  const messageId = typeof body?.messageId === "string" ? body.messageId : "";
+  if (!groupId || !messageId) return json(res, 400, { error: "groupId and messageId are required" });
+  const line = readGroupLine(deps.store, deps.rooms, groupId, messageId, deps.owner());
+  if (!line) return json(res, 404, { error: "no such line in that group" });
+  const bot = notesHomeBot(deps.store.bots);
+  if (!bot) return json(res, 409, { error: "add a bot first" });
+  const saved = takeNoteHome(deps.store, bot.id, line.group, line.author, line.text, line.repliedTo);
+  return saved ? json(res, 200, { botId: bot.id, threadId: saved.threadId }) : json(res, 404, { error: "no such bot" });
 }
 
 /** One hidden row in the bot's active 1:1 for a settled room turn; none when it said nothing. */

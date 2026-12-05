@@ -5,7 +5,7 @@
 // phone's own selection.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowUp, Copy, MessageSquareReply, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
+import { ArrowUp, Copy, MessageSquareReply, NotebookPen, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
 import { EXTENDED_REACTIONS } from "../../shared/reactions";
 import type { Message } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
@@ -391,6 +391,7 @@ export function MessageMenu({
   opener,
   target,
   onReply,
+  onTakeHome,
   onPin,
   onReact,
   onDelete,
@@ -403,6 +404,8 @@ export function MessageMenu({
   opener: HTMLElement;
   target: MessageMenuTarget;
   onReply?: (message: Message) => void;
+  /** Group menus: copy the line into the owner's own bot's notes for that group. */
+  onTakeHome?: (message: Message) => void;
   onPin?: (message: Message) => void;
   onReact?: (emoji: string) => void;
   onDelete?: () => void;
@@ -589,6 +592,21 @@ export function MessageMenu({
         >
           <MessageSquareReply size={16} className="text-ink-secondary" />
           {t("chat.reply")}
+        </button>
+      )}
+      {onTakeHome && message.kind === "text" && Boolean(message.text?.trim()) && (
+        <button
+          type="button"
+          role="menuitem"
+          data-menu-take-home
+          onClick={() => {
+            onTakeHome(message);
+            closeMenu(opener, ref.current, onClose);
+          }}
+          className={cn(ROW_CLASS, touch && "min-h-10")}
+        >
+          <NotebookPen size={16} className="text-ink-secondary" />
+          {t("chat.takeNotesHome")}
         </button>
       )}
       <button
