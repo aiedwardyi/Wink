@@ -9,7 +9,7 @@ import { RateLimiter, rateKey } from "../phone-auth.ts";
 import { parseSendId } from "../send-idempotency.ts";
 import type { Message, Store } from "../store.ts";
 import { revalidatePersonAsks, type HostedGroup } from "./asks.ts";
-import { committedRoomText, noticeText, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, type RoomPerson } from "./db.ts";
+import { committedAs, committedRoomText, noticeText, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
 import {
   anyDoorStreams,
   broadcastDoorReactions,
@@ -42,9 +42,8 @@ import { recordRoomJoin } from "./share.ts";
 import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots } from "./team-bots.ts";
 
 const MINUTE = 60_000;
-const BODY_BYTES = 16 * 1024;
-/** A bot answer is up to 20k characters of any script. */
-const BOT_BODY_BYTES = 96 * 1024;
+/** A line at the limit in any script (JSON spends at most 6 bytes a unit) and its other fields. */
+const BODY_BYTES = ROOM_TEXT_MAX * 6 + 16 * 1024;
 const JOIN_BODY_BYTES = 1024;
 const SNAPSHOT_ENTRIES = 200;
 /** Under the 4 MiB reply cap older guests read, with room left for state. */
@@ -375,7 +374,7 @@ function pictureMetadata(value: string | string[] | undefined): unknown {
 // a picture has its own action: an older host's bot-send would post its caption and drop the file
 async function botSend(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson, picture = false): Promise<void> {
   const upload = picture && req.headers["content-type"] === "application/octet-stream";
-  const body = upload ? { ok: true as const, value: pictureMetadata(req.headers["x-orbit-room-picture"]) } : await readJson(req, BOT_BODY_BYTES);
+  const body = upload ? { ok: true as const, value: pictureMetadata(req.headers["x-orbit-room-picture"]) } : await readJson(req, BODY_BYTES);
   if (!body.ok) return bodyError(res, body.status);
   const answer = (status: number, value: unknown) =>
     upload && !req.readableEnded ? replyRoomFile(res, status, value, req) : send(res, status, value);
@@ -613,12 +612,13 @@ async function sendLine(req: IncomingMessage, res: ServerResponse, roomId: strin
     const earlier = sendId ? door!.deps.store.messagesFor(group.threadId).find((message) => message.sendId === sendId && message.author?.id === (still.person.host ? "host" : person.id)) : undefined;
     if (earlier) {
       const entry = earlier.roomEntryId ? roomEntry(roomId, earlier.roomEntryId) : null;
-      if (!entry || (still.person.host && entry.seat !== person.id) || entry.text !== committedRoomText("person", text) || entry.replyToId !== replyToId || !sameFiles((entry.files ?? []).map((file) => file.id), fileIds)) {
+      if (!entry || (still.person.host && entry.seat !== person.id) || !committedAs(entry.text, text) || entry.replyToId !== replyToId || !sameFiles((entry.files ?? []).map((file) => file.id), fileIds)) {
         return send(res, 409, { error: "sendId was used for another message" });
       }
       return send(res, 200, { entry: doorEntry(entry) });
     }
-    const { entry } = hostedSend(group, { kind: "person", id: person.id }, text, replyToId, sendId, fileIds);
+    const picked = Array.isArray(fields?.mentionIds) ? fields.mentionIds.filter((id): id is string => typeof id === "string") : [];
+    const { entry } = hostedSend(group, { kind: "person", id: person.id }, text, replyToId, sendId, fileIds, undefined, undefined, picked);
     send(res, 200, { entry: doorEntry(entry) });
   } catch (error) {
     const status = (error as { status?: number }).status;
