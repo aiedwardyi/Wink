@@ -32,6 +32,11 @@ describe("ui kit gate", () => {
     ["row", 'export const A = ({ go }) => <button onClick={go} className="w-full px-6 text-left hover:bg-raised/40">Post</button>;', tsx],
     ["link", "export const A = ({ url }) => <a href={url}>Docs</a>;", tsx],
     ["link", 'export const A = ({ url }) => <a href={url} target="_self">Docs</a>;', tsx],
+    ["keys", "export const A = () => <kbd>Alt U</kbd>;", tsx],
+    ["keys", 'export const A = () => <span title="Option+M" />;', tsx],
+    ["keys", "export const A = () => <kbd>Option T</kbd>;", tsx],
+    ["keys", "export const A = () => <kbd>Alt\n  X</kbd>;", tsx],
+    ["keys", 'export const A = ({ key }) => <kbd>{`Alt+${key}`}</kbd>;', tsx],
   ])("rejects a hand-rolled %s: %s", (rule, source, file) => {
     expect(uiKitHits(file, source).map((hit) => hit.rule)).toEqual([rule]);
   });
@@ -57,6 +62,13 @@ describe("ui kit gate", () => {
     ['import { SwitchRow } from "./BotDetailsRows"; export const A = ({ on, flip }) => <SwitchRow label="Alerts" on={on} onToggle={flip} />;', tsx],
     ['import { SegmentedRow } from "./Segmented"; export const A = ({ value, pick }) => <SegmentedRow label="Style" value={value} options={[{ id: "a", label: "A" }, { id: "b", label: "B" }]} onChange={pick} />;', tsx],
     ['export const A = ({ url }) => <a href={url} target="_blank" rel="noreferrer">Docs</a>;', tsx],
+    ['import { shortcutKeys } from "@/lib/shortcuts"; export const A = () => <kbd aria-keyshortcuts="Alt+ArrowUp">{shortcutKeys("usage").join(" ")}</kbd>;', tsx],
+    ["export const A = () => <p>Choose Option A to continue.</p>;", tsx],
+    ['export const A = () => <Note text="Choose Option A to continue." />;', tsx],
+    ['export const A = ({ open }) => <button aria-keyshortcuts="Alt+U" onClick={open}>Usage</button>;', tsx],
+    ['export const A = ({ on }) => <button aria-keyshortcuts={on ? "Alt+U" : undefined} />;', tsx],
+    ['export const A = ({ on }) => <button aria-keyshortcuts={on && "Ctrl+Enter"} />;', tsx],
+    ['export const A = () => <button {...{ "aria-keyshortcuts": "Alt+U" }} />;', tsx],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
   });
