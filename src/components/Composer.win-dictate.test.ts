@@ -21,6 +21,7 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => {
   return { ...actual, useDesktopCapabilities: () => ({ capabilities: { host: { platform: host_.platform }, dictation: { available: host_.dictation } }, ready: true }) };
 });
 
+import * as usageStats from "@/lib/usage-stats";
 import { Composer } from "./Composer";
 
 let root: ReturnType<typeof createRoot> | null = null;
@@ -54,5 +55,21 @@ describe("composer dictate button", () => {
     Object.assign(host_, { platform: "darwin", dictation: true });
     await mount();
     expect(mic()).not.toBeNull();
+  });
+
+  it("counts voice.dictate when dictation starts, not when it stops", async () => {
+    Object.assign(host_, { platform: "darwin", dictation: true });
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    Object.assign(window, { ogb: { onSpeechTranscript: () => () => {}, onSpeechEnd: () => () => {}, speechStart: async () => {}, speechStop: async () => {} } });
+    try {
+      await mount();
+      await act(async () => (mic() as HTMLElement).click());
+      expect(track.mock.calls).toEqual([["voice.dictate"]]);
+      await act(async () => (host!.querySelector('button[aria-label="Stop dictation"]') as HTMLElement).click());
+      expect(track).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(window, "ogb");
+      track.mockRestore();
+    }
   });
 });

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { I18nProvider, persistPreference } from "@/lib/i18n";
+import * as usageStats from "@/lib/usage-stats";
 import { ROOM_ALERTS_OFF_KEY, roomAlertsOff, setRoomAlerts } from "@/lib/room-alerts";
 import type { WebPushState } from "@/lib/web-push";
 import { RoomAlertsBell } from "./RoomAlertsBell";
@@ -62,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await act(async () => root.unmount());
   document.body.replaceChildren();
   vi.unstubAllGlobals();
@@ -247,4 +249,13 @@ it.each([false, true])("clears its refusal on retry while preserving an unrelate
   await settle();
   expect(on()).toBe("on");
   expect(mock.state.error).toBe(unrelated ? "Another failure" : null);
+});
+
+it("counts a toggle as room-alerts", async () => {
+  const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+  mock.read.mockResolvedValue("on");
+  await render();
+  expect(track).not.toHaveBeenCalledWith("room-alerts");
+  await tap();
+  expect(track).toHaveBeenCalledWith("room-alerts");
 });

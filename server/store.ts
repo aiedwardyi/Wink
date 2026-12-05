@@ -257,6 +257,8 @@ export interface Message {
   author?: import("./rooms/db.ts").RoomAuthor;
   /** A joined room's row that anyone but this PC's person typed: no replay lets its @ name a file. */
   guest?: boolean;
+  /** A joined room's Reply: who wrote the room line it answers; that line stays in the room. */
+  repliedTo?: string;
   roomEntryId?: string;
   roomFiles?: import("./rooms/db.ts").RoomFile[];
   quiet?: true;
