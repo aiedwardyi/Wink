@@ -533,7 +533,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload, CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload]);
+    if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload], [CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload]);
   }, [state.hydrated]);
 
   useEffect(() => {
