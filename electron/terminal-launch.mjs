@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process";
-import { existsSync as defaultExistsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync as defaultExistsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { translate } from "./i18n.mjs";
+import { userPathLines } from "./user-path.mjs";
 
-/** Resolve only after the launcher really spawns or reports an error. */
-function launch(executable, args, options, run = execFile) {
+/** Resolve only after the launcher really spawns or reports an error; `untilExit` waits for exit code 0 instead. */
+function launch(executable, args, options, run = execFile, untilExit = false) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -21,8 +24,9 @@ function launch(executable, args, options, run = execFile) {
       if (ok) child.unref?.();
       resolve(ok);
     };
-    child.once("spawn", () => finish(true));
+    child.once("spawn", () => { if (!untilExit) finish(true); });
     child.once("error", () => finish(false));
+    if (untilExit) child.once("exit", (code) => finish(code === 0));
   });
 }
 
@@ -136,8 +140,10 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
       ...(needsGit ? [
         REFRESH_PATH,
         "if (-not (Get-Command git -ErrorAction SilentlyContinue)) {",
+        "do {",
         "$git = $false; try { winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements; $git = $LASTEXITCODE -eq 0 } catch {}",
         `if (-not $git) { Write-Host "${translate(locale, "install.gitFailed")}" }`,
+        "} while (-not $git -and $(try { [Console]::ReadKey($true).Key -eq 'G' } catch { $false }))",
         REFRESH_PATH,
         "}",
       ] : []),
@@ -151,8 +157,12 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
       ] : []),
       `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`$ErrorActionPreference='Stop'\n${installEnv}${command}`, "utf16le").toString("base64")}`,
       `if ($LASTEXITCODE -ne 0) { Write-Host "${translate(locale, "install.failed")}"; return }`,
+      ...userPathLines(driverKind, locale),
       REFRESH_PATH,
-      ...(signIn ? [`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`] : []),
+      ...(signIn ? [
+        `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`,
+        `if ($LASTEXITCODE -eq 0) { Write-Host "${translate(locale, "install.signedIn")}" }`,
+      ] : []),
     ].join("\n");
   }
   return `echo '${installingLine(driverKind, locale)}'\n${signIn ? `{\n${command}\n} && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : command}`;
@@ -166,7 +176,15 @@ export async function openInstallTerminal(install, platform = process.platform, 
       pathExt: deps.pathExt ?? process.env.PATHEXT,
       existsSync: deps.existsSync ?? defaultExistsSync,
     });
-    return launch("cmd.exe", ["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand", Buffer.from(buildInstallScript({ ...install, needsGit }, platform), "utf16le").toString("base64")], { windowsHide: true }, run);
+    // cmd.exe refuses a line over 8191 chars, so the script rides in a file; the BOM makes PowerShell 5.1 read Korean as UTF-8.
+    const dir = deps.tempDir ?? joinPath(tmpdir(), "wink-install");
+    mkdirSync(dir, { recursive: true });
+    const file = joinPath(dir, `install-${randomUUID()}.ps1`);
+    writeFileSync(file, `\ufeffRemove-Item -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue\n${buildInstallScript({ ...install, needsGit }, platform)}`);
+    // start can spawn and still refuse (line too long, missing program); only its exit code says a window opened.
+    const opened = await launch("cmd.exe", ["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File", file], { windowsHide: true }, run, true);
+    if (!opened) rmSync(file, { force: true });
+    return opened;
   }
   if (platform === "darwin") {
     return openMacTerminal(buildInstallScript(install, platform), run);
