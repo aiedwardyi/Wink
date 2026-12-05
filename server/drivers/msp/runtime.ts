@@ -859,9 +859,11 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         const settle = (ok: boolean, stopReason: string | null) => {
           if (state.settled) return;
           state.settled = true;
-          if (state.sessionId && compacted) systemHeld.forget(state.sessionId);
-          else if (state.sessionId && systemSent && ok && stopReason === null) systemHeld.record(state.sessionId, systemSent);
-          else if (state.sessionId) systemHeld.keep(state.sessionId);
+          // keyed by the stored resume cursor, so the bots-save prune keeps it
+          const held = state.sessionId && cursorOf(state.sessionId, guestText(turn));
+          if (held && compacted) systemHeld.forget(held);
+          else if (held && systemSent && ok && stopReason === null) systemHeld.record(held, systemSent);
+          else if (held) systemHeld.keep(held);
           if (interruptTimer) clearTimeout(interruptTimer);
           for (const ask of [...asks.values()]) ask.finish("deny", "system");
           // The entry drops BEFORE turn.completed: the queue drain on that
@@ -1435,14 +1437,15 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             state.sessionId = sessionId;
             state.model = turnHost.model;
             const promptText = turnHost.fellBack ? (turn.resumeFallback?.text ?? turn.text) : turn.text;
-            emit({ ...base(threadId, turnId), type: "session.started", sessionId: cursorOf(sessionId, guestText(turn)), model: state.model ?? turn.model ?? null });
+            const cursor = cursorOf(sessionId, guestText(turn));
+            emit({ ...base(threadId, turnId), type: "session.started", sessionId: cursor, model: state.model ?? turn.model ?? null });
             turnTimer.mark("cliReady");
             // A session that already holds this exact system text gets only the turn text.
-            const system = turn.system && (turnHost.fellBack || !systemHeld.holds(sessionId, turn.system)) ? turn.system : undefined;
+            const system = turn.system && (turnHost.fellBack || !systemHeld.holds(cursor, turn.system)) ? turn.system : undefined;
             if (system) {
-              systemHeld.forget(sessionId);
+              systemHeld.forget(cursor);
               systemSent = system;
-            } else systemHeld.begin(sessionId);
+            } else systemHeld.begin(cursor);
             const text = system ? `${system}\n\n${promptText}` : promptText;
             await startTurnOn(sessionId, text);
           } catch (err) {

@@ -18,6 +18,7 @@ import { createTempDirs, removeTempDir } from "../../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { fakeMuseInstall, museUpdate } from "../../testing/fake-muse-install.ts";
 import { createWarmPool, type WarmPool } from "../warm-pool.ts";
+import { Store } from "../../store.ts";
 import { MspMuseAgentDriver } from "./muse.ts";
 import { createMspDriver, mspMcpServers, translateMspServerForWsl } from "./runtime.ts";
 
@@ -237,6 +238,26 @@ describe("MSP turns (fake host)", () => {
       await turn("two", "RULES", "gone-session");
       expect(JSON.parse(readFileSync(rpcDump, "utf8"))).toContain("session/resume");
       expect(sent(dump)).toBe("RULES\n\ntwo");
+    });
+
+    it("stays held across a bots save and a restart, and goes out again when it changes", async () => {
+      const dump = join(scratch, "muse-system-restart.json");
+      process.env.FAKE_MSP_DUMP = dump;
+      process.env.FAKE_MSP_LOADED = "1";
+      const store = new Store(() => ({ instanceId: "msp-test", model: "muse-spark-1.3" }));
+      const bot = store.createBot({}, { seedMessages: false });
+      await create();
+      await turn("one", "RULES");
+      expect(sent(dump)).toBe("RULES\n\none");
+      const started = recorder.events.find((e) => e.type === "session.started") as { sessionId: string };
+      store.setResumeCursor(bot.id, "msp-test", started.sessionId, bot.threadId);
+      recorder.stop();
+      await instance.dispose();
+      await create();
+      await turn("two", "RULES", started.sessionId);
+      expect(sent(dump)).toBe("two");
+      await turn("three", "RULES v2", started.sessionId);
+      expect(sent(dump)).toBe("RULES v2\n\nthree");
     });
   });
 
