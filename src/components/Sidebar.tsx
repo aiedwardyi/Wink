@@ -120,7 +120,7 @@ import { t, useI18n } from "@/lib/i18n";
 import { collapsedUnreadCount, formatCollapsedUnreadBadge, unreadConversationCount } from "@/lib/unread";
 import { useJoinedRooms } from "@/lib/joined-rooms";
 import { trackFeature, trackScreen } from "@/lib/usage-stats";
-import { KEY_CHIP, shortcutLabel } from "@/lib/shortcuts";
+import { KEY_CHIP, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 // Effect-level easing: getComputedTiming().progress is then the eased edge position.
 const SIDEBAR_MOTION = { duration: MOTION_LARGE_MS, easing: EASE_STANDARD };
@@ -1843,7 +1843,7 @@ export function Sidebar({
               className="w-full bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
             />
             {/* Laid over the input: it takes no room, and a click on it lands in the box. */}
-            {!phone && !query && <kbd aria-hidden="true" className={cn(KEY_CHIP, "pointer-events-none absolute inset-y-0 right-3 my-auto h-fit")}>{shortcutLabel("palette")}</kbd>}
+            {!phone && !query && <span aria-hidden="true" data-sidebar-search-keys className="pointer-events-none absolute inset-y-0 right-3 my-auto flex h-fit gap-1">{shortcutKeys("palette").map((key) => <kbd key={key} className={KEY_CHIP}>{key}</kbd>)}</span>}
           </div>
         </div>
       )}
