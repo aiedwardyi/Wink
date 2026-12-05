@@ -65,6 +65,11 @@ const en = {
   "update.restartNow": "Restart now",
   "update.later": "Later",
   "update.backToStable": "Back to stable release",
+  "install.installing": "Installing {name}. This can take 1-2 minutes...",
+  "install.theEngine": "the engine",
+  "install.gitFailed": "Git didn't install. Install Git from https://git-scm.com/download/win, then try again in Wink.",
+  "install.nodeFailed": "Node.js didn't install. Install Node.js LTS from https://nodejs.org, then try the install again in Wink.",
+  "install.failed": "The install didn't finish. See the error above, then try the install again in Wink.",
 };
 
 const ko = {
@@ -124,6 +129,11 @@ const ko = {
   "update.restartNow": "지금 다시 시작",
   "update.later": "나중에",
   "update.backToStable": "안정 버전으로 돌아가기",
+  "install.installing": "{name} 설치 중이에요. 1~2분 정도 걸릴 수 있어요...",
+  "install.theEngine": "엔진",
+  "install.gitFailed": "Git이 설치되지 않았어요. https://git-scm.com/download/win 에서 Git을 설치한 뒤 Wink에서 다시 시도해 주세요.",
+  "install.nodeFailed": "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
+  "install.failed": "설치가 끝나지 않았어요. 위의 오류를 확인한 뒤 Wink에서 다시 설치해 주세요.",
 };
 
 const catalogs = { en, ko };

@@ -7,6 +7,7 @@ import { useSearchFindSeed } from "@/lib/chat-find";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { JoinedView } from "@/lib/team-rooms";
 import { bulletinSaved } from "@/lib/room-bulletin";
+import * as usageStats from "@/lib/usage-stats";
 import { setSaveStatus } from "@/state/description-save-status";
 import type { Action, Bot, Group, InstanceInfo } from "@/state/store";
 
@@ -119,6 +120,14 @@ describe("Room details", () => {
     expect(section("room").textContent).toContain("Saved");
     await act(async () => box.blur());
     expect(bulletins()).toEqual(["Cite sources."]);
+  });
+
+  it("counts focusing the instructions as room-instructions", async () => {
+    const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+    await open({ group });
+    expect(track).not.toHaveBeenCalledWith("room-instructions");
+    await act(async () => section("room").querySelector("textarea")!.focus());
+    expect(track).toHaveBeenCalledWith("room-instructions");
   });
 
   it("keeps instructions typed just before the panel closes", async () => {

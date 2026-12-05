@@ -7,6 +7,7 @@ import { fileAttachment, pasteAttachment } from "@/lib/composer-attachments";
 import { getRoomHolds, setDraftAttachments } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
 
+import * as usageStats from "@/lib/usage-stats";
 import { Composer } from "./Composer";
 
 class FakeEventSource {
@@ -208,5 +209,33 @@ describe("a shared group", () => {
     expect(ui.host.textContent).toContain("20,000");
     await ui.send(`${note}`);
     expect(ui.sent()).toEqual([expect.objectContaining({ text: expect.stringContaining(note) })]);
+    });
+  });
+});
+
+describe("group send stats", () => {
+  it("counts mention.use for a line that names a member, not for one that does not", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    await ui.send("hi all");
+    expect(track).not.toHaveBeenCalled();
+    await ui.send("@Mira hi");
+    expect(track.mock.calls).toEqual([["mention.use"]]);
+  });
+
+  it("counts @everyone, not a bot named only in pasted text", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    const lines = ["@Mira hi", ...Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)].join("\n");
+    await act(async () => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [], getData: () => lines } });
+      ui.box.dispatchEvent(event);
+    });
+    await ui.send("Summarize this");
+    expect(ui.sent()[0]!.text).toContain("<pasted-text");
+    expect(track).not.toHaveBeenCalled();
+    await ui.send("@everyone hi");
+    expect(track.mock.calls).toEqual([["mention.use"]]);
   });
 });
