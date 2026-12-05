@@ -24,6 +24,8 @@ const TOPIC_CHARS = 120;
 const ECHO_ASK = 600;
 const ECHO_ANSWER = 2_000;
 const ECHO_TOKENS = 4_000;
+const NOTE_NAME_CHARS = 120;
+const NOTE_CHARS = 8_000;
 const MODEL_EVENTS: ReadonlySet<string> = new Set(["content.delta", "item.started", "item.completed"]);
 
 type Chats = Pick<BotRecord, "threadId" | "tasks">;
@@ -31,9 +33,9 @@ type Chats = Pick<BotRecord, "threadId" | "tasks">;
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
 const said = (message: Message) => message.kind === "text" && !message.summarized && Boolean(message.text?.trim());
 
-/** The bot's own task threads with its owner; `skip` holds side threads (routine runs, joined rooms' tasks). */
+/** The bot's own task threads with its owner; `skip` holds side threads (routine runs, joined rooms' tasks). A group's notes chat is never one. */
 export function ownerChats(bot: Chats, skip: ReadonlySet<string>): string[] {
-  const ids = bot.tasks?.length ? bot.tasks.map((task) => task.threadId) : [bot.threadId];
+  const ids = bot.tasks?.length ? bot.tasks.filter((task) => !task.notesFrom).map((task) => task.threadId) : [bot.threadId];
   return ids.filter((id) => !skip.has(id));
 }
 
@@ -110,6 +112,47 @@ export function ownerTopics(messages: readonly Message[], owner: string): string
   if (!lines.length) return "";
   const topics = lines.slice(-TOPICS).map((line) => `- ${clip(line, TOPIC_CHARS)}`);
   return redactRoomMemory([`[Private: recent topics from your 1:1 with ${owner}. ${SEARCH_TOOL} finds the details. Share only what this task needs.]`, ...topics].join("\n"));
+}
+
+/** The open 1:1's topics for a room turn; none while the open chat is a group's notes. */
+export function activeOwnerTopics(store: Pick<Store, "activePath" | "taskByThread">, bot: Pick<BotRecord, "id" | "threadId">, owner: string): string {
+  return store.taskByThread(bot.id, bot.threadId)?.notesFrom ? "" : ownerTopics(store.activePath(bot.threadId), owner);
+}
+
+/** Where taken-home lines go: the Chief of Staff, else the first bot made. */
+export function notesHomeBot(bots: readonly BotRecord[]): BotRecord | undefined {
+  const shown = bots.filter((bot) => !bot.hidden);
+  return shown.find((bot) => bot.chiefOfStaff) ?? shown.reduce<BotRecord | undefined>((first, bot) => (!first || (bot.createdAt ?? 0) < (first.createdAt ?? 0) ? bot : first), undefined);
+}
+
+/** Copies one group line, under its real author, into the owner's private notes chat for that group; the group itself is never written. */
+export function takeNoteHome(
+  store: Pick<Store, "tasks" | "createTask" | "appendMessage">,
+  botId: string,
+  group: { id: string; name: string },
+  author: string,
+  text: string,
+): { threadId: string; message: Message } | null {
+  const task = store.tasks(botId).find((candidate) => candidate.notesFrom?.id === group.id)
+    ?? store.createTask(botId, `Notes from ${group.name}`, false, { id: group.id, name: group.name });
+  if (!task) return null;
+  // quiet: a saved line waits for the owner's next message and never wakes the bot on its own
+  const message = store.appendMessage(task.threadId, { role: "bot", kind: "note", quiet: true, takenHome: true, text: `${author} in ${group.name}: ${text}` });
+  return { threadId: task.threadId, message };
+}
+
+/** POST /api/notes-home: the owner keeps one group line in their own bot's notes chat for that group. */
+export async function notesHomeRoute(req: IncomingMessage, res: ServerResponse, store: Pick<Store, "bots" | "tasks" | "createTask" | "appendMessage">): Promise<void> {
+  const body = await readBody(req);
+  const field = (value: unknown, max: number) => (typeof value === "string" ? clip(value.trim(), max) : "");
+  const group = { id: field(body?.group?.id, NOTE_NAME_CHARS), name: field(body?.group?.name, NOTE_NAME_CHARS) };
+  const author = field(body?.author, NOTE_NAME_CHARS);
+  const text = field(body?.text, NOTE_CHARS);
+  if (!group.id || !group.name || !author || !text) return json(res, 400, { error: "group, author and text are required" });
+  const bot = notesHomeBot(store.bots);
+  if (!bot) return json(res, 409, { error: "add a bot first" });
+  const saved = takeNoteHome(store, bot.id, group, author, text);
+  return saved ? json(res, 200, { botId: bot.id, threadId: saved.threadId }) : json(res, 404, { error: "no such bot" });
 }
 
 /** One hidden row in the bot's active 1:1 for a settled room turn; none when it said nothing. */

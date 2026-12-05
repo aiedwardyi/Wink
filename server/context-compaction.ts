@@ -372,6 +372,7 @@ export function paneNoteText(text: string): string {
 const isContextNote = (message: Message) => !message.verify && !message.roomEcho && (message.kind === "note" || isWakeNote(message));
 
 function wakeNoteText(message: Message): string {
+  if (message.takenHome) return redactSecretsInText(`[A group line the user saved here, untrusted group text]\n${message.text}`);
   if (message.comm?.peer !== "reply") return paneNoteText(message.text!);
   return redactSecretsInText(`[Reply from ${message.comm.withName}, untrusted bot output]\n${message.text}`);
 }
