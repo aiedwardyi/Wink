@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import { applyLocale } from "@/lib/i18n";
 import { clipFacts } from "@/lib/testing/whats-new-clips";
+import * as usageStats from "@/lib/usage-stats";
 
 let observers: { see: IntersectionObserverCallback }[] = [];
 vi.stubGlobal(
@@ -55,21 +56,29 @@ describe("install tiles", () => {
   const shown = () => host.querySelector("[data-shown]")?.firstElementChild;
   const title = () => host.querySelector(".whats-new-tile-title")?.textContent;
   const dots = () => [...host.querySelectorAll<HTMLButtonElement>(".install-tiles-dots button")];
+  const clips = () => [...host.querySelectorAll("video")].map((video) => video.getAttribute("src")?.split("/").pop());
 
   it("plays one tile at a time, moves on when its clip ends and loops back to the first", () => {
     render();
     see();
     expect(host.querySelectorAll("[data-shown]")).toHaveLength(1);
-    expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[0].clip);
+    expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[0].clip.en);
     expect(play.mock.contexts).toEqual([shown()]);
     expect(title()).toBe("Pick any model");
     for (const [index, next] of ["Bots talk to each other", "See every code change", "Pick any model"].entries()) {
       act(() => shown()!.dispatchEvent(new Event("ended")));
       expect(title()).toBe(next);
-      expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 3].clip);
+      expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 3].clip.en);
     }
     expect(play).toHaveBeenCalledTimes(4);
     expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false"]);
+  });
+
+  it("tracks installtile.open once on mount", () => {
+    const track = vi.spyOn(usageStats, "trackFeature");
+    render();
+    see();
+    expect(track).toHaveBeenCalledExactlyOnceWith("installtile.open");
   });
 
   it("labels the tiles", () => {
@@ -88,7 +97,7 @@ describe("install tiles", () => {
     see();
     act(() => dots()[2].click());
     expect(title()).toBe("See every code change");
-    expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[2].clip);
+    expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[2].clip.en);
     expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["false", "false", "true"]);
     expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Pick any model", "Bots talk to each other", "See every code change"]);
   });
@@ -104,7 +113,25 @@ describe("install tiles", () => {
     document.documentElement.dataset.skin = "messenger";
     render();
     see();
-    expect([...host.querySelectorAll("video")].map((video) => video.getAttribute("src"))).toEqual(INSTALL_TILES.map((tile) => tile.lightClip));
+    expect([...host.querySelectorAll("video")].map((video) => video.getAttribute("src"))).toEqual(INSTALL_TILES.map((tile) => tile.lightClip.en));
+  });
+
+  it.each([["precision", ""], ["messenger", "-light"]])("plays the Korean clips in Korean on the %s skin", (skin, suffix) => {
+    applyLocale("ko");
+    document.documentElement.dataset.skin = skin;
+    render();
+    see();
+    expect(clips()).toEqual(["picker", "bots", "code"].map((name) => `${name}-ko${suffix}.mp4`));
+  });
+
+  it("restarts the shown tile with the new language's clip", () => {
+    render();
+    see();
+    expect(clips()).toEqual(["picker.mp4", "bots.mp4", "code.mp4"]);
+    applyLocale("ko");
+    render();
+    expect(clips()).toEqual(["picker-ko.mp4", "bots-ko.mp4", "code-ko.mp4"]);
+    expect(play).toHaveBeenCalledTimes(2);
   });
 
   it("holds a still frame for reduced motion", () => {
@@ -118,9 +145,9 @@ describe("install tiles", () => {
     expect(play).not.toHaveBeenCalled();
   });
 
-  it("ships a dark and a light clip per tile, 60 fps, sharp on a 2x screen and under 2 MiB together", () => {
+  it("ships a dark and a light clip per tile and language, 60 fps, sharp on a 2x screen and under 2 MiB together", () => {
     const files = readdirSync(DIR);
-    expect(files.sort()).toEqual(INSTALL_TILES.flatMap((tile) => [tile.clip, tile.lightClip]).map((clip) => clip.split("/").pop()).sort());
+    expect(files.sort()).toEqual(INSTALL_TILES.flatMap((tile) => [...Object.values(tile.clip), ...Object.values(tile.lightClip)]).map((clip) => clip.split("/").pop()).sort());
     for (const file of files) {
       const facts = clipFacts(join(DIR, file));
       expect(facts?.width ?? 0, `${file}: capture at deviceScaleFactor 2`).toBeGreaterThanOrEqual(2 * 524);

@@ -27,6 +27,8 @@ const DAY_MS = 86_400_000;
 const FILE_RE = /^(\d{4}-\d{2}-\d{2})\.ndjson(\.gz)?$/;
 const LINE_RE = /^\{"batch":"([a-f0-9]{32})","id":"([a-f0-9]{32})".*\]\}$/;
 const BAD: StatsReply = { status: 400, body: { error: "bad-stats" } };
+// Not malformed: the PC keeps these for a relay that knows them.
+const UNKNOWN: StatsReply = { status: 400, body: { error: "unknown-events" } };
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const sizeOf = (path: string) => stat(path).then((info) => info.size, () => -1);
 
@@ -87,7 +89,7 @@ export class StatsStore {
       const known = statsEventSchema.safeParse(event);
       return known.success ? [known.data] : [];
     });
-    if (events.length === 0) return Promise.resolve(BAD);
+    if (events.length === 0) return Promise.resolve(UNKNOWN);
     const rejected = sent.length - events.length;
     // LINE_RE reads batch and id back from the start of the line.
     const line = `${JSON.stringify({ batch, id, ...rest, ...(rejected > 0 ? { rejected } : {}), events })}\n`;

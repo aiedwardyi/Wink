@@ -129,6 +129,16 @@ describe("usage refresh route result", () => {
       expect(rpc).toHaveBeenCalledTimes(2);
     });
 
+    it("asks the provider again right after a failed read", async () => {
+      const rpc = vi.fn(async () => codexAt(0));
+      rpc.mockRejectedValueOnce(new Error("refresh"));
+      const refresh = createUsageRefresh({ now: () => 1_000, rpc });
+      const previous = { windows: [{ id: "five_hour", usedPercent: 99, resetsAt: Date.parse(reset), windowMinutes: 300 }], observedAt: new Date(0).toISOString() };
+      expect(await refresh("codex", { instanceId: "codex" }, previous)).toMatchObject({ report: previous, error: "Could not refresh Codex limits" });
+      expect(used(await refresh("codex", { instanceId: "codex", fresh: true }, previous))).toEqual([0]);
+      expect(rpc).toHaveBeenCalledTimes(2);
+    });
+
     it("joins a read that is still running instead of starting another", async () => {
       let finish: (value: JsonValue) => void = () => {};
       const rpc = vi.fn(() => new Promise<JsonValue>((resolve) => { finish = resolve; }));
