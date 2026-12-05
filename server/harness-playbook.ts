@@ -88,12 +88,17 @@ function cardSection(lines: string[], heading: string): string {
   return at < 0 ? "" : lines.slice(at + 1, end < 0 ? undefined : end).join("\n").trim();
 }
 
-/** Why the card a standard launch names, when it exists, is not ready: no prior-work search, or a fix card that names no change to undo. */
-async function cardHold(command: string, cwd: string | undefined, readCard: (path: string) => string | undefined, lookFirst?: (path: string, card: string) => Promise<string | undefined>): Promise<string | undefined> {
+/** The card file a standard launch names, resolved against the pane's cwd. */
+export function launchCard(command: string, cwd: string | undefined): string | undefined {
   const named = CARD_LAUNCH.exec(command)?.[1]?.replace(/^["'`]+|["'`]+$/g, "");
   const absolute = (path: string) => isAbsolute(path) || win32.isAbsolute(path);
   // A relative card lives in the pane's cwd, never the server's.
-  const path = !named || absolute(named) ? named : cwd && absolute(cwd) ? join(cwd, named) : undefined;
+  return !named || absolute(named) ? named : cwd && absolute(cwd) ? join(cwd, named) : undefined;
+}
+
+/** Why the card a standard launch names, when it exists, is not ready: no prior-work search, or a fix card that names no change to undo. */
+async function cardHold(command: string, cwd: string | undefined, readCard: (path: string) => string | undefined, lookFirst?: (path: string, card: string) => Promise<string | undefined>): Promise<string | undefined> {
+  const path = launchCard(command, cwd);
   const card = path ? readCard(path) : undefined;
   if (card === undefined) return undefined;
   const lines = card.split(/\r?\n/);
@@ -120,6 +125,8 @@ export const GIT_MISSING_NOTE = `Git is not installed, so worktree steps fail. T
 const gitMissing = () => process.platform === "win32" && findCliCandidates("git").length === 0
   && !withKnownWindowsDirs("").split(";").some((dir) => existsSync(join(dir, "git.exe")));
 
+export const PLAYBOOK_HOLD = "Held: this session has not read the worker playbook. Call terminal_playbook, follow it (card, worktree or safety copy, label), then send the spawn again.";
+
 export function createPlaybookGate(body = harnessPlaybookBody(), readCard = readCardFile, revertGate?: RevertGate, noGit = gitMissing) {
   const read = new Set<string>();
   const lookFirst = (cwd: string | undefined) => async (path: string, card: string) => {
@@ -138,7 +145,7 @@ export function createPlaybookGate(body = harnessPlaybookBody(), readCard = read
     // Never marks the session: spawns sent side by side must all be held.
     async hold(session: string, command: string, cwd?: string): Promise<string | undefined> {
       if (!body || !WORKER_COMMAND.test(command)) return undefined;
-      if (!read.has(session)) return "Held: this session has not read the worker playbook. Call terminal_playbook, follow it (card, worktree or safety copy, label), then send the spawn again.";
+      if (!read.has(session)) return PLAYBOOK_HOLD;
       return cardHold(command, cwd, readCard, lookFirst(cwd));
     },
   };

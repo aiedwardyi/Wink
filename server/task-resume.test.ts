@@ -258,7 +258,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   let settle!: (event: { type: string; threadId: string }) => void;
   const deps = {
     bus: { subscribe: (fn: typeof settle) => { settle = fn; } }, providerReload: { settled: noop },
-    workerTurns: { capture() {}, settled() {} }, drainQueuedSends, paneWake, routines: { tick: noop },
+    workerTurns: { capture() {}, settled() {} }, heldSpawns: { settled: noop }, drainQueuedSends, paneWake, routines: { tick: noop },
     followPendingSyncImports: noop, store, syncMemory: noop, publishSettledTurn: noop,
   };
   new Function(...Object.keys(deps), fold)(...Object.values(deps));
@@ -267,7 +267,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     registry: { get: () => undefined }, store: { ...store, deleteBot: noop },
     stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop }, webhooks: { disableForBot: noop },
     lastReply: new Map(), cancelPeerApprovalsFor: noop, discardDelegations: noop, commsBus: {}, discardDelegationsFrom: noop,
-    computerControl: { forget: noop }, paneWake: { forgetBot: noop }, taskResumes, accountNotices: { forget: noop }, limitWaits: { cancel: noop },
+    computerControl: { forget: noop }, paneWake: { forgetBot: noop }, heldSpawns: { forget: noop }, taskResumes, accountNotices: { forget: noop }, limitWaits: { cancel: noop },
     perBotLocalVmTarget: () => ({ key: "vm" }), localVmIdles: new Map(), warmPool: { retire: noop },
     EVENTS_DIR: "events", NATIVE_DIR: "native", join: (...parts: string[]) => parts.join("/"), removeRotatingLog: noop,
   };

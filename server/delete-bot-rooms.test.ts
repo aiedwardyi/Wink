@@ -89,7 +89,7 @@ describe("deleteBotFully", () => {
       registry: { get: () => undefined }, store: { groups: [], deleteBot: noop },
       stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop }, webhooks: { disableForBot: noop },
       lastReply: new Map(), cancelPeerApprovalsFor: noop, discardDelegations: noop, commsBus: {}, discardDelegationsFrom: noop,
-      computerControl: { forget: noop }, paneWake: { forgetBot: noop }, taskResumes: { forgetBot: noop }, accountNotices: { forget: noop }, limitWaits: { cancel: noop },
+      computerControl: { forget: noop }, paneWake: { forgetBot: noop }, heldSpawns: { forget: noop }, taskResumes: { forgetBot: noop }, accountNotices: { forget: noop }, limitWaits: { cancel: noop },
       perBotLocalVmTarget: () => ({ key: "vm" }), localVmIdles: new Map(), warmPool: { retire: noop },
       EVENTS_DIR: "", NATIVE_DIR: "", join, removeRotatingLog: noop,
       ...overrides,

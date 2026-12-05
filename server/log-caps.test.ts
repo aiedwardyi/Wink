@@ -58,7 +58,7 @@ describe("thread log caps", () => {
       registry: { get: () => undefined }, store: { groups: [], deleteBot: noop, group: () => record, deleteGroup: noop },
       limitWaits: { cancel: noop }, stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop },
       lastReply: new Map(), cancelPeerApprovalsFor: noop, discardDelegationsFrom: noop, commsBus: {},
-      computerControl: { forget: noop }, paneWake: { forgetBot: noop }, taskResumes: { forgetBot: noop }, accountNotices: { forget: noop },
+      computerControl: { forget: noop }, paneWake: { forgetBot: noop }, heldSpawns: { forget: noop }, taskResumes: { forgetBot: noop }, accountNotices: { forget: noop },
       perBotLocalVmTarget: () => ({ key: "vm" }), localVmIdles: new Map(), warmPool: { retire: noop }, groupIsWorking: () => false, json: noop, rooms: undefined,
       EVENTS_DIR, NATIVE_DIR, join, unlinkSync, ...rotatingLog,
     };
