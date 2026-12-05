@@ -5,6 +5,7 @@ import type { RoomRule } from "../../shared/room-routing";
 import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 
 import { fetchResponse, request, responseBody } from "./api-request";
+import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
 import { t, type MessageKey } from "./i18n";
 
 export type RoomFile = NonNullable<Message["roomFiles"]>[number];
@@ -170,14 +171,8 @@ export function joinErrorKey(status: number, error: string, short = false): Mess
   return short ? "teamRoom.badShortCode" : "teamRoom.badCode";
 }
 
-export const hostRoomBase = (roomId: string) => `/api/rooms/${roomId}`;
+export { hostRoomBase, isRoomPicture, roomFileUrl };
 export const joinedRoomBase = (roomId: string) => `/api/joined/rooms/${roomId}`;
-
-export const roomFileUrl = (base: string, file: RoomFile, preview: boolean) => `${base}/files/${file.id}${preview ? "/preview" : ""}`;
-
-const PICTURE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-export const isRoomPicture = (file: Pick<RoomFile, "type">) => PICTURE_TYPES.has(file.type);
 
 export const ROOM_IMAGE_MAX_BYTES = 100 * 1024 ** 2;
 export const ROOM_DOCUMENT_MAX_BYTES = 1024 ** 3;
@@ -290,7 +285,7 @@ export type RoomProblem = { key: MessageKey; vars?: Record<string, string> };
 /** Size and count checks before any byte leaves this PC; the server checks again. */
 export function filesProblem(files: readonly Pick<File, "name" | "size" | "type">[]): RoomProblem | null {
   if (files.length > MAX_ROOM_FILES) return { key: "teamRoom.tooMany" };
-  const big = files.find((file) => file.size > (PICTURE_TYPES.has(file.type) ? ROOM_IMAGE_MAX_BYTES : ROOM_DOCUMENT_MAX_BYTES));
+  const big = files.find((file) => file.size > (isRoomPicture(file) ? ROOM_IMAGE_MAX_BYTES : ROOM_DOCUMENT_MAX_BYTES));
   return big ? { key: "teamRoom.tooBig", vars: { name: big.name } } : null;
 }
 

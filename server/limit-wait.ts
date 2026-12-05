@@ -16,7 +16,7 @@ type Deps = {
   file?: string; store?: LimitWaitStore; now?(): number; deviceId(): string;
   current(botId: string, instanceId?: string): Current | null;
   canRead?(selection: ModelSelection): boolean;
-  usage(row: LimitWait): Promise<{ report?: RateLimitsReport; error?: string; retryAt: number }>;
+  usage(row: LimitWait): Promise<{ report?: RateLimitsReport; error?: string; retryAt: number; stored?: RateLimitsReport }>;
   dispatch(row: LimitWait, prompt: string): Promise<void>;
   changed?(row: LimitWait, view: UsageWaitView): void;
   released?(row: LimitWait): void;
@@ -150,16 +150,21 @@ export class LimitWaits {
       if (!this.valid(row)) { this.cancel(row.botId, row.id); continue; }
       if (row.state === "waiting" && this.deps.canRead?.(row.selection) === false) { this.save({ ...row, state: "manual" }); continue; }
       if (row.state !== "waiting" || this.now() < row.nextCheckAt || this.deps.current(row.botId)?.busy) continue;
-      const started = Math.max(this.now(), (this.lastDispatch.get(row.selection.instanceId) ?? 0) + 1);
+      // A read this check joined, or a Claude CLI answer from its own save, counts once it postdates the reset.
+      const since = Math.max(row.resetsAt ?? this.now(), (this.lastDispatch.get(row.selection.instanceId) ?? 0) + 1);
       const result = await this.deps.usage(row).catch(() => ({ retryAt: this.now() + MARGIN }));
       if (this.store.get(row.id) !== row || this.faulted.has(row.id) || !this.valid(row) || this.deps.current(row.botId, row.selection.instanceId)?.busy) continue;
       const report = "report" in result ? result.report : undefined;
       const windows = report?.windows.filter((window) => applicable(window.id, row.selection.model)) ?? [];
       const observed = Date.parse(report?.observedAt ?? "");
-      const fresh = !("error" in result && result.error) && observed >= started && observed <= this.now()
+      const spent = windows.filter((window) => window.usedPercent >= 100);
+      // A stored reading can only veto: one as recent as the wait's own read with an applicable window spent blocks it.
+      const stored = "stored" in result ? result.stored : undefined;
+      const vetoed = spent.length === 0 && Date.parse(stored?.observedAt ?? "") >= observed
+        && Boolean(stored?.windows.some((window) => applicable(window.id, row.selection.model) && window.usedPercent >= 100));
+      const fresh = !("error" in result && result.error) && !vetoed && observed >= since && observed <= this.now()
         && windows.length > 0 && row.requiredWindows.filter((id) => applicable(id, row.selection.model)).every((id) => windows.some((window) => window.id === id))
         && windows.every((window) => Number.isFinite(window.usedPercent) && window.usedPercent >= 0);
-      const spent = windows.filter((window) => window.usedPercent >= 100);
       const evidence = { ...row, requiredWindows: fresh ? [...new Set([...row.requiredWindows, ...windows.map((window) => window.id)])] : row.requiredWindows };
       if (fresh && spent.length === 0) {
         const claimed = { ...evidence, state: "dispatching" as const, attempts: row.attempts + 1 };
@@ -181,8 +186,16 @@ export class LimitWaits {
   }
 }
 
+// The model-only week each Claude family draws on; null spends only the shared week.
+const MODEL_WEEKS: Record<string, string | null> = { fable: null, opus: "seven_day_opus", sonnet: "seven_day_sonnet", haiku: null };
+
+/** undefined: no known family, so every window applies. */
+export function modelWeek(model: string): string | null | undefined {
+  const family = Object.keys(MODEL_WEEKS).find((name) => model.toLowerCase().includes(name));
+  return family === undefined ? undefined : MODEL_WEEKS[family];
+}
+
 function applicable(id: string, model: string): boolean {
-  if (id === "seven_day_opus" && /sonnet|haiku/i.test(model)) return false;
-  if (id === "seven_day_sonnet" && /opus|haiku/i.test(model)) return false;
-  return true;
+  const week = modelWeek(model);
+  return week === undefined || !Object.values(MODEL_WEEKS).includes(id) || week === id;
 }

@@ -3293,7 +3293,7 @@ export const ko = {
   "chat.writeOwnAnswer": "직접 답변 작성",
   "chat.clickChoiceHint": "선택지를 클릭해 답하세요",
   "chat.answerSent": "답변 전송됨",
-  "chat.signInHelp": "로그인하면 {name}이(가) 답할 수 있어요.",
+  "chat.signInHelp": "로그인하면 {name}의 답변을 받을 수 있어요.",
   "chat.signInRetryHelp": "로그인한 뒤 메시지를 다시 보내세요.",
   "chat.accountSignedOut": "{name} 계정이 로그아웃됐어요",
   "chat.engineReady": "{name} 사용 준비 완료",

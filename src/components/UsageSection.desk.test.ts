@@ -796,7 +796,7 @@ describe("Usage desk", () => {
     expect(server.calls.filter((call) => call === "POST /api/usage/check/muse")).toHaveLength(1);
     expect(left("muse", "seven_day")).toBe(locale === "ko" ? "39% 남음" : "39% left");
     expect(h.dispatched).toEqual([]);
-    expect(Boolean(q("[role=alert]"))).toBe(status.endsWith("error") || status === "reject");
+    expect(Boolean(q("[role=alert]"))).toBe(status === "auth_error");
     if (status === "auth_error") expect(text(q("[role=alert]"))).toBe(locale === "ko" ? "Muse에서 다시 로그인하세요" : "Sign in again in Muse");
   });
 
