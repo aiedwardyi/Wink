@@ -1,6 +1,11 @@
 import { useId } from "react";
 
-export function OrbitMark({ size = 76 }: { size?: number }) {
+const SHADOWS = {
+  lifted: "drop-shadow-[0_14px_32px_rgba(0,0,0,0.45)]",
+  tight: "drop-shadow-[0_2px_6px_rgba(0,0,0,0.18)]",
+};
+
+export function OrbitMark({ size = 76, shadow = "lifted" }: { size?: number; shadow?: keyof typeof SHADOWS }) {
   // Several marks can share a page, so gradient/filter ids must be unique.
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const prompt = (
@@ -23,7 +28,7 @@ export function OrbitMark({ size = 76 }: { size?: number }) {
       viewBox="0 0 256 256"
       role="img"
       aria-label="Wink"
-      className="drop-shadow-[0_14px_32px_rgba(0,0,0,0.45)]"
+      className={SHADOWS[shadow]}
     >
       <defs>
         <linearGradient id={`${id}-tile`} x1="0" y1="0" x2="0" y2="1">

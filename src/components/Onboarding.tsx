@@ -142,7 +142,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       >
         {signedOut ? (
           <div className="flex flex-col items-center px-8 py-9">
-            <OrbitMark size={56} />
+            <OrbitMark size={56} shadow="tight" />
             <h1 id="onboarding-title" className="mt-5 text-[20px] font-semibold tracking-[-0.02em] text-ink">{t("onboarding.signInTitle")}</h1>
             <p className="mt-1.5 max-w-[420px] break-keep text-center text-[13.5px] leading-relaxed text-ink-secondary">
               {t("onboarding.signInBody")}
@@ -161,7 +161,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           <div className="flex flex-col items-center px-8 py-9">
             <div className="relative">
               <div className="absolute inset-2 rounded-full bg-accent/20 blur-2xl" />
-              <OrbitMark size={82} />
+              <OrbitMark size={82} shadow="tight" />
             </div>
             <h1 id="onboarding-title" className="mt-5 text-[22px] font-semibold tracking-[-0.02em] text-ink">{t("onboarding.welcomeTitle")}</h1>
             <p className="mt-1.5 max-w-[420px] text-center text-[13.5px] leading-relaxed text-ink-secondary">
@@ -191,7 +191,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
         ) : (
           <div className="flex min-h-0 flex-col p-7">
             <div className="flex flex-col items-center text-center">
-              <OrbitMark size={48} />
+              <OrbitMark size={48} shadow="tight" />
               <h1 id="onboarding-title" className="mt-4 text-[20px] font-semibold tracking-[-0.02em] text-ink">{emptyConnect ? t("noEngines.title") : t("onboarding.enginesTitle")}</h1>
               <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">{emptyConnect ? t("noEngines.body") : t("onboarding.enginesFound")}</p>
             </div>
