@@ -69,6 +69,8 @@ function fakeStore() {
       return () => listeners.delete(listener);
     },
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
+    // a fake thread never branches
+    onActivePath: (_threadId: string, ids: readonly string[]) => new Set(ids),
     // SAFETY: the pass only tests a room for presence.
     groupByThread: (threadId: string) => (threadId.startsWith("room") ? ({ id: "g" } as never) : undefined),
     // SAFETY: the pass only reads the bot id.
