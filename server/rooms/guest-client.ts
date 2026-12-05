@@ -9,7 +9,7 @@ import { z } from "zod";
 
 import { handsOff } from "../../shared/bot-chain.ts";
 import { hostFor, LABEL_RE, labelFromHost, ROOM_CODE_RE } from "../../shared/relay-protocol.ts";
-import { roomAuthorIsMine, roomMentionsHost } from "../../shared/room-routing.ts";
+import { cleanRoomText, roomAuthorIsMine, roomMentionsHost } from "../../shared/room-routing.ts";
 import { HttpsError, httpsRequest, type HttpsDeps } from "../phone-relay/https.ts";
 import { DOCUMENT_MAX_BYTES, IMAGE_MAX_BYTES, MAX_MESSAGE_FILES, ROOM_FILE_TYPES } from "./files.ts";
 import {
@@ -422,10 +422,10 @@ export class GuestClient {
   }
 
   /** One at a time per room. A caller retrying a failed send passes the same sendId back. */
-  send(roomId: string, text: unknown, replyToId?: unknown, sendId?: unknown, fileIds?: unknown): Promise<GuestResult<JoinedEntry> & { sendId?: string }> {
+  send(roomId: string, text: unknown, replyToId?: unknown, sendId?: unknown, fileIds?: unknown, mentionIds?: unknown): Promise<GuestResult<JoinedEntry> & { sendId?: string }> {
     const waiting = this.pending.get(roomId) ?? 0;
     this.pending.set(roomId, waiting + 1);
-    const next = (this.sending.get(roomId) ?? Promise.resolve()).then(() => this.sendNow(roomId, text, replyToId, sendId, fileIds));
+    const next = (this.sending.get(roomId) ?? Promise.resolve()).then(() => this.sendNow(roomId, text, replyToId, sendId, fileIds, mentionIds));
     const tail = next.catch(() => {}).then(() => {
       const left = (this.pending.get(roomId) ?? 1) - 1;
       if (left) return void this.pending.set(roomId, left);
@@ -647,15 +647,16 @@ export class GuestClient {
     return { ok: true, value: { file, path: cachedJoinedFile(roomId, file)! } };
   }
 
-  private async sendNow(roomId: string, text: unknown, replyToId: unknown, sendId: unknown, fileIds: unknown): Promise<GuestResult<JoinedEntry> & { sendId?: string }> {
+  private async sendNow(roomId: string, text: unknown, replyToId: unknown, sendId: unknown, fileIds: unknown, mentionIds: unknown): Promise<GuestResult<JoinedEntry> & { sendId?: string }> {
     if (!joinedRoom(roomId)) return failed(404, "not found");
     const creds = joinedKey(roomId);
     if (!creds) return failed(409, "this room is read-only");
     if (typeof text !== "string" || (replyToId !== undefined && typeof replyToId !== "string")) return failed(400, "bad request");
     if (sendId !== undefined && (typeof sendId !== "string" || !SEND_ID.test(sendId))) return failed(400, "bad sendId");
     if (fileIds !== undefined && !(Array.isArray(fileIds) && fileIds.length <= MAX_FILES && fileIds.every((fileId) => typeof fileId === "string"))) return failed(400, "bad request");
+    if (mentionIds !== undefined && !(Array.isArray(mentionIds) && mentionIds.every((id) => typeof id === "string"))) return failed(400, "bad request");
     const chosen = (sendId as string | undefined) ?? randomBytes(18).toString("base64url");
-    const body = JSON.stringify({ text, ...(replyToId === undefined ? {} : { replyToId }), sendId: chosen, ...(fileIds?.length ? { fileIds } : {}) });
+    const body = JSON.stringify({ text: cleanRoomText(text), ...(replyToId === undefined ? {} : { replyToId }), sendId: chosen, ...(fileIds?.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}) });
     let reply: GuestResult<unknown> = unavailable();
     for (let tries = 0; tries < SEND_TRIES && !reply.ok && reply.status === 503; tries++) {
       reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/send`, creds.key, body);

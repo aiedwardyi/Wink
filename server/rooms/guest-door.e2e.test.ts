@@ -3,13 +3,14 @@ import { join } from "node:path";
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
 import { createServer as createHttpsServer, request as httpsRequest, type Server } from "node:https";
 import { createConnection, createServer as createTcpServer, type Server as TcpServer, type Socket } from "node:net";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { createSecureContext, type SecureContext, type TLSSocket } from "node:tls";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
 import { DATA_DIR } from "../config.ts";
+import { readBody } from "../http-helpers.ts";
 import { createInternalRoutes } from "../internal-routes.ts";
 import { PhoneAccess } from "../phone-access.ts";
 import { loopbackLookup } from "../phone-relay/testing/fake-relay.ts";
@@ -18,7 +19,7 @@ import { TestCa } from "../phone-relay/testing/pki.ts";
 import { isRelayRequest, markRelaySocket } from "../phone-relay/via.ts";
 import { Store, type BotRecord, type Message } from "../store.ts";
 import { asksWork, closeAsksDb, configureRoomAsks, readOnlyAskTurn, roomAskHooks, roomAsks, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk } from "./asks.ts";
-import { appendRoomEntry, closeRoomsDb, createRoom, PERSON_TEXT_MAX, recentRoomEntries, roomEntry, roomPeople, setPersonWorks } from "./db.ts";
+import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomEntry, roomPeople, ROOM_TEXT_MAX, setPersonWorks } from "./db.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged, removeRoomPerson } from "./door.ts";
 import { ENDED_FLUSH_MS } from "./door-streams.ts";
 import { hostedRoomView } from "./guards.ts";
@@ -374,18 +375,67 @@ describe("teammate and the real door", () => {
     expect({ works: asksWork(asks), readOnly: readOnlyAskTurn(roomId, group.threadId, bot.id) }).toEqual({ works: true, readOnly: false });
   });
 
-  it("retries a capped owner-seat send with the same committed text and entry", async () => {
+  it("answers the owner seat's retry of a line an older host cut with its entry", async () => {
     const { roomId } = teamRoom().hosted;
     const c = teammate();
     expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
     await live(c, roomId);
-    const capped = `${"a".repeat(PERSON_TEXT_MAX - 1)} `;
-    const text = `${capped}b`;
     const sendId = "seat-retry-capped-text";
-    const first = await c.send(roomId, text, undefined, sendId);
-    expect(await c.send(roomId, text, undefined, sendId)).toEqual(first);
-    expect(first).toMatchObject({ ok: true, value: { text: capped } });
+    const first = await c.send(roomId, "a".repeat(4_000), undefined, sendId);
+    expect(first.ok).toBe(true);
+    expect(await c.send(roomId, `${"a".repeat(4_000)} and the rest`, undefined, sendId)).toEqual(first);
     expect(recentRoomEntries(roomId, 10)).toHaveLength(1);
+  });
+
+  it.each(["가".repeat(ROOM_TEXT_MAX - 1) + "끝", "a" + "😀".repeat(9_999) + "!"])("stores a joined send whole when its body splits inside a character", async (text) => {
+    const { roomId, c } = await joinedTeam();
+    const body = Buffer.from(JSON.stringify({ text, sendId: "send-split-0123456789" }));
+    const req = new PassThrough();
+    const reply = joinedRoute("POST", `/api/joined/rooms/${roomId}/send`, c, () => readBody(req as unknown as IncomingMessage));
+    for (let at = 0; at < body.length; at += 1_000) req.write(body.subarray(at, at + 1_000));
+    req.end();
+    expect((await reply)?.status).toBe(200);
+    expect(recentRoomEntries(roomId, 1)[0]!.text).toBe(text);
+  });
+
+  it.each(["owner's other PC", "guest"])("lands a long note from the %s whole, and a Korean one at the room's limit", async (who) => {
+    const group = teamRoom();
+    const { roomId } = group.hosted;
+    const c = teammate();
+    if (who === "guest") {
+      c.start();
+      expect((await c.join(codeFor(group, "Mina"))).ok).toBe(true);
+    } else {
+      expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    }
+    await live(c, roomId);
+    const note = `${"a".repeat(4_118)} Please book the meeting room for Wednesday at noon.`;
+    const korean = "가".repeat(ROOM_TEXT_MAX);
+    expect(await c.send(roomId, note)).toMatchObject({ ok: true, value: { text: note } });
+    expect(await c.send(roomId, korean)).toMatchObject({ ok: true, value: { text: korean } });
+    expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual([note, korean]);
+  });
+
+  it.each(["owner's other PC", "guest"])("wakes no bot for the owner picked on the %s, by a shared name or in a reply", async (who) => {
+    const edward = store.patchBot(store.createBot().id, { name: "Edward" })!;
+    const group = store.createGroup("Crew", [edward.id], false, undefined, undefined, { roomId: createRoom("Crew").id }) as HostedGroup;
+    const { roomId } = group.hosted;
+    const c = teammate();
+    if (who === "guest") {
+      c.start();
+      expect((await c.join(codeFor(group, "Mina"))).ok).toBe(true);
+    } else {
+      ownName = "Edward";
+      expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    }
+    await live(c, roomId);
+    const answer = appendRoomEntry(roomId, { author: { kind: "bot", id: edward.id, name: "Edward" }, text: "Wednesday at noon." });
+    const send = (body: Record<string, unknown>) => joinedRoute("POST", `/api/joined/rooms/${roomId}/send`, c, async () => body);
+    expect((await send({ text: "@Edward meeting today?", mentionIds: ["host"] }))?.status).toBe(200);
+    expect((await send({ text: "@Edward can you confirm the time?", replyToId: answer.id, mentionIds: ["host"] }))?.status).toBe(200);
+    expect(roomAsks(roomId, ["queued"])).toEqual([]);
+    expect((await send({ text: "@Edward meeting today?" }))?.status).toBe(200);
+    expect(roomAsks(roomId, ["queued"])).toEqual([expect.objectContaining({ botId: edward.id })]);
   });
 
   it("delivers @Edward only on the host PC", async () => {
