@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { persistPreference } from "@/lib/i18n";
-import { KEY_CHIP, shortcutCode, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
+import { KEY_CHIP, shortcutCode, shortcutKeys, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
 const mount = async (platform = "Win32") => {
@@ -75,7 +75,7 @@ describe("shortcut hints", () => {
     const f = await mount();
     try {
       const search = f.host.querySelector<HTMLInputElement>("[data-sidebar-search] input")!;
-      expect(f.host.querySelector("[data-sidebar-search] kbd")?.textContent).toBe(shortcutLabel("palette"));
+      expect([...f.host.querySelectorAll("[data-sidebar-search] kbd")].map((key) => key.textContent)).toEqual(shortcutKeys("palette"));
       await f.press({ key: "k", code: "KeyK", ctrlKey: true });
       const dialog = await vi.waitFor(() => {
         const found = document.querySelector('[role="dialog"][aria-label="Switch to…"], [role="dialog"] input[placeholder]')?.closest('[role="dialog"]');
@@ -95,7 +95,7 @@ describe("shortcut hints", () => {
   it("keeps the key chips from adding height to the sidebar search and the Ctrl+K rows", async () => {
     const f = await mount();
     try {
-      const chip = f.host.querySelector("[data-sidebar-search] kbd")!;
+      const chip = f.host.querySelector("[data-sidebar-search-keys]")!;
       expect([...chip.classList]).toContain("absolute");
       expect([...chip.parentElement!.classList]).toContain("relative");
       await f.press({ key: "k", code: "KeyK", ctrlKey: true });
@@ -113,7 +113,7 @@ describe("shortcut hints", () => {
     persistPreference(locale);
     const f = await mount();
     try {
-      const chip = f.host.querySelector("[data-sidebar-search] kbd")!;
+      const chip = f.host.querySelector("[data-sidebar-search-keys]")!;
       expect([...chip.classList]).toContain("pointer-events-none");
       expect(chip.previousElementSibling?.tagName).toBe("INPUT");
     } finally { await f.unmount(); }
@@ -122,7 +122,7 @@ describe("shortcut hints", () => {
   it("names the Mac keys in the sidebar search", async () => {
     const f = await mount("MacIntel");
     try {
-      expect(f.host.querySelector("[data-sidebar-search] kbd")?.textContent).toBe("Cmd+K");
+      expect([...f.host.querySelectorAll("[data-sidebar-search] kbd")].map((key) => key.textContent)).toEqual(["Cmd", "K"]);
     } finally { await f.unmount(); }
   });
 });

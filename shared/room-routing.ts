@@ -15,6 +15,12 @@ export function mentionedBots<T extends { name: string; hidden?: boolean; id?: s
   return tags(text, peers, others, picked).bots;
 }
 
+/** For stats: the typed words @ a bot or everyone. */
+export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[]): boolean {
+  const found = tags(typedText(text), peers, [], []);
+  return found.everyone || found.bots.length > 0;
+}
+
 function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly string[], picked: readonly string[]) {
   const candidates = [
     ...peers.filter((p) => !p.hidden && p.name.trim()).map((bot) => ({ bot, key: fold(bot.name.trim()) })),
@@ -69,6 +75,19 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   if (rule.kind === "everyone") return own;
   if (rule.kind === "member") return own.filter((member) => member.id === rule.botId);
   return [];
+}
+
+/** Every bot a group line wakes on the whole roster: this PC's members and teammates' bots, with people as tags that wake no one. */
+export function groupLineResponders<T extends { id: string; name: string; hidden?: boolean }, B extends { id: string; name: string; owner: string }>(
+  text: string,
+  members: readonly T[],
+  teamBots: readonly B[],
+  people: readonly string[],
+  rule: RoomRule,
+  replyTo?: RoomReplyTo | null,
+  picked?: readonly string[],
+): Array<T | B> {
+  return roomResponders<T | B>(text, [...members, ...teamBots], rule, replyTo, picked, people);
 }
 
 export function roomAuthorIsMine(author: { kind: string; id: string }, me?: { id: string; host?: boolean }): boolean {

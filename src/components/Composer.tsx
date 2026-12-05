@@ -73,7 +73,7 @@ import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
 import { normalizeState } from "@/lib/mascot";
 import { groupComposerHint, roomRespondersForComposer } from "@/lib/group-routing";
-import { roomResponders, type RoomRule } from "../../shared/room-routing";
+import { mentionsAnyone, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import { foldQuestion, HiddenQuestionDot, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
 import { DockCard } from "./DockCard";
@@ -285,8 +285,10 @@ export function Composer({
   const steerBot = group ? members?.find((member) => member.id === group.busyBotId) : bot;
   const canSteer =
     Boolean(steerBot) && state.instances.find((i) => i.instanceId === steerBot!.modelSelection.instanceId)?.capabilities?.queueing === true;
+  const teammateNames = group?.hosted ? roomPeople(group).map((person) => person.name) : undefined;
+  const teammateBots = group?.hosted ? roomTeamBots(group) : undefined;
   // only a line that member alone would answer joins its turn
-  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked));
+  const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked, teammateNames, teammateBots));
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
   const threadMessages = group ? group.messages : bot ? visibleMessages(bot) : [];
@@ -606,7 +608,7 @@ export function Composer({
   const imageTargetsSupport = (message: string, after: boolean, reply: Message | null, picked?: readonly string[]) => {
     if (room) return "supported";
     const responders = group
-      ? busy && !after && steerBot && roomSteers(message, reply, picked) ? [steerBot] : roomRespondersForComposer(message, members ?? [], group, reply, picked)
+      ? busy && !after && steerBot && roomSteers(message, reply, picked) ? [steerBot] : roomRespondersForComposer(message, members ?? [], group, reply, picked, teammateNames, teammateBots)
       : bot
         ? [{ modelSelection: modelForNextSend(bot, { busy, canSteer: canSteer && !after }) }]
         : [];
@@ -654,7 +656,7 @@ export function Composer({
       ? [
           { id: "__everyone__", name: "everyone" },
           ...(members ?? []).map((member) => ({ id: member.id, name: member.name, bot: member })),
-          ...(group.hosted ? roomTeamBots(group) : []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
+          ...(teammateBots ?? []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
           ...people.map((person) => ({ id: person.id, name: person.name, person: true })),
         ]
       : state.bots
@@ -668,7 +670,7 @@ export function Composer({
       const owner = peer.owner && people.find((person) => person.id === peer.owner);
       return owner ? { ...peer, label: t("teamRoom.botOwner", { name: peer.name, owner: owner.name }) } : peer;
     });
-  }, [mention, dismissedAt, state.bots, bot?.id, group, members, room?.people, room?.bots, hostName, t]);
+  }, [mention, dismissedAt, state.bots, bot?.id, group, members, teammateBots, room?.people, room?.bots, hostName, t]);
   const pickerOpen = candidates.length > 0;
   useBackLayer(!preview && pickerOpen, () => setDismissedAt(mention?.start ?? null));
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -822,6 +824,7 @@ export function Composer({
     const sentReply = replyTo ?? null;
     const request = startRoomSend(draftId, (sendId) => sendToRoom(target.base, liveText, files, sendId, sentReply?.roomEntryId ?? sentReply?.id));
     if (!request) return;
+    if (mentionsAnyone(liveText, target.bots ?? [])) trackFeature("mention.use");
     hapticTick();
     onSend?.();
     onConsumeReply?.();
@@ -919,6 +922,7 @@ export function Composer({
       mentionIds: group ? mentionPicks(draftId) : undefined,
     };
     setMentionPicks(draftId, undefined);
+    if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
     // Clear the live box before React re-renders so a second Enter in this
     // tick cannot resend the same line, and the next fill+Enter reads the
     // new DOM value instead of a stale QUEUE-0 draft.
@@ -1106,6 +1110,7 @@ export function Composer({
       return;
     }
     baseText.current = text.trim();
+    if (!recording) trackFeature("voice.dictate");
     setRecording((r) => !r);
   };
 

@@ -9,7 +9,7 @@ import {
   credentialIsConfigured,
   credentialResumeOutcome,
   isCustomCredentialId,
-  isReusableCredentialRequest,
+  isOpenCredentialRequest,
   isCredentialTargetId,
   parseCustomService,
   savedKeysPrompt,
@@ -50,16 +50,17 @@ describe("credential request allowlist", () => {
     expect(Object.keys(CREDENTIAL_TARGETS)).toHaveLength(7);
   });
 
-  it("reuses open room cards only for the bot that requested them", () => {
+  it("matches open room cards only for the bot that requested them", () => {
     const card = {
       kind: "secret",
       secret: { target: "xaiApiKey" },
       from: { botId: "atlas" },
     };
-    expect(isReusableCredentialRequest(card, "xaiApiKey", "atlas", true)).toBe(true);
-    expect(isReusableCredentialRequest(card, "xaiApiKey", "pixel", true)).toBe(false);
-    expect(isReusableCredentialRequest(card, "xaiApiKey", "pixel", false)).toBe(true);
-    expect(isReusableCredentialRequest({ ...card, secret: { ...card.secret, provided: true } }, "xaiApiKey", "atlas", true)).toBe(false);
+    expect(isOpenCredentialRequest(card, "xaiApiKey", "atlas", true)).toBe(true);
+    expect(isOpenCredentialRequest(card, "xaiApiKey", "pixel", true)).toBe(false);
+    expect(isOpenCredentialRequest(card, "xaiApiKey", "pixel", false)).toBe(true);
+    expect(isOpenCredentialRequest({ ...card, secret: { ...card.secret, provided: true } }, "xaiApiKey", "atlas", true)).toBe(false);
+    expect(isOpenCredentialRequest({ ...card, secret: { ...card.secret, retired: true } }, "xaiApiKey", "atlas", true)).toBe(false);
   });
 
   it("parses a custom service with bearer defaults", () => {

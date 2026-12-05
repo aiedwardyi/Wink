@@ -216,14 +216,15 @@ interface Sync {
   undropped: boolean;
   /** The host's last status frame on this stream. */
   status?: { working: Array<{ id: string; since: number }>; online: string[] };
-  /** The bots this PC last told the host were working, per live stream. */
-  said?: string;
+  statusConfirmed?: { stream: ClientRequest; working: string };
+  statusQueued?: string;
 }
 
 export class GuestClient {
   private readonly renaming = new Map<string, Promise<void>>();
   private readonly oldNames = new Set<string>();
   private readonly syncs = new Map<string, Sync>();
+  private readonly statusPosts = new Map<string, Promise<unknown>>();
   private readonly sending = new Map<string, Promise<unknown>>();
   private readonly pending = new Map<string, number>();
   private readonly alerts = new Map<string, RoomAlert>();
@@ -746,8 +747,10 @@ export class GuestClient {
     if (sync.stopped || sync.link === link) return;
     sync.link = link;
     sync.status = undefined;
-    // the host forgets this PC's working bots when its stream opens
-    sync.said = "";
+    sync.statusQueued = undefined;
+    // The host clears working bots on stream open. A late POST can overwrite that reset,
+    // so a POST with no reply keeps the list unknown until a later POST confirms it.
+    if (link !== "live" && sync.statusConfirmed?.working !== "?") sync.statusConfirmed = undefined;
     if (link === "live") this.botsWorking(roomId);
     this.changed(roomId);
   }
@@ -756,13 +759,33 @@ export class GuestClient {
   botsWorking(roomId: string): void {
     const creds = joinedKey(roomId);
     const sync = this.syncs.get(roomId);
-    if (!creds || sync?.link !== "live") return;
+    const stream = sync?.req;
+    if (!creds || sync?.link !== "live" || !stream) return;
     const working = myRoomBots(roomId).filter((bot) => this.deps.botTurn?.(roomId, bot.id)?.working).map((bot) => bot.id);
-    const said = working.join(",");
-    if (sync.said === said) return;
-    sync.said = said;
-    // an older host has no status route and answers 404
-    void this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working })).catch(() => {});
+    const wanted = working.join(",");
+    const previous = this.statusPosts.get(roomId);
+    const queued = sync.statusQueued;
+    const isConfirmed = () => {
+      const confirmed = sync.statusConfirmed;
+      return wanted ? confirmed?.stream === stream && confirmed.working === wanted : !confirmed?.working;
+    };
+    if (queued === wanted || (!previous && isConfirmed())) return;
+    sync.statusQueued = wanted;
+    // Each POST replaces this PC's whole working list.
+    const next = (previous ?? Promise.resolve()).then(async () => {
+      if (sync.stopped || sync.req !== stream || sync.link !== "live" || joinedKey(roomId)?.key !== creds.key) return;
+      if (previous && queued === undefined && isConfirmed()) return;
+      // The host applies before replying, so a lost reply leaves its list unknown until the next post lands.
+      sync.statusConfirmed = { stream, working: "?" };
+      const result = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working }));
+      const current = this.syncs.get(roomId);
+      if (result.ok && current && joinedKey(roomId)?.key === creds.key) current.statusConfirmed = { stream, working: wanted };
+    }).catch(() => {}).finally(() => {
+      if (this.statusPosts.get(roomId) !== next) return;
+      this.statusPosts.delete(roomId);
+      sync.statusQueued = undefined;
+    });
+    this.statusPosts.set(roomId, next);
   }
 
   private retry(roomId: string, sync: Sync): void {

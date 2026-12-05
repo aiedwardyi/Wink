@@ -27,6 +27,7 @@ import { GEMINI_KEY_REJECTED } from "../gemini-key-mode.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import { ProviderRegistry } from "../harness/registry.ts";
 import {
+  agyAccountError,
   ANTIGRAVITY_COMPUTER_MCP_KEY,
   AntigravityDriver,
   antigravityComputerMcpServer,
@@ -325,6 +326,14 @@ const AGY_RESOURCE_EXHAUSTED =
   "Resource exhausted. Please try again later. Please refer to https://cloud.google.com/vertex-ai/generative-ai/docs/error-code-429 for more details.";
 const AGY_PREAMBLE = "《열려라 포키》 1~3화 대본을 정리할게요.";
 const AGY_RETRIED_TIMEOUT = "API error (attempt 1): request failed: stream idle timeout (5m0s): context deadline exceeded";
+// agy 1.5.10's real print-mode run with no sign-in it could read.
+const AGY_SIGNED_OUT_RUN: { stdout: string; stderr: string } = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/antigravity/print-signed-out.json", import.meta.url), "utf8")).reply;
+const AGY_SIGNED_OUT = JSON.parse(AGY_SIGNED_OUT_RUN.stdout).result.error;
+// agy's own lines, read out of the agy 1.5.10 binary; the link is a stand-in for the one Google sends.
+const AGY_EXPIRED = "Authentication expired. Please log back in.";
+const AGY_NOT_ELIGIBLE = "This account is not eligible for Antigravity.";
+const AGY_VERIFY = `${AGY_NOT_ELIGIBLE} Please verify your account in your browser to continue: https://accounts.google.com/signin/continue?sarp=1`;
+const AGY_SIGNED_IN = "server_oauth.go:221] applyAuthResult: email=ed@example.com, authMethod=consumer, quotaProject=";
 
 describe("isAgyAccountError", () => {
   it.each([
@@ -370,6 +379,29 @@ describe("isAgyAccountError", () => {
     ]) {
       expect(isAgyAccountError(text), text).toBe(false);
     }
+  });
+
+  it("reads agy's no-sign-in lines as a sign-in problem", () => {
+    for (const text of [AGY_SIGNED_OUT, AGY_SIGNED_OUT_RUN.stderr, AGY_EXPIRED, "You are not logged into Antigravity.", "Request failed with status 401: UNAUTHENTICATED"]) {
+      expect(agyAccountError(text), text).toBe("sign-in");
+    }
+  });
+
+  it("reads an account Google refuses as signed in, whatever sign-in words its line carries", () => {
+    for (const text of [
+      AGY_NOT_ELIGIBLE,
+      AGY_VERIFY,
+      "Verify your account to continue.",
+      "Verification required. Please complete verification in your browser to continue.",
+      "Account ineligible: Verify your account to continue.",
+      "Eligibility check failed: account ineligible. Please log out (/logout) and log back in (/login).",
+      AGY_API_DISABLED,
+      "HTTP 403",
+      "PERMISSION_DENIED",
+    ]) {
+      expect(agyAccountError(text), text).toBe("refused");
+    }
+    expect(agyAccountError("500 internal server error")).toBeNull();
   });
 });
 
@@ -791,10 +823,13 @@ describe("Antigravity turns (fake CLI)", () => {
   });
 
   it.each([
-    ["auth", AGY_AUTH_FAILED],
-    ["api", AGY_API_DISABLED],
-  ])("surfaces an agy %s error as sign-in text without the stopped note", async (label, error) => {
-    process.env.FAKE_AGY_RESULT_ERROR = error;
+    ["signed-out run", AGY_SIGNED_OUT],
+    ["expired sign-in", AGY_EXPIRED],
+  ])("shows agy's %s as signed out on every check, though a sign-in is still saved, until agy signs in again", async (label, error) => {
+    // The real run is its result line alone; the expired line ends a turn that started.
+    if (error === AGY_SIGNED_OUT) process.env.FAKE_AGY_REPLAY = JSON.stringify([JSON.parse(AGY_SIGNED_OUT_RUN.stdout)]);
+    else process.env.FAKE_AGY_RESULT_ERROR = error;
+    vi.mocked(auth.antigravitySignIn).mockImplementation((_probe, unprobed, signedInAt) => createSignIn(async () => true, unprobed, signedInAt));
     try {
       await create();
       expect((await instance.snapshot()).authenticated).toBe(true);
@@ -806,8 +841,63 @@ describe("Antigravity turns (fake CLI)", () => {
       ]);
       expect(recorder.events.some((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toBe(false);
       expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "no_final_text" });
-      expect((await instance.snapshot()).authenticated).toBe(false);
-      expect((await instance.snapshot({ rescan: true })).authenticated).toBe(true);
+      for (const check of [undefined, { refresh: true }, { rescan: true }]) {
+        const shown = await instance.snapshot(check);
+        expect([shown.authenticated, shown.account]).toEqual([false, undefined]);
+      }
+      agyLog(AGY_SIGNED_IN);
+      expect(await instance.snapshot({ refresh: true })).toMatchObject({ authenticated: true, account: "ed@example.com" });
+    } finally {
+      delete process.env.FAKE_AGY_REPLAY;
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      removeTestData(AGY_LOGS);
+    }
+  });
+
+  it("shows signed in again once a turn goes through or a sign-in finishes", async () => {
+    process.env.FAKE_AGY_RESULT_ERROR = AGY_SIGNED_OUT;
+    try {
+      await create();
+      const failed = async (threadId: string) => {
+        await instance.adapter.sendTurn({ threadId, text: "hi" });
+        await recorder.until((event) => event.type === "turn.completed" && event.threadId === threadId);
+        expect((await instance.snapshot({ refresh: true })).authenticated).toBe(false);
+      };
+      await failed("t-refused");
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await instance.adapter.sendTurn({ threadId: "t-retried", text: "hi" });
+      await recorder.until((event) => event.type === "turn.completed" && event.threadId === "t-retried");
+      expect((await instance.snapshot({ refresh: true })).authenticated).toBe(true);
+
+      process.env.FAKE_AGY_RESULT_ERROR = AGY_SIGNED_OUT;
+      await failed("t-refused-again");
+      const ended = await instance.signingIn!();
+      ended(false);
+      expect((await instance.snapshot({ refresh: true })).authenticated).toBe(false);
+      (await instance.signingIn!())(true);
+      expect((await instance.snapshot({ refresh: true })).authenticated).toBe(true);
+    } finally {
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+    }
+  });
+
+  it.each([
+    ["not eligible", AGY_NOT_ELIGIBLE],
+    ["needing verification", AGY_VERIFY],
+    ["on a project with the API off", AGY_API_DISABLED],
+  ])("shows an account %s in agy's own words, never as a sign-in, and keeps it signed in", async (_label, error) => {
+    process.env.FAKE_AGY_RESULT_ERROR = error;
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-agy-refused", text: "hi" });
+      await recorder.until((event) => event.type === "turn.completed");
+
+      const errors = recorder.events.filter((event) => event.type === "runtime.error");
+      expect(errors).toEqual([expect.objectContaining({ type: "runtime.error", message: error, accountRefused: true })]);
+      expect(errors[0] && "signIn" in errors[0] ? errors[0].signIn : undefined).toBeUndefined();
+      expect(recorder.events.some((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toBe(false);
+      expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "no_final_text" });
+      expect((await instance.snapshot({ refresh: true })).authenticated).toBe(true);
     } finally {
       delete process.env.FAKE_AGY_RESULT_ERROR;
     }

@@ -21,7 +21,7 @@ import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, replacedModelLine, replacedModelMoves } from "../shared/replaced-models.ts";
 import { canDeleteWhileWorking, runThread, workingThreadId } from "../shared/working-thread.ts";
-import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
+import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
 
 import { approvalKey, autoVerdict, AWAY_DESKTOP_DENY_NOTE, BACKGROUND_DENY_NOTE, UNATTENDED_DENY_NOTE, UNCHECKED_DESKTOP_DENY_NOTE } from "./auto-approve.ts";
@@ -52,7 +52,7 @@ import "./avatar-image.ts";
 import "./bot-profile.ts";
 import "./generate-image.ts";
 import { loadKeyUses } from "./key-broker.ts";
-import { loadAnalyticsConsent } from "./analytics-consent.ts";
+import { loadAnalyticsChoice } from "./analytics-consent.ts";
 import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
@@ -288,7 +288,7 @@ import "../shared/task-resume.ts";
 import { ASKS_LIST, asksNudge, fileLeftovers, isStatusTurn, MORE_PROMISES, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type AskBook, type SavedAsks, type TaskAsk } from "./task-asks.ts";
 import "./task-state.ts";
 import type { TaskResumePacket } from "./task-state.ts";
-import { sweepDroppedAsks } from "./task-dropped.ts";
+import { flushDoneLogAfter, sweepDroppedAsks } from "./task-dropped.ts";
 import * as tts from "./tts/index.ts";
 import { narrateTool, toUtterances } from "./tts/speech-text.ts";
 import {
@@ -1458,13 +1458,15 @@ const limitWaits = new LimitWaits({
       cli: z.object({ cli: z.string().optional() }).catch({}).parse(config.config).cli,
       environment: config.environment,
       account: config.account,
+      fresh: true,
     });
-    if (result.report && !result.error) {
+    const current = rateLimitsByInstance.get(row.selection.instanceId);
+    if (result.report && !result.error && Date.parse(result.report.observedAt) > (Date.parse(current?.observedAt ?? "") || 0)) {
       rateLimitsByInstance.set(row.selection.instanceId, result.report);
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.recordReport(row.selection.instanceId, result.report);
     }
-    return result;
+    return { ...result, stored: rateLimitsByInstance.get(row.selection.instanceId) };
   },
   dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
   changed: (row, usageWait) => {
@@ -3234,6 +3236,7 @@ const memoryPass = createMemoryPass({
   generate: noteHelper,
   enabled: memoryJobEnabled,
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
+  isRoomTask: (threadId) => roomTaskThreads().has(threadId),
   host: deviceMachine,
 });
 const dreamLive = createDreamLive({
@@ -5302,6 +5305,8 @@ type StartTurnOptions = {
   readOnly?: boolean;
   /** A room this PC joined: true when anyone but this PC's person typed it. Stamped on the user row. */
   guest?: boolean;
+  /** A room this PC joined: who wrote the line this one replies to. Stamped on the user row. */
+  repliedTo?: string;
   /** web_read's borrowed reader: page text steers it, so read-only with no Wink tools. */
   webReader?: boolean;
 };
@@ -5631,6 +5636,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           sentAfterId: opts?.sentAfterId,
           waited: opts?.waited,
           guest: opts?.guest,
+          repliedTo: opts?.repliedTo,
           from: opts?.peerSender,
           comm: opts?.peerComm,
           origin: opts?.automationSource ? profileSyncSettings.deviceId : undefined,
@@ -7287,11 +7293,11 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
     if (task && bot) broadcast({ kind: "bot", bot: publicBot(bot) });
     return task;
   },
-  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest) => {
+  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo) => {
     joinedRoomThreads.add(threadId);
     if (guest) joinedGuestThreads.add(threadId);
     else joinedGuestThreads.delete(threadId);
-    return startTurn(botId, prompt, { threadId, transcriptText: typed, onDispatchError: failed, ...(readOnly ? { readOnly } : {}), guest });
+    return startTurn(botId, prompt, { threadId, transcriptText: typed, onDispatchError: failed, ...(readOnly ? { readOnly } : {}), guest, repliedTo });
   },
   readOnlyTurns: (botId, threadId) => {
     const bot = store.bot(botId);
@@ -8337,8 +8343,8 @@ function resumeSecretCard(botId: string, threadId: string, messageId: string, ou
   }
   const group = Boolean(store.groupByThread(threadId));
   const siblings = outcome === "provided"
-    ? store.messagesFor(threadId).filter((row) => row.id !== messageId && row.kind === "secret" && row.secret && !row.secret.provided &&
-      !row.secret.dismissed && credentialCardTarget(row.secret) === target && (!group || row.from?.botId === botId)).map((row) => row.id)
+    ? store.messagesFor(threadId).filter((row) => row.id !== messageId && row.kind === "secret" && row.secret && isOpenSecret(row.secret) &&
+      credentialCardTarget(row.secret) === target && (!group || row.from?.botId === botId)).map((row) => row.id)
     : [];
   const entry = settleSecretCards(botId, threadId, [messageId, ...siblings], outcome);
   if (entry) dispatchSecretResume(entry);
@@ -8355,7 +8361,7 @@ async function resumeSavedCredentialCards(saved: CredentialConfig) {
   for (const { threadId, messageId } of await coldOpenCredentialCards()) {
     const message = store.row(threadId, messageId);
     const secret = message?.secret;
-    if (!secret || secret.provided || secret.dismissed) continue;
+    if (!secret || !isOpenSecret(secret)) continue;
     const target = credentialCardTarget(secret);
     if (!credentialIsConfigured(saved, target) || !credentialIsConfigured(cfg, target)) continue;
     const botId = store.groupByThread(threadId) ? message.from?.botId : store.botByThread(threadId)?.id;
@@ -9226,12 +9232,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (method === "GET" && path === "/api/analytics") {
-      return json(res, 200, { enabled: loadAnalyticsConsent(DATA_DIR, snagUserData !== undefined && readErrorReportConsent(snagUserData)), capture: usageStats.capturing(), period: usageStats.period() });
+      const { enabled } = loadAnalyticsChoice(DATA_DIR);
+      // chosen: an answer is saved, so setup run again keeps it.
+      return json(res, 200, { enabled: enabled ?? (snagUserData !== undefined && readErrorReportConsent(snagUserData)), chosen: enabled !== null, capture: usageStats.capturing(), period: usageStats.period() });
     }
     if (method === "PUT" && path === "/api/analytics") {
       const body = await readBody(req);
       if (typeof body?.enabled !== "boolean") return json(res, 400, { error: "enabled must be a boolean" });
       const enabled: boolean = body.enabled;
+      // Checked here, not by the screen: a choice saved between its read and this write must win.
+      const saved = body.ifUnchosen === true ? loadAnalyticsChoice(DATA_DIR).enabled : null;
+      if (saved !== null) return json(res, 200, { enabled: saved, capture: usageStats.capturing(), period: usageStats.period() });
       usageStats.setEnabled(enabled);
       // One switch: off on any screen turns crash reports off on this PC too.
       if (enabled) keepErrorReports();
@@ -9892,7 +9903,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             ...usageOptions,
             museModel: museCheckModel(store.bots.filter((bot) => bot.modelSelection.instanceId === instanceId).map((bot) => bot.modelSelection.model)),
           }, previous)
-        : await refreshUsage(instance.driverKind, { ...usageOptions, fresh: url.searchParams.get("fresh") === "1", maxAgeMs: 30_000 }, previous);
+        : await refreshUsage(instance.driverKind, { ...usageOptions, tap: url.searchParams.get("fresh") === "1", maxAgeMs: 30_000 }, previous);
       if (result.cleared && rateLimitsByInstance.delete(instanceId)) {
         scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
         usageBoard.touch();
@@ -9986,7 +9997,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const googleSyncReply = await googleSyncRoute(method, path, { relay, bearerOk: credentials.bearerOk, phoneSession: credentials.phoneSession, remoteCookie: apiRequestAuthorized(false, req.headers.cookie, credentials.remoteKey, path) }, googleSync, () => readBody(req));
     if (googleSyncReply) return json(res, googleSyncReply.status, googleSyncReply.body);
     if (method === "POST" && path === "/api/credentials") {
-      const reply = await credentialSaveResponse(terminalBridgeAccess, await readBody(req));
+      const reply = await credentialSaveResponse(terminalBridgeAccess, await readBody(req), fetch, (card) => secretMessage(card.botId, card.threadId, card.messageId)?.secret);
       return json(res, reply.status, reply.status === 200 ? { ...reply.body, config: configStatus() } : reply.body);
     }
     if ((method === "PUT" || method === "PATCH") && path === "/api/config") {
@@ -10435,7 +10446,8 @@ hostShutdown = () => {
   memoryPass.dispose();
   memorySleep.dispose();
   accountRuntime.dispose();
-  void registry.disposeAll().finally(() => {
+  // a close saved just before quitting still reaches the bot's done log
+  void flushDoneLogAfter(registry.disposeAll()).finally(() => {
     store.flushSaves();
     process.exit(0);
   });

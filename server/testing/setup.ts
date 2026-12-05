@@ -39,9 +39,14 @@ guardKeyringChildren();
 // Windows will not remove a directory containing an open database, so close
 // the per-test handle before the next test resets its throwaway data dir.
 const { closeMessageDb } = await import("../message-db.ts");
-afterEach(closeMessageDb);
+const { closeJoinedDb } = await import("../rooms/joined.ts");
+afterEach(() => {
+  closeMessageDb();
+  closeJoinedDb();
+});
 
 afterAll(() => {
   closeMessageDb();
+  closeJoinedDb();
   removeTestData(home);
 });

@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { z } from "zod";
 
-import { CREDENTIAL_TARGETS, credentialIsConfigured, customCredentialId, customCredentialTarget, isCredentialTargetId, isReusableCredentialRequest, parseCustomService, type CredentialId, type CredentialTargetId } from "../shared/credential-request.ts";
+import { CREDENTIAL_TARGETS, credentialIsConfigured, customCredentialId, customCredentialTarget, isCredentialTargetId, isOpenCredentialRequest, parseCustomService, type CredentialId, type CredentialTargetId } from "../shared/credential-request.ts";
 import { EXTENDED_REACTIONS } from "../shared/reactions.ts";
 import type { AskReply } from "./ask-bot.ts";
 import type { watchAskHold } from "./ask-hold.ts";
@@ -903,13 +903,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (configured && !replace) {
         return json(res, 200, { alreadyConfigured: true, label: target.label });
       }
-      const existing = store.messagesFor(fromThreadId).find((message) =>
-        isReusableCredentialRequest(message, credentialId, from.id, Boolean(owner.group)) &&
-        JSON.stringify(message.secret?.service) === JSON.stringify(service)
-      );
-      if (existing) {
-        return json(res, 200, { messageId: existing.id, label: target.label });
-      }
+      // One open box per chat: a repeat ask posts a fresh box where the user is, then retires the one above.
+      const open = store.messagesFor(fromThreadId).filter((message) => isOpenCredentialRequest(message, credentialId, from.id, Boolean(owner.group)));
       const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
       const message = store.appendMessage(fromThreadId, {
         role: "bot",
@@ -926,6 +921,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           ...(replace ? { replace } : {}),
         },
       });
+      // Only once the replacement landed: a failed post leaves the open box as it was.
+      for (const row of open) store.patchRow(fromThreadId, row.id, { secret: { ...row.secret!, retired: true } });
       return json(res, 201, { messageId: message.id, label: target.label });
     },
     connectorMcp: async (req: IncomingMessage, res: ServerResponse) => {
