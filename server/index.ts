@@ -15,6 +15,7 @@ import {
   botNotifyIconPath,
   DEFAULT_MASCOT_STYLE,
 } from "../shared/bot-avatar.ts";
+import type { AskEnd } from "../shared/ask-end.ts";
 import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
@@ -399,7 +400,7 @@ import { refuseVpsJoin, requestCredentials, roomDoorPath } from "./phone-auth.ts
 import { GoogleAccount, applyGoogleAccountMessage, googlePhotoOffered, googleProfileFill, googleProfilePhoto, takeGoogleEnv } from "./google-account.ts";
 import { quorumRoute } from "./quorum-route.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks } from "./quick-ask.ts";
-import { stoppedReplies, stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
+import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndStamp, type GroupTurn } from "./stopped-reply.ts";
 import { hasOwnerChat, myChatsRoute, ownerChats, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
@@ -3358,6 +3359,7 @@ void startupTiming.track("memoryHealth", () => memoryHealthCheck.refreshAll(stor
 // Room thread → the instruction id its running turn was dispatched against.
 const roomTurnInstruction = new Map<string, string>();
 const roomTurnRoots = new Map<string, string>();
+const roomTurnLines = new Map<string, GroupTurn>();
 const interruptedTurnIds = new Set<string>();
 
 function turnOwnsTaskPacket(threadId: string, packet: { instructionId?: string } | null | undefined): boolean {
@@ -3463,7 +3465,12 @@ function releaseInterruptedBot(botId: string, threadId: string, lane = roomLanes
   const speaker = groupSpeakers.get(threadId);
   if (group && group.busyBotId === botId) {
     if (speaker?.botId === botId) groupSpeakers.delete(threadId);
-    const addedMessage = unreadTurns.settle(threadId, undefined, (start) => store.rowsSince(threadId, start));
+    let turnRows: readonly Message[] = [];
+    const addedMessage = unreadTurns.settle(threadId, undefined, (start) => (turnRows = store.rowsSince(threadId, start)));
+    // most engines end a stopped turn after Stop returns, when turn.completed has no rows left to stamp
+    const groupTurn = roomTurnLines.get(threadId);
+    const end = groupTurn?.from.botId === botId && turnEndStamp(turnRows, groupTurn, "cancelled");
+    if (end) store.patchRow(threadId, end.id, end.patch);
     store.patchGroup(group.id, { busyBotId: null, ...(addedMessage ? { unread: true } : {}) });
   }
   if (!lane && store.bot(botId)?.busy) store.setActivity(botId, "idle");
@@ -4052,11 +4059,20 @@ watchLoopStalls();
 startupTiming.onDone((spans) => { if (!spans.closed) usageStats.launched(spans); });
 
 startupTiming.mark("boot.events");
+/** How a turn.completed cut its turn short, if it did. Only the Stop route marks a turn; a crash, room deadline or stall did not. */
+function stoppedTurnEnd(event: RuntimeEvent): AskEnd | undefined {
+  if (event.type !== "turn.completed") return undefined;
+  const interruptedAt = turnInterruptedAt.get(event.threadId) ?? 0;
+  const dispatchedAt = turnDispatchedAt.get(event.threadId) ?? 0;
+  if (event.ok && !turnCompletionDisposition({ eventTurnId: event.turnId, liveTurnId: liveTurnIdByThread.get(event.threadId), interruptedTurnIds, interruptedAt, dispatchedAt, stopReason: event.stopReason }).interrupted) return undefined;
+  return (event.turnId ? interruptedTurnIds.has(event.turnId) : interruptedAt > dispatchedAt) ? "cancelled" : "failed";
+}
+
 const stoppedReply = stoppedReplies(
   (threadId, row) => {
     if (store.botByThread(threadId) || store.groupByThread(threadId)) store.appendMessage(threadId, { role: "bot", kind: "text", ...row, stopped: true });
   },
-  (threadId) => (store.botByThread(threadId) ? undefined : groupSpeakers.get(threadId)),
+  (threadId) => (store.botByThread(threadId) ? undefined : roomTurnLines.get(threadId)),
 );
 
 bus.subscribe((event: RuntimeEvent) => {
@@ -4082,7 +4098,7 @@ bus.subscribe((event: RuntimeEvent) => {
   if (quietTurnText(event)) return;
   event = stripStrayUserTags(event);
   // saved before the completion frame goes out, so the window swaps its stream for the row without a gap
-  stoppedReply.observe(event, () => event.type === "turn.completed" && (!event.ok || turnCompletionDisposition({ eventTurnId: event.turnId, liveTurnId: liveTurnIdByThread.get(event.threadId), interruptedTurnIds, interruptedAt: turnInterruptedAt.get(event.threadId) ?? 0, dispatchedAt: turnDispatchedAt.get(event.threadId) ?? 0, stopReason: event.stopReason }).interrupted));
+  stoppedReply.observe(event, () => stoppedTurnEnd(event));
   quietEnd(event);
   quickAnswersTaken(store, event);
   roomEchoesTaken(store, event);
@@ -4129,7 +4145,8 @@ bus.subscribe((event: RuntimeEvent) => {
   }
 
   const pushMessage = (m: Omit<Message, "id" | "at">) => {
-    const message = store.appendMessage(event.threadId, group && m.role === "bot" ? { ...m, from: speaker } : m);
+    const turn = roomTurnLines.get(event.threadId);
+    const message = store.appendMessage(event.threadId, group && m.role === "bot" ? { ...m, from: turn?.from, ...(turn?.turnLineId ? { turnLineId: turn.turnLineId } : {}) } : m);
     return message;
   };
 
@@ -4649,6 +4666,9 @@ bus.subscribe((event: RuntimeEvent) => {
       for (const id of turnSummary.settle(event.threadId, event.turnId, paneNoteTurnThreads.has(event.threadId))) store.patchRow(event.threadId, id, { summarized: undefined });
       let turnRows: readonly Message[] = [];
       const addedMessage = unreadTurns.settle(event.threadId, event.turnId, (start) => (turnRows = store.rowsSince(event.threadId, start)));
+      const groupTurn = roomTurnLines.get(event.threadId);
+      const end = groupTurn && turnEndStamp(turnRows, groupTurn, stoppedTurnEnd(event));
+      if (end) store.patchRow(event.threadId, end.id, end.patch);
       // a finished reply's state claims beside this turn's tool rows, log-only
       if (event.ok && !verifyDisposition.interrupted) {
         const said = turnRows.filter((row) => row.role === "bot" && row.kind === "text" && !row.summarized && !row.quick && !row.roomEcho && row.text?.trim());
@@ -4658,6 +4678,7 @@ bus.subscribe((event: RuntimeEvent) => {
       turnUsage.delete(event.threadId);
       roomTurnInstruction.delete(event.threadId);
       roomTurnRoots.delete(event.threadId);
+      roomTurnLines.delete(event.threadId);
       // group turns run on the room's thread - the speaking bot's task
       // tally is not the right home for a shared room's spend, so only
       // 1:1 task turns are tallied for now.
@@ -7469,6 +7490,10 @@ async function runClaimedGroupMemberTurn(
   else roomTurnInstruction.delete(threadId);
   if (turnRootId) roomTurnRoots.set(threadId, turnRootId);
   else roomTurnRoots.delete(threadId);
+  // the turn's one entry, for every row it saves: its bot, and the line it answers, a teammate's ask, else its instruction
+  const askEntry = authority ?? chainAsk ? askById((authority ?? chainAsk)!)?.entryId : undefined;
+  const answering = askEntry ? store.messagesFor(threadId).find((message) => message.roomEntryId === askEntry)?.id : dispatchedInstructionId;
+  roomTurnLines.set(threadId, { from: { botId: bot.id, name: bot.name, color: bot.color }, ...(answering ? { turnLineId: answering } : {}), ask: Boolean(askEntry) });
   // sendTurn emits turn.completed, which drops the binding. Every other
   // exit from this function must drop it too, or a failed setup leaks it.
   let keepRoomTurnInstruction = false;
@@ -7902,6 +7927,7 @@ async function runClaimedGroupMemberTurn(
     if (!keepRoomTurnInstruction) {
       roomTurnInstruction.delete(threadId);
       roomTurnRoots.delete(threadId);
+      roomTurnLines.delete(threadId);
     }
   }
 }

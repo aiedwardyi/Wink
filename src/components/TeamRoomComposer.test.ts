@@ -735,9 +735,9 @@ describe("room header", () => {
     expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Show and media"]);
   });
 
-  it("gives a joined room only its name and bell", async () => {
+  it("gives a joined room its name, bell and side pane", async () => {
     await render("joined");
-    expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group"]);
+    expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Show and media"]);
   });
 
   it("opens Room details from the name", async () => {

@@ -1033,6 +1033,26 @@ describe("bots in two homes hand work to each other", () => {
     await until(() => !hosted().online);
   });
 
+  it("tells a teammate's PC which host bot waits on a person, never the question", async () => {
+    const home = await homes(() => "", () => "Done.");
+    const rando = home.group.memberIds[0]!;
+    const joined = () => home.c.rooms().find((room) => room.roomId === home.roomId)!;
+    const card = store.appendMessage(home.group.threadId, { role: "bot", kind: "options", text: "", from: { botId: rando, name: store.bot(rando)!.name, color: "blue" }, card: { title: "Headline", subtitle: "Which headline?", options: ["Short", "Long"], askUser: true } });
+    await until(() => joined().waiting?.includes(rando) === true);
+    expect(JSON.stringify(home.c.rooms())).not.toContain("Which headline?");
+    store.patchMessage(home.group.threadId, card.id, { card: { ...card.card!, dismissed: true } });
+    await until(() => joined().waiting?.length === 0);
+    home.c.stop();
+  });
+
+  it("tells a teammate's PC how an ask ended, as a field on its line", async () => {
+    const home = await homes(() => "", () => "Done.");
+    hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando deploy");
+    await until(() => joinedEntries(home.roomId, 100).some((entry) => entry.askEnd === "failed"));
+    expect(joinedEntries(home.roomId, 100).at(-1)).toMatchObject({ text: "Rando couldn't finish this.", askEnd: "failed" });
+    home.c.stop();
+  });
+
   /** JJ's own show_image route, as JJ's PC wires it for a room turn. */
   async function showOnJJ(home: Awaited<ReturnType<typeof homes>>, threadId: string, folder: string, path: string, caption: string) {
     const bot = { id: "jj-local", threadId: "jj-main", name: "스타줌", color: "teal", cwd: folder } as BotRecord;

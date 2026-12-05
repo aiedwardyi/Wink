@@ -4,6 +4,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { askStates, isOpenRequest } from "../../shared/open-question.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
 import { RateLimiter, rateKey } from "../phone-auth.ts";
 import { parseSendId } from "../send-idempotency.ts";
@@ -114,6 +115,11 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     watched: new Map(),
     status: new Map(),
     unsubscribe: deps.store.onChange((change) => {
+      // a question or approval opening or closing changes who waits on a person
+      if ((change.type === "message" || change.type === "message.patch") && (change.message.kind === "options" || change.message.role === "user") && anyDoorStreams()) {
+        const group = deps.store.groups.find((candidate) => candidate.hosted && candidate.threadId === change.threadId) as HostedGroup | undefined;
+        if (group && door?.watched.has(group.id)) pushRoomStatus(group.hosted.roomId);
+      }
       if (change.type === "message.patch") {
         if (!change.message.roomEntryId || !anyDoorStreams()) return;
         const group = deps.store.groups.find((candidate) => candidate.hosted && candidate.threadId === change.threadId) as HostedGroup | undefined;
@@ -144,13 +150,16 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
   });
 }
 
-/** Which bots answer now, on the host's PC or a teammate's, and who has the room open. */
-function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: string[] } {
+/** Which bots answer now, on the host's PC or a teammate's, who has the room open, and which host bots wait on a person. */
+function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: string[]; waiting?: string[] } {
   const roomId = group.hosted.roomId;
   const last = door!.status.get(roomId)?.speaking;
   const busy = group.busyBotId && group.memberIds.includes(group.busyBotId) ? group.busyBotId : undefined;
+  const messages = door!.deps.store.messagesFor(group.threadId);
   const speaking = busy ? (last?.id === busy ? last : { id: busy, since: Date.now() }) : undefined;
-  return { working: [...(speaking ? [speaking] : []), ...teamBotsWorking(roomId)], online: onlinePeople(roomId) };
+  const open = [...askStates(messages)].flatMap(([card, ask]) => (ask.state === "waiting" ? [card] : [])).concat(messages.filter(isOpenRequest));
+  const waiting = [...new Set(open.flatMap((message) => (message.from && group.memberIds.includes(message.from.botId) ? [message.from.botId] : [])))];
+  return { working: [...(speaking ? [speaking] : []), ...teamBotsWorking(roomId)], online: onlinePeople(roomId), ...(waiting.length ? { waiting } : {}) };
 }
 
 function pushRoomStatus(roomId: string): void {

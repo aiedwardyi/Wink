@@ -11,6 +11,8 @@ export interface MediaSource {
   roomId?: string;
   /** a hosted group with bots: its chat lists its files, the room's among them */
   hostedRoomId?: string;
+  /** a group joined on another PC */
+  joined?: true;
 }
 
 export interface MediaFile {
