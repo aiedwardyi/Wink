@@ -5,6 +5,7 @@ import { request } from "node:https";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { mintInvite, verifyTicket } from "../../shared/relay-protocol.ts";
+import { STATS_SCHEMA_ID } from "../../shared/stats-schema-id.ts";
 import { Enroller, signEnrollment } from "../src/enroll.ts";
 import { InviteStore, nonceHash } from "../src/invites.ts";
 import { event, makePc, openControl, startRelay, type Harness, type Pc } from "./fixtures.ts";
@@ -169,9 +170,9 @@ describe("enrollment", () => {
 });
 
 describe("status and health", () => {
-  it("serves healthz and a bounded {online, since} status", async () => {
+  it("serves healthz with the stats schema it reads and a bounded {online, since} status", async () => {
     h = await startRelay();
-    expect(await call(h, "GET", "/v1/healthz")).toMatchObject({ status: 200, body: { ok: true } });
+    expect(await call(h, "GET", "/v1/healthz")).toMatchObject({ status: 200, body: { ok: true, statsSchema: STATS_SCHEMA_ID } });
     const pc = makePc();
     expect((await call(h, "GET", `/v1/status/${pc.label}`)).body).toEqual({ online: false, since: null });
     const ctl = await openControl(h, pc);

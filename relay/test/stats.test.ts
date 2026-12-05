@@ -110,17 +110,18 @@ describe("POST /v1/stats", () => {
   });
 
   it.each([
-    ["an unknown envelope key", batch({ hostname: "DESKTOP-MINSU" })],
-    ["free text in the envelope", batch({ app: "C:\\Users\\minsu\\Wink" })],
-    ["an account next to the install", batch({ account: "minsu@example.com" })],
-    ["only events it does not know", batch({ events: [{ ...screen, name: "secret" }] })],
-    ["no events", batch({ events: [] })],
-    ["over 2,000 events", batch({ events: Array(2001).fill(screen) })],
-    ["a body that is not an object", "hello"],
-  ])("rejects %s and stores nothing", async (_what, body) => {
+    ["an unknown envelope key", batch({ hostname: "DESKTOP-MINSU" }), "bad-stats"],
+    ["free text in the envelope", batch({ app: "C:\\Users\\minsu\\Wink" }), "bad-stats"],
+    ["an account next to the install", batch({ account: "minsu@example.com" }), "bad-stats"],
+    ["only events it does not know", batch({ events: [{ ...screen, name: "secret" }] }), "unknown-events"],
+    ["no events", batch({ events: [] }), "bad-stats"],
+    ["over 2,000 events", batch({ events: Array(2001).fill(screen) }), "bad-stats"],
+    ["a body that is not an object", "hello", "bad-stats"],
+  ])("rejects %s and stores nothing", async (_what, body, error) => {
     h = await startRelay({ stats: STATS, now: () => NOON });
     const res = await post(h, body);
     expect(res.status).toBe(400);
+    expect(reply(res)).toEqual({ error });
     expect(await readdir(join(h.dataDir, "stats"))).toEqual([]);
   });
 
