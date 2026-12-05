@@ -2,6 +2,31 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.318] - 2026-12-05
+
+### Added
+- Bots note finished and dropped work in their memory.
+- Groups use one shared rule, show live status across PCs and invite with one tap.
+- A PC reached through the relay opens in the Wink window.
+- Precision uses Messenger's font, and Night Rain shows Korean pocha signs.
+
+### Changed
+- Shortcut keys show the way the computer names them, like Option and ⌘ on a Mac.
+- A live Grok session gets only its changed instructions, so replies start sooner.
+
+### Fixed
+- The install preview and sign-in hint read right in Korean.
+- Usage refresh keeps its reading times and still works when one account fails.
+- Muse keeps its held instructions across a restart.
+- A Grok token refresh no longer shows as a sign-in change.
+- Gemini sign-in state agrees across chat, Connections and Usage.
+- Group status, teammate routing and the working indicator stay in sync, and a group's Media lists its pictures and files.
+- Asking for the same key again posts a fresh box at the bottom.
+- A second Alt+number goes back from the worker terminal.
+- The phone's reporting switch shows the PC's choice.
+- A reply cut off by a restart shows Resume.
+- Pairing cancel waits for the PC.
+
 ## [1.0.317] - 2026-12-04
 
 ### Changed

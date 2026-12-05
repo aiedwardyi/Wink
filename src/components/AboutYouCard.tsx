@@ -2,6 +2,7 @@ import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { trackFeature } from "@/lib/usage-stats";
 import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
 import { UNNAMED_SOURCE } from "../../shared/about-you-note";
@@ -169,6 +170,7 @@ export function AboutYouCard() {
     setImportDraft({ text, pending: adding });
     try {
       const body = await adding;
+      trackFeature("memory.import");
       if (seq === listSeq.current) replaceSources(body.sources);
       setImportDraft({ text: "", pending: null });
       setMore(false);

@@ -21,7 +21,7 @@ import { AccountGroup, AccountRow, ENGINE_DRIVER, engineName, Hero, mainFailedTe
 import { usageAccounts } from "./usage-layout";
 import "./UsageDesk.css";
 import { trackFeature } from "@/lib/usage-stats";
-import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
+import { SHORTCUTS, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 const HOUR = 3_600_000;
 const GAP = 6;
@@ -240,7 +240,7 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
             style={{ minHeight: phone ? 48 : 40 }}>
             <span>{t("usage.chat.allUsage")}</span>
             {phone ? <ChevronRight size={16} aria-hidden="true" className="-mr-1 text-ink-secondary" />
-              : <kbd className="usage-num rounded-[3px] border border-hairline px-1.5 py-0.5 font-sans text-[10.5px] leading-none text-ink-secondary">Alt U</kbd>}
+              : <kbd className="usage-num rounded-[3px] border border-hairline px-1.5 py-0.5 font-sans text-[10.5px] leading-none text-ink-secondary">{shortcutKeys("usage").join(" ")}</kbd>}
           </button>
           {tight && <span className="flex shrink-0 border-l border-hairline/50 px-0.5">{buttons}</span>}
         </div>

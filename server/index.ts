@@ -52,7 +52,7 @@ import "./avatar-image.ts";
 import "./bot-profile.ts";
 import "./generate-image.ts";
 import { loadKeyUses } from "./key-broker.ts";
-import { loadAnalyticsConsent } from "./analytics-consent.ts";
+import { loadAnalyticsChoice } from "./analytics-consent.ts";
 import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
@@ -287,7 +287,7 @@ import "../shared/task-resume.ts";
 import { ASKS_LIST, asksNudge, fileLeftovers, isStatusTurn, MORE_PROMISES, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type AskBook, type SavedAsks, type TaskAsk } from "./task-asks.ts";
 import "./task-state.ts";
 import type { TaskResumePacket } from "./task-state.ts";
-import { sweepDroppedAsks } from "./task-dropped.ts";
+import { flushDoneLogAfter, sweepDroppedAsks } from "./task-dropped.ts";
 import * as tts from "./tts/index.ts";
 import { narrateTool, toUtterances } from "./tts/speech-text.ts";
 import {
@@ -1457,13 +1457,15 @@ const limitWaits = new LimitWaits({
       cli: z.object({ cli: z.string().optional() }).catch({}).parse(config.config).cli,
       environment: config.environment,
       account: config.account,
+      fresh: true,
     });
-    if (result.report && !result.error) {
+    const current = rateLimitsByInstance.get(row.selection.instanceId);
+    if (result.report && !result.error && Date.parse(result.report.observedAt) > (Date.parse(current?.observedAt ?? "") || 0)) {
       rateLimitsByInstance.set(row.selection.instanceId, result.report);
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.recordReport(row.selection.instanceId, result.report);
     }
-    return result;
+    return { ...result, stored: rateLimitsByInstance.get(row.selection.instanceId) };
   },
   dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
   changed: (row, usageWait) => {
@@ -3233,6 +3235,7 @@ const memoryPass = createMemoryPass({
   generate: noteHelper,
   enabled: memoryJobEnabled,
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
+  isRoomTask: (threadId) => roomTaskThreads().has(threadId),
   host: deviceMachine,
 });
 const dreamLive = createDreamLive({
@@ -5296,6 +5299,8 @@ type StartTurnOptions = {
   readOnly?: boolean;
   /** A room this PC joined: true when anyone but this PC's person typed it. Stamped on the user row. */
   guest?: boolean;
+  /** A room this PC joined: who wrote the line this one replies to. Stamped on the user row. */
+  repliedTo?: string;
   /** web_read's borrowed reader: page text steers it, so read-only with no Wink tools. */
   webReader?: boolean;
 };
@@ -5625,6 +5630,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           sentAfterId: opts?.sentAfterId,
           waited: opts?.waited,
           guest: opts?.guest,
+          repliedTo: opts?.repliedTo,
           from: opts?.peerSender,
           comm: opts?.peerComm,
           origin: opts?.automationSource ? profileSyncSettings.deviceId : undefined,
@@ -7281,11 +7287,11 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
     if (task && bot) broadcast({ kind: "bot", bot: publicBot(bot) });
     return task;
   },
-  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest) => {
+  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo) => {
     joinedRoomThreads.add(threadId);
     if (guest) joinedGuestThreads.add(threadId);
     else joinedGuestThreads.delete(threadId);
-    return startTurn(botId, prompt, { threadId, transcriptText: typed, onDispatchError: failed, ...(readOnly ? { readOnly } : {}), guest });
+    return startTurn(botId, prompt, { threadId, transcriptText: typed, onDispatchError: failed, ...(readOnly ? { readOnly } : {}), guest, repliedTo });
   },
   readOnlyTurns: (botId, threadId) => {
     const bot = store.bot(botId);
@@ -9220,12 +9226,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (method === "GET" && path === "/api/analytics") {
-      return json(res, 200, { enabled: loadAnalyticsConsent(DATA_DIR, snagUserData !== undefined && readErrorReportConsent(snagUserData)), capture: usageStats.capturing(), period: usageStats.period() });
+      const { enabled } = loadAnalyticsChoice(DATA_DIR);
+      // chosen: an answer is saved, so setup run again keeps it.
+      return json(res, 200, { enabled: enabled ?? (snagUserData !== undefined && readErrorReportConsent(snagUserData)), chosen: enabled !== null, capture: usageStats.capturing(), period: usageStats.period() });
     }
     if (method === "PUT" && path === "/api/analytics") {
       const body = await readBody(req);
       if (typeof body?.enabled !== "boolean") return json(res, 400, { error: "enabled must be a boolean" });
       const enabled: boolean = body.enabled;
+      // Checked here, not by the screen: a choice saved between its read and this write must win.
+      const saved = body.ifUnchosen === true ? loadAnalyticsChoice(DATA_DIR).enabled : null;
+      if (saved !== null) return json(res, 200, { enabled: saved, capture: usageStats.capturing(), period: usageStats.period() });
       usageStats.setEnabled(enabled);
       // One switch: off on any screen turns crash reports off on this PC too.
       if (enabled) keepErrorReports();
@@ -9886,7 +9897,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             ...usageOptions,
             museModel: museCheckModel(store.bots.filter((bot) => bot.modelSelection.instanceId === instanceId).map((bot) => bot.modelSelection.model)),
           }, previous)
-        : await refreshUsage(instance.driverKind, { ...usageOptions, fresh: url.searchParams.get("fresh") === "1", maxAgeMs: 30_000 }, previous);
+        : await refreshUsage(instance.driverKind, { ...usageOptions, tap: url.searchParams.get("fresh") === "1", maxAgeMs: 30_000 }, previous);
       if (result.cleared && rateLimitsByInstance.delete(instanceId)) {
         scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
         usageBoard.touch();
@@ -10429,7 +10440,8 @@ hostShutdown = () => {
   memoryPass.dispose();
   memorySleep.dispose();
   accountRuntime.dispose();
-  void registry.disposeAll().finally(() => {
+  // a close saved just before quitting still reaches the bot's done log
+  void flushDoneLogAfter(registry.disposeAll()).finally(() => {
     store.flushSaves();
     process.exit(0);
   });

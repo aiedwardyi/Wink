@@ -10,7 +10,7 @@ import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandF
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
-import { trackOnboard } from "@/lib/usage-stats";
+import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { lazyView } from "@/lib/stale-build";
 import { LazyView } from "./LazyView";
 
@@ -55,6 +55,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const command = installCommandFor(instance.install, instance.installHost);
     if (!canInstall || !command) { trackOnboard("commands"); setCommands(true); return; }
     trackOnboard("installing", instance.driverKind);
+    trackFeature("engine.connect", { kind: instance.driverKind });
     begin(id);
     setOpened((current) => ({ ...current, [id]: false }));
     setBusy((current) => ({ ...current, [id]: true }));
