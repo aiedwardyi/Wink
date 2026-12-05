@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { translate } from "./i18n.mjs";
 import * as terminal from "./terminal-launch.mjs";
 
 // Stands in for the HKCU registry layer so no test writes this PC's real PATH.
@@ -87,5 +89,27 @@ test("powershell.exe: a skipped Git approval says so and G asks again in the sam
     assert.ifError(result.error);
     assert.deepEqual(readFileSync(log, "utf8").trim().split(/\r?\n/), ["winget", "winget", "install", "signin"], `${result.stdout}\n${result.stderr}`);
     assert.equal(result.stdout.match(/Git was skipped\. Chat works without it; Git is only needed for code projects\. Press G to ask for Git again, or any other key to go on\./g)?.length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("powershell.exe runs the install window's file as written, Korean included, and deletes it", { skip: process.platform !== "win32" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wink-engine-install-"));
+  try {
+    let args;
+    const run = (_file, argv) => {
+      args = argv;
+      const child = new EventEmitter();
+      queueMicrotask(() => { child.emit("spawn"); child.emit("exit", 0, null); });
+      return child;
+    };
+    const install = { driverKind: "stubAgent", command: "Write-Output 'installed'", signInCommand: "Write-Output 'signed'", locale: "ko" };
+    assert.equal(await terminal.openInstallTerminal(install, "win32", run, { pathEnv: "", tempDir: dir }), true);
+    const file = args.at(-1);
+    // PowerShell reads the file the same way under -File; -Command only to get UTF-8 output back.
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `[Console]::OutputEncoding=[Text.Encoding]::UTF8; & '${file.replaceAll("'", "''")}'`], { encoding: "utf8", windowsHide: true, timeout: 30000 });
+    assert.ifError(result.error);
+    const lines = result.stdout.trim().split(/\r?\n/);
+    assert.deepEqual(lines, [translate("ko", "install.installing", { name: translate("ko", "install.theEngine") }), "installed", "signed", translate("ko", "install.signedIn")], `${result.stdout}\n${result.stderr}`);
+    assert.equal(existsSync(file), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,7 +1,14 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { buildInstallScript, openBlankTerminal, openInstallTerminal, openSignInTerminal } from "./terminal-launch.mjs";
+
+const tempDir = mkdtempSync(join(tmpdir(), "wink-install-test-"));
+afterAll(() => rmSync(tempDir, { recursive: true, force: true }));
+const written = (call) => readFileSync(call.args.at(-1), "utf8");
 
 describe("install PATH refresh", () => {
   it("merges registry paths with the inherited session PATH before checking npm", () => {
@@ -19,11 +26,11 @@ describe("install PATH refresh", () => {
 
 describe("install Git step", () => {
   const claude = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login" };
-  const where = (hasGit) => ({ pathEnv: "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe") });
+  const where = (hasGit) => ({ pathEnv: "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe"), tempDir });
   const opened = async (install, hasGit) => {
     const fake = launcher(["spawn"]);
     expect(await openInstallTerminal(install, "win32", fake.run, where(hasGit))).toBe(true);
-    return Buffer.from(fake.calls[0].args.at(-1), "base64").toString("utf16le");
+    return written(fake.calls[0]);
   };
 
   it.each([["claudeAgent"], ["codex"]])("installs Git with %s only when git is not on PATH", async (driverKind) => {
@@ -58,8 +65,8 @@ describe("install window language", () => {
 
   it("speaks Korean in the Windows window the launcher opens", async () => {
     const fake = launcher(["spawn"]);
-    expect(await openInstallTerminal({ ...claude, command: "npm install -g official", needsNode: true, locale: "ko" }, "win32", fake.run, { pathEnv: "" })).toBe(true);
-    expect(said(Buffer.from(fake.calls[0].args.at(-1), "base64").toString("utf16le"))).toEqual([
+    expect(await openInstallTerminal({ ...claude, command: "npm install -g official", needsNode: true, locale: "ko" }, "win32", fake.run, { pathEnv: "", tempDir })).toBe(true);
+    expect(said(written(fake.calls[0]))).toEqual([
       "Claude Code 설치 중이에요. 1~2분 정도 걸릴 수 있어요...",
       "Git 설치를 건너뛰었어요. 채팅은 Git 없이도 돼요. Git은 코드 작업에만 필요해요. Git을 다시 요청하려면 G, 계속하려면 다른 키를 누르세요.",
       "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
@@ -140,7 +147,10 @@ function launcher(outcomes) {
     const outcome = outcomes.shift() ?? "spawn";
     queueMicrotask(() => {
       if (outcome === "throw") child.emit("error", new Error("missing terminal"));
-      else child.emit("spawn");
+      else {
+        child.emit("spawn");
+        child.emit("exit", 0, null);
+      }
     });
     return child;
   };
