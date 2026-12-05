@@ -72,8 +72,6 @@ const JOIN_STATUS = {
 export interface RoomDoorDeps {
   store: Pick<Store, "groups" | "messagesFor" | "onChange" | "emit" | "bot" | "toggleReaction" | "patchGroup" | "patchMessage">;
   hostName(): string;
-  /** The host message the room's running turn answers. */
-  turnLine?(threadId: string): string | undefined;
   onPeopleChanged?(group: HostedGroup): void;
 }
 
@@ -159,9 +157,7 @@ function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: strin
   const last = door!.status.get(roomId)?.speaking;
   const busy = group.busyBotId && group.memberIds.includes(group.busyBotId) ? group.busyBotId : undefined;
   const messages = door!.deps.store.messagesFor(group.threadId);
-  const line = busy ? door!.deps.turnLine?.(group.threadId) : undefined;
-  const lineId = line ? messages.find((message) => message.id === line)?.roomEntryId : undefined;
-  const speaking = busy ? (last?.id === busy && last.lineId === lineId ? last : { id: busy, since: Date.now(), ...(lineId ? { lineId } : {}) }) : undefined;
+  const speaking = busy ? (last?.id === busy ? last : { id: busy, since: Date.now() }) : undefined;
   const open = [...askStates(messages)].flatMap(([card, ask]) => (ask.state === "waiting" ? [card] : [])).concat(messages.filter(isOpenRequest));
   const waiting = [...new Set(open.flatMap((message) => (message.from && group.memberIds.includes(message.from.botId) ? [message.from.botId] : [])))];
   return { working: [...(speaking ? [speaking] : []), ...teamBotsWorking(roomId)], online: onlinePeople(roomId), ...(waiting.length ? { waiting } : {}) };

@@ -56,8 +56,6 @@ export interface LineReactions {
 export interface RoomWorking {
   id: string;
   since: number;
-  /** The room line its turn answers, when the host knows it. Older guests drop it. */
-  lineId?: string;
 }
 
 /** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. `status` is who is on now and which bots are answering. */

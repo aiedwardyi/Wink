@@ -879,7 +879,7 @@ describe("Group Workers tab", () => {
     await click(await found(() => $("main [data-show-pane-button]")));
     // ShowPane loads lazily on its first open
     await vi.waitFor(() => expect($("[data-group-jobs] [data-group-job]")).not.toBeNull(), { timeout: 5_000 });
-    return [...$("[data-group-jobs]")!.querySelectorAll<HTMLButtonElement>("[data-group-job]")];
+    return [...$("[data-group-jobs]")!.querySelectorAll<HTMLElement>("[data-group-job]")];
   }
 
   const shown = (rows: HTMLElement[]) => rows.map((row) => [row.querySelector("span span")!.textContent, row.querySelector("[data-job-meta]")!.textContent!.replace(/ · \d+(m \d+)?s$/, ""), row.querySelector("[data-worker-state]")!.textContent]);
@@ -891,7 +891,7 @@ describe("Group Workers tab", () => {
     seen.mockRestore();
   }
 
-  it("opens on a joined PC from the header, with who asked, whose PC and the status, and jumps to the ask or the answer", async () => {
+  it("opens on a joined PC from the header: a live row names bot, PC and status; a finished one who asked, and jumps to its answer", async () => {
     const view = {
       roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
       state: { roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }], answers: { kind: "mentions" }, bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [mochi] },
@@ -911,11 +911,11 @@ describe("Group Workers tab", () => {
     await vi.waitFor(() => expect($("[data-mid=j3]")).not.toBeNull());
     expect($("[data-group-jobs]")).toBeNull();
     const rows = await openWorkers();
-    expect(shown(rows)).toEqual([["Mochi", "for you · On your PC", "Working"], ["Pixel", "for Ada · On Ada's PC", "Done"]]);
+    expect(shown(rows)).toEqual([["Mochi", "On your PC", "Working"], ["Pixel", "for Ada · On Ada's PC", "Done"]]);
+    expect(rows[0]!.tagName).toBe("DIV");
     expect(rows[1]!.querySelector("[data-job-meta]")!.textContent).toBe("for Ada · On Ada's PC · 1m 0s");
     expect($("[data-side-panel]")!.textContent).not.toMatch(/token|\$/i);
     expect($("[data-pane-tool=media]")).toBeNull();
-    await jumpsTo(rows[0]!, "j3");
     await jumpsTo(rows[1]!, "j2");
   });
 
@@ -948,8 +948,7 @@ describe("Group Workers tab", () => {
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await vi.waitFor(() => expect($("[data-mid=m3]")).not.toBeNull());
     const rows = await openWorkers();
-    expect(shown(rows)).toEqual([["Mochi", "for Ada · On Ada's PC", "Working"], ["Mochi", "for you · On Ada's PC", "Done"]]);
-    await jumpsTo(rows[0]!, "m3");
+    expect(shown(rows)).toEqual([["Mochi", "On Ada's PC", "Working"], ["Mochi", "for you · On Ada's PC", "Done"]]);
     await jumpsTo(rows[1]!, "m2");
   });
 });

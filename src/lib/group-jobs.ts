@@ -1,4 +1,4 @@
-// A group's bot jobs, read only from what the server did: the status frame names the turns running or queued now,
+// A group's bot jobs, read only from what the server did: the frame names the bots running or queued now, one row each,
 // and each bot row names the line its turn answered. A person's line never makes a job, and a row with no tie is not one.
 import { legacyAskEnd, type AskEnd } from "../../shared/ask-end";
 import type { Message } from "@/state/store";
@@ -20,8 +20,8 @@ export interface JobLine {
 
 export interface JobBot { id: string; name: string; owner?: string; hidden?: boolean }
 
-/** A bot the status frame lists; `lineId` is the line its turn answers, when the frame says. */
-export interface LiveBot { id: string; since?: number; lineId?: string }
+/** A bot the frame lists as answering now. */
+export interface LiveBot { id: string; since?: number }
 
 export interface GroupJobsInput {
   lines: readonly JobLine[];
@@ -34,7 +34,7 @@ export interface GroupJobsInput {
   /** Bots answering now, from the status frame or this PC's own turns. */
   working: readonly LiveBot[];
   /** Bots the server queued for this group. */
-  queued?: readonly LiveBot[];
+  queued?: readonly string[];
   /** Person ids with the group open; undefined when this PC can't tell. */
   online?: readonly string[];
   /** This PC hears the host; false on a joined PC while the host is offline. */
@@ -50,12 +50,13 @@ export type GroupJobsSource = { read: () => GroupJobsInput; onJump: (messageId: 
 
 export interface GroupJob {
   id: string;
-  askId: string;
+  /** Absent on a live row: it names no ask. */
+  askId?: string;
   answerId?: string;
   botId: string;
   bot: string;
   /** null: you asked */
-  asker: string | null;
+  asker?: string | null;
   /** null: your PC */
   pc: string | null;
   state: GroupJobState;
@@ -75,7 +76,7 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
   const nameOf = (author: JobLine["author"]) => author.kind === "host" ? host || author.name : people.find((person) => person.id === author.id)?.name ?? author.name;
   const pcOf = (bot: JobBot) => here.has(bot.id) ? null : bot.owner ? people.find((person) => person.id === bot.owner)?.name ?? "" : host;
   const reachable = (bot: JobBot) => here.has(bot.id) || (live && !(bot.owner && online && !online.includes(bot.owner)));
-  const jobs = new Map<string, GroupJob & { line: number }>();
+  const jobs = new Map<string, GroupJob & { askId: string; line: number }>();
   const rowJob = new Map<string, GroupJob>();
   const newest = new Map<string, GroupJob>();
   // who asked: the asked line's author; a bot's line passes on the asker of the job it is part of
@@ -97,38 +98,27 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     if (row.end) Object.assign(made, { state: row.end, answerId: undefined, took: undefined });
     else Object.assign(made, { state: "done", answerId: row.id, took: Math.max(0, row.at - made.since) });
   });
-  // A frame with no line (a teammate's PC, an older host): the newest person's line sent before the turn began.
-  const lineOf = (entry: LiveBot) => {
-    if (entry.lineId !== undefined) return index.get(entry.lineId);
-    for (let at = lines.length - 1; at >= 0; at--) if (lines[at]!.author.kind !== "bot" && (entry.since === undefined || lines[at]!.at <= entry.since)) return at;
-    return undefined;
-  };
-  const busy = new Set<string>();
+  const now: GroupJob[] = [];
   const add = (entry: LiveBot, state: "working" | "queued") => {
     const bot = botOf.get(entry.id);
-    const at = lineOf(entry);
-    if (!bot || at === undefined || (state === "working" && busy.has(bot.id))) return;
-    const made = job(at, bot, state);
-    if (jobs.get(made.id)?.state === "working") return;
-    busy.add(bot.id);
+    if (!bot || now.some((each) => each.botId === bot.id)) return;
+    const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, pc: pcOf(bot), state, since: entry.since ?? 0 };
     if (needs?.has(bot.id)) made.state = "waiting";
     else if (!reachable(bot)) Object.assign(made, { state: "unreachable", since: Math.max(made.since, heard ?? 0) });
-    else if (state === "working" && entry.since !== undefined) made.since = entry.since;
-    jobs.delete(made.id);
-    jobs.set(made.id, made);
+    now.push(made);
   };
   for (const entry of working) add(entry, "working");
-  for (const entry of queued) add(entry, "queued");
+  for (const id of queued) add({ id }, "queued");
   // a bot that asked a person something and stopped: its newest turn is the one waiting
   for (const botId of needs ?? []) {
     const last = newest.get(botId);
-    if (last?.state === "done" && !busy.has(botId)) last.state = "waiting";
+    if (last?.state === "done" && !now.some((each) => each.botId === botId)) last.state = "waiting";
   }
   // newest ask first; of one ask's jobs, the one that started last
   const all = [...jobs.values()].reverse().sort((a, b) => b.line - a.line);
   const active = all.filter((each) => !ENDED.has(each.state));
   const finished = all.filter((each) => ENDED.has(each.state)).slice(0, FINISHED_MAX);
-  return [...active, ...finished].map(({ line: _line, ...each }) => each);
+  return [...now, ...[...active, ...finished].map(({ line: _line, ...each }) => each)];
 }
 
 /** A joined PC's log lines: a bot entry answers the line it replies to. */

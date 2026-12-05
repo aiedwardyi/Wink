@@ -8,6 +8,7 @@ import { Store, type GroupRecord } from "../store.ts";
 import { closeRoomsDb } from "./db.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed } from "./guards.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { turnCompletionDisposition } from "../task-recovery-flush.ts";
 
 const SERVER = join(import.meta.dirname, "..");
 const parse = (file: string) => {
@@ -150,9 +151,18 @@ describe("hosted thread seams", () => {
     expect((await resume({}, ["", "bot", plain.threadId])).status).toBe(202);
   });
 
+  it("reads a turn cut mid-answer as Cancelled only when Stop marked it", () => {
+    const interruptedTurnIds = new Set(["stopped"]);
+    const end = load("stoppedTurnEnd", { turnInterruptedAt: new Map(), turnDispatchedAt: new Map(), liveTurnIdByThread: new Map(), interruptedTurnIds, turnCompletionDisposition });
+    const completed = (turnId: string, ok: boolean, stopReason?: string) => ({ type: "turn.completed", threadId: "t1", turnId, ok, ...(stopReason ? { stopReason } : {}) });
+    // Stop, a crash, a room deadline or stall (interrupted without the Stop mark), a clean finish
+    expect([completed("stopped", false), completed("crashed", false), completed("timed-out", true, "interrupted"), completed("done", true)].map(end))
+      .toEqual(["cancelled", "failed", "failed", undefined]);
+  });
+
   it("reports a restored room's missing data on the group", () => {
     const state = load("publicGroupState", {
-      store, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], groupJobLines: () => ({}), wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
+      store, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
     });
     expect(state(hosted).room).toEqual({ missing: true });
     expect("room" in state(plain)).toBe(false);

@@ -1193,8 +1193,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       people: room?.people ?? [],
       host: hostName,
       me: { id: "host", host: true },
-      working: [...(group.busyBotId ? [{ id: group.busyBotId, since, lineId: group.busyLineId }] : []), ...(room?.working ?? [])],
-      queued: group.queuedLines,
+      working: [...(group.busyBotId ? [{ id: group.busyBotId, since }] : []), ...(room?.working ?? [])],
+      queued: group.waitingBotIds,
       online: room ? room.online ?? [] : undefined,
       needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
     };

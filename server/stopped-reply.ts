@@ -1,3 +1,4 @@
+import type { AskEnd } from "../shared/ask-end.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
 
@@ -5,19 +6,21 @@ import type { Message } from "./store.ts";
 export const STOPPED_PREFIX = "[You were stopped mid-reply; the person saw only this part] ";
 const STOPPED_HEAD = "[Wink note, automated: your last reply was stopped before you finished it. The person saw only this part:]";
 
-type Open = { turnId?: string; text: string; engine?: string; from?: Message["from"] };
-export type StoppedRow = Pick<Message, "text" | "engine" | "from">;
+/** A group member turn, set once as it starts: every row it saves takes its bot and line from here. An ask's own end row ends an ask turn. */
+export type GroupTurn = { from: NonNullable<Message["from"]>; turnLineId?: string; ask: boolean };
+type Open = { turnId?: string; text: string; engine?: string; turn?: GroupTurn };
+export type StoppedRow = Pick<Message, "text" | "engine" | "from" | "turnLineId" | "askEnd">;
 
 /** Keeps each thread's reply block while it streams; a turn that ends before the block completes saves what was on screen. */
-export function stoppedReplies(save: (threadId: string, row: StoppedRow) => void, speaker: (threadId: string) => Message["from"] | undefined = () => undefined) {
+export function stoppedReplies(save: (threadId: string, row: StoppedRow) => void, speaker: (threadId: string) => GroupTurn | undefined = () => undefined) {
   const open = new Map<string, Open>();
   return {
-    /** `cut` reads whether a turn.completed ended the turn early: stopped, failed or crashed. */
-    observe(event: RuntimeEvent, cut: () => boolean) {
+    /** `cut` reads how a turn.completed ended the turn early: cancelled by Stop, failed by a crash or timeout; undefined when it finished. */
+    observe(event: RuntimeEvent, cut: () => AskEnd | undefined) {
       if (event.type === "content.delta" && event.streamKind === "assistant_text") {
         const block = open.get(event.threadId);
         if (block && block.turnId === event.turnId) block.text += event.delta;
-        else open.set(event.threadId, { turnId: event.turnId, text: event.delta, engine: event.provider, from: speaker(event.threadId) });
+        else open.set(event.threadId, { turnId: event.turnId, text: event.delta, engine: event.provider, turn: speaker(event.threadId) });
       } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
         open.delete(event.threadId);
       } else if (event.type === "turn.completed") {
@@ -25,9 +28,11 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow) => void
         // a stopped turn finishing after its replacement began must not take the new block
         if (!block || (event.turnId && block.turnId && block.turnId !== event.turnId)) return;
         open.delete(event.threadId);
-        if (!block.text.trim() || !cut()) return;
+        const end = block.text.trim() ? cut() : undefined;
+        if (!end) return;
         const row: StoppedRow = { text: block.text, engine: block.engine };
-        if (block.from) row.from = block.from;
+        const turn = block.turn;
+        if (turn) Object.assign(row, { from: turn.from }, turn.ask ? {} : { askEnd: end, ...(turn.turnLineId ? { turnLineId: turn.turnLineId } : {}) });
         save(event.threadId, row);
       }
     },

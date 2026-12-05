@@ -393,7 +393,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
 const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", cancelled: "ended", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
 const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", waiting: "groupJobs.needsSomeone", done: "workers.done", failed: "groupJobs.couldntFinish", cancelled: "groupJobs.cancelled", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;
 
-/** A group's bot jobs: a tap lands on the ask, or on a finished job's answer. */
+/** A group's bot jobs: a tap lands on the ask, or on a finished job's answer. A live row names no ask, so it has no tap. */
 function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: (messageId: string) => void; onClose: () => void }) {
   const { t } = useI18n();
   const ticking = jobs.some((job) => job.state === "working");
@@ -407,10 +407,10 @@ function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: 
   return (
     <ul data-group-jobs className="min-h-0 shrink-0 overflow-y-auto">
       {jobs.map((job) => {
-        const target = job.state === "done" && job.answerId ? job.answerId : job.askId;
+        const target = job.askId && (job.state === "done" && job.answerId ? job.answerId : job.askId);
         const minutes = Math.max(0, Math.floor((now - job.since) / 60_000));
         const meta = [
-          job.asker === null ? t("groupJobs.forYou") : t("groupJobs.for", { name: job.asker }),
+          job.asker === undefined ? "" : job.asker === null ? t("groupJobs.forYou") : t("groupJobs.for", { name: job.asker }),
           // the status already names the PC it can't reach, and a phone row has no room for both
           job.state === "unreachable" ? "" : job.pc === null ? t("groupJobs.onYourPc") : t("groupJobs.onPc", { name: job.pc }),
           job.state === "working" ? termElapsed(now - job.since)
@@ -419,26 +419,35 @@ function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: 
             : "",
           job.state === "done" && !job.answerId ? t("groupJobs.noAnswer") : "",
         ].filter(Boolean).join(" · ");
+        const row = (
+          <>
+            <WorkerMark provider={null} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate font-medium text-ink">{job.bot}</span>
+              <span data-job-meta className="truncate text-[12.5px] text-ink-secondary">{meta}</span>
+            </span>
+            <WorkerStatus state={JOB_MARK[job.state]} label={t(JOB_LABEL[job.state], { name: job.pc ?? "" })} />
+          </>
+        );
         return (
           <li key={job.id}>
-            <button
-              type="button"
-              data-group-job={job.id}
-              data-job-state={job.state}
-              data-job-target={target}
-              onClick={() => {
-                onJump(target);
-                onClose();
-              }}
-              className={cn(ENTRY_CLASS, "px-3 hover:bg-raised/50")}
-            >
-              <WorkerMark provider={null} />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-medium text-ink">{job.bot}</span>
-                <span data-job-meta className="truncate text-[12.5px] text-ink-secondary">{meta}</span>
-              </span>
-              <WorkerStatus state={JOB_MARK[job.state]} label={t(JOB_LABEL[job.state], { name: job.pc ?? "" })} />
-            </button>
+            {target ? (
+              <button
+                type="button"
+                data-group-job={job.id}
+                data-job-state={job.state}
+                data-job-target={target}
+                onClick={() => {
+                  onJump(target);
+                  onClose();
+                }}
+                className={cn(ENTRY_CLASS, "px-3 hover:bg-raised/50")}
+              >
+                {row}
+              </button>
+            ) : (
+              <div data-group-job={job.id} data-job-state={job.state} className={cn(ENTRY_CLASS, "px-3")}>{row}</div>
+            )}
           </li>
         );
       })}
