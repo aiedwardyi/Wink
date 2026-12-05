@@ -24,6 +24,7 @@ import {
   mergeSyncedModelSelection,
   ownOpSyncChanges,
   planProfileImport,
+  publishableSyncChanges,
   profileImportDue,
   syncedDeleteChoice,
   forgetSynced,
@@ -876,6 +877,23 @@ describe("automatic bot sync", () => {
     expect(read.operations.filter((op) => "memoryNotes" in (op.changes ?? {})).map((op) => op.changes)).toEqual([{ memoryNotes }]);
     expect(applySyncOperations(emptyProfileSyncState(), read.operations).bots["g-a-tutor"]).toMatchObject(tutor.changes);
     expect(publish(a)).toEqual([]);
+  });
+
+  it("publishes the other fields when sync refuses one, and warns once per value", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const synced = { "bot:g-a-tutor:name": syncValueHash("Tutor") };
+    const item = { entity: "bot" as const, entityId: "g-a-tutor", changes: { name: "Coach", color: "red", sectionId: "work", description: "D".repeat(5_000) } };
+    expect(publishableSyncChanges(synced, item).changes).toEqual({ name: "Coach", color: "red", sectionId: "work" });
+    expect(publishableSyncChanges(synced, item).changes).toEqual({ name: "Coach", color: "red", sectionId: "work" });
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("holds a bot never published back whole while sync refuses its Instructions", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const item = { entity: "bot" as const, entityId: "g-a-new", changes: { name: "New", title: "", description: "N".repeat(5_000), color: "red" } };
+    expect(ownOpSyncChanges(publishableSyncChanges({}, item))).toEqual([]);
+    warn.mockRestore();
   });
 
   it("applies an auto notes op a 1.0.184 scan skipped once this build reads the same file", () => {

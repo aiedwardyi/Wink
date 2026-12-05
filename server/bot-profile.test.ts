@@ -52,9 +52,12 @@ describe("parseBotProfilePatch (both modes)", () => {
     }
   });
 
-  it("keeps instructions of any length", () => {
-    const description = "Follow this rule. ".repeat(2_000);
-    expect(parseBotProfilePatch({ description }, true)).toEqual({ ok: true, patch: { description } });
+  it("keeps Instructions to the 4,000 characters sync carries", () => {
+    const description = "D".repeat(4_000);
+    for (const strict of [true, false]) {
+      expect(parseBotProfilePatch({ description }, strict)).toEqual({ ok: true, patch: { description } });
+      expect(parseBotProfilePatch({ description: `${description}D` }, strict)).toEqual({ ok: false, error: "description must be at most 4000 characters" });
+    }
   });
 
   it("rejects a blank or oversized name", () => {
