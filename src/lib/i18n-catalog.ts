@@ -698,8 +698,6 @@ export const en = {
   "onboarding.openOrbit": "Open Wink",
   "onboarding.skipForNow": "Skip for now",
   "onboarding.doneTitle": "You're all set",
-  "onboarding.analyticsLabel": "Send anonymous usage stats",
-  "onboarding.analyticsHint": "Never sends chats, files, or names.",
   "onboarding.starGithub": "Star on GitHub",
   "onboarding.engineReady": "Ready to use.",
 
@@ -2910,8 +2908,6 @@ export const ko = {
   "onboarding.openOrbit": "Wink 열기",
   "onboarding.skipForNow": "지금은 건너뛰기",
   "onboarding.doneTitle": "모두 준비됐어요",
-  "onboarding.analyticsLabel": "익명 사용 통계 보내기",
-  "onboarding.analyticsHint": "대화, 파일, 이름은 절대 보내지 않아요.",
   "onboarding.starGithub": "GitHub에서 별 주기",
   "onboarding.engineReady": "바로 사용할 수 있어요.",
 

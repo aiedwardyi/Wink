@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { loadAnalyticsConsent, saveAnalyticsConsent } from "../../server/analytics-consent.ts";
+import { loadAnalyticsChoice, loadAnalyticsConsent, saveAnalyticsConsent } from "../../server/analytics-consent.ts";
 import { createUsageStats } from "../../server/usage-stats.ts";
 
 const disk = vi.hoisted(() => ({ full: false }));
@@ -58,7 +58,7 @@ async function fixture(
   let pc = makePc();
   pc.start();
   // The /api/analytics routes in server/index.ts.
-  const state = () => ({ enabled: loadAnalyticsConsent(dir, crashReports?.() === true), capture: pc.capturing(), period: pc.period() });
+  const state = () => ({ enabled: loadAnalyticsConsent(dir, crashReports?.() === true), chosen: loadAnalyticsChoice(dir).enabled !== null, capture: pc.capturing(), period: pc.period() });
   const save = (enabled: boolean) => {
     try { pc.setEnabled(enabled); } catch { return Response.json({ error: "save failed" }, { status: 500 }); }
     return Response.json(state());
@@ -246,7 +246,7 @@ it("keeps an older startup read from re-enabling capture after Settings confirme
 });
 
 it("keeps a successful Settings Retry from counting as the first-run answer", async () => {
-  const f = await fixture(false);
+  const f = await fixture(() => false);
   f.phone.trackOnboard("welcome");
   f.reads.push(() => Response.json({}, { status: 503 }));
   await f.open();
@@ -258,7 +258,7 @@ it("keeps a successful Settings Retry from counting as the first-run answer", as
   expect(postedEvents.filter(event => event.e === "onboard").map(event => event.step)).toEqual(["welcome", "finish"]);
 });
 
-it("does not upload while the first-run box is open if another screen enabled reporting and Settings reads", async () => {
+it("does not upload while first run is open if another screen enabled reporting and Settings reads", async () => {
   const f = await fixture(false);
   f.phone.trackOnboard("welcome");
   await f.open();
@@ -273,7 +273,7 @@ it("does not upload while the first-run box is open if another screen enabled re
 });
 
 it("does not re-enable capture when the first-run opt-in reply arrives after a Settings opt-out", async () => {
-  const f = await fixture(false);
+  const f = await fixture(() => false);
   f.phone.trackOnboard("welcome");
   const reply = later();
   let old!: Response;
@@ -289,6 +289,18 @@ it("does not re-enable capture when the first-run opt-in reply arrives after a S
   const queued = await f.queuedStalls();
   expect(queued).toEqual([]);
   expect(f.posts.every((post) => post.status === 409)).toBe(true);
+});
+
+it("keeps an Off saved on the PC when setup runs again on the phone", async () => {
+  const f = await fixture(false);
+  f.phone.trackOnboard("welcome");
+  await f.completeFirstRun();
+  f.emitStall();
+  await f.tick();
+  expect(f.calls).not.toContain("PUT true");
+  expect(f.state().enabled).toBe(false);
+  expect(f.posts).toEqual([]);
+  expect(await f.queuedStalls()).toEqual([]);
 });
 
 it("refuses a phone stall recorded while the default was Off between PC restarts", async () => {

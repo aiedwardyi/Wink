@@ -18,7 +18,7 @@ export const FIRST_REPLY_KEY = "omb-stats-first";
 const CAPTURE_PERIOD_KEY = "omb-stats-capture-period";
 const WITH_CLIENT = new Set<unknown>(["open", "send", "screen", "setting", "feature", "error", "stall"]);
 
-// undefined while the switch is unknown or the first-run box is still open: events wait and none are sent.
+// undefined while the switch is unknown or first run has not finished: events wait and none are sent.
 let on: boolean | undefined;
 let firstRun = false;
 // The PC's name for the stretch since stats last went off; it refuses a batch from an older one.
@@ -149,7 +149,7 @@ function loadFirst(): void {
   } catch { /* No storage, no first-reply timing. */ }
 }
 
-/** First-run steps wait on this screen until the first-run box is answered. */
+/** First-run steps wait on this screen until first run finishes. */
 export function trackOnboard(step: Of<"onboard">["step"], engine?: string): void {
   if (step !== "welcome" && !firstRun) return;
   if (step === "welcome") {
@@ -212,7 +212,7 @@ function drop(): void {
 
 /** The switch as this PC's server reports it, at load and after a change made on this screen. */
 export function usageStatsSwitched(capture: boolean, id?: unknown, answered = true): void {
-  // What waited while the switch was unknown may be from an Off stretch: kept only for the period this screen heard On, or the first-run box's own answer.
+  // What waited while the switch was unknown may be from an Off stretch: kept only for the period this screen heard On, or first run's own answer.
   const kept = on === true ? id === period : on === undefined && ((firstRun && answered) || id === heard);
   if (capture && !kept) drop();
   const next = capture && typeof id === "number" ? id : null;
