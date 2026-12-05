@@ -1,10 +1,12 @@
 // Dreaming: the idle pass for every bot. Dry is the default: the pass writes what it would move or close to plan.json and changes
 // nothing else. Only a bot D/dream-live.json sets to "live" moves lines; no file, a file that does not parse or no entry is dry.
+// A live bot moves only the plan items its ok list there names: { "bots": { id: "live" }, "ok": { id: ["note:<sha8>"] } }.
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
 import { DREAMED_FILE } from "./dream-archive.ts";
+import { DREAM_ENGINES } from "./dream-judge.ts";
 import { closedAskLine, refPrs, stepLeft, withClosed, type MergedPr } from "./ask-prs.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { cleanerSkip, runIdOf, sha8 } from "./memory-clean.ts";
@@ -19,7 +21,7 @@ export const DREAM_FILE = "dream-live.json";
 export const RUN_KEEP_MS = 14 * DAY;
 const RUNS_DIR = join("dream-live", "runs");
 
-const modeFileSchema = z.object({ bots: z.record(z.string(), z.unknown()) });
+const modeFileSchema = z.object({ bots: z.record(z.string(), z.unknown()), ok: z.record(z.string(), z.unknown()).optional() });
 const prSchema = z.object({ repo: z.string().optional(), number: z.number().int(), mergedAt: z.number() });
 const noteItemSchema = z.object({ op: z.literal("move"), target: z.string(), text: z.string().nullable(), by: z.string().nullable(), why: z.enum(["duplicate", "replaced", "expired"]), history: z.string() });
 const askItemSchema = z.object({
@@ -35,7 +37,8 @@ const askItemSchema = z.object({
 });
 const NOTES_STATES = ["checked", "unchanged", "off-here", "no-model", "stopped", "conflict", "error"] as const;
 // why a "no-model" pass checked nothing: the first judge that could not run or answer
-const notesReasonSchema = z.object({ judge: z.enum(["claude", "gemini"]), why: z.enum(["off", "unavailable", "usage", "signed-out", "failed", "unreadable"]), until: z.number().nullable().optional() });
+// gemini: a plan saved while Gemini judged
+const notesReasonSchema = z.object({ judge: z.enum([...DREAM_ENGINES, "gemini"]), why: z.enum(["off", "unavailable", "usage", "signed-out", "failed", "unreadable"]), until: z.number().nullable().optional() });
 const planSchema = z.object({
   runId: z.string(),
   botId: z.string(),
@@ -83,6 +86,7 @@ function readJson<T extends z.ZodType>(path: string, schema: T): z.output<T> | u
 const clean = (text: string) => redactRoomMemory(text);
 // a note that may hold a login or code is listed, never copied
 const copy = (text: string) => cleanerSkip(text) ? null : clean(text);
+const noteTarget = (move: Pick<Move, "text">) => `note:${sha8(move.text)}`;
 const parked = (ask: TaskAsk, now: number) => ask.until !== undefined && ask.until > now;
 
 /** Asks whose ref names PRs and no step left: building ones the pass closes, open ones it only asks about. */
@@ -126,6 +130,10 @@ export function createDreamLive(deps: DreamLiveDeps) {
   }).sort((left, right) => right.at - left.at);
 
   const live = (botId: string) => readJson(join(deps.dataDir, DREAM_FILE), modeFileSchema)?.bots[botId] === "live";
+  const approved = (botId: string, move: Pick<Move, "text">) => {
+    const ok = readJson(join(deps.dataDir, DREAM_FILE), modeFileSchema)?.ok?.[botId];
+    return Array.isArray(ok) && ok.includes(noteTarget(move));
+  };
 
   async function asks(botId: string, signal: AbortSignal): Promise<DreamAsks | null> {
     await deps.cite(botId);
@@ -186,7 +194,7 @@ export function createDreamLive(deps: DreamLiveDeps) {
     // MEMORY.md has not changed since the last checked plan, so its moves still stand; a pass that skipped notes in between saved none
     const items: NoteItem[] = notes.state === "unchanged"
       ? (plans(botId).find((each) => each.notes.state === "checked" || each.notes.state === "unchanged")?.notes.items ?? []).map((item) => ({ ...item, history: archive }))
-      : notes.moves.map((move) => ({ op: "move", target: `note:${sha8(move.text)}`, text: copy(move.text), by: copy(move.by), why: move.why, history: archive }));
+      : notes.moves.map((move) => ({ op: "move", target: noteTarget(move), text: copy(move.text), by: copy(move.by), why: move.why, history: archive }));
     const saved: DreamPlan = { runId, botId, at, mode: "dry", notes: { state: notes.state, items, ...(notes.reason ? { reason: notes.reason } : {}) }, asks: asked, runUntil: at + RUN_KEEP_MS, dropUntil: at + DROPPED_KEEP_MS };
     const dir = join(botDir(botId), runId);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -197,6 +205,7 @@ export function createDreamLive(deps: DreamLiveDeps) {
 
   return {
     live,
+    approved,
     asks,
     plan,
     /** The newest plan on this PC as the Memory row reads it; null for a bot set to live. */

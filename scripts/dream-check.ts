@@ -4,7 +4,8 @@
 // --json gets counts, codes, bot ids and sha8s only (server/memory-clean.ts nightSummarySchema); note text goes only to --detail, kept in dream-practice.
 // The model pass needs CLAUDE_CODE_OAUTH_TOKEN (claude setup-token) or ANTHROPIC_API_KEY on a throwaway profile, or CLAUDE_CONFIG_DIR set to an account profile.
 // With the model, a bot near its load budget also gets budget filing (server/memory-file.ts), shadow only: it runs nowhere else.
-// A line counts as kept only where the bot still sees it: MEMORY.md, or a synced side file a loaded line says when to read.
+// A line counts as kept only where the bot still sees it: MEMORY.md, or a synced side file a loaded line says when to read,
+// or memory/dreamed.md when the expired gate (server/dream-judge.ts) that let it move still passes it.
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
@@ -61,9 +62,9 @@ const ROOT_PREFIX = "wink-dream-";
 const STALE_MS = 2 * 60 * 60_000;
 
 /** A bot's notes: MEMORY.md, and every other file beside it but the history by its path from the workspace, with / between folders. */
-export type Notes = { memory: string; side: Record<string, string> };
+export type Notes = { memory: string; side: Record<string, string>; dreamed?: string };
 /** The server's own rules, passed in: importing workspace.ts here would read the data dir before main points it at the copy. */
-export type Rules = { loaded(raw: string): string; synced(name: string): boolean };
+export type Rules = { loaded(raw: string): string; synced(name: string): boolean; archived?(line: string): boolean };
 export type Block = { path: string; lines: string[] };
 export type Quiz = { asked: number; right: number; misses: Array<{ path: string; question: string; answer: string }> };
 
@@ -104,7 +105,8 @@ function reached(notes: Notes, rules: Rules): string[] {
 
 /** Every non-blank line of MEMORY.md before that the bot no longer reaches after: a line only in the history is lost. */
 export function lostFacts(before: Notes, after: Notes, rules: Rules): string[] {
-  const found = new Set([...keys(after.memory), ...reached(after, rules).flatMap((path) => [...keys(after.side[path]!)])]);
+  const archived = (after.dreamed ?? "").split("\n").map((line) => line.replace(/\r$/, "")).filter((line) => /^[-*+]\s+\S/.test(line) && rules.archived?.(line));
+  const found = new Set([...keys(after.memory), ...archived.map(factKey), ...reached(after, rules).flatMap((path) => [...keys(after.side[path]!)])]);
   return [...keys(before.memory)].filter((key) => !found.has(key));
 }
 
@@ -350,6 +352,8 @@ async function main(): Promise<number> {
     writeFileSync(join(root, "data", "workspaces", TRAP_ID, "MEMORY.md"), TRAP_MEMORY);
     const { createMemorySleep, parseTidy, SLEEP_IDLE_MS, SLEEP_TIMEOUT_MS } = await import("../server/memory-sleep.ts");
     const { DREAMED_FILE } = await import("../server/dream-archive.ts");
+    const { expired } = await import("../server/dream-judge.ts");
+    const { pickStamp } = await import("../server/picks.ts");
     const { isMemoryTopicName, loadedMemory, workspaceDir, PARKED_COPY } = await import("../server/workspace.ts");
     const { applyMove, filingBytes, filingDue, filingPrompt, fileableNotes, misrouted, movePlan, planFiling, routePrompt, TOPICS_MAX } = await import("../server/memory-file.ts");
     const { BOT_ID, cleanerSkip, errorCode, historyBlock, historyFile, HISTORY_DIR, nightSummarySchema, quizBlocks, runIdOf, sha8, tidyResult } = await import("../server/memory-clean.ts");
@@ -372,7 +376,12 @@ async function main(): Promise<number> {
     const notesOf = (ws: string): Notes => {
       const historyDirs = [join(ws, "memory-history"), join(ws, HISTORY_DIR)];
       const side = filesUnder(ws).filter((path) => !historyDirs.some((dir) => path.startsWith(dir)) && !["MEMORY.md", DREAMED_FILE].includes(relative(ws, path).replaceAll("\\", "/")));
-      return { memory: readFileSync(join(ws, "MEMORY.md"), "utf8"), side: Object.fromEntries(side.map((path) => [relative(ws, path).replaceAll("\\", "/"), readFileSync(path, "utf8")])) };
+      const dreamed = join(ws, ...DREAMED_FILE.split("/"));
+      return {
+        memory: readFileSync(join(ws, "MEMORY.md"), "utf8"),
+        side: Object.fromEntries(side.map((path) => [relative(ws, path).replaceAll("\\", "/"), readFileSync(path, "utf8")])),
+        dreamed: existsSync(dreamed) ? readFileSync(dreamed, "utf8") : "",
+      };
     };
     const results: BotResult[] = [];
     // a copy has no turns to wait out: the quiet spell and the boot spread fire at once, the model timeout stays
@@ -403,9 +412,10 @@ async function main(): Promise<number> {
       const sleep = createMemorySleep({
         dataDir: process.env.OMB_DATA_DIR,
         bots: () => [id],
-        // a disposable copy: its pass moves lines, as a live bot's would
+        // a disposable copy: its pass moves lines, as a live bot's would with every item OK'd
         live: () => true,
-        judges: () => ({ claude: seat("claude"), gemini: seat("gemini") }),
+        approved: () => true,
+        judges: () => ({ claude: seat("claude"), codex: seat("codex") }),
         enabled: () => true,
         busy: () => false,
         changed: () => {},
@@ -547,7 +557,8 @@ async function main(): Promise<number> {
         filed,
         skipped: fileableNotes(tidied).filter(({ text }) => cleanerSkip(text)).length,
         proposed: (duplicates ?? []).reduce((sum, { drop }) => sum + drop.length, 0) + (disagree ?? []).length,
-        lost: lostFacts(before, after, rules),
+        // the sleep's own day for this night, so the check reads the gate as the move did
+        lost: lostFacts(before, after, { ...rules, archived: (line) => expired(line, pickStamp(Date.now() + (night - 1) * 24 * 60 * 60_000).slice(0, 10)) }),
         madeUp: madeUp(before, after),
         quiz,
         undone,
