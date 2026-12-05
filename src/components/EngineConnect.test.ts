@@ -562,7 +562,7 @@ describe("first engine connection", () => {
     await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
     const row = host.querySelector('[data-engine-connect="claude"]')!;
     expect(row.querySelector("button")!.textContent).toBe(locale === "en" ? "ClaudeSign In" : "Claude로그인");
-    expect(row.textContent).toContain(locale === "en" ? "Claude can answer once you're signed in." : "로그인하면 Claude이(가) 답할 수 있어요.");
+    expect(row.textContent).toContain(locale === "en" ? "Claude can answer once you're signed in." : "로그인하면 Claude의 답변을 받을 수 있어요.");
     expect(row.textContent).not.toContain(locale === "en" ? "A window opens and installs Claude." : "창이 열리고 Claude를 설치합니다.");
   });
 
