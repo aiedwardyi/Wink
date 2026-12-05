@@ -102,6 +102,7 @@ export const KEPT_LIMITS: Limits = {
     MAX_STATUS_ASKS_BYTES: "Crash: bots see every open ask, so the turn must still fit the model's input; past this size the least recently shown go first and the header counts the rest for the next turn. Nothing is refused or dropped.",
     MAX_LISTED_PROMISES: "Runaway loop: every open row rides each later turn and asks the engine to check it, so a narrated turn's 60 \"I'll\" lines would add 60 rows to every turn. Past it the rest ride as their IDs on one line; each keeps its own row, and a status question lists them all.",
     MAX_LISTED_WAITING: "Runaway loop: a waiting ask needs the user, so 30 of them would put 30 rows on every turn and ask about each; past it the rest ride as one count line, and a status question lists them all.",
+    "holds at most": "Data loss: an ask stores 8 parts and checks each before it closes, so a retitle that would add a ninth is refused and the bot adds the rest as a new ask; a part never falls outside the close check.",
   },
   "server/team-library.ts": { MAX_CATALOG_BYTES: OUTSIDER, MAX_MANIFEST_BYTES: OUTSIDER },
   "server/thread-events.ts": { MAX_LIMIT: FILE, MAX_TAIL_BYTES: FILE },

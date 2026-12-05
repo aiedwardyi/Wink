@@ -20,6 +20,13 @@ function redacted(ask: TaskAsk): TaskAsk {
   const copy = { ...ask, ask: redactRoomMemory(ask.ask) };
   if (ask.ref) copy.ref = redactRoomMemory(ask.ref);
   if (ask.choices) copy.choices = redactRoomMemory(ask.choices);
+  if (ask.parts) {
+    copy.parts = ask.parts.map((part) => {
+      const scrubbed = { ...part, ask: redactRoomMemory(part.ask) };
+      if (part.ref) scrubbed.ref = redactRoomMemory(part.ref);
+      return scrubbed;
+    });
+  }
   return copy;
 }
 

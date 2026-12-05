@@ -8,7 +8,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ThreadId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, askPartSchema, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk, type TaskAskUpdate } from "./task-asks.ts";
 
 export const TASK_STATE_DIR = join(DATA_DIR, "task-state");
 export const TASK_STATE_MAX_BYTES = 16_384;
@@ -174,6 +174,12 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
       at, changedAt: Math.max(0, Math.trunc(item.changedAt)),
     };
     if (item.key) kept.key = item.key;
+    const parts = item.parts?.flatMap((part) => {
+      const words = clean(part.ask, ASK_LIMITS.ask);
+      const partRef = part.ref ? clean(part.ref, ASK_LIMITS.ref) : "";
+      return words ? [{ ask: words, status: part.status, ...(partRef ? { ref: partRef } : {}), ...(part.until !== undefined ? { until: Math.max(0, Math.trunc(part.until)) } : {}), changedAt: Math.max(0, Math.trunc(part.changedAt)) }] : [];
+    });
+    if (parts?.length) kept.parts = parts;
     return [kept];
   });
   if (asks?.length) normalized.asks = asks;
@@ -225,6 +231,34 @@ const markOf = (ask: TaskAsk): z.input<typeof marksSchema>[string] => {
 };
 const marksOf = (asks: readonly TaskAsk[] | undefined) => Object.fromEntries((asks ?? []).filter((ask) => ask.kind === "promise" || ask.key).map((ask) => [ask.id, markOf(ask)]));
 
+// an ask's parts ride beside it the same way, so an older build still reads the packet and keeps each ask whole
+const partsPath = (path: string): string => path.replace(/\.json$/, ".parts.json");
+const partsFileSchema = z.record(z.string(), z.object({ at: z.number(), parts: z.array(askPartSchema) }).strict());
+type PartsFile = z.output<typeof partsFileSchema>;
+const partsFileOf = (asks: readonly TaskAsk[] | undefined): PartsFile => Object.fromEntries((asks ?? []).filter((ask) => ask.parts?.length).map((ask) => [ask.id, { at: ask.at, parts: ask.parts! }]));
+
+function partsFrom(raw: string | null): PartsFile {
+  try {
+    const parsed = partsFileSchema.safeParse(JSON.parse(raw ?? "{}"));
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
+}
+
+const readParts = (path: string): PartsFile => partsFrom(fileText(partsPath(path)));
+
+/** Kept and pruned like the marks, in one read. */
+function setParts(path: string, parts: (kept: PartsFile) => PartsFile): void {
+  const file = partsPath(path);
+  const raw = fileText(file);
+  const next = parts(partsFrom(raw));
+  const text = Object.keys(next).length ? JSON.stringify(next) : "";
+  if ((raw ?? "") === text) return;
+  if (text) writeFileAtomic(file, text, { mode: 0o600 });
+  else rmSync(file, { force: true });
+}
+
 function readMarks(path: string): PromiseMarks {
   try {
     const parsed = marksSchema.safeParse(JSON.parse(fileText(marksPath(path)) ?? "{}"));
@@ -234,15 +268,18 @@ function readMarks(path: string): PromiseMarks {
   }
 }
 
-function marked(packet: TaskResumePacket, marks: PromiseMarks): TaskResumePacket {
+function marked(packet: TaskResumePacket, marks: PromiseMarks, parts: PartsFile = {}): TaskResumePacket {
   const mark = (ask: TaskAsk) => marks[ask.id]?.at === ask.at ? marks[ask.id] : undefined;
-  if (!packet.asks?.some(mark)) return packet;
+  const split = (ask: TaskAsk) => parts[ask.id]?.at === ask.at ? parts[ask.id]!.parts : undefined;
+  if (!packet.asks?.some((ask) => mark(ask) || split(ask))) return packet;
   return { ...packet, asks: packet.asks.map((ask) => {
     const found = mark(ask);
-    if (!found) return ask;
+    const owned = split(ask);
+    if (!found && !owned) return ask;
     const filed = { ...ask };
-    if (found.promise && !filed.kind) filed.kind = "promise";
-    if (found.key) filed.key = found.key;
+    if (found?.promise && !filed.kind) filed.kind = "promise";
+    if (found?.key) filed.key = found.key;
+    if (owned) filed.parts = owned;
     return filed;
   }) };
 }
@@ -255,12 +292,14 @@ const rawMark = (mark: PromiseMarks[string]): z.input<typeof marksSchema>[string
 function writeMarks(path: string, saved: TaskResumePacket): void {
   const kept = Object.entries(readMarks(path)).map(([id, mark]) => [id, rawMark(mark)]);
   setMarks(path, { ...Object.fromEntries(kept), ...marksOf(saved.asks) });
+  if (saved.asks?.some((ask) => ask.parts)) setParts(path, (old) => ({ ...old, ...partsFileOf(saved.asks) }));
 }
 
-/** Once a packet is on disk: only its own asks' marks. */
+/** Once a packet is on disk: only its own asks' marks and parts, so a save that drops an ask drops its words beside it too. */
 function pruneMarks(path: string, packet: TaskResumePacket): void {
   const kept = Object.entries(readMarks(path)).filter(([id, mark]) => packet.asks?.some((ask) => ask.id === id && ask.at === mark.at));
   setMarks(path, Object.fromEntries(kept.map(([id, mark]) => [id, rawMark(mark)])));
+  setParts(path, (old) => Object.fromEntries(Object.entries(old).filter(([id, owned]) => packet.asks?.some((ask) => ask.id === id && ask.at === owned.at))));
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
@@ -276,14 +315,15 @@ function sealed(packet: TaskResumePacket, dir: string): { path: string; serializ
   const path = taskStatePath(normalized.threadId, dir);
   const marks = marksOf(normalized.asks);
   const asks = normalized.asks?.map((ask) => {
-    if (ask.kind !== "promise" && !ask.key) return ask;
+    if (ask.kind !== "promise" && !ask.key && !ask.parts) return ask;
     const plain = { ...ask };
     if (plain.kind === "promise") delete plain.kind;
     delete plain.key;
+    delete plain.parts;
     return plain;
   });
   const serialized = serializeBounded(asks ? { ...normalized, asks } : normalized);
-  return { path, serialized, saved: marked(taskResumePacketSchema.parse(JSON.parse(serialized)), marksSchema.parse(marks)) };
+  return { path, serialized, saved: marked(taskResumePacketSchema.parse(JSON.parse(serialized)), marksSchema.parse(marks), partsFileOf(normalized.asks)) };
 }
 
 function fileText(path: string, maxBytes = TASK_STATE_READ_MAX_BYTES): string | null {
@@ -362,7 +402,7 @@ export function settleTaskResumePacket(
   if (staged) writeFileAtomic(path, staged.raw, { mode: 0o600 });
   dropStaged(path);
   if (staged) pruneMarks(path, staged.packet);
-  return staged ? marked(staged.packet, readMarks(path)) : null;
+  return staged ? marked(staged.packet, readMarks(path), readParts(path)) : null;
 }
 
 export function readTaskResumePacket(
@@ -371,7 +411,7 @@ export function readTaskResumePacket(
 ): TaskResumePacket | null {
   const path = taskStatePath(threadId, options.dir ?? TASK_STATE_DIR);
   const packet = stagedRecord(path, threadId)?.packet ?? recordOf(fileText(path), threadId);
-  return packet && marked(packet, readMarks(path));
+  return packet && marked(packet, readMarks(path), readParts(path));
 }
 
 export function deleteTaskResumePacket(
@@ -382,6 +422,7 @@ export function deleteTaskResumePacket(
   const staged = existsSync(stagedPath(path));
   rmSync(stagedPath(path), { force: true });
   rmSync(marksPath(path), { force: true });
+  rmSync(partsPath(path), { force: true });
   if (!existsSync(path)) return staged;
   const status = lstatSync(path);
   if (!status.isFile() || status.isSymbolicLink()) return staged;
@@ -441,11 +482,16 @@ export function taskStateUpdateSchema(clipped: string[]) {
     ref: z.string().refine((value) => value === "" || /\S/.test(value)).trim().optional(),
     until: z.string().trim().min(1).max(40).optional(),
   }).strict()).transform((items) =>
-    items.map((item, index) => ({
-      ...item,
-      ...(item.ask === undefined ? {} : { ask: clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask) }),
-      ...(item.ref === undefined ? {} : { ref: clip(`asks.${index}.ref`, item.ref, ASK_LIMITS.ref) }),
-    })),
+    items.map((item, index) => {
+      const update: TaskAskUpdate = {
+        ...item,
+        ...(item.ask === undefined ? {} : { ask: clip(`asks.${index}.ask`, item.ask, ASK_LIMITS.ask) }),
+        ...(item.ref === undefined ? {} : { ref: clip(`asks.${index}.ref`, item.ref, ASK_LIMITS.ref) }),
+      };
+      // an ask cut to fit keeps its full words beside it, so each part they name is still kept
+      if (item.ask !== undefined && item.ask.length > ASK_LIMITS.ask) update.said = item.ask;
+      return update;
+    }),
   );
   return z.object({
     fromBotId: z.string().min(1).max(128),

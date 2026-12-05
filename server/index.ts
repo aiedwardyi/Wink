@@ -3129,8 +3129,8 @@ function saveLandedCloses(threadId: string, turnId: string | undefined, landed: 
 // a building ask whose ref PRs all merged shows as done on this turn, with a line; the store keeps it building until the turn lands
 function closeMergedAsks(botId: string, threadId: string, record: TaskResumePacket | null) {
   const ids = record ? askPrs.take(botId, threadId, record.asks) : [];
-  const lines = record?.asks?.filter((ask) => ids.includes(ask.id)).map((ask) => closedAskLine(ask)) ?? [];
   const now = Date.now();
+  const lines = record?.asks?.filter((ask) => ids.includes(ask.id)).map((ask) => closedAskLine(ask, now)) ?? [];
   return {
     ids,
     shown: (packet: TaskResumePacket | null): TaskResumePacket | null => packet && ids.length ? { ...packet, asks: withClosed(packet.asks, ids, now) } : packet,
