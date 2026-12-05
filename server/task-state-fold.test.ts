@@ -244,6 +244,17 @@ describe("task state folding", () => {
     expect(failedAlone.completed).toEqual([]);
   });
 
+  it("drops a failed turn's engine blocker when the next instruction starts", () => {
+    const failed = recordTaskBlocker(
+      recordTaskCompletion(seed(), { ok: false, reply: "", now: 200 }),
+      { kind: "login", note: "Sign in to the engine", now: 210 },
+    );
+    const next = recordTaskInstruction(failed, { text: "Try again", messageId: "message-2", now: 300 });
+
+    expect(failed.blockers.map((item) => item.kind)).toEqual(["engine", "login"]);
+    expect(next.blockers).toEqual([{ kind: "login", note: "Sign in to the engine" }]);
+  });
+
   it("settles an ok turn that replied with nothing", () => {
     const settled = recordTaskCompletion(seed(), { ok: true, reply: "   ", now: 300 });
 

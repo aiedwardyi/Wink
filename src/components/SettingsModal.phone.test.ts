@@ -9,6 +9,7 @@ import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { SWIPE_MOTION_MS } from "@/lib/phone-swipe";
 import { applyTerminalMatch, readTerminalMatch } from "@/lib/terminal-appearance";
 import { saveTerminalPopups, terminalPopupsEnabled } from "@/lib/terminal-popups";
+import * as usageStats from "@/lib/usage-stats";
 import { landFold, spyReveal } from "./Fold.test-land";
 
 let host: HTMLDivElement;
@@ -84,6 +85,18 @@ afterEach(async () => {
 });
 
 describe("phone Settings navigation", () => {
+  it("counts the Advanced screen once on open, not on close", async () => {
+    const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+    await open();
+    await tap("General");
+    const advanced = () => [...dialog()!.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")].find((node) => node.textContent === "Advanced")!;
+    await act(async () => advanced().click());
+    const advancedCalls = () => track.mock.calls.filter(([name]) => name === "settings-advanced");
+    expect(advancedCalls()).toHaveLength(1);
+    await act(async () => advanced().click());
+    expect(advancedCalls()).toHaveLength(1);
+  });
+
   it.each([
     ["en", ["Account", "Import Memory", "General", "Connections", "Usage", "Devices", "Themes", "Model Index"]],
     ["ko", ["계정", "메모리 가져오기", "일반", "연결", "사용량", "기기", "테마", "모델 지표"]],

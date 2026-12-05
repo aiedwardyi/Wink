@@ -7,6 +7,7 @@ import { useSearchFindSeed } from "@/lib/chat-find";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { JoinedView } from "@/lib/team-rooms";
 import { bulletinSaved } from "@/lib/room-bulletin";
+import * as usageStats from "@/lib/usage-stats";
 import { setSaveStatus } from "@/state/description-save-status";
 import type { Action, Bot, Group, InstanceInfo } from "@/state/store";
 
@@ -119,6 +120,14 @@ describe("Room details", () => {
     expect(section("room").textContent).toContain("Saved");
     await act(async () => box.blur());
     expect(bulletins()).toEqual(["Cite sources."]);
+  });
+
+  it("counts focusing the instructions as room-instructions", async () => {
+    const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+    await open({ group });
+    expect(track).not.toHaveBeenCalledWith("room-instructions");
+    await act(async () => section("room").querySelector("textarea")!.focus());
+    expect(track).toHaveBeenCalledWith("room-instructions");
   });
 
   it("keeps instructions typed just before the panel closes", async () => {
@@ -458,12 +467,31 @@ describe("People", () => {
     expect(section("people").querySelector('[role="alert"]')).not.toBeNull();
   });
 
-  it("says Phone Access is off only after a tap on Invite, never on open", async () => {
-    await open({ group: shared([{ id: "p1", name: "Mina" }], []) }, () => json({ error: "phone access is off" }, 409));
+  it("turns Phone Access on from Invite in one tap and shows the code, asking only after a tap", async () => {
+    let on = false;
+    await open({ group: shared([{ id: "p1", name: "Mina" }], []) }, (path, method) => {
+      if (path === "/api/phone-relay" && method === "PUT") return (on = true), json({ enabled: true });
+      return on ? json({ code: CODE }) : json({ error: "phone access is off" }, 409);
+    });
     expect(calls).toHaveLength(1);
-    expect(section("people").querySelector('[role="alert"]')).toBeNull();
-    expect(section("people").textContent).not.toContain("Turn on Phone Access");
+    expect(document.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
     await act(async () => section("people").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
+    await settle();
+    expect(document.body.textContent).toContain("Teammates reach this group through this PC's Phone Access. This turns it on and makes the invite code.");
+    await confirm("Turn On and Invite");
+    await settle();
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/rooms/r1/invites", "POST /api/rooms/r1/invites", "PUT /api/phone-relay", "POST /api/rooms/r1/invites"]);
+    expect(section("people").textContent).toContain(CODE.slice(0, 12));
+    expect(section("people").querySelector('[role="alert"]')).toBeNull();
+    expect(mock.dispatched).not.toContainEqual(expect.objectContaining({ type: "toggleAppSettings" }));
+  });
+
+  it("sends a PC that needs Phone Access set up to Settings, saying so", async () => {
+    await open({ group: shared([{ id: "p1", name: "Mina" }], []) }, (path, method) =>
+      path === "/api/phone-relay" && method === "PUT" ? json({ error: "phone access is not set up on this PC" }, 409) : json({ error: "phone access is off" }, 409));
+    await act(async () => section("people").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
+    await settle();
+    await confirm("Turn On and Invite");
     await settle();
     expect(section("people").querySelector('[role="alert"]')!.textContent).toBe("Turn on Phone Access in Settings first.");
     await act(async () => button("Open Phone Access").click());

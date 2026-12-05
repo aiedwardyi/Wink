@@ -810,6 +810,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const threadId = String(body.threadId ?? "");
       const message = secretMessage(m[1], threadId, m[2]);
       if (!message?.secret) return json(res, 404, { error: "no such credential request" });
+      if (message.secret.retired) return json(res, 409, { error: "this credential request was asked again below" });
       if (m[3] === "provided") {
         if (message.secret.dismissed) return json(res, 409, { error: "this credential request was dismissed" });
         if (!credentialIsConfigured(cfg, credentialCardTarget(message.secret))) {

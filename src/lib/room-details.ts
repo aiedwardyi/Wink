@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { Action } from "@/state/store";
+import { trackScreen } from "./usage-stats";
 
 export type RoomDetailsSection = "people" | "bots" | "room";
 
@@ -19,6 +20,7 @@ const subscribe = (watcher: () => void) => {
 
 export function openRoomDetails(dispatch: (action: Action) => void, section: RoomDetailsSection = "people") {
   target = { section, nonce: target.nonce + 1 };
+  if (section !== "room") trackScreen("members");
   for (const watcher of watchers) watcher();
   dispatch({ type: "toggleSettings", open: true });
 }

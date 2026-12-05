@@ -26,7 +26,7 @@ import { RoomFolderRow, SearchChatRow } from "./RoomDetailsRows";
 import { RoomPicture, TeamRoomPicture } from "./RoomPicture";
 import { SaveStatus } from "./SaveStatus";
 import { JoinedBots } from "./RoomTeamBots";
-import { trackFeature } from "@/lib/usage-stats";
+import { trackFeature, trackScreen } from "@/lib/usage-stats";
 
 const hostedRoom = (group: Group): group is TeamRoom => Boolean(group.hosted);
 
@@ -196,7 +196,10 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
             className={DETAILS_INPUT}
             placeholder={t("room.instructionsHint")}
             value={bulletin}
-            onFocus={() => (editing.current = true)}
+            onFocus={() => {
+              editing.current = true;
+              trackScreen("room-instructions");
+            }}
             onChange={(event) => editBulletin(event.target.value)}
             onBlur={leaveBulletin}
           />

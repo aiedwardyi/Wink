@@ -6,12 +6,6 @@ import { holdSources, sharedSources, type PickBinding } from "./pick-sources.ts"
 export const PICKS_FILE = "decisions.md";
 /** Estimated tokens of the current-picks block in a voice call's brief, header included; the chat prompt shows every pick. */
 export const PICKS_PROMPT_TOKENS = 300;
-/** Bytes the chat prompt's picks block may take; past it picks leave the block in code order and stay current on file. */
-export const PICKS_BUDGET_BYTES = 12_000;
-/** Bytes the shed picks' keys may add to the picks block, so a bot can look each one up. */
-export const PICK_KEYS_BUDGET_BYTES = 8_000;
-/** A tap this new sheds only after every older tap has. */
-const PICKS_FLOOR_MS = 3 * 24 * 60 * 60 * 1000;
 /** The open goals' own budget, so a goal never falls into the picks' "+N more". */
 export const GOALS_PROMPT_TOKENS = 400;
 /** Longest goal pin_goal takes; a longer spec belongs in a memory/ side file. */
@@ -35,8 +29,6 @@ const INTRO =
   "The user's picks in their own words, oldest first. Auto Notes writes this file from the chat; bots read it and never edit it. A newer pick on the same question replaces the old one, which stays here struck out with a pointer to the newer pick. A tweak adds to the pick it changes. Only current picks load into the bot's prompt.";
 const LEGACY = "## Older picks, before the timeline (no words kept)";
 const HEADER = `Current picks, newest first: the user's own, each beating older notes unless they changed it since. Build from a pick's picture plus its tweaks, never a new option. History: memory/${PICKS_FILE} (Auto Notes writes it; never edit).`;
-const ON_FILE = (count: number) => `${count} more current pick${count === 1 ? " is" : "s are"} on file in memory/${PICKS_FILE}: look one up by its key before redoing a decided thing.`;
-const UNSURE = "If a pick on file might apply and an exact lookup can't confirm it, ask the user before anything hard to undo; on reversible work, say so and go on. Never guess.";
 const GOALS_HEADER = "Open goals the user set, in their words: build toward each until they finish or drop it, then call pin_goal with done.";
 const GOALS_CUT = `A goal ending in "..." is cut here; its whole text is in memory/${PICKS_FILE}.`;
 const DONE = "Done";
@@ -597,6 +589,19 @@ function keyIndex(entries: PickEntry[], fits = Infinity, lead = KEYS_LEAD): stri
   return out;
 }
 
+// chat goal names accumulate with promptTokens; bounded voice briefs use whole units
+function tokenKeyIndex(entries: PickEntry[], room: number, lead: string): string {
+  if (!entries.length) return "";
+  const more = (count: number) => (count ? `${count === entries.length ? "" : " "}(+${count} more)` : "");
+  let out = lead;
+  for (const [index, entry] of entries.entries()) {
+    const next = `${out}${index ? "; " : ""}${entry.key}`;
+    if (promptTokens(next + more(entries.length - index - 1)) > room) return index || promptTokens(out + more(entries.length)) <= room ? out + more(entries.length - index) : "";
+    out = next;
+  }
+  return out;
+}
+
 const charTokens = (char: string) => (char.charCodeAt(0) < 128 ? 1 / CHARS_PER_TOKEN : 1);
 // promptTokens in whole units (2.6 = 13/5), so running sums stay exact and a block is measured once, not per line
 const UNITS_PER_TOKEN = 13;
@@ -625,8 +630,7 @@ function clipTokens(text: string, max: number): string {
   return `${out.trimEnd()}...`;
 }
 
-/** Goal lines within `max` estimated tokens, newest first: short ones whole, long ones sharing what is left; past GOAL_TOKENS_MIN each, the oldest by name only. */
-export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
+function formatGoalLines(goals: readonly PinnedGoal[], max: number, byUnits: boolean): string[] {
   const lines = goals.map(({ name, goal }) => `- ${name}: ${goal}`);
   const cost = (line: string) => promptTokens(`${line}\n`);
   if (lines.reduce((sum, line) => sum + cost(line), 0) <= max) return lines;
@@ -634,7 +638,8 @@ export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
   const keysRoom = goals.length * GOAL_TOKENS_MIN > room ? Math.floor(room / 4) : 0;
   const words = Math.max(1, Math.min(goals.length, Math.floor((room - keysRoom) / GOAL_TOKENS_MIN)));
   const named = goals.slice(words).map(({ name }) => ({ key: name }) as PickEntry);
-  const keys = keyIndex(named, keysRoom * UNITS_PER_TOKEN, `\nAlso open, whole text in memory/${PICKS_FILE}: `).trimStart();
+  const lead = `\nAlso open, whole text in memory/${PICKS_FILE}: `;
+  const keys = (byUnits ? keyIndex(named, keysRoom * UNITS_PER_TOKEN, lead) : tokenKeyIndex(named, keysRoom, lead)).trimStart();
   let left = room - (keys ? cost(keys) : 0);
   const shown = lines.slice(0, words);
   const order = [...shown.keys()].sort((a, b) => cost(shown[a]!) - cost(shown[b]!));
@@ -647,25 +652,30 @@ export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
   return [...shown, ...(keys ? [keys] : []), GOALS_CUT];
 }
 
+/** Goal lines within `max` estimated tokens, newest first: short ones whole, long ones sharing what is left; past GOAL_TOKENS_MIN each, the oldest by name only. */
+export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
+  return formatGoalLines(goals, max, false);
+}
+
 export function pinnedGoals(text: string | null | undefined): PinnedGoal[] {
   return openGoals(text).map((entry) => ({ name: entry.key, goal: entry.picked }));
 }
 
 /** Every open goal in words, newest first, within `max`: never folded into the picks' "+N more". */
-function goalsBlock(entries: PickEntry[], max = GOALS_PROMPT_TOKENS): string {
+function goalsBlock(entries: PickEntry[], byUnits = false, max = GOALS_PROMPT_TOKENS): string {
   const goals = entries.filter(isOpenGoal).reverse();
   if (!goals.length) return "";
-  return [GOALS_HEADER, ...goalLines(goals.map((entry) => ({ name: `${entry.key} (${monthDay(entry.id)})`, goal: entry.picked })), max - promptTokens(`${GOALS_HEADER}\n`))].join("\n");
+  return [GOALS_HEADER, ...formatGoalLines(goals.map((entry) => ({ name: `${entry.key} (${monthDay(entry.id)})`, goal: entry.picked })), max - promptTokens(`${GOALS_HEADER}\n`), byUnits)].join("\n");
 }
 
 /** The prompt's open goals, then its current picks, newest first, within `max` estimated tokens (every pick in full by default): whole lines while every other key still fits, then the pick alone, then its key. Empty when there are none. */
-export function picksBlock(text: string | null | undefined, max = Infinity, now = Date.now()): string {
+export function picksBlock(text: string | null | undefined, max = Infinity): string {
   const entries = text ? parseTimeline(text).entries : [];
-  const goals = goalsBlock(entries);
+  const goals = goalsBlock(entries, max !== Infinity);
   const live = entries.filter(isCurrentPick).reverse();
   if (!live.length) return goals;
   const head = goals ? `${goals}\n\n` : "";
-  if (max === Infinity) return `${head}${budgeted(live, PICKS_BUDGET_BYTES, now)}`;
+  if (max === Infinity) return `${head}${[HEADER, ...live.map(pickLine)].join("\n")}`;
   const fits = max * UNITS_PER_TOKEN;
   const key = (entry: PickEntry) => units(entry.key);
   const join = units("; ");
@@ -691,37 +701,6 @@ export function picksBlock(text: string | null | undefined, max = Infinity, now 
     }
   }
   return `${head}${out}${keyIndex(listed, fits - used)}`;
-}
-
-// first out: older taps, a verified card tap (answering the card closed its ask) before others; then newer taps the same way; typed and rule picks last
-const shedRank = (entry: PickEntry, now: number) => (entry.tapped ? (now - entryTime(entry) < PICKS_FLOOR_MS ? 2 : 0) + (questionOf(entry) ? 0 : 1) : 4);
-
-/** Every pick in full while they fit `budget` bytes; past it picks leave in shedRank order, oldest first, and the on-file line lists their keys. `live` is newest first. */
-function budgeted(live: PickEntry[], budget: number, now: number): string {
-  const lines = live.map(pickLine);
-  const size = (text: string) => Buffer.byteLength(text, "utf8");
-  let total = lines.reduce((sum, line) => sum + 1 + size(line), size(HEADER));
-  if (total <= budget) return [HEADER, ...lines].join("\n");
-  const shed: number[] = [];
-  const order = live.map((_, index) => index).sort((a, b) => shedRank(live[a]!, now) - shedRank(live[b]!, now) || b - a);
-  for (const index of order) {
-    if (total + size(`\n${ON_FILE(shed.length)}\n${UNSURE}`) <= budget) break;
-    shed.push(index);
-    total -= 1 + size(lines[index]!);
-  }
-  // last shed first, so the cut below takes the first shed: typed and rule keys outlast tap keys
-  const keys = [...shed].reverse().map((index) => live[index]!.key);
-  const lead = KEYS_LEAD.trimStart();
-  let cut = 0;
-  const more = () => (cut ? ` (+${cut} more: search memory/${PICKS_FILE} for "| current" headings)` : "");
-  let used = keys.reduce((sum, key, index) => sum + size(key) + (index ? 2 : 0), size(`\n${lead}`));
-  // past PICK_KEYS_BUDGET_BYTES the first-shed keys give way to a count
-  while (cut < keys.length && used + size(more()) > PICK_KEYS_BUDGET_BYTES) {
-    const left = keys.length - cut++;
-    used -= size(keys[left - 1]!) + (left > 1 ? 2 : 0);
-  }
-  const gone = new Set(shed);
-  return [HEADER, ...lines.filter((_, index) => !gone.has(index)), ON_FILE(shed.length), `${lead}${keys.slice(0, keys.length - cut).join("; ")}${more()}`, UNSURE].join("\n");
 }
 
 /** The file with replaced entries blanked, so recall never finds an old pick and line numbers still match. */

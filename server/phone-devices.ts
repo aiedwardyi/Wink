@@ -169,7 +169,12 @@ export class PhoneDevices {
     return { id: window.id, code: window.code, token: window.token, expiresAt: window.expiresAt };
   }
 
-  closePairing(): void {
+  /** Ends window `id` and its receipt; a newer window stays open. */
+  closePairing(id: string): void {
+    if (this.window?.id === id || this.receipt?.id === id) this.endPairing();
+  }
+
+  private endPairing(): void {
     this.window = null;
     this.receipt = null;
     this.clearReplay();
@@ -203,7 +208,7 @@ export class PhoneDevices {
     if (!presented || (!sameText(window.code, presented) && !sameText(window.token, presented))) {
       window.attemptsLeft -= 1;
       if (window.attemptsLeft > 0) return { ok: false, error: "wrong-credential" };
-      this.closePairing();
+      this.endPairing();
       return { ok: false, error: "too-many-attempts" };
     }
     this.window = null;

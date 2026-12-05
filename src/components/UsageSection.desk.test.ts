@@ -796,7 +796,7 @@ describe("Usage desk", () => {
     expect(server.calls.filter((call) => call === "POST /api/usage/check/muse")).toHaveLength(1);
     expect(left("muse", "seven_day")).toBe(locale === "ko" ? "39% 남음" : "39% left");
     expect(h.dispatched).toEqual([]);
-    expect(Boolean(q("[role=alert]"))).toBe(status.endsWith("error") || status === "reject");
+    expect(Boolean(q("[role=alert]"))).toBe(status === "auth_error");
     if (status === "auth_error") expect(text(q("[role=alert]"))).toBe(locale === "ko" ? "Muse에서 다시 로그인하세요" : "Sign in again in Muse");
   });
 
@@ -1428,7 +1428,6 @@ describe("Usage desk", () => {
     }));
     await rerender();
     for (const id of ids) {
-      if (id === "gemini") { expect(row(id)).toBeNull(); continue; }
       expect(text(row(id))).toContain("new@example.test");
       expect(row(id)?.querySelector("[data-account-bars], [data-window], [data-pace]")).toBeNull();
       expect(text(row(id)?.querySelector("[data-window-empty]"))).toBe(locale === "en" ? "No usage yet" : "아직 사용량 없음");

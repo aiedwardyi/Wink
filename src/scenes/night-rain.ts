@@ -12,40 +12,9 @@ const PERIOD = 60;
 
 // Each alley plate in its own pixels: size, the street's vanishing point and depth scale (fractions), where on screen the vanishing point goes, where its floor meets the walls at the bottom edge, a sign that buzzes, a vent that steams, how far right of the street's middle he walks (m), and plate px rects put out (a sign moved off them).
 const ALLEYS = {
-  wide: { w: 1536, h: 1024, vp: [0.563, 0.484], k: 0.2, aim: 0.67, floor: [-0.01, 0.815], sign: [0.755, 0.09, 0.822, 0.334], vent: [0.762, 0.57], side: 0.9, dark: [1146, 0, 1275, 262] },
+  wide: { w: 1536, h: 1024, vp: [0.563, 0.484], k: 0.2, aim: 0.67, floor: [-0.01, 0.815], sign: [0.755, 0.09, 0.822, 0.334], vent: [0.762, 0.57], side: 0.9, dark: [] },
   tall: { w: 1024, h: 1536, vp: [0.71, 0.44], k: 0.2, aim: 0.6, floor: [0.3, 1.1], sign: [0.74, 0.19, 0.8, 0.33], vent: [0.5, 0.52], side: 1.05, dark: [] },
 };
-type Sign = [number, number, number, number, string, string, string, number];
-// The plates' signs carry made-up script, so each is repainted as a lit box with a real word: its rect in plate px, its glow, its core, the word top to bottom, and how hot it burns.
-const SIGNS = {
-  wide: [
-    [1000, 60, 1049, 304, "#2fd3ff", "#d8f8ff", "居酒屋", 1],
-    [1066, 200, 1111, 346, "#ff4fb8", "#ffe0f2", "焼鳥", 1],
-    [1160, 92, 1261, 342, "#ff3da6", "#ffe3f3", "酒場", 0.2],
-    [956, 311, 995, 417, "#2fd3ff", "#d8f8ff", "営業中", 1],
-    [922, 356, 941, 422, "#ff6fc8", "#ffe6f5", "BAR", 1],
-  ],
-  tall: [
-    [751, 287, 809, 500, "#ff4fb8", "#ffe0f2", "居酒屋", 1],
-    [913, 115, 948, 346, "#ff3da6", "#ffe3f3", "やきとり", 0.8],
-    [863, 368, 900, 505, "#2fd3ff", "#d8f8ff", "営業中", 1],
-    [971, 435, 1002, 594, "#ff5a6e", "#ffe4e8", "酒場", 1],
-  ],
-} satisfies Record<"wide" | "tall", Sign[]>;
-const JP = (px: number) => `700 ${px}px "Yu Gothic", YuGothic, "Hiragino Sans", "Hiragino Kaku Gothic ProN", Meiryo, "Noto Sans CJK JP", "Noto Sans JP", sans-serif`;
-// Without a Japanese font the words would draw as empty boxes: the plate keeps its own signs then.
-function hasJapanese() {
-  const c = document.createElement("canvas");
-  c.width = c.height = 24;
-  const s = c.getContext("2d", { willReadFrequently: true })!;
-  s.font = JP(20);
-  const ink = (ch: string) => {
-    s.clearRect(0, 0, 24, 24);
-    s.fillText(ch, 2, 20);
-    return s.getImageData(0, 0, 24, 24).data.join();
-  };
-  return ink("酒") !== ink(String.fromCodePoint(0x10fffd));
-}
 
 // One cell of the walk strip in its own pixels: size, his heel line, his centre, and his umbrella's rim ends, where drips fall from.
 const WALK = { w: 440, h: 772, heel: 765, cx: 190, rim: [[12, 130], [368, 135]] };
@@ -105,64 +74,6 @@ function paint(g: Ctx, w: number, h: number) {
       g.shadowBlur = 30 * c;
       g.globalAlpha = 0.9;
       g.fillRect(ox + x0 * c, oy + y0 * c, (x1 - x0) * c, (y1 - y0) * c);
-      g.restore();
-    }
-    if (hasJapanese()) {
-      // Drawn on their own sheet and softened onto the plate, so they sit in its paint rather than on it.
-      const sheet = document.createElement("canvas");
-      sheet.width = g.canvas.width;
-      sheet.height = g.canvas.height;
-      const dpr = g.canvas.width / w;
-      const s = sheet.getContext("2d")!;
-      s.setTransform(dpr, 0, 0, dpr, 0, 0);
-      for (const [x0, y0, x1, y1, glow, core, word, hot] of SIGNS[w < h ? "tall" : "wide"]) {
-        const x = ox + x0 * c;
-        const y = oy + y0 * c;
-        const bw = (x1 - x0) * c;
-        const bh = (y1 - y0) * c;
-        // Its light on the wall around it.
-        g.save();
-        g.globalCompositeOperation = "lighter";
-        g.globalAlpha = 0.3 * hot;
-        g.shadowColor = glow;
-        g.shadowBlur = 60 * c;
-        g.fillStyle = glow;
-        g.fillRect(x, y, bw, bh);
-        g.restore();
-        s.save();
-        // Dark glass, washed by its own tubes.
-        s.fillStyle = "#08050d";
-        s.fillRect(x, y, bw, bh);
-        s.globalAlpha = 0.16 * hot;
-        s.fillStyle = glow;
-        s.fillRect(x, y, bw, bh);
-        s.globalAlpha = 0.3 + 0.7 * hot;
-        s.shadowColor = glow;
-        for (const [lw, blur, color] of [[2.6, 16, glow], [1, 4, core]] as const) {
-          s.strokeStyle = color;
-          s.lineWidth = lw * c;
-          s.shadowBlur = blur * c;
-          s.strokeRect(x + 3 * c, y + 3 * c, bw - 6 * c, bh - 6 * c);
-        }
-        const chars = [...word];
-        const size = Math.min(bw * 0.7, (bh * 0.84) / chars.length);
-        s.font = JP(size);
-        s.textAlign = "center";
-        s.textBaseline = "middle";
-        chars.forEach((ch, i) => {
-          const cy = y + bh / 2 + (i - (chars.length - 1) / 2) * size * 1.06;
-          for (const [blur, color] of [[24, glow], [10, glow], [4, core]] as const) {
-            s.fillStyle = color;
-            s.shadowBlur = blur * c;
-            s.fillText(ch, x + bw / 2, cy);
-          }
-        });
-        s.restore();
-      }
-      g.save();
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.filter = `blur(${0.6 * dpr}px)`;
-      g.drawImage(sheet, 0, 0);
       g.restore();
     }
   }

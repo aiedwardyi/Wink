@@ -66,6 +66,8 @@ export function recordTaskInstruction(
 ): TaskResumePacket {
   const next = stamped(packet, "progress", input);
   next.instructionId = input.messageId;
+  // The engine blocker marks the failed instruction; kept, it hides Resume for this one.
+  next.blockers = next.blockers.filter((item) => item.kind !== "engine");
   const action = firstLine(input.text);
   // An empty instruction keeps the prior anchor on purpose: clearing it falls through to the always-blank path.
   if (action && (!next.nextAction || (next.instructionAction && next.nextAction === next.instructionAction))) {

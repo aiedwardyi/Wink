@@ -3,6 +3,7 @@
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import type { RoomRule } from "../../shared/room-routing.ts";
 import type { RoomNotice } from "../store.ts";
 import type { RoomAuthor, RoomEntry, RoomFile } from "./db.ts";
 
@@ -20,6 +21,7 @@ export interface DoorEntry {
   seat?: string;
   text: string;
   replyToId?: string;
+  turnRootId?: string;
   files?: RoomFile[];
   typed?: string;
 }
@@ -30,6 +32,8 @@ export interface DoorState {
   notice?: RoomNotice;
   roomName: string;
   instructions: string;
+  /** Who answers a plain line; a joined PC shows from it what a line will wake. */
+  answers?: RoomRule;
   host: string;
   me: { id: string; name: string; host?: true };
   hostSeats?: string[];
@@ -46,8 +50,15 @@ export interface LineReactions {
   marks: Array<{ emoji: string; by: string }>;
 }
 
-/** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. */
+/** A bot answering now, on any PC in the room; `since` is when the host first saw it. */
+export interface RoomWorking {
+  id: string;
+  since: number;
+}
+
+/** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. `status` is who is on now and which bots are answering. */
 export type DoorFrame =
+  | { kind: "status"; working: RoomWorking[]; online: string[] }
   | { kind: "entry"; entry: DoorEntry }
   | { kind: "state"; state: DoorState }
   | { kind: "reactions"; reset?: true; lines: LineReactions[] }
@@ -70,6 +81,12 @@ export interface DoorStream {
 }
 
 const streams = new Set<DoorStream>();
+let streamsChanged: ((roomId: string, personId: string) => void) | null = null;
+
+/** Called when a person's stream opens or closes, for the online list. */
+export function onDoorStreamsChanged(listener: typeof streamsChanged): void {
+  streamsChanged = listener;
+}
 const sockets = new Map<string, Set<Duplex>>();
 const personKey = (roomId: string, personId: string) => `${roomId}\n${personId}`;
 
@@ -85,6 +102,7 @@ export const doorEntry = (entry: RoomEntry, bots = true): DoorEntry => ({
   ...(entry.seat ? { seat: entry.seat } : {}),
   text: entry.text,
   ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
+  ...(bots && entry.turnRootId ? { turnRootId: entry.turnRootId } : {}),
   ...(entry.files ? { files: entry.files } : {}),
   ...(entry.typed === undefined ? {} : { typed: entry.typed }),
 });
@@ -122,7 +140,7 @@ function write(stream: DoorStream, chunk: string): void {
 }
 
 function frameText(stream: DoorStream, frame: DoorFrame): string {
-  const sent = frame.kind === "entry" ? { kind: "entry", entry: compatibleDoorEntry({ ...frame.entry, author: wireAuthor(frame.entry.author, stream.bots) }, stream.largeFiles !== false, stream.media !== false) } : frame;
+  const sent = frame.kind === "entry" ? { kind: "entry", entry: compatibleDoorEntry({ ...frame.entry, author: wireAuthor(frame.entry.author, stream.bots), turnRootId: stream.bots ? frame.entry.turnRootId : undefined }, stream.largeFiles !== false, stream.media !== false) } : frame;
   return `data: ${JSON.stringify(sent)}\n\n`;
 }
 
@@ -152,10 +170,11 @@ export async function writeCatchUp(stream: DoorStream, frames: Iterable<DoorFram
 export function openDoorStream(roomId: string, personId: string, res: ServerResponse, bots = false, largeFiles = true, media = true): DoorStream {
   const stream: DoorStream = { roomId, personId, res, bots, buffer: [], largeFiles, media };
   streams.add(stream);
+  streamsChanged?.(roomId, personId);
   const heartbeat = setInterval(() => write(stream, ": ping\n\n"), HEARTBEAT_MS);
   res.once("close", () => {
     clearInterval(heartbeat);
-    streams.delete(stream);
+    if (streams.delete(stream)) streamsChanged?.(roomId, personId);
   });
   return stream;
 }
@@ -204,6 +223,26 @@ export function sendDoorState(roomId: string, stateFor: (personId: string) => Do
   }
 }
 
+export function broadcastDoorStatus(roomId: string, status: { working: RoomWorking[]; online: string[] }): void {
+  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "status", ...status });
+}
+
+const teamWorking = new Map<string, Map<string, { owner: string; since: number }>>();
+
+/** An owner's PC says which of its bots answer now; a bot keeps the time it was first seen. */
+export function setTeamBotsWorking(roomId: string, owner: string, ids: readonly string[]): void {
+  const room = teamWorking.get(roomId) ?? new Map<string, { owner: string; since: number }>();
+  for (const [id, bot] of room) if (bot.owner === owner && !ids.includes(id)) room.delete(id);
+  for (const id of ids) if (!room.has(id)) room.set(id, { owner, since: Date.now() });
+  if (room.size) teamWorking.set(roomId, room);
+  else teamWorking.delete(roomId);
+}
+
+export const teamBotsWorking = (roomId: string): RoomWorking[] => [...(teamWorking.get(roomId) ?? [])].map(([id, { since }]) => ({ id, since }));
+
+/** People with a live stream: their PC is on and in the room now. */
+export const onlinePeople = (roomId: string) => [...new Set(roomStreams(roomId).map((stream) => stream.personId))];
+
 export const doorStreamCount = (roomId: string, personId: string) =>
   roomStreams(roomId).filter((stream) => stream.personId === personId).length;
 
@@ -225,6 +264,7 @@ export function endDoorPerson(roomId: string, personId: string, keep?: Duplex): 
     if (socket !== keep && !ending.has(socket)) socket.destroy();
   }
   sockets.delete(key);
+  streamsChanged?.(roomId, personId);
 }
 
 export function endDoorRoom(roomId: string): void {

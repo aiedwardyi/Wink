@@ -12,8 +12,10 @@ import { DATA_DIR, ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { GrokAgentDriver } from "../drivers/acp/grok.ts";
 import { createInternalRoutes } from "../internal-routes.ts";
-import type { BotRecord, Message } from "../store.ts";
-import { addJoinedEntries, closeJoinedDb, endJoined, myRoomBotThreads, saveJoined, saveMyRoomBot, setJoinedState, setJoinedWorks, type JoinedEntry, type JoinedState } from "./joined.ts";
+import { createMemoryPass } from "../memory-pass.ts";
+import { Store, type BotRecord, type Message } from "../store.ts";
+import { memoryFileRaw } from "../workspace.ts";
+import { addJoinedEntries, closeJoinedDb, endJoined, myRoomBotThreads, roomTaskThreads, saveJoined, saveMyRoomBot, setJoinedState, setJoinedWorks, type JoinedEntry, type JoinedState } from "./joined.ts";
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents } from "../testing/events.ts";
@@ -251,6 +253,52 @@ describe("this PC's bot in a joined room", () => {
     expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([asked.text]);
   });
 
+  it("wakes on every @ in the line, as the host's bots do, and never on @everyone or a plain line", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    const host = { kind: "host" as const, id: "host", name: "Host" };
+    turns.heard(ROOM, line(host, "@everyone standup", { at: Date.now() }));
+    turns.heard(ROOM, line(host, "thoughts?", { at: Date.now() }));
+    await settle();
+    expect(deps.startTurn).not.toHaveBeenCalled();
+    const both = line(host, "@EdBot @Pete-Coder both of you", { at: Date.now() });
+    turns.heard(ROOM, both);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([both.text]);
+  });
+
+  it.each(["host", "owner"])("starts both tagged bots once when the %s asks and one hands off to the other", async (sender) => {
+    const writer = { id: "tb-CCCCCCCCCCCCCCCC", name: "Writer", color: "teal", owner: ME.id };
+    setJoinedState(ROOM, { version: 2, roomName: "Team", instructions: "", host: "Host", me: ME, people: [ME], bots: [], teamBots: [PETE, writer] });
+    saveMyRoomBot(ROOM, writer.id, "local-writer");
+    deps.bot = (id) => ({ id, name: id });
+    deps.createTask.mockImplementation((id: string) => ({ threadId: `task-${id}` }));
+    const peteMessages: Message[] = [];
+    const writerMessages: Message[] = [];
+    deps.messagesFor = (id) => id === "task-local-pete" ? peteMessages : writerMessages;
+    deps.startTurn.mockResolvedValue(undefined);
+    const turns = new MyRoomBotTurns(deps);
+    const host = sender === "host";
+    const asked = line(host ? { kind: "host", id: "host", name: "Host" } : peter, "@Pete-Coder @Writer both of you", { at: Date.now() });
+    const send = () => host ? turns.heard(ROOM, asked) : turns.sent(ROOM, asked);
+    deps.client.botSend.mockImplementation(async (_room, id, text, replyToId) => ({
+      ok: true,
+      value: line({ kind: "bot", id, name: id === writer.id ? writer.name : PETE.name, owner: ME.id }, text, { at: Date.now(), replyToId }),
+    }));
+    send();
+    send();
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[0])).toEqual(["local-pete", "local-writer"]);
+    writerMessages.push({ id: "handoff", at: 1, role: "bot", kind: "text", text: "@Pete-Coder check this" });
+    await turns.settled("task-local-writer", true);
+    turns.heard(ROOM, (await deps.client.botSend.mock.results[0]!.value).value);
+    await settle();
+    peteMessages.push({ id: "answer", at: 2, role: "bot", kind: "text", text: "Checked." });
+    await turns.settled("task-local-pete", true);
+    await settle();
+    expect(deps.client.botSend.mock.calls.map((call) => call[1])).toEqual([writer.id, PETE.id]);
+    expect(deps.startTurn.mock.calls.map((call) => call[0])).toEqual(["local-pete", "local-writer"]);
+  });
+
   it("stays quiet when a reply to its line @'s another PC's bot", async () => {
     const turns = new MyRoomBotTurns(deps);
     const answer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "Chart's up.", { at: Date.now() });
@@ -272,6 +320,79 @@ describe("this PC's bot in a joined room", () => {
     await settle();
     expect(deps.startTurn).not.toHaveBeenCalled();
     expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
+  });
+
+  it("only saves Auto Notes from the bot owner's messages in a joined room", async () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const bot = store.createBot();
+    const task = store.createTask(bot.id, "Team", false)!;
+    saveMyRoomBot(ROOM, PETE.id, bot.id);
+    deps.bot = (id) => store.bot(id);
+    deps.hasTask = (_botId, threadId) => threadId === task.threadId;
+    deps.createTask.mockReturnValue(task);
+    deps.messagesFor = (threadId) => store.messagesFor(threadId);
+    deps.startTurn.mockImplementation(async (_botId, threadId, _prompt, typed, _failed, _readOnly, guest) => {
+      store.appendMessage(threadId, { role: "user", kind: "text", text: typed, guest });
+    });
+    const generate = vi.fn(async () => JSON.stringify([
+      { fact: "Prefers tea", quote: "I prefer tea in the morning" },
+      { fact: "Prefers coffee", quote: "I prefer coffee in the morning" },
+    ]));
+    const pass = createMemoryPass({ store, dataDir: DATA_DIR, generate: () => generate, enabled: () => true, busy: () => false,
+      isRoomTask: (threadId) => roomTaskThreads().has(threadId) });
+    const turns = new MyRoomBotTurns(deps);
+    try {
+      turns.heard(ROOM, line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder I prefer tea in the morning", { at: Date.now() }));
+      await settle();
+      expect(store.messagesFor(task.threadId)[0]).toMatchObject({ guest: true });
+      store.appendMessage(task.threadId, { role: "user", kind: "text", text: "I prefer tea in the morning" });
+      pass.onSettled(bot.id, task.threadId, true);
+      await pass.idle();
+      expect(memoryFileRaw(bot.id)).not.toContain("Prefers tea");
+      expect(generate).not.toHaveBeenCalled();
+
+      await turns.settled(task.threadId, false);
+      turns.sent(ROOM, line(peter, "@Pete-Coder I prefer coffee in the morning"));
+      await settle();
+      expect(store.messagesFor(task.threadId).at(-1)).toMatchObject({ guest: false });
+      pass.onSettled(bot.id, task.threadId, true);
+      await pass.idle();
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(memoryFileRaw(bot.id)).toContain("Prefers coffee");
+    } finally {
+      pass.dispose();
+    }
+  });
+
+  it("notes the owner's Reply to this PC's bot as a reply to that bot", async () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const bot = store.createBot();
+    const task = store.createTask(bot.id, "Team", false)!;
+    saveMyRoomBot(ROOM, PETE.id, bot.id);
+    deps.bot = (id) => store.bot(id);
+    deps.hasTask = (_botId, threadId) => threadId === task.threadId;
+    deps.createTask.mockReturnValue(task);
+    deps.messagesFor = (threadId) => store.messagesFor(threadId);
+    deps.startTurn.mockImplementation(async (_botId, threadId, _prompt, typed, _failed, _readOnly, guest, repliedTo) => {
+      store.appendMessage(threadId, { role: "user", kind: "text", text: typed, guest, repliedTo });
+    });
+    const generate = vi.fn(async (_prompt: string) => JSON.stringify([{ fact: "Prefers coffee", quote: "I prefer coffee in the morning" }]));
+    const pass = createMemoryPass({ store, dataDir: DATA_DIR, generate: () => generate, enabled: () => true, busy: () => false,
+      isRoomTask: (threadId) => roomTaskThreads().has(threadId) });
+    const turns = new MyRoomBotTurns(deps);
+    try {
+      const asked = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "Which cover do you prefer?");
+      turns.sent(ROOM, line(peter, "I prefer coffee in the morning", { replyToId: asked.id }));
+      await settle();
+      pass.onSettled(bot.id, task.threadId, true);
+      await pass.idle();
+      const prompt = generate.mock.calls[0]![0];
+      expect(prompt).toContain("The user replied to Pete-Coder:\nI prefer coffee in the morning");
+      expect(prompt).not.toContain("Which cover");
+      expect(memoryFileRaw(bot.id)).toContain("Prefers coffee");
+    } finally {
+      pass.dispose();
+    }
   });
 
   it("runs a switched-off ask read-only on this PC and tells its bot its owner has to turn it on", async () => {
@@ -431,6 +552,22 @@ describe("a room bot's @ to this PC's bot", () => {
     turns.heard(ROOM, line(mini, "Chart for @Pete-Coder", { ...now(), files: [{ ...FILE, name: "chart.png", type: "image/png" }] }));
     await settle();
     expect(deps.startTurn).not.toHaveBeenCalled();
+  });
+
+  it("keeps a late handoff on its original request and wakes again for a new request", async () => {
+    const turns = new MyRoomBotTurns(deps);
+    const asked = line(peter, "@Pete-Coder check the board", now());
+    turns.sent(ROOM, asked);
+    await settle();
+    const answer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "Checked.", { ...now(), replyToId: asked.id });
+    deps.client.botSend.mockResolvedValueOnce({ ok: true, value: answer });
+    thread.push({ id: "answer", at: answer.at, role: "bot", kind: "text", text: answer.text });
+    await turns.settled("task-1", true);
+    const next = line(peter, "@Pete-Coder check the new cards", { ...now(), replyToId: answer.id });
+    turns.heard(ROOM, line(edbot, "@Pete-Coder check it too", { ...now(), turnRootId: asked.id }));
+    turns.sent(ROOM, next);
+    await settle();
+    expect(deps.startTurn.mock.calls.map((call) => call[3])).toEqual([asked.text, next.text]);
   });
 
   it("wakes it for this PC's other bot", async () => {

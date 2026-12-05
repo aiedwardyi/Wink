@@ -397,7 +397,7 @@ export const AWAY_DESKTOP_DENY_NOTE =
 
 /** The deny for an Auto bot's destructive step or out-of-folder delete in a turn nobody started. */
 export const UNATTENDED_DENY_NOTE =
-  "Wink: nobody started this turn, so destructive commands and deletes outside the project folder are off. Skip this step and say so in your report.";
+  "Wink: nobody started this turn, so destructive commands and deletes outside the project folder are off. Skip this step and say so in your report. If the step only writes a file, write it with the file tool instead.";
 
 /** The deny for a helper's ask that only a person could approve, once its turn has ended. */
 export const BACKGROUND_DENY_NOTE =

@@ -1,7 +1,9 @@
 // People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
 import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
+import type { RoomRule } from "../../shared/room-routing";
 
 import { fetchResponse, request, responseBody } from "./api-request";
+import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
 import { t, type MessageKey } from "./i18n";
 
 export type RoomFile = NonNullable<Message["roomFiles"]>[number];
@@ -72,7 +74,7 @@ export interface JoinedView {
   status: "joined" | "removed" | "left";
   link: JoinedLink | null;
   me: JoinedPerson & { host?: true };
-  state: { roomName: string; host: string; hostSeats?: string[]; people: JoinedPerson[]; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
+  state: { roomName: string; host: string; hostSeats?: string[]; people: Array<JoinedPerson & { works?: boolean }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
   unread?: number;
   lastEntry?: JoinedEntry;
   /** False for an older host: no emoji row and no notice pin. */
@@ -83,6 +85,10 @@ export interface JoinedView {
   myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: "failed" }>;
   /** Bot lines in a live handoff, for the strip. */
   botChain?: number;
+  /** Other bots answering now, on the host's PC or a teammate's. */
+  working?: Array<{ id: string; since: number }>;
+  /** People with the room open now. */
+  online?: string[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
 }
@@ -163,14 +169,8 @@ export function joinErrorKey(status: number, error: string, short = false): Mess
   return short ? "teamRoom.badShortCode" : "teamRoom.badCode";
 }
 
-export const hostRoomBase = (roomId: string) => `/api/rooms/${roomId}`;
+export { hostRoomBase, isRoomPicture, roomFileUrl };
 export const joinedRoomBase = (roomId: string) => `/api/joined/rooms/${roomId}`;
-
-export const roomFileUrl = (base: string, file: RoomFile, preview: boolean) => `${base}/files/${file.id}${preview ? "/preview" : ""}`;
-
-const PICTURE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-
-export const isRoomPicture = (file: Pick<RoomFile, "type">) => PICTURE_TYPES.has(file.type);
 
 export const ROOM_IMAGE_MAX_BYTES = 100 * 1024 ** 2;
 export const ROOM_DOCUMENT_MAX_BYTES = 1024 ** 3;
@@ -199,6 +199,15 @@ export async function inviteToRoom(roomId: string): Promise<RoomInviteCode | Ref
     return res.ok && typeof body?.code === "string" ? { code: body.code, ...shortOf(body) } : refused(res.status, body);
   } catch {
     return { status: 0, error: "" };
+  }
+}
+
+/** Invite's one tap: Phone Access on, as its Settings switch does. False when this PC has to be set up there first. */
+export async function turnOnPhoneAccess(): Promise<boolean> {
+  try {
+    return (await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) })).ok;
+  } catch {
+    return false;
   }
 }
 
@@ -274,7 +283,7 @@ export type RoomProblem = { key: MessageKey; vars?: Record<string, string> };
 /** Size and count checks before any byte leaves this PC; the server checks again. */
 export function filesProblem(files: readonly Pick<File, "name" | "size" | "type">[]): RoomProblem | null {
   if (files.length > MAX_ROOM_FILES) return { key: "teamRoom.tooMany" };
-  const big = files.find((file) => file.size > (PICTURE_TYPES.has(file.type) ? ROOM_IMAGE_MAX_BYTES : ROOM_DOCUMENT_MAX_BYTES));
+  const big = files.find((file) => file.size > (isRoomPicture(file) ? ROOM_IMAGE_MAX_BYTES : ROOM_DOCUMENT_MAX_BYTES));
   return big ? { key: "teamRoom.tooBig", vars: { name: big.name } } : null;
 }
 

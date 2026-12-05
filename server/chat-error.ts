@@ -21,6 +21,7 @@ export function runtimeErrorTool(event: Extract<RuntimeEvent, { type: "runtime.e
     setup: event.setup,
     usageLimit: event.usageLimit,
     signIn: event.signIn,
+    accountRefused: event.accountRefused,
     accountId: event.signIn && providerInstanceId && isAccount(providerInstanceId) ? providerInstanceId : undefined,
     folder: event.folder,
   };

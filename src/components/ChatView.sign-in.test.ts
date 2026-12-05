@@ -188,4 +188,14 @@ describe("ChatView Gemini key card", () => {
     expect(host.querySelectorAll("[data-get-key]")).toHaveLength(1);
     expect(host.querySelector("[data-gemini-key] [data-get-key]")).not.toBeNull();
   });
+
+  it("docks the key card when the key was asked again and the newer box was dismissed", async () => {
+    const asked = keyBot(true);
+    const newer = asked.messages.at(-1)!;
+    const older = { ...newer, id: "key-older", at: newer.at - 1, secret: { ...newer.secret!, dismissed: undefined, retired: true } };
+    const view = await render({ ...asked, messages: [...asked.messages.slice(0, -1), older, newer] }, [agy]);
+    await act(async () => view.dispatch({ type: "configStatus", config: { gemini: { configured: false, chatAuth: "key" } } as never }));
+    expect(view.host.querySelectorAll("[data-get-key]")).toHaveLength(1);
+    expect(view.host.querySelector("[data-gemini-key] [data-get-key]")).not.toBeNull();
+  });
 });

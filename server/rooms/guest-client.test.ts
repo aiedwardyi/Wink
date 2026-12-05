@@ -7,12 +7,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { botChain } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
+import * as transport from "../phone-relay/https.ts";
 import { loopbackLookup } from "../phone-relay/testing/fake-relay.ts";
 import { listenLocal } from "../phone-relay/testing/net.ts";
 import { TestCa } from "../phone-relay/testing/pki.ts";
 import { GuestClient, movedHosts, roomCodeHost, uploadDeadline, type GuestClientDeps } from "./guest-client.ts";
 import * as joinedFiles from "./joined-files.ts";
-import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntries, joinedKey, joinedRoom, removeJoined, saveJoined, seatTaken, setJoinedSentName, setJoinedState, type JoinedEntry } from "./joined.ts";
+import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntries, joinedKey, joinedRoom, removeJoined, saveJoined, saveMyRoomBot, seatTaken, setJoinedSentName, setJoinedState, type JoinedEntry } from "./joined.ts";
 import { joinedRoute } from "./joined-routes.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
@@ -348,6 +349,170 @@ describe("join", () => {
 });
 
 describe("sync", () => {
+  const statusTail = (c: GuestClient) => (c as unknown as { statusPosts: Map<string, Promise<unknown>> }).statusPosts.get("r1");
+
+  async function liveRoom(onStatus: (res: ServerResponse, bots: string[]) => void, onStream = quietDoor) {
+    let active = "";
+    route = (req, res, body) => {
+      if (req.url?.endsWith("/status")) return onStatus(res, JSON.parse(body).working);
+      if (req.url?.includes("/stream")) return onStream(req, res);
+      return quietDoor(req, res);
+    };
+    const c = guest({ botTurn: (_, id) => ({ working: id === active }), timing: { retryMs: 20 } });
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-a", "a");
+    saveMyRoomBot("r1", "tb-b", "b");
+    const set = (id: string) => { active = id; c.botsWorking("r1"); };
+    return { c, set };
+  }
+
+  it("reasserts idle when a delayed working POST settles between host reset and guest live", async () => {
+    let stream!: ServerResponse;
+    let reopen!: () => void;
+    let apply!: () => void;
+    let remote: string[] = [];
+    const { c, set } = await liveRoom((res, ids) => {
+      const accept = () => { remote = ids; reply(res, 200, {}); };
+      if (ids.length) apply = accept;
+      else accept();
+    }, (req, res) => {
+      remote = [];
+      if (stream) reopen = () => quietDoor(req, res);
+      else quietDoor(req, res);
+      stream = res;
+    });
+    set("tb-a");
+    await until(() => !!apply);
+    stream.destroy();
+    await until(() => !!reopen);
+    expect(c.room("r1")?.link).toBe("offline");
+    set("");
+    const old = statusTail(c);
+    apply();
+    await old;
+    reopen();
+    await until(() => c.room("r1")?.link === "live");
+    await statusTail(c);
+    expect(remote).toEqual([]);
+  });
+
+  it("clears a finished bot when its working POST lands after the host reset and the reply is lost", async () => {
+    let stream!: ServerResponse;
+    let reopen!: () => void;
+    let apply!: () => void;
+    let remote: string[] = [];
+    const received: string[][] = [];
+    const { c, set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      if (ids.length) apply = () => { remote = ids; res.destroy(); };
+      else { remote = ids; reply(res, 200, {}); }
+    }, (req, res) => {
+      remote = [];
+      if (stream) reopen = () => quietDoor(req, res);
+      else quietDoor(req, res);
+      stream = res;
+    });
+    set("tb-a");
+    await until(() => !!apply);
+    stream.destroy();
+    await until(() => !!reopen);
+    expect(c.room("r1")?.link).toBe("offline");
+    set("");
+    const old = statusTail(c);
+    apply();
+    await old;
+    expect(remote).toEqual(["tb-a"]);
+    reopen();
+    await until(() => c.room("r1")?.link === "live");
+    await statusTail(c);
+    expect({ received, remote }).toEqual({ received: [["tb-a"], []], remote: [] });
+  });
+
+  it("sends the idle list again after the host transiently rejects the final clear", async () => {
+    let remote: string[] = [];
+    let count = 0;
+    const { c, set } = await liveRoom((res, ids) => {
+      if (++count === 2) return reply(res, 503, {});
+      remote = ids;
+      reply(res, 200, {});
+    });
+    set("tb-a");
+    await statusTail(c);
+    set("");
+    await statusTail(c);
+    set("");
+    await statusTail(c);
+    expect(remote).toEqual([]);
+  });
+
+  it("discards a queued old working list after reconnecting with the same key", async () => {
+    const received: string[][] = [];
+    let held!: ServerResponse;
+    let stream!: ServerResponse;
+    let reopen!: () => void;
+    const { c, set } = await liveRoom((res, ids) => {
+      received.push(ids);
+      if (received.length === 1) held = res;
+      else reply(res, 200, {});
+    }, (req, res) => {
+      if (stream) reopen = () => quietDoor(req, res);
+      else quietDoor(req, res);
+      stream = res;
+    });
+    set("tb-a");
+    await until(() => !!held);
+    set("tb-b");
+    stream.destroy();
+    await until(() => !!reopen);
+    set("");
+    reopen();
+    await until(() => c.room("r1")?.link === "live");
+    reply(held, 200, {});
+    await statusTail(c);
+    expect(received).toEqual([["tb-a"], []]);
+  });
+
+  it("keeps a bot's finished status behind its delayed working status", async () => {
+    const received: string[][] = [];
+    route = (req, res, body) => {
+      if (!req.url?.endsWith("/status")) return quietDoor(req, res);
+      received.push(JSON.parse(body).working);
+      reply(res, 200, { ok: true });
+    };
+    let working = false;
+    const c = guest({ botTurn: () => ({ working }) });
+    await c.join(CODE);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-pete", "pete");
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const request = transport.httpsRequest;
+    let statusPosts = 0;
+    const send = vi.spyOn(transport, "httpsRequest").mockImplementation(async (req, deps) => {
+      if (req.url.endsWith("/status")) {
+        statusPosts += 1;
+        if (statusPosts === 1) await held;
+      }
+      return request(req, deps);
+    });
+    try {
+      working = true;
+      c.botsWorking("r1");
+      await until(() => statusPosts === 1);
+      working = false;
+      c.botsWorking("r1");
+      expect(statusPosts).toBe(1);
+      release();
+      await until(() => received.length === 2);
+      expect(received).toEqual([["tb-pete"], []]);
+    } finally {
+      release();
+      send.mockRestore();
+    }
+  });
+
   it.each([false, true])("identifies this PC when resuming an existing membership with cached state %s", async (cached) => {
     route = quietDoor;
     saveJoined("r1", HOST, STATE.me, KEY);
@@ -916,4 +1081,33 @@ describe("reactions", () => {
     expect(JSON.parse(seen.find((row) => row.url === "/room/v1/rooms/r1/react")!.body)).toEqual({ entryId: "e1", emoji: "😂" });
     expect(c.room("r1")?.entries[0]?.reactions).toHaveLength(2);
   });
+});
+
+it("clears a finished bot when the host applied working but its response was lost", async () => {
+  const received: string[][] = [];
+  let hostWorking: string[] = [];
+  let working = false;
+  route = (req, res, body) => {
+    if (!req.url?.endsWith("/status")) return quietDoor(req, res);
+    hostWorking = JSON.parse(body).working;
+    received.push(hostWorking);
+    if (received.length === 1) return res.destroy();
+    reply(res, 200, {});
+  };
+  const c = guest({ botTurn: () => ({ working }) });
+  const drain = () => (c as unknown as { statusPosts: Map<string, Promise<unknown>> }).statusPosts.get("r1");
+  await c.join(CODE);
+  await until(() => c.room("r1")?.link === "live");
+  saveMyRoomBot("r1", "tb-a", "a");
+  working = true;
+  c.botsWorking("r1");
+  await drain();
+  expect(hostWorking).toEqual(["tb-a"]);
+  expect(c.room("r1")?.link).toBe("live");
+  working = false;
+  c.botsWorking("r1");
+  await drain();
+  c.botsWorking("r1");
+  await drain();
+  expect({ received, hostWorking }).toEqual({ received: [["tb-a"], []], hostWorking: [] });
 });

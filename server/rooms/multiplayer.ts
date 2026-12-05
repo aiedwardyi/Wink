@@ -3,10 +3,22 @@
 import { lineWords } from "../replies.ts";
 import type { Message, Store } from "../store.ts";
 import { askById, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
-import { appendRoomEntry, committedRoomText, roomEntry, roomPeople } from "./db.ts";
+import { appendRoomEntry, committedRoomText, roomBotReplies, roomEntry, roomPeople } from "./db.ts";
 import { broadcastDoorEntry } from "./door-streams.ts";
 import { alertHostMention } from "./send.ts";
 import { teamBots } from "./team-bots.ts";
+import { roomTurnRoot } from "./turn-root.ts";
+
+export function hostedTurnRoot(roomId: string, entryId: string): string | undefined {
+  const entry = roomEntry(roomId, entryId);
+  return entry ? roomTurnRoot(entry, (id) => roomEntry(roomId, id)) : undefined;
+}
+
+export function hostedBotAnswered(roomId: string, rootId: string, botId: string): boolean {
+  return roomBotReplies(roomId, botId, roomEntry(roomId, rootId)?.seq ?? 0).some((reply) =>
+    (!reply.askId || reply.files?.length || askById(reply.askId)?.state === "done") &&
+    roomTurnRoot(reply, (id) => roomEntry(roomId, id)) === rootId);
+}
 
 /** The turn's last line to the bot: the teammates and words it answers, in order, so a delayed turn never answers the host's task instead. */
 export function askNote(askId: string | undefined, botName: string, riders: readonly RoomAsk[] = []): string {
@@ -53,20 +65,26 @@ const shown = (message: Message, botId: string) =>
   message.role === "bot" && message.kind === "text" && message.from?.botId === botId && !message.summarized && !message.queued && !message.quick && !message.comm && !message.roomEntryId && Boolean(message.text?.trim());
 
 /** A settled turn's shown words as one bot entry. Its thread row is linked by `roomEntryId`, never copied. */
-export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string): void {
-  if (threadId !== group.threadId) return;
+export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string): boolean {
+  if (threadId !== group.threadId) return false;
   const turn = store.messagesFor(threadId).slice(since);
   const rows = turn.filter((message) => shown(message, bot.id));
   const text = committedRoomText("bot", rows.map((row) => row.text).join("\n\n"));
   const pictured = turn.some((message) => message.kind === "screen" && message.from?.botId === bot.id && message.roomEntryId);
-  const ask = askId ? settleAsk(askId, Boolean(text) || pictured) : null;
-  if (!text || (askId && !ask)) return;
+  const ask = askId ? askById(askId) : null;
+  if (askId && ask?.state !== "running") return false;
+  if (!text) {
+    if (ask) settleAsk(ask.id, pictured);
+    return pictured;
+  }
   const entry = appendRoomEntry(group.hosted.roomId, {
     author: { kind: "bot", id: bot.id, name: bot.name },
     text,
-    ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: "work" as const, clean: ask.clean } : {}),
+    ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: "work" as const, clean: ask.clean } : { turnRootId }),
   });
+  if (ask) settleAsk(ask.id, true);
   broadcastDoorEntry(group.hosted.roomId, entry);
   store.patchMessage(threadId, rows.at(-1)!.id, { roomEntryId: entry.id });
   alertHostMention(group, entry);
+  return true;
 }

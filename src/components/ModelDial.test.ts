@@ -151,6 +151,7 @@ beforeEach(() => {
   Element.prototype.animate = animate;
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  localStorage.setItem("omb-model-picker-view", "dial");
 });
 
 afterEach(async () => {

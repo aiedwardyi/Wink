@@ -83,7 +83,8 @@ export async function refreshUsage(instances: InstanceInfo[], board: UsageBoard,
   const results = await Promise.allSettled(instances.filter((each) => each.canRefreshUsage !== false && refreshReady(each)
     && (!only || only.has(each.instanceId))
     && MANUAL_DRIVERS.includes(each.driverKind)
-    && (each.driverKind !== "antigravityAgent" || board.engines.some((engine) => engine.accounts.some((account) => account.id === each.instanceId))))
+    // Usage shows an unread Gemini account's state too; only one agy has read quota for refreshes.
+    && (each.driverKind !== "antigravityAgent" || board.engines.some((engine) => engine.accounts.some((account) => account.id === each.instanceId && account.windows.length > 0))))
     .map(async (each) => {
       const { instanceId } = each;
       const result = await joinManualRefresh(instanceId, async () => {
@@ -96,8 +97,10 @@ export async function refreshUsage(instances: InstanceInfo[], board: UsageBoard,
       });
       if (each.driverKind === "museAgent" && result.status === "auth_error") museAuthFailed = true;
       if (result.error) throw new Error("refresh");
+      return result.status !== "no_observation" && result.status !== "retained";
     }));
-  return { failed: results.some((each) => each.status === "rejected"), museAuthFailed };
+  // One account that fails keeps its last reading; the page fails only when an account failed and none refreshed.
+  return { failed: museAuthFailed || (results.some((each) => each.status === "rejected") && !results.some((each) => each.status === "fulfilled" && each.value)), museAuthFailed };
 }
 
 /** Alt+R runs `refresh` while its view is mounted; null (busy or shut) ignores it. */

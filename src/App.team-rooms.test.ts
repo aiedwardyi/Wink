@@ -518,7 +518,7 @@ describe("Team rooms for the host", () => {
     expect(button("Remove Mina")).toBeTruthy();
   });
 
-  it("says why there's no code in one line, only once Invite is tapped", async () => {
+  it("offers to turn on Phone Access in one line, only once Invite is tapped", async () => {
     await boot({
       groups: [teamRoom()],
       route: (call) => (call.path === "/api/rooms/r1/invites" ? reply({ error: "phone access is off" }, 409) : undefined),
@@ -528,7 +528,8 @@ describe("Team rooms for the host", () => {
     await vi.waitFor(() => expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(1));
     expect($('[data-room-details] [role="alert"]')).toBeNull();
     await click(await found(() => button("Invite")));
-    await vi.waitFor(() => expect($('[data-room-details] [role="alert"]')?.textContent).toBe("Turn on Phone Access in Settings first."));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Teammates reach this group through this PC's Phone Access. This turns it on and makes the invite code."));
+    expect($('[data-room-details] [role="alert"]')).toBeNull();
     expect($("[data-team-room-code]")).toBeNull();
   });
 

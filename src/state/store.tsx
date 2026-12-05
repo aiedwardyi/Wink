@@ -912,6 +912,7 @@ export function reducer(state: AppState, action: Action): AppState {
           waited: action.waited,
           replyToId: action.replyToId,
           answersCard: action.cardId,
+          mentionIds: action.mentionIds,
           posting: true,
         }),
       };
