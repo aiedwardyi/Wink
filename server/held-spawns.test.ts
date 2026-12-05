@@ -155,13 +155,12 @@ describe("held spawns", () => {
       expect(wake).not.toHaveBeenCalled();
     });
 
-    it("is settled by any later pass", async () => {
+    it("is not settled by a plain command that passes", async () => {
       await turn(async () => {
         await route('claude "build the login page"');
-        gate.read("s1");
-        await route("claude --model x 'Read LOGIN.md and do it.'");
+        expect(await route("npm run dev")).toBeUndefined();
       }, true);
-      expect(notes()).toHaveLength(0);
+      expect(notes()).toHaveLength(1);
     });
 
     it("is settled by a playbook read alone", async () => {

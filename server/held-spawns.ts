@@ -8,7 +8,7 @@ import type { Message } from "./store.ts";
 interface Hold { botId: string; turnThread: string; card: string; text: string }
 type Sent = { threadId: string; id: string };
 
-// The playbook hold asks for a different command, so any pass or a playbook read settles it.
+// The playbook hold asks for a different command, so only a playbook read settles it.
 const PLAYBOOK = "\0playbook";
 const SENT_PER_BOT = 50;
 const holdKey = (card: string, text: string) => text === PLAYBOOK_HOLD ? PLAYBOOK : card.replace(/\\/g, "/");
@@ -58,7 +58,6 @@ export function createHeldSpawns(deps: {
     },
     launched(botId: string, card: string): void {
       clear(botId, holdKey(card, ""));
-      clear(botId, PLAYBOOK);
     },
     playbookRead(botId: string): void {
       clear(botId, PLAYBOOK);
