@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { removeTempDir } from "../server/testing/cleanup.ts";
 import { SWEEP_BUDGET, createPaneCleanup, createPaneCleanupWorker, readCleanupPins } from "./pane-cleanup.mjs";
@@ -2426,6 +2427,47 @@ test("a worktree first seen without a row waits a day like a closed pane", async
   await f.cleanup.sweep();
   await f.cleanup.sweep();
   assert.equal(fs.existsSync(orphan), true);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("an idle worktree holding ignored files a build can't make again is kept", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  fs.appendFileSync(path.join(main, ".git", "info", "exclude"), "*.local\n");
+  const independent = path.join(f.worktreeRoot, "independent");
+  const control = path.join(f.worktreeRoot, "control");
+  git(main, "worktree", "add", "--quiet", "-b", "test-independent", independent);
+  git(main, "worktree", "add", "--quiet", "-b", "test-control", control);
+  const targets = [target, independent, control];
+  for (const dir of targets) {
+    const db = new DatabaseSync(path.join(dir, "customers.local"));
+    db.exec("CREATE TABLE invoices(n INTEGER); INSERT INTO invoices VALUES(7)");
+    db.close();
+  }
+  fs.writeFileSync(path.join(control, "visible-edit.txt"), "");
+  assert.deepEqual(targets.map((dir) => git(dir, "status", "--porcelain")), ["", "", "?? visible-edit.txt"]);
+  await eligible(f);
+  await f.cleanup.sweep();
+  f.advance(2 * DAY_MS);
+  await f.cleanup.sweep();
+  assert.deepEqual(targets.map((dir) => fs.existsSync(path.join(dir, "customers.local"))), [true, true, true]);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [path.basename(line.path), line.reason]).sort(), [["control", "dirty"], ["independent", "ignored"], ["worker", "ignored"]]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("an idle worktree whose ignored files are only build output is still swept", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  fs.appendFileSync(path.join(main, ".git", "info", "exclude"), "dist\n");
+  for (const file of ["node_modules/pkg/index.js", "dist/app.js"]) {
+    fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
+    fs.writeFileSync(path.join(target, file), "built");
+  }
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(target), false, f.warnings.map(String).join("\n"));
+  assert.deepEqual(fs.readdirSync(f.worktreeRoot).filter((name) => name.startsWith(".pane-cleanup-")), []);
+  assert.deepEqual(events(f).filter((line) => line.kind === "worktree").map((line) => path.basename(line.path)), ["worker"]);
   assert.deepEqual(f.warnings, []);
 });
 

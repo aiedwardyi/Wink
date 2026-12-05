@@ -13,7 +13,9 @@ const NICK_RE = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
 const KEEP_RE = /^(?:rel-|nm-)|^(?:relay-deploy|release-gate)$/i;
 const BACKUP_RE = /^\.pane-cleanup-/i;
 const MARK = ".wink-scratch";
-const RECHECK = new Set(["dirty", "unpushed"]);
+const RECHECK = new Set(["dirty", "unpushed", "ignored"]);
+// Ignored output a build makes again; any other ignored file may be the only copy of user data.
+const REBUILT_RE = /^(?:node_modules|dist(?:-[\w-]+)?|build|coverage|\.next|\.nuxt|\.vite|\.turbo|\.cache|\.parcel-cache|test-results|playwright-report|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|next-env\.d\.ts|.*\.tsbuildinfo)$/;
 const SETTLE_MS = 50;
 // Past this many waiting changes of its own a busy folder is walked again instead of remembered change by change.
 const FLOOD = 1_000;
@@ -793,6 +795,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return false;
     };
     if (await written()) return walk.left < 0 ? keep("walk cap") : hold("written");
+    const ignored = async () => (await git(target, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"])).split("\0").find((file) => file && !file.split("/").some((part) => REBUILT_RE.test(part)));
+    const stray = await ignored();
+    if (stray) return keep("ignored", { file: stray });
     if (await busy(false)) return hold("busy");
     if (await isPinned(false)) return keep("pinned");
     const linked = await linkedInto(target, context);
@@ -814,6 +819,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (late) return late;
       if (!await directory(target) || !await directory(worktreeRoot)) return "";
       if (await dirty()) return { reason: "dirty" };
+      const leftover = await ignored();
+      if (leftover) return { reason: "ignored", file: leftover };
       if (await unpushed()) return { reason: "unpushed" };
       if (await isPinned()) return { reason: "pinned" };
       return await busy() || await recent() ? "" : null;
