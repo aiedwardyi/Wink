@@ -36,6 +36,13 @@ describe("shortcut labels", () => {
     }
   });
 
+  it("gives no two Alt shortcuts the same letter", () => {
+    // pickerStyle answers only inside the open model picker, where it takes Alt+T from themes.
+    const keys = Object.entries(SHORTCUTS).filter(([id, [first]]) => first === "Alt" && id !== "pickerStyle").map(([, parts]) => parts.join("+"));
+    expect(keys).toEqual([...new Set(keys)]);
+    expect(SHORTCUTS.pickerStyle).toEqual(SHORTCUTS.themes);
+  });
+
   it("keeps no second copy of a shortcut key in the handlers, the list or the tooltips", () => {
     for (const path of ["App.tsx", "components/ModelPicker.tsx", "components/QuickModelPicker.tsx", "components/CommandPalette.tsx", "lib/usage-auto-refresh.ts"]) {
       const code = read(path);

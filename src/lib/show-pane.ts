@@ -81,7 +81,7 @@ const openedTab = z.union([z.enum(["workers", "media", "check", "map", "timeline
 export type PaneEntry = z.infer<typeof openedTab> | "terminal";
 export type PaneTool = Exclude<PaneEntry, ShowItem>;
 export const PANE_TOOLS: readonly PaneTool[] = ["workers", "media", "check", "map", "timeline", "terminal"];
-// Alt plus the letter opens the tool. Alt+M, R, T, I and U are taken app-wide; Terminal keeps Ctrl+`.
+// Alt plus the letter opens or shuts the tool. Alt+M, R, T, I and U are taken app-wide and V by Muse's voice input; Terminal keeps Ctrl+`.
 export const PANE_KEY: Record<Exclude<PaneTool, "terminal">, string> = { workers: SHORTCUTS.workers[1], media: SHORTCUTS.media[1], check: SHORTCUTS.check[1], map: SHORTCUTS.map[1], timeline: SHORTCUTS.timeline[1] };
 export const PANE_TABS_KEY = "omb-pane-tabs";
 export const tabKey = (tab: PaneEntry) => typeof tab === "string" ? tab : `file:${tab.src ?? tab.path}`;
@@ -141,7 +141,8 @@ export function moveTab(threadId: string, key: string, before: string | null) {
   emit();
 }
 
-const onTab = (threadId: string): string | null =>
+/** The key of the tab this chat's pane is on; null on the tool list or with no pane. */
+export const onTab = (threadId: string): string | null =>
   terminal === threadId ? "terminal" : working === threadId ? "workers" : mapping === threadId ? "map" : timeline === threadId ? "timeline" : media === threadId ? "media" : checking === threadId ? "check" : tools === threadId ? null : showing?.threadId === threadId ? tabKey(showing) : null;
 
 /** Closes one tab; the open one hands over to `next`, else to the tool list, in one update so the pane never shuts between them. */
