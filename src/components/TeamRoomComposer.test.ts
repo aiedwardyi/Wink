@@ -7,6 +7,7 @@ import { applyLocale } from "@/lib/i18n";
 import { uploadAttachment } from "@/lib/composer-attachments";
 import { clearReplyDraft, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
+import * as usageStats from "@/lib/usage-stats";
 import type { JoinedView, TeamRoom } from "@/lib/team-rooms";
 import type { Message } from "@/state/store-types";
 
@@ -93,7 +94,7 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   const hint = () => host.querySelector("[data-room-read-only]")?.textContent ?? null;
   expect(hint()).toBeNull();
   await type("@Wink fix the login page");
-  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Hana has to turn on "Can make bots work" for more.' : "Wink은(는) 읽고 답하기만 해요. 더 맡기려면 Hana 님이 '봇에게 일 시키기'를 켜야 해요.");
+  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Hana has to turn on "Can make bots work" for more.' : "Wink 봇은 읽고 답하기만 해요. 더 맡기려면 Hana 님이 '봇에게 일 시키기'를 켜야 해요.");
   await type("what's left?");
   expect(hint()).toContain("Pip");
   await type("@Sora lunch?");
@@ -104,6 +105,18 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   await render("joined");
   await type("@Wink fix the login page");
   expect(hint()).toBeNull();
+});
+
+it("counts a sent @mention of a room bot as mention.use", async () => {
+  const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+  joined.view!.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina", works: true }], bots: [{ id: "b1", name: "Wink", color: "blue" }] };
+  await render("joined");
+  await type("hi all");
+  await send();
+  expect(track).not.toHaveBeenCalledWith("mention.use");
+  await type("@Wink fix the login page");
+  await send();
+  expect(track.mock.calls.filter(([name]) => name === "mention.use")).toHaveLength(1);
 });
 
 it("tells a teammate what they can do here until they say something", async () => {
