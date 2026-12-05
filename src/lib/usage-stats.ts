@@ -16,7 +16,8 @@ const FLUSH_MS = 60_000;
 const HOUR = 3_600_000;
 export const FIRST_REPLY_KEY = "omb-stats-first";
 const CAPTURE_PERIOD_KEY = "omb-stats-capture-period";
-const WITH_CLIENT = new Set<unknown>(["open", "send", "screen", "setting", "feature", "error", "stall"]);
+const WITH_CLIENT = new Set<unknown>(["open", "send", "screen", "active", "setting", "feature", "error", "stall"]);
+const INPUTS = ["pointerdown", "keydown", "wheel"] as const;
 
 // undefined while the switch is unknown or the first-run box is still open: events wait and none are sent.
 let on: boolean | undefined;
@@ -29,6 +30,8 @@ let switches = 0;
 let buffer: Tracked[] = [];
 const screens = new Map<Screen, number>();
 let screenHour = 0;
+let activeMinute = 0;
+let activeMinutes = 0;
 let readUi: (() => Row) | undefined;
 let isPhone = () => false;
 let uiChanged = true;
@@ -53,6 +56,15 @@ export function track(event: Tracked): void {
 
 export function trackScreen(name: Screen): void {
   if (on !== false) screens.set(name, (screens.get(name) ?? 0) + 1);
+}
+
+/** Input on a visible page: each wall-clock minute with any counts once. */
+function trackInput(): void {
+  if (on === false || globalThis.document?.visibilityState !== "visible") return;
+  const minute = Math.floor(Date.now() / 60_000);
+  if (minute === activeMinute) return;
+  activeMinute = minute;
+  activeMinutes++;
 }
 
 /** `stored` is the setting's localStorage key: nothing saved there yet means the change is away from the default. */
@@ -207,6 +219,8 @@ function savedPeriod(): number | null {
 function drop(): void {
   buffer = [];
   screens.clear();
+  activeMinute = 0;
+  activeMinutes = 0;
   sending = undefined;
 }
 
@@ -249,8 +263,12 @@ function flush(last = false): void {
   if (sending && (last || since(sending.start) > 2 * FLUSH_MS)) settleSend();
   const hour = Math.floor(Date.now() / HOUR);
   if (last || hour !== screenHour) {
-    for (const [name, n] of screens) track({ e: "screen", name, n });
+    // Counted in screenHour: once it has turned, the PC would date them to the hour they arrive in.
+    const h = hour === screenHour ? undefined : screenHour;
+    for (const [name, n] of screens) track({ e: "screen", name, n, h });
     screens.clear();
+    if (activeMinutes) track({ e: "active", min: Math.min(60, activeMinutes), h });
+    activeMinutes = 0;
   }
   screenHour = hour;
   if (!buffer.length) return;
@@ -284,6 +302,7 @@ export function startUsageStats(ui: () => Row, phone: () => boolean, target: Win
     void learn();
     target.setInterval(flush, FLUSH_MS);
     target.addEventListener("pagehide", () => flush(true));
+    for (const input of INPUTS) target.addEventListener(input, trackInput, { capture: true, passive: true });
     target.document.addEventListener("visibilitychange", () => {
       if (target.document.visibilityState === "hidden") {
         streamDown = 0;

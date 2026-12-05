@@ -433,6 +433,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           if (nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing) return;
           e.preventDefault();
           e.stopPropagation();
+          trackFeature("pane.key", { kind: "workers" });
           window.dispatchEvent(new Event("orbit:toggle-worker-menu"));
           return;
         }
@@ -462,6 +463,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || inTerminal) return;
           e.preventDefault();
           e.stopPropagation();
+          trackFeature("pane.key", { kind: tool });
           togglePaneTool(tool, watchChat.threadId, paneCard);
           return;
         }

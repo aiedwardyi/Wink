@@ -14,6 +14,7 @@ import codeKoLightClip from "@/assets/install-tiles/code-ko-light.mp4";
 import { useI18n, type LocaleId, type MessageKey } from "@/lib/i18n";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
+import { trackFeature } from "@/lib/usage-stats";
 import { Still, useSeen } from "./WhatsNewCard";
 import "./WhatsNewCard.css";
 
@@ -33,6 +34,7 @@ export default function InstallTiles() {
   const still = reducedMotion();
   const [shown, setShown] = useState(0);
   const videos = useRef<(HTMLVideoElement | null)[]>([]);
+  useEffect(() => { trackFeature("installtile.open"); }, []);
   useEffect(() => {
     videos.current.forEach((video, index) => {
       if (!video) return;
