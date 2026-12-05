@@ -130,8 +130,8 @@ export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
     return { id: entry.id, at: entry.at, author: entry.author, ...(tie ? { tie } : {}), ...(end ? { end } : {}) };
   });
 
-/** The host's thread as log lines. In a shared group a turn's answer is the row it posted to the room. */
-export function hostJobLines(messages: readonly Message[], hostName: string, hosted = false): JobLine[] {
+/** The host's thread as log lines. A turn's answer is the row it ended on, or posted to the room; its rows before are progress. */
+export function hostJobLines(messages: readonly Message[], hostName: string): JobLine[] {
   const out: JobLine[] = [];
   for (const message of messages) {
     if (message.role === "user" && message.kind === "text" && !message.placeholder) {
@@ -142,25 +142,22 @@ export function hostJobLines(messages: readonly Message[], hostName: string, hos
     const own = !message.author;
     const author = message.author ?? (message.from ? { kind: "bot" as const, id: message.from.botId, name: message.from.name } : { kind: "bot" as const, id: "", name: "" });
     if (author.kind !== "bot") continue;
-    const posted = Boolean(message.roomEntryId);
+    const ended = Boolean(message.roomEntryId || message.turnEnd);
     const tied = message.turnLineId ?? message.replyToId;
     const tie = tied ? { tie: tied } : {};
     if (message.kind === "activity" && message.tool?.name.startsWith("error:")) {
       out.push({ id: message.id, at: message.at, author, ...tie, end: "failed" });
       continue;
     }
-    const before = out.at(-1);
     if (message.kind === "screen") {
-      // a turn's closing picture shows the answer above it
-      const closing = hosted ? own && !posted : before?.author.kind === "bot" && before.author.id === author.id;
-      out.push({ id: message.id, at: message.at, author, ...tie, ...(closing ? { progress: true as const } : {}) });
+      out.push({ id: message.id, at: message.at, author, ...tie, ...(own && !ended ? { progress: true as const } : {}) });
       continue;
     }
     if (message.kind !== "text" || !message.text?.trim() || message.quick || message.comm || message.summarized) continue;
-    const end = message.askEnd ?? (message.stopped ? "cancelled" : posted ? legacyAskEnd(message.text, author.name) : undefined);
+    const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text, author.name) : undefined);
     out.push({
       id: message.id, at: message.at, author, ...tie,
-      ...(hosted && own && author.id && !posted && !end ? { progress: true as const } : {}),
+      ...(own && author.id && !ended && !end ? { progress: true as const } : {}),
       ...(end ? { end } : {}),
     });
   }

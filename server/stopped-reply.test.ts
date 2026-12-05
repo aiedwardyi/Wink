@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
-import { stoppedReplies, stoppedRepliesSinceLastUserTurn, type GroupTurn, type StoppedRow } from "./stopped-reply.ts";
+import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndRow, type GroupTurn, type StoppedRow } from "./stopped-reply.ts";
 
 const event = (turnId: string, patch: Record<string, unknown>) => ({
   provider: "claudeAgent", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: "t1", turnId, ...patch,
@@ -76,6 +76,32 @@ describe("a group turn's stopped row", () => {
   it("takes a turn, never a bare speaker", () => {
     // @ts-expect-error a speaker with no turn line can't name a stopped row's bot
     stoppedReplies(() => {}, () => pixel);
+  });
+});
+
+describe("turnEndRow", () => {
+  const pixel = { botId: "pixel", name: "Pixel", color: "blue" };
+  const turn: GroupTurn = { from: pixel, turnLineId: "m1", ask: false };
+  const row = (id: string, patch: Partial<Message>): Message => ({ id, role: "bot", kind: "text", at: 1, from: pixel, turnLineId: "m1", ...patch });
+
+  it("is the turn's last words, not its first line before a tool call", () => {
+    const rows = [row("r1", { text: "Let me look at the files first." }), row("a1", { kind: "activity", tool: { name: "Read", ok: true } }), row("r2", { text: "Here is the plan: three steps." })];
+    expect(turnEndRow(rows, turn)?.id).toBe("r2");
+    expect(turnEndRow([...rows, row("s1", { text: "Half", stopped: true, askEnd: "cancelled" })], turn)?.id).toBe("s1");
+  });
+
+  it("skips other bots, other lines, hidden notes and blank rows, and falls back to a picture", () => {
+    const rows = [
+      row("p1", { kind: "screen" }),
+      row("q1", { text: "quick", quick: { state: "answer" } }),
+      row("n1", { text: "note", summarized: true }),
+      row("b1", { text: "  " }),
+      row("o1", { text: "other", from: { botId: "mochi", name: "Mochi", color: "red" } }),
+      row("l1", { text: "older", turnLineId: "m0" }),
+    ];
+    expect(turnEndRow(rows, turn)?.id).toBe("p1");
+    expect(turnEndRow(rows.slice(1), turn)).toBeUndefined();
+    expect(turnEndRow(rows, { ...turn, turnLineId: undefined })).toBeUndefined();
   });
 });
 

@@ -48,7 +48,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const readJobs = useCallback((): GroupJobsInput => {
     const room = group.room && "people" in group.room ? group.room : undefined;
     return {
-      lines: hostJobLines(group.messages, host ?? "", true),
+      lines: hostJobLines(group.messages, host ?? ""),
       bots: teamBots,
       people: room?.people ?? [],
       host: host ?? "",

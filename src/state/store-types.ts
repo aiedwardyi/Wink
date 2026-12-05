@@ -147,6 +147,8 @@ export interface Message {
   turnLineId?: string;
   /** Team rooms: an ask's line that ended it without an answer. */
   askEnd?: "failed" | "cancelled";
+  /** rooms: the row its turn ended on, saved as the turn completed. */
+  turnEnd?: true;
   /** Team rooms: the room log entry this line mirrors, its author and files. */
   author?: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   roomEntryId?: string;

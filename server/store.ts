@@ -242,6 +242,8 @@ export interface Message {
   turnLineId?: string;
   /** Team room rows: an ask's line that ended it without an answer. */
   askEnd?: import("../shared/ask-end.ts").AskEnd;
+  /** group threads: the row its turn ended on, saved as the turn completed; a row before it is never the answer. */
+  turnEnd?: true;
   /** group threads: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
   /** A tapped choice's line: the ask_user card it answers. */

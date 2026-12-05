@@ -39,6 +39,13 @@ export function stoppedReplies(save: (threadId: string, row: StoppedRow) => void
   };
 }
 
+/** The row a finished group turn ends on: its last words, else its last picture. */
+export function turnEndRow(rows: readonly Message[], turn: GroupTurn): Message | undefined {
+  if (!turn.turnLineId) return undefined;
+  const own = rows.filter((row) => row.role === "bot" && row.from?.botId === turn.from.botId && row.turnLineId === turn.turnLineId);
+  return own.findLast((row) => row.kind === "text" && row.text?.trim() && !row.quick && !row.comm && !row.summarized) ?? own.findLast((row) => row.kind === "screen");
+}
+
 /** A resumed session never got the words it was stopped in; carry the stopped rows since the last user turn. */
 export function stoppedRepliesSinceLastUserTurn(messages: readonly Message[], excludeIds: ReadonlySet<string>, boundId?: string): string[] {
   const lines: string[] = [];

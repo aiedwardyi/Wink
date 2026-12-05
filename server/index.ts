@@ -399,7 +399,7 @@ import { refuseVpsJoin, requestCredentials, roomDoorPath } from "./phone-auth.ts
 import { GoogleAccount, applyGoogleAccountMessage, googlePhotoOffered, googleProfileFill, googleProfilePhoto, takeGoogleEnv } from "./google-account.ts";
 import { quorumRoute } from "./quorum-route.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks } from "./quick-ask.ts";
-import { stoppedReplies, stoppedRepliesSinceLastUserTurn, type GroupTurn } from "./stopped-reply.ts";
+import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndRow, type GroupTurn } from "./stopped-reply.ts";
 import { hasOwnerChat, myChatsRoute, ownerChats, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
@@ -4658,6 +4658,9 @@ bus.subscribe((event: RuntimeEvent) => {
       for (const id of turnSummary.settle(event.threadId, event.turnId, paneNoteTurnThreads.has(event.threadId))) store.patchRow(event.threadId, id, { summarized: undefined });
       let turnRows: readonly Message[] = [];
       const addedMessage = unreadTurns.settle(event.threadId, event.turnId, (start) => (turnRows = store.rowsSince(event.threadId, start)));
+      const groupTurn = roomTurnLines.get(event.threadId);
+      const endRow = groupTurn && turnEndRow(turnRows, groupTurn);
+      if (endRow) store.patchRow(event.threadId, endRow.id, { turnEnd: true });
       const lastReported = turnUsage.get(event.threadId);
       turnUsage.delete(event.threadId);
       roomTurnInstruction.delete(event.threadId);

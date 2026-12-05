@@ -1188,7 +1188,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const readJobs = useCallback((): GroupJobsInput => {
     const open = needsYou(group.messages);
     return {
-      lines: hostJobLines(group.messages, hostName, Boolean(group.hosted)),
+      lines: hostJobLines(group.messages, hostName),
       bots: [...members, ...(room?.teamBots ?? [])],
       people: room?.people ?? [],
       host: hostName,
