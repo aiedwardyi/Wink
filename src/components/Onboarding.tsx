@@ -129,14 +129,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
 
   return (
     // The connect step hangs from the top so the tiles that appear below its rows never move them.
-    <div className={`fixed inset-0 z-50 flex justify-center bg-app/95 p-6 backdrop-blur-xl ${step === 1 ? "items-start pt-[8vh]" : "items-center"}`}>
+    <div className={`fixed inset-0 z-50 flex justify-center bg-app p-6 ${step === 1 ? "items-start pt-[8vh]" : "items-center"}`}>
       <div
         ref={dialogRef}
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
         aria-labelledby="onboarding-title"
-        className={`flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/60 ${
+        className={`flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/30 ${
           step === 1 ? "max-w-[460px]" : "max-w-[560px]"
         }`}
       >
