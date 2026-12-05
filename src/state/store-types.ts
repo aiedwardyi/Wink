@@ -141,6 +141,14 @@ export interface Message {
   mentionIds?: string[];
   /** rooms: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: MausColor };
+  /** rooms: the bot whose question card this typed line answers. */
+  askedBy?: string;
+  /** rooms: the line the bot's turn that posted this row answers. */
+  turnLineId?: string;
+  /** Team rooms: an ask's line that ended it without an answer. */
+  askEnd?: "failed" | "cancelled";
+  /** rooms: the row its turn ended on, saved as the turn completed. */
+  turnEnd?: true;
   /** Team rooms: the room log entry this line mirrors, its author and files. */
   author?: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   roomEntryId?: string;

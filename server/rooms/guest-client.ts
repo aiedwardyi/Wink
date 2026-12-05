@@ -95,6 +95,7 @@ const entrySchema = z.object({
   turnRootId: id.optional(),
   files: z.array(fileSchema).max(MAX_FILES).optional(),
   typed: z.string().max(20_000).optional(),
+  askEnd: z.enum(["failed", "cancelled"]).optional().catch(undefined),
 });
 const marksSchema = z.array(z.object({ emoji: z.string().max(16), by: z.string().max(80) })).max(2_000);
 const stateSchema = z.object({
@@ -121,7 +122,7 @@ const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reset") }),
   z.object({ kind: z.literal("stop") }),
   z.object({ kind: z.literal("ended") }),
-  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number() })).max(200), online: z.array(id).max(1_000) }),
+  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number() })).max(200), online: z.array(id).max(1_000), waiting: z.array(id).max(200).optional() }),
 ]);
 
 /** `offline` covers a host that is off, unreachable or answering with errors. */
@@ -145,6 +146,8 @@ export interface JoinedView {
   working: Array<{ id: string; since: number }>;
   /** People with the room open now; empty from a host that does not say. */
   online: string[];
+  /** Host bots waiting on a person's answer or approval; only while live. */
+  waiting: string[];
   /** Bot lines in a live handoff, for the strip. */
   botChain: number;
   /** The host answered Leave with 404: the room was deleted. */
@@ -215,7 +218,7 @@ interface Sync {
   /** Set per live stream when a deleted file's copy stays, so the count holds and the next stream sends it again. */
   undropped: boolean;
   /** The host's last status frame on this stream. */
-  status?: { working: Array<{ id: string; since: number }>; online: string[] };
+  status?: { working: Array<{ id: string; since: number }>; online: string[]; waiting?: string[] };
   statusConfirmed?: { stream: ClientRequest; working: string };
   statusQueued?: string;
 }
@@ -703,7 +706,7 @@ export class GuestClient {
       : [];
     const status = link === "live" ? sync?.status : undefined;
     const working = status?.working.filter((bot) => !listed.has(bot.id)) ?? [];
-    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, working, online: status?.online ?? [], botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
+    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, working, online: status?.online ?? [], waiting: status?.waiting ?? [], botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
   }
 
   private alertLine(roomId: string, entry: JoinedEntry): void {
@@ -936,7 +939,7 @@ export class GuestClient {
     } else if (parsed.kind === "ended") {
       this.end(roomId, key);
     } else if (parsed.kind === "status") {
-      sync.status = { working: parsed.working, online: parsed.online };
+      sync.status = { working: parsed.working, online: parsed.online, ...(parsed.waiting ? { waiting: parsed.waiting } : {}) };
       this.changed(roomId);
     } else if (!sync.snapshotting) {
       // Live entries keep arriving on this stream while the snapshot loads; both are deduped by seq.

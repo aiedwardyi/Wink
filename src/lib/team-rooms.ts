@@ -91,6 +91,8 @@ export interface JoinedView {
   working?: Array<{ id: string; since: number }>;
   /** People with the room open now. */
   online?: string[];
+  /** Host bots waiting on a person's answer or approval. */
+  waiting?: string[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
 }
@@ -110,6 +112,10 @@ export interface JoinedEntry {
   text: string;
   files?: RoomFile[];
   replyToId?: string;
+  /** A host bot's answer: the line its turn started from. */
+  turnRootId?: string;
+  /** An ask's line that ended it without an answer. */
+  askEnd?: "failed" | "cancelled";
   reactions?: ReactionMark[];
 }
 

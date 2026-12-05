@@ -12,6 +12,7 @@ import { useJoinedRoom } from "@/lib/joined-rooms";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
+import { joinedJobLines, type GroupJobsInput } from "@/lib/group-jobs";
 import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPictureUrl, setJoinedNotice } from "@/lib/team-rooms";
 import { shouldClearSelectedUnread, useStore } from "@/state/store";
 
@@ -22,11 +23,14 @@ import { ChatScene, sceneOf } from "./ChatScene";
 import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
+import { ShowPaneButton } from "./ShowPaneButton";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import { TurnPresence } from "./TurnPresence";
+import type { ShownRun } from "./WorkerRows";
 
 const PAGE = 200;
+const NO_RUNS: ShownRun[] = [];
 
 export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hidden?: boolean }) {
   const preview = useChatPreview();
@@ -94,6 +98,22 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle }] : [];
   });
   const chain = status === null ? room?.botChain : undefined;
+  const jumpRef = useRef<((id: string) => void) | null>(null);
+  const readJobs = useCallback((): GroupJobsInput => ({
+    lines: joinedJobLines(entries ?? []),
+    bots: bots ?? [],
+    people: people ?? [],
+    host: host ?? "",
+    me: { id: meId ?? "", host: meHost },
+    here: new Set((myBots ?? []).map((bot) => bot.id)),
+    working: [...(room?.working ?? []), ...(myBots ?? []).filter((bot) => bot.working)],
+    // an older host sends no list, and an offline one says nothing about who is here
+    online: phase === "live" && room?.online?.length ? room.online : undefined,
+    live: phase === "live",
+    needs: new Set(room?.waiting),
+    heard: entries?.at(-1)?.at,
+  }), [entries, bots, people, host, meId, meHost, room?.working, myBots, room?.online, room?.waiting, phase]);
+  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) } }), [name, readJobs]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
@@ -118,11 +138,17 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       {scene && <ChatScene scene={scene} skin={skin} working={myTurns.some((bot) => bot.working) || Boolean(chain)} threadId={base} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex min-h-[3.25rem] items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
         <RoomTitle name={name} picture={<RoomPicture src={roomPictureUrl(base, room?.state?.picture)} retry={room?.link} />} disabled={!room?.state} />
-        {room && joined && <div data-no-swipe className="contents"><RoomAlertsBell chat={joinedSelection(roomId)} /></div>}
+        {room && joined && (
+          <div data-no-swipe className="flex shrink-0 items-center gap-1">
+            <RoomAlertsBell chat={joinedSelection(roomId)} />
+            <ShowPaneButton threadId={joinedSelection(roomId)} workers={workers} />
+          </div>
+        )}
       </div>
       <AppErrorBanner />
       <TeamRoomTranscript
         key={base}
+        jumpRef={jumpRef}
         lines={lines}
         hasMore={Boolean(room?.hasMore)}
         loadOlder={loadOlder}
