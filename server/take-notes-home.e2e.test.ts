@@ -18,13 +18,13 @@ const homes = new Map<string, string>();
 const firstPort = 30_000 + Math.floor(Math.random() * 200) * 100;
 let boots = 0;
 
-async function boot(name: string, again?: PC): Promise<PC> {
+async function boot(name: string, again?: PC, env: Record<string, string> = {}): Promise<PC> {
   const home = again?.home ?? createFixtureHome(`orbit-notes-home-${name}-`);
   homes.set(name, home);
   const dataDir = join(home, ".orbit");
   if (!again) {
     mkdirSync(dataDir, { recursive: true });
-    writeFileSync(join(dataDir, "config.json"), JSON.stringify({ instances: { ghost: { driver: "not-a-real-driver", displayName: "Ghost" } } }));
+    writeFileSync(join(dataDir, "config.json"), JSON.stringify({ instances: { claude: { driver: "claudeAgent", displayName: "Fixture Claude", config: { cli: join(ROOT, "server", "testing", "fake-claude-cli.ts") } } } }));
   }
   const port = again?.port ?? firstPort + 20 * boots++;
   const base = `http://127.0.0.1:${port}`;
@@ -34,7 +34,7 @@ async function boot(name: string, again?: PC): Promise<PC> {
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"].flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])),
       HOME: home, USERPROFILE: home, OMB_DATA_DIR: dataDir, OMB_PORT: String(port), OMB_USER_DATA: join(home, "user-data"),
       APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
-      ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1",
+      ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", ...env,
     },
   });
   let output = "";
@@ -102,11 +102,11 @@ afterEach(async () => {
 });
 
 describe("a group's notes chat stays on the PC that took it", { timeout: 300_000 }, () => {
-  it("chat sync never carries it, so the other PC's chats and group turns never see it", async () => {
-    const a = await boot("a");
+  it.each([["v2", {}], ["v1", { OMB_THREAD_SYNC_V2: "0" }]])("chat sync %s never carries it, so the other PC's chats and group turns never see it", async (_version, env) => {
+    const a = await boot("a", undefined, env);
     const { pixel, group, line } = await design(a);
     await sync(a);
-    const b = await boot("b");
+    const b = await boot("b", undefined, env);
     await expect.poll(async () => {
       for (const pc of pcs) await sync(pc);
       return (await b.api("GET", "/api/bots?messages=0")).bots.map((bot: any) => bot.name).sort();
@@ -129,7 +129,7 @@ describe("a group's notes chat stays on the PC that took it", { timeout: 300_000
       for (const pc of pcs) await sync(pc);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
     }
-    expect(walk(join(folder, "threads-v2")).filter((path) => path.includes(saved.threadId))).toEqual([]);
+    expect(walk(folder).filter((path) => path.includes(saved.threadId))).toEqual([]);
     expect(await onB()).not.toContain(saved.threadId);
     const notes = await a.api("POST", `/api/bots/${pixel.id}/tasks/${saved.threadId}`);
     expect(notes.bot.messages.map((row: any) => row.text)).toEqual(["User in Design: SECRET-LINE the launch moves to Friday"]);
