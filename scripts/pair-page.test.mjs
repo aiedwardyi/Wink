@@ -57,15 +57,54 @@ describe("pair page", () => {
     const page = open("/pair");
     expect(page.help.hidden).toBe(false);
     expect(page.help.textContent).toContain("6 digit code");
-    expect(page.help.textContent).toContain(`Settings, ${en["settings.section.devices"]}, ${en["settings.devices.codeInstead"]}.`);
+    expect(page.help.textContent).toContain(`${en["settings.title"]} > ${en["settings.section.devices"]} > ${en["settings.devices.otherWays"]} > ${en["settings.devices.getCode"]}.`);
     expect(page.form.hidden).toBe(false);
+  });
+
+  it("walks a Korean phone to the code the same way Settings names it", () => {
+    localStorage.setItem("omb-locale", "ko");
+    const page = open("/pair");
+    expect(page.help.textContent).toContain(`${ko["settings.title"]} > ${ko["settings.section.devices"]} > ${ko["settings.devices.otherWays"]} > ${ko["settings.devices.getCode"]}`);
+  });
+
+  // The browser applies maxlength to a paste before the page's input handler sees it.
+  const paste = (field, text) => {
+    field.value = field.hasAttribute("maxlength") ? text.slice(0, field.maxLength) : text;
+    field.dispatchEvent(new Event("input"));
+  };
+  const type = (field, text) => {
+    for (const key of text) {
+      if (field.hasAttribute("maxlength") && field.value.length >= field.maxLength) continue;
+      field.value += key;
+      field.dispatchEvent(new Event("input"));
+    }
+  };
+
+  it.each(["123 456", "123-456", "123 - 456", " 123456 ", "1 2 3 4 5 6"])("fills all 6 digits from a pasted %j and pairs with them", async (text) => {
+    const posted = [];
+    const page = open("/pair", async (url, init = {}) => {
+      if (url === "/api/phone/pair") return (posted.push(JSON.parse(init.body)), new Response("{}", { status: 200 }));
+      return new Promise(() => {});
+    });
+    vi.spyOn(location, "replace").mockImplementation(() => {});
+    paste(page.code, text);
+    expect(page.code.value).toBe("123456");
+    page.form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0].credential).toBe("123456");
+  });
+
+  it("still stops typing at 6 digits", () => {
+    const page = open("/pair");
+    type(page.code, "1234567");
+    expect(page.code.value).toBe("123456");
   });
 
   it.each([
     // Named as Settings names them, so the page cannot point at a place Settings no longer has.
-    ["en", en, `Get a new code on your PC: Settings, ${en["settings.section.devices"]}, ${en["settings.devices.codeInstead"]}.`],
-    ["ko", ko, `PC의 설정 > ${ko["settings.section.devices"]} > ${ko["settings.devices.codeInstead"]}에서 새 코드를 받으세요.`],
-  ])("sends a refused phone to Code instead of Google for a new code (%s)", async (locale, catalog, next) => {
+    ["en", en, `Get a new code on your PC: ${en["settings.title"]} > ${en["settings.section.devices"]} > ${en["settings.devices.otherWays"]} > ${en["settings.devices.getCode"]}.`],
+    ["ko", ko, `PC의 ${ko["settings.title"]} > ${ko["settings.section.devices"]} > ${ko["settings.devices.otherWays"]} > ${ko["settings.devices.getCode"]}로 새 코드를 받으세요.`],
+  ])("sends a refused phone through Other ways to connect to Get Code for a new code (%s)", async (locale, catalog, next) => {
     localStorage.setItem("omb-locale", locale);
     for (const error of ["no-pairing", "too-many-attempts", "something-else"]) {
       const page = open("/pair#k=wkp_token", async () => new Response(JSON.stringify({ error }), { status: 409 }));
@@ -292,8 +331,8 @@ describe("pair page", () => {
     });
 
     it.each([
-      ["en", `Wink on PC › ${en["settings.title"]} › ${en["settings.section.devices"]} › ${en["settings.devices.codeInstead"]} › ${en["settings.devices.getCode"]}`, "That's the PC code. This step needs the 6 numbers."],
-      ["ko", `PC의 Wink › ${ko["settings.title"]} › ${ko["settings.section.devices"]} › ${ko["settings.devices.codeInstead"]} › ${ko["settings.devices.getCode"]}`, "PC 코드입니다. 이 단계에는 숫자 6자리가 필요합니다."],
+      ["en", `Wink on PC › ${en["settings.title"]} › ${en["settings.section.devices"]} › ${en["settings.devices.otherWays"]} › ${en["settings.devices.getCode"]}`, "That's the PC code. This step needs the 6 numbers."],
+      ["ko", `PC의 Wink › ${ko["settings.title"]} › ${ko["settings.section.devices"]} › ${ko["settings.devices.otherWays"]} › ${ko["settings.devices.getCode"]}`, "PC 코드입니다. 이 단계에는 숫자 6자리가 필요합니다."],
     ])("names the PC's buttons to the 6 numbers and says a 6 letter code is the PC code (%s)", (locale, path, pcCode) => {
       localStorage.setItem("omb-locale", locale);
       lens(true);
