@@ -264,9 +264,9 @@ describe("MSP turns (fake host)", () => {
         await open();
         store.saveBots();
       };
-      const send = async (text: string, system: string) => {
+      const send = async (text: string, system: string, guest = false) => {
         const resumeCursor = store.taskByThread(bot.id, bot.threadId)?.resumeCursors["msp-test"] as string | undefined;
-        const { turnId } = await instance.adapter.sendTurn({ threadId: bot.threadId, text, system, resumeCursor });
+        const { turnId } = await instance.adapter.sendTurn({ threadId: bot.threadId, text, system, resumeCursor, ...(guest && { readOnly: true }) });
         await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
         return sent(dump);
       };
@@ -292,6 +292,17 @@ describe("MSP turns (fake host)", () => {
         await restart();
         expect(readSessionSystem("msp-test", CURSOR)).toBe("RULES v2");
         expect(await send("four", "RULES v2")).toBe("four");
+      });
+
+      it("keeps a desk session's held system across a restart", async () => {
+        const desk = `desk:${id}`;
+        expect(await send("one", "RULES", true)).toBe("RULES\n\none");
+        expect(store.taskByThread(bot.id, bot.threadId)?.resumeCursors["msp-test"]).toBe(desk);
+        await restart();
+        expect(readSessionSystem("msp-test", desk)).toBe("RULES");
+        expect(await send("two", "RULES", true)).toBe("RULES\n\ntwo");
+        await restart();
+        expect(readSessionSystem("msp-test", desk)).toBe("RULES");
       });
 
       it("drops the held system with its cursor", async () => {
