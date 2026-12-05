@@ -5,6 +5,7 @@ import type { Action, AppState } from "../state/store-types";
 type Batch = { events: Array<Record<string, unknown>>; ui?: Record<string, unknown>; lang?: string; period?: number };
 const POISON = ["C:\\Users\\dana\\secret plan.txt", "dana@example.com", "Dana Kim", "118234567890123456789", "10.0.0.7", "what is my salary"];
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+const H13 = Date.UTC(2026, 10, 12, 13) / 3_600_000;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -227,7 +228,7 @@ describe("usage stats on a screen", () => {
       expect(events()).toEqual([]);
       vi.setSystemTime(Date.UTC(2026, 10, 12, 14, 0));
       await tick();
-      expect(events()).toEqual([{ e: "screen", name: "chat", n: 2, c: "browser" }, { e: "screen", name: "palette", n: 1, c: "browser" }]);
+      expect(events()).toEqual([{ e: "screen", name: "chat", n: 2, h: H13, c: "browser" }, { e: "screen", name: "palette", n: 1, h: H13, c: "browser" }]);
       stats.trackScreen("find");
       document.visibilityState = "hidden";
       heard.get("document.visibilitychange")!();
@@ -252,7 +253,7 @@ describe("usage stats on a screen", () => {
       expect(events()).toEqual([]);
       vi.setSystemTime(Date.UTC(2026, 10, 12, 14, 0));
       await tick();
-      expect(events()).toEqual([{ e: "active", min: 2, c: "browser" }]);
+      expect(events()).toEqual([{ e: "active", min: 2, h: H13, c: "browser" }]);
       expect(statsEventSchema.safeParse({ ...events()[0], h: 1 }).success).toBe(true);
     } finally { vi.useRealTimers(); }
   });
@@ -267,7 +268,7 @@ describe("usage stats on a screen", () => {
       }
       heard.get("pagehide")!();
       await settle();
-      expect(events()).toEqual([{ e: "active", min: 60, c: "browser" }]);
+      expect(events()).toEqual([{ e: "active", min: 60, h: H13, c: "browser" }]);
       stats.usageStatsSwitched(false);
       vi.setSystemTime(Date.UTC(2026, 10, 12, 15, 0));
       heard.get("keydown")!();
@@ -275,6 +276,20 @@ describe("usage stats on a screen", () => {
       heard.get("pagehide")!();
       await tick();
       expect(events()).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("counts a minute again when stats go off and back on within it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 12, 13, 10) });
+    try {
+      const { stats, events, heard } = await page();
+      heard.get("keydown")!();
+      stats.usageStatsSwitched(false);
+      stats.usageStatsSwitched(true);
+      heard.get("keydown")!();
+      heard.get("pagehide")!();
+      await settle();
+      expect(events()).toEqual([{ e: "active", min: 1, c: "browser" }]);
     } finally { vi.useRealTimers(); }
   });
 
@@ -532,7 +547,7 @@ describe("usage stats from store actions", () => {
       { e: "feature", name: "question.answer", c: "browser" },
       { e: "feature", name: "question.answer", c: "browser" },
       { e: "send", input: "typed", bubbleMs: 0, c: "browser" },
-      ...["room", "settings-themes", "details", "inspector", "new-bot"].map((name) => ({ e: "screen", name, n: 1, c: "browser" })),
+      ...["room", "settings-themes", "room-setup", "inspector", "new-bot"].map((name) => ({ e: "screen", name, n: 1, c: "browser" })),
     ]);
   });
 });
@@ -561,6 +576,25 @@ describe("usage stats from Group Details and the chief", () => {
       { e: "screen", name: "details", n: 1, c: "browser" },
       { e: "screen", name: "room-setup", n: 2, c: "browser" },
       { e: "screen", name: "members", n: 1, c: "browser" },
+    ]);
+  });
+
+  it("names the panel of the chat one click selects and opens", async () => {
+    const { events, heard, tick } = await page();
+    const { trackAction } = await import("./usage-stats-actions");
+    const onGroup = { ...state, selectedId: "g1" };
+    trackAction({ type: "select", id: "b1" }, onGroup);
+    trackAction({ type: "toggleSettings", open: true }, onGroup);
+    trackAction({ type: "select", id: "g1" }, state);
+    trackAction({ type: "toggleSettings", open: true }, state);
+    trackAction({ type: "toggleSettings", open: true }, onGroup);
+    heard.get("pagehide")!();
+    await tick();
+    expect(events().filter((event) => event.e === "screen")).toEqual([
+      { e: "screen", name: "chat", n: 1, c: "browser" },
+      { e: "screen", name: "details", n: 1, c: "browser" },
+      { e: "screen", name: "room", n: 1, c: "browser" },
+      { e: "screen", name: "room-setup", n: 2, c: "browser" },
     ]);
   });
 });

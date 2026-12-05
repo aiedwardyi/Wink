@@ -659,6 +659,23 @@ describe("screens", () => {
     ]);
   });
 
+  it("keeps the hour just gone on a screen's hourly counts, and dates anything else on arrival", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 12, 14, 0, 30) });
+    consent(true);
+    const on = stats();
+    on.start();
+    const now = Math.floor(Date.now() / 3_600_000);
+    expect(on.ingest({ events: [
+      { e: "active", c: "phone", min: 42, h: now - 1 },
+      { e: "screen", c: "phone", name: "chat", n: 2, h: now - 1 },
+      { e: "active", c: "phone", min: 5, h: now - 5 },
+      { e: "active", c: "phone", min: 6, h: now + 1 },
+      { e: "active", c: "phone", min: 7 },
+    ] })).toBe(true);
+    await on.flush();
+    expect(queued().map((event) => [event.min ?? event.n, event.h])).toEqual([[42, now - 1], [2, now - 1], [5, now], [6, now], [7, now]]);
+  });
+
   it("refuses a batch a screen recorded before stats last went off", async () => {
     consent(true);
     const on = stats();

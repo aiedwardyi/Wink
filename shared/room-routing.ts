@@ -15,6 +15,12 @@ export function mentionedBots<T extends { name: string; hidden?: boolean; id?: s
   return tags(text, peers, others, picked).bots;
 }
 
+/** For stats: the typed words @ a bot or everyone. */
+export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[]): boolean {
+  const found = tags(typedText(text), peers, [], []);
+  return found.everyone || found.bots.length > 0;
+}
+
 function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly string[], picked: readonly string[]) {
   const candidates = [
     ...peers.filter((p) => !p.hidden && p.name.trim()).map((bot) => ({ bot, key: fold(bot.name.trim()) })),

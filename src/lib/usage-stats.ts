@@ -219,6 +219,7 @@ function savedPeriod(): number | null {
 function drop(): void {
   buffer = [];
   screens.clear();
+  activeMinute = 0;
   activeMinutes = 0;
   sending = undefined;
 }
@@ -262,9 +263,11 @@ function flush(last = false): void {
   if (sending && (last || since(sending.start) > 2 * FLUSH_MS)) settleSend();
   const hour = Math.floor(Date.now() / HOUR);
   if (last || hour !== screenHour) {
-    for (const [name, n] of screens) track({ e: "screen", name, n });
+    // Counted in screenHour: once it has turned, the PC would date them to the hour they arrive in.
+    const h = hour === screenHour ? undefined : screenHour;
+    for (const [name, n] of screens) track({ e: "screen", name, n, h });
     screens.clear();
-    if (activeMinutes) track({ e: "active", min: Math.min(60, activeMinutes) });
+    if (activeMinutes) track({ e: "active", min: Math.min(60, activeMinutes), h });
     activeMinutes = 0;
   }
   screenHour = hour;

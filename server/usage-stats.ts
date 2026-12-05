@@ -468,7 +468,8 @@ export function createUsageStats(options: UsageStatsOptions) {
       const h = hourOf();
       for (const event of batch.data.events) {
         if (buffer.length >= BUFFER_MAX) dropped++;
-        else buffer.push({ ...event, h });
+        // A screen's hourly counts go out just after their hour turns and keep that hour.
+        else buffer.push({ ...event, h: event.h === h - 1 ? h - 1 : h });
       }
       return true;
     },
