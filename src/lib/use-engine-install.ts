@@ -24,7 +24,7 @@ export function noteInstallSignIn(instanceId: string) {
 
 /** Engines whose install window is still signing in; the clock restarts once the engine is installed. */
 export function useInstallSignIns(instances: readonly InstanceInfo[]): string[] {
-  const version = useSyncExternalStore(subscribeSignIns, () => signInVersion);
+  const version = useSyncExternalStore(subscribeSignIns, () => signInVersion, () => signInVersion);
   useEffect(() => {
     let touched = false;
     for (const row of instances) {
