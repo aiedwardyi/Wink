@@ -4593,6 +4593,7 @@ bus.subscribe((event: RuntimeEvent) => {
         });
         persistTaskPacket(clearTaskBlockers(clearedApprovals, {
           kind: "input",
+          request: true,
           now: eventTime(event),
           lastEventId: event.eventId,
         }));

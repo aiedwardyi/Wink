@@ -138,10 +138,10 @@ export function recordTaskBlocker(
 
 export function clearTaskBlockers(
   packet: TaskResumePacket,
-  input: { kind: TaskResumePacket["blockers"][number]["kind"] } & StampInput,
+  input: { kind: TaskResumePacket["blockers"][number]["kind"]; request?: true } & StampInput,
 ): TaskResumePacket {
   const next = stamped(packet, recoveryReason(packet) ?? "approval", input);
-  next.blockers = next.blockers.filter((item) => item.kind !== input.kind);
+  next.blockers = next.blockers.filter((item) => item.kind !== input.kind || (input.request && !item.request));
   return next;
 }
 

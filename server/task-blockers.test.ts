@@ -1,17 +1,27 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { hasUnfinishedTaskWork, isCompletedTaskRecord } from "../shared/task-resume.ts";
 import { callTaskContext } from "./call-context.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import type { BotRecord, Store } from "./store.ts";
-import { recordTaskBlocker, recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
+import { clearTaskBlockers, recordTaskBlocker, recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
 import { readTaskResumePacket, writeTaskResumePacket, type TaskResumePacket } from "./task-state.ts";
+
+// Run the production request.resolved block without booting the server.
+const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const resolvedStart = source.indexOf("      const packet = turnOwnerId ? taskPacketForWrite(event.threadId) : null;", source.indexOf('    case "request.resolved": {'));
+const resolvedEnd = source.indexOf("      break;", resolvedStart);
+if (resolvedStart < 0 || resolvedEnd < resolvedStart) throw new Error("Missing request.resolved section");
+const onResolved = new Function(`${ts.transpileModule(`function run(scope) { with (scope) {
+  ${source.slice(resolvedStart, resolvedEnd)}
+} }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}\nreturn run;`)();
 
 const bot = { id: "scout", threadId: "t1", name: "Scout" } as BotRecord;
 let dir: string;
@@ -84,5 +94,24 @@ describe("task blockers", () => {
     const answered = recordTaskInstruction(saved(), { text: "Here is the signed permit.", messageId: "m3", now: 20 });
 
     expect(answered.blockers).toEqual([{ kind: "login", note: "A login is still needed." }]);
+  });
+
+  it("keeps a saved input blocker when a card is answered mid-turn", async () => {
+    await write([{ kind: "input", note: "Waiting for the signed ferry permit." }]);
+    persist(recordTaskBlocker(saved(), { kind: "approval", note: "Bash: git status", request: true, now: 5 }));
+    persist(recordTaskBlocker(saved(), { kind: "input", note: "Which branch?", request: true, now: 6 }));
+    onResolved({
+      turnOwnerId: "scout",
+      event: { threadId: "t1", eventId: "e2", requestId: "r1", behavior: "allow", source: "auto" },
+      taskPacketForWrite: () => saved(),
+      persistTaskPacket: persist,
+      clearTaskBlockers,
+      eventTime: () => 7,
+    });
+
+    expect(saved().blockers).toEqual([{ kind: "input", note: "Waiting for the signed ferry permit." }]);
+    settle("I still need the signed ferry permit before I can continue.");
+    expect(saved().blockers).toEqual([{ kind: "input", note: "Waiting for the signed ferry permit." }]);
+    expect(isCompletedTaskRecord(saved())).toBe(false);
   });
 });
