@@ -203,7 +203,12 @@ describe("bubble swipe rules", () => {
       range.selectNodeContents(bubble().querySelector("p")!);
       window.getSelection()!.addRange(range);
     }, undefined],
-    ["it starts in a code block", () => {}, "pre"],
+    ["it starts in a code block that scrolls sideways", () => {
+      const pre = bubble().querySelector("pre")!;
+      pre.style.overflowX = "auto";
+      Object.defineProperty(pre, "scrollWidth", { configurable: true, value: 900 });
+      Object.defineProperty(pre, "clientWidth", { configurable: true, value: 300 });
+    }, "pre"],
     ["it starts in a no-swipe region", () => {}, "[data-no-swipe] span"],
   ])("does nothing when %s", async (_name, setup, selector) => {
     await render();

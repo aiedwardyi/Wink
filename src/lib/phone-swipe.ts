@@ -103,7 +103,8 @@ export function swipeBlocked(target: EventTarget | null, startX: number, win: ty
   const selection = win.getSelection?.();
   if (selection && !selection.isCollapsed) return true;
   if (!(target instanceof win.Element)) return true;
-  if (swipeBlockedInput(target) || target.closest('textarea, select, [contenteditable="true"], [data-orbit-composer-frame], pre, table, [data-no-swipe]')) return true;
+  if (swipeBlockedInput(target) || target.closest('textarea, select, [contenteditable="true"], [data-orbit-composer-frame], [data-no-swipe]')) return true;
+  // Tables and code blocks block only when they actually scroll sideways, via the overflow walk below.
   for (let node: Element | null = target; node; node = node.parentElement) {
     if (node.scrollWidth <= node.clientWidth) continue;
     const overflow = win.getComputedStyle(node).overflowX;
