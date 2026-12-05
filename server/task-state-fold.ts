@@ -66,8 +66,8 @@ export function recordTaskInstruction(
 ): TaskResumePacket {
   const next = stamped(packet, "progress", input);
   next.instructionId = input.messageId;
-  // The engine blocker marks the failed instruction; kept, it hides Resume for this one.
-  next.blockers = next.blockers.filter((item) => item.kind !== "engine");
+  // The engine blocker marks the failed instruction; kept, it hides Resume for this one. A new message answers an input blocker.
+  next.blockers = next.blockers.filter((item) => item.kind !== "engine" && item.kind !== "input");
   const action = firstLine(input.text);
   // An empty instruction keeps the prior anchor on purpose: clearing it falls through to the always-blank path.
   if (action && (!next.nextAction || (next.instructionAction && next.nextAction === next.instructionAction))) {
@@ -123,12 +123,15 @@ export function recordTaskBlocker(
   input: {
     kind: TaskResumePacket["blockers"][number]["kind"];
     note: string;
+    request?: true;
   } & StampInput,
 ): TaskResumePacket {
   const next = stamped(packet, recoveryReason(packet) ?? "approval", input);
   const note = input.note.trim();
   if (note && !next.blockers.some((item) => item.kind === input.kind && item.note === note)) {
-    next.blockers.push({ kind: input.kind, note });
+    const blocker: TaskResumePacket["blockers"][number] = { kind: input.kind, note };
+    if (input.request) blocker.request = true;
+    next.blockers.push(blocker);
   }
   return next;
 }
@@ -169,7 +172,7 @@ export function recordTaskCompletion(
     next.evidence.push({ kind: "message", ref: input.messageId, note: "Settled reply" });
   }
   next.blockers = next.blockers.filter(
-    (item) => item.kind !== "approval" && item.kind !== "input" && item.kind !== "engine",
+    (item) => !item.request && item.kind !== "approval" && item.kind !== "engine",
   );
   if (!input.ok && !keepRecovery) {
     next.blockers.push({ kind: "engine", note: "The last turn ended before completing." });

@@ -4470,6 +4470,7 @@ bus.subscribe((event: RuntimeEvent) => {
         persistTaskPacket(recordTaskBlocker(packet, {
           kind: permission ? "approval" : "input",
           note: event.summary,
+          request: true,
           now: eventTime(event),
           lastEventId: event.eventId,
         }));
