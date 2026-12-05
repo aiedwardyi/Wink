@@ -53,7 +53,7 @@ import "./avatar-image.ts";
 import "./bot-profile.ts";
 import "./generate-image.ts";
 import { loadKeyUses } from "./key-broker.ts";
-import { loadAnalyticsConsent } from "./analytics-consent.ts";
+import { loadAnalyticsChoice } from "./analytics-consent.ts";
 import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
@@ -61,6 +61,7 @@ import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.t
 import { ghRun } from "./map-pr.ts";
 import { mapGit } from "./map-git.ts";
 import { openCallIntro } from "./call-intro.ts";
+import { logReplyClaims } from "./claim-check.ts";
 import { groupTurnCwd } from "./room-cwd.ts";
 import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, laneHandoffNote, laneKey } from "./room-lane.ts";
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
@@ -4487,6 +4488,7 @@ bus.subscribe((event: RuntimeEvent) => {
         persistTaskPacket(recordTaskBlocker(packet, {
           kind: permission ? "approval" : "input",
           note: event.summary,
+          request: true,
           now: eventTime(event),
           lastEventId: event.eventId,
         }));
@@ -4609,6 +4611,7 @@ bus.subscribe((event: RuntimeEvent) => {
         });
         persistTaskPacket(clearTaskBlockers(clearedApprovals, {
           kind: "input",
+          request: true,
           now: eventTime(event),
           lastEventId: event.eventId,
         }));
@@ -4666,6 +4669,11 @@ bus.subscribe((event: RuntimeEvent) => {
       const groupTurn = roomTurnLines.get(event.threadId);
       const end = groupTurn && turnEndStamp(turnRows, groupTurn, stoppedTurnEnd(event));
       if (end) store.patchRow(event.threadId, end.id, end.patch);
+      // a finished reply's state claims beside this turn's tool rows, log-only
+      if (event.ok && !verifyDisposition.interrupted) {
+        const said = turnRows.filter((row) => row.role === "bot" && row.kind === "text" && !row.summarized && !row.quick && !row.roomEcho && row.text?.trim());
+        if (said.length) logReplyClaims(DATA_DIR, { threadId: event.threadId, messageId: said.at(-1)!.id, botId: bot?.id ?? groupSpeakers.get(event.threadId)?.botId, room: Boolean(store.groupByThread(event.threadId)), text: said.map((row) => row.text).join("\n\n"), rows: turnRows, before: () => store.loaded(event.threadId) ? store.messagesFor(event.threadId) : undefined });
+      }
       const lastReported = turnUsage.get(event.threadId);
       turnUsage.delete(event.threadId);
       roomTurnInstruction.delete(event.threadId);
@@ -9252,12 +9260,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (method === "GET" && path === "/api/analytics") {
-      return json(res, 200, { enabled: loadAnalyticsConsent(DATA_DIR, snagUserData !== undefined && readErrorReportConsent(snagUserData)), capture: usageStats.capturing(), period: usageStats.period() });
+      const { enabled } = loadAnalyticsChoice(DATA_DIR);
+      // chosen: an answer is saved, so setup run again keeps it.
+      return json(res, 200, { enabled: enabled ?? (snagUserData !== undefined && readErrorReportConsent(snagUserData)), chosen: enabled !== null, capture: usageStats.capturing(), period: usageStats.period() });
     }
     if (method === "PUT" && path === "/api/analytics") {
       const body = await readBody(req);
       if (typeof body?.enabled !== "boolean") return json(res, 400, { error: "enabled must be a boolean" });
       const enabled: boolean = body.enabled;
+      // Checked here, not by the screen: a choice saved between its read and this write must win.
+      const saved = body.ifUnchosen === true ? loadAnalyticsChoice(DATA_DIR).enabled : null;
+      if (saved !== null) return json(res, 200, { enabled: saved, capture: usageStats.capturing(), period: usageStats.period() });
       usageStats.setEnabled(enabled);
       // One switch: off on any screen turns crash reports off on this PC too.
       if (enabled) keepErrorReports();

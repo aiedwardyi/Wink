@@ -17,16 +17,17 @@ const EXTRAS: Load[] = [
   () => import("@/components/PhoneAccessSettings").then((m) => m.warmRelay()),
 ];
 
-/** A phone warms only on Wi-Fi or an unknown link; Save-Data always skips. */
-export function warmAllowed(connection: Connection | undefined, phone: boolean): boolean {
-  if (connection?.saveData) return false;
-  return !phone || !connection?.type || connection.type === "wifi" || connection.type === "unknown";
+/** Save-Data warms nothing; a phone off Wi-Fi warms only Settings, since a tap on Usage must not wait on the link. */
+export function warmLoads(connection: Connection | undefined, phone: boolean, settings: Load[], rest: Load[]): Load[] {
+  if (connection?.saveData) return [];
+  if (!phone || !connection?.type || connection.type === "wifi" || connection.type === "unknown") return [...settings, ...rest];
+  return settings;
 }
 
 /** One load per idle slot, so no warm-up stacks into a long task; returns a cancel. */
-export function warmViews(views: Load[], extras = EXTRAS): () => void {
-  const loads = [...views, ...extras];
-  if (!warmAllowed((navigator as Navigator & { connection?: Connection }).connection, isPhone())) return () => {};
+export function warmViews(settings: Load[], views: Load[], extras = EXTRAS): () => void {
+  const loads = warmLoads((navigator as Navigator & { connection?: Connection }).connection, isPhone(), settings, [...views, ...extras]);
+  if (!loads.length) return () => {};
   let idle: number | undefined;
   let timer = 0;
   let cancelled = false;

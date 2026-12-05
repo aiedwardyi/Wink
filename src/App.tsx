@@ -434,6 +434,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           if (nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing) return;
           e.preventDefault();
           e.stopPropagation();
+          trackFeature("pane.key", { kind: "workers" });
           window.dispatchEvent(new Event("orbit:toggle-worker-menu"));
           return;
         }
@@ -463,6 +464,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || inTerminal) return;
           e.preventDefault();
           e.stopPropagation();
+          trackFeature("pane.key", { kind: tool });
           togglePaneTool(tool, watchChat.threadId, paneCard);
           return;
         }
@@ -532,7 +534,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload, CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload]);
+    if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload], [CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload]);
   }, [state.hydrated]);
 
   useEffect(() => {

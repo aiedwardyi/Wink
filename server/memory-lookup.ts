@@ -155,6 +155,8 @@ function piecesOfFile(file: NoteFile): Piece[][] {
     // a timeline field like "Picked:", a goal or an archived note belongs to its own entry, never one topic across entries
     const label = file.source === DREAMED_FILE ? [] : table ? cell : file.source === PICKS_SOURCE || /^(?:[-*]\s+)?Goal:\s/i.test(text) ? [] : words(/^(?:[-*]\s+)?([^:]{2,60}):\s/.exec(text)?.[1] ?? "");
     const key = `${file.source}\0${text.slice(0, 80)}`;
+    // a label is one topic only within its file and section; the done log's months are one file
+    const scope = `${isDoneLog(file.source) ? "memory/done" : file.source}\0${heading.join(" ")}`;
     // the owner's quoted words can name any day, so a done-log row is dated by its stamp alone, and the later line wins within a minute
     const stamp = isDoneLog(file.source) ? ENTRY_STAMP.exec(text) : null;
     const date = stamp ? stamp[1]! : rowDate(text, file.mtime);
@@ -165,7 +167,7 @@ function piecesOfFile(file: NoteFile): Piece[][] {
       tier: file.tier,
       date,
       order: stamp ? `${stamp[1]} ${stamp[2]} ${String(at).padStart(7, "0")}` : date,
-      topic: label.length ? label.join(" ") : key,
+      topic: label.length ? `${scope}\0${label.join(" ")}` : key,
       title: table ? cell : [...cell, ...heading],
     };
     rows.push(piecesOf(text).map((part) => ({ ...shared, text: part, tokens: words(part) })));

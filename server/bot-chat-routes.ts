@@ -41,6 +41,9 @@ const STOP_RELEASE_MS = 6_000;
 // The bot acks a send mid-turn unless the helper's reply beside it does.
 const ACK_COVERED =
   "[Wink note, automated, not from the person. A fast reply in your voice answers the message below beside your work, so write no line of your own for it; continue, and put anything new in your final reply.]";
+// An order's reply is the fixed holding line, a receipt that answers nothing.
+const ACK_OWED =
+  "[Wink note, automated, not from the person. The person got only a holding line in your voice for the message below, saying you will do it after this step, so write no acknowledgement of your own. That line answered nothing: the message is still owed, so act on it or answer it in your next visible reply.]";
 // Only the bot can tell whether its own reply under the send already answered it; built at each use, since that reply can land between steer and queue.
 // A steered note joins the user's own turn, where no_reply_needed neither ends nor hides anything and its "stop" could cost the work's reply.
 const ackMissed = (path: Message[], sent: Message, steered: boolean) =>
@@ -198,7 +201,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const prompt = [
         ...closedAskNotes(turnOpts.messages, text, ask?.id),
         ...(call ? callLinesSinceLastUserTurn(turnOpts.messages, new Set()) : []),
-        ...(covered ? [ACK_COVERED] : []),
+        ...(covered ? [isOrder(text) ? ACK_OWED : ACK_COVERED] : []),
         consumable ? composeUserTurnPrompt(text, turnOpts) : promptWithReply(text, replyTo, turnOpts.userName),
       ].join("\n\n");
       peerInput = beginPeerUserReply(bot.id, threadId, prompt);

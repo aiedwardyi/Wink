@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import type { AskEnd } from "../../shared/ask-end.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
+import { cleanRoomText, ROOM_TEXT_MAX, roomTextTooLong } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId } from "../contracts.ts";
 import { checkedRoomName, joinerName } from "./names.ts";
@@ -67,13 +68,11 @@ export interface RoomEntry {
 
 export type RoomEntryDraft = Omit<RoomEntry, "seq" | "id" | "at">;
 
-export const PERSON_TEXT_MAX = 4_000;
-// Every joiner build parses entry text up to this; one longer line fails their whole snapshot.
-export const ROOM_TEXT_MAX = 20_000;
+export { ROOM_TEXT_MAX };
 
 export class RoomError extends Error {
-  readonly status: 400 | 404 | 409;
-  constructor(status: 400 | 404 | 409, message: string) {
+  readonly status: 400 | 404 | 409 | 413;
+  constructor(status: 400 | 404 | 409 | 413, message: string) {
     super(message);
     this.status = status;
   }
@@ -316,23 +315,32 @@ export function roomEntriesAfter(roomId: string, after: number, limit: number): 
 
 const ATTACHED = /<attached-/i;
 
-/** Line ends and control characters normalized, edges trimmed. */
-const cleanText = (text: string) =>
-  text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
-
 /** The text exactly as committed: what every reader of the room sees. */
 export function committedRoomText(author: RoomAuthor["kind"], text: string): string {
-  const clean = cleanText(text);
+  const clean = cleanRoomText(text);
   if (author !== "bot") {
     if (ATTACHED.test(clean)) throw new RoomError(400, "team rooms don't take attachments");
-    return clean.slice(0, author === "host" ? ROOM_TEXT_MAX : PERSON_TEXT_MAX);
+    return clean.slice(0, ROOM_TEXT_MAX);
   }
   // Mask before the cap, so the cut can never leave half a secret unmasked.
   return redactSecretsInText(clean.replace(/<(attached-)/gi, "[$1")).slice(0, ROOM_TEXT_MAX);
 }
 
+/** A host's or person's new line is never cut. */
+export function checkRoomText(text: string): void {
+  if (roomTextTooLong(text)) throw Object.assign(new RoomError(413, "too large"), { code: "ROOM_TEXT" });
+}
+
+/** Hosts cut a person's line at 4,000 before ROOM_TEXT_MAX, so a retry of one still finds its entry. */
+const OLDER_TEXT_MAX = 4_000;
+export function committedAs(entryText: string, text: string): boolean {
+  const sent = committedRoomText("person", text);
+  return entryText === sent || (entryText.length === OLDER_TEXT_MAX && sent.startsWith(entryText));
+}
+
 /** The only insert into the room log. Entries are never updated. `at` is set only for carried history. */
 export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date.now()): RoomEntry {
+  if (draft.author.kind !== "bot") checkRoomText(draft.text);
   const text = committedRoomText(draft.seat ? "person" : draft.author.kind, draft.text);
   if (!text && !draft.files?.length) throw new RoomError(400, "message is empty");
   if (!roomById(roomId)) throw new RoomError(404, "no such room");

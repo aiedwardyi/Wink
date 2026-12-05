@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { en } from "@/lib/i18n-catalog";
 import { I18nProvider } from "@/lib/i18n";
+import * as usageStats from "@/lib/usage-stats";
 import { AboutYouCard, resetImportDraftForTest } from "./AboutYouCard";
 
 const sources = [{ source: "ChatGPT", facts: ["The user is Dana Park; call her Dana.", "Speaks Korean and English."], date: "2026-11-30" }];
@@ -47,6 +48,20 @@ describe("About You card", () => {
   const render = () => act(async () => root.render(createElement(I18nProvider, null, createElement(AboutYouCard))));
   const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label || node.getAttribute("aria-label") === label)!;
   const click = (label: string) => act(async () => button(label).click());
+
+  it("tracks memory.import on a successful add", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature");
+    await render();
+    await act(async () => {
+      const box = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- Speaks Korean and English.\nSource: ChatGPT");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(track).not.toHaveBeenCalled();
+    await click("Add to Memory");
+    expect(track).toHaveBeenCalledExactlyOnceWith("memory.import");
+    track.mockRestore();
+  });
 
   it("says a failed read failed, and Retry brings the saved memories back", async () => {
     saved = sources;
