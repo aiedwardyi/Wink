@@ -287,7 +287,7 @@ import "../shared/task-resume.ts";
 import { ASKS_LIST, asksNudge, fileLeftovers, isStatusTurn, MORE_PROMISES, rotatedAsks, shownVerdicts, TASK_ASKS_PROMPT, type AskBook, type SavedAsks, type TaskAsk } from "./task-asks.ts";
 import "./task-state.ts";
 import type { TaskResumePacket } from "./task-state.ts";
-import { sweepDroppedAsks } from "./task-dropped.ts";
+import { flushDoneLogAfter, sweepDroppedAsks } from "./task-dropped.ts";
 import * as tts from "./tts/index.ts";
 import { narrateTool, toUtterances } from "./tts/speech-text.ts";
 import {
@@ -1457,13 +1457,15 @@ const limitWaits = new LimitWaits({
       cli: z.object({ cli: z.string().optional() }).catch({}).parse(config.config).cli,
       environment: config.environment,
       account: config.account,
+      fresh: true,
     });
-    if (result.report && !result.error) {
+    const current = rateLimitsByInstance.get(row.selection.instanceId);
+    if (result.report && !result.error && Date.parse(result.report.observedAt) > (Date.parse(current?.observedAt ?? "") || 0)) {
       rateLimitsByInstance.set(row.selection.instanceId, result.report);
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.recordReport(row.selection.instanceId, result.report);
     }
-    return result;
+    return { ...result, stored: rateLimitsByInstance.get(row.selection.instanceId) };
   },
   dispatch: (row, prompt) => startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id) }).then(() => undefined),
   changed: (row, usageWait) => {
@@ -9888,7 +9890,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             ...usageOptions,
             museModel: museCheckModel(store.bots.filter((bot) => bot.modelSelection.instanceId === instanceId).map((bot) => bot.modelSelection.model)),
           }, previous)
-        : await refreshUsage(instance.driverKind, { ...usageOptions, fresh: url.searchParams.get("fresh") === "1", maxAgeMs: 30_000 }, previous);
+        : await refreshUsage(instance.driverKind, { ...usageOptions, tap: url.searchParams.get("fresh") === "1", maxAgeMs: 30_000 }, previous);
       if (result.cleared && rateLimitsByInstance.delete(instanceId)) {
         scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
         usageBoard.touch();
@@ -10431,7 +10433,8 @@ hostShutdown = () => {
   memoryPass.dispose();
   memorySleep.dispose();
   accountRuntime.dispose();
-  void registry.disposeAll().finally(() => {
+  // a close saved just before quitting still reaches the bot's done log
+  void flushDoneLogAfter(registry.disposeAll()).finally(() => {
     store.flushSaves();
     process.exit(0);
   });
