@@ -129,17 +129,6 @@ describe("install window after the engine installs", () => {
     expect(lines.at(-2)).toMatch(/-EncodedCommand \S+$/);
     expect(script("claudeAgent", { signInCommand: undefined }).join("\n")).not.toContain(line);
   });
-
-  it("marks a running window so Open Again can find it, and clears the mark when the script ends", () => {
-    const marker = "C:\\Temp\\it's\\wink-install-claudeAgent.txt";
-    const lines = script("claudeAgent", { marker, needsNode: true, command: "npm install -g x" });
-    expect(lines.slice(2, 4)).toEqual(["$Host.UI.RawUI.WindowTitle='Wink: Claude Code'", "Set-Content -LiteralPath 'C:\\Temp\\it''s\\wink-install-claudeAgent.txt' -Value $PID, $Host.UI.RawUI.WindowTitle -ErrorAction SilentlyContinue"]);
-    const release = "Remove-Item -LiteralPath 'C:\\Temp\\it''s\\wink-install-claudeAgent.txt' -ErrorAction SilentlyContinue";
-    for (const line of lines.filter((each) => each.includes("return }"))) expect(line).toContain(`${release}; return }`);
-    expect(lines.at(-1)).toBe(release);
-    expect(lines.at(-4)).toBe("$Host.UI.RawUI.WindowTitle='Wink: Claude Code'");
-    expect(script("claudeAgent").join("\n")).not.toMatch(/WindowTitle|Set-Content|Remove-Item/);
-  });
 });
 
 function launcher(outcomes) {

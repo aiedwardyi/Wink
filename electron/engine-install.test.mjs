@@ -110,11 +110,27 @@ describe("engine install IPC", () => {
     expect(d.open).toHaveBeenCalledTimes(2);
   });
 
+  it("opens a window when an install still runs but its window can't be found", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const d = setup();
+      expect(await d.call("claudeAgent")).toBe("running");
+      vi.setSystemTime(Date.now() + 10000);
+      expect(await d.call("claudeAgent")).toBe("running");
+      expect(d.open).toHaveBeenCalledTimes(2);
+      const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+      const at = main.indexOf("registerEngineInstall(ipcMain, {");
+      expect(main.slice(at, main.indexOf("\n});", at))).not.toMatch(/focus|marker/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("resolves only the id and ignores renderer command arguments", async () => {
     const d = setup();
     expect(await d.call("codex", "renderer payload")).toBe("running");
     expect(d.fetch).toHaveBeenCalledWith("http://127.0.0.1:8799/api/instances/codex/install", expect.objectContaining({ redirect: "error", headers: { Authorization: "Bearer test-token" } }));
-    expect(d.open).toHaveBeenCalledExactlyOnceWith(descriptor, "codex");
+    expect(d.open).toHaveBeenCalledExactlyOnceWith(descriptor);
     expect(JSON.stringify(d.open.mock.calls)).not.toContain("renderer payload");
     expect(d.copy).not.toHaveBeenCalled();
   });
@@ -125,19 +141,6 @@ describe("engine install IPC", () => {
     const script = terminal.buildInstallScript(d.open.mock.calls[0][0], "win32");
     expect(script.includes(encodedSignIn(descriptor.signInCommand))).toBe(signIn);
     expect(script).toContain(encodedCommand);
-  });
-
-  it("brings the running install window forward instead of opening a second one", async () => {
-    const d = setup();
-    const focus = vi.fn((id) => id === "claude");
-    let handler;
-    install.registerEngineInstall({ handle: (_channel, fn) => { handler = fn; } }, { trusted: () => true, server: d.server, fetch: d.fetch, copy: d.copy, open: d.open, blank: d.blank, focus });
-    expect(await handler({}, "claude")).toBe("running");
-    expect(d.fetch).not.toHaveBeenCalled();
-    expect(d.open).not.toHaveBeenCalled();
-    expect(await handler({}, "codex")).toBe("running");
-    expect(focus.mock.calls).toEqual([["claude"], ["codex"]]);
-    expect(d.open).toHaveBeenCalledExactlyOnceWith(descriptor, "codex");
   });
 
   it("refuses an untrusted sender before resolving commands", async () => {
@@ -189,8 +192,6 @@ describe("engine install IPC", () => {
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
     expect(main).toContain("registerEngineInstall(ipcMain,");
     expect(main).toContain("trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())");
-    expect(main).toContain('open: (install, instanceId) => openInstallTerminal({ ...install, locale: uiLocale(), marker: installMarker(app.getPath("temp"), instanceId) })');
-    expect(main).toContain('focus: (instanceId) => focusInstallWindow(installMarker(app.getPath("temp"), instanceId))');
   });
 });
 

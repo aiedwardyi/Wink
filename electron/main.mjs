@@ -13,7 +13,6 @@ import { finishSpeech, startSpeech, stopSpeech } from "./speech.mjs";
 import { openBlankTerminal, openInstallTerminal } from "./terminal-launch.mjs";
 import { openEngineSignIn } from "./engine-signin.mjs";
 import { registerEngineInstall } from "./engine-install.mjs";
-import { focusInstallWindow, installMarker } from "./install-window.mjs";
 import { createGoogleAccountController, createGoogleSessionPush, googleClient, googleServerEnv, watchDevServer } from "./google-signin.mjs";
 import { createTerminalHost, paneProcesses, trustedTerminalSender } from "./terminal-host.mjs";
 import { createPaneCleanupWorker } from "./pane-cleanup.mjs";
@@ -1843,8 +1842,7 @@ ipcMain.handle("engine:open-terminal", async (_event, command) => {
 
 registerEngineInstall(ipcMain, {
   trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin()),
-  open: (install, instanceId) => openInstallTerminal({ ...install, locale: uiLocale(), marker: installMarker(app.getPath("temp"), instanceId) }),
-  focus: (instanceId) => focusInstallWindow(installMarker(app.getPath("temp"), instanceId)),
+  open: (install) => openInstallTerminal({ ...install, locale: uiLocale() }),
   copy: (command) => clipboard.writeText(command),
   server: () => {
     if (app.isPackaged && !serverToken) throw new Error("Server is not ready");
