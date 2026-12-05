@@ -8,6 +8,7 @@
 const { generateKeyPairSync, randomBytes, sign } = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
+const { finished } = require("node:stream/promises");
 const { desktopViewerUrl, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 
 const DEVICE_WINDOW_PARTITION = "persist:orbit-devices";
@@ -115,6 +116,7 @@ const HANDOFF_WAIT_MS = 5 * 60_000;
 // The PC keeps a finished sign-in this long; a claim whose reply is lost asks again within it.
 const CLAIM_WAIT_MS = 2 * 60_000;
 const CLAIM_RETRY_MS = 1500;
+const HANDOFF_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'";
 
 /** Whether a relay PC's Wink can sign this app's window in through the browser. Older ones answer 404, so they keep the browser. */
 async function relayHandOffReady(origin, request = fetch) {
@@ -133,6 +135,7 @@ function listenLoopback() {
     const code = new Promise((settle) => {
       deliver = settle;
     });
+    const waiting = [];
     const server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const value = url.searchParams.get("code") ?? "";
@@ -140,8 +143,8 @@ function listenLoopback() {
         res.writeHead(404).end();
         return;
       }
-      // No content keeps the browser on the sign-in page that sent it here.
-      res.writeHead(204, { "cache-control": "no-store" }).end();
+      // The tab waits for the claim, so it never says Wink is open for a sign-in that failed.
+      waiting.push(res);
       deliver(value);
     });
     server.once("error", reject);
@@ -149,6 +152,12 @@ function listenLoopback() {
       resolve({
         port: server.address().port,
         code,
+        answer(html) {
+          return Promise.all(waiting.splice(0).map((res) => {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": HANDOFF_PAGE_CSP }).end(html);
+            return finished(res).catch(() => {});
+          }));
+        },
         close() {
           server.close();
           server.closeAllConnections();
@@ -162,11 +171,12 @@ function listenLoopback() {
  * Signs this app's PC window in to a relay PC, the loopback way native apps sign in. The browser signs in
  * with Google once and brings a one-time code to this app's loopback; the app claims it with a signature
  * from a key pair made for this sign-in, so a code sent anywhere else claims nothing.
- * Resolves "signed-in", "no-browser", "refused", "timeout" or "closed".
+ * Resolves "signed-in", "no-browser", "refused", "timeout" or "closed". `tab` holds the words the browser tab ends on.
  */
-async function relayHandOff(origin, { request = fetch, openExternal, setCookie, signal, name = "", listen = listenLoopback, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
+async function relayHandOff(origin, { request = fetch, openExternal, setCookie, signal, name = "", tab = {}, listen = listenLoopback, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const loopback = await listen();
+  let signedIn = false;
   try {
     try {
       await openExternal(`${origin}/pair?g=1&app=${publicKey.export({ format: "jwk" }).x}&port=${loopback.port}`);
@@ -204,10 +214,22 @@ async function relayHandOff(origin, { request = fetch, openExternal, setCookie, 
     }
     if (typeof token !== "string" || !PHONE_TOKEN_RE.test(token)) return "refused";
     await setCookie({ url: `${origin}/`, name: PHONE_COOKIE, value: token, path: "/", secure: true, httpOnly: true, sameSite: "lax", expirationDate: Math.floor(now() / 1000) + PHONE_COOKIE_MAX_AGE_S });
+    signedIn = true;
     return "signed-in";
   } finally {
+    await loopback.answer(handOffPage(signedIn ? { lang: tab.lang, heading: tab.open, help: tab.close } : { lang: tab.lang, help: tab.failed }));
     loopback.close();
   }
+}
+
+/** The browser tab's last page after a hand-off: a check mark and heading when it worked, else one line. No script. */
+function handOffPage({ lang = "en", heading = "", help = "" }) {
+  const escape = (value) => String(value).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  const check = '<svg width="44" height="44" viewBox="0 0 24 24" aria-hidden="true" style="display:block;margin:0 auto 16px"><circle cx="12" cy="12" r="11" fill="#16a34a"/><path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return `<!doctype html><html lang="${escape(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>Wink</title>
+<body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px system-ui,sans-serif">
+<div style="max-width:440px;padding:32px;text-align:center">${heading ? `${check}<h2 style="margin:0 0 10px;font-size:18px">${escape(heading)}</h2>` : ""}<p style="margin:0;color:#a1a1aa;line-height:1.5;word-break:keep-all">${escape(help)}</p></div>
+</body></html>`;
 }
 
 function deviceWindowTitle(rawName, host) {

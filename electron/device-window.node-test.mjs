@@ -509,7 +509,7 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
     WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key) => key,
     setDevicePermissions: () => {}, deviceOrigin: null, micAllowed: null,
     watchDeviceLoad: () => ({}), slog: () => {}, deviceConnectingPage: () => "",
-    startDeviceWindow: (window, _loading, url) => window.loadURL(url),
+    startDeviceWindow: (window, _loading, url) => window.loadURL(url), uiLocale: () => "ko",
   });
   async function complete(statusCode, url = "https://home.tail1234.ts.net/api/bots") {
     listener?.({ statusCode, url, resourceType: "xhr", webContentsId: 1 });
@@ -537,9 +537,11 @@ function handOffPc({ ready = 204, claimed = () => Response.json({ ok: true, phon
     const code = randomBytes(32).toString("base64url");
     codes.set(code, link.searchParams.get("app"));
     const back = `http://127.0.0.1:${link.searchParams.get("port")}/?code=${code}`;
-    const sent = [back, 0];
+    const sent = [back, 0, ""];
     loopback.push(sent);
-    sent[1] = (await fetch(back)).status;
+    const answer = await fetch(back);
+    sent[2] = await answer.text();
+    sent[1] = answer.status;
   };
   const request = async (url, init) => {
     calls.push({ url: url.href, method: init.method, body: init.body, redirect: init.redirect });
@@ -589,8 +591,13 @@ test("a relay-only PC opens in the Wink window, signed in once through the brows
   assert.equal(`${opened.origin}${opened.pathname}`, `https://${RELAY_PC}/pair`);
   assert.deepEqual([...opened.searchParams.keys()], ["g", "app", "port"]);
   assert.match(opened.searchParams.get("app"), /^[A-Za-z0-9_-]{43}$/);
-  // The browser's code reached this app's loopback, which leaves the browser where it was.
-  assert.deepEqual(pc.loopback.map(([url, status]) => [new URL(url).host, status]), [[`127.0.0.1:${opened.searchParams.get("port")}`, 204]]);
+  // The browser's code reached this app's loopback, whose answer tells the tab Wink is open.
+  assert.deepEqual(pc.loopback.map(([url, status]) => [new URL(url).host, status]), [[`127.0.0.1:${opened.searchParams.get("port")}`, 200]]);
+  const done = pc.loopback[0][2];
+  assert.match(done, /<html lang="ko">/);
+  assert.match(done, /<svg[^>]*aria-hidden="true"/);
+  assert.match(done, /<h2[^>]*>packaged\.deviceTabOpen<\/h2><p[^>]*>packaged\.deviceTabClose<\/p>/);
+  assert.doesNotMatch(done, /google\.failedHint|<script|<button/);
   const claims = pc.calls.filter((call) => call.method === "POST");
   assert.equal(claims.length, 1);
   assert.equal(claims[0].url, `https://${RELAY_PC}/api/phone/app-claim`);
@@ -1144,7 +1151,7 @@ test("picking PCs in a relay PC's window follows the PC menu rules, never the br
 });
 
 /** A loopback that hands over `code` at once, or never. */
-const fakeLoopback = (code) => async () => ({ port: 5, code: code ? Promise.resolve(code) : new Promise(() => {}), close: () => {} });
+const fakeLoopback = (code) => async () => ({ port: 5, code: code ? Promise.resolve(code) : new Promise(() => {}), answer: async () => {}, close: () => {} });
 
 test("relayHandOff gives up when the window closes or the sign-in never finishes", async () => {
   const stop = new AbortController();
@@ -1198,11 +1205,12 @@ test("relayHandOff asks again with a fresh nonce when a claim's reply is lost, u
   assert.ok(clock >= 2 * 60_000 && clock < 2 * 60_000 + 2000);
 });
 
-test("the loopback takes one well-formed code from this PC and leaves the browser on its page", async () => {
+test("the loopback takes one well-formed code from this PC and answers the tab once the claim settles", async () => {
   const pc = handOffPc();
   let link;
   const result = relayHandOff(`https://${RELAY_PC}`, {
     request: pc.request, openExternal: async (href) => { link = new URL(href); }, setCookie: async () => {}, wait: () => new Promise(() => {}),
+    tab: { lang: "en", open: "Wink is open.", close: "You can close this tab.", failed: "Go back to Wink and try again." },
   });
   await settle(() => link);
   const port = link.searchParams.get("port");
@@ -1216,8 +1224,13 @@ test("the loopback takes one well-formed code from this PC and leaves the browse
   assert.equal(await get(`/?code=${code}`, `evil.example:${port}`), 404);
   assert.equal(await get(`/?code=${code}`, null, "POST"), 404);
   const back = await fetch(`http://127.0.0.1:${port}/?code=${code}`);
-  assert.equal(back.status, 204);
+  assert.equal(back.status, 200);
   assert.equal(back.headers.get("cache-control"), "no-store");
+  assert.equal(back.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'");
+  // That code claims nothing, so the tab gets one line and no check mark.
+  const failed = await back.text();
+  assert.match(failed, /<div[^>]*><p[^>]*>Go back to Wink and try again\.<\/p><\/div>/);
+  assert.doesNotMatch(failed, /<svg|<h2|Wink is open|<script/);
   // An unknown code claims nothing, and the listener is gone once the sign-in ends.
   assert.equal(await result, "refused");
   await assert.rejects(fetch(`http://127.0.0.1:${port}/?code=${code}`));
