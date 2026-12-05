@@ -345,16 +345,12 @@ export function secretValue(text: string): boolean {
 
 const STOP_WORDS = new Set(["the", "and", "but", "for", "with", "are", "was", "that", "this", "you", "your", "can", "can't", "cant", "don't", "dont", "just", "have", "has", "not", "i'm", "it's", "its", "really"]);
 
-function quoteWords(quote: string): string[] {
-  return (quote.toLowerCase().match(/[a-z0-9']+/g) ?? []).filter(
-    (word) => (word.length >= 3 || /\d/.test(word)) && !STOP_WORDS.has(word),
-  );
-}
-
 const squash = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
 const words = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
 const sameLine = (line: string, target: string) => line.replace(/\r$/, "") === target;
 const factLine = (fact: string) => fact.replace(/^[-*]\s+/, "").replace(/\s+/g, " ").trim();
+// a note is the same fact only in the same words; shared words alone are often another person's or a negated fact
+const noteKey = (line: string) => words(line.replace(/\s*\(noted \d{4}-\d{2}-\d{2}\)\s*$/, "")).join(" ");
 
 /** A line only the note-taker wrote, found exactly once and claimed by one fact. */
 function replaceable(target: string | null | undefined, lines: string[], claims: Map<string, number>): target is string {
@@ -549,12 +545,12 @@ function confirmed(sources: UserLine[], said: string, picked: string, before: Pi
 }
 
 /** Facts that quote one non-sensitive user paragraph verbatim, carry no secret, and are not already noted. Decisions first, each picked in the user's own words; a tweak only on a current pick. A fact on a decision's quote yields to it. */
-export function acceptFacts(facts: Fact[], userText: string | UserLine[], notes: string, archived = ""): Note[] {
-  return acceptQuoted(facts, userText, notes, archived).map(({ quote: _quote, ...note }) => note);
+export function acceptFacts(facts: Fact[], userText: string | UserLine[], notes: string, archived = "", dropped: string[] = []): Note[] {
+  return acceptQuoted(facts, userText, notes, archived, dropped).map(({ quote: _quote, ...note }) => note);
 }
 
 // a fact keeps the quote it passed on, so a held batch rechecks that one and never a turned-away twin
-function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: string, archived = ""): HeldNote[] {
+function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: string, archived = "", dropped: string[] = []): HeldNote[] {
   const sources = Array.isArray(userText) ? userText : [{ text: userText }];
   const paragraphs = sources.filter(({ cardOnly }) => !cardOnly).map(({ text }) => text).join("\n\n").split(/\n\s*\n/).filter((paragraph) => !secretValue(paragraph));
   const lines = notes.split("\n");
@@ -651,11 +647,13 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
     }
     if (decided.has(squash(said))) return null;
     const target = replaceable(replaces, lines, claims) && !inSection(replaces) ? replaces : undefined;
-    const noted = (target ? lines.filter((note) => !sameLine(note, target)) : [...lines, ...archived.split("\n")]).map(words);
-    const quoted = quoteWords(said);
-    if (quoted.length && noted.some((note) => quoted.every((word) => note.includes(word)))) return null;
-    const known = words(line).join(" ") || squash(line);
-    if (seen.has(known) || noted.some((note) => ` ${note.join(" ")} `.includes(` ${known} `))) return null;
+    const noted = (target ? lines.filter((note) => !sameLine(note, target)) : [...lines, ...archived.split("\n")]).map(noteKey);
+    const known = noteKey(line) || squash(line);
+    if (seen.has(known)) return null;
+    if (noted.includes(known)) {
+      dropped.push("dup-line");
+      return null;
+    }
     seen.add(known);
     const note: HeldNote = { line, quote: said };
     if (target) note.replaces = target;
@@ -794,6 +792,8 @@ interface Batch {
   wrote?: Landed[];
   // its lines an earlier try left out as already the newest row, so a row landing after them never makes a retry add them
   seen?: Landed[];
+  // its repeats were logged on an earlier try
+  logged?: boolean;
 }
 
 /** Notes passing facts from new user lines into MEMORY.md once a 1:1 chat goes quiet. Never on the reply path. */
@@ -955,9 +955,12 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       console.warn(`[memory-pass] ${PICKS_FILE} read failed (${error instanceof Error ? error.name : "error"})`);
       return arm(botId, threadId);
     }
+    const dropped: string[] = [];
     const checked = batch.notes?.map((note) => note.kind || note.quote === undefined ? [note] :
-      acceptQuoted([{ fact: note.line, quote: note.quote, replaces: note.replaces }], note.quote, memory.text, timeline));
-    const accepted = checked?.flat() ?? acceptQuoted(batch.facts, batch.source, memory.text, timeline);
+      acceptQuoted([{ fact: note.line, quote: note.quote, replaces: note.replaces }], note.quote, memory.text, timeline, dropped));
+    const accepted = checked?.flat() ?? acceptQuoted(batch.facts, batch.source, memory.text, timeline, dropped);
+    if (!batch.logged) for (const reason of dropped) console.info(`[memory-pass] ${JSON.stringify({ result: "dropped", reason })}`);
+    batch.logged = true;
     // MEMORY.md may have taken a note in before the restart; the overflow row this batch wrote for it still earns its receipt
     const owed = batch.notes?.filter((note, index) => !checked?.[index]?.length && batch.wrote?.some(({ line }) => line === note.line)) ?? [];
     if (!accepted.length && !owed.length) {
