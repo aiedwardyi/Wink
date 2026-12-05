@@ -4,6 +4,9 @@
 import { pathToFileURL } from "node:url";
 import { STATS_SCHEMA_ID } from "../shared/stats-schema-id.ts";
 
+// wink-relay update rewrites the config from its flags, so a redeploy without the key turns stats off.
+const FIX = "redeploy the relay from this commit first, with --stats-read-key-sha256";
+
 export async function statsRelayGap(statsUrl) {
   const healthz = new URL("/v1/healthz", statsUrl);
   let read;
@@ -12,8 +15,8 @@ export async function statsRelayGap(statsUrl) {
     if (res.ok) read = (await res.json()).statsSchema ?? "none";
   } catch {}
   if (read === STATS_SCHEMA_ID) return null;
-  if (read === undefined) return `could not read ${healthz}: check the relay is up, or redeploy the relay from this commit first`;
-  return `the stats relay at ${healthz.host} reads stats schema ${read}, this commit sends ${STATS_SCHEMA_ID}: redeploy the relay from this commit first`;
+  if (read === undefined) return `could not read ${healthz}: check the relay is up, or ${FIX}`;
+  return `the stats relay at ${healthz.host} reads stats schema ${read}, this commit sends ${STATS_SCHEMA_ID}: ${FIX}`;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

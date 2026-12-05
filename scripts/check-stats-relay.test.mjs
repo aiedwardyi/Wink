@@ -23,12 +23,12 @@ const check = (url) => new Promise((done) => execFile(process.execPath, ["script
 describe("stats relay release gate", () => {
   it("fails a relay that reads an older schema, naming the fix", async () => {
     const url = await relay({ ok: true, statsSchema: "0123456789abcdef" });
-    expect(await statsRelayGap(url)).toBe(`the stats relay at ${new URL(url).host} reads stats schema 0123456789abcdef, this commit sends ${STATS_SCHEMA_ID}: redeploy the relay from this commit first`);
+    expect(await statsRelayGap(url)).toBe(`the stats relay at ${new URL(url).host} reads stats schema 0123456789abcdef, this commit sends ${STATS_SCHEMA_ID}: redeploy the relay from this commit first, with --stats-read-key-sha256`);
     expect(await check(url)).toMatchObject({ code: 1, out: expect.stringContaining("redeploy the relay from this commit first") });
   });
 
   it("fails a relay too old to say its schema", async () => {
-    expect(await statsRelayGap(await relay({ ok: true }))).toMatch(/reads stats schema none, .*redeploy the relay from this commit first$/);
+    expect(await statsRelayGap(await relay({ ok: true }))).toMatch(/reads stats schema none, .*redeploy the relay from this commit first, with --stats-read-key-sha256$/);
   });
 
   it("fails when the relay cannot be read", async () => {

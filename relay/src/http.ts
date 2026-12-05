@@ -182,7 +182,7 @@ export function createApiServer(opts: ApiOptions): Server {
 
     if (url === "/v1/healthz") {
       if (req.method !== "GET" && req.method !== "HEAD") return reply(res, 405, { error: "method" });
-      return reply(res, 200, { ok: true, statsSchema: STATS_SCHEMA_ID });
+      return reply(res, 200, stats ? { ok: true, statsSchema: STATS_SCHEMA_ID } : { ok: true });
     }
 
     const status = STATUS_RE.exec(url);

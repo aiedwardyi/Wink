@@ -4,7 +4,9 @@ import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { statsRelayGap } from "../../scripts/check-stats-relay.mjs";
+import { STATS_SCHEMA_ID } from "../../shared/stats-schema-id.ts";
 import { STATS_MAX_BYTES, STATS_MAX_INFLATED } from "../../shared/usage-stats.ts";
 import { configSchema } from "../src/config.ts";
 import { createLogger } from "../src/log.ts";
@@ -26,6 +28,7 @@ const batch = (patch: Record<string, unknown> = {}) => ({
 let h: Harness | undefined;
 const dirs: string[] = [];
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await h?.close();
   h = undefined;
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
@@ -63,10 +66,32 @@ async function store(now: () => number, config: Partial<typeof STATS> = {}, logs
 }
 
 describe("POST /v1/stats", () => {
-  it("answers 404 for both routes without stats in config", async () => {
+  it("answers 404 for both routes and healthz names no stats schema without stats in config", async () => {
     h = await startRelay();
     expect((await post(h, batch())).status).toBe(404);
     expect((await getDay(h, TODAY, READ_KEY)).status).toBe(404);
+    expect(reply(await call(h, "GET", "/v1/healthz"))).toEqual({ ok: true });
+  });
+
+  it("healthz names the stats schema it stores", async () => {
+    h = await startRelay({ stats: STATS });
+    expect(reply(await call(h, "GET", "/v1/healthz"))).toEqual({ ok: true, statsSchema: STATS_SCHEMA_ID });
+  });
+
+  it("the release check refuses a relay with stats off and passes one with them on", async () => {
+    // fetch cannot trust the test CA, so the check reads the real relay through node:https.
+    const gap = async (relay: Harness) => {
+      vi.stubGlobal("fetch", async (url: URL) => {
+        const res = await call(relay, "GET", url.pathname);
+        return new Response(new Uint8Array(res.body), { status: res.status });
+      });
+      return statsRelayGap(`https://relay.${relay.base}/v1/stats`);
+    };
+    h = await startRelay();
+    expect(await gap(h)).toMatch(/reads stats schema none, .*--stats-read-key-sha256/);
+    await h.close();
+    h = await startRelay({ stats: STATS });
+    expect(await gap(h)).toBeNull();
   });
 
   it("stores a batch with no address, label or time, and logs nothing", async () => {
