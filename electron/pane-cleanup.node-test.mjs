@@ -2471,6 +2471,31 @@ test("an idle worktree whose ignored files are only build output is still swept"
   assert.deepEqual(f.warnings, []);
 });
 
+test("an ignored user file inside a tracked build or coverage folder keeps its worktree", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  fs.appendFileSync(path.join(main, ".git", "info", "exclude"), "*.local\n.env\n");
+  for (const file of ["build/icon.txt", "src/coverage/policy.js"]) {
+    fs.mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
+    fs.writeFileSync(path.join(target, file), "tracked");
+  }
+  git(target, "add", ".");
+  git(target, "commit", "--quiet", "-m", "sources");
+  git(target, "update-ref", "refs/remotes/test/main", "HEAD");
+  const coverage = path.join(f.worktreeRoot, "coverage");
+  git(main, "worktree", "add", "--quiet", "-b", "test-coverage", coverage, "test-worker");
+  const files = [path.join(target, "build", "customers.local"), path.join(coverage, "src", "coverage", ".env")];
+  for (const file of files) fs.writeFileSync(file, "user data");
+  assert.deepEqual([target, coverage].map((dir) => git(dir, "status", "--porcelain")), ["", ""]);
+  await eligible(f);
+  await f.cleanup.sweep();
+  f.advance(2 * DAY_MS);
+  await f.cleanup.sweep();
+  assert.deepEqual(files.map((file) => fs.existsSync(file)), [true, true]);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [path.basename(line.path), line.reason, line.file]).sort(), [["coverage", "ignored", "src/coverage/.env"], ["worker", "ignored", "build/customers.local"]]);
+  assert.deepEqual(f.warnings, []);
+});
+
 test("an ignored-file walk past its cap keeps the worktree", async (t) => {
   const f = fixture(t);
   const { target } = repo(f);

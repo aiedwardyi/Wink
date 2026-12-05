@@ -795,14 +795,19 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return false;
     };
     if (await written()) return walk.left < 0 ? keep("walk cap") : hold("written");
-    const ignored = async () => (await git(target, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"])).split("\0").find((file) => file && !file.split("/").some((part) => REBUILT_RE.test(part)));
+    const listed = (await git(target, ["ls-files", "-z"])).split("\0").filter(Boolean);
+    // A build folder name says nothing about a folder git tracks files in (Wink tracks build/).
+    const sources = new Set();
+    for (const file of listed) for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) sources.add(file.slice(0, at));
+    const rebuilt = (file) => file.split("/").some((part, i, parts) => REBUILT_RE.test(part) && !sources.has(parts.slice(0, i + 1).join("/")));
+    const ignored = async () => (await git(target, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"])).split("\0").find((file) => file && !rebuilt(file));
     const stray = await ignored();
     if (stray) return keep("ignored", { file: stray });
     if (await busy(false)) return hold("busy");
     if (await isPinned(false)) return keep("pinned");
     const linked = await linkedInto(target, context);
     if (linked) return keep(linked.reason, linked);
-    const tracked = new Set((await git(target, ["ls-files", "-z"])).split("\0").filter(Boolean).map((file) => canonical(path.join(base, file))));
+    const tracked = new Set(listed.map((file) => canonical(path.join(base, file))));
     await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned());
     if (await busy() || !await directory(target) || await isPinned() || await git(target, ["status", "--porcelain"])) return;
     // Git can traverse tracked Windows junctions while removing the worktree.
