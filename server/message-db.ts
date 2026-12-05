@@ -826,6 +826,64 @@ export function searchMessagesOn(
   return hits;
 }
 
+/** search_my_chats' read of one chat: `phrase` and `terms` lowercased, `before` the row it stops short of, `until` the clock time its scan stops at. */
+export type RecallRead = { phrase: string; terms: string[]; limit: number; before?: string; until: number };
+/** A text row scored by how many `terms` it holds, one more than all of them when it holds the phrase; `replyId` is the bot's answer to an ask. */
+export type RecallHit = { messageId: string; at: number; score: number; replyId?: string };
+
+/** One chat's best text rows for search_my_chats, newest first among equals, reading each row's text once: a scan per word took a 352k-row chat past 18 s. `through` is the stamp of the first row left unread when `until` came first. */
+export function recallHitsOn(handle: DatabaseSync, threadId: string, { phrase, terms, limit, before, until }: RecallRead): { hits: RecallHit[]; through?: number } {
+  // SAFETY: This projection selects at and SQLite's rowid.
+  const cursor = before === undefined ? undefined
+    : handle.prepare("SELECT at, rowid AS row FROM messages WHERE thread_id = ? AND id = ?").get(threadId, before) as { at: number; row: number } | undefined;
+  const rows = handle.prepare(
+    "SELECT rowid, at, role, text FROM messages WHERE thread_id = ? AND kind = 'text' AND text IS NOT NULL" +
+      `${cursor ? " AND (at < ? OR (at = ? AND rowid < ?))" : ""} ORDER BY at DESC, rowid DESC`,
+  );
+  // arrays, not objects: a long chat is hundreds of thousands of rows
+  rows.setReturnArrays(true);
+  const read = handle.prepare("SELECT id, json_extract(json, '$.summarized') IS 1 AS summarized FROM messages WHERE rowid = ?");
+  const whole = terms.length + 1;
+  const best: Array<RecallHit & { row: number; ask: boolean }> = [];
+  let through: number | undefined;
+  let seen = 0;
+  // SAFETY: This SELECT list is rowid, at, role and a non-null text, read as arrays.
+  for (const [row, at, role, text] of rows.iterate(threadId, ...(cursor ? [cursor.at, cursor.at, cursor.row] : [])) as unknown as Iterable<[number, number, string, string]>) {
+    // a chat no page cache holds reads at disk speed, 13 s for 352k rows: the scan stops at its time, every row newer than `through` read
+    if (++seen % 512 === 0 && Date.now() > until) {
+      through = at;
+      break;
+    }
+    const lower = text.toLowerCase();
+    const score = lower.includes(phrase) ? whole : terms.length > 1 ? terms.filter((term) => lower.includes(term)).length : 0;
+    if (!score || (best.length === limit && score <= best.at(-1)!.score)) continue;
+    // SAFETY: This SELECT list is id and summarized.
+    const found = read.get(row) as { id: string; summarized: number };
+    if (found.summarized) continue;
+    const index = best.findIndex((hit) => hit.score < score);
+    best.splice(index < 0 ? best.length : index, 0, { messageId: found.id, at, score, row, ask: role === "user" });
+    best.length = Math.min(best.length, limit);
+    // the newest rows that hold the phrase: nothing older outranks them
+    if (best.length === limit && best.at(-1)!.score === whole) break;
+  }
+  const hits = best.map(({ row, ask, ...hit }) => {
+    const replyId = ask ? replyIdOn(handle, threadId, row) : undefined;
+    return replyId ? { ...hit, replyId } : hit;
+  });
+  return through === undefined ? { hits } : { hits, through };
+}
+
+/** The bot's answer to the ask at `row`: its next turn past any tool rows, unless someone spoke first. Read by rowid, so a reply a page of tool rows away is found in a chat no store holds. */
+export function replyIdOn(handle: DatabaseSync, threadId: string, row: number): string | undefined {
+  const next = handle.prepare(
+    "SELECT id, role FROM messages WHERE thread_id = ? AND rowid > ? AND (role = 'user' OR (role = 'bot' AND kind = 'text' AND trim(ifnull(text, '')) != '' " +
+      "AND json_extract(json, '$.summarized') IS NOT 1)) ORDER BY rowid LIMIT 1",
+  );
+  // SAFETY: This SELECT list is id and role.
+  const reply = next.get(threadId, row) as { id: string; role: string } | undefined;
+  return reply?.role === "bot" ? reply.id : undefined;
+}
+
 /** Test/shutdown hook — closes the handle so a wiped DATA_DIR starts clean. */
 export function closeMessageDb(): void {
   try {
