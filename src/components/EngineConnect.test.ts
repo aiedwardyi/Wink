@@ -2,7 +2,7 @@ import "./ProfileFields.test-dom.ts";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { persistPreference, I18nProvider } from "@/lib/i18n";
+import { persistPreference, I18nProvider, translate } from "@/lib/i18n";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import * as usageStats from "@/lib/usage-stats";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
@@ -572,7 +572,7 @@ describe("first engine connection", () => {
     const row = host.querySelector('[data-engine-connect="claude"]')!;
     expect(row.querySelector("button")!.textContent).toBe(locale === "en" ? "ClaudeSign In" : "Claude로그인");
     expect(row.textContent).toContain(locale === "en" ? "Claude can answer once you're signed in." : "로그인하면 Claude의 답변을 받을 수 있어요.");
-    expect(row.textContent).not.toContain(locale === "en" ? "A window opens and installs Claude." : "창이 열리고 Claude를 설치합니다.");
+    expect(row.textContent).not.toContain(translate(locale, "engineConnect.note"));
   });
 
   it.each(["en", "ko"] as const)("shows Claude as its name with one action and no download arrow in %s", async (locale) => {

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync as defaultExistsSync } from "node:fs";
 import { join as joinPath } from "node:path";
+import { translate } from "./i18n.mjs";
 
 /** Resolve only after the launcher really spawns or reports an error. */
 function launch(executable, args, options, run = execFile) {
@@ -90,7 +91,7 @@ export async function openBlankTerminal(platform = process.platform, run = execF
 const INSTALL_NAMES = { claudeAgent: "Claude Code", codex: "Codex", antigravityAgent: "Gemini (Antigravity)", grokAgent: "Grok", museAgent: "Meta Muse" };
 // Repo and worktree jobs need git, and Claude Code on Windows runs through Git Bash.
 const NEEDS_GIT = new Set(["claudeAgent", "codex"]);
-const installingLine = (driverKind) => `Installing ${INSTALL_NAMES[driverKind] ?? "the engine"}. This can take 1-2 minutes...`;
+const installingLine = (driverKind, locale) => translate(locale, "install.installing", { name: INSTALL_NAMES[driverKind] ?? translate(locale, "install.theEngine") });
 
 // Wink's own PATH predates any install, so each sign-in looks again: the registry PATH on Windows, and on macOS the native installers' dirs.
 const REFRESH_PATH = "$env:Path=$env:Path+';'+[Environment]::GetEnvironmentVariable('Path', 'Machine')+';'+[Environment]::GetEnvironmentVariable('Path', 'User')";
@@ -124,19 +125,19 @@ export async function openSignInTerminal({ command, driverKind }, platform = pro
   return false;
 }
 
-export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind }, platform) {
+export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind, locale }, platform) {
   const signIn = signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(signInCommand) ? signInCommand : null;
   if (platform === "win32") {
     // The Codex installer otherwise ends on a "Start Codex now?" prompt the sign-in step would wait behind.
     const installEnv = driverKind === "codex" ? "$env:CODEX_NON_INTERACTIVE='1'; " : "";
     return [
       "$ErrorActionPreference='Stop'",
-      `Write-Host '${installingLine(driverKind)}'`,
+      `Write-Host '${installingLine(driverKind, locale)}'`,
       ...(needsGit ? [
         REFRESH_PATH,
         "if (-not (Get-Command git -ErrorAction SilentlyContinue)) {",
         "$git = $false; try { winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements; $git = $LASTEXITCODE -eq 0 } catch {}",
-        `if (-not $git) { Write-Host "Git didn't install. Install Git from https://git-scm.com/download/win, then try again in Wink." }`,
+        `if (-not $git) { Write-Host "${translate(locale, "install.gitFailed")}" }`,
         REFRESH_PATH,
         "}",
       ] : []),
@@ -144,17 +145,17 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
         REFRESH_PATH,
         "if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {",
         "$node = $false; try { winget install -e --id OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements; $node = $LASTEXITCODE -eq 0 } catch {}",
-        `if (-not $node) { Write-Host "Node.js didn't install. Install Node.js LTS from https://nodejs.org, then try the install again in Wink."; return }`,
+        `if (-not $node) { Write-Host "${translate(locale, "install.nodeFailed")}"; return }`,
         REFRESH_PATH,
         "}",
       ] : []),
       `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`$ErrorActionPreference='Stop'\n${installEnv}${command}`, "utf16le").toString("base64")}`,
-      `if ($LASTEXITCODE -ne 0) { Write-Host "The install didn't finish. See the error above, then try the install again in Wink."; return }`,
+      `if ($LASTEXITCODE -ne 0) { Write-Host "${translate(locale, "install.failed")}"; return }`,
       REFRESH_PATH,
       ...(signIn ? [`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`] : []),
     ].join("\n");
   }
-  return `echo '${installingLine(driverKind)}'\n${signIn ? `{\n${command}\n} && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : command}`;
+  return `echo '${installingLine(driverKind, locale)}'\n${signIn ? `{\n${command}\n} && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : command}`;
 }
 
 export async function openInstallTerminal(install, platform = process.platform, run = execFile, deps = {}) {

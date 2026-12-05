@@ -94,7 +94,7 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   const hint = () => host.querySelector("[data-room-read-only]")?.textContent ?? null;
   expect(hint()).toBeNull();
   await type("@Wink fix the login page");
-  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Hana has to turn on "Can make bots work" for more.' : "Wink은(는) 읽고 답하기만 해요. 더 맡기려면 Hana 님이 '봇에게 일 시키기'를 켜야 해요.");
+  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Hana has to turn on "Can make bots work" for more.' : "Wink 봇은 읽고 답하기만 해요. 더 맡기려면 Hana 님이 '봇에게 일 시키기'를 켜야 해요.");
   await type("what's left?");
   expect(hint()).toContain("Pip");
   await type("@Sora lunch?");
