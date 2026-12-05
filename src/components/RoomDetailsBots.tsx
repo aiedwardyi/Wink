@@ -16,20 +16,27 @@ import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
 import { NewBotRow, type NewRow } from "./GroupWizard";
 import { WhoAnswersRow } from "./RoomDetailsRows";
-import { SUB_LIST, SUB_ROW } from "./RoomRoster";
+import { OwnBots, SUB_ROW } from "./RoomRoster";
 import { TeammateBotRows } from "./RoomTeamBots";
 
-/** `nested`: the rows under your name in the one roster, with your synced PCs' bots. */
-export function RoomDetailsBots({ group, nested }: { group: Group; nested?: readonly TeamBot[] }) {
-  const { t } = useI18n();
-  const { state, dispatch, refreshInstances } = useStore();
+/** Add bot's open picker and typed new bots, held by the panel: the first teammate's join moves the list into People. */
+export function useBotsDraft() {
   const [rows, setRows] = useState<NewRow[]>([]);
   const [addedNew, setAddedNew] = useState(0);
   const [adding, setAdding] = useState(false);
+  const nextRowKey = useRef(1);
+  return { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey };
+}
+export type BotsDraft = ReturnType<typeof useBotsDraft>;
+
+/** `nested`: the rows under your name in the one roster, with your synced PCs' bots; they fold into the box `id`. */
+export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft: BotsDraft; nested?: { bots: readonly TeamBot[]; id: string; open: boolean } }) {
+  const { t } = useI18n();
+  const { state, dispatch, refreshInstances } = useStore();
+  const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey } = draft;
   const [problem, setProblem] = useState(false);
   const [removing, setRemoving] = useState<Bot | null>(null);
   const confirm = usePresence(removing);
-  const nextRowKey = useRef(1);
   const memberIds = useRef(group.memberIds);
   memberIds.current = group.memberIds;
 
@@ -86,26 +93,36 @@ export function RoomDetailsBots({ group, nested }: { group: Group; nested?: read
     }
   };
 
+  const listed = (
+    <>
+      {inRoom.map((b) => (
+        <li key={b.id} data-room-bot={b.id} className={nested ? SUB_ROW : `${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
+          <BotAvatar bot={b} state="happy" size={nested ? 24 : 28} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[14px] text-ink">{b.name}</span>
+            <BotModelLine bot={b} />
+          </span>
+          <RemoveBotButton bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} onClick={() => setRemoving(b)} />
+        </li>
+      ))}
+      {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={nested?.bots ?? roomTeamBots(group)} people={roomPeople(group)} sub={Boolean(nested)} onProblem={() => setProblem(true)} />}
+    </>
+  );
+  const add = (
+    <button type="button" data-room-add-bot aria-expanded={adding} onClick={() => setAdding(!adding)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
+      + {t("groupWizard.addBot")}
+    </button>
+  );
   return (
     <>
-      <ul className={nested ? SUB_LIST : DETAILS_BOX} aria-label={t("chrome.bots")}>
-        {inRoom.map((b) => (
-          <li key={b.id} data-room-bot={b.id} className={nested ? SUB_ROW : `${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
-            <BotAvatar bot={b} state="happy" size={nested ? 24 : 28} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[14px] text-ink">{b.name}</span>
-              <BotModelLine bot={b} />
-            </span>
-            <RemoveBotButton bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} onClick={() => setRemoving(b)} />
-          </li>
-        ))}
-        {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={nested ?? roomTeamBots(group)} people={roomPeople(group)} sub={Boolean(nested)} onProblem={() => setProblem(true)} />}
-        <li className={nested ? "py-1.5" : DETAILS_ROW}>
-          <button type="button" data-room-add-bot aria-expanded={adding} onClick={() => setAdding(!adding)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
-            + {t("groupWizard.addBot")}
-          </button>
-        </li>
-      </ul>
+      {nested ? (
+        <OwnBots id={nested.id} open={nested.open} add={add}>{listed}</OwnBots>
+      ) : (
+        <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
+          {listed}
+          <li className={DETAILS_ROW}>{add}</li>
+        </ul>
+      )}
       {confirm.mounted && confirm.value && (
         <ConfirmDialog
           closing={confirm.closing}

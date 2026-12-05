@@ -9,19 +9,19 @@ import { usePresence } from "@/lib/use-presence";
 import { useStore, type Group } from "@/state/store";
 import type { TeamBot } from "@/state/store-types";
 
-import { InitialsAvatar, profileInitials } from "./Avatar";
+import { InitialsAvatar, profileInitials, type RoomBotLook } from "./Avatar";
 import { DETAILS_BOX, DETAILS_ROW, DetailsSwitch } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomCode } from "./RoomCode";
-import { RoomDetailsBots } from "./RoomDetailsBots";
+import { RoomDetailsBots, type BotsDraft } from "./RoomDetailsBots";
 import { RoomOwnName } from "./RoomOwnName";
-import { BotsToggle, RosterBots, StrayBots, useFolds } from "./RoomRoster";
+import { BotsToggle, RosterBots, StrayBots, useFolds, useHeldOrder } from "./RoomRoster";
 import { BotRow, JoinedBots } from "./RoomTeamBots";
 
 type Coded = RoomInviteCode | { problem: MessageKey };
 
-/** `nested`: one roster, each person's bots under them. */
-export function HostPeople({ group, nested = false }: { group: Group; nested?: boolean }) {
+/** `nested`: one roster, each person's bots under them, your Add bot on the panel's draft. */
+export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const teamRoom = isTeamRoom(group);
@@ -42,8 +42,12 @@ export function HostPeople({ group, nested = false }: { group: Group; nested?: b
   const folds = useFolds();
   const foldId = useId();
   const roster = nested ? hostRoster(group) : null;
-  const listed: Array<(typeof people)[number] & { bots: readonly TeamBot[] }> = roster ? roster.rows.flatMap((row) => (row.kind === "person" ? [row] : [])) : people.map((person) => ({ ...person, bots: [] }));
-  const removedRows: ReadonlyArray<{ id: string; name: string }> = roster ? roster.rows.filter((row) => row.kind === "removed") : removed;
+  const { rows, hold } = useHeldOrder(roster?.rows ?? []);
+  const listed: Array<(typeof people)[number] & { bots: readonly TeamBot[] }> = roster ? rows.flatMap((row) => (row.kind === "person" ? [row] : [])) : people.map((person) => ({ ...person, bots: [] }));
+  const removedRows: ReadonlyArray<{ id: string; name: string }> = roster ? rows.filter((row) => row.kind === "removed") : removed;
+  const yours = rows.find((row) => row.kind === "you")?.bots ?? [];
+  const yourFaces = nested ? [...state.bots.filter((bot) => group.memberIds.includes(bot.id)), ...yours] : [];
+  const yourName = state.config?.profile?.name || t("teamRoom.host");
   const removeBot = (bot: TeamBot) => void (group.hosted && removeTeamBot(group.hosted.roomId, bot.id).catch(() => setProblem("errors.request")));
 
   const fetchCode = async (): Promise<Coded> => {
@@ -138,8 +142,13 @@ export function HostPeople({ group, nested = false }: { group: Group; nested?: b
 
   return (
     <>
-      <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")}>
-        <RoomOwnName name={state.config?.profile?.name ?? ""} fallback={t("teamRoom.host")} below={roster && <RoomDetailsBots group={group} nested={roster.rows.find((row) => row.kind === "you")?.bots ?? []} />} />
+      <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")} {...hold}>
+        <RoomOwnName
+          name={state.config?.profile?.name ?? ""}
+          fallback={t("teamRoom.host")}
+          toggle={yourFaces.length > 0 && <BotsToggle name={yourName} bots={yourFaces} open={folds.isOpen("you")} controls={`${foldId}-you`} onToggle={() => folds.flip("you")} />}
+          below={nested && <RoomDetailsBots group={group} draft={nested} nested={{ bots: yours, id: `${foldId}-you`, open: folds.isOpen("you") }} />}
+        />
         {listed.map((person) => (
           <PersonRow
             key={person.id}
@@ -258,25 +267,27 @@ export function JoinedPeople({ room, nested = false }: { room: JoinedView; neste
       setProblem(true);
     }
   };
+  const roster = nested ? joinedRoster(room) : null;
+  const { rows, hold } = useHeldOrder(roster?.rows ?? []);
+  const foldToggle = (id: string, name: string, bots: ReadonlyArray<RoomBotLook & { id: string }>) => bots.length > 0 && <BotsToggle name={name} bots={bots} open={folds.isOpen(id)} controls={`${foldId}-${id}`} onToggle={() => folds.flip(id)} />;
   const canWork = (id: string, name: string) => mine && (
     <div className="mt-1 flex items-center justify-between gap-3 pl-[34px]">
       <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
       <DetailsSwitch on={works.has(id)} label={t("teamRoom.canWorkNamed", { name })} onToggle={() => void toggle(id)} />
     </div>
   );
-  if (nested) {
-    const { rows, strays } = joinedRoster(room);
+  if (roster) {
     return (
       <>
-        <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")}>
+        <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")} {...hold}>
           {rows.map((row) => {
-            if (row.kind === "you") return <RoomOwnName key={row.id} name={row.name} below={<JoinedBots room={room} nested={row.bots} />} />;
+            if (row.kind === "you") return <RoomOwnName key={row.id} name={row.name} toggle={foldToggle(row.id, row.name, row.bots)} below={<JoinedBots room={room} nested={{ bots: row.bots, id: `${foldId}-${row.id}`, open: folds.isOpen(row.id) }} />} />;
             const host = row.kind === "host";
             const id = host ? "host" : row.id;
             const bots = host ? [...(room.state?.bots ?? []), ...row.bots] : row.bots;
             // this PC is one of the host's, so the host row is you
             const yours = host && Boolean(room.me.host);
-            const list = yours ? <JoinedBots room={room} nested={bots} /> : bots.length > 0 && (
+            const list = yours ? <JoinedBots room={room} nested={{ bots, id: `${foldId}-${id}`, open: folds.isOpen(id) }} /> : bots.length > 0 && (
               <RosterBots id={`${foldId}-${id}`} open={folds.isOpen(id)} name={row.name}>
                 {bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}
               </RosterBots>
@@ -284,11 +295,11 @@ export function JoinedPeople({ room, nested = false }: { room: JoinedView; neste
             return (
               <PersonRow key={id} name={row.name} online={host ? room.link === "live" : room.online?.includes(row.id)} below={<>{canWork(id, row.name)}{list}</>}>
                 {host && <span className="shrink-0 text-[12px] text-ink-secondary">{t("teamRoom.host")}</span>}
-                {!yours && bots.length > 0 && <BotsToggle name={row.name} bots={bots} open={folds.isOpen(id)} controls={`${foldId}-${id}`} onToggle={() => folds.flip(id)} />}
+                {foldToggle(id, row.name, bots)}
               </PersonRow>
             );
           })}
-          {strays.length > 0 && <StrayBots>{strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}</StrayBots>}
+          {roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}</StrayBots>}
         </ul>
         {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
       </>

@@ -20,6 +20,14 @@ export function groupRoster<H extends RosterHead, B extends { owner: string }>(h
   return { rows, strays };
 }
 
+export const rowKey = (row: RosterHead) => `${row.kind}:${row.id}`;
+
+/** Rows keep the places they had in `before`; rows new since then go last. */
+export function keepOrder<R extends RosterHead>(rows: readonly R[], before: readonly string[]): R[] {
+  const at = new Map(before.map((key, index) => [key, index]));
+  return [...rows].sort((a, b) => (at.get(rowKey(a)) ?? before.length) - (at.get(rowKey(b)) ?? before.length));
+}
+
 /** Only you in the group: Group Details keeps the flat Bots list. */
 export const hostNests = (group: Group) => roomPeople(group).length > 0;
 export const joinedNests = (room: JoinedView) => Boolean(room.state?.teamBots) && !(room.me.host && !room.state?.people.length);

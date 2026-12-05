@@ -1,9 +1,10 @@
 // Group Details' nested roster parts: a person's bots as sub-rows that fold to their faces, and bots whose owner is not in the group.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { keepOrder, rowKey, type RosterHead } from "@/lib/room-roster";
 
 import { RoomBotAvatar, type RoomBotLook } from "./Avatar";
 import { DETAILS_ROW } from "./BotDetailsRows";
@@ -23,6 +24,22 @@ export function useFolds() {
       return next;
     });
   return { isOpen: (id: string) => !folded.has(id), flip };
+}
+
+/** Rows hold still while the pointer or focus is in the list, so a rename never moves a button under them; A-Z lands once both leave. */
+export function useHeldOrder<R extends RosterHead>(rows: R[]) {
+  const [pointer, setPointer] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const shown = useRef<string[]>([]);
+  const held = pointer || focus ? keepOrder(rows, shown.current) : rows;
+  shown.current = held.map(rowKey);
+  const hold = {
+    onPointerEnter: () => setPointer(true),
+    onPointerLeave: () => setPointer(false),
+    onFocus: () => setFocus(true),
+    onBlur: (event: FocusEvent) => setFocus(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)),
+  };
+  return { rows: held, hold };
 }
 
 export function BotsToggle({ name, bots, open, controls, onToggle }: { name: string; bots: ReadonlyArray<RoomBotLook & { id: string }>; open: boolean; controls: string; onToggle: () => void }) {
@@ -46,6 +63,19 @@ export function RosterBots({ id, open, name, children }: { id: string; open: boo
     <Fold open={open} id={id}>
       <ul aria-label={t("teamRoom.botsOf", { name })} className={SUB_LIST}>{children}</ul>
     </Fold>
+  );
+}
+
+/** Your bots under your name fold like anyone's; + Add bot stays out of the fold. */
+export function OwnBots({ id, open, add, children }: { id: string; open: boolean; add?: ReactNode; children: ReactNode }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <Fold open={open} id={id}>
+        <ul aria-label={t("chrome.bots")} className={SUB_LIST}>{children}</ul>
+      </Fold>
+      {add && <div className="py-1.5 pl-[34px]">{add}</div>}
+    </>
   );
 }
 

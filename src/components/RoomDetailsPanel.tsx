@@ -21,7 +21,7 @@ import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea, SwitchRow } from 
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameActions } from "./RenameActions";
 import { useRoomAlerts } from "./RoomAlertsBell";
-import { RoomDetailsBots, RoomWhoAnswers } from "./RoomDetailsBots";
+import { RoomDetailsBots, RoomWhoAnswers, useBotsDraft } from "./RoomDetailsBots";
 import { HostPeople, JoinedPeople } from "./RoomDetailsPeople";
 import { RoomFolderRow, SearchChatRow } from "./RoomDetailsRows";
 import { RoomPicture, TeamRoomPicture } from "./RoomPicture";
@@ -40,6 +40,7 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
   const sections = useRef<Partial<Record<RoomDetailsSection, HTMLElement | null>>>({});
   const target = useRoomDetailsTarget();
   const joined = useLoadedJoinedRooms().find((room) => room.roomId === joinedId);
+  const draft = useBotsDraft();
 
   const close = () => {
     restoreFocusOnClose.current = true;
@@ -99,8 +100,8 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
         {group ? (
           <>
             {section("room", t("room.section"), <HostRoom group={group} phone={phone} />, false)}
-            {!group.dm && section("people", hostNests(group) ? `${peopleLabel(1 + roomPeople(group).length)} · ${botsLabel(group.memberIds.length + roomTeamBots(group).length)}` : peopleLabel(1 + roomPeople(group).length), <><HostPeople group={group} nested={hostNests(group)} />{hostNests(group) && <RoomWhoAnswers group={group} />}</>)}
-            {!group.dm && !hostNests(group) && section("bots", botsLabel(group.memberIds.length + roomTeamBots(group).length), <RoomDetailsBots group={group} />)}
+            {!group.dm && section("people", hostNests(group) ? `${peopleLabel(1 + roomPeople(group).length)} · ${botsLabel(group.memberIds.length + roomTeamBots(group).length)}` : peopleLabel(1 + roomPeople(group).length), <><HostPeople group={group} nested={hostNests(group) ? draft : undefined} />{hostNests(group) && <RoomWhoAnswers group={group} />}</>)}
+            {!group.dm && !hostNests(group) && section("bots", botsLabel(group.memberIds.length + roomTeamBots(group).length), <RoomDetailsBots group={group} draft={draft} />)}
           </>
         ) : joined && (
           <>
