@@ -35,7 +35,7 @@ export type UsageRefreshStatus =
   | "limit_reached";
 /** `cleared`: the provider answered that this login has no plan quota, so the caller drops the stored report. */
 type Result = { report?: Report; error?: string; retryAt: number; status?: UsageRefreshStatus; resetsAt?: number | null; cleared?: true };
-type Options = { instanceId: string; cli?: string; environment?: NodeJS.ProcessEnv; museModel?: string; account?: AccountContext; fresh?: boolean; maxAgeMs?: number };
+type Options = { instanceId: string; cli?: string; environment?: NodeJS.ProcessEnv; museModel?: string; account?: AccountContext; fresh?: boolean; tap?: boolean; maxAgeMs?: number };
 const usableReport = (report: Report | undefined): report is Report =>
   Boolean(report && report.windows.length > 0 && Number.isFinite(Date.parse(report.observedAt)));
 const percent = z.number().finite().nonnegative();
@@ -646,7 +646,7 @@ export function createUsageRefresh(deps: {
     const key = options.account ? `${options.instanceId}:${options.account.generation}` : options.instanceId;
     const epoch = epochs.get(options.instanceId);
     const cached = driver === "claudeAgent" ? undefined : cache.get(key);
-    if (cached && (!cached.settled || (!options.fresh && clock() < cached.retryAt))) return cached.pending;
+    if (cached && (!cached.settled || (!options.fresh && !options.tap && clock() < cached.retryAt))) return cached.pending;
     const retryAt = clock() + (deps.throttleMs ?? 30_000);
     active.set(options.instanceId, (active.get(options.instanceId) ?? 0) + 1);
     let released = false;
