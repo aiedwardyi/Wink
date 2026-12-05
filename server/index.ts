@@ -9676,6 +9676,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       });
     }
     if (path === "/api/about-you/decline" && method === "POST") return aboutYouRoutes.decline(res);
+    m = path.match(/^\/api\/about-you\/decline\/([\w-]+)$/);
+    if (m && (method === "POST" || method === "DELETE")) {
+      const bot = store.bot(m[1]);
+      if (!bot) return json(res, 404, { error: "no such bot" });
+      return aboutYouRoutes.dismiss(res, bot.id, method === "POST");
+    }
     m = path.match(/^\/api\/about-you\/sources\/([^/]+)$/);
     if (m && method === "DELETE") {
       // the removed lines are out of every bot's lookup before the removal is answered

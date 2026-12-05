@@ -5,8 +5,10 @@ import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { isImportPrompt } from "@/lib/import-links";
 import { useI18n } from "@/lib/i18n";
-import { api, useStore } from "@/state/store";
+import { importOffer } from "@/lib/import-offer";
+import { api, useStore, type Bot } from "@/state/store";
 import { ImportPromptBox, SkippedLines } from "./AboutYouCard";
+import { BotAvatar } from "./Avatar";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { StepMark } from "./DeviceSetupParts";
 import { Fold } from "./Fold";
@@ -25,36 +27,6 @@ const ICON_BUTTON = "relative flex size-8 shrink-0 items-center justify-center r
 // and the thumb's shadow stays cut at the group's edge as the scroll clip cut it
 const SCOPE_HIT = "[@media(pointer:coarse)]:[&_[role=radiogroup]]:overflow-visible [@media(pointer:coarse)]:[&_[data-segmented-thumb]]:[clip-path:inset(-3px_round_var(--radius-lg))] [@media(pointer:coarse)]:[&_[role=radio]]:after:absolute [@media(pointer:coarse)]:[&_[role=radio]]:after:inset-x-0 [@media(pointer:coarse)]:[&_[role=radio]]:after:-inset-y-[6.5px] [@media(pointer:coarse)]:[&_[role=radio]]:after:z-10";
 
-// the last answers, so a chat opened after them paints the row without waiting
-let offered: boolean | null = null;
-const ownImport = new Set<string>();
-// each dismissal, so a lookup that was already out when the row was dismissed cannot bring it back
-let dismissals = 0;
-
-export type ImportOffer = { offer: boolean | null; close: () => void };
-
-/** A chat with nothing in it yet offers the import while Import Memory is empty, this bot holds no import of its own and it was never dismissed; null until known. */
-export function useImportOffer(botId: string, fresh: boolean): ImportOffer {
-  const [offer, setOffer] = useState(offered && !ownImport.has(botId));
-  useEffect(() => {
-    if (!fresh) return;
-    let gone = false;
-    const asked = dismissals;
-    void api(`/api/about-you?bot=${encodeURIComponent(botId)}`).then((body) => {
-      if (dismissals !== asked) return;
-      offered = Array.isArray(body?.sources) && !body.sources.length && body.declined !== true;
-      if (body?.imported === true) ownImport.add(botId);
-      if (!gone) setOffer(offered && !ownImport.has(botId));
-    }).catch(() => {
-      if (!gone) setOffer(false);
-    });
-    return () => {
-      gone = true;
-    };
-  }, [botId, fresh]);
-  return { offer: fresh ? offer : false, close: () => setOffer(false) };
-}
-
 function Step({ step, title, children }: { step: number; title: string; children: ReactNode }) {
   return (
     <div className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5">
@@ -67,11 +39,11 @@ function Step({ step, title, children }: { step: number; title: string; children
   );
 }
 
-/** Before a chat's first message: bring what another AI knows about the user, for every bot or only this one. */
-export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: () => void }) {
+/** Bring what another AI knows about the user, for every bot or only this one. */
+export function ImportMemoryCard({ botId, threadId, startOpen = false }: { botId: string; threadId: string; startOpen?: boolean }) {
   const { t } = useI18n();
   const { dispatch } = useStore();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen);
   const [prompt, setPrompt] = useState(false);
   const [text, setText] = useState("");
   const [scope, setScope] = useState<Scope>("all");
@@ -80,12 +52,7 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
   const [saved, setSaved] = useState<Saved | null>(null);
   const saves = useRef(0);
 
-  const dismiss = () => {
-    offered = false;
-    dismissals++;
-    onClose();
-    void api("/api/about-you/decline", { method: "POST" }).catch(() => {});
-  };
+  const onClose = () => importOffer.close(threadId);
 
   const paste = async () => {
     try {
@@ -108,11 +75,8 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
       // lines held back for Keep still open the saved box, where the user can bring them in
       if (!body.added && !body.flagged?.length) setNote(aboutYouNote(body, t));
       else {
-        // the card stays gone once this paste put something in memory; flagged lines alone wait for Keep
-        if (body.added) {
-          if (scope === "all") offered = false;
-          else ownImport.add(botId);
-        }
+        // no chat offers it again once this paste put something in memory; flagged lines alone wait for Keep
+        if (body.added) importOffer.imported(threadId, botId);
         setSaved({ ...body, scope, id: ++saves.current });
         setText("");
         setPrompt(false);
@@ -128,10 +92,7 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
   const keep = async (line: string) => {
     if (!saved) return;
     const body: Added = await api(route(saved.scope), { method: "POST", body: JSON.stringify({ keep: [line], source: saved.source }) });
-    if (body.added) {
-      if (saved.scope === "all") offered = false;
-      else ownImport.add(botId);
-    }
+    if (body.added) importOffer.imported(threadId, botId);
     // only the box this Keep started from counts it: another import may be on screen by now
     setSaved((before) => (before?.id === saved.id ? { ...before, added: before.added + body.added } : before));
   };
@@ -184,7 +145,7 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
             {open ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           </span>
         </button>
-        <button type="button" onClick={dismiss} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
+        <button type="button" onClick={() => importOffer.hide(threadId, botId)} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
           <X size={16} aria-hidden />
         </button>
       </div>
@@ -237,5 +198,46 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
         </div>
       </Fold>
     </section>
+  );
+}
+
+/** The offer as the bot saying it: its face and name over a line in its voice, then the card. */
+export function ImportOfferMessage({ bot, opened }: { bot: Bot; opened: boolean }) {
+  const { t } = useI18n();
+  const row = useRef<HTMLDivElement>(null);
+  // brought back below the last message: bring it into view
+  useEffect(() => {
+    if (opened) row.current?.scrollIntoView({ block: "nearest" });
+  }, [opened]);
+  return (
+    <div ref={row} data-import-offer className="flex w-full flex-col items-start gap-1.5">
+      {/* the sender label a room's bots speak under */}
+      <div className="mt-1 flex items-center gap-1.5 pl-0.5">
+        <BotAvatar bot={bot} state="happy" size={16} motion="none" motionKey={0} animated={false} />
+        <span className="text-[11px] font-medium text-ink-secondary">{bot.name}</span>
+      </div>
+      <div className="w-fit max-w-[min(42rem,78%)] break-keep rounded-2xl bg-card px-4 py-2.5 text-[15px] leading-relaxed text-ink max-sm:max-w-full">
+        {t("importCard.botLine")}
+      </div>
+      <ImportMemoryCard key={bot.threadId} botId={bot.id} threadId={bot.threadId} startOpen={opened} />
+    </div>
+  );
+}
+
+/** After the chat's first message, the offer waits here, one line above the message box. */
+export function ImportSlimRow({ botId, threadId }: { botId: string; threadId: string }) {
+  const { t } = useI18n();
+  return (
+    <div data-import-slim className="px-5 pb-2">
+      <div className="flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] py-0.5 pl-3 pr-0.5">
+        <Import size={13} aria-hidden className="shrink-0 text-accent" />
+        <button type="button" onClick={() => importOffer.open(threadId, botId)} className={cn(LINK, "min-w-0 flex-1 truncate text-left text-[12.5px] text-ink")}>
+          {t("importCard.title")}
+        </button>
+        <button type="button" onClick={() => importOffer.hide(threadId, botId)} aria-label={t("importCard.dismiss")} className={ICON_BUTTON}>
+          <X size={14} aria-hidden />
+        </button>
+      </div>
+    </div>
   );
 }

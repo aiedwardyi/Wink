@@ -28,6 +28,8 @@ export const aboutYouFile = () => join(DATA_DIR, "about-you", "MEMORY.md");
 export const botImportFile = (botId: string) => join(workspaceDir(botId), "memory", IMPORT_FILE);
 // beside Import Memory, so the decline travels wherever that folder does
 const declinedFile = () => join(DATA_DIR, "about-you", "declined");
+// the bots whose offer the X closed, one id a line, so every PC reads it
+const dismissedFile = () => join(DATA_DIR, "about-you", "dismissed");
 
 // a saved line comes from text another AI wrote, so nothing in it may read as markup or as Wink's own framing
 function clean(text: string): string {
@@ -232,6 +234,17 @@ export function declineImport(): void {
   writeFileAtomic(declinedFile(), "", { mode: 0o600 });
 }
 
+export function importDismissed(botId: string): boolean {
+  return savedLines(readOrEmpty(dismissedFile())).includes(botId);
+}
+
+/** The X closes one bot's offer; Import memory in its details brings it back. */
+export function dismissImport(botId: string, on: boolean): void {
+  const rest = savedLines(readOrEmpty(dismissedFile())).filter((id) => id !== botId);
+  mkdirSync(join(DATA_DIR, "about-you"), { recursive: true, mode: 0o700 });
+  writeFileAtomic(dismissedFile(), [...rest, ...(on ? [botId] : [])].map((id) => `${id}\n`).join(""), { mode: 0o600 });
+}
+
 // date: the newest import from this source
 export type AboutYouSource = { source: string; facts: string[]; date?: string };
 
@@ -344,11 +357,15 @@ export function day(ms: number): string {
 
 export const aboutYouRoutes = {
   get(res: ServerResponse, botId?: string) {
-    return json(res, 200, { sources: aboutYouSources(), declined: importDeclined(), imported: Boolean(botId && botImported(botId)) });
+    return json(res, 200, { sources: aboutYouSources(), declined: importDeclined(), imported: Boolean(botId && botImported(botId)), dismissed: Boolean(botId && importDismissed(botId)) });
   },
   decline(res: ServerResponse) {
     declineImport();
     return json(res, 200, { declined: true });
+  },
+  dismiss(res: ServerResponse, botId: string, on: boolean) {
+    dismissImport(botId, on);
+    return json(res, 200, { dismissed: on });
   },
   async add(req: IncomingMessage, res: ServerResponse, now = Date.now, saved: () => Promise<void> = async () => {}) {
     const asked = await readImportRequest(req);

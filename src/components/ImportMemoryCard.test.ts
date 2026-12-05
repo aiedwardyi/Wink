@@ -37,6 +37,7 @@ afterEach(async () => {
   unmount = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 async function mount(current: Bot, aboutYou: { sources: unknown[]; declined: boolean; imported?: boolean }, post?: (url: string) => Response, hold?: Promise<void>) {

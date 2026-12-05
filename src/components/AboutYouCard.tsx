@@ -2,6 +2,7 @@ import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { importOffer } from "@/lib/import-offer";
 import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
 import { UNNAMED_SOURCE } from "../../shared/about-you-note";
@@ -170,6 +171,7 @@ export function AboutYouCard() {
     try {
       const body = await adding;
       if (seq === listSeq.current) replaceSources(body.sources);
+      if (body.added) importOffer.saved();
       setImportDraft({ text: "", pending: null });
       setMore(false);
       setNote(body.added ? { text: t("aboutYou.success", { source: named(body.source || UNNAMED_SOURCE) }), ok: true } : { text: t(body.found ? "aboutYou.nothingNew" : "aboutYou.noFacts"), ok: false });
