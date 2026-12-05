@@ -595,8 +595,7 @@ test("a relay-only PC opens in the Wink window, signed in once through the brows
   assert.deepEqual(pc.loopback.map(([url, status]) => [new URL(url).host, status]), [[`127.0.0.1:${opened.searchParams.get("port")}`, 200]]);
   const done = pc.loopback[0][2];
   assert.match(done, /<html lang="ko">/);
-  assert.match(done, /<svg[^>]*aria-hidden="true"/);
-  assert.match(done, /<h2[^>]*>packaged\.deviceTabOpen<\/h2><p[^>]*>packaged\.deviceTabClose<\/p>/);
+  assert.match(done, /<div[^>]*><svg[^>]*aria-label="Wink".*?<\/svg><h2[^>]*><svg[^>]*aria-hidden="true".*?<\/svg>packaged\.deviceTabOpen<\/h2><p[^>]*>packaged\.deviceTabClose<\/p>/);
   assert.doesNotMatch(done, /google\.failedHint|<script|<button/);
   const claims = pc.calls.filter((call) => call.method === "POST");
   assert.equal(claims.length, 1);
@@ -1229,8 +1228,8 @@ test("the loopback takes one well-formed code from this PC and answers the tab o
   assert.equal(back.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'");
   // That code claims nothing, so the tab gets one line and no check mark.
   const failed = await back.text();
-  assert.match(failed, /<div[^>]*><p[^>]*>Go back to Wink and try again\.<\/p><\/div>/);
-  assert.doesNotMatch(failed, /<svg|<h2|Wink is open|<script/);
+  assert.match(failed, /<div[^>]*><svg[^>]*aria-label="Wink".*?<\/svg><p[^>]*>Go back to Wink and try again\.<\/p><\/div>/);
+  assert.doesNotMatch(failed, /aria-hidden|<h2|Wink is open|<script/);
   // An unknown code claims nothing, and the listener is gone once the sign-in ends.
   assert.equal(await result, "refused");
   await assert.rejects(fetch(`http://127.0.0.1:${port}/?code=${code}`));
