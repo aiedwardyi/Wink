@@ -52,7 +52,7 @@ import "./avatar-image.ts";
 import "./bot-profile.ts";
 import "./generate-image.ts";
 import { loadKeyUses } from "./key-broker.ts";
-import { loadAnalyticsConsent } from "./analytics-consent.ts";
+import { loadAnalyticsChoice } from "./analytics-consent.ts";
 import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
@@ -9222,7 +9222,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (method === "GET" && path === "/api/analytics") {
-      return json(res, 200, { enabled: loadAnalyticsConsent(DATA_DIR, snagUserData !== undefined && readErrorReportConsent(snagUserData)), capture: usageStats.capturing(), period: usageStats.period() });
+      const { enabled } = loadAnalyticsChoice(DATA_DIR);
+      // chosen: an answer is saved, so setup run again keeps it.
+      return json(res, 200, { enabled: enabled ?? (snagUserData !== undefined && readErrorReportConsent(snagUserData)), chosen: enabled !== null, capture: usageStats.capturing(), period: usageStats.period() });
     }
     if (method === "PUT" && path === "/api/analytics") {
       const body = await readBody(req);

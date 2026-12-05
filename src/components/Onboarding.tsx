@@ -77,7 +77,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     const dialog = dialogRef.current;
     if (!dialog) return;
     const controls = () => [...dialog.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
     )];
     const primary = step === 1 && instances?.some(engineReady)
       ? dialog.querySelector<HTMLElement>("[data-engine-connect-primary]:not([disabled])") : null;
