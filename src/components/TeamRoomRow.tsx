@@ -244,8 +244,8 @@ export interface RoomEmpty {
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
 export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence }: {
   lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; hasMore?: boolean; loadOlder?: (beforeCommit: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
-  /** Takes a line home under its author's name. */
-  takeHome?: (message: Message, author: string) => void;
+  /** Takes a line home; the server reads its author. */
+  takeHome?: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
 }) {
   const preview = useChatPreview();
@@ -256,10 +256,6 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
   const [menu, setMenu] = useState<MessageMenuRequest | null>(null);
   const { value: shownMenu, closing: menuClosing } = usePresence(menu);
   const byId = useMemo(() => new Map(lines.map((line) => [line.id, line])), [lines]);
-  const authorOf = (line: RoomLine) => {
-    const owner = ownerName(line.author, people);
-    return owner ? t("teamRoom.botOwner", { name: line.author.name, owner }) : line.author.kind === "host" ? hostName : people.find((person) => person.id === line.author.id)?.name;
-  };
   const fileState = useRoomFilesState(base);
   const canTranslate = useTranslationAvailable(base);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -374,10 +370,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
         {...shownMenu}
         closing={menuClosing}
         onReply={onReply}
-        onTakeHome={takeHome && ((message) => {
-          const line = byId.get(message.id);
-          takeHome(message, (line && authorOf(line)) || message.author?.name || hostName || t("chat.you"));
-        })}
+        onTakeHome={takeHome}
         onPin={(message) => notice?.set?.(notice.entryId === (message.roomEntryId ?? message.id) ? null : message.roomEntryId ?? message.id)}
         onReact={onReact && ((emoji) => onReact(shownMenu.target.message, emoji))}
         onClose={() => setMenu(null)}
@@ -433,7 +426,8 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
             const own = mine(line);
             const before = lines[startIndex + index - 1];
             const named = !own && (!before || before.author.id !== line.author.id || before.author.kind !== line.author.kind);
-            const authorName = authorOf(line);
+            const owner = ownerName(line.author, people);
+            const authorName = owner ? t("teamRoom.botOwner", { name: line.author.name, owner }) : line.author.kind === "host" ? hostName : people.find((person) => person.id === line.author.id)?.name;
             const visible = { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
             const quote = line.replyToId ? byId.get(line.replyToId) : undefined;
             const newDay = !before || new Date(before.at).toDateString() !== new Date(line.at).toDateString();

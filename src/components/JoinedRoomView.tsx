@@ -133,7 +133,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         people={room?.state?.people}
         hostName={room?.state?.host}
         onReply={selectReply}
-        takeHome={name ? (message, author) => void takeNoteHome(dispatch, { id: roomId, name }, author, message.text ?? "") : undefined}
+        takeHome={name ? (message) => void takeNoteHome(dispatch, roomId, message.id) : undefined}
         reactionNames={names}
         onReact={room?.canReact ? (message, emoji) => void reactInJoinedRoom(roomId, message.roomEntryId ?? message.id, emoji).catch(() => {}) : undefined}
         notice={{

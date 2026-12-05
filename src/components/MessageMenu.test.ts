@@ -735,8 +735,21 @@ describe("message menu in rooms", () => {
     await act(async () => { row.click(); });
     const sent = calls.slice(before);
     const take = sent.find(([url]) => String(url) === "/api/notes-home")!;
-    expect(JSON.parse(String(take[1]!.body))).toEqual({ group: { id: "g", name: "Room" }, author: "Ada", text: "ship Friday" });
+    expect(JSON.parse(String(take[1]!.body))).toEqual({ groupId: "g", messageId: "b1" });
     expect(sent.some(([url, init]) => String(url).startsWith("/api/groups/") && init?.method === "POST")).toBe(false);
+  });
+
+  it("takes a Reply home by its id, so the server reads who it replied to", async () => {
+    const host = await mountRoom(members, room([roomBot("b1", "ship Friday"), { ...userMsg("u1", "adada"), replyToId: "b1" }]));
+    const calls = vi.mocked(fetch).mock.calls;
+    const before = calls.length;
+    vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/notes-home"
+      ? Response.json({ botId: "m1", threadId: "notes-1" })
+      : new Response("{}", { status: 404 }));
+    await rightClick(host.querySelector('[data-mid="u1"] [data-orbit-message-content]')!);
+    await act(async () => { messageMenu()!.querySelector<HTMLButtonElement>("[data-menu-take-home]")!.click(); });
+    const take = calls.slice(before).find(([url]) => String(url) === "/api/notes-home")!;
+    expect(JSON.parse(String(take[1]!.body))).toEqual({ groupId: "g", messageId: "u1" });
   });
 });
 

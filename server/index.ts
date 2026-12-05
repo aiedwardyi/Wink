@@ -73,10 +73,10 @@ import { captureHostBotPicture, hostSend, liveBotChain } from "./rooms/send.ts";
 import { keepRoomUploads } from "./rooms/upload-timeouts.ts";
 import { roomNotification, roomPing, type RoomAlert } from "./rooms/alerts.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged } from "./rooms/door.ts";
-import { roomById, ROOM_TEXT_MAX } from "./rooms/db.ts";
+import { roomById, roomPeople, ROOM_TEXT_MAX } from "./rooms/db.ts";
 import { GuestClient } from "./rooms/guest-client.ts";
 import { ownerRoomCode } from "./rooms/invites.ts";
-import { joinedRooms, leftByHand, myRoomBotThreads, roomTaskThreads, seatTaken } from "./rooms/joined.ts";
+import { joinedEntry, joinedRoom, joinedRooms, leftByHand, myRoomBotThreads, roomTaskThreads, seatTaken } from "./rooms/joined.ts";
 import { joinedRoute } from "./rooms/joined-routes.ts";
 import { MyRoomBotTurns } from "./rooms/my-room-bots.ts";
 import { GuestSessions } from "./rooms/guest-sessions.ts";
@@ -399,7 +399,8 @@ import { GoogleAccount, applyGoogleAccountMessage, googlePhotoOffered, googlePro
 import { quorumRoute } from "./quorum-route.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks } from "./quick-ask.ts";
 import { stoppedReplies, stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
-import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
+import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
+import { notesThreadIds } from "./notes-thread.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
 import { effectiveModelDial } from "./model-dial-default.ts";
@@ -2206,8 +2207,8 @@ function threadSyncTarget(threadId: string): { botId: string; botSyncId: string 
   const bot = store.botByThread(threadId);
   if (!bot || !store.taskByThread(bot.id, threadId) || store.groupByThread(threadId)) return null;
   const botSyncId = chatSyncBotId(profileSyncSettings, bot.id);
-  // a routine run or a joined room's task is not the user chat; synced, another PC would follow it. A group's notes would read as a 1:1 there.
-  if (!botSyncId || routineThreadIds().has(threadId) || myRoomBotThreads().has(threadId) || store.taskByThread(bot.id, threadId)?.notesFrom) return null;
+  // a routine run or a joined room's task is not the user chat; synced, another PC would follow it
+  if (!botSyncId || sideThreadIds().has(threadId)) return null;
   return { botId: bot.id, botSyncId };
 }
 
@@ -2216,8 +2217,16 @@ function routineThreadIds(): Set<string> {
 }
 
 function sideThreadIds(): Set<string> {
-  return new Set([...routineThreadIds(), ...myRoomBotThreads()]);
+  return new Set([...routineThreadIds(), ...myRoomBotThreads(), ...notesThreadIds(store.bots)]);
 }
+
+const notesHomeRooms: RoomReads = {
+  people: (roomId) => roomPeople(roomId, true),
+  joined: (roomId) => {
+    const state = joinedRoom(roomId)?.state;
+    return state ? { name: state.roomName, people: state.people, line: (id) => joinedEntry(roomId, id) ?? undefined } : null;
+  },
+};
 
 const notOwnerChats = () => new Set([...routineThreadIds(), ...roomTaskThreads()]);
 
@@ -9554,7 +9563,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "POST") {
       return await threadRoutes.reaction(req, res, m);
     }
-    if (method === "POST" && path === "/api/notes-home") return await notesHomeRoute(req, res, store);
+    if (method === "POST" && path === "/api/notes-home") return await notesHomeRoute(req, res, { store, rooms: notesHomeRooms, owner: () => cfg.profile?.name?.trim() || "User" });
     if (method === "POST" && path === "/api/bots") {
       return await botRoutes.create(req, res);
     }
