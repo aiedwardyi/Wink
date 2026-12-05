@@ -50,6 +50,21 @@ it.each([
   expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[true, 7]]);
 });
 
+it("ends the card with Star on GitHub below the footer line, with no glow behind the icon", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(OnboardingFinish, { onDone: vi.fn() }))));
+  try {
+    expect(host.querySelector('[class*="blur"]')).toBeNull();
+    const footer = host.querySelector("a")!.parentElement!;
+    expect(footer).toBe(host.firstElementChild!.lastElementChild);
+    expect(footer.classList).toContain("border-t");
+    expect(footer.previousElementSibling!.contains(host.querySelector("button"))).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
 it("keeps an Off saved on this PC when setup runs again", async () => {
   saved = { enabled: false, chosen: true };
   await finish();
