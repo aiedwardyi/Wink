@@ -7,6 +7,7 @@ import { BUILT_IN_DRIVERS } from "../server/drivers/builtIn.ts";
 import { createFixtureHome } from "../server/testing/test-home.ts";
 import { trustedTerminalSender } from "./terminal-host.mjs";
 import * as terminal from "./terminal-launch.mjs";
+import { macInstallEnv, macInstallScript, runMacInstall } from "./mac-install.mjs";
 
 const install = await import("./engine-install.mjs").catch(() => ({}));
 const descriptor = { driverKind: "codex", command: "npm install -g official", needsNode: true, signInCommand: "official login" };
@@ -171,6 +172,57 @@ describe("engine install IPC", () => {
     expect(d.blank).not.toHaveBeenCalled();
   });
 
+  describe("on a Mac", () => {
+    const mac = (finished) => {
+      let handler;
+      const d = { copy: vi.fn(), open: vi.fn(async () => true), blank: vi.fn(async () => true), background: vi.fn(async () => finished) };
+      install.registerEngineInstall({ handle: (_channel, fn) => { handler = fn; } }, {
+        trusted: () => true, server: () => ({ port: 8799 }), fetch: async () => ({ ok: true, json: async () => descriptor }), platform: "darwin", ...d,
+      });
+      return { ...d, call: (...args) => handler({}, "codex", ...args) };
+    };
+
+    it.each([[true, undefined, "sign-in"], [true, true, "installed"], [false, undefined, "failed"]])("answers when the install ends (finished %s, install-only %s): %s", async (finished, installOnly, answer) => {
+      const d = mac(finished);
+      expect(await d.call(installOnly)).toBe(answer);
+      expect(d.background).toHaveBeenCalledExactlyOnceWith(installOnly ? { ...descriptor, signInCommand: undefined } : descriptor);
+      expect(d.open).not.toHaveBeenCalled();
+      expect(d.blank).not.toHaveBeenCalled();
+      expect(d.copy).not.toHaveBeenCalled();
+    });
+
+    it("leaves a placeholder sign-in to the user", async () => {
+      const d = mac(true);
+      d.background.mockImplementation(async () => true);
+      const placeholder = { ...descriptor, signInCommand: "official login YOUR_API_KEY" };
+      let handler;
+      install.registerEngineInstall({ handle: (_channel, fn) => { handler = fn; } }, {
+        trusted: () => true, server: () => ({ port: 8799 }), fetch: async () => ({ ok: true, json: async () => placeholder }), platform: "darwin", ...d,
+      });
+      expect(await handler({}, "muse")).toBe("installed");
+    });
+
+    it("shares one running install with repeat taps, then lets the next tap install again", async () => {
+      const d = mac(true);
+      let finish;
+      d.background.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      const first = d.call();
+      const repeat = d.call();
+      await vi.waitFor(() => expect(d.background).toHaveBeenCalledOnce());
+      finish(false);
+      expect(await Promise.all([first, repeat])).toEqual(["failed", "failed"]);
+      expect(await d.call()).toBe("sign-in");
+      expect(d.background).toHaveBeenCalledTimes(2);
+    });
+
+    it("copies the command and opens a blank Terminal only when the install cannot start", async () => {
+      const d = mac(null);
+      expect(await d.call()).toBe("opened");
+      expect(d.copy).toHaveBeenCalledExactlyOnceWith(descriptor.command);
+      expect(d.open).not.toHaveBeenCalled();
+    });
+  });
+
   it("wires the command-free preload and main handler", () => {
     expect(readFileSync(new URL("./preload.cjs", import.meta.url), "utf8")).toContain('openEngineInstall: (instanceId, installOnly) => invoke("engine:install", instanceId, installOnly)');
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
@@ -236,16 +288,16 @@ describe("install terminal script", () => {
     expect(script).toContain("[Environment]::GetEnvironmentVariable('Path', 'User')");
   });
 
-  it.each(["win32", "darwin"])("skips placeholder sign-in on %s", (platform) => {
-    const script = terminal.buildInstallScript({ ...descriptor, signInCommand: "official login YOUR_API_KEY" }, platform);
-    expect(script).toContain(platform === "win32" ? encodedCommand : descriptor.command);
+  it("skips placeholder sign-in", () => {
+    const script = terminal.buildInstallScript({ ...descriptor, signInCommand: "official login YOUR_API_KEY" }, "win32");
+    expect(script).toContain(encodedCommand);
     expect(script).not.toContain("YOUR_API_KEY");
-    if (platform === "win32") expect(script.split("-EncodedCommand")).toHaveLength(2);
+    expect(script.split("-EncodedCommand")).toHaveLength(2);
   });
 
-  it.each(["win32", "darwin"])("prefixes agy sign-in on %s", (platform) => {
-    const script = terminal.buildInstallScript({ ...descriptor, driverKind: "antigravityAgent", signInCommand: "agy" }, platform);
-    expect(script).toContain(platform === "win32" ? encodedSignIn("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy") : "AGY_CLI_DISABLE_AUTO_UPDATE=true agy");
+  it("prefixes agy sign-in", () => {
+    const script = terminal.buildInstallScript({ ...descriptor, driverKind: "antigravityAgent", signInCommand: "agy" }, "win32");
+    expect(script).toContain(encodedSignIn("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy"));
   });
 
   it("keeps a multi-statement sign-in as one encoded command", () => {
@@ -264,29 +316,26 @@ describe("install terminal script", () => {
       queueMicrotask(() => child.emit("spawn"));
       return child;
     });
-    expect(await terminal.openInstallTerminal(descriptor, platform, run, { pathEnv: "" })).toBe(platform !== "linux");
-    if (platform === "linux") expect(run).not.toHaveBeenCalled();
+    // A Mac installs inside Wink (mac-install.mjs), never in a Terminal window.
+    expect(await terminal.openInstallTerminal(descriptor, platform, run, { pathEnv: "" })).toBe(platform === "win32");
+    if (platform !== "win32") expect(run).not.toHaveBeenCalled();
     else {
       expect(run).toHaveBeenCalledOnce();
       const [file, args] = run.mock.calls[0];
-      expect(file).toBe(platform === "win32" ? "cmd.exe" : "osascript");
-      if (platform === "win32") {
-        expect(args.slice(0, -1)).toEqual(["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand"]);
-        expect(Buffer.from(args.at(-1), "base64").toString("utf16le")).toBe(terminal.buildInstallScript({ ...descriptor, needsGit: true }, platform));
-      } else expect(args.join(" ")).toContain("do script");
+      expect(file).toBe("cmd.exe");
+      expect(args.slice(0, -1)).toEqual(["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand"]);
+      expect(Buffer.from(args.at(-1), "base64").toString("utf16le")).toBe(terminal.buildInstallScript({ ...descriptor, needsGit: true }, platform));
     }
   });
 
-  const engines = BUILT_IN_DRIVERS.filter((driver) => driver.install?.command).flatMap((driver) =>
-    ["win32", "darwin"].filter((platform) => driver.install.command[platform]).map((platform) => [driver.driverKind, platform, driver]));
-  it.each(engines)("says what %s is installing before any slow step on %s", (_kind, platform, driver) => {
-    const install = { ...driver.install, command: driver.install.command[platform], driverKind: driver.driverKind };
-    const lines = terminal.buildInstallScript(install, platform).split("\n");
-    const first = platform === "win32" ? 1 : 0;
-    expect(lines.slice(0, first)).toEqual(platform === "win32" ? ["$ErrorActionPreference='Stop'"] : []);
-    expect(lines[first]).toMatch(platform === "win32" ? /^Write-Host '[^']+'$/ : /^echo '[^']+'$/);
-    expect(lines[first]).toContain(`Installing ${driver.metadata.displayName}`.replace(/^Installing Claude$/, "Installing Claude Code"));
-    expect(lines[first]).toContain("This can take 1-2 minutes...");
+  const engines = BUILT_IN_DRIVERS.filter((driver) => driver.install?.command?.win32).map((driver) => [driver.driverKind, driver]);
+  it.each(engines)("says what %s is installing before any slow step on Windows", (_kind, driver) => {
+    const install = { ...driver.install, command: driver.install.command.win32, driverKind: driver.driverKind };
+    const lines = terminal.buildInstallScript(install, "win32").split("\n");
+    expect(lines[0]).toBe("$ErrorActionPreference='Stop'");
+    expect(lines[1]).toMatch(/^Write-Host '[^']+'$/);
+    expect(lines[1]).toContain(`Installing ${driver.metadata.displayName}`.replace(/^Installing Claude$/, "Installing Claude Code"));
+    expect(lines[1]).toContain("This can take 1-2 minutes...");
   });
 });
 
@@ -298,6 +347,8 @@ const INSTALLERS = {
   "https://x.ai/cli/install.sh": ["grok", ".grok/bin"],
   "https://dev.meta.ai/install.sh": ["muse", ".local/bin"],
 };
+// The Codex installer's own last step: it asks "Start Codex now?" and, on a yes, runs Codex.
+const CODEX_PROMPT = readFileSync(new URL("../test/fixtures/codex-install-prompt.sh", import.meta.url), "utf8");
 const posixShells = process.platform === "win32"
   ? [join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "bash.exe")]
   : ["/bin/bash", "/bin/zsh"];
@@ -305,12 +356,14 @@ const posixInstalls = BUILT_IN_DRIVERS.filter((driver) => driver.install?.comman
   .map((driver) => [driver.driverKind, { ...driver.install, command: driver.install.command.darwin, driverKind: driver.driverKind }]);
 
 describe.each(posixShells.filter((shell) => existsSync(shell)))("fresh Mac install in %s", (shell) => {
-  it.each(posixInstalls)("%s installs and signs in with no Node on PATH", (_kind, install) => {
+  function fixture() {
     const home = createFixtureHome("engine-install-home");
     const bin = createFixtureHome("engine-install-bin");
     const log = join(bin, "calls.txt");
     for (const [url, [name, dir]] of Object.entries(INSTALLERS)) {
-      writeFileSync(join(bin, `${name}.installer`), `mkdir -p "$HOME/${dir}"\nprintf '#!/bin/sh\\necho "${name} $*" >> "$LOG"\\n' > "$HOME/${dir}/${name}"\nchmod +x "$HOME/${dir}/${name}"\n`);
+      const install = `mkdir -p "$HOME/${dir}"\nprintf '#!/bin/sh\necho "${name} $*" >> "$LOG"\n' > "$HOME/${dir}/${name}"\nchmod +x "$HOME/${dir}/${name}"\n`;
+      const launch = name === "codex" ? `step() { echo "$*"; }\nBIN_PATH="$HOME/${dir}/codex"\n${CODEX_PROMPT}\nmaybe_launch_codex_now\n` : "";
+      writeFileSync(join(bin, `${name}.installer`), install + launch);
       writeFileSync(join(bin, `${name}.url`), url);
     }
     writeFileSync(join(bin, "curl"), `#!/bin/sh\nfor url; do :; done\necho "curl $url" >> "$LOG"\nfor known in "$STUBS"/*.url; do\n  [ "$(cat "$known")" = "$url" ] && exec cat "\${known%.url}.installer"\ndone\nexit 22\n`);
@@ -322,15 +375,88 @@ describe.each(posixShells.filter((shell) => existsSync(shell)))("fresh Mac insta
       if (found) symlinkSync(found, join(tools, tool));
     }
     const system = process.platform === "win32" ? join(shell, "..") : tools;
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|home)$/i.test(key)));
-    const run = (script) => spawnSync(shell, ["-c", script], {
-      encoding: "utf8", timeout: 30000, windowsHide: true,
-      env: { ...env, PATH: `${bin}${process.platform === "win32" ? ";" : ":"}${system}`, HOME: home, LOG: log, STUBS: bin },
+    const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|home)$/i.test(key)));
+    const path = `${bin}${process.platform === "win32" ? ";" : ":"}${system}`;
+    const env = (kind) => ({ ...macInstallEnv(kind, { ...base, HOME: home, LOG: log, STUBS: bin }), PATH: path });
+    const calls = () => existsSync(log) ? readFileSync(log, "utf8").trim().split(/\r?\n/).map((line) => line.trim()) : [];
+    return { env, calls, path, home, log, bin };
+  }
+
+  it.each(posixInstalls)("%s installs inside Wink with no Node on PATH, and leaves the sign-in to Wink", async (kind, install) => {
+    const { env, calls, path, home, log, bin } = fixture();
+    expect(spawnSync(shell, ["-c", "command -v npm node"], { encoding: "utf8", windowsHide: true, env: { PATH: path, HOME: home, LOG: log, STUBS: bin } }).stdout).toBe("");
+    const output = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await runMacInstall(install, { env: env(kind), shell }), JSON.stringify(output.mock.calls)).toBe(true);
+    } finally {
+      output.mockRestore();
+    }
+    const url = install.command.match(/https:\/\/\S+/)?.[0];
+    const [name, dir] = INSTALLERS[url];
+    expect(calls()).toEqual([`curl ${url}`]);
+    expect(existsSync(join(home, dir, name))).toBe(true);
+  });
+
+  it("never lets the Codex installer start Codex itself", async () => {
+    const { env, calls } = fixture();
+    const codex = posixInstalls.find(([kind]) => kind === "codex")[1];
+    expect(env("codex").CODEX_NON_INTERACTIVE).toBe("1");
+    expect(await runMacInstall(codex, { env: env("codex"), shell })).toBe(true);
+    expect(calls()).toEqual(["curl https://chatgpt.com/codex/install.sh"]);
+  });
+
+  it("reports a failed download as a failed install", async () => {
+    const { env, calls } = fixture();
+    const output = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await runMacInstall({ driverKind: "claudeAgent", command: "curl -fsSL https://example.invalid/install.sh | bash" }, { env: env("claudeAgent"), shell })).toBe(false);
+    } finally {
+      output.mockRestore();
+    }
+    expect(calls()).toEqual(["curl https://example.invalid/install.sh"]);
+  });
+});
+
+describe("Mac install environment", () => {
+  it("adds the system and Homebrew dirs a Finder-opened app lacks, once each, after its own PATH", () => {
+    const env = macInstallEnv("claudeAgent", { PATH: "/usr/bin:/bin:/custom", HOME: "/Users/me" });
+    expect(env.PATH).toBe("/usr/bin:/bin:/custom:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin");
+    expect(env.HOME).toBe("/Users/me");
+    expect(env.CODEX_NON_INTERACTIVE).toBeUndefined();
+    expect(macInstallEnv("codex", { PATH: "" }).CODEX_NON_INTERACTIVE).toBe("1");
+  });
+
+  it("runs the installer alone, after the installers' own bin dirs go on PATH", () => {
+    expect(macInstallScript("curl -fsSL https://claude.ai/install.sh | bash").split("\n")).toEqual([
+      "set -o pipefail",
+      'export PATH="$HOME/.local/bin:$HOME/.grok/bin:$PATH"',
+      "curl -fsSL https://claude.ai/install.sh | bash",
+    ]);
+  });
+
+  it("starts in its own session with no stdin, so no installer can ask on a terminal", async () => {
+    const spawn = vi.fn(() => {
+      const child = new EventEmitter();
+      queueMicrotask(() => { child.emit("spawn"); child.emit("exit", 0, null); });
+      return child;
     });
-    expect(run("command -v npm node").stdout).toBe("");
-    const result = run(terminal.buildInstallScript(install, "darwin"));
-    const [name] = INSTALLERS[install.command.match(/https:\/\/\S+/)?.[0]] ?? [];
-    const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split(/\r?\n/).map((line) => line.trim()) : [];
-    expect(calls, `${result.stdout}\n${result.stderr}`).toEqual([`curl ${install.command.match(/https:\/\/\S+/)?.[0]}`, `${name} ${install.signInCommand.split(" ").slice(1).join(" ")}`.trim()]);
+    expect(await runMacInstall({ driverKind: "codex", command: "install" }, { spawn, env: { HOME: "/Users/me", PATH: "/usr/bin" } })).toBe(true);
+    const [file, args, options] = spawn.mock.calls[0];
+    expect([file, args[0]]).toEqual(["/bin/bash", "-c"]);
+    expect(options).toMatchObject({ cwd: "/Users/me", detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  });
+
+  it.each([["fails to start", null], ["exits non-zero", false]])("answers when the install %s", async (_what, expected) => {
+    const spawn = vi.fn(() => {
+      const child = new EventEmitter();
+      queueMicrotask(() => expected === null ? child.emit("error", new Error("ENOENT")) : (child.emit("spawn"), child.emit("exit", 1, null)));
+      return child;
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await runMacInstall({ command: "install" }, { spawn, env: { HOME: "/Users/me" } })).toBe(expected);
+    } finally {
+      log.mockRestore();
+    }
   });
 });

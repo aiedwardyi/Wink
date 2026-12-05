@@ -714,7 +714,9 @@ export class ProviderRegistry {
   ): Promise<Probe> {
     const id = entry.instanceId;
     const since = this.holdSeq;
-    const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && this.signedOutBase(id);
+    // An account blocked only because its CLI was missing is read again too, so an install shows its sign-in at once.
+    const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh)
+      && (this.signedOutBase(id) || this.blockedChecks.get(id)?.snapshot.cliMissing === true);
     if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? BLOCKED);
     const pending: Promise<Probe> = this.probe(entry, candidatesFor, opts).then(async (probe) => {
       if (this.byId.get(id) === entry && this.probing.get(id) === pending) {
