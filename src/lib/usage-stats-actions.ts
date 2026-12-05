@@ -1,4 +1,5 @@
 import type { Action, AppState, AppSettingsSection } from "../state/store-types";
+import { joinedRoomIdOf } from "./team-rooms";
 import { takeVia, trackFeature, trackScreen, trackSend, trackSetting, trackSwitch } from "./usage-stats";
 
 const SECTIONS = {
@@ -35,10 +36,11 @@ export function trackAction(action: Action, state: AppState): void {
     }
     case "updateBot": {
       const bot = state.bots.find((candidate) => candidate.id === action.botId);
-      const { autoApprove, memoryNotes, hidden } = action.patch;
+      const { autoApprove, memoryNotes, hidden, chiefOfStaff } = action.patch;
       if (autoApprove !== undefined) trackSetting("approvals", bot?.autoApprove ? "auto" : "ask", autoApprove ? "auto" : "ask");
       if (memoryNotes !== undefined) trackSetting("autoNotes", flag(!memoryNotes), flag(memoryNotes));
       if (hidden && !bot?.hidden) trackFeature("bot.archive");
+      if (chiefOfStaff && !bot?.chiefOfStaff) trackFeature("chief.set");
       return;
     }
     case "toggleAppSettings":
@@ -47,6 +49,7 @@ export function trackAction(action: Action, state: AppState): void {
     case "toggleSettings":
       if (!(action.open ?? !state.settingsOpen)) return;
       trackFeature("slot.open", { kind: "details" });
+      if (state.groups.some((group) => group.id === state.selectedId) || joinedRoomIdOf(state.selectedId)) return trackScreen("room-setup");
       return trackScreen(action.memory ? "memory" : action.avatar ? "avatar" : "details");
     case "toggleInspector":
       if (!(action.open ?? !state.inspectorOpen)) return;

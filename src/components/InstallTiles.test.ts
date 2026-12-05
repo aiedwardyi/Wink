@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import { applyLocale } from "@/lib/i18n";
 import { clipFacts } from "@/lib/testing/whats-new-clips";
+import * as usageStats from "@/lib/usage-stats";
 
 let observers: { see: IntersectionObserverCallback }[] = [];
 vi.stubGlobal(
@@ -70,6 +71,13 @@ describe("install tiles", () => {
     }
     expect(play).toHaveBeenCalledTimes(4);
     expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false"]);
+  });
+
+  it("tracks installtile.open once on mount", () => {
+    const track = vi.spyOn(usageStats, "trackFeature");
+    render();
+    see();
+    expect(track).toHaveBeenCalledExactlyOnceWith("installtile.open");
   });
 
   it("labels the tiles", () => {

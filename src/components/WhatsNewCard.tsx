@@ -6,6 +6,7 @@ import { reducedMotion } from "@/lib/phone-swipe";
 import { FORUM_SELECTION } from "@/lib/board";
 import { showMap, showPane, showTimeline, showWorkers } from "@/lib/show-pane";
 import { WHATS_NEW, macDownloadUrl, releaseNotesUrl, type WhatsNewTarget, type WhatsNewTile } from "@/lib/whats-new";
+import { trackFeature, trackScreen } from "@/lib/usage-stats";
 import { useStore } from "@/state/store";
 import { SCENE_NAME, sceneOf, type SceneId } from "./ChatScene";
 import { Miniature } from "./SkinPicker";
@@ -131,6 +132,8 @@ export default function WhatsNewCard({ release, theme, closing, onClose }: { rel
   const skin = useSkin();
   const card = useRef<HTMLElement>(null);
   const visible = useSeen(card);
+  const shown = Boolean(theme || entry);
+  useEffect(() => { if (shown) trackScreen("whats-new"); }, [release, theme, shown]);
   useEffect(() => {
     if (!visible) return;
     const onKey = (event: KeyboardEvent) => {
@@ -165,6 +168,7 @@ export default function WhatsNewCard({ release, theme, closing, onClose }: { rel
                   tile={tile}
                   locale={locale}
                   onShow={(target) => {
+                    trackFeature("whatsnew.open");
                     const thread = state.bots.find((bot) => bot.id === state.selectedId)?.threadId;
                     if (target === "memory") dispatch({ type: "toggleSettings", open: true, memory: { line: "" } });
                     else if (target === "map") {

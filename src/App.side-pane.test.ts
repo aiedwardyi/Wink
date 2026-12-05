@@ -127,6 +127,15 @@ describe("side pane", () => {
     expect(openTab()).toBe(tool);
   });
 
+  it.each([["W", "workers"], ["P", "media"]] as const)("Alt+%s counts one pane.key for %s", async (key, tool) => {
+    const usage = await import("@/lib/usage-stats");
+    const track = vi.spyOn(usage, "trackFeature").mockImplementation(() => {});
+    await act(async () => root.render(createElement(App)));
+    await until(() => document.querySelector("button[data-show-pane-button]"));
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: `Key${key}`, altKey: true, bubbles: true, cancelable: true })); });
+    expect(track.mock.calls.filter(([name]) => name === "pane.key")).toEqual([["pane.key", { kind: tool }]]);
+  });
+
   it("going back to a chat shows the tab left open there, not a file opened before it", async () => {
     await act(async () => root.render(createElement(App)));
     await act(async () => pane.showItem({ threadId: "t1", path: "C:\\work\\plan.pdf", kind: "pdf" }));

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { persistPreference, I18nProvider } from "@/lib/i18n";
 import { MOTION_LARGE_MS } from "@/lib/motion";
+import * as usageStats from "@/lib/usage-stats";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { InstanceInfo } from "@/state/store";
 import { Onboarding } from "./Onboarding";
@@ -191,6 +192,14 @@ describe("first engine connection", () => {
     expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
     await click("ClaudeInstall", row);
     expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+  });
+
+  it("tracks engine.connect with the driver kind when Install is pressed", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature");
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    expect(track).not.toHaveBeenCalled();
+    await click("ClaudeInstall");
+    expect(track).toHaveBeenCalledExactlyOnceWith("engine.connect", { kind: "claudeAgent" });
   });
 
   it("shows each engine once with four Claude and two Codex accounts", async () => {

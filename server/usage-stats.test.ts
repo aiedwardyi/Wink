@@ -34,6 +34,7 @@ const SAMPLES: StatsInput[] = [
   { e: "error", c: "desktop", site: "rendererError", code: "UNKNOWN_ERROR", stack: "0123456789ab", n: 1 },
   { e: "stall", c: "phone", where: "ui", ms: 2600 },
   { e: "update", phase: "installed", from: "1.0.255", to: "1.0.256", ms: 60_000 },
+  { e: "active", c: "desktop", min: 42 },
 ];
 // What must never leave: a path, an email, a name, an address, a code, a typed sentence.
 const POISON = ["C:\\Users\\dana\\secret plan.docx", "/home/dana/notes.md", "dana@example.com", "Dana Kim", "192.168.1.20", "fd7a:115c:a1e0::1", "ROOM-7Q2K", "please fix my resume", "sk-live-abcdef0123456789"];

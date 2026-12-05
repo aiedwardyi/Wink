@@ -236,6 +236,48 @@ describe("usage stats on a screen", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("counts each minute with input on a visible page and sends them with the hour's screens", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 12, 13, 10) });
+    try {
+      const { events, heard, document, tick } = await page();
+      heard.get("pointerdown")!();
+      heard.get("keydown")!();
+      vi.setSystemTime(Date.UTC(2026, 10, 12, 13, 11, 30));
+      heard.get("wheel")!();
+      document.visibilityState = "hidden";
+      vi.setSystemTime(Date.UTC(2026, 10, 12, 13, 12));
+      heard.get("keydown")!();
+      document.visibilityState = "visible";
+      await tick();
+      expect(events()).toEqual([]);
+      vi.setSystemTime(Date.UTC(2026, 10, 12, 14, 0));
+      await tick();
+      expect(events()).toEqual([{ e: "active", min: 2, c: "browser" }]);
+      expect(statsEventSchema.safeParse({ ...events()[0], h: 1 }).success).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("caps minutes at 60 an event and counts none while stats are off", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 12, 13, 0) });
+    try {
+      const { stats, events, heard, tick } = await page();
+      for (let minute = 0; minute < 90; minute++) {
+        vi.setSystemTime(Date.UTC(2026, 10, 12, 13, minute));
+        heard.get("keydown")!();
+      }
+      heard.get("pagehide")!();
+      await settle();
+      expect(events()).toEqual([{ e: "active", min: 60, c: "browser" }]);
+      stats.usageStatsSwitched(false);
+      vi.setSystemTime(Date.UTC(2026, 10, 12, 15, 0));
+      heard.get("keydown")!();
+      stats.usageStatsSwitched(true);
+      heard.get("pagehide")!();
+      await tick();
+      expect(events()).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("reports a setting's old and new value, and default for a first change", async () => {
     const { stats, stored, events, tick } = await page();
     stats.trackSetting("shape", "soft", "soft", "settings", "omb-shape");
@@ -491,6 +533,34 @@ describe("usage stats from store actions", () => {
       { e: "feature", name: "question.answer", c: "browser" },
       { e: "send", input: "typed", bubbleMs: 0, c: "browser" },
       ...["room", "settings-themes", "details", "inspector", "new-bot"].map((name) => ({ e: "screen", name, n: 1, c: "browser" })),
+    ]);
+  });
+});
+
+describe("usage stats from Group Details and the chief", () => {
+  // SAFETY: only the fields trackAction reads.
+  const state = { selectedId: "b1", settingsOpen: false, bots: [{ id: "b1", name: POISON[2], threadId: "t1" }], groups: [{ id: "g1", name: POISON[0], threadId: "tg" }] } as unknown as AppState;
+
+  it("names Group Details, the people in it and a new chief", async () => {
+    const { events, heard, tick } = await page();
+    const { trackAction } = await import("./usage-stats-actions");
+    const { openRoomDetails } = await import("./room-details");
+    const { joinedSelection } = await import("./team-rooms");
+    trackAction({ type: "updateBot", botId: "b1", patch: { chiefOfStaff: true } }, state);
+    trackAction({ type: "updateBot", botId: "b1", patch: { chiefOfStaff: false } }, state);
+    trackAction({ type: "toggleSettings", open: true }, state);
+    trackAction({ type: "toggleSettings", open: true }, { ...state, selectedId: "g1" });
+    trackAction({ type: "toggleSettings", open: true }, { ...state, selectedId: joinedSelection("r1") });
+    openRoomDetails(() => {});
+    openRoomDetails(() => {}, "room");
+    heard.get("pagehide")!();
+    await tick();
+    expect(events()).toEqual([
+      { e: "feature", name: "chief.set", c: "browser" },
+      ...Array(3).fill({ e: "feature", name: "slot.open", kind: "details", c: "browser" }),
+      { e: "screen", name: "details", n: 1, c: "browser" },
+      { e: "screen", name: "room-setup", n: 2, c: "browser" },
+      { e: "screen", name: "members", n: 1, c: "browser" },
     ]);
   });
 });

@@ -73,7 +73,7 @@ import { forgetTrayMedia } from "@/lib/tray-media";
 import { shrunkPicture } from "@/lib/shrink-image";
 import { normalizeState } from "@/lib/mascot";
 import { groupComposerHint, roomRespondersForComposer } from "@/lib/group-routing";
-import { roomResponders, type RoomRule } from "../../shared/room-routing";
+import { mentionedBots, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import { foldQuestion, HiddenQuestionDot, PendingQuestionPanel, useQuestionHidden } from "./PendingQuestion";
 import { DockCard } from "./DockCard";
@@ -921,6 +921,7 @@ export function Composer({
       mentionIds: group ? mentionPicks(draftId) : undefined,
     };
     setMentionPicks(draftId, undefined);
+    if (group && mentionedBots(t, [...(members ?? []), ...(teammateBots ?? [])], sentDraft.mentionIds).length) trackFeature("mention.use");
     // Clear the live box before React re-renders so a second Enter in this
     // tick cannot resend the same line, and the next fill+Enter reads the
     // new DOM value instead of a stale QUEUE-0 draft.
@@ -1108,6 +1109,7 @@ export function Composer({
       return;
     }
     baseText.current = text.trim();
+    if (!recording) trackFeature("voice.dictate");
     setRecording((r) => !r);
   };
 

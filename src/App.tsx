@@ -433,6 +433,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           if (nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing) return;
           e.preventDefault();
           e.stopPropagation();
+          trackFeature("pane.key", { kind: "workers" });
           window.dispatchEvent(new Event("orbit:toggle-worker-menu"));
           return;
         }
@@ -460,6 +461,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
           // A terminal or a text field keeps its own Alt keys; xterm types through a textarea.
           if (!watchChat || nativeViewOverlayOpen || onboardingOpen || e.repeat || e.isComposing || (tool === "map" || tool === "timeline") && !bot || e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]")) return;
           e.preventDefault();
+          trackFeature("pane.key", { kind: tool });
           openPaneTool(tool, watchChat.threadId, paneCard);
           return;
         }

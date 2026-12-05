@@ -4,6 +4,7 @@ import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
 import { linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
 import { SHORTCUTS } from "./shortcuts";
+import { trackScreen } from "./usage-stats";
 
 export { linkedFileSrc, localLinks, showKind, showName, type ShowKind } from "./chat-media";
 
@@ -183,6 +184,10 @@ function leaveFile(threadId: string) {
 
 let pulses = 0;
 
+const PANE_SCREENS = { file: "pane-files", map: "pane-code", media: "pane-media", check: "pane-check", timeline: "pane-timeline" } as const;
+/** A tab came to the front, by click, key, link or restore; Workers and Terminal count in their own views. */
+const fronted = (tab: keyof typeof PANE_SCREENS) => trackScreen(PANE_SCREENS[tab]);
+
 /** False when this exact file was already on the Show tab, so nothing changed. */
 function openItem(next: ShowItem): boolean {
   last.set(next.threadId, next);
@@ -199,6 +204,7 @@ function openItem(next: ShowItem): boolean {
   timeline = null;
   tools = null;
   terminal = null;
+  fronted("file");
   emit();
   return true;
 }
@@ -218,6 +224,7 @@ export function usePanePulse(): number {
 function openMedia(threadId: string) {
   addTab(threadId, "media");
   if (media === threadId) return;
+  fronted("media");
   media = threadId;
   leaveFile(threadId);
   checking = null;
@@ -238,6 +245,7 @@ export function showMedia(threadId: string) {
 export function showCheck(threadId: string) {
   addTab(threadId, "check");
   if (checking === threadId) return;
+  fronted("check");
   checking = threadId;
   leaveFile(threadId);
   media = null;
@@ -402,6 +410,7 @@ export function useCheckThread(): string | null {
 function openMap(threadId: string) {
   addTab(threadId, "map");
   if (mapping === threadId) return;
+  fronted("map");
   mapping = threadId;
   leaveFile(threadId);
   checking = null;
@@ -449,6 +458,7 @@ export function useWorkersThread(): string | null {
 function openTimeline(threadId: string) {
   addTab(threadId, "timeline");
   if (timeline === threadId) return;
+  fronted("timeline");
   timeline = threadId;
   leaveFile(threadId);
   checking = null;
