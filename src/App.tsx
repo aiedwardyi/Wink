@@ -39,6 +39,7 @@ import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView, OverlayCover } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
+import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
 import { useReplaysHere } from "@/lib/verify-replays";
@@ -337,8 +338,10 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
 
   // Nothing on this machine can run a bot. A missing cloud login does not
   // count: that CLI can still host a local model. An empty list means the
-  // first /api/instances response has not arrived yet.
-  const noEngines = state.connected && isEmptyEngineLaunch(state.instances);
+  // first /api/instances response has not arrived yet. A first bot also waits
+  // for the install window's sign-in, so naming it never covers that sign-in.
+  const installSigningIn = useInstallSignIns(state.instances).length > 0;
+  const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || installSigningIn && state.hydrated && state.bots.length === 0);
 
   const nativeViewOverlayOpen =
     drawerOpen ||
