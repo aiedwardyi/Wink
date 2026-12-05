@@ -9,34 +9,50 @@ import { OnboardingFinish } from "./OnboardingFinish";
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock("@/state/store", () => ({ api: request }));
 vi.mock("@/lib/usage-stats", async (original) => ({ ...(await original<typeof import("@/lib/usage-stats")>()), trackOnboard: vi.fn(), usageStatsSwitched: vi.fn() }));
+let saved: { enabled: boolean; chosen: boolean };
 beforeEach(() => {
   vi.clearAllMocks();
   request.mockImplementation(async (_path: string, init?: RequestInit) => {
-    const { enabled } = JSON.parse(String(init?.body)) as { enabled: boolean };
+    const { enabled, ifUnchosen } = JSON.parse(String(init?.body)) as { enabled: boolean; ifUnchosen?: boolean };
+    if (ifUnchosen && saved.chosen) return { enabled: saved.enabled, capture: saved.enabled, period: 7 };
     return { enabled, capture: enabled, period: 7 };
   });
 });
 
-it.each([[false, true], [true, false]])("saves the first-run box and tells this screen's stats (unticked %s)", async (untick, enabled) => {
+async function finish() {
   const done = vi.fn();
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(I18nProvider, null, createElement(OnboardingFinish, { onDone: done }))));
-    const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    expect(box.checked).toBe(true);
-    expect(host.textContent).toContain("Never sends chats, files, or names.");
-    expect(host.textContent).not.toContain("·");
+    expect(host.querySelector("input")).toBeNull();
+    expect(host.textContent).not.toContain("Never sends chats, files, or names.");
     expect(request).not.toHaveBeenCalled();
-    if (untick) await act(async () => box.click());
-    await act(async () => host.querySelector("button")!.click());
+    await act(async () => {
+      host.querySelector("button")!.click();
+      await new Promise((settle) => setTimeout(settle));
+    });
     expect(trackOnboard).toHaveBeenCalledWith("finish");
-    expect(request).toHaveBeenCalledWith("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled }) });
-    // Unticked stops this screen before the PC answers.
-    expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual(untick ? [[false], [false, 7]] : [[true, 7]]);
-    if (untick) expect(vi.mocked(usageStatsSwitched).mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder[0]!);
     expect(done).toHaveBeenCalledOnce();
   } finally {
     await act(async () => root.unmount());
   }
+}
+
+it.each([
+  ["fresh install", { enabled: false, chosen: false }],
+  ["crash reports on, stats never answered", { enabled: true, chosen: false }],
+  ["saved On", { enabled: true, chosen: true }],
+])("turns stats on with no box to untick (%s)", async (_case, choice) => {
+  saved = choice;
+  await finish();
+  expect(request.mock.calls).toEqual([["/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) }]]);
+  expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[true, 7]]);
+});
+
+it("keeps an Off saved on this PC when setup runs again", async () => {
+  saved = { enabled: false, chosen: true };
+  await finish();
+  expect(request.mock.calls).toEqual([["/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) }]]);
+  expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[false, 7]]);
 });

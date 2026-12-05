@@ -14,7 +14,7 @@
   <br>
   Claude, Codex, Grok, Gemini and Muse in one app, at terminal speed.
   <br>
-  Runs on the Claude Code, Codex, Gemini, Grok and Muse logins you already have. No API keys. Usage stats are anonymous and never include your chats.
+  Runs on the Claude Code, Codex, Gemini, Grok and Muse logins you already have. No API keys. Usage stats are anonymous, on by default and never include your chats; **Settings > General** turns them off.
 </p>
 
 <p align="center">
@@ -147,7 +147,7 @@ Claude's installer may say `.local\bin` is not in your PATH. Wink works without 
 
 ## Trust and security
 
-- Usage stats are anonymous and never include chats, files or names. Turn them off at first run or in **Settings > General**. GlitchTip error reports are off by default.
+- Usage stats are anonymous and never include chats, files or names. On by default; **Settings > General** turns them off. GlitchTip error reports are off by default.
 - Listens on this PC only, behind a per-launch token.
 - Engine logins stay in each CLI's own store.
 - New bots start in **Auto**: every tool request in a turn you start is approved, destructive ones included. On this PC's own screen, destructive or secret-reading actions still ask. In a turn nobody started (a schedule or a wake), Auto skips destructive commands, deletes outside the project folder and desktop control, and the bot says what it skipped.
@@ -165,7 +165,7 @@ This is everything Wink listens on, sends and stores, usage stats included.
 
 **Sends with no setup**
 
-- Anonymous usage stats, while they're on (the first-run box, on by default; **Settings > General > Crash reports and stats** turns them off from this PC, your phone or the browser): a random install ID (deleted when you turn stats off), app version, OS, CPU cores, rounded RAM and screen scale, languages, how many bots, rooms and phones you have, which services have a key set (never the key), and counts and timings of screens, minutes in use per hour, settings (old and new value), features, engines (with CLI versions), models, turns, tokens, cost, workers, crashes and errors, with error locations hashed. Never message text, file names or paths, bot or room names, emails, account IDs, room codes or error text. Batches go about every 30 minutes, at most 256 KB each, to the relay in the build's `WINK_STATS_URL` (no host is configured in this repo). The relay sees the PC's IP address but doesn't write it down, and keeps stats for 90 days.
+- Anonymous usage stats, while they're on (on by default; **Settings > General > Crash reports and stats** turns them off from this PC, your phone or the browser): a random install ID (deleted when you turn stats off), app version, OS, CPU cores, rounded RAM and screen scale, languages, how many bots, rooms and phones you have, which services have a key set (never the key), and counts and timings of screens, minutes in use per hour, settings (old and new value), features, engines (with CLI versions), models, turns, tokens, cost, workers, crashes and errors, with error locations hashed. Never message text, file names or paths, bot or room names, emails, account IDs, room codes or error text. Batches go about every 30 minutes, at most 256 KB each, to the relay in the build's `WINK_STATS_URL` (no host is configured in this repo). The relay sees the PC's IP address but doesn't write it down, and keeps stats for 90 days.
 - Update checks to GitHub Releases (`aiedwardyi/orbit-releases`) 15 s after launch, then hourly. The stock updater adds a random per-install ID header (`x-user-staging-id`) for staged rollouts. Downloads start only when you press the button and are checked against the release's sha512 hash. The build isn't code-signed yet.
 - Your engine CLIs, which Wink starts to list models and check sign-in at launch, on refocus and in the model picker. Each talks to its own vendor with your login and keeps its own telemetry settings.
 - `tailscale serve --bg --https=443` at launch when Tailscale is installed and logged in, so your phone can reach Wink over your tailnet. Tailnet only, never Funnel, and the API still needs the phone link's sign-in key. The rule stays after Wink quits. `ORBIT_REMOTE_AUTO=0` turns it off.
