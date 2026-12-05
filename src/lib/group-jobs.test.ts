@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "../../server/contracts.ts";
 import { stoppedReplies, turnEndStamp, type GroupTurn } from "../../server/stopped-reply.ts";
+import { turnUnread } from "../../server/turn-reply.ts";
 import { initialState, reducer, type AppState, type Group, type Message } from "@/state/store";
 import { groupJobs, hostJobLines, joinedJobLines, type GroupJob, type GroupJobsInput, type JobLine } from "./group-jobs";
 import type { JoinedEntry } from "./team-rooms";
@@ -316,6 +319,70 @@ describe("the Workers tab over the frames the server sent", () => {
       const thread = [hostSays("m1", T0, "@Pixel plan the launch"), ...turnRows.map((row) => (row.id === end?.id ? { ...row, ...end.patch, ...(shared ? { roomEntryId: "e2" } : {}) } : row))];
       const hosted = shared ? {} : { hosted: undefined };
       expect(tab([frame({ busyBotId: "pixel", working: true, ...hosted }), frame(hosted)], thread)).toEqual(["m1:pixel cancelled for you -> -"]);
+    });
+  }
+
+  // the server's own Stop release and turn.completed stamp, run in the order each engine ends a stopped turn
+  const serverStop = (order: "completed first" | "completed after Stop") => {
+    const parsed = ts.createSourceFile("index.ts", readFileSync(new URL("../../server/index.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
+    const find = (node: ts.Node, predicate: (node: ts.Node) => boolean): ts.Node | undefined => (predicate(node) ? node : ts.forEachChild(node, (child) => find(child, predicate)));
+    const text = (nodes: ts.Node[]) => ts.transpileModule(nodes.map((node) => node.getText(parsed)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+    const completed = find(parsed, (node) => ts.isCaseClause(node) && node.expression.getText(parsed) === '"turn.completed"' && node.getText(parsed).includes("turnEndStamp(")) as ts.CaseClause;
+    const body = completed.statements.length === 1 && ts.isBlock(completed.statements[0]!) ? completed.statements[0].statements : completed.statements;
+    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const end = groupTurn|if \(end\))/.test(node.getText(parsed)));
+    const freed = find(completed, (node) => ts.isExpressionStatement(node) && node.getText(parsed).startsWith("store.patchGroup(group.id, { busyBotId: null,"))!;
+    const release = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "releaseInterruptedBot")!;
+    const rows: Message[] = [];
+    const group = { id: "g1", busyBotId: "pixel" as string | null };
+    let published: Message | undefined;
+    const store = {
+      rowMark: () => ({ count: rows.length }),
+      rowsSince: (_threadId: string, mark: { count: number }) => rows.slice(mark.count),
+      patchRow: (_threadId: string, id: string, patch: Partial<Message>) => Object.assign(rows.find((row) => row.id === id)!, patch),
+      groupByThread: () => group,
+      // a shared group posts the turn's words once the bot is free
+      patchGroup: (_id: string, patch: Partial<typeof group>) => {
+        if (group.busyBotId && patch.busyBotId === null) published = { ...rows.findLast((row) => row.kind === "text")! };
+        Object.assign(group, patch);
+      },
+      bot: () => ({ busy: false }),
+      setActivity: () => {},
+    };
+    const deps: Record<string, unknown> = {
+      store, group, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
+      stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" },
+      groupSpeakers: new Map(), activeVpsThreads: new Map(), stopScreenPoller: () => {}, roomLanes: { thread: () => undefined },
+    };
+    const run = (body: string) => new Function(...Object.keys(deps), `{${body}}`)(...Object.values(deps));
+    (deps.unreadTurns as ReturnType<typeof turnUnread>).start("t1", "turn-1", store.rowMark());
+    rows.push(
+      botSays("r1", T0 + 2000, own[0]!, "Let me look at the files first.", { turnLineId: "m1" }),
+      { id: "a1", role: "bot", kind: "activity", at: T0 + 3000, from, turnLineId: "m1", tool: { name: "Read", ok: true } } as Message,
+    );
+    const turnEnds = () => run(text([...stamp, freed]));
+    const stop = () => run(`${text([release])}\nreleaseInterruptedBot("pixel", "t1");`);
+    if (order === "completed first") {
+      turnEnds();
+      stop();
+    } else {
+      stop();
+      turnEnds();
+    }
+    return { rows, published: published! };
+  };
+
+  for (const order of ["completed first", "completed after Stop"] as const) {
+    const ask = hostSays("m1", T0, "@Pixel plan the launch");
+    it(`Stop during a tool call, turn.completed ${order}, local group: one Cancelled row`, () => {
+      const { rows } = serverStop(order);
+      expect(tab([frame({ busyBotId: "pixel", working: true, hosted: undefined }), frame({ hosted: undefined })], [ask, ...rows])).toEqual(["m1:pixel cancelled for you -> -"]);
+    });
+
+    it(`Stop during a tool call, turn.completed ${order}, shared group: Cancelled on the host and on a teammate's PC`, () => {
+      const { rows, published } = serverStop(order);
+      expect(tab([BUSY, IDLE], [ask, ...rows.map((row) => (row.id === published.id ? { ...row, roomEntryId: "j2" } : row))])).toEqual(["m1:pixel cancelled for you -> -"]);
+      const entry = e(2, "j2", PIXEL, published.text!, { turnRootId: "j1", ...(published.askEnd ? { askEnd: published.askEnd } : {}) });
+      expect(show({ lines: joinedJobLines([e(1, "j1", BEN, "@Pixel plan the launch"), entry]), me: { id: "p-ben" } })).toEqual(["j1:pixel cancelled for you -> -"]);
     });
   }
 

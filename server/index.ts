@@ -3464,7 +3464,12 @@ function releaseInterruptedBot(botId: string, threadId: string, lane = roomLanes
   const speaker = groupSpeakers.get(threadId);
   if (group && group.busyBotId === botId) {
     if (speaker?.botId === botId) groupSpeakers.delete(threadId);
-    const addedMessage = unreadTurns.settle(threadId, undefined, (start) => store.rowsSince(threadId, start));
+    let turnRows: readonly Message[] = [];
+    const addedMessage = unreadTurns.settle(threadId, undefined, (start) => (turnRows = store.rowsSince(threadId, start)));
+    // most engines end a stopped turn after Stop returns, when turn.completed has no rows left to stamp
+    const groupTurn = roomTurnLines.get(threadId);
+    const end = groupTurn?.from.botId === botId && turnEndStamp(turnRows, groupTurn, "cancelled");
+    if (end) store.patchRow(threadId, end.id, end.patch);
     store.patchGroup(group.id, { busyBotId: null, ...(addedMessage ? { unread: true } : {}) });
   }
   if (!lane && store.bot(botId)?.busy) store.setActivity(botId, "idle");
