@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import * as terminal from "./terminal-launch.mjs";
 
+// Stands in for the HKCU registry layer so no test writes this PC's real PATH.
+const FAKE_USER_PATH = "$global:userPathWrites = @(); $winkUserPath = @{ Read = { '%SystemRoot%\\keep' }; Machine = { '' }; Write = { param($value) $global:userPathWrites += $value }; Broadcast = {} }";
+
 for (const shell of ["powershell.exe", "pwsh.exe"]) {
   for (const scenario of ["success", "failure", "npm present", "npm missing", "winget failure", "winget missing", "irm Claude install", "irm Codex install", "irm failure", "installer exit"]) {
     test(`${shell}: ${scenario}`, { skip: process.platform !== "win32" }, () => {
@@ -38,10 +41,10 @@ for (const shell of ["powershell.exe", "pwsh.exe"]) {
         const script = terminal.buildInstallScript({ command, needsNode: true, signInCommand: claude ? "claude auth login" : "signin", driverKind: claude ? "claudeAgent" : "codex" }, "win32");
         // Keep PATH refresh on the stub tools.
         const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0");
-        const harness = `class Environment { static [string] GetEnvironmentVariable([string] $name, [string] $target) { return $env:WINK_TEST_PATH } }\n$env:Path=${quote(`${dir};${powershell}`)}\n& {\n${script}\n}\nWrite-Output 'parent-alive'`;
+        const harness = `class Environment { static [string] GetEnvironmentVariable([string] $name, [string] $target) { return $env:WINK_TEST_PATH } }\n${FAKE_USER_PATH}\n$env:Path=${quote(`${dir};${powershell}`)}\n& {\n${script}\n}\nWrite-Output 'parent-alive'\nWrite-Output ('user-path:' + ($global:userPathWrites -join '|'))`;
         const result = spawnSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(harness, "utf16le").toString("base64")], {
           encoding: "utf8", windowsHide: true, timeout: 30000,
-          env: { ...process.env, ...(claude ? { USERPROFILE: home, HOME: home } : {}), WINK_TEST_PATH: `${dir};${bin};${powershell}` },
+          env: { ...process.env, ...(claude ? { USERPROFILE: home, HOME: home } : {}), LOCALAPPDATA: dir, WINK_TEST_PATH: `${dir};${bin};${powershell}` },
         });
         assert.ifError(result.error);
         const calls = (() => { try { return readFileSync(log, "utf8").trim().split(/\r?\n/); } catch { return []; } })();
@@ -57,7 +60,32 @@ for (const shell of ["powershell.exe", "pwsh.exe"]) {
         if (["winget failure", "winget missing"].includes(scenario)) assert.match(result.stdout, /Node\.js didn't install\..*https:\/\/nodejs\.org/);
         if (["failure", "installer exit"].includes(scenario)) assert.match(result.stdout, /The install didn't finish\./);
         if (scenario === "irm failure") assert.ok(result.stderr, "PowerShell error stays visible");
+        assert.match(result.stdout, claude ? new RegExp(`^user-path:%SystemRoot%\\\\keep;${nativeBin.replaceAll("\\", "\\\\")}\\r?$`, "m") : /^user-path:\r?$/m);
+        assert.equal(result.stdout.includes(`Done: Wink added ${nativeBin} to your PATH.`), claude);
+        if (claude) assert.match(result.stdout, /Done: Wink added .* to your PATH\.\r?\n(.*\r?\n)*Signed in\. Go back to Wink; you can close this window\./);
       } finally { rmSync(dir, { recursive: true, force: true }); }
     });
   }
 }
+
+test("powershell.exe: a skipped Git approval says so and G asks again in the same window", { skip: process.platform !== "win32" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "wink-engine-install-"));
+  const log = join(dir, "calls.txt");
+  const cmd = (name, body) => writeFileSync(join(dir, `${name}.cmd`), `@echo off\r\n${body}\r\n`);
+  try {
+    cmd("winget", `echo winget>>"${log}"\r\nexit /b 1`);
+    cmd("install", `echo install>>"${log}"\r\nexit /b 0`);
+    cmd("signin", `echo signin>>"${log}"\r\nexit /b 0`);
+    const script = terminal.buildInstallScript({ command: "install", signInCommand: "signin", driverKind: "grokAgent", needsGit: true }, "win32");
+    const powershell = join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0");
+    // G on the first ask, Enter on the second: the window's own keys, faked.
+    const keys = "class Console { static [int] $asked = 0; static [object] ReadKey([bool] $hide) { [Console]::asked++; return [pscustomobject]@{ Key = $(if ([Console]::asked -eq 1) { 'G' } else { 'Enter' }) } } }";
+    const harness = `class Environment { static [string] GetEnvironmentVariable([string] $name, [string] $target) { return $env:WINK_TEST_PATH } }\n${keys}\n${FAKE_USER_PATH}\n$env:Path='${dir};${powershell}'\n& {\n${script}\n}`;
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(harness, "utf16le").toString("base64")], {
+      encoding: "utf8", windowsHide: true, timeout: 30000, env: { ...process.env, LOCALAPPDATA: dir, HOME: dir, USERPROFILE: dir, WINK_TEST_PATH: `${dir};${powershell}` },
+    });
+    assert.ifError(result.error);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split(/\r?\n/), ["winget", "winget", "install", "signin"], `${result.stdout}\n${result.stderr}`);
+    assert.equal(result.stdout.match(/Git was skipped\. Chat works without it; Git is only needed for code projects\. Press G to ask for Git again, or any other key to go on\./g)?.length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

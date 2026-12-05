@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync as defaultExistsSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import { translate } from "./i18n.mjs";
+import { userPathLines } from "./user-path.mjs";
 
 /** Resolve only after the launcher really spawns or reports an error. */
 function launch(executable, args, options, run = execFile) {
@@ -125,19 +126,26 @@ export async function openSignInTerminal({ command, driverKind }, platform = pro
   return false;
 }
 
-export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind, locale }, platform) {
+export function buildInstallScript({ command, needsNode, needsGit, signInCommand, driverKind, locale, marker }, platform) {
   const signIn = signInCommand && !/\bYOUR_[A-Z0-9_]+\b/.test(signInCommand) ? signInCommand : null;
   if (platform === "win32") {
     // The Codex installer otherwise ends on a "Start Codex now?" prompt the sign-in step would wait behind.
     const installEnv = driverKind === "codex" ? "$env:CODEX_NON_INTERACTIVE='1'; " : "";
+    // Installers retitle the window, so the title is set again before sign-in.
+    const title = marker ? `$Host.UI.RawUI.WindowTitle='Wink: ${INSTALL_NAMES[driverKind] ?? "install"}'` : null;
+    const markerPath = marker && `'${marker.replaceAll("'", "''")}'`;
+    const release = marker ? `Remove-Item -LiteralPath ${markerPath} -ErrorAction SilentlyContinue` : null;
     return [
       "$ErrorActionPreference='Stop'",
       `Write-Host '${installingLine(driverKind, locale)}'`,
+      ...(marker ? [title, `Set-Content -LiteralPath ${markerPath} -Value $PID, $Host.UI.RawUI.WindowTitle -ErrorAction SilentlyContinue`] : []),
       ...(needsGit ? [
         REFRESH_PATH,
         "if (-not (Get-Command git -ErrorAction SilentlyContinue)) {",
+        "do {",
         "$git = $false; try { winget install -e --id Git.Git --source winget --accept-source-agreements --accept-package-agreements; $git = $LASTEXITCODE -eq 0 } catch {}",
         `if (-not $git) { Write-Host "${translate(locale, "install.gitFailed")}" }`,
+        "} while (-not $git -and $(try { [Console]::ReadKey($true).Key -eq 'G' } catch { $false }))",
         REFRESH_PATH,
         "}",
       ] : []),
@@ -145,14 +153,20 @@ export function buildInstallScript({ command, needsNode, needsGit, signInCommand
         REFRESH_PATH,
         "if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {",
         "$node = $false; try { winget install -e --id OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements; $node = $LASTEXITCODE -eq 0 } catch {}",
-        `if (-not $node) { Write-Host "${translate(locale, "install.nodeFailed")}"; return }`,
+        `if (-not $node) { Write-Host "${translate(locale, "install.nodeFailed")}"; ${release ? `${release}; ` : ""}return }`,
         REFRESH_PATH,
         "}",
       ] : []),
       `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`$ErrorActionPreference='Stop'\n${installEnv}${command}`, "utf16le").toString("base64")}`,
-      `if ($LASTEXITCODE -ne 0) { Write-Host "${translate(locale, "install.failed")}"; return }`,
+      `if ($LASTEXITCODE -ne 0) { Write-Host "${translate(locale, "install.failed")}"; ${release ? `${release}; ` : ""}return }`,
+      ...userPathLines(driverKind, locale),
       REFRESH_PATH,
-      ...(signIn ? [`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`] : []),
+      ...(signIn ? [
+        ...(title ? [title] : []),
+        `powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${Buffer.from(`${signInEnv(driverKind, platform)}${signIn}`, "utf16le").toString("base64")}`,
+        `if ($LASTEXITCODE -eq 0) { Write-Host "${translate(locale, "install.signedIn")}" }`,
+      ] : []),
+      ...(release ? [release] : []),
     ].join("\n");
   }
   return `echo '${installingLine(driverKind, locale)}'\n${signIn ? `{\n${command}\n} && ${POSIX_PATH} && ${signInEnv(driverKind, platform)}${signIn}` : command}`;

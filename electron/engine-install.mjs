@@ -1,6 +1,6 @@
 import { openBlankTerminal, openInstallTerminal } from "./terminal-launch.mjs";
 
-export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = globalThis.fetch, open = openInstallTerminal, blank = openBlankTerminal }) {
+export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = globalThis.fetch, open = openInstallTerminal, blank = openBlankTerminal, focus = () => false }) {
   const inFlight = new Map();
   ipcMain.handle("engine:install", async (event, instanceId, installOnly) => {
     if (!trusted(event)) throw new Error("Untrusted install caller");
@@ -8,6 +8,7 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
     const pending = inFlight.get(instanceId);
     if (pending instanceof Promise) return pending;
     if (pending > Date.now()) return "running";
+    if (focus(instanceId)) return "running";
     // Defer work until the pending promise is stored, including synchronous server failures.
     const result = Promise.resolve().then(async () => {
       let running = false;
@@ -22,7 +23,7 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
         const install = await response.json();
         if (!install?.command) throw new Error("Unknown engine install");
         try {
-          running = await open(installOnly === true ? { ...install, signInCommand: undefined } : install);
+          running = await open(installOnly === true ? { ...install, signInCommand: undefined } : install, instanceId);
           if (running) return "running";
         } catch (error) {
           console.error("[engine-install] terminal launch failed:", error);

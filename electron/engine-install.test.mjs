@@ -114,7 +114,7 @@ describe("engine install IPC", () => {
     const d = setup();
     expect(await d.call("codex", "renderer payload")).toBe("running");
     expect(d.fetch).toHaveBeenCalledWith("http://127.0.0.1:8799/api/instances/codex/install", expect.objectContaining({ redirect: "error", headers: { Authorization: "Bearer test-token" } }));
-    expect(d.open).toHaveBeenCalledExactlyOnceWith(descriptor);
+    expect(d.open).toHaveBeenCalledExactlyOnceWith(descriptor, "codex");
     expect(JSON.stringify(d.open.mock.calls)).not.toContain("renderer payload");
     expect(d.copy).not.toHaveBeenCalled();
   });
@@ -125,6 +125,19 @@ describe("engine install IPC", () => {
     const script = terminal.buildInstallScript(d.open.mock.calls[0][0], "win32");
     expect(script.includes(encodedSignIn(descriptor.signInCommand))).toBe(signIn);
     expect(script).toContain(encodedCommand);
+  });
+
+  it("brings the running install window forward instead of opening a second one", async () => {
+    const d = setup();
+    const focus = vi.fn((id) => id === "claude");
+    let handler;
+    install.registerEngineInstall({ handle: (_channel, fn) => { handler = fn; } }, { trusted: () => true, server: d.server, fetch: d.fetch, copy: d.copy, open: d.open, blank: d.blank, focus });
+    expect(await handler({}, "claude")).toBe("running");
+    expect(d.fetch).not.toHaveBeenCalled();
+    expect(d.open).not.toHaveBeenCalled();
+    expect(await handler({}, "codex")).toBe("running");
+    expect(focus.mock.calls).toEqual([["claude"], ["codex"]]);
+    expect(d.open).toHaveBeenCalledExactlyOnceWith(descriptor, "codex");
   });
 
   it("refuses an untrusted sender before resolving commands", async () => {
@@ -176,6 +189,8 @@ describe("engine install IPC", () => {
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
     expect(main).toContain("registerEngineInstall(ipcMain,");
     expect(main).toContain("trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())");
+    expect(main).toContain('open: (install, instanceId) => openInstallTerminal({ ...install, locale: uiLocale(), marker: installMarker(app.getPath("temp"), instanceId) })');
+    expect(main).toContain('focus: (instanceId) => focusInstallWindow(installMarker(app.getPath("temp"), instanceId))');
   });
 });
 
@@ -192,7 +207,7 @@ describe("install terminal script", () => {
     const winget = lines.findIndex((line) => line.includes("winget install"));
     expect(lines[winget]).toContain("try { winget install -e --id OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements;");
     expect(lines[winget + 1]).toMatch(/^if \(-not \$node\) \{ Write-Host ".*https:\/\/nodejs\.org.*"; return \}$/);
-    const failures = lines.filter((line) => line.includes("return"));
+    const failures = lines.filter((line) => line.endsWith("; return }"));
     expect(failures).toHaveLength(2);
     for (const line of failures) expect(line).toMatch(/Write-Host "[^"]+"; return \}$/);
   });
@@ -214,7 +229,7 @@ describe("install terminal script", () => {
     expect(lines[1]).toMatch(/^Write-Host 'Installing /);
     expect(lines[2]).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn("$ErrorActionPreference='Stop'\nirm https://claude.ai/install.ps1 | iex")}`);
     expect(lines[3]).toMatch(/^if \(\$LASTEXITCODE -ne 0\) \{ Write-Host "[^"]+"; return \}$/);
-    expect(lines.at(-1)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(`$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ${signIn}`)}`);
+    expect(lines.at(-2)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(`$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ${signIn}`)}`);
   });
 
   it("refreshes registry PATH before the npm check", () => {
@@ -253,7 +268,7 @@ describe("install terminal script", () => {
     const plain = terminal.buildInstallScript({ ...descriptor, signInCommand: "official login" }, "win32").split("\n");
     const lines = terminal.buildInstallScript({ ...descriptor, signInCommand }, "win32").split("\n");
     expect(lines).toHaveLength(plain.length);
-    expect(lines.at(-1)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(signInCommand)}`);
+    expect(lines.at(-2)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(signInCommand)}`);
     expect(lines.join("\n")).not.toMatch(/whoami|Remove-Item/);
   });
 
