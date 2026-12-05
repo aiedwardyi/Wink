@@ -382,7 +382,7 @@ export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName
     <div aria-live="polite" data-sign-in-open={waiting || failed ? "" : undefined} data-sign-in-code={browserLine ? "" : undefined} className={`flex min-w-0 flex-col gap-1.5 break-keep text-[12px] text-ink-secondary ${row ? "items-center" : "items-end"}`}>
       {waiting ? <>
         {row?.(<>{openLink}{cancelButton}</>)}
-        {!browserLine && (!row || capture.code) && <span>{capture.code ? t("engines.enterCode") : t("engines.finishInBrowser")}</span>}
+        {!browserLine && <span>{capture.code ? t("engines.enterCode") : t(row && !deviceFlow ? "engines.finishInOpenedBrowser" : "engines.finishInBrowser")}</span>}
         {capture.code && <code className="select-all break-all font-mono text-[14px] text-ink">{capture.code}</code>}
         {capture.inputGeneration && <form className="flex max-w-full flex-wrap justify-end gap-2" onSubmit={(event) => { event.preventDefault(); void submitCode(); }}>
           <input type="password" value={loginCode} onInput={(event) => setLoginCode(event.currentTarget.value)}

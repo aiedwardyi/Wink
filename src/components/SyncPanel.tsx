@@ -251,7 +251,7 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
     <div className="min-w-0">
       {row}
       <div className="text-[15px] font-medium text-ink">{t("settings.section.sync")}</div>
-      <div className="mt-0.5 text-[13px] leading-relaxed text-ink-secondary">{t(off ? "settings.sync.offSubtitle" : "settings.sync.subtitle")}</div>
+      <div className="mt-0.5 text-[13px] leading-relaxed text-ink-secondary">{t(off ? window.ogb?.platform === "darwin" ? "settings.sync.offSubtitleMac" : "settings.sync.offSubtitle" : "settings.sync.subtitle")}</div>
       {shown || (ready && desktop && (main || quiets.length > 0)) ? (
         <div className="mt-4 flex flex-col gap-2">
           {shown ? <div role="status" className="text-[13px] text-ink [overflow-wrap:anywhere]">{shown}</div> : null}
