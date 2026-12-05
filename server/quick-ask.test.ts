@@ -14,6 +14,7 @@ import { _resetPeerUserReplies, drainPeerUserReplies, persistPeerUserReply, sett
 import { createQuietTurns } from "./quiet-turn.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks, routesAck, routesQuick, type QuickGate } from "./quick-ask.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
+import { CLAIM_LOG, claimLogIdle } from "./claim-check.ts";
 import { coldQuickAsks } from "./cold-thread.ts";
 import { createStartupTiming } from "./startup-timing.ts";
 import type { QuickResult } from "./side-chat.ts";
@@ -792,6 +793,17 @@ describe("quick route", () => {
     expect(h.startTurn).not.toHaveBeenCalled();
     expect(h.steer).not.toHaveBeenCalled();
     expect(_queuedCount(h.bot.threadId)).toBe(0);
+  });
+
+  it("lets a quick answer's fixed fact lean on the chat's earlier reads", async () => {
+    const h = harness({ result: { ...ANSWER, text: "PR #2437 is merged." } });
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "activity", tool: { name: "Bash", ok: true, detail: { input: "gh pr merge 2437 --squash", output: ["Merged #2437"] } } });
+    await h.send({ text: QUESTION });
+    await h.settled();
+    await claimLogIdle();
+    const answer = h.rows().findLast((row) => row.quick?.state === "answer");
+    const logged = readFileSync(join(DATA_DIR, CLAIM_LOG), "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.messageId === answer?.id);
+    expect(logged).toMatchObject({ quick: true, unbacked: 0, claims: [{ kind: "state", on: ["pr"], backed: true }] });
   });
 
   it("still lands an answer after Stop", async () => {
