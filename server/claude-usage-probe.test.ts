@@ -303,7 +303,7 @@ it("joins an in-flight CLI read, and a tap reads again after a failed one while 
   const probe = createClaudeUsageProbe({ read, now: () => now, random: () => 0.5 });
   const first = probe("fake", {}, account);
   await Promise.resolve();
-  const tap = () => probe("fake", {}, account, account.id, { fresh: true });
+  const tap = () => probe("fake", {}, account, account.id, { tap: true });
   expect(tap()).toBe(first);
   fail(new Error("Claude usage unavailable"));
   expect(await first).toBeUndefined();

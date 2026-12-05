@@ -9888,7 +9888,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             ...usageOptions,
             museModel: museCheckModel(store.bots.filter((bot) => bot.modelSelection.instanceId === instanceId).map((bot) => bot.modelSelection.model)),
           }, previous)
-        : await refreshUsage(instance.driverKind, { ...usageOptions, fresh: url.searchParams.get("fresh") === "1", maxAgeMs: 30_000 }, previous);
+        : await refreshUsage(instance.driverKind, { ...usageOptions, tap: url.searchParams.get("fresh") === "1", maxAgeMs: 30_000 }, previous);
       if (result.cleared && rateLimitsByInstance.delete(instanceId)) {
         scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
         usageBoard.touch();

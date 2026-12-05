@@ -305,6 +305,19 @@ it("an undated read neither resumes the wait nor replaces a dated reading", asyn
   expect(refreshUsage.mock.calls.every(([, options]) => options.instanceId === "claude" && options.fresh)).toBe(true);
 });
 
+it("waits out a failed Claude read for five minutes while a Refresh tap still reads at once", async () => {
+  const h = harness();
+  const claude = vi.fn(async (): Promise<never> => { throw new Error("Claude usage unavailable"); });
+  const wired = wiring("claudeAgent", new Map(), createUsageRefresh({ now: () => h.state.now, claude, random: () => 0.5 }), h.dir);
+  h.usage.mockImplementation(wired.usage);
+  const row = h.arm();
+  for (h.state.now = row.nextCheckAt; h.state.now < row.nextCheckAt + 5 * MINUTE; h.state.now = h.waits.store.all()[0]!.nextCheckAt) await h.waits.tick();
+  expect(claude).toHaveBeenCalledTimes(1);
+  await wired.view("claude", { driverKind: "claudeAgent" }, { config: {}, environment: { CLAUDE_CONFIG_DIR: h.dir } }, ["", "refresh", "claude"], new URL("http://localhost/api/usage/refresh/claude?fresh=1"));
+  expect(claude).toHaveBeenCalledTimes(2);
+  expect(h.dispatch).not.toHaveBeenCalled();
+});
+
 it.each(['{"v":2,"rows":[]}', '{broken', '{"v":1,"rows":[{}]}'])("L9: starts empty with an unreadable wait file: %s", (content) => {
   const h = harness(); const file = join(h.dir, "corrupt.json"); writeFileSync(file, content);
   vi.spyOn(console, "error").mockImplementation(() => {});

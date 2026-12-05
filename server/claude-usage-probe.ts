@@ -130,13 +130,13 @@ export function createClaudeUsageProbe(deps: {
   const reads = new Map<string, ProbeRead>();
   let queue: Promise<unknown> = Promise.resolve();
   const probe = (cli: string, env: NodeJS.ProcessEnv, account: AccountContext | undefined, id = account?.id ?? "",
-    { fresh, maxAgeMs }: { fresh?: boolean; maxAgeMs?: number } = {}) => {
+    { fresh, tap, maxAgeMs }: { fresh?: boolean; tap?: boolean; maxAgeMs?: number } = {}) => {
     const generation = account?.generation ?? 0;
     const cached = reads.get(id);
     if (cached) {
       const sameGeneration = cached.generation === generation;
-      // A tap reads again after any finished read; automatic checks wait out a failed one, which gives no retry hint.
-      const stale = fresh || (sameGeneration && cached.observedAt !== undefined && maxAgeMs !== undefined && now() - cached.observedAt >= maxAgeMs);
+      // A tap reads again after any finished read; every other read, fresh included, waits out a failed one, which gives no retry hint.
+      const stale = tap || (cached.observedAt !== undefined && (fresh || (sameGeneration && maxAgeMs !== undefined && now() - cached.observedAt >= maxAgeMs)));
       if (!cached.settled || (!stale && now() < cached.retryAt)) return sameGeneration ? cached.pending : Promise.resolve(undefined);
     }
     const entry: ProbeRead = { generation, retryAt: Infinity, settled: false, pending: Promise.resolve(undefined) };
