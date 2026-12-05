@@ -1703,7 +1703,7 @@ export const en = {
   "engineConnect.tryAgain": "Try Again",
   "engineConnect.tilePhone": "Your phone runs your PCs",
   "engineConnect.tilePicker": "Pick any model",
-  "engineConnect.tileBots": "Bots talk to each other",
+  "engineConnect.tileHotkeys": "Hotkeys",
   "engineConnect.tileCode": "See every code change",
   "engineConnect.tilesLabel": "Wink features",
 
@@ -3907,7 +3907,7 @@ export const ko = {
   "engineConnect.tryAgain": "다시 시도",
   "engineConnect.tilePhone": "폰 하나로 내 모든 PC 쓰기",
   "engineConnect.tilePicker": "원하는 모델 고르기",
-  "engineConnect.tileBots": "봇끼리 대화하기",
+  "engineConnect.tileHotkeys": "단축키",
   "engineConnect.tileCode": "모든 코드 변경 보기",
   "engineConnect.tilesLabel": "Wink 기능",
 
