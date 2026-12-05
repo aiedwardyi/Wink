@@ -7,6 +7,7 @@ import { applyLocale } from "@/lib/i18n";
 import { uploadAttachment } from "@/lib/composer-attachments";
 import { clearReplyDraft, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
+import * as usageStats from "@/lib/usage-stats";
 import type { JoinedView, TeamRoom } from "@/lib/team-rooms";
 import type { Message } from "@/state/store-types";
 
@@ -104,6 +105,18 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   await render("joined");
   await type("@Wink fix the login page");
   expect(hint()).toBeNull();
+});
+
+it("counts a sent @mention of a room bot as mention.use", async () => {
+  const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+  joined.view!.state = { roomName: "Design team", host: "Hana", people: [{ id: "p1", name: "Mina", works: true }], bots: [{ id: "b1", name: "Wink", color: "blue" }] };
+  await render("joined");
+  await type("hi all");
+  await send();
+  expect(track).not.toHaveBeenCalledWith("mention.use");
+  await type("@Wink fix the login page");
+  await send();
+  expect(track.mock.calls.filter(([name]) => name === "mention.use")).toHaveLength(1);
 });
 
 it("tells a teammate what they can do here until they say something", async () => {

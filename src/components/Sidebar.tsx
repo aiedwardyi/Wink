@@ -634,6 +634,7 @@ export function Sidebar({
   const [plusOpen, setPlusOpen] = useState(false);
   useEffect(() => { if (plusOpen) trackScreen("new-menu"); }, [plusOpen]);
   const [wizard, setWizard] = useState(false);
+  useEffect(() => { if (wizard) trackScreen("new-room"); }, [wizard]);
   const [teamLibraryOpen, setTeamLibraryOpen] = useState(false);
   useEffect(() => { if (teamLibraryOpen) trackScreen("teams-library"); }, [teamLibraryOpen]);
   const [teamInstallUrl, setTeamInstallUrl] = useState<string | null>(null);
@@ -1837,6 +1838,7 @@ export function Sidebar({
               ref={searchInputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => trackScreen("sidebar-search")}
               onKeyDown={(e) => e.key === "Escape" && setQuery("")}
               placeholder={t("chrome.search")}
               aria-label={t("chrome.searchBotsAria")}

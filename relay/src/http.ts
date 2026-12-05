@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import { z } from "zod";
 import { LABEL_RE, ROOM_CODE_RE, SNAG_ID_RE, hostFor } from "../../shared/relay-protocol.ts";
+import { STATS_SCHEMA_ID } from "../../shared/stats-schema-id.ts";
 import { STATS_MAX_BYTES, STATS_MAX_INFLATED } from "../../shared/usage-stats.ts";
 import { BAD_ACCOUNT_REQUEST, accountRequestSchema, type Accounts } from "./accounts.ts";
 import { BAD_EAB_REQUEST, eabRequestSchema, type EabIssuer } from "./eab.ts";
@@ -181,7 +182,7 @@ export function createApiServer(opts: ApiOptions): Server {
 
     if (url === "/v1/healthz") {
       if (req.method !== "GET" && req.method !== "HEAD") return reply(res, 405, { error: "method" });
-      return reply(res, 200, { ok: true });
+      return reply(res, 200, stats ? { ok: true, statsSchema: STATS_SCHEMA_ID } : { ok: true });
     }
 
     const status = STATUS_RE.exec(url);

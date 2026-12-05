@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { Star } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { api } from "@/state/store";
@@ -7,13 +6,17 @@ import { trackFeature, trackOnboard, usageStatsSwitched } from "@/lib/usage-stat
 
 const REPO = "https://github.com/aiedwardyi/Wink";
 
+// On by default, but setup run again never turns a saved Off back on.
+async function turnOnStats(): Promise<void> {
+  const body = await api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) });
+  usageStatsSwitched(body.capture === true, body.period);
+}
+
 export function OnboardingFinish({ onDone }: { onDone: () => void }) {
   const { t } = useI18n();
-  const [share, setShare] = useState(true);
   const open = () => {
     trackOnboard("finish");
-    if (!share) usageStatsSwitched(false);
-    void api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: share }) }).then((body) => usageStatsSwitched(body.capture === true, body.period)).catch(() => {});
+    void turnOnStats().catch(() => {});
     onDone();
   };
   return (
@@ -41,15 +44,6 @@ export function OnboardingFinish({ onDone }: { onDone: () => void }) {
           <Star size={14} aria-hidden />
           {t("onboarding.starGithub")}
         </a>
-      </div>
-      <div className="flex justify-center border-t border-hairline/50 px-6 py-1.5">
-        <label className="flex cursor-pointer flex-col items-center gap-0.5 rounded-lg p-2 text-center text-[12.5px] text-ink-secondary hover:text-ink has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus">
-          <span className="flex items-center gap-2">
-            <input type="checkbox" checked={share} onChange={() => setShare(!share)} className="size-3.5 shrink-0 accent-accent" />
-            {t("onboarding.analyticsLabel")}
-          </span>
-          <span className="text-[11.5px]">{t("onboarding.analyticsHint")}</span>
-        </label>
       </div>
     </div>
   );

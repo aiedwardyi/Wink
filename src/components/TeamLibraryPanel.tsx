@@ -1,6 +1,7 @@
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { teamImportPreview, type PendingTeamImport } from "@/lib/team-import";
+import { trackFeature } from "@/lib/usage-stats";
 import type { Routine } from "@/lib/routines";
 import { api, useStore, type Bot, type Group } from "@/state/store";
 import {
@@ -295,6 +296,7 @@ export function TeamLibraryPanel({
         archivedBots?: Bot[];
         archived?: ArchivedTeamBot[];
       };
+      trackFeature("teams.import");
       for (const bot of response.archivedBots ?? []) dispatch({ type: "botPatched", bot });
       for (const bot of response.bots) dispatch({ type: "botAdded", bot });
       for (const group of response.groups ?? []) dispatch({ type: "groupPatched", group });
@@ -389,6 +391,7 @@ export function TeamLibraryPanel({
         `/api/teams/import?mode=project&cwd=${encodeURIComponent(scoutedFolder)}&room=${encodeURIComponent(room)}`,
         { method: "POST", body: JSON.stringify(manifest) },
       )) as { bots: Bot[]; group?: Group };
+      trackFeature("teams.import");
       for (const bot of response.bots) dispatch({ type: "botAdded", bot });
       if (response.group) {
         // upsert now instead of waiting for the SSE frame, then land in the room
