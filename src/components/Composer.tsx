@@ -88,7 +88,7 @@ import {
   roomLineSteers,
 } from "@/lib/composer-busy";
 import { composerIsBusy } from "@/lib/send-accept";
-import { composerEnterIntent, isComposerEnterKey } from "@/lib/composer-enter";
+import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
@@ -572,6 +572,7 @@ export function Composer({
   }, [requestBotPrewarm]);
 
   const compositionEndedAtRef = useRef(0);
+  const compositionHangulRef = useRef(false);
   // what was typed before the mic went on — partials append after it
   const baseText = useRef("");
 
@@ -1501,9 +1502,10 @@ export function Composer({
             composingRef.current = true;
             compositionEndedAtRef.current = 0;
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(e) => {
             composingRef.current = false;
             compositionEndedAtRef.current = Date.now();
+            compositionHangulRef.current = isHangul(e.data);
           }}
           onBlur={() => {
             prepared.current = null;
@@ -1523,7 +1525,7 @@ export function Composer({
                 setHighlight((h) => (h + delta + candidates.length) % candidates.length);
                 return;
               }
-              const ime = { composing: composingRef.current, justEnded: Date.now() - compositionEndedAtRef.current < 50 };
+              const ime = { composing: composingRef.current, justEnded: Date.now() - compositionEndedAtRef.current < 50, hangul: compositionHangulRef.current };
               if ((isComposerEnterKey(e) && !e.ctrlKey && !e.metaKey && composerEnterIntent(e, ime) !== "none") || e.key === "Tab") {
                 e.preventDefault();
                 pickMention(candidates[highlight]);
@@ -1545,6 +1547,7 @@ export function Composer({
             const enter = composerEnterIntent(e, {
               composing: composingRef.current,
               justEnded: Date.now() - compositionEndedAtRef.current < 50,
+              hangul: compositionHangulRef.current,
               touch: window.matchMedia?.("(pointer: coarse)").matches,
             });
             if (enter === "send" || enter === "send-after") {
