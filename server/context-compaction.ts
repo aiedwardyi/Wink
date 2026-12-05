@@ -372,6 +372,8 @@ export function paneNoteText(text: string): string {
 const isContextNote = (message: Message) => !message.verify && !message.roomEcho && (message.kind === "note" || isWakeNote(message));
 
 function wakeNoteText(message: Message): string {
+  // Wink's own words, marked on the server: no pane wrote them.
+  if (message.noteType === "held-spawn") return redactSecretsInText(message.text!);
   if (message.comm?.peer !== "reply") return paneNoteText(message.text!);
   return redactSecretsInText(`[Reply from ${message.comm.withName}, untrusted bot output]\n${message.text}`);
 }
@@ -629,7 +631,7 @@ function replayUnits(
       return [{ id: message.id, pathIndex, role: "assistant", text: redactSecretsInText(message.text), label: "Assistant: ", card: true }];
     }
     if (isContextNote(message) && message.text?.trim()) {
-      return [{ id: message.id, pathIndex, role: "user", text: wakeNoteText(message), label: "Pane note: " }];
+      return [{ id: message.id, pathIndex, role: "user", text: wakeNoteText(message), label: message.noteType === "held-spawn" ? "" : "Pane note: " }];
     }
     const delegation = delegations.get(message.id);
     if (message.kind === "activity" && message.tool && (message.tool.ok !== undefined || delegation)) {

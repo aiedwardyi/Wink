@@ -2007,6 +2007,7 @@ async function stopBotWork(bot: BotRecord): Promise<void> {
   discardDelegationsFrom(commsBus, bot.id);
   computerControl.forget(bot.id);
   paneWake.forgetBot(bot.id);
+  heldSpawns.forget(bot.id);
   taskResumes.forgetBot(bot.id);
   accountNotices.forget(bot.id);
   const target = perBotLocalVmTarget(bot.id);
@@ -3580,10 +3581,10 @@ const playbookGate = createPlaybookGate(undefined, undefined, {
 const heldSpawns = createHeldSpawns({
   live: botHasActiveTurn,
   messages: (threadId) => store.activePath(threadId),
-  note: (botId, text) => {
+  note: (botId, row) => {
     const threadId = store.bot(botId)?.threadId;
     if (!threadId) return undefined;
-    const { id } = store.appendMessage(threadId, { role: "bot", kind: "note", text, origin: profileSyncSettings.deviceId });
+    const { id } = store.appendMessage(threadId, { ...row, origin: profileSyncSettings.deviceId });
     paneWake.noteArrived(botId, threadId);
     return { threadId, id };
   },
@@ -9019,6 +9020,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === "/api/internal/worker-playbook") {
         const from = store.bot(String((await readBody(req)).fromBotId ?? ""));
         if (!from) return json(res, 403, { error: "unknown sender" });
+        heldSpawns.playbookRead(from.id);
         return json(res, 200, { text: playbookGate.read(playbookSession(from.id)) });
       }
       if (method === "POST" && path === "/api/internal/worker-launch") {

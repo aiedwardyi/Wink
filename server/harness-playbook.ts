@@ -125,6 +125,8 @@ export const GIT_MISSING_NOTE = `Git is not installed, so worktree steps fail. T
 const gitMissing = () => process.platform === "win32" && findCliCandidates("git").length === 0
   && !withKnownWindowsDirs("").split(";").some((dir) => existsSync(join(dir, "git.exe")));
 
+export const PLAYBOOK_HOLD = "Held: this session has not read the worker playbook. Call terminal_playbook, follow it (card, worktree or safety copy, label), then send the spawn again.";
+
 export function createPlaybookGate(body = harnessPlaybookBody(), readCard = readCardFile, revertGate?: RevertGate, noGit = gitMissing) {
   const read = new Set<string>();
   const lookFirst = (cwd: string | undefined) => async (path: string, card: string) => {
@@ -143,7 +145,7 @@ export function createPlaybookGate(body = harnessPlaybookBody(), readCard = read
     // Never marks the session: spawns sent side by side must all be held.
     async hold(session: string, command: string, cwd?: string): Promise<string | undefined> {
       if (!body || !WORKER_COMMAND.test(command)) return undefined;
-      if (!read.has(session)) return "Held: this session has not read the worker playbook. Call terminal_playbook, follow it (card, worktree or safety copy, label), then send the spawn again.";
+      if (!read.has(session)) return PLAYBOOK_HOLD;
       return cardHold(command, cwd, readCard, lookFirst(cwd));
     },
   };

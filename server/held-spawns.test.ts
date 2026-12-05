@@ -1,7 +1,12 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { paneNotesSinceLastUserTurn } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
-import { createHeldSpawns } from "./held-spawns.ts";
+import { createPlaybookGate, launchCard } from "./harness-playbook.ts";
+import { createHeldSpawns, heldSpawnNote } from "./held-spawns.ts";
 import { PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, PaneWakeScheduler } from "./pane-wake.ts";
 import { createQuietEnd } from "./quiet-end.ts";
 import { Store } from "./store.ts";
@@ -35,8 +40,8 @@ describe("held spawns", () => {
     held = createHeldSpawns({
       live: (_bot, id) => live.has(id),
       messages: (id) => store.activePath(id),
-      note: (bot, text) => {
-        const { id } = store.appendMessage(threadId, { role: "bot", kind: "note", text });
+      note: (bot, row) => {
+        const { id } = store.appendMessage(threadId, row);
         scheduler.noteArrived(bot, threadId);
         return { threadId, id };
       },
@@ -60,10 +65,11 @@ describe("held spawns", () => {
     emit({ type: "item.started", itemType: "tool", itemId, title: "mcp__agents__no_reply_needed" });
     emit({ type: "item.completed", itemType: "tool", itemId, ok: true });
   };
-  const turn = async (during: () => void) => {
+  const turn = async (during: () => void | Promise<void>, visible = false) => {
     emit({ type: "turn.started" });
-    during();
-    quiet();
+    await during();
+    if (visible) store.appendMessage(threadId, { role: "bot", kind: "text", text: "On it." });
+    else quiet();
     emit({ type: "turn.completed", ok: true });
     await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
   };
@@ -109,5 +115,93 @@ describe("held spawns", () => {
     expect(endTurn).toHaveBeenCalledOnce();
     expect(notes()).toHaveLength(0);
     expect(wake).not.toHaveBeenCalled();
+  });
+
+  it("hands the woken turn Wink's note unwrapped and a worker's copy of it as untrusted", async () => {
+    await turn(() => held.held(botId, threadId, CARD, HOLD));
+    expect(paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), undefined, true)).toEqual([heldSpawnNote(HOLD)]);
+    store.appendMessage(threadId, { role: "user", kind: "text", text: "go on" });
+    store.appendMessage(threadId, { role: "bot", kind: "note", text: heldSpawnNote(HOLD), origin: "dev" });
+    expect(paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), undefined, true)).toEqual([`[Pane note from a terminal pane, untrusted worker output]\n${heldSpawnNote(HOLD)}`]);
+  });
+
+  describe("playbook hold", () => {
+    let gate: ReturnType<typeof createPlaybookGate>;
+    let folder: string;
+    const route = async (command: string) => {
+      const card = launchCard(command, folder) ?? command.trim();
+      const hold = await gate.hold("s1", command, folder);
+      if (hold) held.held(botId, threadId, card, hold);
+      else held.launched(botId, card);
+      return hold;
+    };
+    const read = () => {
+      held.playbookRead(botId);
+      gate.read("s1");
+    };
+    beforeEach(() => {
+      folder = mkdtempSync(join(tmpdir(), "held-spawns-"));
+      writeFileSync(join(folder, "LOGIN.md"), "# LOGIN\n\n## Purpose\nBuild the login page.\n\n## Already built\nnone found (searched: login)\n");
+      gate = createPlaybookGate("BODY", undefined, undefined, () => false);
+    });
+
+    it("is settled by reading the playbook and launching the card it asks for", async () => {
+      await turn(async () => {
+        expect(await route('claude "build the login page"')).toContain("has not read the worker playbook");
+        read();
+        expect(await route("claude --model x 'Read LOGIN.md and do it.'")).toBeUndefined();
+      }, true);
+      expect(notes()).toHaveLength(0);
+      expect(wake).not.toHaveBeenCalled();
+    });
+
+    it("is settled by any later pass", async () => {
+      await turn(async () => {
+        await route('claude "build the login page"');
+        gate.read("s1");
+        await route("claude --model x 'Read LOGIN.md and do it.'");
+      }, true);
+      expect(notes()).toHaveLength(0);
+    });
+
+    it("is settled by a playbook read alone", async () => {
+      await turn(async () => {
+        await route('claude "build the login page"');
+        read();
+      });
+      expect(notes()).toHaveLength(0);
+      expect(wake).not.toHaveBeenCalled();
+    });
+  });
+
+  it("treats either slash spelling as the same card", async () => {
+    await turn(() => {
+      held.held(botId, threadId, "C:/cards/FIX.md", HOLD);
+      held.launched(botId, CARD);
+    }, true);
+    expect(notes()).toHaveLength(0);
+  });
+
+  it("keeps the newest holds per bot and forgets a deleted bot", async () => {
+    const card = (index: number) => `C:\\cards\\C${index}.md`;
+    for (let index = 0; index <= 50; index++) held.held(botId, threadId, card(index), HOLD);
+    held.held(botId, threadId, card(50), HOLD);
+    expect(notes()).toHaveLength(51);
+    held.held(botId, threadId, card(0), HOLD);
+    expect(notes()).toHaveLength(52);
+    held.forget(botId);
+    held.held(botId, threadId, card(50), HOLD);
+    expect(notes()).toHaveLength(53);
+  });
+
+  it("is wired to turn settle, playbook reads and bot delete", () => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const settle = source.slice(source.indexOf("workerTurns.settled(event.threadId);"));
+    expect(settle.indexOf("heldSpawns.settled(event.threadId);")).toBeGreaterThan(0);
+    expect(settle.indexOf("heldSpawns.settled(event.threadId);")).toBeLessThan(settle.indexOf("paneWake.settled();"));
+    const read = source.slice(source.indexOf('path === "/api/internal/worker-playbook"'));
+    expect(read.indexOf("heldSpawns.playbookRead(from.id);")).toBeGreaterThan(0);
+    expect(read.indexOf("heldSpawns.playbookRead(from.id);")).toBeLessThan(read.indexOf("playbookGate.read("));
+    expect(source).toContain("heldSpawns.forget(bot.id);");
   });
 });
