@@ -60,6 +60,7 @@ import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.t
 import { ghRun } from "./map-pr.ts";
 import { mapGit } from "./map-git.ts";
 import { openCallIntro } from "./call-intro.ts";
+import { logReplyClaims } from "./claim-check.ts";
 import { groupTurnCwd } from "./room-cwd.ts";
 import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, laneHandoffNote, laneKey } from "./room-lane.ts";
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
@@ -4646,6 +4647,11 @@ bus.subscribe((event: RuntimeEvent) => {
       for (const id of turnSummary.settle(event.threadId, event.turnId, paneNoteTurnThreads.has(event.threadId))) store.patchRow(event.threadId, id, { summarized: undefined });
       let turnRows: readonly Message[] = [];
       const addedMessage = unreadTurns.settle(event.threadId, event.turnId, (start) => (turnRows = store.rowsSince(event.threadId, start)));
+      // a finished reply's state claims beside this turn's tool rows, log-only
+      if (event.ok && !verifyDisposition.interrupted) {
+        const said = turnRows.filter((row) => row.role === "bot" && row.kind === "text" && !row.summarized && !row.quick && !row.roomEcho && row.text?.trim());
+        if (said.length) logReplyClaims(DATA_DIR, { threadId: event.threadId, messageId: said.at(-1)!.id, botId: bot?.id ?? groupSpeakers.get(event.threadId)?.botId, room: Boolean(store.groupByThread(event.threadId)), text: said.map((row) => row.text).join("\n\n"), rows: turnRows, before: () => store.loaded(event.threadId) ? store.messagesFor(event.threadId) : undefined });
+      }
       const lastReported = turnUsage.get(event.threadId);
       turnUsage.delete(event.threadId);
       roomTurnInstruction.delete(event.threadId);
