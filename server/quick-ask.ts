@@ -383,7 +383,8 @@ async function land(store: QuickDeps["store"], instance: ProviderInstance | null
   const quick: NonNullable<Message["quick"]> = { state: "answer", askId: ask.id };
   if (receipt) quick.receipt = true;
   const answer = store.appendMessage(threadId, { role: "bot", kind: "text", text, engine: instance?.driverKind, quick });
-  if (!current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
+  // the steered send already told the bot an order is still owed; "you already sent this" would close it
+  if (receipt || !current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
   const note = `${NOTE_HEAD} Q: ${ask.text?.trim()} A: ${text}`;
   await steerUntilTaken(instance?.adapter, threadId, note, () => {
     const row = store.messagesFor(threadId).find((message) => message.id === answer.id);
