@@ -14,18 +14,19 @@ import { BotModelLine, useBotModel } from "./BotModelLine";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
-import { NewBotRow, type NewRow } from "./GroupWizard";
+import { NewBotRow, type NameFocus, type NewRow } from "./GroupWizard";
 import { WhoAnswersRow } from "./RoomDetailsRows";
 import { OwnBots, SUB_ROW } from "./RoomRoster";
 import { TeammateBotRows } from "./RoomTeamBots";
 
-/** Add bot's open picker and typed new bots, held by the panel: the first teammate's join moves the list into People. */
+/** Add bot's open picker, typed new bots and the name box's focus, held by the panel: the first teammate's join moves the list into People. */
 export function useBotsDraft() {
   const [rows, setRows] = useState<NewRow[]>([]);
   const [addedNew, setAddedNew] = useState(0);
   const [adding, setAdding] = useState(false);
   const nextRowKey = useRef(1);
-  return { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey };
+  const nameFocus: NameFocus = useRef(null);
+  return { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus };
 }
 export type BotsDraft = ReturnType<typeof useBotsDraft>;
 
@@ -33,7 +34,7 @@ export type BotsDraft = ReturnType<typeof useBotsDraft>;
 export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft: BotsDraft; nested?: { bots: readonly TeamBot[]; id: string; open: boolean } }) {
   const { t } = useI18n();
   const { state, dispatch, refreshInstances } = useStore();
-  const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey } = draft;
+  const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus } = draft;
   const [problem, setProblem] = useState(false);
   const [removing, setRemoving] = useState<Bot | null>(null);
   const confirm = usePresence(removing);
@@ -109,7 +110,11 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
     </>
   );
   const add = (
-    <button type="button" data-room-add-bot aria-expanded={adding} onClick={() => setAdding(!adding)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
+    <button type="button" data-room-add-bot aria-expanded={adding} onClick={() => {
+      const last = rows.at(-1);
+      if (!adding && last) nameFocus.current = { key: last.key, start: last.name.length, end: last.name.length };
+      setAdding(!adding);
+    }} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
       + {t("groupWizard.addBot")}
     </button>
   );
@@ -154,6 +159,7 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
               onPatch={(patch) => patchRow(row.key, patch)}
               onAdd={(pick) => void addBot(row, pick)}
               taken={state.bots.filter((bot) => !bot.hidden).map((bot) => bot.name)}
+              focus={nameFocus}
             />
           ))}
           <button
@@ -161,6 +167,7 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
             data-manage-create-bot
             onClick={() => {
               const key = nextRowKey.current++;
+              nameFocus.current = { key, start: 0, end: 0 };
               setRows((prev) => [...prev, { key, name: "", instanceId: null, model: null, saving: false, error: null }]);
             }}
             className="mt-1 px-2 py-1 text-[13px] font-medium text-accent hover:brightness-110"

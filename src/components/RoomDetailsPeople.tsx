@@ -240,7 +240,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
   );
 }
 
-export function JoinedPeople({ room, nested = false }: { room: JoinedView; nested?: boolean }) {
+export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: BotsDraft }) {
   const { t } = useI18n();
   const folds = useFolds();
   const foldId = useId();
@@ -276,18 +276,18 @@ export function JoinedPeople({ room, nested = false }: { room: JoinedView; neste
       <DetailsSwitch on={works.has(id)} label={t("teamRoom.canWorkNamed", { name })} onToggle={() => void toggle(id)} />
     </div>
   );
-  if (roster) {
+  if (roster && nested) {
     return (
       <>
         <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")} {...hold}>
           {rows.map((row) => {
-            if (row.kind === "you") return <RoomOwnName key={row.id} name={row.name} toggle={foldToggle(row.id, row.name, row.bots)} below={<JoinedBots room={room} nested={{ bots: row.bots, id: `${foldId}-${row.id}`, open: folds.isOpen(row.id) }} />} />;
+            if (row.kind === "you") return <RoomOwnName key={row.id} name={row.name} toggle={foldToggle(row.id, row.name, row.bots)} below={<JoinedBots room={room} draft={nested} nested={{ bots: row.bots, id: `${foldId}-${row.id}`, open: folds.isOpen(row.id) }} />} />;
             const host = row.kind === "host";
             const id = host ? "host" : row.id;
             const bots = host ? [...(room.state?.bots ?? []), ...row.bots] : row.bots;
             // this PC is one of the host's, so the host row is you
             const yours = host && Boolean(room.me.host);
-            const list = yours ? <JoinedBots room={room} nested={{ bots, id: `${foldId}-${id}`, open: folds.isOpen(id) }} /> : bots.length > 0 && (
+            const list = yours ? <JoinedBots room={room} draft={nested} nested={{ bots, id: `${foldId}-${id}`, open: folds.isOpen(id) }} /> : bots.length > 0 && (
               <RosterBots id={`${foldId}-${id}`} open={folds.isOpen(id)} name={row.name}>
                 {bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}
               </RosterBots>

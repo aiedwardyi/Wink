@@ -642,6 +642,56 @@ describe("People", () => {
     expect(document.activeElement).toBe(name());
   });
 
+  describe("when the list moves between Bots and People", () => {
+    const mina = [{ id: "p1", name: "Mina" }];
+    const name = () => host.querySelector<HTMLInputElement>('input[id^="group-wizard-name-"]')!;
+    const draftOpen = async (people: typeof mina | []) => {
+      mock.state.bots = [bot("b1", "Wink")];
+      mock.state.instances = [{
+        instanceId: "codex-1", driverKind: "codex", displayName: "Codex", snapshot: { state: "available", authenticated: true },
+        models: { default: "codex-default", options: [{ id: "codex-default", label: "Codex Default" }] },
+      }];
+      await open({ group: shared(people) }, () => json({ code: "old-code" }));
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-room-add-bot]")!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-manage-create-bot]")!.click());
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name(), "Research Finch");
+        name().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+
+    it.each([
+      ["the first teammate joins, in the chat box", [], mina, true],
+      ["the last teammate leaves, in the chat box", mina, [], true],
+      ["the first teammate joins, on nothing", [], mina, false],
+    ] as const)("leaves the keyboard where it was when %s, and Enter there makes no bot", async (_, before, after, inChat) => {
+      await draftOpen([...before]);
+      const chat = document.body.appendChild(document.createElement("textarea"));
+      await act(async () => (inChat ? chat.focus() : name().blur()));
+      const focused = document.activeElement;
+      await open({ group: shared([...after]) }, () => json({ code: "old-code" }));
+      await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      await settle();
+      expect(calls.filter((call) => call.path === "/api/bots")).toEqual([]);
+      expect(document.activeElement).toBe(focused);
+      expect(name().value).toBe("Research Finch");
+    });
+
+    it.each([
+      ["the first teammate joins", [], mina],
+      ["the last teammate leaves", mina, []],
+    ] as const)("keeps the new bot's name box focused with its caret where it was when %s", async (_, before, after) => {
+      await draftOpen([...before]);
+      await act(async () => {
+        name().focus();
+        name().setSelectionRange(8, 8);
+      });
+      await open({ group: shared([...after]) }, () => json({ code: "old-code" }));
+      expect(document.activeElement).toBe(name());
+      expect([name().selectionStart, name().selectionEnd]).toEqual([8, 8]);
+    });
+  });
+
   it("folds your own bots, your synced PCs' too, like anyone's and keeps + Add bot", async () => {
     reducedMotion();
     mock.state.bots = [bot("b1", "Wink")];
@@ -872,9 +922,11 @@ it("keeps Leave open with an error when this PC can't leave", async () => {
     ["a teammate", { id: "me", name: "Mina" }, [], "Mina's bots", ["tb-A"]],
     ["one of the host's PCs", { id: "me", name: "Edward", host: true as const }, ["me"], "Edward's bots", ["h1", "tb-A"]],
   ])("folds your own bots as %s like anyone's and keeps + Add bot", async (_who, me, hostSeats, label, ids) => {
+    // the server never lists a host seat among the people
+    const people = "host" in me ? joined.state!.people.filter((person) => person.id !== me.id) : joined.state!.people;
     reducedMotion();
     mock.state.bots = [bot("b1", "Scout"), bot("b2", "Ada")];
-    mock.joined = [{ ...joined, me, state: { ...joined.state!, hostSeats, bots: [{ id: "h1", name: "EdBot", color: "blue" }], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }] }, myBots: [{ id: "tb-A", botId: "b1" }] }];
+    mock.joined = [{ ...joined, me, state: { ...joined.state!, people, hostSeats, bots: [{ id: "h1", name: "EdBot", color: "blue" }], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }] }, myBots: [{ id: "tb-A", botId: "b1" }] }];
     await open({ joinedId: "j1" });
     const toggle = button(label);
     const box = () => document.getElementById(toggle.getAttribute("aria-controls")!)!;
@@ -885,6 +937,20 @@ it("keeps Leave open with an error when this PC can't leave", async () => {
     expect(toggle.querySelectorAll("[data-roster-faces] > *")).toHaveLength(ids.length);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
     expect(section("people").querySelectorAll('[role="checkbox"]')).toHaveLength(1);
+  });
+
+  it("keeps a host seat's open Add bot list when the first teammate joins", async () => {
+    mock.state.bots = [bot("b1", "Scout"), bot("b2", "Ada")];
+    const seat = (people: Array<{ id: string; name: string }>): JoinedView => ({ ...joined, me: { id: "me", name: "Edward", host: true }, state: { ...joined.state!, people, hostSeats: ["me"], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }] }, myBots: [{ id: "tb-A", botId: "b1" }] });
+    mock.joined = [seat([])];
+    await open({ joinedId: "j1" });
+    expect(order()).toEqual(["room", "people", "bots", "leave"]);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
+    mock.joined = [seat([{ id: "p2", name: "Seo-yeon Park" }])];
+    await open({ joinedId: "j1" });
+    expect(order()).toEqual(["room", "people", "leave"]);
+    expect(host.querySelector("[data-add-my-bot]")!.getAttribute("aria-expanded")).toBe("true");
+    expect([...section("people").querySelectorAll('[role="checkbox"]')].map((each) => each.textContent)).toEqual(["Ada"]);
   });
 
   it("holds joined rows still under the pointer while a name changes", async () => {

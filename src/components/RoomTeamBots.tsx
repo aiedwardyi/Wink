@@ -10,6 +10,7 @@ import { useStore } from "@/state/store";
 import { RoomBotAvatar, type RoomBotLook } from "./Avatar";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
+import type { BotsDraft } from "./RoomDetailsBots";
 import { OwnBots, SUB_ROW } from "./RoomRoster";
 
 const NONE = new Set<string>();
@@ -46,10 +47,10 @@ export function TeammateBotRows({ roomId, bots, people, sub, onProblem }: { room
 }
 
 /** Only for a host that takes teammates' bots. `nested`: the rows under your name in the one roster; they fold into the box `id`. */
-export function JoinedBots({ room, nested }: { room: JoinedView; nested?: { bots: ReadonlyArray<RoomBotLook & { id: string }>; id: string; open: boolean } }) {
+export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: BotsDraft; nested?: { bots: ReadonlyArray<RoomBotLook & { id: string }>; id: string; open: boolean } }) {
   const { t } = useI18n();
   const { state } = useStore();
-  const [picking, setPicking] = useState(false);
+  const { adding: picking, setAdding: setPicking } = draft;
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const people = room.state?.people ?? [];
   const mine = room.myBots ?? [];

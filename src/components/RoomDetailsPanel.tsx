@@ -106,8 +106,8 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
         ) : joined && (
           <>
             {section("room", t("room.section"), <JoinedRoom roomId={joined.roomId} name={joined.state?.roomName ?? ""} picture={roomPictureUrl(joinedRoomBase(joined.roomId), joined.state?.picture)} retry={joined.link} canLeave={joined.status === "joined"} />, false)}
-            {joined.state && section("people", joinedNests(joined) ? `${peopleLabel(1 + joined.state.people.length)} · ${botsLabel((joined.state.bots?.length ?? 0) + (joined.state.teamBots?.length ?? 0))}` : peopleLabel(1 + joined.state.people.length), <JoinedPeople room={joined} nested={joinedNests(joined)} />)}
-            {joined.state?.teamBots && !joinedNests(joined) && section("bots", botsLabel((joined.state.bots?.length ?? 0) + joined.state.teamBots.length), <JoinedBots room={joined} />)}
+            {joined.state && section("people", joinedNests(joined) ? `${peopleLabel(1 + joined.state.people.length)} · ${botsLabel((joined.state.bots?.length ?? 0) + (joined.state.teamBots?.length ?? 0))}` : peopleLabel(1 + joined.state.people.length), <JoinedPeople room={joined} nested={joinedNests(joined) ? draft : undefined} />)}
+            {joined.state?.teamBots && !joinedNests(joined) && section("bots", botsLabel((joined.state.bots?.length ?? 0) + joined.state.teamBots.length), <JoinedBots room={joined} draft={draft} />)}
             {joined.status === "joined" && section("leave", t("teamRoom.leave"), <LeaveRoom roomId={joined.roomId} name={joined.state?.roomName ?? ""} />, false)}
           </>
         )}
