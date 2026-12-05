@@ -123,7 +123,7 @@ describe("first run end", () => {
     expect(analyticsPuts()).toHaveLength(0);
     await act(async () => button("Open Wink")!.click());
     expect(await until(() => analyticsPuts().length)).toBe(1);
-    expect(sent()).toEqual([{ enabled: true }]);
+    expect(sent()).toEqual([{ enabled: true, ifUnchosen: true }]);
   });
 
   it("keeps an Off saved on this PC when setup runs again", async () => {
@@ -131,6 +131,6 @@ describe("first run end", () => {
     await toFinalStep();
     await act(async () => button("Open Wink")!.click());
     await wait(100);
-    expect(analyticsPuts()).toHaveLength(0);
+    expect(sent()).toEqual([{ enabled: true, ifUnchosen: true }]);
   });
 });

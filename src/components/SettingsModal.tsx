@@ -50,7 +50,7 @@ import { Fold } from "./Fold";
 import { ActivityCard } from "./ActivityCard";
 import { AboutYouCard } from "./AboutYouCard";
 import { RoomFilesFolderRow } from "./RoomFilesFolderRow";
-import { trackSetting } from "@/lib/usage-stats";
+import { trackScreen, trackSetting } from "@/lib/usage-stats";
 import { SHORTCUTS, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
 
 const SECTIONS: Array<{
@@ -683,7 +683,10 @@ export function SettingsModal({
                 <button
                   type="button"
                   aria-expanded={preferencesOpen}
-                  onClick={() => setPreferencesOpen((open) => !open)}
+                  onClick={() => {
+                    if (!preferencesOpen) trackScreen("settings-advanced");
+                    setPreferencesOpen((open) => !open);
+                  }}
                   className="flex w-full items-center justify-between rounded-xl border border-hairline/40 bg-card px-4 py-3 text-left hover:bg-control/60"
                 >
                   <span className="text-[14px] font-medium text-ink">{t("settings.advanced.title")}</span>
