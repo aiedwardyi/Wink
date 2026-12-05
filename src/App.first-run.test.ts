@@ -105,6 +105,17 @@ describe("first run end", () => {
     expect(star()).toBeUndefined();
   });
 
+  it("lets Tab reach Star on GitHub from Open Wink", async () => {
+    await toFinalStep();
+    const open = button("Open Wink")!;
+    open.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    open.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+    open.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(star());
+  });
+
   it("turns usage stats on at Open Wink with no box to untick", async () => {
     await toFinalStep();
     expect(checkbox()).toBeNull();
