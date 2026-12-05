@@ -9234,6 +9234,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const body = await readBody(req);
       if (typeof body?.enabled !== "boolean") return json(res, 400, { error: "enabled must be a boolean" });
       const enabled: boolean = body.enabled;
+      // Checked here, not by the screen: a choice saved between its read and this write must win.
+      const saved = body.ifUnchosen === true ? loadAnalyticsChoice(DATA_DIR).enabled : null;
+      if (saved !== null) return json(res, 200, { enabled: saved, capture: usageStats.capturing(), period: usageStats.period() });
       usageStats.setEnabled(enabled);
       // One switch: off on any screen turns crash reports off on this PC too.
       if (enabled) keepErrorReports();

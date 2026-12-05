@@ -8,9 +8,7 @@ const REPO = "https://github.com/aiedwardyi/Wink";
 
 // On by default, but setup run again never turns a saved Off back on.
 async function turnOnStats(): Promise<void> {
-  const saved = await api("/api/analytics");
-  if (saved.chosen === true && saved.enabled === false) return usageStatsSwitched(false, saved.period);
-  const body = await api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true }) });
+  const body = await api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) });
   usageStatsSwitched(body.capture === true, body.period);
 }
 

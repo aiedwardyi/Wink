@@ -59,8 +59,11 @@ async function fixture(
   pc.start();
   // The /api/analytics routes in server/index.ts.
   const state = () => ({ enabled: loadAnalyticsConsent(dir, crashReports?.() === true), chosen: loadAnalyticsChoice(dir).enabled !== null, capture: pc.capturing(), period: pc.period() });
-  const save = (enabled: boolean) => {
+  const reports: boolean[] = [];
+  const save = (enabled: boolean, ifUnchosen = false) => {
+    if (ifUnchosen && loadAnalyticsChoice(dir).enabled !== null) return Response.json(state());
     try { pc.setEnabled(enabled); } catch { return Response.json({ error: "save failed" }, { status: 500 }); }
+    reports.push(enabled);
     return Response.json(state());
   };
   const restart = async () => {
@@ -69,15 +72,15 @@ async function fixture(
     pc.start();
   };
   const reads: Array<() => Response | Promise<Response>> = [];
-  const writes: Array<(enabled: boolean) => Response | Promise<Response>> = [];
+  const writes: Array<(enabled: boolean, ifUnchosen?: boolean) => Response | Promise<Response>> = [];
   const calls: string[] = [];
   let statsReads = 0;
   const posts: { period: number; status: number; events: unknown[] }[] = [];
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     if (path === "/api/analytics" && init?.method === "PUT") {
-      const value = JSON.parse(String(init.body)).enabled;
+      const { enabled: value, ifUnchosen } = JSON.parse(String(init.body));
       calls.push("PUT " + value);
-      return (writes.shift() ?? save)(value);
+      return (writes.shift() ?? save)(value, ifUnchosen);
     }
     if (path === "/api/analytics") {
       if (!init) { calls.push("stats GET"); return startupRead(() => Response.json(state()), ++statsReads); }
@@ -157,7 +160,7 @@ async function fixture(
     rmSync(dir, { recursive: true, force: true });
     expect(outbound).toHaveBeenCalledTimes(0);
   };
-  return { state, save, restart, alert, visible: () => act(async () => { visible(); await settle(); }), reads, writes, calls, posts, phone, completeFirstRun, open, reopen, toggle, retry, checked, click, emitStall,
+  return { state, save, reports, restart, alert, visible: () => act(async () => { visible(); await settle(); }), reads, writes, calls, posts, phone, completeFirstRun, open, reopen, toggle, retry, checked, click, emitStall,
     tick: async () => { flush(); await settle(); }, queuedStalls };
 }
 
@@ -297,10 +300,29 @@ it("keeps an Off saved on the PC when setup runs again on the phone", async () =
   await f.completeFirstRun();
   f.emitStall();
   await f.tick();
-  expect(f.calls).not.toContain("PUT true");
+  expect(f.reports).toEqual([]);
   expect(f.state().enabled).toBe(false);
   expect(f.posts).toEqual([]);
   expect(await f.queuedStalls()).toEqual([]);
+});
+
+it.each(["before", "after"])("keeps stats and crash reports Off when Settings saves Off %s the finish screen's first reply", async (when) => {
+  const f = await fixture(() => false);
+  if (when === "before") f.save(false);
+  const serve = globalThis.fetch;
+  let first = true;
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    const reply = await serve(path, init);
+    if (path === "/api/analytics" && first) {
+      first = false;
+      if (when === "after") f.save(false);
+    }
+    return reply;
+  });
+  await f.completeFirstRun();
+  await act(settle);
+  expect(f.state()).toMatchObject({ enabled: false, chosen: true, capture: false });
+  expect(f.reports.at(-1)).toBe(false);
 });
 
 it("refuses a phone stall recorded while the default was Off between PC restarts", async () => {

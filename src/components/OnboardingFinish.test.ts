@@ -13,8 +13,8 @@ let saved: { enabled: boolean; chosen: boolean };
 beforeEach(() => {
   vi.clearAllMocks();
   request.mockImplementation(async (_path: string, init?: RequestInit) => {
-    if (!init) return { ...saved, capture: saved.enabled, period: 7 };
-    const { enabled } = JSON.parse(String(init.body)) as { enabled: boolean };
+    const { enabled, ifUnchosen } = JSON.parse(String(init?.body)) as { enabled: boolean; ifUnchosen?: boolean };
+    if (ifUnchosen && saved.chosen) return { enabled: saved.enabled, capture: saved.enabled, period: 7 };
     return { enabled, capture: enabled, period: 7 };
   });
 });
@@ -46,13 +46,13 @@ it.each([
 ])("turns stats on with no box to untick (%s)", async (_case, choice) => {
   saved = choice;
   await finish();
-  expect(request).toHaveBeenCalledWith("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true }) });
+  expect(request.mock.calls).toEqual([["/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) }]]);
   expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[true, 7]]);
 });
 
 it("keeps an Off saved on this PC when setup runs again", async () => {
   saved = { enabled: false, chosen: true };
   await finish();
-  expect(request.mock.calls.filter(([, init]) => init?.method === "PUT")).toEqual([]);
+  expect(request.mock.calls).toEqual([["/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) }]]);
   expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[false, 7]]);
 });
