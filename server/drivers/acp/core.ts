@@ -149,6 +149,7 @@ export interface AcpConfig {
 /** Per-harness specifics — everything that differs between Grok, Gemini, … */
 export interface AcpSupport {
   grokInterjections?: boolean;
+  /** Who is signed in, steady across the CLI's own token refresh: a change reads as "the sign-in changed". */
   warmSessionIdentity?(env: Record<string, string | undefined>): string | null;
   warmPool?: WarmPool;
   /** When true the harness can report subscription windows. */

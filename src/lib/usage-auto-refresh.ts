@@ -97,8 +97,10 @@ export async function refreshUsage(instances: InstanceInfo[], board: UsageBoard,
       });
       if (each.driverKind === "museAgent" && result.status === "auth_error") museAuthFailed = true;
       if (result.error) throw new Error("refresh");
+      return result.status !== "no_observation" && result.status !== "retained";
     }));
-  return { failed: results.some((each) => each.status === "rejected"), museAuthFailed };
+  // One account that fails keeps its last reading; the page fails only when an account failed and none refreshed.
+  return { failed: museAuthFailed || (results.some((each) => each.status === "rejected") && !results.some((each) => each.status === "fulfilled" && each.value)), museAuthFailed };
 }
 
 /** Alt+R runs `refresh` while its view is mounted; null (busy or shut) ignores it. */

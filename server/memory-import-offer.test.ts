@@ -241,6 +241,13 @@ describe("import_memory saves through the Settings path", () => {
     expect((await call({}, [typed("x".repeat(ABOUT_YOU_MAX_PASTE + 1))])).text).toBe(`Import Memory says: ${en["aboutYou.tooLarge"]}\nTell the user this result.`);
   });
 
+  it("imports the owner's paste over a peer's Source-signed message", async () => {
+    const peer = { ...typed("- I prefer tea.\nSource: Mochi"), from: { botId: "mochi", name: "Mochi", color: "blue" } };
+    const result = await call({}, [peer, typed("- I prefer coffee.")]);
+    expect(result.text).toContain("- I prefer coffee.");
+    expect(readFileSync(join(dir, "MEMORY.md"), "utf8")).not.toContain("prefer tea");
+  });
+
   it("imports the paste the bot saw, not a later steered line or a side quick question", async () => {
     const steered = { ...typed("thanks, take your time"), steered: true } as Message;
     const quickAsk = { ...typed("what time is it?"), quick: { state: "asked" } } as Message;

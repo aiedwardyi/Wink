@@ -28,20 +28,32 @@ const ICONS: Array<[RegExp, LucideIcon]> = [
   [/\.(mp3|wav|m4a|flac|ogg)$/i, FileAudio],
 ];
 
+/** The last message that brought room files, and how many of them the room has deleted since. */
+function roomFilesMark(messages: MediaSource["messages"]): string | undefined {
+  let last: string | undefined;
+  let deleted = 0;
+  for (const message of messages) {
+    if (!message.roomFiles?.length) continue;
+    last = message.id;
+    for (const file of message.roomFiles) if (file.deleted) deleted++;
+  }
+  return last && `${last}:${deleted}`;
+}
+
 /** Mounts only while the Media tab is open, so nothing here loads on a keystroke. */
-function useMediaFiles({ threadId, messages, roomId }: MediaSource) {
+function useMediaFiles({ threadId, messages, roomId, hostedRoomId }: MediaSource) {
   const [index, setIndex] = useState(() => heldMedia(threadId, roomId));
-  const latest = roomId ? messages.findLast((message) => message.roomFiles?.length)?.id : undefined;
+  const latest = useMemo(() => roomId || hostedRoomId ? roomFilesMark(messages) : undefined, [roomId, hostedRoomId, messages]);
   const removed = useRoomFilesRemoved();
 
-  // A room lists again when a new message brings files.
+  // A room, or a hosted group's chat, lists again when a new message brings files or the room deletes one.
   useEffect(() => {
     let alive = true;
     loadMedia(threadId, roomId).then((got) => { if (alive) setIndex(got); }, () => { if (alive) setIndex((was) => was ?? { files: [], list: roomId ? { files: [], error: "unreachable" } : undefined }); });
     return () => { alive = false; };
   }, [threadId, roomId, latest, removed]);
 
-  const files = useMemo(() => roomId || !index ? index?.files ?? null : withLive(index.files, chatMedia(threadId, messages)), [threadId, roomId, index, messages]);
+  const files = useMemo(() => roomId || !index ? index?.files ?? null : withLive(index.files, chatMedia(threadId, messages, hostedRoomId)), [threadId, roomId, hostedRoomId, index, messages]);
   return { files, room: index?.list ?? null };
 }
 

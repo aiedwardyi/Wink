@@ -1,5 +1,6 @@
 import type { SpawnOptions } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
@@ -22,6 +23,7 @@ const response = z.object({
   type: z.literal("control_response"),
   response: z.object({ subtype: z.literal("success"), request_id: z.string(), response: z.unknown() }),
 });
+const saved = z.object({ cachedUsageUtilization: z.object({ fetchedAtMs: z.number().finite(), utilization: z.record(z.string(), z.unknown()) }) });
 type Report = { windows: RateLimitWindow[]; observedAt: string };
 type ProbeRead = { generation: number; retryAt: number; settled: boolean; observedAt?: number; pending: Promise<Report | undefined> };
 // Stays empty, as for the driver's lean helpers: the CLI lists its start folder.
@@ -108,6 +110,19 @@ export function readClaudeUsage(cli: string, env: NodeJS.ProcessEnv, account?: A
   });
 }
 
+// The CLI answers from its saved reading (up to 1 h old) when the usage endpoint refuses, so that answer is as old as the save.
+function savedAt(env: NodeJS.ProcessEnv, account: AccountContext | undefined, windows: RateLimitWindow[]) {
+  const dir = account?.home ?? env.CLAUDE_CONFIG_DIR;
+  try {
+    const { fetchedAtMs, utilization } = saved.parse(JSON.parse(readFileSync(dir ? join(dir, ".claude.json") : join(homedir(), ".claude.json"), "utf8"))).cachedUsageUtilization;
+    return windows.every((each) => {
+      const kept = window.safeParse(utilization[each.id]);
+      return kept.success && kept.data.utilization === each.usedPercent
+        && (kept.data.resets_at === null ? null : Date.parse(kept.data.resets_at)) === each.resetsAt;
+    }) ? fetchedAtMs : undefined;
+  } catch { return undefined; }
+}
+
 export function createClaudeUsageProbe(deps: {
   read?: typeof readClaudeUsage; now?: () => number; random?: () => number;
 } = {}) {
@@ -115,14 +130,13 @@ export function createClaudeUsageProbe(deps: {
   const reads = new Map<string, ProbeRead>();
   let queue: Promise<unknown> = Promise.resolve();
   const probe = (cli: string, env: NodeJS.ProcessEnv, account: AccountContext | undefined, id = account?.id ?? "",
-    { fresh, maxAgeMs }: { fresh?: boolean; maxAgeMs?: number } = {}) => {
+    { fresh, tap, maxAgeMs }: { fresh?: boolean; tap?: boolean; maxAgeMs?: number } = {}) => {
     const generation = account?.generation ?? 0;
     const cached = reads.get(id);
     if (cached) {
       const sameGeneration = cached.generation === generation;
-      // The CLI gives no retry hint for a failed read, so only a successful read can be bypassed.
-      const stale = sameGeneration && cached.observedAt !== undefined
-        && (fresh || (maxAgeMs !== undefined && now() - cached.observedAt >= maxAgeMs));
+      // A tap reads again after any finished read; every other read, fresh included, waits out a failed one, which gives no retry hint.
+      const stale = tap || (cached.observedAt !== undefined && (fresh || (sameGeneration && maxAgeMs !== undefined && now() - cached.observedAt >= maxAgeMs)));
       if (!cached.settled || (!stale && now() < cached.retryAt)) return sameGeneration ? cached.pending : Promise.resolve(undefined);
     }
     const entry: ProbeRead = { generation, retryAt: Infinity, settled: false, pending: Promise.resolve(undefined) };
@@ -131,7 +145,7 @@ export function createClaudeUsageProbe(deps: {
       try {
         const windows = await (deps.read ?? readClaudeUsage)(cli, env, account);
         entry.observedAt = now();
-        return { windows, observedAt: new Date(entry.observedAt).toISOString() };
+        return { windows, observedAt: new Date(Math.min(entry.observedAt, savedAt(env, account, windows) ?? Infinity)).toISOString() };
       } catch { return undefined; }
     });
     const settle = () => { entry.settled = true; };
