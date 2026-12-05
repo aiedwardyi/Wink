@@ -45,6 +45,27 @@ describe("install Git step", () => {
   });
 });
 
+describe("install window language", () => {
+  const claude = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login", needsGit: true };
+  const said = (script) => script.split("\n").flatMap((line) => [...line.matchAll(/Write-Host ["']([^"']+)["']/g)].map((match) => match[1]));
+
+  it("speaks Korean in the Windows window the launcher opens", async () => {
+    const fake = launcher(["spawn"]);
+    expect(await openInstallTerminal({ ...claude, command: "npm install -g official", needsNode: true, locale: "ko" }, "win32", fake.run, { pathEnv: "" })).toBe(true);
+    expect(said(Buffer.from(fake.calls[0].args.at(-1), "base64").toString("utf16le"))).toEqual([
+      "Claude Code 설치 중이에요. 1~2분 정도 걸릴 수 있어요...",
+      "Git이 설치되지 않았어요. https://git-scm.com/download/win 에서 Git을 설치한 뒤 Wink에서 다시 시도해 주세요.",
+      "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
+      "설치가 끝나지 않았어요. 위의 오류를 확인한 뒤 Wink에서 다시 설치해 주세요.",
+    ]);
+  });
+
+  it("keeps English when no language is given", () => {
+    expect(said(buildInstallScript(claude, "win32"))[0]).toBe("Installing Claude Code. This can take 1-2 minutes...");
+    expect(buildInstallScript({ ...claude, locale: "ko" }, "darwin").split("\n")[0]).toBe("echo 'Claude Code 설치 중이에요. 1~2분 정도 걸릴 수 있어요...'");
+  });
+});
+
 describe("sign-in right after an install", () => {
   const engines = ["claudeAgent", "codex", "antigravityAgent", "grokAgent"];
   const signedIn = async (driverKind, platform) => {

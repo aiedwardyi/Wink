@@ -426,7 +426,7 @@ it.each([[false, "en"], [true, "ko"]] as const)("gives a signed-out row a signed
   const other = host.querySelector<HTMLElement>('[data-connection-account]:not([data-connection-account="claude"])')!;
   // Same head as the signed-in row: name line, the status where the address goes, the controls in its one slot.
   expect(row()!.querySelectorAll("[data-account-head]")).toHaveLength(1);
-  expect(row()!.querySelector("[data-account-email]")?.textContent).toBe(locale === "en" ? "Signed out." : "로그아웃됨.");
+  expect(row()!.querySelector("[data-account-email]")?.textContent).toBe(locale === "en" ? "Signed out." : "로그아웃됨");
   const slot = (node: HTMLElement) => [...node.querySelectorAll<HTMLButtonElement>(".usage-control > button")].map((button) => button.dataset.connectionMenu === undefined ? button.textContent : "…");
   if (phone) {
     expect(slot(row()!)).toEqual([signIn, "…"]);
