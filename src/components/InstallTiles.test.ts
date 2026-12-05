@@ -64,14 +64,14 @@ describe("install tiles", () => {
     expect(host.querySelectorAll("[data-shown]")).toHaveLength(1);
     expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[0].clip.en);
     expect(play.mock.contexts).toEqual([shown()]);
-    expect(title()).toBe("Pick any model");
-    for (const [index, next] of ["Bots talk to each other", "See every code change", "Pick any model"].entries()) {
+    expect(title()).toBe("Your phone runs your PCs");
+    for (const [index, next] of ["Pick any model", "Bots talk to each other", "See every code change", "Your phone runs your PCs"].entries()) {
       act(() => shown()!.dispatchEvent(new Event("ended")));
       expect(title()).toBe(next);
-      expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 3].clip.en);
+      expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 4].clip.en);
     }
-    expect(play).toHaveBeenCalledTimes(4);
-    expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false"]);
+    expect(play).toHaveBeenCalledTimes(5);
+    expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false", "false"]);
   });
 
   it("tracks installtile.open once on mount", () => {
@@ -92,21 +92,27 @@ describe("install tiles", () => {
     expect(host.querySelector("[data-install-tiles] h2")?.textContent).toBe("Wink 기능");
   });
 
+  it.each([["en", 24], ["ko", 16]] as const)("keeps every %s caption on one line in the 390 px card", (locale, most) => {
+    applyLocale(locale);
+    render();
+    for (const label of dots().map((dot) => dot.getAttribute("aria-label") ?? "")) expect(label.length, `"${label}" wraps in the 174 px caption box at 390 px; shorten it`).toBeLessThanOrEqual(most);
+  });
+
   it("jumps to a tile from its dot", () => {
     render();
     see();
-    act(() => dots()[2].click());
+    act(() => dots()[3].click());
     expect(title()).toBe("See every code change");
-    expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[2].clip.en);
-    expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["false", "false", "true"]);
-    expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Pick any model", "Bots talk to each other", "See every code change"]);
+    expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[3].clip.en);
+    expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["false", "false", "false", "true"]);
+    expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Your phone runs your PCs", "Pick any model", "Bots talk to each other", "See every code change"]);
   });
 
   it("loads no clip until the card is on screen", () => {
     render();
     expect(host.querySelector("[data-install-tiles] video")).toBeNull();
     see();
-    expect(host.querySelectorAll("video")).toHaveLength(3);
+    expect(host.querySelectorAll("video")).toHaveLength(4);
   });
 
   it("plays the light clips on a light skin", () => {
@@ -121,16 +127,17 @@ describe("install tiles", () => {
     document.documentElement.dataset.skin = skin;
     render();
     see();
-    expect(clips()).toEqual(["picker", "bots", "code"].map((name) => `${name}-ko${suffix}.mp4`));
+    expect(clips()).toEqual(["phone", "picker", "bots", "code"].map((name) => `${name}-ko${suffix}.mp4`));
+    expect(title()).toBe("폰 하나로 내 모든 PC 쓰기");
   });
 
   it("restarts the shown tile with the new language's clip", () => {
     render();
     see();
-    expect(clips()).toEqual(["picker.mp4", "bots.mp4", "code.mp4"]);
+    expect(clips()).toEqual(["phone.mp4", "picker.mp4", "bots.mp4", "code.mp4"]);
     applyLocale("ko");
     render();
-    expect(clips()).toEqual(["picker-ko.mp4", "bots-ko.mp4", "code-ko.mp4"]);
+    expect(clips()).toEqual(["phone-ko.mp4", "picker-ko.mp4", "bots-ko.mp4", "code-ko.mp4"]);
     expect(play).toHaveBeenCalledTimes(2);
   });
 
@@ -141,7 +148,7 @@ describe("install tiles", () => {
     render();
     see();
     expect(host.querySelector("video")).toBeNull();
-    expect(host.querySelectorAll(".install-tiles-layer canvas")).toHaveLength(3);
+    expect(host.querySelectorAll(".install-tiles-layer canvas")).toHaveLength(4);
     expect(play).not.toHaveBeenCalled();
   });
 
