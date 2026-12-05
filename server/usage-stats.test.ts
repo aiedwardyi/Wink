@@ -365,19 +365,37 @@ ${row({ n: 2 })}
     expect(queued()).toEqual([]);
   });
 
-  it.each([400, 404, 413])("drops a batch the relay refuses with %i", async (status) => {
+  it.each([[400, "bad-stats"], [400, ""], [413, "too-large"], [415, "content-type"]])("drops a batch the relay calls malformed with %i %s", async (status, error) => {
     consent(true);
     const on = stats();
     on.start();
     on.capture(SAMPLES[8]!);
     await on.flush();
-    answers.push(new Response("{}", { status }));
+    answers.push(new Response(error && JSON.stringify({ error }), { status }));
     await on.upload();
     expect(queued()).toEqual([]);
     on.capture(SAMPLES[8]!);
     await on.flush();
     await on.upload();
     expect(posts[1]!.batch.events[0]!.e).toBe("state");
+  });
+
+  it.each([[400, "unknown-events"], [403, "forbidden"], [404, "not-found"]])("keeps the rows a relay behind this build refuses with %i %s for the next upload", async (status, error) => {
+    consent(true);
+    const on = stats();
+    on.start();
+    on.capture(SAMPLES[8]!);
+    await on.flush();
+    answers.push(new Response(JSON.stringify({ error }), { status }));
+    await on.upload();
+    expect(queued()).toHaveLength(1);
+    expect(posts).toHaveLength(1);
+    on.capture(SAMPLES[6]!);
+    await on.flush();
+    await on.upload();
+    expect(posts[1]!.batch.batch).not.toBe(posts[0]!.batch.batch);
+    expect(posts[1]!.batch.events.map((event) => event.e)).toEqual(["state", "screen", "send"]);
+    expect(queued()).toEqual([]);
   });
 
   it.each([408, 429, 500, 503, 507])("keeps a batch after %i and sends it again under the same id", async (status) => {

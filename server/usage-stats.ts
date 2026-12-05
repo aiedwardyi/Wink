@@ -307,6 +307,7 @@ export function createUsageStats(options: UsageStatsOptions) {
         body = await pack();
       }
       let status = body ? 0 : 400;
+      let refusal = "";
       let wait = 0;
       if (body && gen === generation) {
         active = new AbortController();
@@ -318,12 +319,15 @@ export function createUsageStats(options: UsageStatsOptions) {
           status = response.status;
           const after = response.headers.get("retry-after") ?? "";
           if (status === 429 || status === 503) wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
-          await response.body?.cancel();
+          if (status === 400) refusal = await response.text();
+          else await response.body?.cancel();
         } catch {}
         active = undefined;
       }
       if (gen !== generation) return;
-      if (status >= 200 && status < 300 || status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      // A relay behind this build refuses what it does not know yet: only a malformed batch is dropped.
+      const malformed = status === 413 || status === 415 || status === 400 && !refusal.includes('"unknown-events"');
+      if (status >= 200 && status < 300 || malformed) {
         rows.splice(0, count);
         pending = undefined;
         failures = 0;
@@ -334,6 +338,8 @@ export function createUsageStats(options: UsageStatsOptions) {
             await writeFile(marker, JSON.stringify(session)).catch(() => {});
           }
         }
+      } else if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        pending = undefined;
       } else {
         pending = { batch: envelope.batch, head: rows[0]!, count };
         failures++;
