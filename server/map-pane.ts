@@ -1,7 +1,8 @@
 import { createReadStream, existsSync, watch, type FSWatcher } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { pipeline } from "node:stream";
 import type { MapSnapshot, MapWorker } from "../shared/map-pane.ts";
 import { json } from "./http-helpers.ts";
 import { latestMapFile, mapCommitBlob, mapCommitDiff, mapCommitFiles, mapFileDiff, mapFiles, mapFork, mapGit, mapHead, mapRepoFiles, mapTrunkFork, mapWalkFiles } from "./map-git.ts";
@@ -13,11 +14,12 @@ import { z } from "zod";
 import { watchMapPanes } from "./map-events.ts";
 import { createMapFlow, type MapGh } from "./map-pr.ts";
 import { mapBotSelf, mapGitRefs } from "./map-bot-self.ts";
+import { ownedFile, saveMapFile, textRevision, TEXT_MAX } from "./map-save.ts";
 import { coldLoad, coldPaneReason, coldSendIds, coldWriteRows } from "./cold-thread.ts";
 import { storedHead } from "./message-db.ts";
 import { mediaType } from "./linked-files.ts";
 
-/** Every read Code makes under /api/bots/:id/map/, so the router reaches each one. */
+/** Every read Code makes under /api/bots/:id/map/, so the router reaches each one; a file tab saves over `raw`. */
 export const MAP_ROUTES = ["live", "file", "repo", "flow", "commit", "raw"] as const;
 
 const paneSchema = z.object({ sessionId: z.string(), cwd: z.string(), label: z.string().nullable().optional(), baseHead: z.string().nullable().optional(), host: z.string().nullable().optional(), main: z.boolean().optional(), exited: z.boolean().optional() });
@@ -70,6 +72,8 @@ export function createMapPane(deps: MapPaneDeps) {
   const readers = new Map<string, Set<Map<string, WatchedPane>>>();
   // The workers each bot's Map last saw, so a reopen paints before git has read them again.
   const known = new Map<string, Map<string, WatchedPane>>();
+  // Every folder a bot's Map has shown: the desktop app may keep a file open after its worker left.
+  const folders = new Map<string, string>();
   const lists = new Map<string, string[]>();
   const flows = createMapFlow(deps.gh, deps.flows);
 
@@ -92,6 +96,7 @@ export function createMapPane(deps: MapPaneDeps) {
       if (error) snapshot.error = true;
       else {
         known.set(botId, panes);
+        for (const [id, record] of panes) folders.set(`${botId}:${id}`, record.root);
         const roots = new Set([...known.values()].flatMap(seen => [...seen.values()].map(record => record.root)));
         for (const root of lists.keys()) if (!roots.has(root)) lists.delete(root);
       }
@@ -227,18 +232,22 @@ export function createMapPane(deps: MapPaneDeps) {
     void sync();
   }
 
-  async function handle(req: IncomingMessage, res: ServerResponse, botId: string, route: string, url: URL) {
-    if (req.method !== "GET") return json(res, 405, { error: "method not allowed" });
+  /** `local`: the desktop app itself asked, never a phone, another PC or a bot. */
+  async function handle(req: IncomingMessage, res: ServerResponse, botId: string, route: string, url: URL, local = false) {
+    const saves = req.method === "PUT" && route === "raw" && !url.searchParams.has("sha");
+    if (req.method !== "GET" && !saves) return json(res, 405, { error: "method not allowed" });
     if (route === "live") return live(res, botId);
     const sessionId = url.searchParams.get("worker") ?? "";
     const path = url.searchParams.get("path") ?? "";
     if (route === "raw") {
       // A file tab reads after Code's stream has closed, so it looks past the open readers.
       const owner = known.get(botId)?.get(sessionId);
+      const folder = owner?.root ?? (local ? folders.get(`${botId}:${sessionId}`) : undefined) ?? "";
+      if (saves) return local ? await saveMapFile(req, res, folder, path) : json(res, 403, { error: "Files are edited in the desktop app" });
       const sha = url.searchParams.get("sha");
       try {
-        if (!owner) throw new Error("no worker");
         if (sha !== null) {
+          if (!owner) throw new Error("no worker");
           const inside = relative(owner.root, resolve(owner.root, path));
           if (!owner.base || !/^[0-9a-f]{7,40}$/i.test(sha) || !path || inside.startsWith("..") || isAbsolute(inside)) throw new Error("not served");
           const blob = await mapCommitBlob(owner.root, sha, inside.replaceAll("\\", "/"));
@@ -249,18 +258,23 @@ export function createMapPane(deps: MapPaneDeps) {
           });
           return void res.end(blob);
         }
-        const root = await realpath(owner.root);
-        const real = await realpath(resolve(root, path));
-        const inside = relative(root, real);
-        if (!path || inside.startsWith("..") || isAbsolute(inside) || inside.split(/[\\/]/)[0]!.toLowerCase() === ".git") throw new Error("not served");
-        const info = await stat(real);
-        if (!info.isFile()) throw new Error("not served");
+        const { real, info } = await ownedFile(folder, path);
         const media = mediaType(real);
-        res.writeHead(200, {
-          "content-type": media === "application/pdf" || media?.startsWith("image/") ? media : "text/plain; charset=utf-8",
+        const drawn = media === "application/pdf" || media?.startsWith("image/") ? media : null;
+        const headers = {
+          "content-type": drawn ?? "text/plain; charset=utf-8",
           "content-length": info.size, "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
-        });
-        return void createReadStream(real).on("error", () => res.destroy()).pipe(res);
+          ...local && { "x-file-path": encodeURIComponent(real) },
+        };
+        const bytes = drawn || info.size > TEXT_MAX ? null : await readFile(real);
+        // A pipe to a reader that already left would throw.
+        if (res.destroyed) return;
+        // Only text the tab can edit has a revision, and it is of the bytes sent with it.
+        const revision = bytes && textRevision(bytes);
+        const etag = revision && `"${revision}"`;
+        if (etag && req.headers["if-none-match"] === etag) return void res.writeHead(304, { etag, "cache-control": "no-store" }).end();
+        res.writeHead(200, { ...headers, ...bytes && { "content-length": bytes.length }, ...etag && { etag } });
+        return void (bytes ? res.end(bytes) : pipeline(createReadStream(real), res, () => {}));
       } catch { return json(res, 404, { error: "No such file" }); }
     }
     const open = readers.get(botId);

@@ -1,5 +1,6 @@
-import type { BundledLanguage, GrammarState } from "shiki";
+import type { GrammarState } from "shiki";
 import type { MapToken } from "./map-highlight";
+import { fileLang } from "./shiki-lang";
 
 // enough rows per reply that the page paints a slice in one short task
 const SLICE_LINES = 150;
@@ -7,16 +8,9 @@ const BATCH = 40;
 const stopped = new Set<number>();
 const pause = () => new Promise<void>(resolve => setTimeout(resolve));
 
-function extension(path: string) {
-  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-  const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(dot + 1) : name;
-}
-
 export async function tokenize(path: string, theme: string, code: string[], removed: boolean[], send: (from: number, tokens: MapToken[][]) => void, alive = () => true) {
   const shiki = await import("shiki");
-  const ext = extension(path);
-  const lang = Object.keys(shiki.bundledLanguages).find((id): id is BundledLanguage => id === ext);
+  const lang = fileLang(path, shiki.bundledLanguages);
   if (!lang) return false;
   const highlighter = await shiki.getSingletonHighlighter({ themes: [theme], langs: [lang] });
   let state: GrammarState | undefined;

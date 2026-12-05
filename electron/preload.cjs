@@ -215,6 +215,8 @@ contextBridge.exposeInMainWorld("ogb", {
   /** Reveals a local file in its folder. */
   showInFolder: (filePath, base) =>
     invoke("desktop:show-file", filePath, base),
+  hasVsCode: () => invoke("desktop:has-vscode"),
+  openInVsCode: (filePath) => invoke("desktop:open-vscode", filePath),
   localMediaFile: (file) => invoke("desktop:local-media-file", file),
   readMediaImage: (src) => invoke("desktop:read-media-image", src),
   saveMediaImage: (src, name) => invoke("desktop:save-media-image", src, name),

@@ -11,6 +11,7 @@ const FIX = "build the Claude pane env with withClaudePaneEnv() from shared/clau
 const SITES = {
   "electron/terminal-host.mjs": { launches: 4, claude: "withClaudePaneEnv(" },
   "electron/terminal-remote.mjs": { launches: 1, claude: "CLAUDE_PANE_ENV" },
+  "electron/vscode.mjs": { launches: 1 },
   // Headless Claude: Code Mode only runs in the interactive terminal.
   "server/drivers/claude.ts": { launches: 2 },
   "server/drivers/claude-fork.ts": { launches: 1 },

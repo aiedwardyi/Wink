@@ -86,6 +86,18 @@ export const PANE_TABS_KEY = "omb-pane-tabs";
 export const tabKey = (tab: PaneEntry) => typeof tab === "string" ? tab : `file:${tab.src ?? tab.path}`;
 const opened = new Map<string, PaneEntry[]>();
 const NO_TABS: PaneEntry[] = [];
+const MAP_RAW = /^(\/api\/bots\/[^/]+\/map)\/raw\?(.+)$/;
+
+export interface MapFileAt { src: string; base: string; worker: string; path: string }
+
+/** Where a Code tab file sits, for the desktop app to edit it there; a commit's copy cannot change. */
+export function mapFileAt({ kind, src = "" }: ShowItem): MapFileAt | null {
+  const [, base, query] = MAP_RAW.exec(src) ?? [];
+  const at = new URLSearchParams(query);
+  const worker = at.get("worker");
+  const path = at.get("path");
+  return window.ogb && kind === "text" && base && worker && path && !at.has("sha") ? { src, base, worker, path } : null;
+}
 
 function storedTabs(): Record<string, PaneEntry[]> {
   try {

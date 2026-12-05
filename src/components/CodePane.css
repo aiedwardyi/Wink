@@ -41,15 +41,23 @@
 .code-pick-row { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 12px; color: var(--color-ink); font-size: 13px; text-align: left; }
 .code-pick-row > svg, .code-pick-none { flex: none; width: 14px; color: var(--color-accent); }
 
-.code-body { display: flex; flex: 1; min-height: 0; }
+.code-body { position: relative; display: flex; flex: 1; min-height: 0; }
 .code-rail { display: flex; flex: none; flex-direction: column; width: clamp(176px, 36%, 260px); min-height: 0; border-left: 1px solid var(--color-hairline); }
-.code-rail:only-child { width: 100%; border: 0; }
+.code-rail:only-child, [hidden] + .code-rail { width: 100%; border: 0; }
+.code-edit { position: relative; flex: 1; min-width: 0; background: var(--code-bg, var(--color-inset)); }
+.code-edit > pre { position: absolute; inset: 0; margin: 0; padding: 6px 14px 12px calc(round(5ch, 1px) + 23px); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/20px var(--font-mono, monospace); color: var(--color-syntax-fg, var(--color-ink)); user-select: text; scrollbar-width: thin; }
+/* Covered, not taken out: an editor laid out at no width would wrap the whole file again and lose its place. */
+.code-edit[inert] { visibility: hidden; }
+/* Over the text, if the editor could not load. */
+.code-edit > [role="alert"] { position: relative; }
+.code-edit[inert] + .code-rail { position: absolute; inset: 0; width: auto; border: 0; }
+.show-frame-bar .code-toggle[aria-pressed="true"] { background: var(--color-control); }
 .code-switch { flex: none; padding: 8px 10px 4px; }
 .code-rail-files { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 6px 0; scrollbar-width: thin; }
 .code-rail-file { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; row-gap: 1px; width: 100%; padding: 5px 10px 6px 12px; font-size: 12.5px; text-align: left; cursor: default; }
 .code-rail-file > .code-name { max-width: none; }
 .code-rail-file > .code-dir { grid-column: 1 / -1; font-size: 11.5px; }
-.code-rail-file[aria-current], .code-commit[aria-current] { background: var(--color-raised); }
+.code-rail-file[aria-current], .code-commit[aria-current], .code-tree-row[aria-current] { background: var(--color-raised); }
 .code-counts { display: inline-flex; align-items: center; gap: 6px; }
 .code-rail-clash { width: 7px; height: 7px; border-radius: 50%; background: var(--color-warning); }
 .code-commits { flex: 0 1 auto; min-height: 0; max-height: 60%; overflow-y: auto; padding: 4px 0 10px; border-top: 1px solid var(--color-hairline); scrollbar-width: thin; }

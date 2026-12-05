@@ -5,12 +5,15 @@ import { mapFlowStages, type MapFlow } from "../../shared/map-flow";
 import { request } from "@/lib/api-request";
 import { useI18n } from "@/lib/i18n";
 import { useBackLayer } from "@/lib/use-back-layer";
+import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useLineTokens, useMapTokens, type MapTokens } from "@/lib/map-highlight";
 
 const DIFFS_MAX = 300;
 // MAP_LINE_LIMIT in server/map-git.ts: each Show more reads this many lines further.
 const DIFF_LINES = 500;
 const READS_MAX = 4;
+// A frame under this shows the code or its file list, not both.
+const NARROW = 700;
 const diffs = new Map<string, MapDiff>();
 const waiting: Array<() => void> = [];
 let reading = 0;
@@ -145,6 +148,21 @@ export function Stream({ files, onOpen }: { files: readonly StreamFile[]; onOpen
       })}
     </>
   );
+}
+
+export function useNarrow() {
+  const phone = useIsPhone();
+  const [box, ref] = useState<HTMLElement | null>(null);
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    if (!box) return;
+    const measure = () => { if (box.clientWidth) setNarrow(box.clientWidth < NARROW); };
+    measure();
+    const observer = window.ResizeObserver ? new ResizeObserver(measure) : undefined;
+    observer?.observe(box);
+    return () => observer?.disconnect();
+  }, [box]);
+  return { ref, narrow: phone || narrow };
 }
 
 export function usePop() {

@@ -82,6 +82,19 @@ afterAll(async () => {
   removeTestData(home);
 });
 
+it("saves a Code file for the desktop app alone", async () => {
+  const { bot: owner } = bot.parse((await api("POST", "/api/bots", {})).body);
+  const asked = await agentsHeaders(api, fakeClaudeDump, owner.id, owner.threadId);
+  const save = async (headers: Record<string, string>) => {
+    const res = await fetch(`${origin()}/api/bots/${owner.id}/map/raw?worker=none&path=a.ts`, { method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ text: "x", baseRevision: "r" }) });
+    return [res.status, await res.json()];
+  };
+  expect(await save({ authorization: `Bearer ${await harnessToken(origin())}` })).toEqual([404, { error: "No such file" }]);
+  expect(await save({ cookie })).toEqual([403, { error: "Files are edited in the desktop app" }]);
+  expect(await save({ authorization: asked.authorization })).toEqual([401, { error: "unauthorized" }]);
+  expect(await save({})).toEqual([401, { error: "unauthorized" }]);
+});
+
 describe("internal routes", () => {
   it("refuse the remote browser cookie on every agent route", async () => {
     const { bot: owner } = bot.parse((await api("POST", "/api/bots", {})).body);

@@ -1,0 +1,51 @@
+.code-editor { position: absolute; inset: 0; font-family: var(--font-mono, monospace); }
+/* Monaco writes the theme's colors on these same boxes. */
+.code-editor :is(.monaco-editor, .monaco-component) {
+  --vscode-focusBorder: var(--color-accent);
+  --vscode-editor-background: var(--code-bg, var(--color-inset));
+  --vscode-editor-foreground: var(--color-syntax-fg, var(--color-ink));
+  --vscode-editorGutter-background: transparent;
+  --vscode-editorLineNumber-foreground: color-mix(in srgb, var(--color-ink-secondary) 60%, transparent);
+  --vscode-editorLineNumber-activeForeground: var(--color-ink);
+  --vscode-editorGutter-foldingControlForeground: var(--color-ink-secondary);
+  --vscode-editor-selectionBackground: color-mix(in srgb, var(--color-accent) 32%, transparent);
+  --vscode-editor-inactiveSelectionBackground: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  --vscode-editor-findMatchBackground: color-mix(in srgb, var(--color-accent) 48%, transparent);
+  --vscode-editor-findMatchHighlightBackground: color-mix(in srgb, var(--color-accent) 22%, transparent);
+  --vscode-editorBracketMatch-background: transparent;
+  --vscode-editorBracketMatch-border: var(--color-ink-secondary);
+  --vscode-scrollbar-shadow: transparent;
+  --vscode-scrollbarSlider-background: color-mix(in srgb, var(--color-ink-secondary) 25%, transparent);
+  --vscode-scrollbarSlider-hoverBackground: color-mix(in srgb, var(--color-ink-secondary) 40%, transparent);
+  --vscode-scrollbarSlider-activeBackground: color-mix(in srgb, var(--color-ink-secondary) 50%, transparent);
+  --vscode-editorWidget-background: var(--color-panel);
+  --vscode-editorWidget-foreground: var(--color-ink);
+  --vscode-editorWidget-border: var(--color-hairline);
+  --vscode-widget-border: var(--color-hairline);
+  --vscode-widget-shadow: rgb(0 0 0 / .2);
+  --vscode-input-background: var(--color-inset);
+  --vscode-input-foreground: var(--color-ink);
+  --vscode-input-border: var(--color-hairline);
+  --vscode-input-placeholderForeground: var(--color-ink-secondary);
+  --vscode-inputOption-activeBackground: var(--color-control);
+  --vscode-inputOption-activeBorder: var(--color-accent);
+  --vscode-inputOption-activeForeground: var(--color-ink);
+  --vscode-icon-foreground: var(--color-ink-secondary);
+  --vscode-toolbar-hoverBackground: var(--color-control);
+  --vscode-quickInput-background: var(--color-panel);
+  --vscode-quickInput-foreground: var(--color-ink);
+  --vscode-quickInputList-focusBackground: var(--color-control);
+  --vscode-quickInputList-focusForeground: var(--color-ink);
+  --vscode-menu-background: var(--color-panel);
+  --vscode-menu-foreground: var(--color-ink);
+  --vscode-menu-border: var(--color-hairline);
+  --vscode-menu-separatorBackground: var(--color-hairline);
+  --vscode-menu-selectionBackground: var(--color-control);
+  --vscode-menu-selectionForeground: var(--color-ink);
+  --vscode-editorHoverWidget-background: var(--color-panel);
+  --vscode-editorHoverWidget-foreground: var(--color-ink);
+  --vscode-editorHoverWidget-border: var(--color-hairline);
+  outline: 0;
+}
+/* A token in the theme's own text color, as a diff draws it. */
+.code-editor .mtk1 { color: var(--color-syntax-fg, var(--color-ink)); }

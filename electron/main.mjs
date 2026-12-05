@@ -78,6 +78,7 @@ import { WINDOWS_CAPTION_HEIGHT, applyWindowsTitleBarOverlay, windowChromeOption
 import { restoreWindowZoom, routeZoomShortcut, setImageZoomOwned } from "./window-zoom.mjs";
 import { contextMenuTemplate } from "./context-menu.mjs";
 import { fileMenuFor, imageFetchFor, openLocalFile, saveImageCopy, saveLocalFile, showLocalFile } from "./open-file.mjs";
+import { openInVsCode, vsCodePath } from "./vscode.mjs";
 import { readClipboardImage } from "./clipboard-image.mjs";
 import {
   ensureManagedComposioCredentials,
@@ -1945,6 +1946,15 @@ ipcMain.handle("desktop:file-menu", async (event, rawPath, rawBase) => {
 
 ipcMain.handle("desktop:show-file", async (_event, rawPath, rawBase) => {
   await showLocalFile(rawPath, { base: rawBase, shell });
+});
+
+ipcMain.handle("desktop:has-vscode", async (event) => {
+  if (!trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())) throw new Error("Untrusted file caller");
+  return Boolean(await vsCodePath(app));
+});
+ipcMain.handle("desktop:open-vscode", async (event, rawPath) => {
+  if (!trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())) throw new Error("Untrusted file caller");
+  await openInVsCode(rawPath, { app });
 });
 
 ipcMain.handle("desktop:local-media-file", (event, file) => {

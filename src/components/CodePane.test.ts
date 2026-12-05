@@ -14,6 +14,7 @@ let host: HTMLDivElement;
 let streamed = false;
 class Live { onmessage?: (event: MessageEvent<string>) => void; onerror?: () => void; close() { streamed = false; } }
 let stream = new Live();
+let resized: (() => void)[] = [];
 const workers: MapWorker[] = [
   { id: "a", nick: "ALPHA", git: true, editedAt: 2, path: "src/a.ts", files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "b.ts", added: 1, removed: 0 }] },
   { id: "b", nick: "BETA", git: true, editedAt: 1, path: "b.ts", files: [{ path: "b.ts", added: 3, removed: 0 }] },
@@ -28,6 +29,12 @@ const click = async (el: HTMLElement | null | undefined) => { expect(el).toBeTru
 const named = (selector: string, text: string) => [...host.querySelectorAll<HTMLElement>(selector)].find(el => el.textContent === text);
 const rows = () => [...host.querySelectorAll(".code-tree-row")].map(row => row.textContent);
 const show = async () => { await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" }))); await emit(); };
+const resize = async (width: number) => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
+  await act(async () => { for (const hear of resized) hear(); });
+};
+const shown = () => [Boolean(host.querySelector(".code-stream:not([hidden])")), Boolean(host.querySelector(".code-rail"))];
+const phone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
 const type = (text: string) => act(async () => {
   const input = host.querySelector<HTMLInputElement>(".code-filter input")!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
@@ -39,7 +46,8 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   vi.stubGlobal("EventSource", vi.fn(function () { stream = new Live(); streamed = false; return stream; }));
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  resized = [];
+  vi.stubGlobal("ResizeObserver", class { constructor(hear: () => void) { resized.push(hear); } observe() {} disconnect() {} });
   vi.stubGlobal("Worker", class { postMessage() {} terminate() {} });
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const path = String(url);
@@ -179,8 +187,53 @@ it("says a failed worker list failed, not that there are no helpers", async () =
   expect(host.textContent).toBe("Could not load changes Retry");
 });
 
+it("a narrow pane lists files first, then gives the picked one its whole width through widening and narrowing", async () => {
+  const current = () => host.querySelector(".code-rail-file[aria-current]")?.getAttribute("title");
+  await show();
+  expect(shown()).toEqual([true, true]);
+  await resize(500);
+  expect(shown()).toEqual([false, true]);
+  await click(host.querySelector<HTMLElement>('.code-rail-file[title="b.ts"]'));
+  expect(shown()).toEqual([true, false]);
+  await resize(1200);
+  expect([shown(), current()]).toEqual([[true, true], "b.ts"]);
+  await resize(500);
+  expect(shown()).toEqual([true, false]);
+  await click(host.querySelector<HTMLElement>(".code-toggle"));
+  expect([shown(), current()]).toEqual([[false, true], "b.ts"]);
+  await click(host.querySelector<HTMLElement>(".code-toggle"));
+  expect(shown()).toEqual([true, false]);
+  await click(host.querySelector<HTMLElement>(".code-pick"));
+  await click([...document.querySelectorAll<HTMLElement>(".code-pick-row")].find(row => row.textContent?.startsWith("BETA")));
+  expect(shown()).toEqual([false, true]);
+});
+
+it("a wide pane's hidden file list stays hidden after a narrow spell", async () => {
+  await show();
+  await click(host.querySelector<HTMLElement>(".code-toggle"));
+  await resize(500);
+  expect(shown()).toEqual([false, true]);
+  await resize(1200);
+  expect(shown()).toEqual([true, false]);
+});
+
+it("a phone lists files first, then shows only the code until Files", async () => {
+  phone();
+  await show();
+  expect(shown()).toEqual([false, true]);
+  await click(host.querySelector<HTMLElement>('.code-rail-file[title="b.ts"]'));
+  expect(shown()).toEqual([true, false]);
+  await click(host.querySelector<HTMLElement>(".code-toggle"));
+  expect(shown()).toEqual([false, true]);
+  await click(named(".code-commit", "Add the code view" + "abc1234 · 2m ago"));
+  expect(shown()).toEqual([true, false]);
+  await click(host.querySelector<HTMLElement>(".code-pick"));
+  await click([...document.querySelectorAll<HTMLElement>(".code-pick-row")].find(row => row.textContent?.startsWith("BETA")));
+  expect(shown()).toEqual([true, false]);
+});
+
 it("shows why Changed is empty in the phone's file list", async () => {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+  phone();
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], git: false, files: [] }]);
   expect(host.querySelector(".code-stream")).toBeNull();
