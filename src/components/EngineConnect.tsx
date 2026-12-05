@@ -5,8 +5,8 @@ import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
 import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
+import { noteInstallSignIn, useEngineInstall } from "@/lib/use-engine-install";
+import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
@@ -62,6 +62,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     try {
       const result = await openEngineInstallOrCopy(id, command);
       if (result === "copied") fail(id);
+      if (result === "running" && installSignsIn(instance.install)) noteInstallSignIn(id);
       if (result === "opened") {
         setOpened((current) => ({ ...current, [id]: true }));
         setCommands(true);
