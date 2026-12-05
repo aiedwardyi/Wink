@@ -58,6 +58,7 @@ const frame = () => act(() => new Promise<void>((resolve) => requestAnimationFra
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  localStorage.setItem("omb-model-picker-view", "dial");
   Element.prototype.animate = vi.fn(() => ({ cancel: vi.fn() } as unknown as Animation));
 });
 

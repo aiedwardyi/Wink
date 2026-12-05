@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
@@ -197,6 +198,25 @@ it("reads the reset value for a managed account when an open view's report reach
   expect(claude).toHaveBeenCalledTimes(2);
 });
 
+it("dates an answer from the CLI's saved reading by its save, so a newer reading stays", async () => {
+  let now = Date.parse("2026-12-04T13:47:00Z");
+  const reset = `${new Date(now + 66 * 3_600_000 + 13 * 60_000).toISOString().slice(0, 19)}.089666+00:00`;
+  const target = { ...account, id: "acct_saved", home: join(DATA_DIR, "saved-reading") };
+  mkdirSync(target.home, { recursive: true });
+  writeFileSync(join(target.home, ".claude.json"), JSON.stringify({ cachedUsageUtilization: { fetchedAtMs: now - 55 * 60_000, accountUuid: "fixture",
+    utilization: { five_hour: null, seven_day: { utilization: 81, resets_at: reset } } } }));
+  const week = (usedPercent: number) => [{ id: "seven_day", usedPercent, resetsAt: Date.parse(reset), windowMinutes: 10080 }];
+  const claude = vi.fn<typeof readClaudeUsage>(async () => week(81));
+  const refresh = createUsageRefresh({ claude, now: () => now });
+  const previous = { windows: week(89), observedAt: new Date(now - 17 * 60_000).toISOString() };
+  const options = { instanceId: target.id, account: target, fresh: true };
+  expect(await refresh("claudeAgent", options, previous)).toMatchObject({ report: previous, status: "retained" });
+  now += 120_000;
+  claude.mockResolvedValue(week(92));
+  const live = await refresh("claudeAgent", options, previous);
+  expect(live.report).toEqual({ windows: week(92), observedAt: new Date(now).toISOString() });
+});
+
 it("retains the current reading and caption when the CLI read fails", async () => {
   const previous = { windows, observedAt: new Date().toISOString() };
   const refresh = createUsageRefresh({ claude: async () => { throw new Error("old CLI"); } });
@@ -276,21 +296,20 @@ it("reads an account again on a tap while automatic checks keep the five minute 
   expect(claude).toHaveBeenCalledTimes(2);
 });
 
-it("joins an in-flight CLI read and waits out a failed probe even on a tap", async () => {
+it("joins an in-flight CLI read, and a tap reads again after a failed one while automatic checks wait", async () => {
   let now = 0;
   let fail!: (error: Error) => void;
   const read = vi.fn(() => new Promise<typeof windows>((_, reject) => { fail = reject; }));
   const probe = createClaudeUsageProbe({ read, now: () => now, random: () => 0.5 });
   const first = probe("fake", {}, account);
   await Promise.resolve();
-  const tap = () => probe("fake", {}, account, account.id, { fresh: true });
+  const tap = () => probe("fake", {}, account, account.id, { tap: true });
   expect(tap()).toBe(first);
   fail(new Error("Claude usage unavailable"));
   expect(await first).toBeUndefined();
-  now = 314_999;
-  expect(await tap()).toBeUndefined();
+  now = 1_000;
+  expect(await probe("fake", {}, account)).toBeUndefined();
   expect(read).toHaveBeenCalledTimes(1);
-  now = 315_000;
   read.mockResolvedValue(windows);
   expect((await tap())?.windows).toEqual(windows);
   expect(read).toHaveBeenCalledTimes(2);

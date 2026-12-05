@@ -530,7 +530,7 @@ describe("ChatView handoff status lines", () => {
     const { host } = await mount(bot([delivered, failed, steered]));
     expect(rowLabel(host, "delivered")).toBe("@Atlas에게 전달됨");
     const error = host.querySelector('[data-mid="failed"]')!;
-    expect(error.querySelector(".break-words")?.textContent).toBe("Helper이(가) 작업을 마치지 못했어요.");
+    expect(error.querySelector(".break-words")?.textContent).toBe("Helper의 작업이 끝나지 못했어요.");
     expect(error.querySelector("summary")?.textContent).toBe("자세히");
     expect(error.querySelector("details")?.open).toBe(false);
     expect(error.querySelector("details div")?.textContent).toBe("delegation failed \u2014 Atlas is offline");

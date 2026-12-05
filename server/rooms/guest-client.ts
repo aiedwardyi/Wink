@@ -92,6 +92,7 @@ const entrySchema = z.object({
   seat: id.optional(),
   text: z.string().max(20_000),
   replyToId: id.optional(),
+  turnRootId: id.optional(),
   files: z.array(fileSchema).max(MAX_FILES).optional(),
   typed: z.string().max(20_000).optional(),
 });
@@ -102,6 +103,7 @@ const stateSchema = z.object({
   notice: z.object({ entryId: id, by: z.string().max(80), at: z.number(), text: z.string().max(20_000).optional() }).optional(),
   roomName: z.string().max(200),
   instructions: z.string().max(20_000),
+  answers: z.discriminatedUnion("kind", [z.object({ kind: z.literal("everyone") }), z.object({ kind: z.literal("mentions") }), z.object({ kind: z.literal("member"), botId: z.string().max(200) })]).optional().catch(undefined),
   host: name,
   me: meSchema,
   hostSeats: z.array(id).optional(),
@@ -119,6 +121,7 @@ const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reset") }),
   z.object({ kind: z.literal("stop") }),
   z.object({ kind: z.literal("ended") }),
+  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number() })).max(200), online: z.array(id).max(1_000) }),
 ]);
 
 /** `offline` covers a host that is off, unreachable or answering with errors. */
@@ -138,6 +141,10 @@ export interface JoinedView {
   works: string[];
   /** This PC's own bots the room still lists, by the host's id. */
   myBots: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: string }>;
+  /** Other bots answering now, on the host's PC or a teammate's; only while live. */
+  working: Array<{ id: string; since: number }>;
+  /** People with the room open now; empty from a host that does not say. */
+  online: string[];
   /** Bot lines in a live handoff, for the strip. */
   botChain: number;
   /** The host answered Leave with 404: the room was deleted. */
@@ -207,12 +214,17 @@ interface Sync {
   reacts: boolean;
   /** Set per live stream when a deleted file's copy stays, so the count holds and the next stream sends it again. */
   undropped: boolean;
+  /** The host's last status frame on this stream. */
+  status?: { working: Array<{ id: string; since: number }>; online: string[] };
+  statusConfirmed?: { stream: ClientRequest; working: string };
+  statusQueued?: string;
 }
 
 export class GuestClient {
   private readonly renaming = new Map<string, Promise<void>>();
   private readonly oldNames = new Set<string>();
   private readonly syncs = new Map<string, Sync>();
+  private readonly statusPosts = new Map<string, Promise<unknown>>();
   private readonly sending = new Map<string, Promise<unknown>>();
   private readonly pending = new Map<string, number>();
   private readonly alerts = new Map<string, RoomAlert>();
@@ -688,7 +700,9 @@ export class GuestClient {
     const myBots = room.status === "joined" && listed.size
       ? myRoomBots(room.roomId).filter((bot) => listed.has(bot.id)).map(({ id, botId }) => ({ id, botId, ...this.deps.botTurn?.(room.roomId, id) }))
       : [];
-    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
+    const status = link === "live" ? sync?.status : undefined;
+    const working = status?.working.filter((bot) => !listed.has(bot.id)) ?? [];
+    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, working, online: status?.online ?? [], botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
   }
 
   private alertLine(roomId: string, entry: JoinedEntry): void {
@@ -732,7 +746,46 @@ export class GuestClient {
   private setLink(roomId: string, sync: Sync, link: JoinedLink): void {
     if (sync.stopped || sync.link === link) return;
     sync.link = link;
+    sync.status = undefined;
+    sync.statusQueued = undefined;
+    // The host clears working bots on stream open. A late POST can overwrite that reset,
+    // so a POST with no reply keeps the list unknown until a later POST confirms it.
+    if (link !== "live" && sync.statusConfirmed?.working !== "?") sync.statusConfirmed = undefined;
+    if (link === "live") this.botsWorking(roomId);
     this.changed(roomId);
+  }
+
+  /** Tells the host which of this PC's bots answer now, so everyone in the room sees it. */
+  botsWorking(roomId: string): void {
+    const creds = joinedKey(roomId);
+    const sync = this.syncs.get(roomId);
+    const stream = sync?.req;
+    if (!creds || sync?.link !== "live" || !stream) return;
+    const working = myRoomBots(roomId).filter((bot) => this.deps.botTurn?.(roomId, bot.id)?.working).map((bot) => bot.id);
+    const wanted = working.join(",");
+    const previous = this.statusPosts.get(roomId);
+    const queued = sync.statusQueued;
+    const isConfirmed = () => {
+      const confirmed = sync.statusConfirmed;
+      return wanted ? confirmed?.stream === stream && confirmed.working === wanted : !confirmed?.working;
+    };
+    if (queued === wanted || (!previous && isConfirmed())) return;
+    sync.statusQueued = wanted;
+    // Each POST replaces this PC's whole working list.
+    const next = (previous ?? Promise.resolve()).then(async () => {
+      if (sync.stopped || sync.req !== stream || sync.link !== "live" || joinedKey(roomId)?.key !== creds.key) return;
+      if (previous && queued === undefined && isConfirmed()) return;
+      // The host applies before replying, so a lost reply leaves its list unknown until the next post lands.
+      sync.statusConfirmed = { stream, working: "?" };
+      const result = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ working }));
+      const current = this.syncs.get(roomId);
+      if (result.ok && current && joinedKey(roomId)?.key === creds.key) current.statusConfirmed = { stream, working: wanted };
+    }).catch(() => {}).finally(() => {
+      if (this.statusPosts.get(roomId) !== next) return;
+      this.statusPosts.delete(roomId);
+      sync.statusQueued = undefined;
+    });
+    this.statusPosts.set(roomId, next);
   }
 
   private retry(roomId: string, sync: Sync): void {
@@ -881,6 +934,9 @@ export class GuestClient {
       this.deps.onStop?.(roomId);
     } else if (parsed.kind === "ended") {
       this.end(roomId, key);
+    } else if (parsed.kind === "status") {
+      sync.status = { working: parsed.working, online: parsed.online };
+      this.changed(roomId);
     } else if (!sync.snapshotting) {
       // Live entries keep arriving on this stream while the snapshot loads; both are deduped by seq.
       sync.needsSnapshot = true;

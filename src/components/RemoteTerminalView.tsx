@@ -14,6 +14,7 @@ import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns }
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { trackScreen } from "@/lib/usage-stats";
 import { WorkerChip, WorkerMark } from "./WorkerRows";
 
 type RemoteTerminalPane = {
@@ -102,9 +103,10 @@ export function RemoteTerminalView({
   onClose: () => void;
   visible: boolean;
   paneFocus?: { sessionId: string | null } | null;
-  onPaneOrder?: (botId: string, order: string[] | null) => void;
+  onPaneOrder?: (botId: string, order: string[] | null, pane?: string | null) => void;
 }) {
   const { t } = useI18n();
+  useEffect(() => { if (visible) trackScreen("remote-terminal"); }, [visible]);
   const workers = useMemo(
     () => workerRuns(visibleMessages({ messages: bot.messages ?? [], activeLeafId: bot.activeLeafId, hasMore: bot.hasMore })),
     [bot.messages, bot.activeLeafId, bot.hasMore],
@@ -424,9 +426,9 @@ export function RemoteTerminalView({
   const paneOrder = workerPaneOrder(panes, workers);
   useLayoutEffect(() => {
     if (!visible) return;
-    onPaneOrder?.(bot.id, paneOrder);
+    onPaneOrder?.(bot.id, paneOrder, onMainTab ? null : activePaneId);
     return () => onPaneOrder?.(bot.id, null);
-  }, [bot.id, visible, onPaneOrder, paneOrder]);
+  }, [bot.id, visible, onPaneOrder, paneOrder, onMainTab, activePaneId]);
   const watched = onMainTab ? undefined : panes.find((pane) => pane.sessionId === activePaneId && !pane.main);
   const watchedName = watched ? parseWorkerLabel(watched.label).nick ?? watched.sessionId.slice(0, 8) : bot.name;
   const pick = (sessionId: string | null) => {

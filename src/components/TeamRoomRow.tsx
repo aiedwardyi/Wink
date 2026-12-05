@@ -115,7 +115,7 @@ export function RoomTranslationText({ translation, markdown }: { translation: Li
       {translation.pending ? t("teamRoom.translating") : translation.failed
         ? <button type="button" onClick={() => void translation.retry()} className="text-left text-ink-secondary hover:text-ink">{t("teamRoom.translationFailed")}</button>
         : markdown
-          ? <MessageBoundary fallbackText={text}><ChatMarkdown text={text} localLinks={false} /></MessageBoundary>
+          ? <MessageBoundary fallbackText={text}><ChatMarkdown text={text} localLinks={false} reply /></MessageBoundary>
           : <LinkedText text={text} />}
     </div>
   );
@@ -220,7 +220,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
             <div data-team-room-content>
               {pictures.length > 0 && <AttachedImageGallery pictures={pictures} className={cn(!mine && "justify-start", !line.text && !files.length && "mb-0")} />}
               {line.author.kind === "bot" && line.text.trim()
-                ? <MessageBoundary fallbackText={line.text}><ChatMarkdown text={line.text} localLinks={false} /></MessageBoundary>
+                ? <MessageBoundary fallbackText={line.text}><ChatMarkdown text={line.text} localLinks={false} reply /></MessageBoundary>
                 : <LinkedText text={line.text} />}
               <RoomTranslationText translation={translation} markdown={line.author.kind === "bot"} />
               <RoomFileRows base={base} files={line.files} className={cn(line.text && "mt-2")} />

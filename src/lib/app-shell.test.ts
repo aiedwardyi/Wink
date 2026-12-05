@@ -136,8 +136,10 @@ describe("home-screen app shell", () => {
     const expected: Record<string, string> = {};
     for (const [, selectors, first] of css.matchAll(/((?:\[data-skin="[\w-]+"\],\s*)*\[data-skin="[\w-]+"\])(?::not\(:lang\(ko\)\))? \{[^}]*?--font-sans: (var\(--font-geist\)|"[^"]+")/g)) {
       const file = bundled.get(first.startsWith("var(") ? "Geist" : first.slice(1, -1));
-      if (!file) continue;
-      for (const [, skin] of selectors.matchAll(/\[data-skin="([\w-]+)"\]/g)) expected[skin] = file;
+      for (const [, skin] of selectors.matchAll(/\[data-skin="([\w-]+)"\]/g)) {
+        if (file) expected[skin] = file;
+        else delete expected[skin];
+      }
     }
     const preloads = JSON.parse(`{${html.match(/var font = \{([^}]*)\}/)![1].replace(/(\w+):/g, '"$1":')}}`);
     expect(preloads).toEqual(expected);

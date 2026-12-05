@@ -18,6 +18,8 @@ export interface MediaIndex {
   ref: string[];
   /** Bytes, when the attach tag or the disk says. */
   size: Array<number | null>;
+  /** One sniffed type per `r` entry, in order: a room file's name may not say it is a clip. */
+  type: string[];
 }
 
 type MediaList = Omit<MediaIndex, "v">;
@@ -25,19 +27,20 @@ type MediaList = Omit<MediaIndex, "v">;
 // held per chat; the least recently asked go first
 const HELD = 16;
 const boot = Date.now().toString(36);
-const refsOf = new WeakMap<Message, MediaRef[]>();
+const refsOf = new WeakMap<Message, { roomId?: string; refs: MediaRef[] }>();
 // rows read between turns: a 208k-row chat's list held the server ~150 ms in one go
 const SLICE = 4096;
 
-export async function buildMediaIndex(threadId: string, path: readonly Message[]): Promise<MediaList> {
-  const index: MediaList = { ids: [], at: [], kind: "", name: [], ref: [], size: [] };
+/** `roomId`: the room a hosted group keeps its files in, which its messages name. */
+export async function buildMediaIndex(threadId: string, path: readonly Message[], roomId?: string): Promise<MediaList> {
+  const index: MediaList = { ids: [], at: [], kind: "", name: [], ref: [], size: [], type: [] };
   const seen = new Set<string>();
   for (let i = path.length - 1; i >= 0; i--) {
     if (i % SLICE === 0 && i) await new Promise((resolve) => setImmediate(resolve));
     const message = path[i]!;
-    let refs = refsOf.get(message);
-    if (!refs) refsOf.set(message, refs = messageRefs(message));
-    for (const ref of refs) {
+    let held = refsOf.get(message);
+    if (!held || held.roomId !== roomId) refsOf.set(message, held = { roomId, refs: messageRefs(message, roomId) });
+    for (const ref of held.refs) {
       const key = mediaKey(threadId, ref);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -47,13 +50,14 @@ export async function buildMediaIndex(threadId: string, path: readonly Message[]
       index.name.push(ref.name);
       index.ref.push(ref.ref);
       index.size.push(ref.size ?? null);
+      if (ref.kind === "r") index.type.push(ref.type ?? "");
     }
   }
   return index;
 }
 
 function same(a: MediaList, b: MediaList): boolean {
-  return a.ids.length === b.ids.length && a.kind === b.kind && (["ids", "at", "name", "ref", "size"] as const).every((column) => a[column].every((value, n) => value === b[column][n]));
+  return a.ids.length === b.ids.length && a.kind === b.kind && (["ids", "at", "name", "ref", "size", "type"] as const).every((column) => a[column].every((value, n) => value === b[column][n]));
 }
 
 async function linkedSizes(list: MediaList): Promise<MediaList> {
@@ -66,7 +70,7 @@ async function linkedSizes(list: MediaList): Promise<MediaList> {
 }
 
 /** Builds a chat's index on its first ask and again only after that chat changes; a held index answers without reading the chat. */
-export function createMediaIndex(store: Pick<Store, "activePath" | "onChange">, pathOf: (threadId: string) => readonly Message[] | Promise<readonly Message[]> = (threadId) => store.activePath(threadId)) {
+export function createMediaIndex(store: Pick<Store, "activePath" | "onChange" | "groupByThread">, pathOf: (threadId: string) => readonly Message[] | Promise<readonly Message[]> = (threadId) => store.activePath(threadId)) {
   const held = new Map<string, MediaIndex>();
   const dirty = new Set<string>();
   const building = new Set<string>();
@@ -85,7 +89,7 @@ export function createMediaIndex(store: Pick<Store, "activePath" | "onChange">, 
       dirty.delete(threadId);
       building.add(threadId);
       const build = ++builds;
-      const list = await Promise.resolve(pathOf(threadId)).then((path) => buildMediaIndex(threadId, path)).then(linkedSizes).finally(() => building.delete(threadId));
+      const list = await Promise.resolve(pathOf(threadId)).then((path) => buildMediaIndex(threadId, path, store.groupByThread(threadId)?.hosted?.roomId)).then(linkedSizes).finally(() => building.delete(threadId));
       index = held.get(threadId);
       if (!index || (builtBy.get(index) ?? 0) < build) {
         if (!index || !same(index, list)) index = { v: `${boot}.${++count}`, ...list };

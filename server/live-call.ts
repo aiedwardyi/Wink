@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { callStatus } from "../shared/call-status.ts";
+import { isOpenCredentialRequest } from "../shared/credential-request.ts";
 import { CALL_ID, isVoiceLine, LIVE_COMPRESSION, LIVE_MODEL, LIVE_ACCENTS, LIVE_TOOLS, LIVE_URL, LIVE_VAD, LIVE_VOICE, LIVE_VOICES, liveGeneration, liveVoiceNames, spokenText, STYLE_LINES, type CallLine, type CallRoom, type CallStyle, type CallTag, type LiveVoice } from "../shared/live-call.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { callPrefsSchema } from "./bot-profile.ts";
@@ -292,7 +293,8 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
   };
 
   const keyCard = (bot: BotRecord) => {
-    const open = store.activePath(bot.threadId).find((row) => row.kind === "secret" && row.secret && isCallKeyCard(row.secret) && !row.secret.provided && !row.secret.dismissed);
+    // One open Gemini box per chat: a call tap reuses the bot's own ask too.
+    const open = store.activePath(bot.threadId).find((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
     if (open) return open.id;
     return store.appendMessage(bot.threadId, {
       role: "bot",

@@ -10,6 +10,7 @@ import { applySkin } from "@/lib/skins";
 import { FORUM_SELECTION } from "@/lib/board";
 import { closeShow, useMapThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { WHATS_NEW } from "@/lib/whats-new";
+import * as usageStats from "@/lib/usage-stats";
 import { clipFacts } from "@/lib/testing/whats-new-clips";
 import { newerRelease } from "../../shared/release-order";
 import type { SceneModule } from "@/scenes/scene-host";
@@ -145,6 +146,16 @@ describe("whats new card", () => {
     expect(onClose).not.toHaveBeenCalled();
     return { tile, text };
   };
+
+  it("tracks the screen on mount and whatsnew.open on Show me", () => {
+    const screen = vi.spyOn(usageStats, "trackScreen");
+    const feature = vi.spyOn(usageStats, "trackFeature");
+    showMe("1.0.246", "See what your bot remembers");
+    expect(screen).toHaveBeenCalledExactlyOnceWith("whats-new");
+    expect(feature).toHaveBeenCalledExactlyOnceWith("whatsnew.open");
+    screen.mockRestore();
+    feature.mockRestore();
+  });
 
   it("opens Memory from its Show me", () => {
     const { tile, text } = showMe("1.0.246", "See what your bot remembers");

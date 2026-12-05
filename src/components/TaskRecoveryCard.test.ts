@@ -133,6 +133,21 @@ describe("TaskRecoveryStrip", () => {
     expect(koHtml).not.toContain("재개");
   });
 
+  it("offers Resume for a reply cut off by a restart", () => {
+    const html = renderStrip({
+      packet: {
+        ...packet,
+        goal: "Compare the two dates.",
+        nextAction: "Compare the two dates.",
+        plan: [{ step: "Compare the two dates.", status: "active" }],
+        instructionId: "message-2",
+        settledInstructionId: "message-1",
+        flushReason: "shutdown",
+      },
+    });
+    expect(html).toMatch(/>Resume</);
+  });
+
   it("keeps Resume and dismiss after a stop flush", () => {
     const html = renderStrip({ packet: { ...packet, flushReason: "stop" } });
     expect(html).toContain("Task paused");

@@ -34,6 +34,7 @@ import {
 } from "@/state/store";
 import { EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
+import { LinkedText } from "./LinkedText";
 import { GeminiKeyCard } from "./GeminiKey";
 import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
@@ -125,6 +126,7 @@ import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { activeRunForBot, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
@@ -209,6 +211,7 @@ export function ErrorRow({
   usageLimit,
   usageWait,
   signIn,
+  accountRefused,
   bound,
   folder,
   botId,
@@ -222,6 +225,8 @@ export function ErrorRow({
   usageLimit?: { resetsAt: number | null; model?: boolean };
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
   signIn?: boolean;
+  /** message is the provider's own line about the account: shown as written. */
+  accountRefused?: boolean;
   /** setupInstance is the account the turn failed on, not the bot's engine. */
   bound?: boolean;
   folder?: string;
@@ -242,7 +247,7 @@ export function ErrorRow({
     );
   }
   if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
-  const shown = chatErrorText(message, botName ?? t("errors.bot"), t);
+  const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
     <button
@@ -265,14 +270,14 @@ export function ErrorRow({
         <div className="flex items-start gap-2">
           <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" />
           <span className="min-w-0 break-words">
-            {setupInstance ? localizeServerLine(message, t) : shown?.text ?? message}
+            {setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}
           </span>
         </div>
         {!setupInstance && <ErrorDetails raw={shown?.raw} />}
         {action === "cli" && setupInstance ? (
           <>
             <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
-            {/* agy never reports signed-in, so the card can't flip to Retry */}
+            {/* a sign-in made outside Wink shows only at the next engine check */}
             {signIn && retryButton}
           </>
         ) : (
@@ -864,6 +869,7 @@ const MessagesList = memo(function MessagesList({
                     usageLimit={m.tool.usageLimit}
                     usageWait={m.tool.usageWait}
                     signIn={m.tool.signIn}
+                    accountRefused={m.tool.accountRefused}
                     identities={state.instances.map((instance) => instance.snapshot.account)}
                   />
                 );
@@ -1067,7 +1073,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
-  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => row.secret?.target === "geminiApiKey" && !row.secret.provided && !row.secret.dismissed);
+  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
     () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),

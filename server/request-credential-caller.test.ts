@@ -8,11 +8,12 @@ import { createInternalRoutes } from "./internal-routes.ts";
 const callers = new CommsCallers();
 const bots: Record<string, { id: string; threadId: string }> = { "bot-a": { id: "bot-a", threadId: "chat-a" }, "bot-b": { id: "bot-b", threadId: "chat-b" } };
 
-function harness() {
+function harness(rows: object[] = []) {
   const appendMessage = vi.fn((_threadId: string, message: object) => ({ id: "msg-1", ...message }));
+  const patchRow = vi.fn();
   const routes = createInternalRoutes({
     cfg: { customKeys: { "api.saved.example": { name: "Saved", header: "x-gate-key", prefix: "Key ", key: "test-only-key" } } },
-    store: { bot: (id: string) => bots[id], messagesFor: () => [], appendMessage },
+    store: { bot: (id: string) => bots[id], messagesFor: () => rows, appendMessage, patchRow },
     connectorThread: (botId: string, threadId: string) => (bots[botId]?.threadId === threadId ? {} : undefined),
     resolveCommsCaller: (header: string | string[] | undefined) => callers.resolve(header),
   } as unknown as Parameters<typeof createInternalRoutes>[0]);
@@ -27,7 +28,7 @@ function harness() {
     await pending;
     return status;
   };
-  return { post, appendMessage };
+  return { post, appendMessage, patchRow };
 }
 
 describe("request_credential caller", () => {
@@ -45,6 +46,20 @@ describe("request_credential caller", () => {
     expect(h.appendMessage.mock.calls[0]![1]).toMatchObject({
       secret: { replace: true, service: { name: "Saved", host: "api.saved.example", header: "x-gate-key", prefix: "Key " } },
     });
+  });
+
+  it("keeps the open box when its replacement can't be posted", async () => {
+    const h = harness([{ id: "open-box", role: "bot", kind: "secret", secret: { target: "xaiApiKey", label: "xAI API Key", requestKey: "r1" } }]);
+    h.appendMessage.mockImplementationOnce(() => { throw new Error("disk full"); });
+    await expect(h.post("bot-a", { fromBotId: "bot-a", fromThreadId: "chat-a", credentialId: "xaiApiKey", service: undefined, replace: undefined })).rejects.toThrow("disk full");
+    expect(h.patchRow).not.toHaveBeenCalled();
+  });
+
+  it("retires the open box only once its replacement is posted", async () => {
+    const h = harness([{ id: "open-box", role: "bot", kind: "secret", secret: { target: "xaiApiKey", label: "xAI API Key", requestKey: "r1" } }]);
+    expect(await h.post("bot-a", { fromBotId: "bot-a", fromThreadId: "chat-a", credentialId: "xaiApiKey", service: undefined, replace: undefined })).toBe(201);
+    expect(h.patchRow).toHaveBeenCalledWith("chat-a", "open-box", { secret: expect.objectContaining({ retired: true }) });
+    expect(h.appendMessage.mock.invocationCallOrder[0]).toBeLessThan(h.patchRow.mock.invocationCallOrder[0]!);
   });
 
   it("asks for a never-saved key as a plain card", async () => {

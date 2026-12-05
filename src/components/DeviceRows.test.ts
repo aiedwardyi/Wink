@@ -174,7 +174,7 @@ describe("Your PCs", () => {
     localStorage.setItem("omb-locale", "ko");
     const { host, root } = await renderView();
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "삭제")!.click());
-    expect(document.body.textContent).toContain("Laptop을(를) 삭제할까요?");
+    expect(document.body.textContent).toContain("Laptop 기기를 삭제할까요?");
     expect(document.body.textContent).toContain("그 PC에서 Wink를 다시 열면 다시 나타나요.");
     await act(async () => root.unmount());
   });

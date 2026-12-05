@@ -200,6 +200,7 @@ export class ProviderRegistry {
           // A provider reload defers like a cold load where the check would start the CLI in a missing home; Sign In creates it.
           ...(entry.account && (options?.deferAccountAuth || missingAccountHome(entry.account)) ? { deferAccountAuth: true } : {}),
         });
+        live.onSignInChanged?.((signIn) => this.signInChanged(instanceId, live, signIn));
         return { entry: { instanceId, live }, rawCli, incarnation } satisfies { entry: RegistryEntry; rawCli?: string; incarnation?: string };
       } catch (e) {
         return {
@@ -342,6 +343,16 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
+  /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
+   * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
+  private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
+    const probe = this.probed.get(id);
+    if (this.get(id) !== live || this.accounts.has(id) || !probe) return;
+    if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
+    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
+    this.probeVersion += 1;
+    for (const listener of this.probedListeners) listener(id);
+  }
   cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
   async retryAccount(id: string) {
     const entry = this.byId.get(id);

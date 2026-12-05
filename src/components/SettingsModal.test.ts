@@ -236,10 +236,11 @@ describe("SettingsModal friends chrome", () => {
     Object.defineProperty(window, "ogb", { value: undefined, configurable: true, writable: true });
   });
 
-  it("shows the same one switch without the desktop shell, on a phone or in a browser", () => {
+  it("shows the same row without the desktop shell, on a phone or in a browser, and no switch before the PC answers", () => {
     const html = markup("general");
-    expect((html.match(/aria-label="Crash reports and stats"/g) ?? [])).toHaveLength(1);
+    expect(html).toContain(">Crash reports and stats<");
     expect(html).toContain("Anonymous speed, crash and feature stats. Never chats, files or names.");
+    expect(html).not.toContain('role="switch" aria-label="Crash reports and stats"');
   });
 
   it("groups Advanced preferences in one card without repeated titles", () => {

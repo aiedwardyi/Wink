@@ -5,6 +5,7 @@ import type { Action, AppState } from "../state/store-types";
 type Batch = { events: Array<Record<string, unknown>>; ui?: Record<string, unknown>; lang?: string; period?: number };
 const POISON = ["C:\\Users\\dana\\secret plan.txt", "dana@example.com", "Dana Kim", "118234567890123456789", "10.0.0.7", "what is my salary"];
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+const H13 = Date.UTC(2026, 10, 12, 13) / 3_600_000;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -12,13 +13,13 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function page({ capture = true, desktop = false, phone = false, status = 200, reachable = true, period = undefined as number | undefined } = {}) {
+async function page({ capture = true, desktop = false, phone = false, status = 200, reachable = true, period = undefined as number | undefined, remembered = undefined as string | undefined } = {}) {
   const posts: Batch[] = [];
   const inits: RequestInit[] = [];
   const heard = new Map<string, (event?: unknown) => void>();
-  const stored = new Map<string, string>();
+  const stored = new Map<string, string>(remembered === undefined ? [] : [["omb-stats-capture-period", remembered]]);
   const clock = { now: 0 };
-  const state = { capture, status, reachable, period, hold: undefined as Promise<void> | undefined, tick: () => {}, longTask: (_list: { getEntries: () => Array<{ duration: number }> }) => {} };
+  const state = { capture, status, reachable, period, bare: false, hold: undefined as Promise<void> | undefined, tick: () => {}, longTask: (_list: { getEntries: () => Array<{ duration: number }> }) => {} };
   const document = {
     visibilityState: "visible", documentElement: { dataset: { locale: "ko" } },
     addEventListener: (name: string, run: () => void) => void heard.set(`document.${name}`, run),
@@ -32,7 +33,7 @@ async function page({ capture = true, desktop = false, phone = false, status = 2
   const fetched = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/analytics") {
       if (!state.reachable) throw new Error("offline");
-      const answer = { enabled: state.capture, capture: state.capture, period: state.period };
+      const answer = { ...(state.bare ? {} : { enabled: state.capture }), capture: state.capture, period: state.period };
       await state.hold;
       return { ok: true, status: 200, json: async () => answer };
     }
@@ -143,7 +144,7 @@ describe("usage stats on a screen", () => {
   });
 
   it("asks the PC again each minute until it answers, but not as the page hides", async () => {
-    const { stats, posts, state, heard, fetched, tick } = await page({ reachable: false });
+    const { stats, posts, state, heard, fetched, tick } = await page({ reachable: false, period: 0 });
     stats.trackFeature("export");
     heard.get("pagehide")!();
     await settle();
@@ -153,6 +154,47 @@ describe("usage stats on a screen", () => {
     expect(posts).toEqual([]);
     await tick();
     expect(posts).toHaveLength(1);
+  });
+
+  it.each([["an older period", "3"], ["Off", ""]])("drops what waited for the PC when it answers On after this screen heard %s", async (_heard, remembered) => {
+    const { stats, events, state, stored, tick } = await page({ reachable: false, period: 7, remembered });
+    stats.trackFeature("export");
+    state.reachable = true;
+    await tick();
+    stats.trackOpen({ label: "warm", mount: 12 });
+    await tick();
+    expect(events()).toEqual([{ e: "open", label: "warm", mountMs: 12, c: "browser" }]);
+    expect(stored.get("omb-stats-capture-period")).toBe("7");
+  });
+
+  it("drops what waited after hearing Off even when another screen stored the new period first", async () => {
+    const { stats, events, state, stored, tick } = await page({ reachable: false, period: 7, remembered: "" });
+    stats.trackFeature("export");
+    stored.set("omb-stats-capture-period", "7");
+    state.reachable = true;
+    await tick();
+    stats.trackOpen({ label: "warm", mount: 12 });
+    await tick();
+    expect(events()).toEqual([{ e: "open", label: "warm", mountMs: 12, c: "browser" }]);
+  });
+
+  it("goes by capture alone when the PC's answer has no enabled", async () => {
+    const { stats, events, state, tick } = await page({ reachable: false, period: 7 });
+    state.bare = true;
+    state.reachable = true;
+    await tick();
+    stats.trackFeature("export");
+    await tick();
+    expect(events()).toEqual([{ e: "feature", name: "export", c: "browser" }]);
+  });
+
+  it("keeps what waited on the first launch after an update, with the PC On at period 0", async () => {
+    const { stats, events, state, tick } = await page({ reachable: false, period: 0 });
+    stats.trackFeature("export");
+    state.reachable = true;
+    await tick();
+    await tick();
+    expect(events()).toEqual([{ e: "feature", name: "export", c: "browser" }]);
   });
 
   it("lets a switch made on this screen beat an answer that was already on its way", async () => {
@@ -186,12 +228,68 @@ describe("usage stats on a screen", () => {
       expect(events()).toEqual([]);
       vi.setSystemTime(Date.UTC(2026, 10, 12, 14, 0));
       await tick();
-      expect(events()).toEqual([{ e: "screen", name: "chat", n: 2, c: "browser" }, { e: "screen", name: "palette", n: 1, c: "browser" }]);
+      expect(events()).toEqual([{ e: "screen", name: "chat", n: 2, h: H13, c: "browser" }, { e: "screen", name: "palette", n: 1, h: H13, c: "browser" }]);
       stats.trackScreen("find");
       document.visibilityState = "hidden";
       heard.get("document.visibilitychange")!();
       await settle();
       expect(events()[2]).toEqual({ e: "screen", name: "find", n: 1, c: "browser" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("counts each minute with input on a visible page and sends them with the hour's screens", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 12, 13, 10) });
+    try {
+      const { events, heard, document, tick } = await page();
+      heard.get("pointerdown")!();
+      heard.get("keydown")!();
+      vi.setSystemTime(Date.UTC(2026, 10, 12, 13, 11, 30));
+      heard.get("wheel")!();
+      document.visibilityState = "hidden";
+      vi.setSystemTime(Date.UTC(2026, 10, 12, 13, 12));
+      heard.get("keydown")!();
+      document.visibilityState = "visible";
+      await tick();
+      expect(events()).toEqual([]);
+      vi.setSystemTime(Date.UTC(2026, 10, 12, 14, 0));
+      await tick();
+      expect(events()).toEqual([{ e: "active", min: 2, h: H13, c: "browser" }]);
+      expect(statsEventSchema.safeParse({ ...events()[0], h: 1 }).success).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("caps minutes at 60 an event and counts none while stats are off", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 12, 13, 0) });
+    try {
+      const { stats, events, heard, tick } = await page();
+      for (let minute = 0; minute < 90; minute++) {
+        vi.setSystemTime(Date.UTC(2026, 10, 12, 13, minute));
+        heard.get("keydown")!();
+      }
+      heard.get("pagehide")!();
+      await settle();
+      expect(events()).toEqual([{ e: "active", min: 60, h: H13, c: "browser" }]);
+      stats.usageStatsSwitched(false);
+      vi.setSystemTime(Date.UTC(2026, 10, 12, 15, 0));
+      heard.get("keydown")!();
+      stats.usageStatsSwitched(true);
+      heard.get("pagehide")!();
+      await tick();
+      expect(events()).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("counts a minute again when stats go off and back on within it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 12, 13, 10) });
+    try {
+      const { stats, events, heard } = await page();
+      heard.get("keydown")!();
+      stats.usageStatsSwitched(false);
+      stats.usageStatsSwitched(true);
+      heard.get("keydown")!();
+      heard.get("pagehide")!();
+      await settle();
+      expect(events()).toEqual([{ e: "active", min: 1, c: "browser" }]);
     } finally { vi.useRealTimers(); }
   });
 
@@ -449,7 +547,54 @@ describe("usage stats from store actions", () => {
       { e: "feature", name: "question.answer", c: "browser" },
       { e: "feature", name: "question.answer", c: "browser" },
       { e: "send", input: "typed", bubbleMs: 0, c: "browser" },
-      ...["room", "settings-themes", "details", "inspector", "new-bot"].map((name) => ({ e: "screen", name, n: 1, c: "browser" })),
+      ...["room", "settings-themes", "room-setup", "inspector", "new-bot"].map((name) => ({ e: "screen", name, n: 1, c: "browser" })),
+    ]);
+  });
+});
+
+describe("usage stats from Group Details and the chief", () => {
+  // SAFETY: only the fields trackAction reads.
+  const state = { selectedId: "b1", settingsOpen: false, bots: [{ id: "b1", name: POISON[2], threadId: "t1" }], groups: [{ id: "g1", name: POISON[0], threadId: "tg" }] } as unknown as AppState;
+
+  it("names Group Details, the people in it and a new chief", async () => {
+    const { events, heard, tick } = await page();
+    const { trackAction } = await import("./usage-stats-actions");
+    const { openRoomDetails } = await import("./room-details");
+    const { joinedSelection } = await import("./team-rooms");
+    trackAction({ type: "updateBot", botId: "b1", patch: { chiefOfStaff: true } }, state);
+    trackAction({ type: "updateBot", botId: "b1", patch: { chiefOfStaff: false } }, state);
+    trackAction({ type: "toggleSettings", open: true }, state);
+    trackAction({ type: "toggleSettings", open: true }, { ...state, selectedId: "g1" });
+    trackAction({ type: "toggleSettings", open: true }, { ...state, selectedId: joinedSelection("r1") });
+    openRoomDetails(() => {});
+    openRoomDetails(() => {}, "room");
+    heard.get("pagehide")!();
+    await tick();
+    expect(events()).toEqual([
+      { e: "feature", name: "chief.set", c: "browser" },
+      ...Array(3).fill({ e: "feature", name: "slot.open", kind: "details", c: "browser" }),
+      { e: "screen", name: "details", n: 1, c: "browser" },
+      { e: "screen", name: "room-setup", n: 2, c: "browser" },
+      { e: "screen", name: "members", n: 1, c: "browser" },
+    ]);
+  });
+
+  it("names the panel of the chat one click selects and opens", async () => {
+    const { events, heard, tick } = await page();
+    const { trackAction } = await import("./usage-stats-actions");
+    const onGroup = { ...state, selectedId: "g1" };
+    trackAction({ type: "select", id: "b1" }, onGroup);
+    trackAction({ type: "toggleSettings", open: true }, onGroup);
+    trackAction({ type: "select", id: "g1" }, state);
+    trackAction({ type: "toggleSettings", open: true }, state);
+    trackAction({ type: "toggleSettings", open: true }, onGroup);
+    heard.get("pagehide")!();
+    await tick();
+    expect(events().filter((event) => event.e === "screen")).toEqual([
+      { e: "screen", name: "chat", n: 1, c: "browser" },
+      { e: "screen", name: "details", n: 1, c: "browser" },
+      { e: "screen", name: "room", n: 1, c: "browser" },
+      { e: "screen", name: "room-setup", n: 2, c: "browser" },
     ]);
   });
 });
