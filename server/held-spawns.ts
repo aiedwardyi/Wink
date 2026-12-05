@@ -48,7 +48,7 @@ export function createHeldSpawns(deps: {
   const clear = (botId: string, card: string) => {
     open.delete(`${botId}\0${card}`);
     const bot = sent.get(botId);
-    if (bot) for (const key of bot.keys()) if (key.startsWith(`${card}\0`)) bot.delete(key);
+    if (bot) for (const key of bot.keys()) if (key.slice(0, key.lastIndexOf("\0")) === card) bot.delete(key);
   };
   return {
     held(botId: string, turnThread: string, card: string, text: string): void {

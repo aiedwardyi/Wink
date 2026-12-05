@@ -166,6 +166,19 @@ describe("held spawns", () => {
       expect(notes()).toHaveLength(1);
     });
 
+    it("is sent once across turns that pass a plain command or an empty one", async () => {
+      for (const plain of ["npm run dev", ""]) {
+        for (let index = 0; index < 6; index++) {
+          await turn(async () => {
+            expect(await route(plain)).toBeUndefined();
+            await route('claude "build the login page"');
+          });
+        }
+        expect(notes()).toHaveLength(1);
+        expect(wake).toHaveBeenCalledOnce();
+      }
+    });
+
     it("is settled by a playbook read alone", async () => {
       await turn(async () => {
         await route('claude "build the login page"');
