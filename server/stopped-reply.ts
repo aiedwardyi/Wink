@@ -46,6 +46,12 @@ export function turnEndRow(rows: readonly Message[], turn: GroupTurn): Message |
   return own.findLast((row) => row.kind === "text" && row.text?.trim() && !row.quick && !row.comm && !row.summarized) ?? own.findLast((row) => row.kind === "screen");
 }
 
+/** A completed group turn's stamp on its end row. A cut turn ends as cut, so a line it posted before a tool never reads as its answer. */
+export function turnEndStamp(rows: readonly Message[], turn: GroupTurn, cut: AskEnd | undefined): { id: string; patch: Pick<Message, "turnEnd" | "askEnd"> } | undefined {
+  const row = turnEndRow(rows, turn);
+  return row && { id: row.id, patch: { turnEnd: true, ...(cut && !turn.ask ? { askEnd: cut } : {}) } };
+}
+
 /** A resumed session never got the words it was stopped in; carry the stopped rows since the last user turn. */
 export function stoppedRepliesSinceLastUserTurn(messages: readonly Message[], excludeIds: ReadonlySet<string>, boundId?: string): string[] {
   const lines: string[] = [];

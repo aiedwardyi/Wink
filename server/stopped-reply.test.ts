@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
 import type { Message } from "./store.ts";
-import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndRow, type GroupTurn, type StoppedRow } from "./stopped-reply.ts";
+import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndRow, turnEndStamp, type GroupTurn, type StoppedRow } from "./stopped-reply.ts";
 
 const event = (turnId: string, patch: Record<string, unknown>) => ({
   provider: "claudeAgent", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: "t1", turnId, ...patch,
@@ -102,6 +102,14 @@ describe("turnEndRow", () => {
     expect(turnEndRow(rows, turn)?.id).toBe("p1");
     expect(turnEndRow(rows.slice(1), turn)).toBeUndefined();
     expect(turnEndRow(rows, { ...turn, turnLineId: undefined })).toBeUndefined();
+  });
+
+  it("stamps a cut turn's end row with how it ended; an ask turn ends on its ask's own line", () => {
+    const rows = [row("r1", { text: "Let me look at the files first." }), row("a1", { kind: "activity", tool: { name: "Read", ok: true } })];
+    expect(turnEndStamp(rows, turn, undefined)).toEqual({ id: "r1", patch: { turnEnd: true } });
+    expect(turnEndStamp(rows, turn, "cancelled")).toEqual({ id: "r1", patch: { turnEnd: true, askEnd: "cancelled" } });
+    expect(turnEndStamp(rows, turn, "failed")).toEqual({ id: "r1", patch: { turnEnd: true, askEnd: "failed" } });
+    expect(turnEndStamp(rows, { ...turn, ask: true }, "cancelled")).toEqual({ id: "r1", patch: { turnEnd: true } });
   });
 });
 

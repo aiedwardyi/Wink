@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeEvent } from "../../server/contracts.ts";
-import { stoppedReplies, type GroupTurn } from "../../server/stopped-reply.ts";
+import { stoppedReplies, turnEndStamp, type GroupTurn } from "../../server/stopped-reply.ts";
 import { initialState, reducer, type AppState, type Group, type Message } from "@/state/store";
 import { groupJobs, hostJobLines, joinedJobLines, type GroupJob, type GroupJobsInput, type JobLine } from "./group-jobs";
 import type { JoinedEntry } from "./team-rooms";
@@ -305,6 +305,19 @@ describe("the Workers tab over the frames the server sent", () => {
     expect(tab([busy], [...thread, answer], T0)).toEqual(["-:pixel working -> -"]);
     expect(tab([busy, frame({ hosted: undefined })], [...thread, { ...answer, turnEnd: true }])).toEqual(["m1:pixel done for you -> r2"]);
   });
+
+  for (const shared of [false, true]) {
+    it(`Stop during a tool call after a first line, ${shared ? "shared" : "local"} group: one Cancelled row, never Done on the first line`, () => {
+      const turnRows = [
+        botSays("r1", T0 + 2000, own[0]!, "Let me look at the files first.", { turnLineId: "m1" }),
+        { id: "a1", role: "bot", kind: "activity", at: T0 + 3000, from, turnLineId: "m1", tool: { name: "Read", ok: true } } as Message,
+      ];
+      const end = turnEndStamp(turnRows as never, { from, turnLineId: "m1", ask: false }, "cancelled");
+      const thread = [hostSays("m1", T0, "@Pixel plan the launch"), ...turnRows.map((row) => (row.id === end?.id ? { ...row, ...end.patch, ...(shared ? { roomEntryId: "e2" } : {}) } : row))];
+      const hosted = shared ? {} : { hosted: undefined };
+      expect(tab([frame({ busyBotId: "pixel", working: true, ...hosted }), frame(hosted)], thread)).toEqual(["m1:pixel cancelled for you -> -"]);
+    });
+  }
 
   it("C6 an answer that is only a picture is the job's answer", () => {
     const thread = [u("m1", 0, "@Pixel draw the cover"), { id: "s1", role: "bot", kind: "screen", at: T0 + MIN, from, turnLineId: "m1", turnEnd: true } as Message];
