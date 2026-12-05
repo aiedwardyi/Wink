@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { spawnTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const FAKE_ACP = join(root, "server/testing/fake-acp-cli.ts");
 let child: ChildProcess | undefined;
 let stderr = "";
 
@@ -27,14 +28,18 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-type Body = { fromBotId: string; label: string; command: string; cwd: string } | { text: string };
+type Body = { fromBotId: string; label: string; command: string; cwd: string } | { text: string } | { modelSelection: { instanceId: string; model: string } };
 
 async function start() {
   const home = createFixtureHome("held-spawns-route-");
   mkdirSync(join(home, "data"));
   mkdirSync(join(home, "ui"));
   writeFileSync(join(home, "ui/index.html"), "<h1>shell</h1>");
-  writeFileSync(join(home, "data/config.json"), "{}");
+  // a turn held open until Stop, whatever engines the machine has
+  chmodSync(FAKE_ACP, 0o755);
+  writeFileSync(join(home, "data/config.json"), JSON.stringify({
+    instances: { held: { driver: "grokAgent", environment: { FAKE_ACP_MODE: "hang" }, config: { cli: FAKE_ACP, fullAuto: true } } },
+  }));
   const port = await freePort();
   stderr = "";
   child = spawnTestNode(process.execPath, [join(root, "server/index.ts")], {
@@ -93,7 +98,9 @@ it("sends a worker spawn held on the playbook even when a plain spawn passes lat
   };
   const spawn = (id: string, command: string) => api("POST", "/api/internal/spawn-usage", { fromBotId: id, label: "w", command, cwd: "C:\\w" });
   const { id } = z.object({ bot: z.object({ id: z.string() }) }).parse(await api("POST", "/api/bots")).bot;
-  await api("POST", `/api/bots/${id}/messages`, { text: "hello" });
+  const pinned = await api("PATCH", `/api/bots/${id}`, { modelSelection: { instanceId: "held", model: "fake-model" } });
+  expect(z.object({ bot: z.object({ modelSelection: z.object({ instanceId: z.string() }) }) }).parse(pinned).bot.modelSelection.instanceId).toBe("held");
+  expect(await api("POST", `/api/bots/${id}/messages`, { text: "hello" })).toMatchObject({ ok: true });
   await until(id, true);
   expect((await spawn(id, 'claude "build the login page"')).hold).toContain("has not read the worker playbook");
   expect((await spawn(id, "npm run dev")).hold).toBeUndefined();
