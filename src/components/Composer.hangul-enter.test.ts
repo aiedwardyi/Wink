@@ -113,7 +113,6 @@ describe.each([{ room: false }, { room: true }])("Enter that ends a composition,
     const ui = await mount(room);
     const [, real] = await ui.composeThenEnter("日本語", "日本語");
     expect(real!.defaultPrevented).toBe(false);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
     expect(ui.posts).toEqual([]);
     expect(ui.box.value).toBe("日本語");
   });

@@ -50,7 +50,6 @@ async function installThenSignInPending(bots: Bot[]) {
   await act(async () => install.click());
   expect(window.ogb!.openEngineInstall).toHaveBeenCalledWith("claude");
   await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: false })] }));
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
   const cleanup = async () => {
     await act(async () => root.unmount());
     host.remove();
@@ -76,8 +75,7 @@ describe("a sign-in the install window already opened", () => {
         return sheet!;
       });
       await act(async () => { dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
-      expect(host.querySelector('[role="dialog"][aria-labelledby="create-bot-title"]')).toBeNull();
+      await vi.waitFor(() => expect(host.querySelector('[role="dialog"][aria-labelledby="create-bot-title"]')).toBeNull());
       await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: true })] }));
       await vi.waitFor(() => expect(host.textContent).toContain("Name your bot"));
     } finally {
