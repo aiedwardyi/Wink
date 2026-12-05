@@ -209,7 +209,6 @@ describe("a shared group", () => {
     expect(ui.host.textContent).toContain("20,000");
     await ui.send(`${note}`);
     expect(ui.sent()).toEqual([expect.objectContaining({ text: expect.stringContaining(note) })]);
-    });
   });
 });
 
