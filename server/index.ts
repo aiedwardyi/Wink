@@ -1204,7 +1204,7 @@ const teamReports = new TeamReports({
 });
 initializeSteerQueue(store, drainQueuedSends, () => threadSyncGate.enabled && profileSyncSettings.syncChats && !!profileSyncSettings.folder);
 if (store.botsFile === "unreadable") console.warn("bot sync: bots.json is there but did not load; not syncing bots until it does");
-for (const engine of ["claudeAgent", "codex", "antigravityAgent"] as const) {
+for (const engine of ["claudeAgent", "codex", "antigravityAgent", "grokAgent"] as const) {
   const ids = registry.instances().filter((i) => i.driverKind === engine).map((i) => i.instanceId);
   for (const { from, to, resetSession } of replacedModelMoves(engine)) store.renameModel(ids, from, to, resetSession ? { resetSession } : {});
 }

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { activityRunVisible, activityVisibleInChat, classifyServerNotice, describeRun, describeSearch, groupActivityRuns, isServerLine, itemMatchesFind, localizeServerLine, SERVER_LINES, shownRunStep } from "./activity-runs";
 import { translate, type Translate } from "@/lib/i18n";
 import type { Message } from "@/state/store";
+import { replacedModelLine } from "../../shared/replaced-models.ts";
 
 let seq = 0;
 const tool = (name: string, ok = true): Message =>
@@ -504,6 +505,12 @@ describe("localizeServerLine", () => {
 
   it.each(samples.filter(([line]) => !line.startsWith("error:")))("leaves %s as written in English", (line) => {
     expect(localizeServerLine(line, en)).toBe(line);
+  });
+
+  it("names both Grok models in the swap line in English and Korean", () => {
+    const line = replacedModelLine("grokAgent", "grok-4.6") ?? "";
+    expect(localizeServerLine(line, en)).toBe("Grok 4.6 was replaced by Grok 4.7");
+    expect(localizeServerLine(line, ko)).toBe("Grok 4.6 모델이 Grok 4.7 모델로 교체됐어요");
   });
 
   it("never shows the task id in the finished-in-room chip, new row or stored one", () => {

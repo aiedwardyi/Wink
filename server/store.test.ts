@@ -1183,6 +1183,36 @@ describe("Store", () => {
     expect(bots.map((bot) => reloaded.bot(bot.id)?.modelSelection)).toEqual(saved.map(([, model, effort]) => ({ instanceId: "codex", model, effort })));
   });
 
+  it("moves every bot saved on Grok 4.6 to Grok 4.7 in one save, pinned, Automatic and hidden, on any Grok account", () => {
+    const store = new Store(selection);
+    const pinned = store.createBot({ modelSelection: { instanceId: "grok", model: "grok-4.6", mode: "pinned", effort: "xhigh" } });
+    const automatic = store.createBot({ modelSelection: { instanceId: "grok", model: "grok-4.6", mode: "automatic", effort: "medium" } });
+    const hidden = store.createBot({ modelSelection: { instanceId: "grok", model: "grok-4.6", mode: "pinned", effort: "low" } });
+    store.patchBot(hidden.id, { hidden: true });
+    store.appendMessage(automatic.threadId, { role: "user", kind: "text", text: "Continue" });
+    store.markTaskDispatched(automatic.id, automatic.threadId, "grok-account", "grok-4.6");
+    store.setResumeCursor(automatic.id, "grok-account", "grok-session", automatic.threadId);
+    const save = vi.spyOn(store, "saveBots");
+    const start = () => {
+      for (const { from, to, resetSession } of replacedModelMoves("grokAgent")) store.renameModel(["grok", "grok-account"], from, to, resetSession ? { resetSession } : {});
+    };
+
+    start();
+    start();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    const reloaded = new Store(selection);
+    expect([pinned, automatic, hidden].map((bot) => reloaded.bot(bot.id)?.modelSelection)).toEqual([
+      { instanceId: "grok", model: "grok-4.7", mode: "pinned", effort: "xhigh" },
+      { instanceId: "grok", model: "grok-4.7", mode: "automatic", effort: "medium" },
+      { instanceId: "grok", model: "grok-4.7", mode: "pinned", effort: "low" },
+    ]);
+    expect(reloaded.bot(hidden.id)?.hidden).toBe(true);
+    const task = reloaded.taskByThread(automatic.id, automatic.threadId)!;
+    expect(task.lastModel).toBe("grok-4.7");
+    expect(task.resumeCursors["grok-account"]).toBe("grok-session");
+  });
+
   it("a new replaced-models row moves a saved bot with no other code change", () => {
     const rows = REPLACED_MODELS as ReplacedModel[];
     rows.push({ engine: "codex", from: "old-x", to: "new-x", fromLabel: "Old X", toLabel: "New X" });

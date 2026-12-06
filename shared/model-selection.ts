@@ -9,7 +9,7 @@ const RETIRED_ENGINE_KINDS = new Map([
 ]);
 
 /** Never offered in pickers or the Model Index; bots saved on them still run or fall back. */
-export const RETIRED_PICKER_MODEL_IDS: readonly string[] = ["claude-fable-5", "gpt-6.1-sol", "gpt-6-astra", "gemini-4-argon", "gemini-3.8-flash"];
+export const RETIRED_PICKER_MODEL_IDS: readonly string[] = ["claude-fable-5", "gpt-6.1-sol", "gpt-6-astra", "gemini-4-argon", "gemini-3.8-flash", "grok-4.6"];
 
 /** Gemini Flash ids dropped from the catalog; saved bots move to 3.8 Flash at the same effort. */
 export const RETIRED_GEMINI_FLASH_IDS: readonly (readonly [from: string, to: string])[] = ["3.7", "3.6", "3.5"].flatMap((version) =>

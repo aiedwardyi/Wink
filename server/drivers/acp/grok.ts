@@ -20,10 +20,9 @@ import { accountLabel, storedAccount, storedSignIn } from "../auth-status.ts";
 import { createCliText, type CliTextRun } from "../cli-text.ts";
 
 export const STATIC_GROK_MODELS: ModelCatalog = {
-  default: "grok-4.6",
+  default: "grok-4.7",
   options: [
     { id: "grok-4.7", label: "Grok 4.7", contextWindow: 500_000 },
-    { id: "grok-4.6", label: "Grok 4.6", contextWindow: 500_000 },
   ],
 };
 
@@ -559,7 +558,7 @@ export function clearGrokAuthHashCache(path?: string): void {
   else authHashByPath.clear();
 }
 
-const GROK_TEXT_MODEL = "grok-4.6";
+const GROK_TEXT_MODEL = "grok-4.7";
 const GROK_TEXT_TIMEOUT_MS = 90_000;
 
 const grokTextSchema = z.object({ text: z.string(), stopReason: z.string(), cwd: z.string().optional() });
