@@ -3026,6 +3026,11 @@ export function useOptionalStoreDispatch() {
   return useContext(DispatchContext);
 }
 
+/** useStore where a provider may be missing, as in a component rendered alone. */
+export function useOptionalStore() {
+  return useContext(StoreContext);
+}
+
 const timeFormats = new Map<string, Intl.DateTimeFormat>();
 const zoneProbes = [new Date(Date.UTC(2026, 0, 15)), new Date(Date.UTC(2026, 6, 15))];
 let timeFormatsZone = "";

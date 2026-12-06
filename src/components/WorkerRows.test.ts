@@ -14,6 +14,13 @@ import { applyLocale } from "@/lib/i18n";
 import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
 import { WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
 import { MediaViewer } from "./MediaViewer";
+import { hostRoomBase, roomPictureUrl } from "@/lib/team-rooms";
+
+const store = vi.hoisted(() => ({ state: null as null | { bots: unknown[]; groups: unknown[] } }));
+vi.mock("@/state/store", async (original) => ({
+  ...await original<typeof import("@/state/store")>(),
+  useOptionalStore: () => store.state && { state: store.state },
+}));
 
 const run = (label: string) => {
   const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", text: `Launched ${label}\nLabel: ${label}\nWorking folder: C:\\repo\nSession: aaaaaaaa-1` };
@@ -234,7 +241,31 @@ describe("WorkerRow notes", () => {
 });
 
 describe("WorkerPage", () => {
-  afterEach(() => { applyLocale("en"); });
+  afterEach(() => { applyLocale("en"); store.state = null; });
+
+  it("tops the list with the chat's own bot, or the group's picture, and keeps the robot for a chat it can't place", async () => {
+    store.state = {
+      bots: [{ id: "b1", threadId: "t-bot", name: "Scout", color: "blue", mascotStyle: "icon-35" }],
+      groups: [{ id: "g1", threadId: "t-group", name: "Crew", hosted: { roomId: "r1" }, picture: "pic-1" }],
+    };
+    const runs: ShownRun[] = [];
+    function Host({ threadId }: { threadId: string }) {
+      useShareWorkers(threadId, { name: "Scout", runs });
+      return createElement(WorkerPage, { source: useSharedWorkers(threadId), maximized: false, onClose() {} });
+    }
+    const crest = async (threadId: string) => {
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      await act(async () => root.render(createElement(Host, { threadId })));
+      const bar = host.querySelector(".show-frame-bar")!.firstElementChild as HTMLElement;
+      const seen = { kind: bar.dataset.workerCrest, img: bar.querySelector("img")?.getAttribute("src"), robot: Boolean(bar.querySelector(".lucide-bot")) };
+      await act(async () => root.unmount());
+      return seen;
+    };
+    expect(await crest("t-bot")).toEqual({ kind: "bot", img: "/avatars/icon-35-wink-lavender.png", robot: false });
+    expect(await crest("t-group")).toEqual({ kind: "group", img: roomPictureUrl(hostRoomBase("r1"), "pic-1"), robot: false });
+    expect(await crest("t-elsewhere")).toEqual({ kind: undefined, img: undefined, robot: true });
+  });
 
   const page = async (runs: ShownRun[]) => {
     const host = document.createElement("div");
