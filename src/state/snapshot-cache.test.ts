@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { readSnapshotCache, SNAPSHOT_CACHE_KEY, writeSnapshotCache } from "./snapshot-cache";
-import type { Bot, Message, Task } from "./store";
+import type { Bot, Group, Message, Task } from "./store";
 
 const redactions = vi.hoisted(() => ({ count: 0 }));
 vi.mock("../../server/redact.ts", async (importOriginal) => {
@@ -114,5 +114,20 @@ describe("snapshot cache on a full store", () => {
     const saved = readSnapshotCache(full);
     expect(saved?.bots.map((b) => b.name)).toEqual(["Scout", "Ada"]);
     expect(saved?.profile).toEqual(profile);
+  });
+
+  it("gives up a group's task list too before the bot list", () => {
+    const full = storage();
+    const setItem = full.setItem.bind(full);
+    full.setItem = (key: string, value: string) => {
+      if (value.length > 20_000) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem(key, value);
+    };
+    const tasks = Array.from({ length: 300 }, (_, i) => ({ threadId: `t-${i}`, title: `Look into the build that broke on step ${i}`, createdAt: i }));
+    const room: Group = { id: "g1", threadId: "tg1", name: "Crew", memberIds: ["b1"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages: [], tasks };
+    writeSnapshotCache({ bots: [{ ...bot([]), name: "Ada" }], groups: [room], selectedId: "b1" }, full);
+    const saved = readSnapshotCache(full);
+    expect(saved?.bots.map((b) => b.name)).toEqual(["Ada"]);
+    expect(saved?.groups.map((g) => g.name)).toEqual(["Crew"]);
   });
 });

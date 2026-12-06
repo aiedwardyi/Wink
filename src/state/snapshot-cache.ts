@@ -112,11 +112,8 @@ const TRIMS = [Infinity, 10, 1, 0, -1];
 
 function trimmed(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
   if (keep === Infinity) return snapshot;
-  const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep > 0 ? chat.messages.slice(-keep) : [] });
-  const bots = snapshot.bots.map(tail);
-  return keep < 0
-    ? { ...snapshot, bots: bots.map((bot) => ({ ...bot, tasks: undefined })), groups: snapshot.groups.map(tail), instances: undefined }
-    : { ...snapshot, bots, groups: snapshot.groups.map(tail) };
+  const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep > 0 ? chat.messages.slice(-keep) : [], ...(keep < 0 && { tasks: undefined }) });
+  return { ...snapshot, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail), ...(keep < 0 && { instances: undefined }) };
 }
 
 export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage): void {

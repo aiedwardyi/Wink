@@ -75,7 +75,8 @@ function dropFaces() {
   return caches.delete(FACE_CACHE);
 }
 
-// Only the pictures the page named, so a chat picture is never kept; the copy comes from the browser cache.
+// Only the pictures the page named, so a chat picture is never kept. Each new copy is checked with the PC,
+// so a page still open on a signed-out session keeps nothing.
 async function keepFaces(paths, epoch) {
   const named = new Set();
   for (const path of paths) {
@@ -90,7 +91,7 @@ async function keepFaces(paths, epoch) {
     else await cache.delete(key);
   }
   for (const url of named) {
-    const response = await fetch(url, { cache: "force-cache" }).catch(() => null);
+    const response = await fetch(url, { cache: "no-cache" }).catch(() => null);
     if (!response?.ok || response.redirected) continue;
     const body = await response.blob();
     if (epoch !== faceEpoch) return;

@@ -40,7 +40,8 @@ import { setSaveStatus } from "./description-save-status";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
-import { avatarsInUse, retryAvatars } from "@/lib/avatar-keep";
+import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
+import { botFace } from "@/components/Avatar";
 import { completedReopenDismissals } from "@/lib/task-recovery";
 import { markUnreadReadAt } from "@/lib/unread";
 import { joinedRoomIdOf, roomFileRefusal } from "@/lib/team-rooms";
@@ -2967,10 +2968,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [state.hydrated, state.selectedId]);
 
-  const facePhotos = [...state.bots.map((bot) => bot.avatarUrl), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
+  // A phone keeps these for its next open; the desktop app loads them from its own PC.
+  const faces = window.ogb ? "" : [...state.bots.map(botFace), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
   useEffect(() => {
-    if (state.hydrated) avatarsInUse(facePhotos.split("\n"));
-  }, [state.hydrated, facePhotos]);
+    if (!window.ogb && state.hydrated) keepFaces(faces.split("\n"));
+  }, [state.hydrated, faces]);
 
   const flushBotPatches = useCallback(
     (botId: string) => botPatchQueue.flush(botId),

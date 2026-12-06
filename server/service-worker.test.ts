@@ -31,13 +31,21 @@ function worker(serve: (path: string) => Response | Promise<Response>) {
   const handlers: Record<string, Handler> = {};
   const stores = new Map<string, Map<string, Response>>();
   const key = (input: string | FakeRequest) => new URL(String(input), ORIGIN).href;
-  const fetch = async (input: string | FakeRequest) => serve(new URL(key(input)).pathname);
+  // the browser's own cache: force-cache answers from it without asking the PC
+  const http = new Map<string, Response>();
+  const fetch = async (input: string | FakeRequest, init?: { cache?: string }) => {
+    const url = key(input);
+    if (init?.cache === "force-cache" && http.has(url)) return http.get(url)!.clone();
+    const response = await serve(new URL(url).pathname);
+    if (response.ok) http.set(url, response.clone());
+    return response;
+  };
   const cache = (store: Map<string, Response>) => ({
     match: async (input: string) => store.get(key(input))?.clone(),
     put: async (input: string, response: Response) => void store.set(key(input), response),
     add: async (input: FakeRequest) => void store.set(key(input), await fetch(input)),
     addAll: async (inputs: string[]) => {
-      const responses = await Promise.all(inputs.map(fetch));
+      const responses = await Promise.all(inputs.map((input) => fetch(input)));
       if (responses.some((response) => !response.ok)) throw new TypeError("addAll failed");
       responses.forEach((response, i) => store.set(key(inputs[i]), response));
     },
@@ -190,6 +198,16 @@ describe("service worker pictures", () => {
     expect(await sw.faces()).toEqual([]);
     await sw.name([B]);
     expect(await sw.faces()).toEqual([B]);
+  });
+
+  it("keeps nothing another open page names after sign-out, though the browser still holds the picture", async () => {
+    let signedIn = true;
+    const sw = worker((path) => (signedIn ? new Response(`picture ${path}`) : Response.json({ code: "SIGNED_OUT" }, { status: 401 })));
+    await sw.name([A]);
+    signedIn = false;
+    await sw.drop();
+    await sw.name([A]);
+    expect(await sw.faces()).toEqual([]);
   });
 
   it("drops the kept pictures when the PC sends the phone to pairing", async () => {
