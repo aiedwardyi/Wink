@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CallLine } from "../../../shared/live-call";
-import { LiveCall, type CallAudioPort, type Posted } from "./controller";
+import { LiveCall, READY_MS, type CallAudioPort, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents } from "./engine";
 
 const CALL = "c-0123456789ab";
@@ -127,21 +127,36 @@ describe("hang-up keeps his words", () => {
     expect(engine().paused).toBe(1);
     await tick(300);
     engine().events.heard(" file real quick.");
-    await tick(1_000);
+    engine().events.answering();
+    await tick(0);
     expect(engine().closed).toBe(true);
     expect(linesOf(posts)).toEqual(["user: Hey, rename the logo file real quick."]);
     expect(sent(posts)).toEqual([expect.objectContaining({ text: "Hey, rename the logo file real quick.", call: { id: CALL, order: true } })]);
     expect(posts.map((p) => p.path.split("/").at(-1))).toEqual(["token", "lines", "messages", "end"]);
   });
 
-  it("waits at most about a second", async () => {
+  it("waits for the voice to answer his last words, not a set second", async () => {
     const { call, audio, engine, posts, tick } = await live();
     audio.word(0);
     engine().events.heard("Push the branch");
     call.end();
-    await tick(900);
+    await tick(2_000);
     expect(sent(posts)).toEqual([]);
-    await tick(200);
+    engine().events.heard(" to main.");
+    engine().events.answering();
+    await tick(0);
+    expect(sent(posts).map((body) => body.text)).toEqual(["Push the branch to main."]);
+    expect(ends(posts)).toBe(1);
+  });
+
+  it("waits at most READY_MS when the voice never answers", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    audio.word(0);
+    engine().events.heard("Push the branch");
+    call.end();
+    await tick(READY_MS - 100);
+    expect(sent(posts)).toEqual([]);
+    await tick(100);
     expect(sent(posts).map((body) => body.text)).toEqual(["Push the branch"]);
     expect(ends(posts)).toBe(1);
   });
@@ -318,7 +333,8 @@ describe("hang-up keeps his words, review cases", () => {
     expect(engine().paused).toBe(1);
     expect(engine().texts).toEqual([]);
     engine().transcribe();
-    await tick(1_100);
+    engine().events.answering();
+    await tick(0);
     expect(engine().closed).toBe(true);
     expect(sent(posts)).toEqual([expect.objectContaining({ text: "rename the logo", call: { id: CALL, order: true } })]);
   });
@@ -334,7 +350,8 @@ describe("hang-up keeps his words, review cases", () => {
     call.end();
     engine().events.ready();
     engine().transcribe();
-    await tick(1_100);
+    engine().events.turnDone();
+    await tick(0);
     expect(sent(posts).map((body) => body.text)).toEqual(["push it"]);
   });
 });
@@ -422,7 +439,8 @@ describe("say it and hang up", () => {
     engine().transcribe();
     call.end();
     expect(call.state().status).toBe("ended");
-    await tick(1_100);
+    engine().events.answering();
+    await tick(0);
     expect(sent(posts)).toEqual([expect.objectContaining({ text: "hey do this real quick", call: { id: CALL, order: true } })]);
     expect(engine().texts).toEqual([]);
     expect(ends(posts)).toBe(1);

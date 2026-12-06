@@ -117,7 +117,6 @@ const STATUS_MS = 30_000;
 const UNHEARD_MS = 8_000;
 // Speech this recent at hang-up may still be on its way back as words.
 const IN_FLIGHT_MS = 3_000;
-const HANG_UP_WAIT_MS = 1_000;
 const GREETING = { en: "[Wink] The call just started. Say only \"Hey.\" or \"Hey, I'm here.\" in your calm, normal voice. Nothing else.", ko: "[Wink] The call just started. Say only \"응.\" or \"응, 나야.\" in your calm, normal voice. Nothing else." };
 const TONGUE = { en: "English", ko: "Korean" };
 // After the yes and the voice's reply, this much quiet ends a call the bot rang for.
@@ -606,8 +605,7 @@ export class LiveCall {
         if (draining() && this.early && this.lateFinish) {
           for (const pcm of this.early.frames) engine.sendAudio(pcm);
           this.early = undefined;
-          engine.audioPaused();
-          return this.hold(engine, HANG_UP_WAIT_MS, this.lateFinish);
+          return engine.audioPaused();
         }
         if (!mine()) return;
         clearTimeout(this.readyTimer);
@@ -706,6 +704,8 @@ export class LiveCall {
         }
       },
       answering: () => {
+        // Google answering or closing his turn means his words are all in.
+        if (draining()) return this.drained?.();
         if (!mine()) return;
         this.mark("answerMs");
         this.stir();
@@ -722,6 +722,7 @@ export class LiveCall {
         if (this.cutHold === "heard") this.cutHold = "answering";
       },
       turnDone: () => {
+        if (draining()) return this.drained?.();
         if (!mine()) return;
         this.stats.turns += 1;
         this.rejectWork(spokenText(this.saidBuf), true);
@@ -1819,7 +1820,7 @@ export class LiveCall {
     // His last words can still be on their way: the mic is off, the socket stays open for them a moment.
     if (!hangUp || !engine || !live || this.snapshot.muted || !this.voiceAt || at - this.voiceAt > IN_FLIGHT_MS) return finish(engine);
     engine.audioPaused();
-    this.hold(engine, HANG_UP_WAIT_MS, finish);
+    this.hold(engine, READY_MS, finish);
   }
 
   private hold(engine: LiveEngine, ms: number, finish: (engine: LiveEngine) => void) {

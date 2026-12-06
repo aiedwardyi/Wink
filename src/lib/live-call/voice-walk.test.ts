@@ -133,7 +133,8 @@ describe("V1 a hang-up sends only what was for the bot", () => {
     engine().events.heard(words);
     await tick(300);
     call.end();
-    await tick(1_100);
+    engine().events.answering();
+    await tick(0);
     expect(sent(posts)).toEqual([]);
     expect(ended(posts)).toHaveLength(1);
   });
@@ -197,7 +198,8 @@ describe("V4 a hang-up before the call connected still ends it on the server", (
     await started;
     engine().events.ready();
     engine().transcribe();
-    await tick(1_100);
+    engine().events.answering();
+    await tick(0);
     expect(sent(posts).map((body) => body.text)).toEqual(["rename the logo"]);
     expect(ended(posts).map((body) => [body.callId, body.stats.ms])).toEqual([[CALL, 450]]);
     expect(posts.map((p) => p.path.split("/").at(-1))).toEqual(["token", "lines", "messages", "end"]);
