@@ -2640,3 +2640,18 @@ test("a fresh ignored file deep inside keeps an otherwise idle worktree", async 
   assert.equal(fs.readFileSync(deep, "utf8"), "running");
   assert.deepEqual(f.warnings, []);
 });
+
+test("Clean up says why a worktree two closed rows share stayed", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f, "edits");
+  fs.writeFileSync(path.join(target, "file"), "edited, not committed");
+  for (const id of ["pane-1", "pane-2"]) {
+    f.cleanup.opened({ ...f.session, id });
+    await f.cleanup.closed({ ...f.session, id }, true);
+  }
+  f.advance(4 * DAY_MS);
+  const after = await f.cleanup.clean();
+  assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "edited, not committed");
+  assert.deepEqual(after.cleaned.kept.map(({ reason, names }) => [reason, names]), [["dirty", ["edits"]]]);
+  assert.deepEqual(f.warnings, []);
+});

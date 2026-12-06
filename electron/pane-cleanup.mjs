@@ -1017,7 +1017,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         }
         // A folder git does not know as a worktree is dropped from the ledger without a reason.
         const reason = !due ? "inUse" : said.has(key) ? REASONS[said.get(key)] ?? "unsure" : worktree && entry.worktreeDone ? "unsure" : "inUse";
-        stayed.set(key, { name: path.basename(file), reason });
+        // A later owner of a shared folder returns before kept(), so it must not overwrite the first owner's reason.
+        if (said.has(key) || !stayed.has(key)) stayed.set(key, { name: path.basename(file), reason });
       }
     }
     why.clear();
