@@ -15,6 +15,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CAP = os.environ.get("TILE_CAP", os.path.join(HERE, "..", "kit", "cap2"))
 if not os.path.isdir(CAP):
     sys.exit("phone_tile.py: set TILE_CAP to the capture folder (cap2 of the TILE-PHONE-REDO kit)")
+FONT = os.environ.get("TILE_FONT", "C:/Windows/Fonts/seguisb.ttf")   # the status bar font, Segoe UI Semibold
+if not os.path.isfile(FONT):
+    sys.exit("phone_tile.py: set TILE_FONT to a .ttf for the status bar (the clips use Segoe UI Semibold, seguisb.ttf)")
 CACHE = os.environ.get("TILE_CACHE", os.path.join(tempfile.gettempdir(), "wink-tile-cache"))
 os.makedirs(CACHE, exist_ok=True)
 lang, theme, out = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -51,7 +54,7 @@ def statusbar(bg):
     s = 4 * K
     im = Image.new("RGBA", (PW1 * s, SB1 * s), tuple(int(v) for v in bg) + (255,))
     g = ImageDraw.Draw(im)
-    font = ImageFont.truetype("C:/Windows/Fonts/seguisb.ttf", int(14.5 * s))
+    font = ImageFont.truetype(FONT, int(14.5 * s))
     cy = SB1 * s * 0.56
     g.text((31 * s, cy), TIME, font=font, fill=ink, anchor="lm")
     iw, ih = 88, 25
