@@ -91,6 +91,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root?.unmount());
+  savePickerLook("theme");
   document.body.replaceChildren();
   dispatch.mockReset();
   vi.restoreAllMocks();
@@ -174,6 +175,25 @@ describe("Picker style strip", () => {
       await act(async () => root.unmount());
       document.body.replaceChildren();
       dispatch.mockReset();
+    }
+  });
+
+  it.each(["dial", "list", "chart"])("%s keeps Tab and Shift+Tab inside the open strip, whichever look is on", async (view) => {
+    for (const look of ["theme", "light", "atelier"] as const) {
+      savePickerLook(look);
+      await mount(view);
+      for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
+      await altT();
+      // The checked look tile is the last stop and the Style button the first; the inert view and unchecked tiles are no stops at all.
+      const first = document.querySelector("[data-picker-style-button]");
+      const last = document.querySelector(`[data-picker-look="${look}"]`)!;
+      (last as HTMLElement).focus();
+      expect([(await press("Tab")).defaultPrevented, document.activeElement === first]).toEqual([true, true]);
+      expect([(await press("Tab", { shiftKey: true })).defaultPrevented, document.activeElement === last]).toEqual([true, true]);
+      await press("Escape");
+      expect([strip()?.hasAttribute("data-closing"), picker() !== null]).toEqual([true, true]);
+      await act(async () => root.unmount());
+      document.body.replaceChildren();
     }
   });
 

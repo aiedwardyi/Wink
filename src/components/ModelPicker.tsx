@@ -496,7 +496,9 @@ export function ModelPickerControl({
             event.preventDefault();
             save(draft, true);
           } else if (event.key === "Tab") {
-            const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]') ?? []);
+            // Tab stops only: the view goes inert under the style menu, and its unchecked tiles sit at tabindex -1.
+            const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]') ?? [])
+              .filter((el) => el.tabIndex >= 0 && !el.closest("[inert]"));
             const first = buttons[0];
             const last = buttons[buttons.length - 1];
             if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
