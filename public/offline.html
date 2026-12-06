@@ -164,7 +164,7 @@
         const base = location.hostname.slice(dot + 1);
         const pick = document.getElementById("pick");
         pick.textContent = t("pick");
-        pick.href = `https://${base}/?pick=1`;
+        pick.href = `https://${base}/?pick=1&lang=${lang}`;
         pick.hidden = false;
         const statusUrl = `https://relay.${base}/v1/status/${label}`;
         let down = false;
