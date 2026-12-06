@@ -253,7 +253,8 @@ describe("chat usage meter, quick view and wait card", () => {
       await mount(makeBot("bot-atlas", "Atlas", "claude", [limitMessage(raw, waiting)]), { phone, locale });
       const scan = (label: string) => {
         scans.push(label);
-        expect(scanForCanary(canary), `${label} (phone=${phone}, ${locale})`).toEqual([]);
+        // Only the quick view's rows may show the email's name (the part before @); never the address or its domain.
+        expect(scanForCanary(canary, document, { localIn: "[data-usage-quick] [data-account-email-name]" }), `${label} (phone=${phone}, ${locale})`).toEqual([]);
       };
       const trigger = meter();
       expect(trigger, "meter").not.toBeNull();
@@ -263,6 +264,8 @@ describe("chat usage meter, quick view and wait card", () => {
       await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
       await settle();
       expect(quick(), "quick view").not.toBeNull();
+      expect([...quick()!.querySelectorAll("[data-account-name]")].map((name) => text(name)), "email names in the quick view").toEqual([`${canary.local} 1`, `${canary.local} 2`, "Studio"]);
+      expect(quick()!.querySelector("[data-account-email]"), "no email line in the quick view").toBeNull();
       scan("open quick view");
       for (const node of quick()!.querySelectorAll("button, [tabindex]")) await poke(node);
       scan("quick view hover and focus");
@@ -340,17 +343,55 @@ describe("chat usage meter, quick view and wait card", () => {
     await mount(makeBot("bot-atlas", "Atlas", "claude"));
     await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
     await settle();
-    expect(text(quick())).toContain("Claude 1");
+    expect(text(quick())).toContain(`${canary.local} 1`);
     commits = [];
     await show(makeBot("bot-kai", "Kai", "codex"));
     await settle();
     const first = commits.find((commit) => commit.bot === "bot-kai");
     expect(first, "first commit with the next bot").toBeDefined();
-    expect(first!.quick.filter((shown) => shown.includes("Claude 1"))).toEqual([]);
+    expect(first!.quick.filter((shown) => shown.includes("Studio"))).toEqual([]);
     expect(commits.filter((commit) => commit.quick.length > 1)).toEqual([]);
     expect(document.querySelectorAll("[data-usage-quick]").length).toBeLessThanOrEqual(1);
-    expect(text(quick())).not.toContain("Claude 1");
+    expect(text(quick())).not.toContain("Studio");
     expect(q("[data-meter-name]")).toBeNull();
+  });
+
+  it("names each quick view row the way Settings Usage does, with no email line, on every engine", async () => {
+    const board = fresh();
+    const muse = structuredClone(board.engines.find((engine) => engine.engine === "gemini")!);
+    muse.engine = "muse";
+    muse.base = "muse";
+    muse.mainId = "muse";
+    muse.accounts[0] = { ...muse.accounts[0]!, id: "muse", name: "Muse" };
+    board.engines.push(muse);
+    const codex = board.engines.find((engine) => engine.engine === "codex")!.accounts[0]!;
+    Object.assign(board.engines.find((engine) => engine.engine === "grok")!.accounts[0]!, { windows: structuredClone(codex.windows), observedAt: codex.observedAt, coverage: "complete" });
+    server.board = board;
+    const emails: Record<string, string | undefined> = {
+      claude: "dad@example.com", [CLAUDE_2]: "dad@example.org", [CLAUDE_3]: "studio@example.com",
+      codex: "kai@example.com", [CODEX_2]: undefined, grok: "rock@example.com", gemini: "gem@example.com", muse: "muse@example.com",
+    };
+    const instances = instancesFor(board).map((each) => ({ ...each, driverKind: each.accountOf === "muse" ? "museAgent" : each.driverKind, displayName: each.accountOf === "muse" ? "Muse" : each.displayName,
+      snapshot: { ...each.snapshot, authenticated: emails[each.instanceId] !== undefined, account: emails[each.instanceId] } }));
+    const expected: Record<string, string[]> = {
+      claude: ["dad 1", "dad 2", "Studio"], codex: ["kai", "Codex 2"], grok: ["rock"], gemini: ["Gemini"], muse: ["Muse"],
+    };
+    for (const locale of ["en", "ko"] as const) {
+      for (const [base, names] of Object.entries(expected)) {
+        await mount(makeBot(`bot-${base}`, "Atlas", base), { locale, desk: true, instances });
+        await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
+        await settle();
+        const view = quick();
+        expect(view, `${base} quick view (${locale})`).not.toBeNull();
+        const rows = [...view!.querySelectorAll("[data-account-row]")];
+        expect(rows.map((row) => text(row.querySelector("[data-account-name]"))), `${base} quick rows (${locale})`).toEqual(names);
+        const settings = (id: string) => text(q(`[data-usage-desk]:not([data-usage-quick]) [data-account-row="${id}"] [data-account-name]`));
+        expect(rows.map((row) => settings(row.getAttribute("data-account-row")!)), `${base} Settings rows (${locale})`).toEqual(names);
+        expect(view!.querySelector("[data-account-email]"), `${base} no email line (${locale})`).toBeNull();
+        expect(text(view), `${base} no address (${locale})`).not.toContain("@");
+        await unmount();
+      }
+    }
   });
 
   it("returns focus to the meter after Escape, Back or an outside tap", async () => {

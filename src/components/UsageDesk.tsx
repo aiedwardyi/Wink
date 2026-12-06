@@ -229,7 +229,8 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
   const highlight = useUsageSwitch(checked);
   const instance = store.instances.find((each) => each.instanceId === account.id);
   const email = settings ? instance?.snapshot.account : null;
-  const emailName = settings ? emailNames(engine, store.instances).get(account.id) : undefined;
+  // Settings and the quick view both name a row by its email; only Settings adds the email line under it.
+  const emailName = emailNames(engine, store.instances).get(account.id);
   const pending = state.pending[engine.base];
   const switching = pending?.target === account.id;
   const spot = cn(SPOT, terminal ? "rounded-none" : "rounded-md");

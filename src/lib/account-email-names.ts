@@ -5,8 +5,8 @@ type Instance = { instanceId: string; snapshot: { authenticated?: boolean; accou
 const NAMED = new Set(["claude", "codex", "grok"]);
 const EMAIL = /^([^@\s]+)@[^@\s]+$/;
 
-/** Settings only: the name an account shows there without a nickname, the part of its sign-in email before @.
- * The server name ("Claude 2") stays what bots, chat and labels use; a row with no known email keeps it here too. */
+/** Usage rows in Settings and the quick view: the name an account shows there without a nickname, the part of its sign-in
+ * email before @. The server name ("Claude 2") stays what bots, chat and labels use; a row with no known email keeps it here too. */
 export function emailNames(engine: UsageBoardEngine | undefined, instances: readonly Instance[]): Map<string, string> {
   const names = new Map<string, string>();
   if (!engine || !NAMED.has(engine.engine)) return names;
