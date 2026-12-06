@@ -1163,6 +1163,8 @@ export const en = {
   "chat.fileRow": "File {name}, {size}",
   "chat.openConversation": "Open the conversation with {name}",
   "chat.reply": "Reply",
+  "chat.takeNotesHome": "Take notes home",
+  "chat.takenHome": "Saved to {bot}'s notes from {group}",
   "chat.replyingTo": "Replying to {name}",
   "chat.jumpToOriginal": "Jump to original message",
   "chat.cancelReply": "Cancel reply",
@@ -1357,6 +1359,7 @@ export const en = {
   "chat.routineWaitingElsewhere": "{name} is waiting for you in another thread on this bot.",
   "chat.openRoutineThread": "Open that thread",
   "chat.routineRunThread": "You're viewing a run of {name}.",
+  "chat.notesFromThread": "Notes from {name}. Only you see these.",
   "chat.backToChat": "Back to chat",
 
   "composer.placeholder": "Message {name}",
@@ -3390,6 +3393,8 @@ export const ko = {
   "chat.fileRow": "파일 {name}, {size}",
   "chat.openConversation": "{name} 대화 열기",
   "chat.reply": "답장",
+  "chat.takeNotesHome": "내 노트로 가져가기",
+  "chat.takenHome": "{group}에서 {bot}의 노트로 저장했어요",
   "chat.replyingTo": "{name}에게 답장 중",
   "chat.jumpToOriginal": "원본 메시지로 이동",
   "chat.cancelReply": "답장 취소",
@@ -3584,6 +3589,7 @@ export const ko = {
   "chat.routineWaitingElsewhere": "이 봇의 다른 대화에서 {name} 루틴이 사용자 응답을 기다립니다.",
   "chat.openRoutineThread": "그 대화 열기",
   "chat.routineRunThread": "{name} 루틴 실행을 보고 있습니다.",
+  "chat.notesFromThread": "{name}에서 가져온 노트입니다. 나만 볼 수 있습니다.",
   "chat.backToChat": "대화로 돌아가기",
 
   "composer.placeholder": "{name}에게 메시지 보내기",

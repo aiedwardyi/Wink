@@ -279,6 +279,12 @@ describe("message menu helpers", () => {
 });
 
 describe("message menu in 1:1 chats", () => {
+  it("has no Take notes home row outside a group", async () => {
+    const host = await mountChat(bot([botMsg("b1", "hello")]));
+    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
+    expect(messageMenu()!.querySelector("[data-menu-take-home]")).toBeNull();
+  });
+
   it("keeps the menu through bottom follow and dismisses on a user scroll", async () => {
     const host = await mountChat(bot([botMsg("b1", "hello")]));
     const scroll = transcriptScroll(host);
@@ -715,6 +721,36 @@ describe("message menu in rooms", () => {
     await act(async () => { menuReactions()[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(storeMessage("thread-g", "b1")?.reactions).toEqual([{ emoji: "😂", by: "user" }]);
   });
+
+  it("takes a room line home under its author without posting to the room", async () => {
+    const host = await mountRoom(members, room([roomBot("b1", "ship Friday")]));
+    const calls = vi.mocked(fetch).mock.calls;
+    const before = calls.length;
+    vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/notes-home"
+      ? Response.json({ botId: "m1", threadId: "notes-1" })
+      : new Response("{}", { status: 404 }));
+    await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
+    const row = messageMenu()!.querySelector<HTMLButtonElement>("[data-menu-take-home]")!;
+    expect(row.textContent).toBe(en["chat.takeNotesHome"]);
+    await act(async () => { row.click(); });
+    const sent = calls.slice(before);
+    const take = sent.find(([url]) => String(url) === "/api/notes-home")!;
+    expect(JSON.parse(String(take[1]!.body))).toEqual({ groupId: "g", messageId: "b1" });
+    expect(sent.some(([url, init]) => String(url).startsWith("/api/groups/") && init?.method === "POST")).toBe(false);
+  });
+
+  it("takes a Reply home by its id, so the server reads who it replied to", async () => {
+    const host = await mountRoom(members, room([roomBot("b1", "ship Friday"), { ...userMsg("u1", "adada"), replyToId: "b1" }]));
+    const calls = vi.mocked(fetch).mock.calls;
+    const before = calls.length;
+    vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/notes-home"
+      ? Response.json({ botId: "m1", threadId: "notes-1" })
+      : new Response("{}", { status: 404 }));
+    await rightClick(host.querySelector('[data-mid="u1"] [data-orbit-message-content]')!);
+    await act(async () => { messageMenu()!.querySelector<HTMLButtonElement>("[data-menu-take-home]")!.click(); });
+    const take = calls.slice(before).find(([url]) => String(url) === "/api/notes-home")!;
+    expect(JSON.parse(String(take[1]!.body))).toEqual({ groupId: "g", messageId: "u1" });
+  });
 });
 
 describe("message menu on touch", () => {
@@ -883,7 +919,7 @@ describe("message menu on touch", () => {
     expect(messageMenu()?.querySelector("[data-menu-select]")?.textContent).toBe("Select text");
     await tapOutside();
     await hold(content(host, "u1"));
-    expect(labels("button")).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
+    expect(labels("button")).toEqual(["Pin message", "Reply", "Take notes home", "Copy", "Select text"]);
   });
 
   it("opens nothing on a quick tap, a moving finger, a scroll or a second finger", async () => {
