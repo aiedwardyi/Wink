@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Bot, Check, ChevronDown, ScrollText, TerminalSquare, X } from "lucide-react";
 
@@ -11,13 +11,12 @@ import { isPhone, PHONE_QUERY, PHONE_SHEET_MAX } from "@/lib/phone-swipe";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
-import { useOptionalStore, type Message } from "@/state/store";
+import type { Message } from "@/state/store";
 import type { PaneNote } from "../../shared/pane-note";
 import { groupJobs, type GroupJob, type GroupJobState, type GroupJobsSource } from "@/lib/group-jobs";
 import { termElapsed } from "@/lib/terminal-skin";
-import { hostRoomBase, roomPictureUrl } from "@/lib/team-rooms";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
-import { BotAvatar } from "./Avatar";
+import { BotAvatar, type BotAvatarProps } from "./Avatar";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
@@ -326,8 +325,11 @@ function WorkerList({ title, runs, livePanes, onClose, onOpenTerminalPane, onOpe
   );
 }
 
+/** The face the chat's header shows: its bot, or the group's picture with the header's retry. */
+export type WorkerFace = { bot: BotAvatarProps["bot"] } | { picture: string; retry?: unknown };
+
 /** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs. */
-export type WorkerSource = { threadId?: string; name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource };
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; face?: WorkerFace };
 
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
@@ -346,10 +348,10 @@ const emitSources = () => { for (const listener of sourceListeners) listener(); 
 /** The pane renders in App, away from the chat that owns the runs and terminal callbacks, so the chat shares them by thread. */
 export function useShareWorkers(threadId: string, source: WorkerSource | undefined) {
   const on = source !== undefined;
-  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs } = source ?? {};
+  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face } = source ?? {};
   useEffect(() => {
     if (!on) return;
-    const shared = { threadId, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs };
+    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face };
     sources.set(threadId, shared);
     emitSources();
     return () => {
@@ -357,22 +359,19 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
       sources.delete(threadId);
       emitSources();
     };
-  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs]);
+  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face]);
 }
 
 export function useSharedWorkers(threadId: string | undefined): WorkerSource | undefined {
   return useSyncExternalStore(subscribeSources, () => (threadId ? sources.get(threadId) : undefined), () => undefined);
 }
 
-/** The list's top face: the chat's own bot, or the group's picture as its header shows it. The robot stays where neither is known, like a room joined from another PC. */
-function WorkerCrest({ threadId, size }: { threadId?: string; size: number }) {
-  const state = useOptionalStore()?.state;
-  const bot = threadId ? state?.bots.find((each) => each.threadId === threadId) : undefined;
-  const group = threadId && !bot ? state?.groups.find((each) => each.threadId === threadId) : undefined;
-  if (bot) return <span aria-hidden data-worker-crest="bot" className="flex shrink-0"><BotAvatar bot={bot} state="happy" size={size} animated={false} /></span>;
-  if (group) return <span aria-hidden data-worker-crest="group" className="flex shrink-0"><RoomPicture src={group.hosted ? roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture) : undefined} size={size} /></span>;
+/** The list's top face, as the chat's header hands it over: its bot, or the group's picture. The robot stays where there is no picture. */
+const WorkerCrest = memo(function WorkerCrest({ face, size }: { face?: WorkerFace; size: number }) {
+  if (face && "bot" in face) return <span aria-hidden data-worker-crest="bot" className="flex shrink-0"><BotAvatar bot={face.bot} state="happy" size={size} animated={false} /></span>;
+  if (face) return <span aria-hidden data-worker-crest="group" className="flex shrink-0"><RoomPicture src={face.picture} retry={face.retry} size={size} /></span>;
   return <span aria-hidden className="show-workers-crest"><Bot size={20} /></span>;
-}
+});
 
 /** The side pane's Workers tab: the chat's one worker list. */
 export function WorkerPage({ source, maximized, kept, onClose }: { source: WorkerSource | undefined; maximized: boolean; kept?: boolean; onClose: () => void }) {
@@ -392,7 +391,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
       <div className="verify-watch-bar show-frame-bar">
-        <WorkerCrest threadId={source?.threadId} size={phone ? 36 : 38} />
+        <WorkerCrest face={source?.face} size={phone ? 36 : 38} />
         <div className="show-workers-title">
           <h2 className="show-frame-name">{source ? t("workers.title", { name: source.name }) : t("show.workers")}</h2>
           {listed.length > 0 && <p>{t(listed.length === 1 ? "workers.countOne" : "workers.countMany", { count: listed.length })}</p>}
