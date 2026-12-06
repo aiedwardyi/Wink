@@ -559,7 +559,7 @@ export async function listProcesses(platform = process.platform, env = process.e
     .map((match) => ({ pid: Number(match[1]), ppid: Number(match[2]), created: Date.parse(match[3]) })).filter((row) => Number.isFinite(row.created));
 }
 
-export const paneProcesses = { list: () => listProcesses(), tagged: (pane) => paneTagged(pane), stop: (pid) => process.kill(pid) };
+export const paneProcesses = { list: () => listProcesses(), tagged: (panes) => paneTagged(panes), stop: (pid) => process.kill(pid) };
 
 // A pid whose parent is younger than it is a reused pid, not a descendant; so is a child of the root born after the shell died.
 function paneDescendants(table, root, since, until, slack) {
@@ -1018,26 +1018,54 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     })();
     return session.stopPromise;
   };
+  // One tag scan at a time serves every pane waiting when it starts: each is a PowerShell that compiles its reader.
+  let recheckNext = null;
+  let recheckTail = Promise.resolve();
+  const recheck = (pane) => {
+    if (!recheckNext) {
+      const next = { panes: new Set() };
+      next.done = recheckTail.then(async () => {
+        if (recheckNext === next) recheckNext = null;
+        const tagged = next.panes.size ? await Promise.resolve().then(() => processes.tagged([...next.panes])).catch(() => []) : [];
+        return { tagged, table: await processes.list() };
+      });
+      recheckTail = next.done.catch(() => {});
+      recheckNext = next;
+    }
+    if (pane) recheckNext.panes.add(pane);
+    return recheckNext.done;
+  };
   // The list comes before the kill: a process is traced to the pane only through parents still in the table, and the kill takes the CLI.
-  // An orphan whose parent already exited is in no trace; the pane's env tag finds it.
+  // An orphan whose parent already exited is in no trace; on close the pane's env tag finds it, so a process meant to outlive its pane drops ORBIT_PANE.
   const stopLeftovers = (session) => {
     const root = session.pty.pid;
-    if (!processes || !session.botPane || !Number.isInteger(root)) return null;
+    if (!processes || !session.botPane || !Number.isInteger(root) || session.pty.released?.()) return null;
     if (session.leftovers) return session.leftovers;
     const slack = platform === "win32" ? 0 : 999;
     const until = session.exitedAt ?? now();
-    const snapshot = Promise.resolve().then(() => processes.list()).then((table) => paneDescendants(table, root, session.startedAt, until, slack));
-    void snapshot.then(async (before) => {
-      if (!before.size && !processes.tagged) return;
+    const tag = session.closing && session.typed && processes.tagged ? session.id : null;
+    const snapshot = Promise.resolve().then(() => processes.list());
+    void snapshot.then(async (first) => {
+      const before = paneDescendants(first, root, session.startedAt, until, slack);
+      if (!before.size && !tag) return;
       await new Promise((resolve) => setTimeout(resolve, LEFTOVER_MS));
-      const [table, tagged] = await Promise.all([before.size ? processes.list() : [], Promise.resolve(processes.tagged?.(session.id) ?? []).catch(() => [])]);
-      const stale = new Set([...table.filter((row) => before.get(row.pid) === row.created).map((row) => row.pid), ...tagged]);
-      for (const pid of stale) {
-        try { processes.stop(pid); } catch {}
+      const { tagged, table } = await recheck(tag);
+      // A Wink that lost the worker host no longer owns the pane; only the one that took it over may end what it left.
+      if (session.pty.released?.()) return;
+      // A tagged pid stands for the process that held it at close, so a pid reused since is never stopped.
+      const born = new Map(first.map((row) => [row.pid, row.created]));
+      for (const { pane, pid } of tagged) if (pane === session.id && pid !== root && born.has(pid)) before.set(pid, born.get(pid));
+      for (const row of table) {
+        if (before.get(row.pid) !== row.created) continue;
+        try { processes.stop(row.pid); } catch {}
       }
     }).catch(() => {});
     session.leftovers = snapshot;
     return snapshot;
+  };
+  const closePane = (session) => {
+    session.closing = true;
+    return retire(session, true);
   };
   // A job the shell left running outlives the prompt that showed it idle; read only when an account action asks.
   const shellsWithChildren = async (shells) => {
@@ -1117,7 +1145,6 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       session.exitCode = exitCode;
       session.exitedAt = now();
       paneCleanup?.exited?.(session);
-      void stopLeftovers(session)?.catch(() => {});
       if (session.botPane && session.mail && exitCode !== 0 && !(session.reportAt && session.reportAt >= session.stallArmedAt)) session.exitNote = { text: exitNoteText(session.screen.text(), exitCode), tries: 0, retryAt: 0 };
     }
     if (session.autoNote || session.finished.length || session.exitNote) exitNotes.add(session);
@@ -1380,7 +1407,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       outputParser: createTerminalOutputParser(), screen: createTerminalScreen({ cols: input.cols, rows: input.rows }), cols: input.cols ?? 80, rows: input.rows ?? 24, desktopSize: null, pendingInputEcho: "", truncated: false,
       workerReady: false, mail, compactSignal: paneEnv.ORBIT_COMPACT_SIGNAL ?? null, reportSignal: paneEnv.ORBIT_REPORT_SIGNAL ?? null, reportLost: null, teacher: folder.teacher ?? input.botId, worker: false, engine: null, stallArmedAt: 0, stallChangedAt: 0, stallScreenAt: 0, stallText: null,
       stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, noteAt: 0, prestartedAt: null, prestartTimer: null,
-      commandInputs: [], commandInput: "", commandUserInput: false, runningCommand: null, shellExecuting: false, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
+      commandInputs: [], commandInput: "", commandUserInput: false, typed: false, closing: false, runningCommand: null, shellExecuting: false, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
       claudeTrust: false, claudeTrustMoved: false, claudeTrustAnswered: false, claudeTrustTimer: null,
     };
     session.outputParser = createTerminalOutputParser((osc) => {
@@ -1470,6 +1497,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     }
     // only a command the user typed arms their alert
     if (submit) {
+      session.typed = true;
       session.autoNote = null;
       session.autoDelivered = false;
       session.autoReported = false;
@@ -1632,6 +1660,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (echo) session.pendingInputEcho = `${session.pendingInputEcho}${echo}`.slice(-INPUT_ECHO_LIMIT);
     // A shell can emit a bell more than once; arm the next command after Enter.
     if (submit) {
+      session.typed = true;
       session.autoNote = null;
       session.autoDelivered = false;
       session.autoReported = false;
@@ -1940,7 +1969,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
       deletedBots.add(botId);
       for (const session of botSessions(botId)) if (session.botPane) paneRuns?.closed(session.id);
-      return Promise.all(botSessions(botId).filter((session) => session.botPane).map((session) => retire(session, true).then(() => { void paneCleanup?.closed(session); })));
+      return Promise.all(botSessions(botId).filter((session) => session.botPane).map((session) => closePane(session).then(() => { void paneCleanup?.closed(session); })));
     },
     closeForBot(botId, sessionId, keep = false) {
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
@@ -1950,7 +1979,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         if (!match.session.botPane) throw new Error("Only bot terminals can be closed");
         rememberClosedPane(botId, match.session.id);
         paneRuns?.closed(match.session.id);
-        return retire(match.session, true).then(() => {
+        return closePane(match.session).then(() => {
           void paneCleanup?.closed(match.session, keep);
           return { alreadyClosed: false };
         });
@@ -2076,7 +2105,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const session = owned(event, id);
       if (!session.botPane) throw new Error("Only bot terminals can be closed");
       paneRuns?.closed(session.id);
-      return retire(session, true).then(() => { void paneCleanup?.closed(session, keep); });
+      return closePane(session).then(() => { void paneCleanup?.closed(session, keep); });
     },
     /** Takes back a pane the worker host kept through a quit, under its old id. `pty` must not have handed on any output yet. */
     adoptPane(run, pane, { pty, replayed }, mail = null) {
@@ -2097,7 +2126,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         // The listed mark is older than the replay, so it only stands in when the replay had none.
         const running = session.exitCode === null && (!session.marked && pane.mark?.value.startsWith(`${run.id};`) ? pane.mark.kind === "C" : session.shellExecuting);
         const reported = run.state === "reported";
-        Object.assign(session, { adopting: false, workerReady: true, exitReported: session.exitCode !== null, resizedAt: -Infinity, reportAt: reported ? at : 0, stallArmedAt: at, stallChangedAt: at, engine: run.engine ?? null, agentSeen: true, claudeTrustAnswered: true, shellExecuting: running, workerFinished: !running });
+        Object.assign(session, { adopting: false, workerReady: true, exitReported: session.exitCode !== null, resizedAt: -Infinity, reportAt: reported ? at : 0, stallArmedAt: at, stallChangedAt: at, engine: run.engine ?? null, agentSeen: true, claudeTrustAnswered: true, shellExecuting: running, workerFinished: !running, typed: true });
         // The prompt before a kept command may be past the ring, so its end counts whatever history id it shows.
         if (running) Object.assign(session, { runningCommand: { hash: null, reported }, historyId: session.historyId ?? "" });
         if (running && run.engine) watchStalls(session);
