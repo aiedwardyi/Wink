@@ -7,6 +7,7 @@ import test, { describe } from "node:test";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
+import net from "node:net";
 import { createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
@@ -1362,11 +1363,13 @@ test("closing many bot panes scans for tags one at a time, only for panes that r
   assert.deepEqual(scans.flat().sort(), used.sort());
 });
 
-test("on macOS a pane's tag counts only in the environment ps -E prints after the arguments", async () => {
-  const plain = ["  301 /bin/zsh -l", "  302 node server.js --env ORBIT_PANE=p-1", "  303 node idle.js", "  304 /usr/bin/foo"].join("\n");
-  const full = ["  301 /bin/zsh -l HOME=/u ORBIT_PANE=p-1 PATH=/bin", "  302 node server.js --env ORBIT_PANE=p-1 HOME=/u", "  303 node idle.js HOME=/u", "  304 /usr/bin/foo ORBIT_PANE=p-10 X=1"].join("\n");
-  const run = async (file, args) => args.includes("-E") ? full : plain;
-  assert.deepEqual(await paneTagged(["p-1"], "darwin", {}, run), [{ pane: "p-1", pid: 301 }]);
+test("on macOS no process counts as tagged, since ps -E cannot tell a whole ORBIT_PANE entry from text inside another", async () => {
+  const runs = [];
+  // 700002 has the tag only inside another value; 811111 appended an argument between the two reads.
+  const plain = ["  700002 node idle.js", "  700003 node server.js", "  811111 node watch.js"].join("\n");
+  const full = ["  700002 node idle.js NOTE= ORBIT_PANE=p-1 HOME=/u", "  700003 node server.js ORBIT_PANE=p-1 HOME=/u", "  811111 node watch.js ORBIT_PANE=p-1 HOME=/u"].join("\n");
+  const run = async (file, args) => { runs.push(args); return args.includes("-E") ? full : plain; };
+  assert.deepEqual({ found: await paneTagged(["p-1"], "darwin", {}, run), runs }, { found: [], runs: [] });
 });
 
 test("closeForBot on an already-closed pane succeeds instead of erroring", async () => {
@@ -5603,7 +5606,7 @@ const realPanes = (t) => {
 };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-test("closing a bot pane stops a detached grandchild whose parent already exited, leaves a sibling pane's, and a shell that exits by itself stops nothing", { timeout: 120_000 }, async (t) => {
+test("closing a bot pane stops a detached grandchild whose parent already exited, leaves a sibling pane's, and a shell that exits by itself stops nothing", { skip: process.platform === "darwin", timeout: 120_000 }, async (t) => {
   const { f, dir, prompts, launched } = realPanes(t);
   const starter = path.join(dir, "orphan.cjs");
   fs.writeFileSync(starter, 'const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nchild.unref();\nrequire("node:fs").writeFileSync(process.argv[2], String(child.pid));\n');
@@ -5662,4 +5665,87 @@ test("a process that drops ORBIT_PANE after it starts, as Wink does, is not foun
   const found = (await paneTagged([pane])).map(({ pid }) => pid);
   assert.equal(found.includes(kept.pid), true);
   assert.equal(found.includes(dropped.pid), false);
+});
+
+// The real close path over this machine's processes; stops are only recorded, and every process a test starts is stopped after it.
+const handoffPane = async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wink-handoff-"));
+  const started = [];
+  t.after(async () => {
+    for (const pid of started) { try { process.kill(pid); } catch {} }
+    await until(() => !started.some(alive));
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  const stopped = [];
+  let owner;
+  const f = fixture({ platform: process.platform, env: { ...process.env }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { ...paneProcesses, stop: (pid) => stopped.push(pid) } });
+  owner = f.owner;
+  t.after(() => f.host.dispose());
+  const { sessionId } = await f.host.openForBot("bot-1", { label: "HANDOFF" });
+  await f.host.write(f.event, sessionId, "pnpm dev:desktop\r");
+  const start = (args, env = {}) => {
+    const child = spawn(process.execPath, args, { cwd: dir, env: { ...process.env, ...env, ORBIT_PANE: sessionId }, detached: true, stdio: "ignore", windowsHide: true });
+    started.push(child.pid);
+    child.unref();
+    return child.pid;
+  };
+  const pids = async (name) => {
+    const file = path.join(dir, name);
+    await until(() => fs.existsSync(file) && fs.readFileSync(file, "utf8").endsWith("\n"));
+    const pid = Number(fs.readFileSync(file, "utf8"));
+    started.push(pid);
+    return pid;
+  };
+  // A bare tagged orphan is the pane's own work, so the sweep that skips the handoff still stops it.
+  const close = async () => {
+    const work = start(["-e", "setInterval(() => {}, 1000)"]);
+    await f.host.closeForBot("bot-1", sessionId);
+    await until(() => stopped.includes(work));
+    return stopped;
+  };
+  return { dir, start, pids, close };
+};
+const copyInto = (dir, ...files) => {
+  for (const name of files) {
+    fs.mkdirSync(path.join(dir, path.dirname(name)), { recursive: true });
+    fs.copyFileSync(new URL(`../${name}`, import.meta.url), path.join(dir, name));
+  }
+};
+const writeInto = (dir, files) => {
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.join(dir, path.dirname(name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text);
+  }
+};
+const freePort = () => new Promise((resolve) => {
+  const server = net.createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); });
+});
+
+test("closing a pane keeps a Wink started from it, the process that left the pane and what it starts", { skip: process.platform === "darwin", timeout: 60_000 }, async (t) => {
+  const { dir, start, pids, close } = await handoffPane(t);
+  copyInto(dir, "electron/entry.mjs", "electron/pane-reap.mjs");
+  writeInto(dir, { "package.json": '{ "type": "module" }\n', "electron/main.mjs": 'import { spawn } from "node:child_process";\nimport fs from "node:fs";\nconst child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nfs.writeFileSync("child.pid", `${child.pid}\\n`);\nfs.writeFileSync("main.pid", `${process.pid}\\n`);\nsetInterval(() => {}, 1000);\n' });
+  const wink = start(["electron/entry.mjs"]);
+  const [main, child] = [await pids("main.pid"), await pids("child.pid")];
+  assert.equal(main, wink);
+  const stopped = await close();
+  assert.deepEqual([main, child].filter((pid) => stopped.includes(pid)), []);
+});
+
+test("closing a pane keeps a development desktop started from it, with its launcher, server and Vite", { skip: process.platform === "darwin", timeout: 90_000 }, async (t) => {
+  const { dir, start, pids, close } = await handoffPane(t);
+  copyInto(dir, "scripts/dev.mjs", "electron/local-api-auth.mjs", "electron/pane-reap.mjs");
+  const stand = (name, listen) => `import fs from "node:fs";\nimport http from "node:http";\nhttp.createServer((request, response) => response.end(JSON.stringify({ pid: process.pid }))).listen(${listen}, "127.0.0.1", () => {\n  fs.writeFileSync("${name}.pid", \`\${process.pid}\\n\`);\n  process.send?.({ type: "orbit:api-token", token: "a".repeat(48) });\n});\n`;
+  writeInto(dir, {
+    "package.json": '{ "type": "module", "main": "desktop.mjs" }\n',
+    "server/index.ts": stand("server", "Number(process.env.OMB_PORT)"),
+    "node_modules/vite/bin/vite.js": stand("vite", "Number(process.env.OMB_UI_PORT)"),
+    "node_modules/electron/package.json": '{ "main": "index.js" }\n',
+    "node_modules/electron/index.js": "module.exports = process.execPath;\n",
+    "desktop.mjs": 'import fs from "node:fs";\nfs.writeFileSync("desktop.pid", `${process.pid}\\n`);\nsetInterval(() => {}, 1000);\n',
+  });
+  const launcher = start(["scripts/dev.mjs", "--desktop"], { OMB_PORT: String(await freePort()), OMB_UI_PORT: String(await freePort()), OMB_USER_DATA: dir, ELECTRON_START_URL: "" });
+  const desktop = [launcher, await pids("server.pid"), await pids("vite.pid"), await pids("desktop.pid")];
+  const stopped = await close();
+  assert.deepEqual(desktop.filter((pid) => stopped.includes(pid)), []);
 });

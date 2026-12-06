@@ -1036,7 +1036,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     return recheckNext.done;
   };
   // The list comes before the kill: a process is traced to the pane only through parents still in the table, and the kill takes the CLI.
-  // An orphan whose parent already exited is in no trace; on close the pane's env tag finds it, so a process meant to outlive its pane drops ORBIT_PANE.
+  // An orphan whose parent already exited is in no trace; on close the pane's env tag finds it, so a process meant to outlive its pane calls leavePane.
   const stopLeftovers = (session) => {
     const root = session.pty.pid;
     if (!processes || !session.botPane || !Number.isInteger(root) || session.pty.released?.()) return null;

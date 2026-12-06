@@ -54,7 +54,6 @@ public static class WinkPaneScan {
 const run = (file, args, options) => new Promise((resolve, reject) => {
   execFile(file, args, { windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024, ...options }, (error, stdout) => error ? reject(error) : resolve(stdout));
 });
-const commands = (text) => new Map(text.split("\n").map((line) => line.match(/^\s*(\d+) (.*)$/)).filter(Boolean).map((match) => [Number(match[1]), match[2]]));
 
 /** Every live process whose environment holds one of these panes' ORBIT_PANE, wherever its parents went, as { pane, pid }; one pass over the machine for all of them. */
 export async function paneTagged(panes, platform = process.platform, env = process.env, runFile = run) {
@@ -76,17 +75,14 @@ export async function paneTagged(panes, platform = process.platform, env = proce
       try { environ = `\0${await fsp.readFile(`/proc/${name}/environ`, "latin1")}`; } catch { continue; }
       for (const pane of panes) if (environ.includes(`\0ORBIT_PANE=${pane}\0`)) found.push({ pane, pid: Number(name) });
     }
-  } else {
-    const options = { env: { ...env, LC_ALL: "C" } };
-    const [plain, full] = await Promise.all([runFile("ps", ["-A", "-ww", "-o", "pid=,command="], options), runFile("ps", ["-E", "-A", "-ww", "-o", "pid=,command="], options)]);
-    const args = commands(plain);
-    for (const [pid, line] of commands(full)) {
-      // ps -E prints the environment after the arguments in one column, so only what follows the plain arguments is environment.
-      const command = args.get(pid);
-      if (command === undefined || !line.startsWith(command)) continue;
-      const entries = line.slice(command.length).split(" ");
-      for (const pane of panes) if (entries.includes(`ORBIT_PANE=${pane}`)) found.push({ pane, pid });
-    }
   }
+  // macOS ps -E joins arguments and environment with spaces, so no whole ORBIT_PANE entry can be told apart; there only the lifetime trace stops leftovers.
   return found.filter(({ pid }) => !own.has(pid));
+}
+
+/** For a process meant to outlive the pane that started it. Linux shows others the environment a process was started with, so there it starts over without the tag, as the same pid. */
+export function leavePane() {
+  if (process.env.ORBIT_PANE === undefined) return;
+  delete process.env.ORBIT_PANE;
+  if (process.platform === "linux") process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
 }
