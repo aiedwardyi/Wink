@@ -9569,7 +9569,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         store,
         rooms: notesHomeRooms,
         owner: () => cfg.profile?.name?.trim() || "User",
-        working: (bot) => workingThreadId({ busy: Boolean(bot.busy), viewedThreadId: bot.threadId, liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}) }),
+        working: (bot) => workingThreadId({ busy: Boolean(bot.busy), viewedThreadId: bot.threadId, liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}) })
+          ?? store.groups.find((group) => group.busyBotId === bot.id)?.threadId ?? null,
       });
     }
     if (method === "POST" && path === "/api/bots") {

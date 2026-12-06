@@ -141,12 +141,16 @@ describe("room lane", () => {
     expect(busy.activity).toBe("working");
     expect((await groupOf(room.id)).busyBotId).toBe(bot.id);
 
+    const line = (await groupOf(room.id)).messages.find((row: any) => row.role === "user" && row.kind === "text");
+    const takeHome = async () => (await api("POST", "/api/notes-home", { groupId: room.id, messageId: line.id })).body.open;
+
     open("room1");
     await poll(async () => replies((await groupOf(room.id)).messages)).toBe(1);
     await poll(async () => (await groupOf(room.id)).working).toBe(false);
     const after = await botOf(bot.id);
     expect(after.busy).toBe(true);
     expect(after.activity).toBe("working");
+    expect(await takeHome()).toBe(false);
     open("one1");
     await poll(async () => replies((await botOf(bot.id)).messages)).toBe(1);
     await settled(bot.id);
@@ -158,9 +162,11 @@ describe("room lane", () => {
     await poll(async () => replies((await botOf(bot.id)).messages)).toBe(2);
     await settled(bot.id);
     expect((await groupOf(room.id)).busyBotId).toBe(bot.id);
+    expect(await takeHome()).toBe(false);
     open("room2");
     await poll(async () => replies((await groupOf(room.id)).messages)).toBe(2);
     await settled(bot.id, room.id);
+    expect(await takeHome()).toBe(true);
   }, 90_000);
 
   it("stops the lane and the 1:1 apart", async () => {

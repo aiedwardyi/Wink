@@ -131,7 +131,7 @@ describe("take notes home", () => {
       ["e1", { author: { kind: "person", id: "p3", name: "Joon" }, text: "iOS build next week" }],
       ["e2", { author: { kind: "bot", id: "b9", name: "Pete-Coder", owner: "p2" }, text: "on it", replyToId: "e1" }],
     ]);
-    const rooms: RoomReads = { people: () => [], joined: (id) => (id === "room-j" ? { name: "Launch", people: [{ id: "p2", name: "Peter" }], line: (entry) => lines.get(entry) } : null) };
+    const rooms: RoomReads = { ...noRooms, joined: (id) => (id === "room-j" ? { name: "Launch", people: [{ id: "p2", name: "Peter" }], line: (entry) => lines.get(entry) } : null) };
     const { body } = await post(store, { groupId: "room-j", messageId: "e2" }, rooms);
     expect(store.taskByThread(body.botId, body.threadId)?.notesFrom).toEqual({ id: "room-j", name: "Launch" });
     expect(store.messagesFor(body.threadId).map((row) => row.text)).toEqual(["Pete-Coder (Peter's bot) replied to Joon in Launch: on it"]);
