@@ -50,6 +50,7 @@ import { Fold } from "./Fold";
 import { ActivityCard } from "./ActivityCard";
 import { AboutYouCard } from "./AboutYouCard";
 import { RoomFilesFolderRow } from "./RoomFilesFolderRow";
+import { StorageRow } from "./StorageRow";
 import { trackScreen, trackSetting } from "@/lib/usage-stats";
 import { SHORTCUTS, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
 
@@ -678,6 +679,7 @@ export function SettingsModal({
                 <VibrationRow />
                 <UpdatesRow />
                 <RoomFilesFolderRow />
+                <StorageRow />
                 <ErrorReportsRow />
                 {!window.ogb && <AnalyticsRow />}
                 <button

@@ -324,6 +324,7 @@ import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./tur
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { updateBridgeResponse, updateStateFromMessage } from "./update-proxy.ts";
 import { botClosedPanes, paneLabel, paneOpen, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
+import { storageResponse } from "./storage.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
@@ -9268,6 +9269,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }));
     }
 
+    if ((method === "GET" && path === "/api/storage") || (method === "POST" && path === "/api/storage/clean")) {
+      const result = await storageResponse(terminalBridgeAccess, method === "POST");
+      return json(res, result.status, result.body);
+    }
     if (method === "GET" && path === "/api/analytics") {
       const { enabled } = loadAnalyticsChoice(DATA_DIR);
       // chosen: an answer is saved, so setup run again keeps it.
