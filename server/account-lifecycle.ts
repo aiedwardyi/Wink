@@ -77,7 +77,11 @@ export class AccountLifecycle {
     const accounts = this.accounts.snapshot.filter((account) => !this.accounts.drains[account.id]);
     // A slot no sign-in ever finished in has no account behind it, so it goes like a pending one; so does a second slot of one login.
     const copies = this.copies();
-    for (const account of accounts) if (account.state === "pending" || !account.identity || copies.includes(account.id)) await this.discard(account.id);
+    for (const account of accounts) {
+      const copy = copies.find((row) => row.id === account.id);
+      if (copy) await this.dropCopy(copy);
+      else if (account.state === "pending" || !account.identity) await this.discard(account.id);
+    }
     const ready = new Map(accounts.filter((account) => account.state === "ready" && this.accounts.get(account.id)).map((account) => [account.id, this.restoreAccount(account)]));
     if (!Object.values(this.accounts.drains).some((drain) => drain.phase !== "failed")) this.restoring = ready;
     await Promise.all(ready.values());
@@ -424,7 +428,7 @@ export class AccountLifecycle {
     const finished = this.registry.logins.wait(account.id).then(async () => {
       const queued = this.queue;
       await queued;
-      const probes = account.state === "pending" && this.registry.logins.state(account.id) === "complete"
+      const probes = this.registry.logins.state(account.id) === "complete"
         ? await this.duplicateProbes(account) : undefined;
       const snapshots = this.queue === queued ? probes : undefined;
       return this.exclusive(async () => {
@@ -439,11 +443,16 @@ export class AccountLifecycle {
           return;
         }
         if (state === "complete" && snapshot?.authenticated === true && snapshot.accountIdentity) {
-          const existingId = account.state === "pending" && await this.duplicate(account, snapshot, snapshots);
+          // A login another slot holds stays there: this sign-in is dropped, and a slot that had an account goes back to signed out.
+          const existingId = await this.duplicate(account, snapshot, snapshots);
           if (existingId) {
             this.results.set(account.id, { state: "duplicate", existingId });
             if (this.results.size > 50) this.results.delete(this.results.keys().next().value!);
-            await this.discard(account.id);
+            if (account.state === "pending") await this.discard(account.id);
+            else {
+              if (this.accounts.get(account.id)?.state === "ready") await this.accounts.stop(account.id);
+              this.registry.blockAccount(account.id, true);
+            }
             return;
           }
           await this.accept(this.accounts.get(account.id)!, snapshot, true);
@@ -513,17 +522,28 @@ export class AccountLifecycle {
     if (next.generation !== account.generation) await this.hooks.reload();
     // After a sign-in, a copy still in use stays until the next start.
     if (force || next.identity !== account.identity) {
-      for (const id of this.copies(account.of)) if (!(await this.hooks.referenced(id, true) || await this.hooks.panesBusy?.(id, true).catch(() => true))) await this.discard(id);
+      for (const copy of this.copies(account.of)) if (!(await this.hooks.referenced(copy.id, true) || await this.hooks.panesBusy?.(copy.id, true).catch(() => true))) await this.dropCopy(copy);
     }
     this.registry.blockAccount(account.id, false);
     this.hooks.changed?.(account.id);
   }
 
-  // One login lives in one slot of an engine: Main, else the lowest number, keeps it with its name and usage; these are the others.
+  // One login lives in one slot of an engine: a signed-in slot over a signed-out one, then Main, then the lowest number, keeps it with its name and usage; these are the others.
   private copies(of?: string) {
     const rows = this.accounts.snapshot.filter((row) => (of === undefined || row.of === of) && row.identity && !this.accounts.drains[row.id]);
     const rank = (row: AccountRecord) => this.accounts.defaultFor(row.of) === row.id ? 0 : this.hooks.number?.(row.id) ?? Number.MAX_SAFE_INTEGER;
-    return rows.filter((row) => rows.filter((other) => other.of === row.of && other.identity === row.identity).sort((a, b) => rank(a) - rank(b))[0] !== row).map((row) => row.id);
+    const order = (a: AccountRecord, b: AccountRecord) => Number(a.state !== "ready") - Number(b.state !== "ready") || rank(a) - rank(b);
+    return rows.flatMap((row) => {
+      const keep = rows.filter((other) => other.of === row.of && other.identity === row.identity).sort(order)[0];
+      return keep === row ? [] : [{ id: row.id, keep: keep.id }];
+    });
+  }
+
+  // Main on a dropped copy moves to the slot that keeps the login, and bots on Main go with it.
+  private async dropCopy(copy: { id: string; keep: string }) {
+    const of = this.accounts.get(copy.id)?.of;
+    if (of && this.accounts.defaultFor(of) === copy.id && this.accounts.get(copy.keep)?.state === "ready") await this.accounts.setDefault(of, copy.keep);
+    await this.discard(copy.id);
   }
 
   private promoHome(id: string) {

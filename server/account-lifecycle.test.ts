@@ -21,6 +21,7 @@ import { shareUserSetup } from "./account-shared-setup.ts";
 import { markCodexPromo } from "../electron/codex-promo.mjs";
 import { createUsageBoard } from "./usage-board.ts";
 import { createUsageHistory } from "./usage-history.ts";
+import { BotAccounts } from "./bot-accounts.ts";
 
 const core = await import("./accounts.ts").catch(() => null);
 const lifecycle = await import("./account-lifecycle.ts").catch(() => null);
@@ -296,7 +297,7 @@ describe("account lifecycle", () => {
     expect(f.accounts.snapshot.map((row) => row.id)).toEqual([existing.id]);
   });
 
-  it.each(["claude", "codex", "grok"])("a %s Sign In that lands on another slot's login leaves one slot, the first", async (of) => {
+  it.each(["claude", "codex", "grok"])("a %s Sign In that lands on another slot's login is dropped and that slot is left as it was", async (of) => {
     const f = await fixture(undefined, true);
     const first = await f.add(of);
     const second = await f.add(of);
@@ -305,9 +306,11 @@ describe("account lifecycle", () => {
     f.statuses.set(second.id, snapshot);
     await f.controller.signIn(second.id, false, "pc:");
     await f.controller.settled(second.id);
-    expect(f.accounts.snapshot.map((row) => row.id)).toEqual([first.id]);
+    expect(f.accounts.snapshot.map((row) => row.id)).toEqual([first.id, second.id]);
     expect(f.accounts.get(first.id)).toEqual(first);
-    expect((await request(f, "GET", "/api/accounts")).body.accounts.filter((row: { of: string }) => row.of === of).map((row: { id: string }) => row.id)).toEqual([of, first.id]);
+    expect(f.accounts.get(second.id)).toMatchObject({ state: "stopped", identity: second.identity, generation: second.generation });
+    expect(f.registry.accountBlocked(second.id)).toBe(true);
+    expect(f.controller.signInResult(second.id, "pc:")).toEqual({ state: "duplicate", existingId: first.id });
   });
 
   it("keeps Main when another slot signs in to Main's login", async () => {
@@ -315,10 +318,13 @@ describe("account lifecycle", () => {
     const first = await f.add();
     const main = await f.add();
     await f.accounts.setDefault("claude", main.id);
+    await f.accounts.stop(first.id);
     f.statuses.set(first.id, { state: "available", authenticated: true, accountIdentity: main.identity, account: "user@example.com" });
     await f.controller.signIn(first.id, false, "pc:");
     await f.controller.settled(first.id);
-    expect(f.accounts.snapshot.map((row) => row.id)).toEqual([main.id]);
+    expect(f.accounts.snapshot.map((row) => row.id)).toEqual([first.id, main.id]);
+    expect(f.accounts.get(main.id)).toEqual(main);
+    expect(f.accounts.get(first.id)).toMatchObject({ state: "stopped", identity: first.identity });
     expect(f.accounts.isDefault(main.id)).toBe(true);
   });
 
@@ -340,8 +346,7 @@ describe("account lifecycle", () => {
     await f.accounts.setDefault("claude", first.id);
     f.references.add(second.id);
     f.statuses.set(first.id, snapshot);
-    await f.controller.signIn(first.id, false, "pc:");
-    await f.controller.settled(first.id);
+    await f.controller.observe(first.id, snapshot);
     expect(f.accounts.snapshot.map((row) => row.id)).toEqual([first.id, second.id]);
     f.references.delete(second.id);
     await f.controller.restore();
@@ -399,6 +404,106 @@ describe("account lifecycle", () => {
     controllers.push(controller);
     await controller.restore();
     expect(accounts.snapshot.map((row) => row.id)).toEqual([newer.id]);
+  });
+
+  it.each(["claude", "codex", "grok"])("a %s Sign In on a signed-out slot that lands on another slot's login leaves that slot, its home and login files alone", async (of) => {
+    const f = await fixture(undefined, true);
+    const slotB = await f.add(of);
+    const slotA = await f.add(of);
+    writeFileSync(join(slotA.home, "login.json"), "a");
+    f.statuses.set(slotB.id, { state: "available", authenticated: false });
+    await f.controller.observe(slotB.id, f.statuses.get(slotB.id)!);
+    const before = f.accounts.get(slotA.id);
+    f.invalidate.mockClear();
+    f.statuses.set(slotB.id, { state: "available", authenticated: true, accountIdentity: slotA.identity, account: "user@example.com" });
+    await f.controller.signIn(slotB.id, false, "pc:");
+    await f.controller.settled(slotB.id);
+    expect(f.accounts.snapshot.map((row) => row.id)).toEqual([slotB.id, slotA.id]);
+    expect(f.accounts.get(slotA.id)).toEqual(before);
+    expect(readFileSync(join(slotA.home, "login.json"), "utf8")).toBe("a");
+    expect(f.invalidate).not.toHaveBeenCalledWith(slotA.id);
+    expect(f.accounts.get(slotB.id)).toMatchObject({ state: "stopped", identity: slotB.identity, generation: slotB.generation });
+    expect(f.registry.accountBlocked(slotB.id)).toBe(true);
+    expect(f.controller.signInResult(slotB.id, "pc:")).toEqual({ state: "duplicate", existingId: slotA.id });
+  });
+
+  it.each(["claude", "codex", "grok"])("a %s Sign In on a signed-out slot that lands on the engine's own account is dropped", async (of) => {
+    const f = await fixture(undefined, true);
+    f.statuses.set(of, { state: "available", authenticated: true, accountIdentity: "identity-base", account: "user@example.com" });
+    const slot = await f.add(of);
+    f.statuses.set(slot.id, { state: "available", authenticated: false });
+    await f.controller.observe(slot.id, f.statuses.get(slot.id)!);
+    f.statuses.set(slot.id, { state: "available", authenticated: true, accountIdentity: "identity-base", account: "User@example.com" });
+    await f.controller.signIn(slot.id, false, "pc:");
+    await f.controller.settled(slot.id);
+    expect(f.accounts.get(slot.id)).toMatchObject({ state: "stopped", identity: slot.identity });
+    expect(f.registry.accountBlocked(slot.id)).toBe(true);
+    expect(f.controller.signInResult(slot.id, "pc:")).toEqual({ state: "duplicate", existingId: of });
+  });
+
+  it.each(["claude", "codex", "grok"])("re-signing a signed-out %s slot into its own login keeps it in that slot", async (of) => {
+    const f = await fixture(undefined, true);
+    const other = await f.add(of);
+    const slot = await f.add(of);
+    f.statuses.set(slot.id, { state: "available", authenticated: false });
+    await f.controller.observe(slot.id, f.statuses.get(slot.id)!);
+    f.statuses.set(slot.id, { state: "available", authenticated: true, accountIdentity: slot.identity, account: "user@example.com" });
+    await f.controller.signIn(slot.id, false, "pc:");
+    await f.controller.settled(slot.id);
+    expect(f.accounts.snapshot.map((row) => row.id)).toEqual([other.id, slot.id]);
+    expect(f.accounts.get(slot.id)).toMatchObject({ state: "ready", identity: slot.identity });
+    expect(f.accounts.get(other.id)).toEqual(other);
+  });
+
+  it("on start keeps the signed-in copy of a login over a lower-numbered signed-out one", async () => {
+    const f = await fixture();
+    const expired = await f.add();
+    const working = await f.add();
+    await f.accounts.identify(expired.id, working.identity);
+    await f.accounts.stop(expired.id);
+    const bases = { claude: { driver: "claudeAgent" }, codex: { driver: "codex" } };
+    const accounts = new core!.AccountService(f.dir, () => bases);
+    const registry = new ProviderRegistry(f.drivers);
+    registries.push(registry);
+    await registry.load(instanceConfigs({ instances: bases }, accounts.snapshot));
+    const controller = new lifecycle!.AccountLifecycle(accounts, registry, {
+      reload: async () => {}, referenced: async () => false, invalidate: vi.fn(), changed: vi.fn(), configBusy: () => false,
+      number: (id) => id === expired.id ? 2 : 3,
+    });
+    controllers.push(controller);
+    await controller.restore();
+    expect(accounts.snapshot.map((row) => row.id)).toEqual([working.id]);
+    expect(accounts.get(working.id)?.state).toBe("ready");
+  });
+
+  it("on start a signed-out Main copy hands Main and its bots to the signed-in copy", async () => {
+    const f = await fixture();
+    const main = await f.add();
+    const working = await f.add();
+    await f.accounts.setDefault("claude", main.id);
+    await f.accounts.identify(main.id, working.identity);
+    await f.accounts.stop(main.id);
+    await f.controller.restore();
+    expect(f.accounts.snapshot.map((row) => row.id)).toEqual([working.id]);
+    expect(f.accounts.isDefault(working.id)).toBe(true);
+    const bots = new BotAccounts(f.accounts, f.registry, new Store(() => ({ instanceId: "claude", model: "claudeAgent-1" })), { captured: () => null });
+    expect(bots.routedAccount("claude")).toBe(working.id);
+  });
+
+  it("a slot that signs in to a signed-out Main's login outside Wink keeps it and takes Main", async () => {
+    const f = await fixture();
+    const main = await f.add();
+    const working = await f.add();
+    await f.accounts.setDefault("claude", main.id);
+    f.statuses.set(main.id, { state: "available", authenticated: false });
+    await f.controller.observe(main.id, f.statuses.get(main.id)!);
+    expect(f.accounts.get(main.id)?.state).toBe("stopped");
+    const snapshot: ProviderSnapshot = { state: "available", authenticated: true, accountIdentity: main.identity, account: "user@example.com" };
+    f.statuses.set(working.id, snapshot);
+    await f.controller.observe(working.id, snapshot);
+    expect(f.accounts.snapshot.map((row) => row.id)).toEqual([working.id]);
+    expect(f.accounts.get(working.id)).toMatchObject({ state: "ready", identity: main.identity });
+    expect(f.accounts.defaultFor("claude")).toBe(working.id);
   });
 
   it("allows the same email on different engines and waits for the add decision", async () => {
