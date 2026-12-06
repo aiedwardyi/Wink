@@ -69,11 +69,11 @@ function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   );
 }
 
-function WorkerStatus({ state, label, tag = false, fit }: { state: WorkerShownState; label?: string; tag?: boolean; fit?: string }) {
+function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; label?: string; tag?: boolean }) {
   const { t } = useI18n();
   const status = WORKER_STATUS[state];
   return (
-    <span data-worker-state={state} data-tag-fit={fit ?? (tag ? Object.values(WORKER_STATUS).map(({ key }) => t(key)).join("\n") : undefined)} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
+    <span data-worker-state={state} data-tag-fit={tag ? Object.values(WORKER_STATUS).map(({ key }) => t(key)).join("\n") : undefined} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
       <WorkerStatusMark state={state} />
       {label ?? t(status.key)}
     </span>
@@ -404,11 +404,6 @@ const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", wait
 /** A group's bot jobs: a tap lands on the ask, or on a finished job's answer. A live row names no ask, so it has no tap. */
 function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: (messageId: string) => void; onClose: () => void }) {
   const { t } = useI18n();
-  // Every label a tag can show, so the boxes share one width; the unreachable label names a PC, so only the ones listed count.
-  const fit = [...new Set([
-    ...(Object.keys(JOB_LABEL) as GroupJobState[]).filter((state) => state !== "unreachable").map((state) => t(JOB_LABEL[state])),
-    ...jobs.filter((job) => job.state === "unreachable").map((job) => t(JOB_LABEL.unreachable, { name: job.pc ?? "" })),
-  ])].join("\n");
   const ticking = jobs.some((job) => job.state === "working");
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -439,7 +434,7 @@ function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: 
               <span className="truncate font-medium text-ink">{job.bot}</span>
               <span data-job-meta className="truncate text-[12.5px] text-ink-secondary">{meta}</span>
             </span>
-            <WorkerStatus state={JOB_MARK[job.state]} label={t(JOB_LABEL[job.state], { name: job.pc ?? "" })} fit={fit} />
+            <WorkerStatus state={JOB_MARK[job.state]} label={t(JOB_LABEL[job.state], { name: job.pc ?? "" })} />
           </>
         );
         return (

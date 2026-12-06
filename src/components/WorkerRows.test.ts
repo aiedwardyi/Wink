@@ -1,4 +1,5 @@
 import "@/components/ProfileFields.test-dom.ts";
+import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -254,8 +255,7 @@ describe("WorkerPage", () => {
     await unmount();
   });
 
-  it.each(["en", "ko"] as const)("fits every group job tag to the same labels in %s, so the tags line up", async (locale) => {
-    applyLocale(locale);
+  it("leaves group job tags as plain labels: no fit copy, and the box rules only reach tags that carry one", async () => {
     const line = (id: string, at: number, author: JobLine["author"], tie?: string): JobLine => ({ id, at, author, tie });
     const input: GroupJobsInput = {
       lines: [line("a1", 1, { kind: "host", id: "", name: "Me" }), line("r1", 2, { kind: "bot", id: "b3", name: "Juno" }, "a1")],
@@ -270,12 +270,11 @@ describe("WorkerPage", () => {
     const root = createRoot(host);
     await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs: [], jobs: { read: () => input, onJump() {} } }, maximized: false, onClose() {} })));
     const tags = [...host.querySelectorAll<HTMLElement>("[data-group-jobs] [data-worker-state]")];
-    const fits = tags.map((tag) => tag.dataset.tagFit?.split("\n"));
     expect(tags).toHaveLength(3);
-    expect(fits[0]).toBeDefined();
-    expect(fits).toEqual(tags.map(() => fits[0]));
-    for (const tag of tags) expect(fits[0]).toContain(tag.textContent);
+    for (const tag of tags) expect(tag.hasAttribute("data-tag-fit")).toBe(false);
     await act(async () => root.unmount());
+    const boxed = readFileSync("src/components/PaneTray.css", "utf8").split("\n").filter((rule) => /^\.show-workers \[data-(worker-state|worker-mark)/.test(rule));
+    expect(boxed).toEqual([]);
   });
 
   it("keeps one short line per worker: a smaller mark, and the name cuts before the model", async () => {

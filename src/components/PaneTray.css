@@ -33,13 +33,13 @@
 .show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
 
-/* The hidden copy of every label keeps all tags as wide as the widest one, in any language. */
-.show-workers [data-worker-state] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 22px; padding: 0 9px; border-radius: 7px; background: color-mix(in oklab, currentColor 13%, light-dark(var(--color-card), transparent)); box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
-.show-workers [data-worker-state]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 18px; overflow: hidden; white-space: pre; visibility: hidden; }
-.show-workers [data-worker-state="ended"] { background: color-mix(in oklab, currentColor 8%, transparent); box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
-.show-workers [data-worker-mark] { grid-column: 2; margin-right: 6px; }
-.show-workers [data-worker-state="working"] > [data-worker-mark] { position: relative; isolation: isolate; }
-.show-workers [data-worker-state="working"] > [data-worker-mark]::before { content: ""; position: absolute; z-index: -1; inset: -1px; border-radius: 50%; background: currentColor; opacity: .24; animation: worker-breathe 2.4s ease-in-out infinite; }
+/* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
+.show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 22px; padding: 0 9px; border-radius: 7px; background: color-mix(in oklab, currentColor 13%, light-dark(var(--color-card), transparent)); box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
+.show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 18px; overflow: hidden; white-space: pre; visibility: hidden; }
+.show-workers [data-tag-fit][data-worker-state="ended"] { background: color-mix(in oklab, currentColor 8%, transparent); box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
+.show-workers [data-tag-fit] > [data-worker-mark] { grid-column: 2; margin-right: 6px; }
+.show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] { position: relative; isolation: isolate; }
+.show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark]::before { content: ""; position: absolute; z-index: -1; inset: -1px; border-radius: 50%; background: currentColor; opacity: .24; animation: worker-breathe 2.4s ease-in-out infinite; }
 @keyframes worker-breathe { 50% { opacity: .09; scale: 1.21; } }
 
 .show-workers-empty { display: grid; gap: 8px; padding: 12px; }
