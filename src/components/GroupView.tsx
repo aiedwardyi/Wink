@@ -82,6 +82,7 @@ import { useTranslationAvailable } from "@/lib/room-translate";
 import { ActivityRun } from "./ActivityRun";
 import { FolderFix } from "./FolderFix";
 import { CHAT_IMAGE } from "@/lib/chat-image";
+import { takeNoteHome } from "@/lib/notes-home";
 import { cn } from "@/lib/cn";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { useFindCurrentId } from "@/lib/chat-find";
@@ -1625,7 +1626,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       </div>
 
       {shownMenu?.kind === "message" ? (
-        <MessageMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} target={shownMenu.target} closing={menuClosing} onReply={selectReply} onPin={togglePin} onReact={(emoji) => dispatch({ type: "toggleReaction", threadId: shownMenu.target.threadId, messageId: shownMenu.target.message.id, emoji, message: shownMenu.target.message })} onClose={() => setMenu(null)} />
+        <MessageMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} target={shownMenu.target} closing={menuClosing} onReply={selectReply} onTakeHome={group.dm ? undefined : (message) => void takeNoteHome(dispatch, group.id, message.id)} onPin={togglePin} onReact={(emoji) => dispatch({ type: "toggleReaction", threadId: shownMenu.target.threadId, messageId: shownMenu.target.message.id, emoji, message: shownMenu.target.message })} onClose={() => setMenu(null)} />
       ) : shownMenu ? (
         <SelectionMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} text={shownMenu.text} closing={menuClosing} onClose={() => setMenu(null)} />
       ) : null}

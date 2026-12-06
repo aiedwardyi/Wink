@@ -5,7 +5,7 @@ const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8").rep
 const between = (from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
 
 it("keeps a joined room's task out of chat sync", () => {
-  expect(between("function threadSyncTarget(", "\n}\n")).toContain("myRoomBotThreads().has(threadId)");
+  expect(between("function threadSyncTarget(", "\n}\n")).toContain("sideThreadIds().has(threadId)");
   expect(between("function sideThreadIds(", "\n}\n")).toContain("...myRoomBotThreads()");
   expect(between("createThreadSyncV2Store({", "maintenance:")).toMatch(/target: \(threadId\) => \{[^}]*sideThreadIds\(\)\.has\(threadId\)\) return null;/);
 });
