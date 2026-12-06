@@ -346,6 +346,10 @@ export function reducer(state: AppState, action: Action): AppState {
         : [action.run, ...state.routineRuns];
       return { ...state, routineRuns: runs.sort((a, b) => b.scheduledFor - a.scheduledFor) };
     }
+    case "routineRunSeen":
+      return state.routineRuns.some((run) => run.id === action.runId && !run.seenAt)
+        ? { ...state, routineRuns: state.routineRuns.map((run) => (run.id === action.runId && !run.seenAt ? { ...run, seenAt: action.seenAt } : run)) }
+        : state;
     case "groupPatched": {
       const before = state.groups.find((g) => g.id === action.group.id);
       const groups = before
@@ -1546,7 +1550,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "markRoutineRunSeen":
-          api(`/api/routine-runs/${action.runId}/seen`, { method: "POST" }).catch(showError);
+          // A run already seen sends no frame; this answer is the only sign it settled.
+          api(`/api/routine-runs/${action.runId}/seen`, { method: "POST" })
+            .then((body) => {
+              const seenAt = body?.run?.seenAt;
+              if (typeof seenAt === "number") rawDispatch({ type: "routineRunSeen", runId: action.runId, seenAt });
+            })
+            .catch(showError);
           break;
         case "sendQueuedNow": {
           const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);

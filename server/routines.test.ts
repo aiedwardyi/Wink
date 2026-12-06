@@ -658,13 +658,6 @@ describe("RoutineManager", () => {
     expect(h.changed).toEqual([]);
     expect(h.emitted).toEqual([{ kind: "routine.run", run: expect.objectContaining({ id: missed.id, seenAt: seen!.seenAt }) }]);
     expect(h.manager.listRuns().find((run) => run.id === missed.id)?.seenAt).toBe(seen!.seenAt);
-
-    // a client that missed that frame asks again and gets it again
-    h.emitted.length = 0;
-    const again = h.manager.markSeen(missed.id);
-    expect(again?.seenAt).toBe(seen!.seenAt);
-    expect(h.changed).toEqual([]);
-    expect(h.emitted).toEqual([{ kind: "routine.run", run: expect.objectContaining({ id: missed.id, seenAt: seen!.seenAt }) }]);
   });
 
   it("keeps recurring history while advancing the definition", async () => {

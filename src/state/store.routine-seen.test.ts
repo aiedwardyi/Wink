@@ -111,7 +111,6 @@ async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string)
     seen,
     covered: () => kind === "plugins" ? box.plugins : box.appSettings,
     close: () => act(async () => setOpen(false)),
-    open: () => act(async () => setOpen(true)),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -132,7 +131,7 @@ describe("routine seen while a cover is open", () => {
     }
   });
 
-  it("stops ringing when the chat comes back after the seen frame was missed", async () => {
+  it("stops ringing when another window saw the run and this one missed the frame", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wink-ring-seen-"));
     const file = join(dir, "routines.json");
     writeFileSync(file, JSON.stringify({ routines: [], runs: [run] }));
@@ -153,17 +152,16 @@ describe("routine seen while a cover is open", () => {
       }
     });
     try {
-      await view.close();
-      await vi.waitFor(() => expect(view.seen).toHaveLength(1));
+      server.markSeen(run.id); // another window opened the chat first
       expect(frames).toHaveLength(1);
-      frames.length = 0; // the first seen frame never reaches this client
+      frames.length = 0; // its seen frame never reaches this client
       expect(box.ringing).toBe(1);
 
-      await view.open();
       await view.close();
-      await vi.waitFor(() => expect(view.seen).toHaveLength(2));
+      await vi.waitFor(() => expect(view.seen).toHaveLength(1));
+      expect(frames).toEqual([]); // a repeat seen sends no frame; the /seen answer settles it
       await deliver();
-      expect(box.ringing).toBe(0);
+      await vi.waitFor(() => expect(box.ringing).toBe(0));
     } finally {
       await view.unmount();
       rmSync(dir, { recursive: true, force: true });
