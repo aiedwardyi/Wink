@@ -10,8 +10,8 @@ import { openWorkerCount } from "@/lib/worker-status";
 import { COUNT_BADGE } from "./SidebarConversations";
 import { listedFor, useShareWorkers, WORKER_STATUS, workerCounts, type WorkerSource } from "./WorkerRows";
 
-/** What togglePane hears about a chat's workers: listed ones open Workers, else a Workers tab when the terminal is there. */
-export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefined => workers && listedFor(workers).length > 0 ? "listed" : workers?.onOpenTerminal ? "tab" : undefined;
+/** What togglePane hears about a chat's workers: listed ones or a group's bot jobs open Workers, else a Workers tab when the terminal is there. */
+export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefined => workers && (workers.jobs || listedFor(workers).length > 0) ? "listed" : workers?.onOpenTerminal ? "tab" : undefined;
 
 export function ShowPaneButton({ threadId, map, workers, className, inPane = false }: { threadId: string; map?: "idle" | "live"; workers?: WorkerSource; className?: string; inPane?: boolean }) {
   const { t } = useI18n();
@@ -22,7 +22,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
   useShareWorkers(threadId, inPane ? undefined : workers);
   const listed = workers ? listedFor(workers) : [];
   const hasWorkers = listed.length > 0;
-  const workerTab = hasWorkers || Boolean(workers?.onOpenTerminal);
+  const workerTab = hasWorkers || Boolean(workers?.onOpenTerminal || workers?.jobs);
   const counts = workerCounts(listed);
   const total = openWorkerCount(listed);
   const first = listed[0];
@@ -57,7 +57,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
       type="button"
       data-show-pane-button
       aria-pressed={open}
-      aria-label={workerTab ? t("workers.stripAria", counts) : t("show.pane")}
+      aria-label={hasWorkers || workers?.onOpenTerminal ? t("workers.stripAria", counts) : t("show.pane")}
       title={t("show.pane")}
       data-tip-key={workerTab && !inPane ? shortcutLabel("workers") : undefined}
       onClick={() => open ? closePane() : togglePane(threadId, map, paneWorkers(workers))}

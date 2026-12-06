@@ -8,7 +8,8 @@ export function json(res: ServerResponse, status: number, body: unknown) {
 
 export function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<any> {
   return new Promise((resolve, reject) => {
-    let data = "";
+    // Decoded whole: a chunk can end inside a multi-byte character.
+    const chunks: Buffer[] = [];
     let bytes = 0;
     let done = false;
     const fail = (status: number, msg: string) => {
@@ -19,17 +20,19 @@ export function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<an
     };
     req.on("data", (c) => {
       if (done) return;
-      bytes += typeof c === "string" ? Buffer.byteLength(c) : c.length;
+      const chunk = Buffer.from(c);
+      bytes += chunk.length;
       if (bytes > maxBytes) {
         // Keep draining the socket, but stop retaining attacker-controlled
         // bytes. Destroying the request here prevents the caller from
         // receiving the useful 413 response.
         return fail(413, "body too large");
       }
-      data += c;
+      chunks.push(chunk);
     });
     req.on("end", () => {
       if (done) return;
+      const data = Buffer.concat(chunks).toString("utf8");
       let body: any;
       try {
         body = data ? JSON.parse(data) : {};

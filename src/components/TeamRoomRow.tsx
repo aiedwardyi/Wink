@@ -1,5 +1,5 @@
 // One renderer for team room lines, on the host and the teammate side.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Languages, MessageSquareReply } from "lucide-react";
 
 import { cn } from "@/lib/cn";
@@ -242,11 +242,13 @@ export interface RoomEmpty {
 }
 
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence }: {
+export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef }: {
   lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; hasMore?: boolean; loadOlder?: (beforeCommit: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
   /** Takes a line home; the server reads its author. */
   takeHome?: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
+  /** Set to this transcript's jump, for a line tapped outside it. */
+  jumpRef?: RefObject<((id: string) => void) | null>;
 }) {
   const preview = useChatPreview();
   const shownRows = useChatPeekRows();
@@ -326,6 +328,9 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
       requestAnimationFrame(show);
     } else show();
   };
+  useLayoutEffect(() => {
+    if (jumpRef) jumpRef.current = jump;
+  });
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && (atEnd.current || lastMine)) {

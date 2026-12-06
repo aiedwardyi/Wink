@@ -29,11 +29,13 @@ import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { isAskUserCard, pinnedQuestion, shownAnswer } from "@/lib/open-question";
+import { isAskUserCard, needsYou, pinnedQuestion, shownAnswer } from "@/lib/open-question";
+import { isOpenRequest } from "../../shared/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
 import { groupResponseHint, taggedResponder } from "@/lib/group-routing";
+import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { ChatOptionChips } from "./ChatOptionChips";
@@ -1183,6 +1185,22 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
     return bot ? [{ ...work, bot }] : [];
   });
+  const hostName = state.config?.profile?.name ?? "";
+  const readJobs = useCallback((): GroupJobsInput => {
+    const open = needsYou(group.messages);
+    return {
+      lines: hostJobLines(group.messages, hostName),
+      bots: [...members, ...(room?.teamBots ?? [])],
+      people: room?.people ?? [],
+      host: hostName,
+      me: { id: "host", host: true },
+      working: [...(group.busyBotId ? [{ id: group.busyBotId, since }] : []), ...(room?.working ?? [])],
+      queued: group.waitingBotIds,
+      online: room ? room.online ?? [] : undefined,
+      needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
+    };
+  }, [group, members, room, hostName, since]);
+  const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
@@ -1402,7 +1420,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs }} />
         </div>
       </div>
 
