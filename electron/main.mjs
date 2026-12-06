@@ -1346,6 +1346,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
           setCookie: (cookie) => session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.set(cookie),
           signal: stop.signal,
           name: os.hostname(),
+          tab: { lang: uiLocale(), open: nativeText("packaged.deviceTabOpen"), close: nativeText("packaged.deviceTabClose"), failed: nativeText("google.failedHint") },
         }).catch(() => "refused");
         pairing = false;
         if (!win.isDestroyed()) win.off("closed", abort);

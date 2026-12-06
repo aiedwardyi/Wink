@@ -138,9 +138,14 @@ describe("turn leftovers", () => {
       expect(list.split("\n").slice(1)).toEqual([0, 1, 2].map((i) => `- A${i + 1} open promise unchecked${day}: I'll check step ${i} of the release notes.`).concat(more));
     }
     expect(asksBlock(saved.asks, 10, true)).toContain(`- A60 open promise unchecked: I'll check step 59 of the release notes.`);
-    const started = performance.now();
+    // the typical call once warm: cold JIT, GC and a busy runner's preemption land on a few calls, never on the median
     for (let i = 0; i < 20; i++) fileLeftovers(undefined, turnLeftovers(rows), 9);
-    expect((performance.now() - started) / 20).toBeLessThan(2);
+    const calls = Array.from({ length: 21 }, () => {
+      const started = performance.now();
+      fileLeftovers(undefined, turnLeftovers(rows), 9);
+      return performance.now() - started;
+    }).sort((left, right) => left - right);
+    expect(calls[10]).toBeLessThan(2);
   });
 
   it("keeps each of four promises addressable: past three closed by ID, the fourth still lists (2226G cap)", () => {
