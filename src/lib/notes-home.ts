@@ -7,9 +7,9 @@ export async function takeNoteHome(dispatch: (action: Action) => void, groupId: 
   try {
     const saved = await api("/api/notes-home", { method: "POST", body: JSON.stringify({ groupId, messageId }) });
     if (!saved.open) {
-      const message = t("chat.takenHome", { bot: saved.bot, group: saved.group });
-      dispatch({ type: "error", message });
-      setTimeout(() => dispatch({ type: "error", message: null }), 6000);
+      const notice = { text: t("chat.takenHome", { bot: saved.bot, group: saved.group }) };
+      dispatch({ type: "notice", notice });
+      setTimeout(() => dispatch({ type: "notice", notice, clear: true }), 6000);
       return;
     }
     dispatch({ type: "select", id: saved.botId });

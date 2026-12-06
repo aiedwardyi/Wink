@@ -575,6 +575,8 @@ export interface AppState {
   /** The server's bot list file is there but did not load: an empty `bots` is not a first run. */
   botsUnreadable: boolean;
   error: string | null;
+  /** A passing "it worked" line; never shown over an error, and never clears one. */
+  notice?: { text: string } | null;
   mascotMotion: {
     botId: string;
     nonce: number;
@@ -772,6 +774,7 @@ export type Action =
   | { type: "stopReleased"; botId: string; until: number }
   | { type: "connected"; value: boolean }
   | { type: "error"; message: string | null }
+  | { type: "notice"; notice: { text: string }; clear?: boolean }
   | { type: "toggleSettings"; open?: boolean; avatar?: boolean; keepGoing?: boolean; memory?: MemoryTarget }
   | { type: "togglePlugins"; open?: boolean }
   | { type: "toggleInspector"; open?: boolean }
