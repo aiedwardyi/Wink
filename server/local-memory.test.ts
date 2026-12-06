@@ -196,6 +196,20 @@ describe("notes already on this PC", () => {
     expect(onThisPc(() => localNotesFound())).toEqual({ sources: ["Claude Code"], notes: 2 });
   });
 
+  it("is not offered while its saved lines fill what it may bring, even after a note changes, until they are removed", () => {
+    put(".claude/projects/C--big/memory/big.md", Array.from({ length: LOCAL_NOTES_MAX_FACTS + 50 }, (_, at) => `- Big fact number ${at}.`).join("\n"), 5_000);
+    const first = tap();
+    for (const group of first.groups) addToAboutYou(pasteOf(group), "2026-12-06");
+    markLocalNotesSeen(first.seen, home);
+    opened = [];
+    const found = () => onThisPc(() => localNotesFound());
+    put(".claude/projects/C--work-app/memory/user_role.md", "- The user moved to Busan.", 9_000);
+    expect(found()).toEqual({ sources: [], notes: 0 });
+    expect(opened).toEqual([]);
+    removeAboutYouSource("Claude Code");
+    expect(found()).toEqual({ sources: ["Claude Code"], notes: 3 });
+  });
+
   it("is served on Import Memory's routes", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(index).toContain('path === "/api/about-you/local" && method === "GET") return json(res, 200, localNotesFound())');

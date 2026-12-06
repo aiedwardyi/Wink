@@ -170,9 +170,11 @@ export function markLocalNotesSeen(seen: string[], home = homedir()): LocalNotes
   return localNotesFound(home);
 }
 
-/** Finding them opens nothing before the tap; a note already imported, and not changed since, is not offered. */
+/** Finding them opens nothing before the tap; a note already imported, and not changed since, is not offered,
+ * nor any note of a tool whose saved lines already fill what it may bring, since the tap could add none. */
 export function localNotesFound(home = homedir()): LocalNotesFound {
   const seen = localNotesSeen();
-  const notes = localNotes(home).filter(({ source, stamp }) => !seen[source]?.includes(stamp));
+  const full = new Set(aboutYouSources().filter(({ facts }) => facts.length >= LOCAL_NOTES_MAX_FACTS).map(({ source }) => source));
+  const notes = localNotes(home).filter(({ source, stamp }) => !full.has(source) && !seen[source]?.includes(stamp));
   return { sources: [...new Set(notes.map((note) => note.source))], notes: notes.length };
 }
