@@ -114,7 +114,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     needs: new Set(room?.waiting),
     heard: entries?.at(-1)?.at,
   }), [entries, bots, people, host, meId, meHost, room?.working, myBots, room?.online, room?.waiting, phase]);
-  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) } }), [name, readJobs]);
+  const picture = roomPictureUrl(base, room?.state?.picture);
+  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture, retry: room?.link } : undefined }), [name, readJobs, picture, room?.link]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
@@ -138,7 +139,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     <main data-team-room="joined" data-team-room-phase={phase ?? "gone"} data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={myTurns.some((bot) => bot.working) || Boolean(chain)} threadId={base} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex min-h-[3.25rem] items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
-        <RoomTitle name={name} picture={<RoomPicture src={roomPictureUrl(base, room?.state?.picture)} retry={room?.link} />} disabled={!room?.state} />
+        <RoomTitle name={name} picture={<RoomPicture src={picture} retry={room?.link} />} disabled={!room?.state} />
         {room && joined && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
             <RoomAlertsBell chat={joinedSelection(roomId)} />
