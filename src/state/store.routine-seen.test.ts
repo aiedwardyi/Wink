@@ -76,7 +76,7 @@ afterEach(() => {
   box.dispatch = null;
 });
 
-async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string) => unknown) {
+async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string) => unknown, runs = [run]) {
   const seen: string[] = [];
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -85,11 +85,11 @@ async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string)
   vi.stubGlobal("fetch", vi.fn(async (path: string) => {
     const url = String(path);
     if (url.includes("/seen")) seen.push(url);
-    if (url.includes("/seen") && markSeen) return Response.json({ run: markSeen(url.split("/")[3]!) });
+    if (url.includes("/seen") && markSeen) return Response.json({ run: await markSeen(url.split("/")[3]!) });
     if (url.startsWith("/api/bots")) {
       return Response.json({ bots: [{ id: "ringer", threadId: "ringer-thread", name: "ringer", messages: [] }], groups: [] });
     }
-    if (url.startsWith("/api/routines")) return Response.json({ routines: [], runs: [run] });
+    if (url.startsWith("/api/routines")) return Response.json({ routines: [], runs });
     if (url.startsWith("/api/instances")) return Response.json({ instances: [] });
     return Response.json({});
   }));
@@ -106,7 +106,7 @@ async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string)
     data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c0" }),
     lastEventId: "",
   }));
-  await vi.waitFor(() => expect(box.runs).toBe(1));
+  await vi.waitFor(() => expect(box.runs).toBe(runs.length));
   return {
     seen,
     covered: () => kind === "plugins" ? box.plugins : box.appSettings,
@@ -165,6 +165,77 @@ describe("routine seen while a cover is open", () => {
     } finally {
       await view.unmount();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("routine seen answers arriving one at a time", () => {
+  const eight = Array.from({ length: 8 }, (_, i) => ({ ...run, id: `ringer-${i}`, scheduledFor: i + 1 }));
+
+  async function staggered(seenElsewhere: boolean) {
+    const dir = mkdtempSync(join(tmpdir(), "wink-ring-seen-"));
+    const file = join(dir, "routines.json");
+    writeFileSync(file, JSON.stringify({ routines: [], runs: eight }));
+    const frames: Array<Record<string, unknown>> = [];
+    const server = new RoutineManager({
+      file,
+      now: () => 9,
+      emit: (frame) => frames.push(frame),
+      botState: () => "ready",
+      createTask: () => null,
+      startTurn: async () => {},
+      startChatTurn: async () => {},
+    });
+    const replies: Array<() => void> = [];
+    const view = await mount("plugins", (runId) => {
+      const answer = server.markSeen(runId);
+      return new Promise((resolve) => replies.push(() => resolve(answer)));
+    }, eight);
+    try {
+      if (seenElsewhere) {
+        for (const each of eight) server.markSeen(each.id);
+        frames.length = 0;
+      }
+      expect(box.ringing).toBe(8);
+      await view.close();
+      await vi.waitFor(() => expect(view.seen).toHaveLength(8));
+      for (let left = 7; left >= 0; left--) {
+        if (seenElsewhere) await act(async () => replies.shift()!());
+        else await act(async () => FakeEventSource.current!.onmessage?.({ data: JSON.stringify(frames.shift()), lastEventId: "" }));
+        await vi.waitFor(() => expect(box.ringing).toBe(left));
+        await act(async () => {});
+      }
+      while (replies.length) await act(async () => replies.shift()!());
+      expect(view.seen).toHaveLength(8);
+      expect(box.ringing).toBe(0);
+    } finally {
+      await view.unmount();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("asks once per run when another window saw them all", () => staggered(true));
+  it("asks once per run when their seen frames land one by one", () => staggered(false));
+
+  it("asks again on the next focus after a failed answer", async () => {
+    let fail = true;
+    const view = await mount("plugins", (runId) => {
+      if (fail) {
+        fail = false;
+        throw new Error("offline");
+      }
+      return { ...run, id: runId, seenAt: 9 };
+    });
+    try {
+      await view.close();
+      await vi.waitFor(() => expect(view.seen).toHaveLength(1));
+      await vi.waitFor(async () => {
+        await act(async () => window.dispatchEvent(new Event("focus")));
+        expect(view.seen).toHaveLength(2);
+      });
+      await vi.waitFor(() => expect(box.ringing).toBe(0));
+    } finally {
+      await view.unmount();
     }
   });
 });

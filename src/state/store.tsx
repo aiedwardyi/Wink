@@ -1250,6 +1250,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
   useMascotMotionExpiry(state.mascotMotion?.nonce, rawDispatch);
   const cancelledSendsRef = useRef(new Set<string>());
+  const seenPostsRef = useRef(new Set<string>());
   const postingBotSends = useRef(new Map<string, { stop?: Promise<{ removed: boolean; returned: boolean }> }>());
   const reorderGeneration = useRef(0);
   const groupReorderGeneration = useRef(0);
@@ -1550,13 +1551,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "markRoutineRunSeen":
+          if (seenPostsRef.current.has(action.runId)) break;
+          seenPostsRef.current.add(action.runId);
           // A run already seen sends no frame; this answer is the only sign it settled.
           api(`/api/routine-runs/${action.runId}/seen`, { method: "POST" })
             .then((body) => {
               const seenAt = body?.run?.seenAt;
               if (typeof seenAt === "number") rawDispatch({ type: "routineRunSeen", runId: action.runId, seenAt });
             })
-            .catch(showError);
+            .catch(showError)
+            .finally(() => seenPostsRef.current.delete(action.runId));
           break;
         case "sendQueuedNow": {
           const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
