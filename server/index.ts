@@ -73,7 +73,7 @@ import { captureHostBotPicture, hostSend, liveBotChain } from "./rooms/send.ts";
 import { keepRoomUploads } from "./rooms/upload-timeouts.ts";
 import { roomNotification, roomPing, type RoomAlert } from "./rooms/alerts.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged } from "./rooms/door.ts";
-import { roomById, roomPeople, ROOM_TEXT_MAX } from "./rooms/db.ts";
+import { roomById, roomEntry, roomPeople, ROOM_TEXT_MAX } from "./rooms/db.ts";
 import { GuestClient } from "./rooms/guest-client.ts";
 import { ownerRoomCode } from "./rooms/invites.ts";
 import { joinedEntry, joinedRoom, joinedRooms, leftByHand, myRoomBotThreads, roomTaskThreads, seatTaken } from "./rooms/joined.ts";
@@ -2222,6 +2222,7 @@ function sideThreadIds(): Set<string> {
 
 const notesHomeRooms: RoomReads = {
   people: (roomId) => roomPeople(roomId, true),
+  replyTo: (roomId, entryId) => roomEntry(roomId, entryId)?.replyToId,
   joined: (roomId) => {
     const state = joinedRoom(roomId)?.state;
     return state ? { name: state.roomName, people: state.people, line: (id) => joinedEntry(roomId, id) ?? undefined } : null;

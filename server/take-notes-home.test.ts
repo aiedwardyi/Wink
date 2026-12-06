@@ -18,7 +18,7 @@ function world() {
   return { store, pixel, atlas, design, mina, noted };
 }
 
-const noRooms: RoomReads = { people: () => [], joined: () => null };
+const noRooms: RoomReads = { people: () => [], replyTo: () => undefined, joined: () => null };
 
 async function post(store: Store, body: unknown, rooms = noRooms, working: (bot: { id: string }) => string | null = () => null) {
   const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
@@ -50,6 +50,14 @@ describe("take notes home", () => {
     expect(working.body).toMatchObject({ botId: busy.id, open: false, bot: "Pixel", group: "Design" });
     expect(store.messagesFor(working.body.threadId).map((row) => row.text)).toEqual(["Mina in Design: ship the tamarind pricing on Friday"]);
     expect((await post(store, { groupId: design.id, messageId: mina.id })).body).toMatchObject({ threadId: working.body.threadId, open: true });
+  });
+
+  it("a bot answering in that notes chat still leaves the owner in the group", async () => {
+    const { store, design, mina, noted } = world();
+    const first = await post(store, { groupId: design.id, messageId: mina.id });
+    const second = await post(store, { groupId: design.id, messageId: noted.id }, noRooms, () => first.body.threadId);
+    expect(second.body).toMatchObject({ threadId: first.body.threadId, open: false, bot: "Pixel", group: "Design" });
+    expect(store.messagesFor(first.body.threadId)).toHaveLength(2);
   });
 
   it("posts nothing to the group, so teammates see what they saw before", async () => {
@@ -105,6 +113,16 @@ describe("take notes home", () => {
     const reply = store.appendMessage(design.threadId, { role: "user", kind: "text", text: "adada", replyToId: mina.id });
     const { body } = await post(store, { groupId: design.id, messageId: reply.id });
     expect(store.messagesFor(body.threadId).map((row) => row.text)).toEqual(["Edward replied to Mina in Design: adada"]);
+  });
+
+  it("a hosted bot's answer says who it replied to, as its room entry does", async () => {
+    const { store, atlas, design } = world();
+    store.patchGroup(design.id, { hosted: { roomId: "room-h" } });
+    const sora = store.appendMessage(design.threadId, { role: "user", kind: "text", text: "can you check the build?", author: { kind: "person", id: "p4", name: "Sora" }, roomEntryId: "e-sora" });
+    const answer = store.appendMessage(design.threadId, { role: "bot", kind: "text", text: "Build is green.", from: { botId: atlas.id, name: "Atlas", color: "" }, roomEntryId: "e-atlas" });
+    const rooms: RoomReads = { ...noRooms, replyTo: (roomId, entryId) => (roomId === "room-h" && entryId === "e-atlas" ? sora.roomEntryId : undefined) };
+    const { body } = await post(store, { groupId: design.id, messageId: answer.id }, rooms);
+    expect(store.messagesFor(body.threadId).map((row) => row.text)).toEqual(["Atlas replied to Sora in Design: Build is green."]);
   });
 
   it("reads a joined room's line from this PC's copy, with a teammate's bot under its owner", async () => {

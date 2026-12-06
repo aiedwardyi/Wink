@@ -4,7 +4,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { readContextCompaction } from "../shared/context-compaction.ts";
-import { canSwitchWhileWorking } from "../shared/working-thread.ts";
 import { estimateContextTokens, isFallbackSummary } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
@@ -146,11 +145,13 @@ export function takeNoteHome(
 }
 
 type People = readonly { id: string; name: string }[];
-type GroupLine = { role?: string; kind?: string; from?: { name: string }; author?: { kind: string; name: string; owner?: string }; text?: string; replyToId?: string };
+type GroupLine = { role?: string; kind?: string; from?: { name: string }; author?: { kind: string; name: string; owner?: string }; text?: string; replyToId?: string; roomEntryId?: string };
 
 /** Room rows the store does not hold: a hosted room's people, and a joined room's own log. */
 export interface RoomReads {
   people(roomId: string): People;
+  /** The entry a hosted room line replied to; a bot's answer keeps it only on its room entry. */
+  replyTo(roomId: string, entryId: string): string | undefined;
   joined(roomId: string): { name: string; people: People; line(id: string): GroupLine | undefined } | null;
 }
 
@@ -171,7 +172,9 @@ export function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms
   };
   const line = source?.line(messageId);
   if (!source || !line?.text?.trim() || (line.kind && line.kind !== "text")) return null;
-  const target = line.replyToId ? source.line(line.replyToId) : undefined;
+  const hostedReply = group?.hosted && line.roomEntryId ? rooms.replyTo(group.hosted.roomId, line.roomEntryId) : undefined;
+  const target = line.replyToId ? source.line(line.replyToId)
+    : hostedReply ? store.messagesFor(group!.threadId).find((row) => row.roomEntryId === hostedReply) : undefined;
   return {
     group: { id: groupId, name: clip(source.name, NOTE_NAME_CHARS) },
     author: clip(lineAuthor(line, owner, source.people), NOTE_NAME_CHARS),
@@ -196,8 +199,8 @@ export async function notesHomeRoute(
   if (!bot) return json(res, 409, { error: "add a bot first" });
   const saved = takeNoteHome(deps.store, bot.id, line.group, line.author, line.text, line.repliedTo);
   if (!saved) return json(res, 404, { error: "no such bot" });
-  // a working bot keeps its chat (switchTask answers 409), so the caller only says where the line went
-  const open = canSwitchWhileWorking(saved.threadId, deps.working(bot));
+  // a working bot, even one answering in this notes chat, leaves the owner in the group; the caller only says where the line went
+  const open = deps.working(bot) == null;
   return json(res, 200, { botId: bot.id, threadId: saved.threadId, open, bot: bot.name, group: line.group.name });
 }
 
