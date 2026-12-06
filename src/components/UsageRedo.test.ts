@@ -360,6 +360,38 @@ it.each(["unread", "signed out", "unsupported"])("skips manual Gemini refresh wh
   expect(h.api).not.toHaveBeenCalledWith("/api/usage/refresh/gemini?fresh=1", expect.objectContaining({ method: "POST" }));
 });
 
+it.each(["desk", "quick view"] as const)("re-reads a Gemini account waiting on verification from %s Refresh, with no error while held", async (view) => {
+  const instance = h.instances.find((each) => each.instanceId === "gemini")!;
+  instance.driverKind = "antigravityAgent";
+  const account = h.board!.engines.find((each) => each.engine === "gemini")!.accounts[0]!;
+  Object.assign(account, { signIn: "verify", verifyUrl: "https://accounts.google.com/signin/continue", windows: [] });
+  h.api.mockImplementation((path: string, init?: RequestInit) => path.startsWith("/api/usage/refresh/") ? Promise.resolve({ status: "no_observation" })
+    : wink.answer(path, init) ?? Promise.resolve({}));
+  const meters = () => createElement(ChatPlanMeters, { instanceId: "gemini", windows: [], now: usageBoardNow, onOpenUsage: () => {} });
+  await mount(view === "desk" ? createElement(UsageDesk) : meters());
+  if (view === "quick view") {
+    expect(q("[data-usage-meter]")!.textContent).toContain("Verify your account");
+    await click("[data-usage-meter]");
+  }
+  const scope = view === "desk" ? host : document.querySelector("[data-usage-quick]")!;
+  await act(async () => scope.querySelector<HTMLElement>("[data-usage-refresh]")!.click());
+  expect(h.api).toHaveBeenCalledWith("/api/usage/refresh/gemini?fresh=1", expect.objectContaining({ method: "POST" }));
+  expect(scope.querySelector("[role=alert]")).toBeNull();
+  expect(scope.querySelector('[data-account-row="gemini"]')!.textContent).toContain("Verify your account");
+
+  // Google lets it through: the read brings meters and the chat line leaves the verify state.
+  const report = { observedAt: new Date(usageBoardNow).toISOString(), windows: [{ id: "daily", usedPercent: 10, resetsAt: usageBoardNow + 3_600_000, windowMinutes: 1440 }] };
+  h.api.mockImplementation((path: string, init?: RequestInit) => path.startsWith("/api/usage/refresh/") ? Promise.resolve({ report })
+    : wink.answer(path, init) ?? Promise.resolve({}));
+  await act(async () => scope.querySelector<HTMLElement>("[data-usage-refresh]")!.click());
+  expect(h.dispatch).toHaveBeenCalledWith({ type: "rateLimits", instanceId: "gemini", report, identity: instance.snapshot.account });
+  Object.assign(account, { signIn: "ready", verifyUrl: undefined, windows: [{ id: "daily", kind: "other", usedPercent: 10, resetsAt: usageBoardNow + 3_600_000, windowMinutes: 1440 }] });
+  h.board = structuredClone(h.board);
+  await mount(view === "desk" ? createElement(UsageDesk) : meters());
+  expect(host.textContent).not.toContain("Verify your account");
+  expect(document.querySelector('[data-account-row="gemini"] [data-row-status]')?.textContent ?? "").not.toContain("Verify");
+});
+
 it.each(["en", "ko"] as const)("toggles the chat card on click and preserves both Alt+U presses (%s)", async (locale) => {
   persistPreference(locale);
   const open = vi.fn();
