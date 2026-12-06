@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store";
 import { BUILT_REMINDER } from "../../shared/pane-note";
 import { workerRuns, type WorkerShownState } from "@/lib/worker-runs";
+import type { GroupJobsInput, JobLine } from "@/lib/group-jobs";
 import { ProviderMark } from "./ProviderIcons";
 import { applyLocale } from "@/lib/i18n";
 import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
@@ -251,6 +252,30 @@ describe("WorkerPage", () => {
     expect(fits[0]).toHaveLength(Object.keys(WORKER_STATUS).length);
     for (const tag of tags) expect(fits[0]).toContain(tag.textContent);
     await unmount();
+  });
+
+  it.each(["en", "ko"] as const)("fits every group job tag to the same labels in %s, so the tags line up", async (locale) => {
+    applyLocale(locale);
+    const line = (id: string, at: number, author: JobLine["author"], tie?: string): JobLine => ({ id, at, author, tie });
+    const input: GroupJobsInput = {
+      lines: [line("a1", 1, { kind: "host", id: "", name: "Me" }), line("r1", 2, { kind: "bot", id: "b3", name: "Juno" }, "a1")],
+      bots: [{ id: "b1", name: "Vega" }, { id: "b2", name: "Lyra" }, { id: "b3", name: "Juno" }],
+      people: [],
+      host: "Me",
+      me: { id: "me", host: true },
+      working: [{ id: "b1", since: 1 }],
+      queued: ["b2"],
+    };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs: [], jobs: { read: () => input, onJump() {} } }, maximized: false, onClose() {} })));
+    const tags = [...host.querySelectorAll<HTMLElement>("[data-group-jobs] [data-worker-state]")];
+    const fits = tags.map((tag) => tag.dataset.tagFit?.split("\n"));
+    expect(tags).toHaveLength(3);
+    expect(fits[0]).toBeDefined();
+    expect(fits).toEqual(tags.map(() => fits[0]));
+    for (const tag of tags) expect(fits[0]).toContain(tag.textContent);
+    await act(async () => root.unmount());
   });
 
   it("keeps one short line per worker: a smaller mark, and the name cuts before the model", async () => {
