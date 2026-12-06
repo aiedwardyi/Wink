@@ -623,7 +623,11 @@ it("reads a folder that became a repo while Map was closed as git when Map opens
     const abort = new AbortController();
     const reader = (await fetch(`${url}/live`, { signal: abort.signal })).body!.getReader();
     let buffered = "";
-    while (buffered.split("\n\n").length <= frames) buffered += new TextDecoder().decode((await reader.read()).value);
+    while (buffered.split("\n\n").length <= frames) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("Map stream ended");
+      buffered += new TextDecoder().decode(value);
+    }
     abort.abort();
     return (JSON.parse(buffered.split("\n\n")[frames - 1]!.slice(6)) as MapSnapshot).workers[0];
   };
