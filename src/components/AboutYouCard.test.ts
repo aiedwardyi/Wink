@@ -66,20 +66,19 @@ describe("About You card", () => {
     await render();
     const row = () => host.querySelector("[data-local-notes]")!;
     expect(row().textContent).toContain("Found notes from Claude Code on this PC");
-    expect(row().textContent).toContain("3 notes");
     expect(request.mock.calls.filter(([, init]) => init?.method)).toEqual([]);
     expect(row().textContent).not.toContain("data scientist");
     await click("Import");
     expect(row().textContent).toContain("The user is a data scientist.");
     expect(row().textContent).toContain("The user lives in Seoul.");
-    expect(row().textContent).toContain("Left out 1 that looked like passwords or keys.");
+    expect(row().textContent).not.toContain("passwords or keys");
     expect(posts).toEqual([]);
     await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Add to Memory")!.click());
     expect(posts).toEqual(["- The user is a data scientist.\n- The user lives in Seoul.\nSource: Claude Code"]);
     expect(host.textContent).toContain("Successfully added memory from Claude Code!");
   });
 
-  it("says how many lines had no room, at review and on a tap that brings nothing more", async () => {
+  it("says nothing new on a tap that brings nothing more, even with lines left past the cap", async () => {
     const base = request.getMockImplementation()!;
     let taps = 0;
     request.mockImplementation(async (path: string, init?: RequestInit) => {
@@ -92,11 +91,32 @@ describe("About You card", () => {
     await render();
     const row = () => host.querySelector("[data-local-notes]")!;
     await click("Import");
-    expect(row().textContent).toContain("Left out 50 more lines. Memory has no room for them.");
     await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
     await click("Import");
-    expect(row().querySelector("[role=status]")?.textContent).toBe("Left out 50 more lines. Memory has no room for them.");
-    expect(row().textContent).not.toContain("Nothing new");
+    expect(row().querySelector("[role=status]")?.textContent).toBe("Nothing new. It was all saved already.");
+  });
+
+  it("the row shows only its title and Import, with no count or left-out line, after a tap over the cap", async () => {
+    const base = request.getMockImplementation()!;
+    let taps = 0;
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code"], notes: 4 });
+      if (path === "/api/about-you/local" && init?.method === "POST") {
+        return Response.json(taps++ ? { groups: [], found: 234, hidden: 1, left: 34 } : { groups: [{ source: "Claude Code", facts: ["The user is a data scientist."] }], found: 234, hidden: 1, left: 34 });
+      }
+      return base(path, init);
+    });
+    await render();
+    const row = () => host.querySelector("[data-local-notes]")!;
+    const text = () => row().textContent!.replace(/\s+/g, "");
+    const title = "FoundnotesfromClaudeCodeonthisPC";
+    expect(text()).toBe(`${title}Import`);
+    await click("Import");
+    expect(row().textContent).not.toContain("4 notes");
+    expect(row().textContent).not.toContain("Left out");
+    await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
+    await click("Import");
+    expect(text()).toBe(`${title}ImportNothingnew.Itwasallsavedalready.`);
   });
 
   it("shows no row when this PC has no notes", async () => {

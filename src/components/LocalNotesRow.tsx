@@ -8,7 +8,7 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 
 type Source = { source: string; facts: string[]; date?: string };
 type Found = { sources: string[]; notes: number };
-type Review = { groups: { source: string; facts: string[] }[]; found: number; hidden: number; left: number };
+type Review = { groups: { source: string; facts: string[] }[]; found: number };
 export type LocalNotesSaved = { sources: Source[]; note: { text: string; ok: boolean } };
 
 /** Import Memory's offer of the notes another AI tool keeps on this PC (Claude Code's auto memory). Finding them opens no file;
@@ -31,8 +31,6 @@ export function LocalNotesRow({ onSaved }: { onSaved: (saved: LocalNotesSaved) =
   }, []);
 
   if (!found) return null;
-  // lines past what one tool may bring: a second tap adds none of them, so the row says they were left out
-  const leftText = (count: number) => (count === 1 ? t("aboutYou.localLeftOne") : t("aboutYou.localLeft", { count }));
   const names = (list: string[]) => new Intl.ListFormat(localeTag(locale), { type: "conjunction" }).format(list);
 
   const read = async () => {
@@ -42,7 +40,7 @@ export function LocalNotesRow({ onSaved }: { onSaved: (saved: LocalNotesSaved) =
     try {
       const body: Review = await api("/api/about-you/local", { method: "POST" });
       if (body.groups.length) setReview(body);
-      else setNote([body.left ? leftText(body.left) : t(body.found ? "aboutYou.nothingNew" : "aboutYou.localNone"), body.hidden ? t("aboutYou.hidden", { count: body.hidden }) : ""].filter(Boolean).join(" "));
+      else setNote(t(body.found ? "aboutYou.nothingNew" : "aboutYou.localNone"));
     } catch {
       setNote(t("aboutYou.loadFailed"));
     } finally {
@@ -81,7 +79,6 @@ export function LocalNotesRow({ onSaved }: { onSaved: (saved: LocalNotesSaved) =
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="text-[13px] font-medium text-ink">{t("aboutYou.localFound", { tools: names(found.sources) })}</div>
-          <div className="text-[12px] text-ink-secondary">{found.notes === 1 ? t("aboutYou.localNoteOne") : t("aboutYou.localNotes", { count: found.notes })}</div>
         </div>
         <button onClick={() => void read()} disabled={busy || Boolean(review)} className={cn(ROW_BUTTON, "text-ink")}>{t("aboutYou.localImport")}</button>
       </div>
@@ -102,8 +99,6 @@ export function LocalNotesRow({ onSaved }: { onSaved: (saved: LocalNotesSaved) =
                 </div>
               ))}
             </div>
-            {review.hidden > 0 && <div className="mt-2 text-[12.5px] text-ink-secondary">{t("aboutYou.hidden", { count: review.hidden })}</div>}
-            {review.left > 0 && <div className="mt-2 text-[12.5px] text-ink-secondary">{leftText(review.left)}</div>}
             <div className="mt-3 flex justify-end gap-2">
               <button onClick={() => setReview(null)} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>{t("aboutYou.cancel")}</button>
               <button onClick={() => void save()} disabled={busy} className={cn(ROW_BUTTON, "text-ink")}>{t("aboutYou.add")}</button>
