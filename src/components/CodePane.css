@@ -9,7 +9,7 @@
 .code-name { flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink); }
 .code-dir { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink-secondary); }
 .code-clash { flex: none; color: var(--color-warning); }
-.code-add, .code-remove { flex: none; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.code-add, .code-remove { flex: none; font: 500 12px var(--font-mono, monospace); font-variant-numeric: tabular-nums; }
 .code-add { color: var(--map-green); }
 .code-remove { color: var(--color-danger); }
 .code-empty { padding: 16px 12px; color: var(--color-ink-secondary); }

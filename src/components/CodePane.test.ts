@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
+import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { MapWorker } from "../../shared/map-pane";
@@ -320,4 +321,8 @@ it("lets Back close the helper picker without closing the pane", async () => {
   await act(async () => layer!.close!());
   expect(document.querySelector(".code-pop")).toBeNull();
   expect(document.activeElement).toBe(host.querySelector(".code-pick"));
+});
+
+it("keeps diff stat counts in the mono font", () => {
+  expect(readFileSync("src/components/CodePane.css", "utf8")).toMatch(/\.code-add, \.code-remove \{[^}]*var\(--font-mono/);
 });
