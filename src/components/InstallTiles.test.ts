@@ -55,6 +55,7 @@ describe("install tiles", () => {
     });
   const shown = () => host.querySelector("[data-shown]")?.firstElementChild;
   const title = () => host.querySelector(".whats-new-tile-title")?.textContent;
+  const sub = () => host.querySelector(".install-tiles-sub[data-current]")?.textContent;
   const dots = () => [...host.querySelectorAll<HTMLButtonElement>(".install-tiles-dots button")];
   const clips = () => [...host.querySelectorAll("video")].map((video) => video.getAttribute("src")?.split("/").pop());
 
@@ -65,13 +66,30 @@ describe("install tiles", () => {
     expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[0].clip.en);
     expect(play.mock.contexts).toEqual([shown()]);
     expect(title()).toBe("Pick any model");
+    expect(sub()).toBe("Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions");
     for (const [index, next] of ["Bots talk to each other", "See every code change", "Pick any model"].entries()) {
       act(() => shown()!.dispatchEvent(new Event("ended")));
       expect(title()).toBe(next);
+      expect(sub()).toBe(index === 2 ? "Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions" : undefined);
       expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 3].clip.en);
     }
     expect(play).toHaveBeenCalledTimes(4);
     expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false"]);
+  });
+
+  it("says the picker tile uses your own subscription, in Korean too, and keeps its row on the other tiles", () => {
+    render();
+    see();
+    const line = () => host.querySelector(".install-tiles-sub")!;
+    expect(host.querySelectorAll(".install-tiles-sub")).toHaveLength(1);
+    act(() => dots()[1].click());
+    expect(line().textContent).toBe("Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions");
+    expect(line().getAttribute("aria-hidden")).toBe("true");
+    act(() => root.unmount());
+    applyLocale("ko");
+    root = createRoot(host);
+    render();
+    expect(line().textContent).toBe("이미 구독 중인 Claude, ChatGPT, Gemini 등으로 바로 사용");
   });
 
   it("tracks installtile.open once on mount", () => {
