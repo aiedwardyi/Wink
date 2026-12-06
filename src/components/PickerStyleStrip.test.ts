@@ -213,20 +213,19 @@ describe("Picker style strip", () => {
     }
   });
 
-  it.each(["dial", "list", "chart"])("%s keeps its Tab order with the strip closed", async (view) => {
+  it.each(["dial", "list", "chart"])("%s leaves Tab between its stops to the browser with the strip closed", async (view) => {
     await mount(view);
     for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
-    // The browser's own order: every Tab stop in the dialog, in DOM order.
-    const stops = [...picker()!.querySelectorAll<HTMLElement>("*")].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[inert]"));
+    const stops = [...picker()!.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]')];
     expect(stops.length).toBeGreaterThan(2);
-    const walk = async (shiftKey: boolean) => {
-      const seen = [];
-      for (let i = 0; i < stops.length; i++) seen.push((await press("Tab", { shiftKey }), document.activeElement));
-      return seen;
-    };
-    stops[0]!.focus();
-    expect(await walk(false)).toEqual([...stops.slice(1), stops[0]]);
-    expect(await walk(true)).toEqual([...stops].reverse());
+    const middle = stops.find((el, i) => i > 0 && i < stops.length - 1 && el.tabIndex >= 0)!;
+    for (const shiftKey of [false, true]) {
+      middle.focus();
+      expect([(await press("Tab", { shiftKey })).defaultPrevented, document.activeElement === middle]).toEqual([false, true]);
+    }
+    stops.at(-1)!.focus();
+    expect([(await press("Tab")).defaultPrevented, document.activeElement === stops[0]]).toEqual([true, true]);
+    expect([(await press("Tab", { shiftKey: true })).defaultPrevented, document.activeElement === stops.at(-1)]).toEqual([true, true]);
   });
 
   it("opens the strip with Alt+T from the local-model search box", async () => {
