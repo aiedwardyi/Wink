@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Info } from "lucide-react";
 
 import { formatSize } from "@/lib/composer-attachments";
@@ -29,6 +29,8 @@ export function StorageRow() {
   const [missing, setMissing] = useState(false);
   const [rules, setRules] = useState(false);
   const [asked, setAsked] = useState(0);
+  const last = useRef<StorageReport | null>(null);
+  const show = (next: StorageReport) => { last.current = next; setReport(next); };
   const busy = !report || report.measuring || report.cleaning;
   useEffect(() => {
     let alive = true;
@@ -37,9 +39,14 @@ export function StorageRow() {
       try {
         const next = storageReportSchema.parse(await api("/api/storage"));
         if (!alive) return;
-        setReport(next);
+        show(next);
         if (next.measuring || next.cleaning) timer = setTimeout(() => void load(), POLL_MS);
-      } catch { if (alive) setMissing(true); }
+      } catch {
+        // Only a first read that fails hides the row; a later one keeps it and asks again while work runs.
+        if (!alive) return;
+        if (!last.current) setMissing(true);
+        else if (last.current.measuring || last.current.cleaning) timer = setTimeout(() => void load(), POLL_MS);
+      }
     };
     void load();
     return () => { alive = false; clearTimeout(timer); };
@@ -47,7 +54,7 @@ export function StorageRow() {
   const clean = async () => {
     if (busy) return;
     try {
-      setReport(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" })));
+      show(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" })));
     } catch {}
     setAsked((count) => count + 1);
   };

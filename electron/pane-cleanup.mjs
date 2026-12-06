@@ -226,7 +226,10 @@ async function freeable(root) {
       seen.set(key, count);
       if (count === entry.nlink) bytes += entry.size;
     });
-  } catch (error) { if (error.code === "ENOENT" && !bytes) return null; }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    if (!bytes) return null;
+  }
   return bytes;
 }
 
@@ -948,6 +951,17 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     try { await removeWorktree(entry, context, retained); } catch (error) { if (error.code !== "ENOENT") warn(error); }
     return true;
   };
+  // The folder removeWorktree deletes: the nearest one up from the pane's folder that holds .git, else the first under the worker root.
+  const topLevel = async (parts) => {
+    for (let end = parts.length; end > 1; end--) {
+      const dir = path.join(worktreeRoot, ...parts.slice(0, end));
+      try {
+        await fsp.lstat(path.join(dir, ".git"));
+        return dir;
+      } catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
+    }
+    return path.join(worktreeRoot, parts[0]);
+  };
   // What a closed row leaves that the sweep may delete: its scratch and its folder under the worker root.
   const leftovers = async (entry, norm) => {
     const found = [];
@@ -957,7 +971,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (!entry.worktreeDone) {
       const root = await norm(worktreeRoot);
       const cwd = await norm(entry.cwd);
-      if (contains(root, cwd) && cwd !== root) found.push({ file: path.join(worktreeRoot, path.relative(root, cwd).split(path.sep)[0]), worktree: true });
+      if (contains(root, cwd) && cwd !== root) found.push({ file: await topLevel(path.relative(root, cwd).split(path.sep)), worktree: true });
     }
     return found;
   };
@@ -975,7 +989,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const next = new Map();
       const bots = new Map();
       for (const [key, { file, botId }] of owners) {
-        const bytes = await freeable(file);
+        // A folder the walk cannot read keeps its last size rather than a partial one.
+        const bytes = await freeable(file).catch((error) => { warn(error); return sizes.get(key) ?? null; });
         if (bytes === null) continue;
         next.set(key, bytes);
         const bot = bots.get(botId) ?? { botId, bytes: 0, folders: 0 };
@@ -1000,7 +1015,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const before = [];
       for (const { file, worktree } of await leftovers(entry, norm)) {
         const key = await norm(file);
-        if (!before.some((item) => item.key === key) && !await absent(file)) before.push({ file, worktree, key, bytes: sizes.get(key) ?? await freeable(file) ?? 0 });
+        if (!before.some((item) => item.key === key) && !await absent(file)) before.push({ file, worktree, key, bytes: sizes.get(key) ?? await freeable(file).catch((error) => void warn(error)) ?? 0 });
       }
       if (!before.length) continue;
       why.clear();

@@ -2655,3 +2655,43 @@ test("Clean up says why a worktree two closed rows share stayed", async (t) => {
   assert.deepEqual(after.cleaned.kept.map(({ reason, names }) => [reason, names]), [["dirty", ["edits"]]]);
   assert.deepEqual(f.warnings, []);
 });
+
+test("Clean up measures and removes a nested worktree, not the folder around it", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  git(main, "worktree", "remove", target);
+  const worker = path.join(f.worktreeRoot, "group", "worker");
+  git(main, "worktree", "add", "--quiet", "-b", "test-nested", worker);
+  fs.mkdirSync(path.join(worker, "src"));
+  const sibling = path.join(f.worktreeRoot, "group", "sibling");
+  fs.mkdirSync(sibling);
+  fs.writeFileSync(path.join(sibling, "big"), "x".repeat(65_536));
+  f.session.cwd = path.join(worker, "src");
+  await eligible(f);
+  const before = await f.cleanup.measure();
+  assert.ok(before.total < 65_536, `${before.total} bytes`);
+  const after = await f.cleanup.clean();
+  assert.equal(fs.existsSync(worker), false);
+  assert.equal(fs.readFileSync(path.join(sibling, "big"), "utf8").length, 65_536);
+  assert.deepEqual([after.cleaned.removed, after.cleaned.kept], [2, []]);
+  assert.ok(after.cleaned.freed > 7 && after.cleaned.freed < 65_536, `${after.cleaned.freed} freed`);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a folder the size walk cannot read keeps its last size and warns", async (t) => {
+  const f = fixture(t);
+  const inner = path.join(f.scratch, "inner");
+  fs.mkdirSync(inner);
+  fs.writeFileSync(path.join(inner, "big"), "x".repeat(4096));
+  await eligible(f);
+  assert.equal((await f.cleanup.measure()).total, 4096 + 7);
+  const promises = await import("node:fs/promises");
+  const readdir = promises.default.readdir;
+  const denied = Object.assign(new Error("denied"), { code: "EACCES" });
+  t.mock.method(promises.default, "readdir", async (...args) => {
+    if (path.resolve(String(args[0])) === path.resolve(inner)) throw denied;
+    return readdir(...args);
+  });
+  assert.equal((await f.cleanup.measure()).total, 4096 + 7);
+  assert.deepEqual(f.warnings, [denied]);
+});

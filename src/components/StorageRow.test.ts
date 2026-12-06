@@ -35,7 +35,7 @@ it("shows the leftover size per bot and the skip rules on hover", async () => {
     expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
     expect(host.querySelector("[data-storage-bots]")?.textContent).toBe("Wink 2.0 GB · Other 1.0 GB");
     const info = host.querySelector('[aria-label="What Clean up never deletes"]')!;
-    expect(info.getAttribute("title")).toBe("Never deletes a bot's work folder that:\n- a bot is still using\n- has uncommitted changes\n- has commits not pushed to GitHub\n- you pinned or locked");
+    expect(info.getAttribute("title")).toBe("Never deletes a bot's work folder that:\n- a bot is still using\n- has uncommitted changes\n- has commits not pushed to GitHub\n- you pinned or locked\nA bot's scratch folder goes once no bot has used it for a day, even with uncommitted changes.");
   } finally { await unmount(); }
 });
 
@@ -95,6 +95,18 @@ it("a failed Clean up keeps the row and reads the size again", async () => {
     expect(request).toHaveBeenCalledTimes(3);
     expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
     expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(false);
+  } finally { await unmount(); }
+});
+
+it("a failed read after the first keeps the row and asks again", async () => {
+  vi.useFakeTimers();
+  request.mockResolvedValueOnce({ ...idle, measuring: true, at: null, total: 0, bots: [] }).mockRejectedValueOnce(new Error("network"));
+  const { host, unmount } = await mount();
+  try {
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(host.textContent).toContain("Measuring…");
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
   } finally { await unmount(); }
 });
 
