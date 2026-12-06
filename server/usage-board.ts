@@ -64,6 +64,7 @@ export function createUsageBoard(deps: Deps) {
   let frameTimer: ReturnType<typeof setTimeout> | undefined;
   let revision = Math.max(0, now());
   let accountSet = "";
+  let signIns = "";
   let epoch = 0;
   let previous = new Map<string, number>();
   let shownFolds = "[]";
@@ -147,6 +148,12 @@ export function createUsageBoard(deps: Deps) {
       previous = current;
       accountSet = signature;
       epoch++;
+      bump();
+    }
+    // A check landing (Not Installed, a sign-in confirmed) changes no account, but open pages must read it.
+    const states = JSON.stringify(rows.map((row) => [row.id, row.state, row.existing, row.blocked, row.checking, row.status?.cliMissing, row.status?.authenticated]));
+    if (states !== signIns) {
+      signIns = states;
       bump();
     }
     return rows;
