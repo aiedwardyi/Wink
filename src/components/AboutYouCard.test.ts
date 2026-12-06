@@ -49,6 +49,44 @@ describe("About You card", () => {
   const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label || node.getAttribute("aria-label") === label)!;
   const click = (label: string) => act(async () => button(label).click());
 
+  it("offers the notes found on this PC, reads them only on Import, and saves each tool like a paste", async () => {
+    const base = request.getMockImplementation()!;
+    const posts: string[] = [];
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code", "Gemini"], notes: 3 });
+      if (path === "/api/about-you/local" && init?.method === "POST") {
+        return Response.json({ groups: [{ source: "Claude Code", facts: ["The user is a data scientist."] }, { source: "Gemini", facts: ["The user lives in Seoul."] }], found: 3, hidden: 1 });
+      }
+      if (path === "/api/about-you" && init?.method === "POST") {
+        posts.push(JSON.parse(String(init.body)).text);
+        return Response.json({ source: "Gemini", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [], sources });
+      }
+      return base(path, init);
+    });
+    await render();
+    const row = () => host.querySelector("[data-local-notes]")!;
+    expect(row().textContent).toContain("Found notes from Claude Code and Gemini on this PC");
+    expect(row().textContent).toContain("3 notes");
+    expect(request.mock.calls.filter(([, init]) => init?.method)).toEqual([]);
+    expect(row().textContent).not.toContain("data scientist");
+    await click("Import");
+    expect(row().textContent).toContain("The user is a data scientist.");
+    expect(row().textContent).toContain("The user lives in Seoul.");
+    expect(row().textContent).toContain("Left out 1 that looked like passwords or keys.");
+    expect(posts).toEqual([]);
+    await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Add to Memory")!.click());
+    expect(posts).toEqual(["- The user is a data scientist.\nSource: Claude Code", "- The user lives in Seoul.\nSource: Gemini"]);
+    expect(host.textContent).toContain("Successfully added memory from Claude Code and Gemini!");
+  });
+
+  it("shows no row when this PC has no notes", async () => {
+    const base = request.getMockImplementation()!;
+    request.mockImplementation(async (path: string, init?: RequestInit) =>
+      path === "/api/about-you/local" ? Response.json({ sources: [], notes: 0 }) : base(path, init));
+    await render();
+    expect(host.querySelector("[data-local-notes]")).toBeNull();
+  });
+
   it("tracks memory.import on a successful add", async () => {
     const track = vi.spyOn(usageStats, "trackFeature");
     await render();

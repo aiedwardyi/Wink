@@ -45,7 +45,7 @@ function clean(text: string): string {
 }
 
 // trims only the punctuation around words, so "C++" and "C#" stay two facts
-const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
+export const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
   .map((word) => word.replace(/^[.,;:!?…"'“”‘’()[\]{}。、，！？]+|[.,;:!?…"'“”‘’()[\]{}。、，！？]+$/gu, "")).filter(Boolean).join(" ");
 
 const sourceKey = (source: string, fact: string) => `${source}\n${keyOf(fact)}`;
