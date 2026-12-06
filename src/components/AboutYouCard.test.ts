@@ -49,6 +49,107 @@ describe("About You card", () => {
   const button = (label: string) => [...host.querySelectorAll("button")].find((node) => node.textContent === label || node.getAttribute("aria-label") === label)!;
   const click = (label: string) => act(async () => button(label).click());
 
+  it("offers the notes found on this PC, reads them only on Import, and saves each tool like a paste", async () => {
+    const base = request.getMockImplementation()!;
+    const posts: string[] = [];
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code"], notes: 3 });
+      if (path === "/api/about-you/local" && init?.method === "POST") {
+        return Response.json({ groups: [{ source: "Claude Code", facts: ["The user is a data scientist.", "The user lives in Seoul."] }], found: 3, hidden: 1, left: 0, seen: ["a1", "b2"] });
+      }
+      if (path === "/api/about-you/local" && init?.method === "PUT") {
+        posts.push(String(init.body));
+        return Response.json({ sources: [], notes: 0 });
+      }
+      if (path === "/api/about-you" && init?.method === "POST") {
+        posts.push(JSON.parse(String(init.body)).text);
+        return Response.json({ source: "Claude Code", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [], sources });
+      }
+      return base(path, init);
+    });
+    await render();
+    const row = () => host.querySelector("[data-local-notes]")!;
+    expect(row().textContent).toContain("Found notes from Claude Code on this PC");
+    expect(request.mock.calls.filter(([, init]) => init?.method)).toEqual([]);
+    expect(row().textContent).not.toContain("data scientist");
+    await click("Import");
+    expect(row().textContent).toContain("The user is a data scientist.");
+    expect(row().textContent).toContain("The user lives in Seoul.");
+    expect(row().textContent).not.toContain("passwords or keys");
+    expect(posts).toEqual([]);
+    await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Add to Memory")!.click());
+    expect(posts).toEqual(["- The user is a data scientist.\n- The user lives in Seoul.\nSource: Claude Code", JSON.stringify({ seen: ["a1", "b2"] })]);
+    expect(host.textContent).toContain("Successfully added memory from Claude Code!");
+    expect(host.querySelector("[data-local-notes]")).toBeNull();
+  });
+
+  it("is gone once its notes are added, and never says nothing new, even when the save added nothing", async () => {
+    const base = request.getMockImplementation()!;
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code"], notes: 2 });
+      if (path === "/api/about-you/local" && init?.method === "POST") return Response.json({ groups: [{ source: "Claude Code", facts: ["The user is a data scientist."] }], found: 1, hidden: 0, left: 0, seen: ["a1"] });
+      if (path === "/api/about-you/local" && init?.method === "PUT") return Response.json({ sources: [], notes: 0 });
+      if (path === "/api/about-you" && init?.method === "POST") return Response.json({ source: "Claude Code", found: 1, added: 0, duplicates: 1, hidden: 0, flagged: [], sources });
+      return base(path, init);
+    });
+    await render();
+    await click("Import");
+    await act(async () => [...host.querySelector("[data-local-notes]")!.querySelectorAll("button")].find((node) => node.textContent === "Add to Memory")!.click());
+    expect(host.querySelector("[data-local-notes]")).toBeNull();
+    expect(host.textContent).not.toContain("Nothing new");
+    expect(request.mock.calls.filter(([path, init]) => path === "/api/about-you/local" && init?.method === "PUT")).toHaveLength(1);
+  });
+
+  it("goes away quietly on a tap that brings nothing more, even with lines left past the cap", async () => {
+    const base = request.getMockImplementation()!;
+    let taps = 0;
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code"], notes: 1 });
+      if (path === "/api/about-you/local" && init?.method === "POST") {
+        return Response.json(taps++ ? { groups: [], found: 250, hidden: 0, left: 50 } : { groups: [{ source: "Claude Code", facts: ["The user is a data scientist."] }], found: 250, hidden: 0, left: 50 });
+      }
+      return base(path, init);
+    });
+    await render();
+    const row = () => host.querySelector("[data-local-notes]")!;
+    await click("Import");
+    await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
+    await click("Import");
+    expect(host.querySelector("[data-local-notes]")).toBeNull();
+    expect(host.textContent).not.toContain("Nothing new");
+  });
+
+  it("the row shows only its title and Import, with no count or left-out line, after a tap over the cap", async () => {
+    const base = request.getMockImplementation()!;
+    let taps = 0;
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code"], notes: 4 });
+      if (path === "/api/about-you/local" && init?.method === "POST") {
+        return Response.json(taps++ ? { groups: [], found: 234, hidden: 1, left: 34 } : { groups: [{ source: "Claude Code", facts: ["The user is a data scientist."] }], found: 234, hidden: 1, left: 34 });
+      }
+      return base(path, init);
+    });
+    await render();
+    const row = () => host.querySelector("[data-local-notes]")!;
+    const text = () => row().textContent!.replace(/\s+/g, "");
+    const title = "FoundnotesfromClaudeCodeonthisPC";
+    expect(text()).toBe(`${title}Import`);
+    await click("Import");
+    expect(row().textContent).not.toContain("4 notes");
+    expect(row().textContent).not.toContain("Left out");
+    await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
+    await click("Import");
+    expect(host.querySelector("[data-local-notes]")).toBeNull();
+  });
+
+  it("shows no row when this PC has no notes", async () => {
+    const base = request.getMockImplementation()!;
+    request.mockImplementation(async (path: string, init?: RequestInit) =>
+      path === "/api/about-you/local" ? Response.json({ sources: [], notes: 0 }) : base(path, init));
+    await render();
+    expect(host.querySelector("[data-local-notes]")).toBeNull();
+  });
+
   it("tracks memory.import on a successful add", async () => {
     const track = vi.spyOn(usageStats, "trackFeature");
     await render();
