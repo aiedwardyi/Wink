@@ -471,6 +471,22 @@ export function MessageMenu({
     );
   };
 
+  const copyItem = (
+    <button
+      type="button"
+      role="menuitem"
+      data-menu-copy
+      onClick={() => {
+        void navigator.clipboard?.writeText(copyText);
+        closeMenu(opener, ref.current, onClose);
+      }}
+      className={cn(ROW_CLASS, touch && "min-h-10")}
+    >
+      <Copy size={16} className="text-ink-secondary" />
+      {t("chat.copy")}
+    </button>
+  );
+
   if (target.queued) {
     const { sendNow, cancel } = target.queued;
     return createPortal(
@@ -506,6 +522,7 @@ export function MessageMenu({
           <X size={16} className="text-ink-secondary" />
           {t("chat.cancelQueuedAction")}
         </button>
+        {copyItem}
       </div>,
       document.body,
     );
@@ -576,7 +593,7 @@ export function MessageMenu({
           {target.notice ? t(pinned ? "teamRoom.unpinNotice" : "teamRoom.pinNotice") : t(pinned ? "chat.unpinMessage" : "chat.pinMessage")}
         </button>
       )}
-      {onReply && message.kind === "text" && (
+      {onReply && message.kind === "text" && !message.placeholder && (
         <button
           type="button"
           role="menuitem"
@@ -591,19 +608,7 @@ export function MessageMenu({
           {t("chat.reply")}
         </button>
       )}
-      <button
-        type="button"
-        role="menuitem"
-        data-menu-copy
-        onClick={() => {
-          void navigator.clipboard?.writeText(copyText);
-          closeMenu(opener, ref.current, onClose);
-        }}
-        className={cn(ROW_CLASS, touch && "min-h-10")}
-      >
-        <Copy size={16} className="text-ink-secondary" />
-        {t("chat.copy")}
-      </button>
+      {copyItem}
       {onDelete && (
         <button
           type="button"
