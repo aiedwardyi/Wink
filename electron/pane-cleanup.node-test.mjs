@@ -2090,9 +2090,16 @@ test("the link index lists node_modules packages without walking into them", asy
   fs.mkdirSync(path.dirname(link));
   fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
   await eligible(f);
+  const promises = await import("node:fs/promises");
+  const readdir = promises.default.readdir;
+  const read = [];
+  t.mock.method(promises.default, "readdir", (dir, ...rest) => {
+    read.push(path.resolve(String(dir)));
+    return readdir(dir, ...rest);
+  });
   await f.cleanup.sweep();
-  const stats = events(f).findLast((line) => line.kind === "links");
-  assert.ok(stats.dirs < 20, `${stats.dirs} dirs walked`);
+  const inside = [path.join(modules, ".pnpm", "pkg@1", "node_modules", "pkg"), path.join(modules, "plain")];
+  assert.deepEqual(read.filter((dir) => inside.some((pkg) => dir.startsWith(pkg))), []);
   assert.equal(fs.existsSync(path.join(target, "file")), true);
   assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [line.reason, line.link]), [["linked", link]]);
   assert.deepEqual(f.warnings, []);
@@ -2162,6 +2169,45 @@ test("Settings reaches the sizes and Clean up through the cleanup worker", async
   while (done.cleaning || done.measuring) done = await worker.storage();
   assert.deepEqual(done.cleaned.kept, []);
   assert.equal(done.cleaned.removed, 0);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a node_modules/.bin link into a closed worktree keeps it", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const link = path.join(f.worktreeRoot, "host", "node_modules", ".bin", "tool");
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(path.join(target, "file")), true);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [line.reason, line.link]), [["linked", link]]);
+  assert.deepEqual(f.warnings, []);
+  fs.unlinkSync(link);
+});
+
+test("Clean up removes a scratch folder two closed rows share", async (t) => {
+  const f = fixture(t);
+  for (const id of ["pane-1", "pane-2"]) {
+    f.cleanup.opened({ ...f.session, id });
+    await f.cleanup.closed({ ...f.session, id }, true);
+  }
+  f.advance(4 * DAY_MS);
+  const after = await f.cleanup.clean();
+  assert.equal(fs.existsSync(f.scratch), false);
+  assert.deepEqual([after.cleaned.removed, after.cleaned.kept], [1, []]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a file whose hard links are all inside the folder counts once", async (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.scratch, "big"), "x".repeat(4096));
+  fs.linkSync(path.join(f.scratch, "big"), path.join(f.scratch, "again"));
+  await eligible(f);
+  assert.equal((await f.cleanup.measure()).total, 4096 + 7);
+  const after = await f.cleanup.clean();
+  assert.equal(fs.existsSync(f.scratch), false);
+  assert.equal(after.cleaned.freed, 4096 + 7);
   assert.deepEqual(f.warnings, []);
 });
 

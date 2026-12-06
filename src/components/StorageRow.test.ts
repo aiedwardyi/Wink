@@ -87,6 +87,17 @@ it("a tap on the phone opens the skip rules in Korean", async () => {
   } finally { await unmount(); }
 });
 
+it("a failed Clean up keeps the row and reads the size again", async () => {
+  const { host, unmount } = await mount();
+  try {
+    request.mockRejectedValueOnce(new Error("network"));
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+    expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(false);
+  } finally { await unmount(); }
+});
+
 it("renders nothing where the desktop cannot measure", async () => {
   request.mockRejectedValue(new Error("storage unavailable"));
   const { host, unmount } = await mount();

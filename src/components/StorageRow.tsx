@@ -48,8 +48,8 @@ export function StorageRow() {
     if (busy) return;
     try {
       setReport(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" })));
-      setAsked((count) => count + 1);
-    } catch { setMissing(true); }
+    } catch {}
+    setAsked((count) => count + 1);
   };
   if (missing) return null;
   const botName = (botId: string | null) => state.bots.find((bot) => bot.id === botId)?.name ?? t("settings.storage.otherBot");

@@ -147,7 +147,7 @@ function through(names, file) {
   return false;
 }
 
-// Links under node_modules sit in node_modules folders, scopes and pnpm's store; a package's own files are never walked.
+// Links under node_modules sit in node_modules folders, .bin, scopes and pnpm's store; a package's own files are never walked.
 const within = (roots, name) => {
   const root = roots.find((item) => contains(item.normalized, name));
   const parts = root ? path.relative(root.normalized, name).split(path.sep) : [];
@@ -155,7 +155,7 @@ const within = (roots, name) => {
   if (at === -1) return null;
   const rest = parts.slice(at + 1);
   const group = rest[0]?.startsWith("@") || rest[0] === ".pnpm";
-  if (!rest.length || (rest.length === 1 && group)) return null;
+  if (!rest.length || (rest.length === 1 && (group || rest[0] === ".bin"))) return null;
   return rest.length === 1 || (rest.length === 2 && group) ? MODULES : "";
 };
 
@@ -206,13 +206,26 @@ async function unlinkLinks(root, tracked = new Set(), current = () => true) {
   return active;
 }
 
-// Bytes a delete frees: a file another hard link still holds stays on disk. Null when the folder is gone.
+// Bytes a delete frees: a file another hard link outside the folder still holds stays on disk. Null when the folder is gone.
 async function freeable(root) {
   let bytes = 0;
+  const seen = new Map();
   try {
     const stat = await fsp.lstat(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
-    await walk(root, (_file, entry) => { if (entry.isFile() && entry.nlink <= 1) bytes += entry.size; });
+    if (!stat.isDirectory()) return null;
+    await walk(root, async (file, entry) => {
+      if (!entry.isFile()) return;
+      if (entry.nlink <= 1) {
+        bytes += entry.size;
+        return;
+      }
+      // Windows inode numbers pass 2^53, so only bigint ones tell two files apart.
+      const { dev, ino } = await fsp.lstat(file, { bigint: true });
+      const key = `${dev}:${ino}`;
+      const count = (seen.get(key) ?? 0) + 1;
+      seen.set(key, count);
+      if (count === entry.nlink) bytes += entry.size;
+    });
   } catch (error) { if (error.code === "ENOENT" && !bytes) return null; }
   return bytes;
 }
@@ -987,7 +1000,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const before = [];
       for (const { file, worktree } of await leftovers(entry, norm)) {
         const key = await norm(file);
-        if (!stayed.has(key) && !before.some((item) => item.key === key) && !await absent(file)) before.push({ file, worktree, key, bytes: sizes.get(key) ?? await freeable(file) ?? 0 });
+        if (!before.some((item) => item.key === key) && !await absent(file)) before.push({ file, worktree, key, bytes: sizes.get(key) ?? await freeable(file) ?? 0 });
       }
       if (!before.length) continue;
       why.clear();
@@ -997,6 +1010,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       for (const [target, reason] of why) said.set(await norm(target), reason);
       for (const { file, worktree, key, bytes } of before) {
         if (await absent(file)) {
+          stayed.delete(key);
           freed += bytes;
           removed++;
           continue;
