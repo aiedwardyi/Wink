@@ -132,6 +132,8 @@ async function mountLimit(locale: LocaleId, props: Partial<Parameters<typeof Err
     createElement(ErrorRow, { botId: "bot", message: RAW, usageLimit: { resetsAt: null, instanceId: "codex" }, ...props }))));
   return { host, close: async () => { await act(async () => root.unmount()); host.remove(); } };
 }
+// Each name in the room line keeps its words together (no-break spaces).
+const roomLine = (host: HTMLElement) => host.querySelector("[data-usage-room]")?.textContent?.replaceAll("\u00a0", " ");
 const when = (locale: LocaleId, at: number) => new Intl.DateTimeFormat(locale, { month: locale === "en" ? "short" : "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
 
 it.each([undefined, "waiting", "manual", "finished", "dispatching"] as const)("Korean leads with Wink's own line and drops the engine's English (wait %s)", async (state) => {
@@ -165,7 +167,7 @@ it.each(["en", "ko"] as const)("a weekly limit offers Switch model when another 
   const onSwitch = vi.fn();
   const view = await mountLimit(locale, { instances: [codex(Date.now() + WEEK), claude(20)], onSwitch, usageWait: { ...base, weekly: true } });
   try {
-    expect(view.host.querySelector("[data-usage-room]")?.textContent).toBe(translate(locale, "chat.usageRoomLeft", { engines: "Claude" }));
+    expect(roomLine(view.host)).toBe(translate(locale, "chat.usageRoomLeft", { engines: translate(locale, "chat.usageEngineAccount", { engine: "Claude" }) }));
     const button = view.host.querySelector<HTMLButtonElement>("[data-usage-switch]");
     expect(button?.textContent).toContain(translate(locale, "activity.switchModel"));
     await act(async () => button!.click());
@@ -202,7 +204,7 @@ it.each([["en", "Use other ChatGPT account"], ["ko", "다른 ChatGPT 계정에�
   try {
     const button = view.host.querySelector<HTMLButtonElement>("[data-usage-switch]");
     expect(button?.textContent?.trim()).toBe(label);
-    expect(view.host.querySelector("[data-usage-room]")?.textContent).toContain(locale === "en" ? "other ChatGPT account" : "다른 ChatGPT 계정");
+    expect(roomLine(view.host)).toContain(locale === "en" ? "other ChatGPT account" : "다른 ChatGPT 계정");
     expect(view.host.textContent).not.toContain(translate(locale, "activity.switchModel"));
     await act(async () => button!.click());
     expect(onSwitch).toHaveBeenCalledTimes(1);
@@ -220,5 +222,22 @@ it.each(["en", "ko"] as const)("Cancel sits on the action row beside the pill, n
       expect(view.host.querySelector("[data-usage-lead]")?.parentElement?.className).toMatch(/break-keep/);
       expect(view.host.querySelector("[data-usage-lead]")?.className).toMatch(/text-balance/);
     }
+  } finally { await view.close(); }
+});
+
+const KINDS = { claudeAgent: "chat.usageEngineAccount", codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
+const plan = (driverKind: string, usedPercent: number): InstanceInfo => ({
+  ...codex(null), instanceId: driverKind, driverKind, displayName: driverKind, accountOf: driverKind,
+  rateLimits: { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent, resetsAt: Date.now() + (usedPercent >= 100 ? WEEK : 2 * WEEK) }] },
+});
+
+it.each((["en", "ko"] as const).flatMap((locale) => Object.keys(KINDS).map((kind) => [locale, kind] as const)))("the room line names each plan the way the card's lead does (%s, %s limited)", async (locale, limited) => {
+  const view = await mountLimit(locale, { usageLimit: { resetsAt: null, instanceId: limited }, instances: Object.keys(KINDS).map((kind) => plan(kind, kind === limited ? 100 : 20)), onSwitch: vi.fn(), usageWait: { ...base, weekly: true } });
+  try {
+    const names = Object.entries(KINDS).filter(([kind]) => kind !== limited).map(([, key]) => translate(locale, key, { engine: "Claude" }));
+    const room = roomLine(view.host);
+    expect(room).toBe(translate(locale, "chat.usageRoomLeft", { engines: names.join(", ") }));
+    if (limited !== "codex") expect(room).toContain(locale === "en" ? "ChatGPT account" : "ChatGPT 계정");
+    expect(view.host.textContent).not.toContain("Codex");
   } finally { await view.close(); }
 });

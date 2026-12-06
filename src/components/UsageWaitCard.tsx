@@ -61,14 +61,14 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
     && (instance.driverKind !== limited?.driverKind || instance.accountOf === group));
   const open = others.filter((instance) => spentUntil(instance, now) === null);
   const spare = open.filter((instance) => instance.driverKind === limited?.driverKind).sort((a, b) => peak(a) - peak(b))[0];
-  const room = [...new Set(open.map((instance) => instance.driverKind === limited?.driverKind ? t("chat.usageOtherAccount", { account: account(instance.driverKind) }) : engineName(instance.driverKind)!))];
+  const room = [...new Set(open.map((instance) => instance.driverKind === limited?.driverKind ? t("chat.usageOtherAccount", { account: account(instance.driverKind) }) : account(instance.driverKind)))];
   const soonest = [back, ...others.map((instance) => spentUntil(instance, now))].filter((at): at is number => at !== null);
   const switchable = Boolean(onSwitch) && (usageWait?.weekly === true || (back !== null && back - now > LONG_WAIT_MS));
   const offer = switchable && room.length > 0;
-  const dim = "mt-1 block text-[12px] text-ink-secondary";
+  const dim = "mt-1 block text-balance text-[12px] text-ink-secondary";
   return (
     <div className="animate-fade-in flex justify-start">
-      <div data-usage-wait="" className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink">
+      <div data-usage-wait="" className="w-fit max-w-[min(42rem,78%)] max-sm:max-w-full rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink">
         <div className="flex items-start gap-2">
           <Gauge size={15} className="mt-0.5 shrink-0 text-warning" />
           <div className={cn("min-w-0", locale === "ko" && "break-keep")}>
@@ -85,10 +85,10 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
               : details && <span data-engine-details-body="" className={cn(dim, "break-words")}>{details}</span>}
             {switchable && (offer || !room.length) && (
               <span data-usage-room="" className={dim}>
-                {room.length ? t("chat.usageRoomLeft", { engines: room.join(", ") }) : soonest.length ? t("chat.usageRoomNoneAt", { time: when(Math.min(...soonest)) }) : t("chat.usageRoomNone")}
+                {room.length ? t("chat.usageRoomLeft", { engines: room.map((name) => name.replaceAll(" ", "\u00a0")).join(", ") }) : soonest.length ? t("chat.usageRoomNoneAt", { time: when(Math.min(...soonest)) }) : t("chat.usageRoomNone")}
               </span>
             )}
-            <div data-usage-actions="" className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-secondary">
+            <div data-usage-actions="" className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-secondary [@media(pointer:coarse)]:gap-y-[21px]">
               {!usageWait && onRetry && (
                 <button onClick={onRetry} disabled={retryDisabled}
                   className="flex items-center gap-1.5 rounded-full border border-warning/30 px-2.5 py-1 text-ink hover:bg-warning/15 disabled:pointer-events-none disabled:opacity-50">
