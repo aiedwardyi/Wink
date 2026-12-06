@@ -33,8 +33,11 @@
 .install-tiles-frame { position: relative; }
 .install-tiles-layer { position: absolute; inset: 0; opacity: 0; transition: opacity var(--motion-large) var(--ease-standard); }
 .install-tiles-layer[data-shown] { opacity: 1; }
-.install-tiles-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.install-tiles-foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-top: 8px; }
 .install-tiles-foot .whats-new-tile-title { margin-top: 0; }
+.install-tiles-text { display: grid; min-width: 0; }
+/* a hidden line still holds its row, so the footer keeps its height on the other tiles */
+.install-tiles-sub:not([data-current]) { visibility: hidden; animation: none; }
 .install-tiles-dots { display: flex; gap: 2px; margin-right: -6px; }
 .install-tiles-dots button { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 9px; cursor: pointer; }
 .install-tiles-dots button::before { content: ""; width: 6px; height: 6px; border-radius: 3px; background: color-mix(in oklab, var(--color-ink) 25%, transparent); }
