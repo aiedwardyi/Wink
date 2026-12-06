@@ -96,7 +96,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const buttonClassName = "flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink hover:bg-control disabled:cursor-default";
     const mark = <ProviderBrandMark driverKind={instance.driverKind} size={16} />;
     const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{installed ? t("engines.signIn") : working || failed ? label : t("engines.install")}</span>;
-    const content = featured ? <>{mark}{instance.displayName}{action}</> : <>
+    const content = featured || working || failed ? <>{mark}{instance.displayName}{action}</> : <>
       {mark}{label}
       <span className="ml-auto flex items-center gap-1.5 text-[11.5px] font-normal text-ink-secondary">{accountKey && t(accountKey)}{ready && <Check size={14} strokeWidth={2.5} className="text-success" />}</span>
     </>;

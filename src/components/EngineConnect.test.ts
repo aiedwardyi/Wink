@@ -604,9 +604,10 @@ describe("first engine connection", () => {
     await press(codex);
     const cancel = locale === "en" ? "Cancel" : "취소";
     const openAgain = locale === "en" ? "Open Again" : "다시 열기";
+    const browser = locale === "en" ? "Finish in the browser that opened." : "열린 브라우저에서 로그인을 마무리하세요.";
     for (const [row, name] of [[claude, "Claude"], [codex, "Codex"]] as const) {
       expect(row.querySelector("[data-sign-in]")).toBeNull();
-      expect(row.textContent).toBe(`${name}${openAgain}${cancel}`);
+      expect(row.textContent).toBe(`${name}${openAgain}${cancel}${browser}`);
       expect(nameRow(row).textContent).toBe(`${name}${openAgain}${cancel}`);
       expect(nameRow(row).querySelector("a")?.textContent).toBe(openAgain);
     }
@@ -614,6 +615,15 @@ describe("first engine connection", () => {
     await advance(2000);
     expect(nameRow(claude).textContent).toBe(`Claude${locale === "en" ? "Connected" : "연결됨"}`);
     expect(nameRow(codex).textContent).toBe(`Codex${openAgain}${cancel}`);
+  });
+
+  it.each(["en", "ko"] as const)("keeps the engine's name on a second AI's row while it installs in %s", async (locale) => {
+    persistPreference(locale);
+    instances[0]!.snapshot = { state: "available", authenticated: true };
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    const codex = host.querySelector('[data-engine-connect="codex"]')!;
+    await press(codex);
+    expect(codex.querySelector("button")!.textContent).toBe(`Codex${locale === "en" ? "Open Again" : "다시 열기"}`);
   });
 
   it("keeps the browser code form under the signing-in row, not inside it", async () => {
