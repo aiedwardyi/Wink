@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import fsp from "node:fs/promises";
 import path from "node:path";
 
 // A parentless orphan has no trace back to its pane, but it still carries the pane's ORBIT_PANE.
@@ -68,21 +67,13 @@ export async function paneTagged(panes, platform = process.platform, env = proce
       const [pane, pid] = line.trim().split(" ");
       if (panes.includes(pane) && Number.isInteger(Number(pid))) found.push({ pane, pid: Number(pid) });
     }
-  } else if (platform === "linux") {
-    for (const name of await fsp.readdir("/proc")) {
-      if (!/^\d+$/.test(name)) continue;
-      let environ;
-      try { environ = `\0${await fsp.readFile(`/proc/${name}/environ`, "latin1")}`; } catch { continue; }
-      for (const pane of panes) if (environ.includes(`\0ORBIT_PANE=${pane}\0`)) found.push({ pane, pid: Number(name) });
-    }
   }
-  // macOS ps -E joins arguments and environment with spaces, so no whole ORBIT_PANE entry can be told apart; there only the lifetime trace stops leftovers.
+  // Elsewhere only the lifetime trace stops leftovers: Linux /proc shows the environment a process was started with, and macOS ps -E cannot tell a whole ORBIT_PANE entry apart.
   return found.filter(({ pid }) => !own.has(pid));
 }
 
-/** For a process meant to outlive the pane that started it. Linux shows others the environment a process was started with, so there it starts over without the tag, as the same pid. */
+/** For a process meant to outlive the pane that started it. */
 export function leavePane() {
   if (process.env.ORBIT_PANE === undefined) return;
   delete process.env.ORBIT_PANE;
-  if (process.platform === "linux") process.execve(process.execPath, [process.execPath, ...process.execArgv, ...process.argv.slice(1)], process.env);
 }

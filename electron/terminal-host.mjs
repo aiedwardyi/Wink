@@ -1036,14 +1036,14 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     return recheckNext.done;
   };
   // The list comes before the kill: a process is traced to the pane only through parents still in the table, and the kill takes the CLI.
-  // An orphan whose parent already exited is in no trace; on close the pane's env tag finds it, so a process meant to outlive its pane calls leavePane.
+  // An orphan whose parent already exited is in no trace; on Windows the pane's env tag finds it on close, so a process meant to outlive its pane calls leavePane.
   const stopLeftovers = (session) => {
     const root = session.pty.pid;
     if (!processes || !session.botPane || !Number.isInteger(root) || session.pty.released?.()) return null;
     if (session.leftovers) return session.leftovers;
     const slack = platform === "win32" ? 0 : 999;
     const until = session.exitedAt ?? now();
-    const tag = session.closing && session.typed && processes.tagged ? session.id : null;
+    const tag = platform === "win32" && session.closing && session.typed && processes.tagged ? session.id : null;
     const snapshot = Promise.resolve().then(() => processes.list());
     void snapshot.then(async (first) => {
       const before = paneDescendants(first, root, session.startedAt, until, slack);

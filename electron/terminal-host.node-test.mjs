@@ -1267,13 +1267,13 @@ test("closing a bot pane on Windows stops what its CLI started, though the kill 
 
 const recheckWait = () => new Promise((resolve) => setTimeout(resolve, 3_300));
 
-test("a bot pane whose shell exits by itself stops nothing it left; closing it later stops its traced and tagged leftovers", async (t) => {
+test("a Windows bot pane whose shell exits by itself stops nothing it left; closing it later stops its traced and tagged leftovers", async (t) => {
   const stopped = [];
   const scans = [];
   const table = [{ pid: 101, ppid: 1, created: 999_000 }, { pid: 9001, ppid: 101, created: 1_000_500 }, { pid: 9002, ppid: 1, created: 1_000_600 }];
   let owner;
   let time = 1_000_000;
-  const f = fixture({ owner: () => owner, now: () => time, processes: { list: async () => table, tagged: async (panes) => { scans.push(panes); return panes.map((pane) => ({ pane, pid: 9002 })); }, stop: (pid) => stopped.push(pid) } });
+  const f = fixture({ owner: () => owner, platform: "win32", now: () => time, processes: { list: async () => table, tagged: async (panes) => { scans.push(panes); return panes.map((pane) => ({ pane, pid: 9002 })); }, stop: (pid) => stopped.push(pid) } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   const pane = await f.host.openForBot("bot-1", { label: "EXIT-1" });
@@ -1288,13 +1288,13 @@ test("a bot pane whose shell exits by itself stops nothing it left; closing it l
   assert.deepEqual(stopped.sort((a, b) => a - b), [9001, 9002]);
 });
 
-test("closing a bot pane stops a tagged pid only while the process that held it at close still does, and never the shell", async (t) => {
+test("closing a Windows bot pane stops a tagged pid only while the process that held it at close still does, and never the shell", async (t) => {
   const stopped = [];
   let table = [{ pid: 101, ppid: 1, created: 999_000 }, { pid: 9100, ppid: 1, created: 1_000_500 }, { pid: 9101, ppid: 1, created: 1_000_600 }, { pid: 9102, ppid: 1, created: 1_000_700 }];
   let owner;
   let time = 1_000_000;
   const tagged = async ([pane]) => [...[101, 9100, 9101, 9103].map((pid) => ({ pane, pid })), { pane: "another-pane", pid: 9102 }];
-  const f = fixture({ owner: () => owner, now: () => time, processes: { list: async () => table, tagged, stop: (pid) => stopped.push(pid) } });
+  const f = fixture({ owner: () => owner, platform: "win32", now: () => time, processes: { list: async () => table, tagged, stop: (pid) => stopped.push(pid) } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   const pane = await f.host.openForBot("bot-1", { label: "PID-1" });
@@ -1313,7 +1313,7 @@ test("a pane whose worker host connection went is released: closing it stops not
   const table = [{ pid: 101, ppid: 1, created: 999_000 }, { pid: 102, ppid: 1, created: 999_000 }, { pid: 9001, ppid: 101, created: 1_000_500 }, { pid: 9002, ppid: 102, created: 1_000_500 }];
   let owner;
   let time = 1_000_000;
-  const f = fixture({ owner: () => owner, now: () => time, processes: { list: async () => { listed += 1; return table; }, tagged: async (panes) => panes.map((pane, index) => ({ pane, pid: 101 + index })), stop: (pid) => stopped.push(pid) } });
+  const f = fixture({ owner: () => owner, platform: "win32", now: () => time, processes: { list: async () => { listed += 1; return table; }, tagged: async (panes) => panes.map((pane, index) => ({ pane, pid: 101 + index })), stop: (pid) => stopped.push(pid) } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   const lost = await f.host.openForBot("bot-1", { label: "LOST-1" });
@@ -1331,7 +1331,7 @@ test("a pane whose worker host connection went is released: closing it stops not
   assert.deepEqual(stopped, []);
 });
 
-test("closing many bot panes scans for tags one at a time, only for panes that ran something", async (t) => {
+test("closing many Windows bot panes scans for tags one at a time, only for panes that ran something", async (t) => {
   const scans = [];
   let running = 0;
   let most = 0;
@@ -1343,7 +1343,7 @@ test("closing many bot panes scans for tags one at a time, only for panes that r
     return [];
   };
   let owner;
-  const f = fixture({ owner: () => owner, processes: { list: async () => [], tagged, stop() {} } });
+  const f = fixture({ owner: () => owner, platform: "win32", processes: { list: async () => [], tagged, stop() {} } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   for (let index = 0; index < 8; index++) await f.host.openForBot("bot-1", { label: `IDLE-${index}` });
@@ -1361,6 +1361,23 @@ test("closing many bot panes scans for tags one at a time, only for panes that r
   assert.equal(most, 1);
   assert.ok(scans.length <= 2, `${scans.length} scans`);
   assert.deepEqual(scans.flat().sort(), used.sort());
+});
+
+test("on Linux and macOS closing a used pane with no descendants reads the table once and scans no tags, as before the sweep", async (t) => {
+  for (const platform of ["linux", "darwin"]) {
+    const counts = { listed: 0, tagged: 0, stopped: 0 };
+    let owner;
+    let time = 1_000_000;
+    const f = fixture({ owner: () => owner, platform, now: () => time, processes: { list: async () => { counts.listed += 1; return [{ pid: 101, ppid: 1, created: 999_000 }]; }, tagged: async () => { counts.tagged += 1; return []; }, stop: () => { counts.stopped += 1; } } });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { label: "POSIX-1" });
+    await f.host.write(f.event, pane.sessionId, "npm test\r");
+    time = 1_002_000;
+    await f.host.closeForBot("bot-1", pane.sessionId);
+    await recheckWait();
+    assert.deepEqual({ platform, ...counts }, { platform, listed: 1, tagged: 0, stopped: 0 });
+  }
 });
 
 test("on macOS no process counts as tagged, since ps -E cannot tell a whole ORBIT_PANE entry from text inside another", async () => {
@@ -5606,7 +5623,7 @@ const realPanes = (t) => {
 };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-test("closing a bot pane stops a detached grandchild whose parent already exited, leaves a sibling pane's, and a shell that exits by itself stops nothing", { skip: process.platform === "darwin", timeout: 120_000 }, async (t) => {
+test("closing a Windows bot pane stops a detached grandchild whose parent already exited, leaves a sibling pane's, and a shell that exits by itself stops nothing", { skip: process.platform !== "win32", timeout: 120_000 }, async (t) => {
   const { f, dir, prompts, launched } = realPanes(t);
   const starter = path.join(dir, "orphan.cjs");
   fs.writeFileSync(starter, 'const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nchild.unref();\nrequire("node:fs").writeFileSync(process.argv[2], String(child.pid));\n');
@@ -5721,7 +5738,7 @@ const freePort = () => new Promise((resolve) => {
   const server = net.createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); });
 });
 
-test("closing a pane keeps a Wink started from it, the process that left the pane and what it starts", { skip: process.platform === "darwin", timeout: 60_000 }, async (t) => {
+test("closing a pane keeps a Wink started from it, the process that left the pane and what it starts", { skip: process.platform !== "win32", timeout: 60_000 }, async (t) => {
   const { dir, start, pids, close } = await handoffPane(t);
   copyInto(dir, "electron/entry.mjs", "electron/pane-reap.mjs");
   writeInto(dir, { "package.json": '{ "type": "module" }\n', "electron/main.mjs": 'import { spawn } from "node:child_process";\nimport fs from "node:fs";\nconst child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nfs.writeFileSync("child.pid", `${child.pid}\\n`);\nfs.writeFileSync("main.pid", `${process.pid}\\n`);\nsetInterval(() => {}, 1000);\n' });
@@ -5732,7 +5749,7 @@ test("closing a pane keeps a Wink started from it, the process that left the pan
   assert.deepEqual([main, child].filter((pid) => stopped.includes(pid)), []);
 });
 
-test("closing a pane keeps a development desktop started from it, with its launcher, server and Vite", { skip: process.platform === "darwin", timeout: 90_000 }, async (t) => {
+test("closing a pane keeps a development desktop started from it, with its launcher, server and Vite", { skip: process.platform !== "win32", timeout: 90_000 }, async (t) => {
   const { dir, start, pids, close } = await handoffPane(t);
   copyInto(dir, "scripts/dev.mjs", "electron/local-api-auth.mjs", "electron/pane-reap.mjs");
   const stand = (name, listen) => `import fs from "node:fs";\nimport http from "node:http";\nhttp.createServer((request, response) => response.end(JSON.stringify({ pid: process.pid }))).listen(${listen}, "127.0.0.1", () => {\n  fs.writeFileSync("${name}.pid", \`\${process.pid}\\n\`);\n  process.send?.({ type: "orbit:api-token", token: "a".repeat(48) });\n});\n`;
