@@ -7,11 +7,12 @@
 // agy loads as its global rules on every Gemini turn (drivers/antigravity.ts runs turns with the user's
 // own home). Also left out: any file whose name reads like a credential, and anything that is not a
 // plain file with one name in a real folder, so a link cannot lead a read anywhere else.
+import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
-import { aboutYouSources, factsOf, keyOf } from "./about-you.ts";
+import { aboutYouSources, factsOf, keyOf, localNotesSeen, saveLocalNotesSeen } from "./about-you.ts";
 import { MEMORY_MAX_LINES } from "./workspace.ts";
 
 /** What the notes bring at most, over every import from one tool: the lines every prompt carries. */
@@ -20,13 +21,14 @@ export const LOCAL_NOTES_MAX_FACTS = MEMORY_MAX_LINES;
 const NOTE_MAX_BYTES = 256 * 1024;
 const CREDENTIAL = /auth|cred|key|passw|secret|token/i;
 
-type Note = { source: string; path: string; mtimeMs: number; dev: bigint; ino: bigint };
+// stamp: the file's path, change time and size, so a note edited since it was imported reads as new without opening it
+type Note = { source: string; path: string; mtimeMs: number; dev: bigint; ino: bigint; stamp: string };
 export type LocalNotesGroup = { source: string; facts: string[] };
-/** The row's line before the tap: which tools left notes, and how many files. */
+/** The row's line before the tap: which tools left notes not yet imported, and how many files. */
 export type LocalNotesFound = { sources: string[]; notes: number };
 /** What the tap brings for review: found counts every fact read, hidden what the password filter held back,
- * left the new facts past what one tool may bring. */
-export type LocalNotesRead = { groups: LocalNotesGroup[]; found: number; hidden: number; left: number };
+ * left the new facts past what one tool may bring, seen the stamps of the notes read, sent back once they are saved. */
+export type LocalNotesRead = { groups: LocalNotesGroup[]; found: number; hidden: number; left: number; seen: string[] };
 
 const lstat = (path: string): BigIntStats | undefined => {
   try {
@@ -50,7 +52,10 @@ export function localNotes(home = homedir()): Note[] {
   const add = (source: string, path: string) => {
     if (!/\.md$/i.test(path) || CREDENTIAL.test(basename(path))) return;
     const info = lstat(path);
-    if (info && plainNote(info)) notes.push({ source, path, mtimeMs: Number(info.mtimeMs), dev: info.dev, ino: info.ino });
+    if (info && plainNote(info)) {
+      const stamp = createHash("sha256").update(`${path}\0${info.mtimeNs}\0${info.size}`).digest("hex").slice(0, 32);
+      notes.push({ source, path, mtimeMs: Number(info.mtimeMs), dev: info.dev, ino: info.ino, stamp });
+    }
   };
   // Claude Code's auto memory: MEMORY.md and its topic files, one folder per project
   const projects = join(home, ".claude", "projects");
@@ -122,7 +127,8 @@ export function readLocalNotes(home = homedir()): LocalNotesRead {
   let found = 0;
   let hidden = 0;
   let left = 0;
-  for (const note of localNotes(home)) {
+  const notes = localNotes(home);
+  for (const note of notes) {
     const text = readNote(note);
     if (text === null) continue;
     const facts = factsOf(noteText(text));
@@ -144,11 +150,29 @@ export function readLocalNotes(home = homedir()): LocalNotesRead {
     room.set(note.source, space);
     if (group.length) groups.set(note.source, group);
   }
-  return { groups: [...groups].map(([source, facts]) => ({ source, facts })), found, hidden, left };
+  const stamps = notes.map(({ stamp }) => stamp);
+  if (!groups.size) recordSeen(notes, new Set(stamps));
+  return { groups: [...groups].map(([source, facts]) => ({ source, facts })), found, hidden, left, seen: stamps };
 }
 
-/** Finding them opens nothing before the tap. */
+// each tool's record is replaced by its notes as they are now, so one changed since the tap stays new
+function recordSeen(notes: Note[], stamps: Set<string>) {
+  const seen = localNotesSeen();
+  for (const source of new Set(notes.map((note) => note.source))) {
+    seen[source] = notes.filter((note) => note.source === source && stamps.has(note.stamp)).map(({ stamp }) => stamp);
+  }
+  saveLocalNotesSeen(seen);
+}
+
+/** After Add to Memory: the notes the tap read (its seen) count as imported. Stats only, like finding them. */
+export function markLocalNotesSeen(seen: string[], home = homedir()): LocalNotesFound {
+  recordSeen(localNotes(home), new Set(seen));
+  return localNotesFound(home);
+}
+
+/** Finding them opens nothing before the tap; a note already imported, and not changed since, is not offered. */
 export function localNotesFound(home = homedir()): LocalNotesFound {
-  const notes = localNotes(home);
+  const seen = localNotesSeen();
+  const notes = localNotes(home).filter(({ source, stamp }) => !seen[source]?.includes(stamp));
   return { sources: [...new Set(notes.map((note) => note.source))], notes: notes.length };
 }

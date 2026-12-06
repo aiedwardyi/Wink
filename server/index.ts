@@ -353,7 +353,7 @@ import { createMemoryPass } from "./memory-pass.ts";
 import { createMemorySleep } from "./memory-sleep.ts";
 import { createDreamLive } from "./dream-live.ts";
 import { aboutYouPrompt, aboutYouRoutes } from "./about-you.ts";
-import { localNotesFound, readLocalNotes } from "./local-memory.ts";
+import { localNotesFound, markLocalNotesSeen, readLocalNotes } from "./local-memory.ts";
 import { importMemoryPins } from "./import-memory-pin.ts";
 import { importMemoryRoute, importMemoryTool, importTurnGate } from "./memory-import-offer.ts";
 import { goalRoute } from "./goal-route.ts";
@@ -9741,6 +9741,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // notes Claude Code and Gemini keep on this PC: GET only lists them, POST reads them on the user's tap
     if (path === "/api/about-you/local" && method === "GET") return json(res, 200, localNotesFound());
     if (path === "/api/about-you/local" && method === "POST") return json(res, 200, readLocalNotes());
+    if (path === "/api/about-you/local" && method === "PUT") {
+      const sent = z.object({ seen: z.array(z.string()) }).safeParse(await readBody(req));
+      return sent.success ? json(res, 200, markLocalNotesSeen(sent.data.seen)) : json(res, 400, { error: "seen must be a list" });
+    }
     m = path.match(/^\/api\/about-you\/sources\/([^/]+)$/);
     if (m && method === "DELETE") {
       // the removed lines are out of every bot's lookup before the removal is answered

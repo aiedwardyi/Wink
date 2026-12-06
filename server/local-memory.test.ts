@@ -4,9 +4,9 @@ import * as os from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addToAboutYou } from "./about-you.ts";
+import { addToAboutYou, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
-import { decodeNote, LOCAL_NOTES_MAX_FACTS, localNotes, localNotesFound, readLocalNotes } from "./local-memory.ts";
+import { decodeNote, LOCAL_NOTES_MAX_FACTS, localNotes, localNotesFound, markLocalNotesSeen, readLocalNotes } from "./local-memory.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 // passed through, so a test can watch which of the fixture's files get opened
@@ -96,6 +96,7 @@ describe("notes already on this PC", () => {
       found: 3,
       hidden: 1,
       left: 0,
+      seen: localNotes(home).map(({ stamp }) => stamp),
     });
     expect(opened.sort()).toEqual([".claude/projects/C--work-app/memory/MEMORY.md", ".claude/projects/C--work-app/memory/user_role.md"]);
   });
@@ -145,7 +146,7 @@ describe("notes already on this PC", () => {
     const first = tap();
     for (const group of first.groups) expect(addToAboutYou(pasteOf(group), "2026-12-06")).toMatchObject({ source: group.source, added: group.facts.length, flagged: [] });
     expect(savedFile()).not.toContain("hunter2");
-    expect(tap()).toEqual({ groups: [], found: 3, hidden: 1, left: 0 });
+    expect(tap()).toMatchObject({ groups: [], found: 3, hidden: 1, left: 0 });
     for (const group of first.groups) expect(addToAboutYou(pasteOf(group), "2026-12-07")).toMatchObject({ added: 0 });
   });
 
@@ -164,9 +165,41 @@ describe("notes already on this PC", () => {
     expect(first.left).toBe(53);
   });
 
+  it("is not offered again once imported, until a note is added or changed, and finding still opens no note", () => {
+    const first = tap();
+    for (const group of first.groups) addToAboutYou(pasteOf(group), "2026-12-06");
+    expect(markLocalNotesSeen(first.seen, home)).toEqual({ sources: [], notes: 0 });
+    opened = [];
+    const found = () => onThisPc(() => localNotesFound());
+    expect(found()).toEqual({ sources: [], notes: 0 });
+    put(".claude/projects/C--work-app/memory/user_role.md", "- The user moved to Busan.", 9_000);
+    expect(found()).toEqual({ sources: ["Claude Code"], notes: 1 });
+    put(".claude/projects/C--new/memory/MEMORY.md", "- A new project.", 9_000);
+    expect(found()).toEqual({ sources: ["Claude Code"], notes: 2 });
+    expect(opened).toEqual([]);
+  });
+
+  it("counts a note changed after the tap as new, and a tap with nothing new as imported", () => {
+    const first = tap();
+    put(".claude/projects/C--work-app/memory/MEMORY.md", "- Changed after the tap.", 9_000);
+    expect(markLocalNotesSeen(first.seen, home)).toEqual({ sources: ["Claude Code"], notes: 1 });
+    for (const group of tap().groups) addToAboutYou(pasteOf(group), "2026-12-06");
+    expect(tap().groups).toEqual([]);
+    expect(onThisPc(() => localNotesFound())).toEqual({ sources: [], notes: 0 });
+  });
+
+  it("offers the notes again once their source is removed from Import Memory", () => {
+    const first = tap();
+    for (const group of first.groups) addToAboutYou(pasteOf(group), "2026-12-06");
+    markLocalNotesSeen(first.seen, home);
+    removeAboutYouSource("Claude Code");
+    expect(onThisPc(() => localNotesFound())).toEqual({ sources: ["Claude Code"], notes: 2 });
+  });
+
   it("is served on Import Memory's routes", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(index).toContain('path === "/api/about-you/local" && method === "GET") return json(res, 200, localNotesFound())');
     expect(index).toContain('path === "/api/about-you/local" && method === "POST") return json(res, 200, readLocalNotes())');
+    expect(index).toContain('return sent.success ? json(res, 200, markLocalNotesSeen(sent.data.seen))');
   });
 });

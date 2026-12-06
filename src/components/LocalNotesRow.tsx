@@ -8,11 +8,12 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 
 type Source = { source: string; facts: string[]; date?: string };
 type Found = { sources: string[]; notes: number };
-type Review = { groups: { source: string; facts: string[] }[]; found: number };
-export type LocalNotesSaved = { sources: Source[]; note: { text: string; ok: boolean } };
+type Review = { groups: { source: string; facts: string[] }[]; seen: string[] };
+export type LocalNotesSaved = { sources: Source[]; note: { text: string; ok: boolean } | null };
 
 /** Import Memory's offer of the notes another AI tool keeps on this PC (Claude Code's auto memory). Finding them opens no file;
- * Import reads them for review, and Add to Memory saves each tool's lines the way a paste is saved. */
+ * Import reads them for review, and Add to Memory saves each tool's lines the way a paste is saved;
+ * then the row is gone until a note is new or changed. */
 export function LocalNotesRow({ onSaved }: { onSaved: (saved: LocalNotesSaved) => void }) {
   const { t, locale } = useI18n();
   const [found, setFound] = useState<Found | null>(null);
@@ -40,7 +41,7 @@ export function LocalNotesRow({ onSaved }: { onSaved: (saved: LocalNotesSaved) =
     try {
       const body: Review = await api("/api/about-you/local", { method: "POST" });
       if (body.groups.length) setReview(body);
-      else setNote(t(body.found ? "aboutYou.nothingNew" : "aboutYou.localNone"));
+      else setFound(null);
     } catch {
       setNote(t("aboutYou.loadFailed"));
     } finally {
@@ -61,8 +62,10 @@ export function LocalNotesRow({ onSaved }: { onSaved: (saved: LocalNotesSaved) =
         sources = body.sources;
       }
       trackFeature("memory.import");
+      await api("/api/about-you/local", { method: "PUT", body: JSON.stringify({ seen: review.seen }) }).catch(() => {});
       setReview(null);
-      onSaved({ sources: sources!, note: added ? { text: t("aboutYou.success", { source: names(review.groups.map(({ source }) => source)) }), ok: true } : { text: t("aboutYou.nothingNew"), ok: false } });
+      setFound(null);
+      onSaved({ sources: sources!, note: added ? { text: t("aboutYou.success", { source: names(review.groups.map(({ source }) => source)) }), ok: true } : null });
     } catch {
       // a tool saved before the failure stays saved, so the list is shown and the note does not say nothing changed
       if (sources) {
