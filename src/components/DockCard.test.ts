@@ -466,15 +466,42 @@ it.each([[-117, "card"], [-40, "row"]] as const)("lets go of a question pulled %
   expect(dock()!.querySelector("[data-question-row]")!.closest<HTMLElement>("[data-fold]")!.style.overflow).toBe("");
 });
 
+// happy-dom runs an animation on its own timers, out of vi.useFakeTimers' reach, so a test moves each one by hand
+const motions = () => {
+  const started: Animation[] = [];
+  const animate = HTMLElement.prototype.animate;
+  vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(function (this: HTMLElement, ...args: Parameters<HTMLElement["animate"]>) {
+    const motion = animate.apply(this, args);
+    started.push(motion);
+    return motion;
+  });
+  return started;
+};
+const finishMotions = (started: Animation[]) => act(async () => { for (const motion of started) if (motion.playState === "running") motion.finish(); });
+
 it.each([0, 80, 155, 350])("opens a question its row is tapped on %ims after a short pull lets it back", async (ms) => {
   screen(true);
   foldSizes();
+  const started = motions();
   await renderRow(`tap-back-${ms}`);
   await pull(dock()!, -40, 600);
-  await act(() => new Promise((done) => setTimeout(done, ms)));
+  if (ms < SWIPE_MOTION_MS) for (const motion of started) motion.currentTime = ms;
+  else await finishMotions(started);
   await act(async () => dock()!.querySelector<HTMLElement>("[data-question-row] button[aria-label$='Ship to prod or staging?']")!.click());
   // past the settle's own end, so nothing it left behind can still close the card
-  await act(() => new Promise((done) => setTimeout(done, SWIPE_MOTION_MS + MOTION_LARGE_MS)));
+  await finishMotions(started);
+  expect(cardFold()!.querySelector("[data-question-body]")!.textContent).toBe("Ship to prod or staging?");
+  expect([cardFold()!.style.gridTemplateRows, cardFold()!.style.overflow]).toEqual(["", ""]);
+});
+
+it("opens a question its row's button opens under a finger still pulling it up, with nothing of the pull left on the card", async () => {
+  screen(true);
+  foldSizes();
+  const started = motions();
+  await renderRow("held-open");
+  await pull(dock()!, -78, 200, true);
+  await act(async () => dock()!.querySelector<HTMLElement>("[data-question-row] button[aria-label$='Ship to prod or staging?']")!.click());
+  await finishMotions(started);
   expect(cardFold()!.querySelector("[data-question-body]")!.textContent).toBe("Ship to prod or staging?");
   expect([cardFold()!.style.gridTemplateRows, cardFold()!.style.overflow]).toEqual(["", ""]);
 });

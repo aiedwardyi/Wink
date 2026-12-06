@@ -243,11 +243,11 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     if (motion) motion.onfinish = () => clipFold(open, false);
     else clipFold(open, false);
   };
-  // a tap that opens the card while a pull settles back lands it from where the settle has it, as a swipe does
+  // a tap that opens the card while a pull settles back, or under a finger still pulling it, lands it from where it is, as a swipe does
   useLayoutEffect(() => {
-    if (folded || !settling.current) return;
-    peeked.current = { p: stopSettle(), travel: 0 };
-    land();
+    if (folded) return;
+    if (settling.current) peeked.current = { p: stopSettle(), travel: 0 };
+    if (peeked.current) land();
   }, [folded]);
   useDockFold(folded ? "row" : lifted ? "tall" : "card", (next) => {
     if (next === "card" && folded) land();
