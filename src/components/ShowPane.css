@@ -31,7 +31,8 @@
 .show-pane > .verify-watch-frame { flex: 0 1 auto; margin-top: 8px; max-height: calc(100% - var(--head) - 20px); }
 .show-pane > .verify-watch-frame[data-maximized], .show-pane > .show-frame, .show-pane > .show-media, .show-pane > .show-workers { min-height: calc(100% - var(--head) - 20px); }
 /* The Terminal tab spends no frame and less body padding, so the shell keeps the docked terminal's columns and nearly all its rows. */
-.show-pane > .verify-watch-frame.show-terminal { min-height: calc(100% - var(--head)); max-height: none; margin: 0; border: 0; border-radius: 0; }
+.show-pane > .verify-watch-frame.show-terminal { min-height: calc(100% - var(--head) - 8px); max-height: none; margin: 8px 0 0; border-width: 1px 0 0; border-radius: 0; box-shadow: none; }
+.show-terminal header { height: 63px; }
 .show-terminal [data-orbit-terminal] { padding-block: 6px; }
 /* A click on the file already showing; an inset ring above the frame, since the pane sits flush against the window edge. */
 .show-pane.arrival-glow::before { z-index: 1; animation-duration: 1.2s; box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--color-accent) 92%, transparent), inset 0 0 14px 3px color-mix(in oklab, var(--color-accent) 60%, transparent); }
@@ -86,7 +87,7 @@
   .show-pane-tab:not([data-selected]) .show-pane-tab-close { pointer-events: none; }
   .show-pane-tab-close { position: relative; }
   .show-pane-tab-close::after { content: ""; position: absolute; inset: -7px -4px; }
-  .show-pane > .verify-watch-frame { margin: 6px 0 0; max-height: none; min-height: 0; flex: 1; border-width: 1px 0 0; border-radius: 0; }
+  .show-pane > .verify-watch-frame { margin: 6px 6px 0; max-height: none; min-height: 0; flex: 1; border-bottom-width: 0; }
   /* The sheet also covers a narrow desktop window, where the native buttons sit over its top right. */
   html[data-orbit-caption="win32"] .verify-watch.show-pane { top: var(--orbit-caption-height); }
   /* a thumb a finger can catch */

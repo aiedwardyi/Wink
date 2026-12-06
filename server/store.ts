@@ -201,8 +201,8 @@ export interface Message {
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
   steered?: boolean;
-  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. */
-  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true; receipt?: true };
+  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
+  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
   roomEcho?: { groupId: string; noted?: true };
   /** A group line its owner took home, kept under its real author. */
@@ -1432,6 +1432,12 @@ export class Store {
   row(threadId: string, messageId: string): Message | undefined {
     const t = this.threads.peek(threadId);
     return t ? t.messages.find((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
+  }
+
+  /** A routine run's card: the cached copy when the thread is loaded, else an index read. */
+  routineRunRow(threadId: string, runId: string): Message | undefined {
+    const t = this.threads.peek(threadId);
+    return t ? t.messages.find((m) => m.kind === "routine.run" && m.routineRun?.runId === runId) : mdb.routineRunRow(threadId, runId);
   }
 
   activeLeaf(threadId: string): string | null {

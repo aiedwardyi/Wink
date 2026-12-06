@@ -253,7 +253,8 @@ describe("chat usage meter, quick view and wait card", () => {
       await mount(makeBot("bot-atlas", "Atlas", "claude", [limitMessage(raw, waiting)]), { phone, locale });
       const scan = (label: string) => {
         scans.push(label);
-        expect(scanForCanary(canary), `${label} (phone=${phone}, ${locale})`).toEqual([]);
+        // Only the quick view's rows may show the email's name (the part before @); never the address or its domain.
+        expect(scanForCanary(canary, document, { localIn: "[data-usage-quick] [data-account-email-name]" }), `${label} (phone=${phone}, ${locale})`).toEqual([]);
       };
       const trigger = meter();
       expect(trigger, "meter").not.toBeNull();
@@ -263,6 +264,8 @@ describe("chat usage meter, quick view and wait card", () => {
       await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
       await settle();
       expect(quick(), "quick view").not.toBeNull();
+      expect([...quick()!.querySelectorAll("[data-account-name]")].map((name) => text(name)), "email names in the quick view").toEqual([`${canary.local} 1`, `${canary.local} 2`, "Studio"]);
+      expect(quick()!.querySelector("[data-account-email]"), "no email line in the quick view").toBeNull();
       scan("open quick view");
       for (const node of quick()!.querySelectorAll("button, [tabindex]")) await poke(node);
       scan("quick view hover and focus");
@@ -341,17 +344,55 @@ describe("chat usage meter, quick view and wait card", () => {
     await mount(makeBot("bot-atlas", "Atlas", "claude"));
     await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
     await settle();
-    expect(text(quick())).toContain("Claude 1");
+    expect(text(quick())).toContain(`${canary.local} 1`);
     commits = [];
     await show(makeBot("bot-kai", "Kai", "codex"));
     await settle();
     const first = commits.find((commit) => commit.bot === "bot-kai");
     expect(first, "first commit with the next bot").toBeDefined();
-    expect(first!.quick.filter((shown) => shown.includes("Claude 1"))).toEqual([]);
+    expect(first!.quick.filter((shown) => shown.includes("Studio"))).toEqual([]);
     expect(commits.filter((commit) => commit.quick.length > 1)).toEqual([]);
     expect(document.querySelectorAll("[data-usage-quick]").length).toBeLessThanOrEqual(1);
-    expect(text(quick())).not.toContain("Claude 1");
+    expect(text(quick())).not.toContain("Studio");
     expect(q("[data-meter-name]")).toBeNull();
+  });
+
+  it("names each quick view row the way Settings Usage does, with no email line, on every engine", async () => {
+    const board = fresh();
+    const muse = structuredClone(board.engines.find((engine) => engine.engine === "gemini")!);
+    muse.engine = "muse";
+    muse.base = "muse";
+    muse.mainId = "muse";
+    muse.accounts[0] = { ...muse.accounts[0]!, id: "muse", name: "Muse" };
+    board.engines.push(muse);
+    const codex = board.engines.find((engine) => engine.engine === "codex")!.accounts[0]!;
+    Object.assign(board.engines.find((engine) => engine.engine === "grok")!.accounts[0]!, { windows: structuredClone(codex.windows), observedAt: codex.observedAt, coverage: "complete" });
+    server.board = board;
+    const emails: Record<string, string | undefined> = {
+      claude: "dad@example.com", [CLAUDE_2]: "dad@example.org", [CLAUDE_3]: "studio@example.com",
+      codex: "kai@example.com", [CODEX_2]: undefined, grok: "rock@example.com", gemini: "gem@example.com", muse: "muse@example.com",
+    };
+    const instances = instancesFor(board).map((each) => ({ ...each, driverKind: each.accountOf === "muse" ? "museAgent" : each.driverKind, displayName: each.accountOf === "muse" ? "Muse" : each.displayName,
+      snapshot: { ...each.snapshot, authenticated: emails[each.instanceId] !== undefined, account: emails[each.instanceId] } }));
+    const expected: Record<string, string[]> = {
+      claude: ["dad 1", "dad 2", "Studio"], codex: ["kai", "Codex 2"], grok: ["rock"], gemini: ["Gemini"], muse: ["Muse"],
+    };
+    for (const locale of ["en", "ko"] as const) {
+      for (const [base, names] of Object.entries(expected)) {
+        await mount(makeBot(`bot-${base}`, "Atlas", base), { locale, desk: true, instances });
+        await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
+        await settle();
+        const view = quick();
+        expect(view, `${base} quick view (${locale})`).not.toBeNull();
+        const rows = [...view!.querySelectorAll("[data-account-row]")];
+        expect(rows.map((row) => text(row.querySelector("[data-account-name]"))), `${base} quick rows (${locale})`).toEqual(names);
+        const settings = (id: string) => text(q(`[data-usage-desk]:not([data-usage-quick]) [data-account-row="${id}"] [data-account-name]`));
+        expect(rows.map((row) => settings(row.getAttribute("data-account-row")!)), `${base} Settings rows (${locale})`).toEqual(names);
+        expect(view!.querySelector("[data-account-email]"), `${base} no email line (${locale})`).toBeNull();
+        expect(text(view), `${base} no address (${locale})`).not.toContain("@");
+        await unmount();
+      }
+    }
   });
 
   it("returns focus to the meter after Escape, Back or an outside tap", async () => {
@@ -591,7 +632,7 @@ describe("chat usage meter, quick view and wait card", () => {
     twin.base = "claude-work";
     twin.mainId = "claude-work";
     twin.events = [];
-    twin.accounts = [{ ...structuredClone(claude.accounts[0]!), id: "claude-work", name: "Claude Work 1", bots: [] }];
+    twin.accounts = [{ ...structuredClone(claude.accounts[0]!), id: "claude-work", nickname: "Work", name: "Work", bots: [] }];
     board.engines.splice(1, 0, twin);
     server.board = board;
     const instances = instancesFor(board).map((each) => each.instanceId === "claude-work" ? { ...each, displayName: "Claude work" } : each);
@@ -601,9 +642,9 @@ describe("chat usage meter, quick view and wait card", () => {
     expect(q("[role=\"tab\"]")).toBeNull();
     expect(text(sections[0]?.querySelector("[data-engine-name]")), "the first group").toBe("Claude");
     expect(text(sections[1]?.querySelector("[data-engine-name]")), "the twin header names its instance").toBe("Claude work");
-    expect(text(sections[1]?.querySelector("[data-account-row=\"claude-work\"] [data-account-name]")), "the twin group in All usage").toBe("Claude Work 1");
+    expect(text(sections[1]?.querySelector("[data-account-row=\"claude-work\"] [data-account-name]")), "the twin group in All usage").toBe("Work");
     expect(sections[0]?.querySelector("[data-account-row=\"claude-work\"]")).toBeNull();
-    expect(text(sections[0]?.querySelector("[data-account-row=\"claude\"] [data-account-name]")), "the first group keeps its own").toBe("Claude 1");
+    expect(text(sections[0]?.querySelector("[data-account-row=\"claude\"] [data-account-name]")), "the first group keeps its own, its email shared with Claude 2").toBe(`${canary.local} 1`);
   });
 
   it("counts bots instead of cutting their names to a stub", async () => {
@@ -680,6 +721,39 @@ describe("chat usage meter, quick view and wait card", () => {
     const row = q('[data-usage-desk]:not([data-usage-quick]) [data-account-row="claude"]');
     expect(text(row?.querySelector("[data-row-status]"))).toBe(due);
     expect(row?.querySelector("[data-window]"), "no stale meter").toBeNull();
+  });
+
+  it.each(["en", "ko"] as const)("shows Verify your account on the chat bar, and the Usage rows say so in gray with a Verify button that opens Google's link (%s)", async (locale) => {
+    const main = server.board.engines[0]!.accounts[0]!;
+    main.signIn = "verify";
+    main.verifyUrl = "https://accounts.google.com/v3/signin/continue?plt=DUMMY-PLT";
+    main.windows = [];
+    const opened = vi.spyOn(window, "open").mockImplementation(() => null);
+    await mount(makeBot("bot-atlas", "Atlas", "claude"), { desk: true, locale });
+    expect(text(q("[data-meter-off]"))).toBe(locale === "en" ? "Verify your account" : "계정 인증하기");
+    const desk = q('[data-usage-desk]:not([data-usage-quick]) [data-account-row="claude"]');
+    await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
+    await settle();
+    const rows = [desk, quick()?.querySelector('[data-account-row="claude"]')];
+    for (const row of rows) {
+      const status = row?.querySelector("[data-row-status]");
+      expect(text(status)).toBe(locale === "en" ? "Google needs you to verify this account" : "Google 계정 인증 필요");
+      expect(status?.className).toContain("text-ink-secondary");
+      const button = row?.querySelector<HTMLButtonElement>("button[data-verify]");
+      expect(text(button)).toBe(locale === "en" ? "Verify" : "인증");
+      expect(button?.className).toContain("usage-control");
+      expect(button?.className).toContain("border-hairline bg-raised text-ink");
+      expect(row?.querySelector("a"), "no bare link").toBeNull();
+      expect(row?.querySelector('[class*="danger"], [class*="underline"]'), "no red, no underline").toBeNull();
+    }
+    await act(async () => { rows[1]!.querySelector<HTMLButtonElement>("button[data-verify]")!.click(); });
+    expect(opened).toHaveBeenCalledWith(main.verifyUrl, "_blank", "noopener,noreferrer");
+    const openExternal = vi.fn(async () => true);
+    Object.defineProperty(window, "ogb", { value: { openExternal }, configurable: true });
+    await act(async () => { desk!.querySelector<HTMLButtonElement>("button[data-verify]")!.click(); });
+    Reflect.deleteProperty(window, "ogb");
+    expect(openExternal).toHaveBeenCalledWith(main.verifyUrl);
+    expect(opened).toHaveBeenCalledTimes(1);
   });
 
   it("starts the signed-out text where the composer text starts", async () => {

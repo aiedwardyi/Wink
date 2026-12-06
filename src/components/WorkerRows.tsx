@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Bot, Check, ChevronDown, ScrollText, TerminalSquare, X } from "lucide-react";
 
@@ -16,9 +16,11 @@ import type { PaneNote } from "../../shared/pane-note";
 import { groupJobs, type GroupJob, type GroupJobState, type GroupJobsSource } from "@/lib/group-jobs";
 import { termElapsed } from "@/lib/terminal-skin";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
+import { BotAvatar, type BotAvatarProps } from "./Avatar";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
+import { RoomPicture } from "./RoomPicture";
 import { MENU_CLASS } from "./MessageMenu";
 import { trackScreen } from "@/lib/usage-stats";
 import { shortcutLabel } from "@/lib/shortcuts";
@@ -46,11 +48,11 @@ export function useWorkerRows(workers: ShownRun[], messages: Message[]) {
   return { workerAt, open, toggle };
 }
 
-export function WorkerMark({ provider, compact = false }: { provider: string | null; compact?: boolean }) {
+export function WorkerMark({ provider, compact = false, small = false }: { provider: string | null; compact?: boolean; small?: boolean }) {
   // brand marks stay untinted; only the script and unknown-model glyphs take the ink color
-  const size = 14;
+  const size = small ? 12 : 14;
   return (
-    <span aria-hidden={compact || undefined} className={compact ? "mr-1.5 inline-flex size-3.5 shrink-0 items-center justify-center align-middle" : "flex size-6 shrink-0 items-center justify-center rounded-md border border-hairline/40 bg-raised"}>
+    <span aria-hidden={compact || undefined} className={compact ? "mr-1.5 inline-flex size-3.5 shrink-0 items-center justify-center align-middle" : cn("flex size-6 shrink-0 items-center justify-center rounded-md border border-hairline/40 bg-raised", small && "size-5")}>
       {provider === "script" ? <ScrollText size={size} className="text-ink-secondary" aria-hidden /> : provider ? <ProviderBrandMark driverKind={provider} size={size} /> : <Bot size={size} className="text-ink-secondary" aria-hidden />}
     </span>
   );
@@ -69,30 +71,30 @@ function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   );
 }
 
-function WorkerStatus({ state, label }: { state: WorkerShownState; label?: string }) {
+function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; label?: string; tag?: boolean }) {
   const { t } = useI18n();
   const status = WORKER_STATUS[state];
   return (
-    <span data-worker-state={state} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
+    <span data-worker-state={state} data-tag-fit={tag ? Object.values(WORKER_STATUS).map(({ key }) => t(key)).join("\n") : undefined} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
       <WorkerStatusMark state={state} />
       {label ?? t(status.key)}
     </span>
   );
 }
 
-function WorkerLine({ run, state, nickFirst = false }: ShownRun & { nickFirst?: boolean }) {
+function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & { nickFirst?: boolean; pane?: boolean }) {
   const { t } = useI18n();
   const effort = run.model && run.effort ? chipEffortLabel(run.effort, t) : "";
   const short = run.model && run.effort ? chipEffortShortLabel(run.effort, t) : "";
   return (
     <>
-      <WorkerMark provider={run.provider} />
+      <WorkerMark provider={run.provider} small={pane} />
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span className="truncate font-medium text-ink">{run.nick}</span>
+        <span className={cn("truncate font-medium text-ink", pane && "min-w-6 flex-1")}>{run.nick}</span>
         {run.model && (nickFirst ? (
-          // Basis zero shrinks the model first and the cap, margin and pre keep the spaced dot beside it.
+          // Basis zero shrinks the model first, or the nick in the pane, and the cap, margin and pre keep the spaced dot beside it.
           <>
-            <span className="min-w-0 max-w-max flex-1 -mr-2 truncate whitespace-nowrap text-ink-secondary">{run.model}</span>
+            <span className={cn("min-w-0 truncate whitespace-nowrap text-ink-secondary", effort && "-mr-2", !pane && "max-w-max flex-1")}>{run.model}</span>
             {effort && <span className="shrink-0 whitespace-pre text-ink-secondary">{" · "}{short}</span>}
           </>
         ) : (
@@ -102,7 +104,7 @@ function WorkerLine({ run, state, nickFirst = false }: ShownRun & { nickFirst?: 
           </span>
         ))}
       </span>
-      <WorkerStatus state={state} />
+      <WorkerStatus state={state} tag={pane} />
     </>
   );
 }
@@ -175,8 +177,8 @@ const FOCUSABLE =
 
 const ENTRY_CLASS = "flex w-full items-center gap-2.5 border-b border-hairline/40 py-2.5 text-left text-[13px] last:border-b-0";
 
-function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, hotkeyOf }: { runs: ShownRun[]; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
-  const entry = cn(ENTRY_CLASS, inset && "px-3");
+function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, pane = false, hotkeyOf }: { runs: ShownRun[]; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; pane?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
+  const entry = cn(ENTRY_CLASS, inset && "px-3", pane && "py-2 max-md:py-[9px]");
   return (
     // The sheet's list spans its padding, so a phone's overlay scrollbar paints there instead of over the status.
     <ul
@@ -193,7 +195,7 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
           return (
             <li key={shown.run.id}>
               <div className={entry}>
-                <WorkerLine {...shown} nickFirst={nickFirst} />
+                <WorkerLine {...shown} nickFirst={nickFirst} pane={pane} />
               </div>
             </li>
           );
@@ -211,7 +213,7 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
               }}
               className={cn(entry, "hover:bg-raised/50")}
             >
-              <WorkerLine {...shown} nickFirst={nickFirst} />
+              <WorkerLine {...shown} nickFirst={nickFirst} pane={pane} />
             </button>
           </li>
         );
@@ -323,8 +325,11 @@ function WorkerList({ title, runs, livePanes, onClose, onOpenTerminalPane, onOpe
   );
 }
 
+/** The face the chat's header shows: its bot, or the group's picture with the header's retry. */
+export type WorkerFace = { bot: BotAvatarProps["bot"] } | { picture: string; retry?: unknown };
+
 /** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs. */
-export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource };
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; face?: WorkerFace };
 
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
@@ -343,10 +348,10 @@ const emitSources = () => { for (const listener of sourceListeners) listener(); 
 /** The pane renders in App, away from the chat that owns the runs and terminal callbacks, so the chat shares them by thread. */
 export function useShareWorkers(threadId: string, source: WorkerSource | undefined) {
   const on = source !== undefined;
-  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs } = source ?? {};
+  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face } = source ?? {};
   useEffect(() => {
     if (!on) return;
-    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs };
+    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face };
     sources.set(threadId, shared);
     emitSources();
     return () => {
@@ -354,12 +359,19 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
       sources.delete(threadId);
       emitSources();
     };
-  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs]);
+  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face]);
 }
 
 export function useSharedWorkers(threadId: string | undefined): WorkerSource | undefined {
   return useSyncExternalStore(subscribeSources, () => (threadId ? sources.get(threadId) : undefined), () => undefined);
 }
+
+/** The list's top face, as the chat's header hands it over: its bot, or the group's picture. The robot stays where there is no picture. */
+const WorkerCrest = memo(function WorkerCrest({ face, size }: { face?: WorkerFace; size: number }) {
+  if (face && "bot" in face) return <span aria-hidden data-worker-crest="bot" className="flex shrink-0"><BotAvatar bot={face.bot} state="happy" size={size} animated={false} /></span>;
+  if (face) return <span aria-hidden data-worker-crest="group" className="flex shrink-0"><RoomPicture src={face.picture} retry={face.retry} size={size} /></span>;
+  return <span aria-hidden className="show-workers-crest"><Bot size={20} /></span>;
+});
 
 /** The side pane's Workers tab: the chat's one worker list. */
 export function WorkerPage({ source, maximized, kept, onClose }: { source: WorkerSource | undefined; maximized: boolean; kept?: boolean; onClose: () => void }) {
@@ -379,13 +391,21 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
       <div className="verify-watch-bar show-frame-bar">
-        <Bot size={14} aria-hidden className="show-frame-icon" />
-        <h2 className="show-frame-name">{source ? t("workers.title", { name: source.name }) : t("show.workers")}</h2>
+        <WorkerCrest face={source?.face} size={phone ? 36 : 38} />
+        <div className="show-workers-title">
+          <h2 className="show-frame-name">{source ? t("workers.title", { name: source.name }) : t("show.workers")}</h2>
+          {listed.length > 0 && <p>{t(listed.length === 1 ? "workers.countOne" : "workers.countMany", { count: listed.length })}</p>}
+        </div>
       </div>
       {jobs.length > 0 && source?.jobs && <GroupJobEntries jobs={jobs} onJump={source.jobs.onJump} onClose={onClose} />}
       {listed.length > 0
-        ? <WorkerEntries inset nickFirst runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
-        : source && !jobs.length && <p className="px-3 py-4 text-[13px] text-ink-secondary">{t(empty, { name: source.name })}</p>}
+        ? <WorkerEntries inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
+        : source && !jobs.length && (
+          <div className="show-workers-empty">
+            <p><span aria-hidden><Bot size={14} /></span>{t(empty, { name: source.name })}</p>
+            <i aria-hidden /><i aria-hidden /><i aria-hidden />
+          </div>
+        )}
     </div>
   );
 }
