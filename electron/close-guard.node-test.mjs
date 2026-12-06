@@ -33,7 +33,7 @@ function fixture({ workers = 0, bot = false, unsaved = false, answer = true, pla
     const held = guard.holdQuit(event(), () => {
       state.quits++;
       guard.holdQuit(event(), () => {});
-    });
+    }, () => state.kept = (state.kept ?? 0) + 1);
     return new Promise((resolve) => setImmediate(() => resolve(held)));
   };
   return { guard, state, close, quit };
@@ -171,7 +171,7 @@ test("prompt copy keys follow what is running", () => {
 test("Reload with typed text asks, and Cancel keeps the page", () => {
   const f = fixture({ unsaved: true, answer: false });
   assert.equal(f.guard.allowUnload(false), false);
-  assert.deepEqual(f.state.prompts, [{ key: "close.unsaved" }]);
+  assert.deepEqual(f.state.prompts, [{ key: "close.unsaved", title: "reload.title", button: "reload.confirm" }]);
   assert.deepEqual(f.state.order, ["reveal", "confirmNow"]);
   f.state.answer = true;
   assert.equal(f.guard.allowUnload(false), true);
@@ -237,3 +237,64 @@ for (const [path, setup] of [["nothing typed", () => {}], ["signal quit", (guard
     assert.equal(f.state.prevented, 0);
   });
 }
+
+// Every way out of the window with a Code tab file holding typed text. Reload and force reload reach the guard through
+// will-prevent-unload, the window's X through close, the quits through before-quit, Start Fresh before it queues the reset.
+// The page raises will-prevent-unload only while it holds typed text (its beforeunload in file-drafts.ts).
+const exits = {
+  "Reload (Ctrl+R)": (f) => !f.state.unsaved || f.guard.allowUnload(false) ? "gone" : "kept",
+  "force reload (Ctrl+Shift+R)": (f) => !f.state.unsaved || f.guard.allowUnload(false) ? "gone" : "kept",
+  "window close": async (f) => (await f.close()) === "close" ? "gone" : "kept",
+  "File > Exit or Cmd+Q": async (f) => (await f.quit()) && !f.state.quits ? "kept" : "gone",
+  "tray quit": async (f) => (await f.quit()) && !f.state.quits ? "kept" : "gone",
+  "update restart": async (f) => (await f.quit()) && !f.state.quits ? "kept" : "gone",
+  "Start Fresh": async (f) => (await f.guard.confirmQuit()) ? "gone" : "kept",
+};
+
+for (const [path, leave] of Object.entries(exits)) {
+  test(`${path} with typed text asks, and Cancel keeps the text`, async () => {
+    const f = fixture({ unsaved: true, answer: false });
+    assert.equal(await leave(f), "kept");
+    assert.equal(f.state.prompts.length, 1);
+    assert.equal(f.state.prompts[0].key, "close.unsaved");
+    // still holding the text: the next try asks again
+    assert.equal(await leave(f), "kept");
+    assert.equal(f.state.prompts.length, 2);
+  });
+
+  test(`${path} with nothing typed goes without asking`, async () => {
+    const f = fixture();
+    assert.equal(await leave(f), "gone");
+    assert.equal(f.state.prompts.length, 0);
+  });
+}
+
+test("Cancel on an update restart hands the update back, Leave never does", async () => {
+  const kept = fixture({ unsaved: true, answer: false });
+  assert.equal(await kept.quit(), true);
+  assert.equal(kept.state.kept, 1);
+  const left = fixture({ unsaved: true });
+  assert.equal(await left.quit(), true);
+  assert.equal(left.state.quits, 1);
+  assert.equal(left.state.kept, undefined);
+  const clean = fixture();
+  assert.equal(await clean.quit(), false);
+  assert.equal(clean.state.kept, undefined);
+});
+
+test("Start Fresh asks before it queues the reset, and a quit it goes on with asks nothing more", async () => {
+  const f = fixture({ unsaved: true, workers: 2 });
+  f.state.hold = true;
+  const first = f.guard.confirmQuit();
+  // a second click while the dialog is open asks nothing more and queues nothing
+  assert.equal(await f.guard.confirmQuit(), false);
+  assert.deepEqual(f.state.order, ["reveal", "confirm"]);
+  f.state.release(true);
+  assert.equal(await first, true);
+  // main queues the reset, then leaves and quits
+  f.guard.leave();
+  assert.equal(await f.quit(), false);
+  assert.equal(await f.close(), "close");
+  assert.equal(f.guard.allowUnload(false), true);
+  assert.equal(f.state.prompts.length, 1);
+});

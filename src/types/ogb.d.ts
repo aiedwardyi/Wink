@@ -167,7 +167,8 @@ declare global {
       setModelPickerBackground?(view: "dial" | "list" | null): Promise<boolean>;
       /** Installed app version, from the main process. */
       getAppVersion?(): Promise<string>;
-      startFresh?(): Promise<void>;
+      /** false: typed text asked first and the user kept it, so nothing was queued */
+      startFresh?(): Promise<false | void>;
       /** OS/app locale tag from Electron, e.g. "ko-KR". */
       getLocale?(): string;
       /** Remember the Settings language choice for packaged copy. */

@@ -29,7 +29,7 @@ import { createCredentialWriter } from "./credential-writer.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { readTerminalAppearance } from "./terminal-appearance.mjs";
-import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge } from "./updater.mjs";
+import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, keepDownloadedUpdate, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge } from "./updater.mjs";
 import { channelFromCommandLine } from "./update-channel.mjs";
 import { appendUpdateTrace } from "./update-trace.mjs";
 import { completeQuitAfterCleanup, hideWindowsForQuit } from "./app-quit.mjs";
@@ -1568,14 +1568,14 @@ const closeGuard = createCloseGuard({
   confirmNow: (prompt) => dialog.showMessageBoxSync(...closeDialog(prompt)) === 0,
 });
 
-/** The close prompt's parent window and options. */
-function closeDialog({ key, vars }) {
+/** The close prompt's parent window and options. Reload names its own title and button. */
+function closeDialog({ key, vars, title = "close.title", button = "close.confirm" }) {
   const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
   return [parent, {
     type: "none",
-    message: nativeText("close.title"),
+    message: nativeText(title),
     detail: nativeText(key, vars),
-    buttons: [nativeText("close.confirm"), nativeText("close.cancel")],
+    buttons: [nativeText(button), nativeText("close.cancel")],
     defaultId: 1,
     cancelId: 1,
   }];
@@ -2026,13 +2026,16 @@ ipcMain.handle("desktop:locale-preference", (_event, preference) => {
 });
 ipcMain.handle("desktop:app-version", () => app.getVersion());
 let startFreshRequested = false;
-ipcMain.handle("desktop:start-fresh", (event) => {
+ipcMain.handle("desktop:start-fresh", async (event) => {
   if (!app.isPackaged || !trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())) {
     throw new Error("Start fresh requires the installed main window");
   }
   if (startFreshRequested) return;
+  // typed text asks before the reset is queued, so Cancel leaves nothing to run at the next start
+  if (!(await closeGuard.confirmQuit())) return false;
   requestStartFresh({ dataDir: process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit") });
   startFreshRequested = true;
+  closeGuard.leave();
   app.relaunch();
   app.quit();
 });
@@ -2450,7 +2453,7 @@ process.once("SIGTERM", requestSignalQuit);
 
 // app.quit() emits this before any window close: typed text asks first, and every quit that goes on skips the close prompt.
 app.on("before-quit", (e) => {
-  if (closeGuard.holdQuit(e, () => app.quit())) return;
+  if (closeGuard.holdQuit(e, () => app.quit(), keepDownloadedUpdate)) return;
   googleAccount.cancel();
   quitting = true;
   if (cuaCleanedUp) return;

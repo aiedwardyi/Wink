@@ -11,7 +11,7 @@ export function closePrompt({ workers, botBusy, unsaved }) {
 const SESSION_END_WAIT_MS = 30_000;
 
 /** Ask before the main window closes while work is running or typed text would be lost. macOS keeps the app and its work alive on close, so there it asks only about typed text.
- * Typed text also holds a Reload (`allowUnload`) and a quit (`holdQuit`). */
+ * Typed text also holds a Reload (`allowUnload`), a quit (`holdQuit`) and a Start Fresh (`confirmQuit`). */
 export function createCloseGuard({ platform, workerCount, botBusy, unsaved, confirm, confirmNow, reveal }) {
   let leaving = false;
   let briefly = null;
@@ -59,10 +59,10 @@ export function createCloseGuard({ platform, workerCount, botBusy, unsaved, conf
     allowUnload(closeConfirmed) {
       if (leaving || briefly || closeConfirmed) return true;
       reveal?.();
-      return confirmNow({ key: "close.unsaved" });
+      return confirmNow({ key: "close.unsaved", title: "reload.title", button: "reload.confirm" });
     },
-    /** `before-quit` (File > Exit, Cmd+Q, the tray, an update restart): with typed text, holds the quit before anything shuts down and asks; Leave quits again. True while held. */
-    holdQuit(event, quit) {
+    /** `before-quit` (File > Exit, Cmd+Q, the tray, an update restart): with typed text, holds the quit before anything shuts down and asks; Leave quits again, Cancel calls `kept`. True while held. */
+    holdQuit(event, quit, kept) {
       if (leaving) return false;
       if (!unsaved()) {
         leave();
@@ -74,7 +74,7 @@ export function createCloseGuard({ platform, workerCount, botBusy, unsaved, conf
       reveal?.();
       void (async () => {
         try {
-          if (!(await confirm({ key: "close.unsaved" }))) return;
+          if (!(await confirm({ key: "close.unsaved" }))) return kept?.();
         } finally {
           asking = false;
         }
@@ -82,6 +82,18 @@ export function createCloseGuard({ platform, workerCount, botBusy, unsaved, conf
         quit();
       })();
       return true;
+    },
+    /** A quit that first changes something on disk (Start Fresh): with typed text, asks before that change, so Cancel leaves nothing done. */
+    async confirmQuit() {
+      if (leaving || !unsaved()) return true;
+      if (asking) return false;
+      asking = true;
+      reveal?.();
+      try {
+        return await confirm({ key: "close.unsaved" });
+      } finally {
+        asking = false;
+      }
     },
   };
 }

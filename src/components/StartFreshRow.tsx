@@ -22,7 +22,11 @@ export function StartFreshRow() {
     setConfirming(false);
     setError("");
     try {
-      await window.ogb!.startFresh!();
+      // Cancel on the Unsaved changes prompt queued nothing, so the row works again
+      if ((await window.ogb!.startFresh!()) === false) {
+        requested.current = false;
+        setSaving(false);
+      }
     } catch {
       requested.current = false;
       setSaving(false);
