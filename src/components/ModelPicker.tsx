@@ -499,15 +499,14 @@ export function ModelPickerControl({
             // Tab stops only: the view goes inert under the style menu, and its unchecked tiles sit at tabindex -1.
             const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]') ?? [])
               .filter((el) => el.tabIndex >= 0 && !el.closest("[inert]"));
-            const first = buttons[0];
-            const last = buttons[buttons.length - 1];
-            if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
-              event.preventDefault();
-              last?.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-              event.preventDefault();
-              first?.focus();
-            }
+            // The trap always moves focus itself: arrows can leave it on a tile that is no stop, where the browser's Tab would leave the picker.
+            event.preventDefault();
+            const active = document.activeElement;
+            const at = buttons.indexOf(active as HTMLElement);
+            // Off the list (the dialog itself, or a tile the arrows reached), it sits after the stops that come before it in the DOM.
+            const next = at >= 0 ? at + (event.shiftKey ? -1 : 1)
+              : buttons.filter((el) => active && el.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING).length - (event.shiftKey ? 1 : 0);
+            buttons[(next + buttons.length) % buttons.length]?.focus();
           } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key) && !(event.target instanceof HTMLInputElement)) {
             event.preventDefault();
             pick(movePicker(rows, draft, event.key));

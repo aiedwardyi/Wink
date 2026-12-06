@@ -197,6 +197,38 @@ describe("Picker style strip", () => {
     }
   });
 
+  it.each(["dial", "list", "chart"])("%s keeps Tab and Shift+Tab inside the open strip after arrows leave its stops", async (view) => {
+    for (const shiftKey of [false, true]) {
+      await mount(view);
+      for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
+      await altT();
+      // Auto is on: Down lands on its tile, Left wraps to Atelier, a tile at tabindex -1 the trap has no stop for.
+      await press("ArrowDown");
+      await press("ArrowLeft");
+      expect(document.activeElement?.getAttribute("data-picker-look")).toBe("atelier");
+      expect((await press("Tab", { shiftKey })).defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(document.querySelector(shiftKey ? '[data-picker-look="theme"]' : "[data-picker-style-button]"));
+      await act(async () => root.unmount());
+      document.body.replaceChildren();
+    }
+  });
+
+  it.each(["dial", "list", "chart"])("%s keeps its Tab order with the strip closed", async (view) => {
+    await mount(view);
+    for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
+    // The browser's own order: every Tab stop in the dialog, in DOM order.
+    const stops = [...picker()!.querySelectorAll<HTMLElement>("*")].filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[inert]"));
+    expect(stops.length).toBeGreaterThan(2);
+    const walk = async (shiftKey: boolean) => {
+      const seen = [];
+      for (let i = 0; i < stops.length; i++) seen.push((await press("Tab", { shiftKey }), document.activeElement));
+      return seen;
+    };
+    stops[0]!.focus();
+    expect(await walk(false)).toEqual([...stops.slice(1), stops[0]]);
+    expect(await walk(true)).toEqual([...stops].reverse());
+  });
+
   it("opens the strip with Alt+T from the local-model search box", async () => {
     await mount("list");
     await tap('button[aria-expanded="false"]:not([data-picker-style-button])');
