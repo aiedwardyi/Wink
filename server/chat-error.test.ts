@@ -69,3 +69,38 @@ it("tags a sign-in error with the added account that failed, through the bus", a
     { name: "error: Claude is not signed in.", ok: false, signIn: true },
   ]);
 });
+
+it("one usage limit is one card: a repeat send's failure takes the earlier card's place", async () => {
+  const { runtimeErrorTool, repeatedLimitCards } = await import("./chat-error.ts");
+  const { Store } = await import("./store.ts");
+  const store = new Store(() => ({ instanceId: "codex", model: "gpt-6.1-terra" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const event = { eventId: "e", provider: "codex", providerInstanceId: "acct-codex", threadId: bot.threadId, createdAt: new Date().toISOString(),
+    type: "runtime.error", message: "You've hit your usage limit.", usageLimit: { resetsAt: null } } as const;
+  const fail = (live: Set<string> = new Set()) => {
+    const repeated = repeatedLimitCards(store.activePath(bot.threadId), event.providerInstanceId, (id) => live.has(id));
+    if (repeated.length) store.removeNotices(bot.threadId, repeated);
+    return store.appendMessage(bot.threadId, { role: "bot", kind: "activity", tool: runtimeErrorTool(event, () => false) });
+  };
+  store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "first" });
+  fail();
+  store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "second" });
+  fail();
+  store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "third" });
+  const last = fail();
+  const path = store.activePath(bot.threadId);
+  expect(path.map((row) => row.text ?? row.tool?.name)).toEqual(["first", "second", "third", "error: You've hit your usage limit."]);
+  expect(path.filter((row) => row.tool?.usageLimit)).toEqual([expect.objectContaining({ id: last.id, tool: expect.objectContaining({ usageLimit: { resetsAt: null, instanceId: "acct-codex" } }) })]);
+  store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "back on another engine" });
+  store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "fourth" });
+  fail();
+  expect(store.activePath(bot.threadId).filter((row) => row.tool?.usageLimit)).toHaveLength(2);
+});
+
+it("keeps a limit card a live wait still updates, and another account's card", async () => {
+  const { repeatedLimitCards } = await import("./chat-error.ts");
+  const limit = (id: string, instanceId: string, waitId?: string) => ({ id, at: 1, role: "bot" as const, kind: "activity" as const,
+    tool: { name: "error: limit", usageLimit: { resetsAt: null, instanceId }, ...(waitId ? { usageWait: { id: waitId, ownerDeviceId: "pc", state: "waiting" as const, weekly: true, resumesAt: null } } : {}) } });
+  const path = [limit("a", "acct-codex", "w1"), limit("b", "acct-claude"), limit("c", "acct-codex")];
+  expect(repeatedLimitCards(path, "acct-codex", (id) => id === "w1")).toEqual(["c"]);
+});

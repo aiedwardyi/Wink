@@ -381,7 +381,7 @@ describe("find in a chat not in memory", () => {
     afterEach(() => vi.restoreAllMocks());
 
     it.each([
-      ["removed", (s: ReturnType<typeof synced>, id: string) => s.store.removeSyncNotices(s.threadId, [id])],
+      ["removed", (s: ReturnType<typeof synced>, id: string) => s.store.removeNotices(s.threadId, [id])],
       ["edited", (s: ReturnType<typeof synced>, id: string) => s.sync(rows(row(id, "mid", 1_000, "now amber")))],
     ])("pages past a newest hit %s after it was found", async (_, write) => {
       const s = synced();
@@ -424,7 +424,7 @@ describe("find in a chat not in memory", () => {
     it.each([
       ["a branch switch", (s: ReturnType<typeof synced>) => s.sync([head("right")])],
       ["an edit", (s: ReturnType<typeof synced>) => s.sync(rows(row("right", "root", 3, "changed to amber")))],
-      ["a removal", (s: ReturnType<typeof synced>) => s.store.removeSyncNotices(s.threadId, ["right"])],
+      ["a removal", (s: ReturnType<typeof synced>) => s.store.removeNotices(s.threadId, ["right"])],
     ])("%s after the scan is in the answer as the next find has it", async (_, write) => {
       const s = synced();
       s.sync([...rows(row("root", null, 1), row("left", "root", 2), row("right", "root", 3)), head("left")]);

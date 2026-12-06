@@ -10,7 +10,8 @@ export function noReplySource(bot: Bot) {
   return [...visibleMessages(bot)].reverse().find((message) => message.role === "user" && message.kind === "text" && !message.queued);
 }
 
-export function switchFromNoReply(bot: Bot, selection: ModelSelection, opened: string | undefined, instances: InstanceInfo[], hasFollowUp: () => boolean, dispatch: Dispatch<Action>, onSwitching?: (stage: SwitchStage) => void, onRerunSettled?: () => void) {
+/** rerunIdle: opened from a limit card, so an idle bot's last send goes again on the pick. */
+export function switchFromNoReply(bot: Bot, selection: ModelSelection, opened: string | undefined, instances: InstanceInfo[], hasFollowUp: () => boolean, dispatch: Dispatch<Action>, onSwitching?: (stage: SwitchStage) => void, onRerunSettled?: () => void, rerunIdle = false) {
   const shown = shownModelSelection(bot);
   const current = withPickerEffort(instances.find((instance) => instance.instanceId === shown.instanceId), shown);
   if (current.instanceId === selection.instanceId && current.model === selection.model && current.effort === selection.effort) return;
@@ -21,11 +22,16 @@ export function switchFromNoReply(bot: Bot, selection: ModelSelection, opened: s
     dispatch({ type: "setModel", botId: bot.id, selection });
     return;
   }
+  const rerun = () => {
+    onSwitching?.("rerunning");
+    dispatch({ type: "editMessage", botId: bot.id, messageId: source.id, text: source.text!, expectedSelection: selection, onSettled: (error) => { if (error) finish(); else onRerunSettled?.(); } });
+  };
   if (bot.busy) onSwitching?.("saving");
   dispatch({
     type: "setModel", botId: bot.id, selection, holdForSwitch: true,
     onFailure: finish,
     onApplied: (picked) => {
+      if (rerunIdle && !bot.busy && !picked.busy && picked.threadId === bot.threadId && !hasFollowUp()) return rerun();
       if (!bot.busy || !picked.busy || picked.threadId !== bot.threadId) return finish();
       dispatch({
         type: "interrupt", botId: bot.id, switchThreadId: bot.threadId,
@@ -33,8 +39,7 @@ export function switchFromNoReply(bot: Bot, selection: ModelSelection, opened: s
         onStopped: ({ stopped, returned }) => {
           // A follow-up may have steered the turn this stop just ended.
           if (!stopped || returned.length || hasFollowUp() || !source?.text) return finish();
-          onSwitching?.("rerunning");
-          dispatch({ type: "editMessage", botId: bot.id, messageId: source.id, text: source.text, expectedSelection: selection, onSettled: (error) => { if (error) finish(); else onRerunSettled?.(); } });
+          rerun();
         },
       });
     },
@@ -42,7 +47,7 @@ export function switchFromNoReply(bot: Bot, selection: ModelSelection, opened: s
 }
 
 export function useNoReplySwitch(bot: Bot, lastUserId: string | undefined, turnActive: boolean) {
-  const pickerRef = useRef<(() => void) | null>(null);
+  const pickerRef = useRef<((rerunIdle?: boolean) => void) | null>(null);
   const key = `${bot.id}:${bot.threadId}`;
   const [transition, setTransition] = useState<{ key: string; source?: string; stage: SwitchStage; settled?: boolean } | null>(null);
   const started = transition?.key === key && transition.stage === "rerunning" && lastUserId !== undefined && lastUserId !== transition.source && (bot.busy || turnActive || transition.settled);
@@ -51,7 +56,8 @@ export function useNoReplySwitch(bot: Bot, lastUserId: string | undefined, turnA
   const onSwitching = useCallback((stage: SwitchStage) => setTransition(stage ? { key, source: lastUserId, stage } : null), [key, lastUserId]);
   const onRerunSettled = useCallback(() => setTransition((current) => current?.key === key && current.source === lastUserId ? { ...current, settled: true } : current), [key, lastUserId]);
   const open = useCallback(() => pickerRef.current?.(), []);
-  return { pickerRef, onSwitching, onRerunSettled, open, active };
+  const openForLimit = useCallback(() => pickerRef.current?.(true), []);
+  return { pickerRef, onSwitching, onRerunSettled, open, openForLimit, active };
 }
 
 export function SwitchModelAction({ onClick }: { onClick: () => void }) {

@@ -276,7 +276,8 @@ describe("chat usage meter, quick view and wait card", () => {
       const card = q("[data-usage-wait]");
       expect(card, "wait card").not.toBeNull();
       expect(card!.querySelector("[data-engine-details]"), "no details toggle").toBeNull();
-      expect(card!.querySelector("[data-engine-details-body]"), "engine details").not.toBeNull();
+      // Korean leads with Wink's own line in place of the engine's English.
+      expect(card!.querySelector(locale === "en" ? "[data-engine-details-body]" : "[data-usage-lead]"), "engine details").not.toBeNull();
       scan("engine details");
       await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
       scan("closing quick view");

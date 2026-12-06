@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { I18nProvider, translate, type LocaleId } from "@/lib/i18n";
 import type { UsageWaitView } from "../../server/limit-wait-store";
+import type { InstanceInfo } from "@/state/store";
 import { ErrorRow } from "./ChatView";
 import { usageLimitReset } from "@/lib/usage";
 
@@ -107,5 +108,83 @@ it("fades the wait card in as it arrives", async () => {
   const view = await mount("en", base);
   try {
     expect(view.host.querySelector("[data-usage-wait]")!.parentElement!.classList.contains("animate-fade-in")).toBe(true);
+  } finally { await view.close(); }
+});
+
+const WEEK = 4 * 24 * 60 * 60_000;
+const codex = (resetsAt: number | null, extra: Partial<InstanceInfo> = {}): InstanceInfo => ({
+  instanceId: "codex", driverKind: "codex", displayName: "Codex", accountOf: "codex", accountMain: true,
+  snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] },
+  rateLimits: { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent: 100, resetsAt }] }, ...extra,
+});
+const claude = (usedPercent: number): InstanceInfo => ({
+  instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude 2", accountOf: "claude", accountMain: true,
+  snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] },
+  rateLimits: { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent, resetsAt: Date.now() + 2 * WEEK }] },
+});
+const RAW = "You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 7:12 PM.";
+
+async function mountLimit(locale: LocaleId, props: Partial<Parameters<typeof ErrorRow>[0]>) {
+  localStorage.setItem("omb-locale", locale);
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(I18nProvider, null,
+    createElement(ErrorRow, { botId: "bot", message: RAW, usageLimit: { resetsAt: null, instanceId: "codex" }, ...props }))));
+  return { host, close: async () => { await act(async () => root.unmount()); host.remove(); } };
+}
+const when = (locale: LocaleId, at: number) => new Intl.DateTimeFormat(locale, { month: locale === "en" ? "short" : "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
+
+it.each([undefined, "waiting", "manual", "finished", "dispatching"] as const)("Korean leads with Wink's own line and drops the engine's English (wait %s)", async (state) => {
+  const back = Date.now() + WEEK;
+  const view = await mountLimit("ko", { instances: [codex(back)], usageWait: state && { ...base, state, resumesAt: null, weekly: true } });
+  try {
+    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "Codex", time: when("ko", back) }));
+    expect(view.host.textContent).not.toContain("usage limit");
+    expect(view.host.querySelector("[data-engine-details-body]")).toBeNull();
+  } finally { await view.close(); }
+});
+
+it("a Korean card with no engine to name keeps the engine's words", async () => {
+  const view = await mountLimit("ko", { usageLimit: { resetsAt: null }, usageWait: { ...base, state: "finished" } });
+  try {
+    expect(view.host.querySelector("[data-usage-lead]")).toBeNull();
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe(RAW);
+  } finally { await view.close(); }
+});
+
+it.each([undefined, "finished"] as const)("English keeps the base card (wait %s)", async (state) => {
+  const view = await mountLimit("en", { instances: [codex(Date.now() + WEEK)], usageWait: state && { ...base, state } });
+  try {
+    expect(view.host.querySelector("[data-usage-lead]")).toBeNull();
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe(RAW);
+  } finally { await view.close(); }
+});
+
+it.each(["en", "ko"] as const)("a weekly limit offers Switch model when another signed-in plan has room (%s)", async (locale) => {
+  const onSwitch = vi.fn();
+  const view = await mountLimit(locale, { instances: [codex(Date.now() + WEEK), claude(20)], onSwitch, usageWait: { ...base, weekly: true } });
+  try {
+    expect(view.host.querySelector("[data-usage-room]")?.textContent).toBe(translate(locale, "chat.usageRoomLeft", { engines: "Claude" }));
+    const button = view.host.querySelector<HTMLButtonElement>("[data-usage-switch]");
+    expect(button?.textContent).toContain(translate(locale, "activity.switchModel"));
+    await act(async () => button!.click());
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+    expect(view.host.textContent).not.toContain("Claude 2");
+  } finally { await view.close(); }
+});
+
+it.each(["en", "ko"] as const)("with no plan left it says so with the first reset and offers no switch (%s)", async (locale) => {
+  const back = Date.now() + WEEK;
+  const view = await mountLimit(locale, { instances: [codex(back), claude(100)], onSwitch: vi.fn(), usageWait: { ...base, weekly: true, resumesAt: null } });
+  try {
+    expect(view.host.querySelector("[data-usage-room]")?.textContent).toBe(translate(locale, "chat.usageRoomNoneAt", { time: when(locale, back) }));
+    expect(view.host.querySelector("[data-usage-switch]")).toBeNull();
+  } finally { await view.close(); }
+});
+
+it("a short wait keeps the base card with no switch", async () => {
+  const view = await mountLimit("en", { instances: [codex(Date.now() + 60 * 60_000), claude(20)], onSwitch: vi.fn(), usageWait: { ...base, resumesAt: Date.now() + 60 * 60_000 } });
+  try {
+    expect(view.host.querySelector("[data-usage-room], [data-usage-switch]")).toBeNull();
   } finally { await view.close(); }
 });

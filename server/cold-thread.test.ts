@@ -364,7 +364,7 @@ describe("loading a chat off the server thread", () => {
     vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: { threadId?: string; after?: number }, transfer) {
       if (!patched && request.threadId === bot.threadId && request.after === top) {
         patched = true;
-        store.removeSyncNotices(bot.threadId, [notice.id]);
+        store.removeNotices(bot.threadId, [notice.id]);
         store.applySyncChanges(bot.id, bot.threadId, [synced({ ...first, text: "[pane a1b2c3d4] patched" }), synced(incoming), { cursor: 0, kind: "head", rowId: "", value: incoming.id, conflict: false }]);
       }
       post.call(this, request, transfer);

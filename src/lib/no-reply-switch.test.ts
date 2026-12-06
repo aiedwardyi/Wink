@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TurnPresence } from "@/components/TurnPresence";
-import type { Bot } from "@/state/store";
-import { useNoReplySwitch } from "./no-reply-switch";
+import type { Action, Bot, ModelSelection } from "@/state/store";
+import { switchFromNoReply, useNoReplySwitch } from "./no-reply-switch";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -64,5 +64,31 @@ describe("no reply switch transition", () => {
     expect(control.active).toBe(false);
     await act(async () => vi.advanceTimersByTime(300));
     expect(host.querySelector(".turn-presence")).toBeNull();
+  });
+});
+
+describe("switch from a limit card", () => {
+  const picked: ModelSelection = { instanceId: "claude", model: "claude-opus-5-5" };
+  const limited: Bot = { ...bot, modelSelection: { instanceId: "codex", model: "gpt-6.1-terra" }, messages: [
+    { id: "send", at: 1, role: "user", kind: "text", text: "keep going" },
+    { id: "limit", at: 2, role: "bot", kind: "activity", tool: { name: "error: limit", usageLimit: { resetsAt: null } } },
+  ] };
+
+  function run(rerunIdle: boolean) {
+    const actions: Action[] = [];
+    const dispatch = vi.fn((action: Action) => {
+      actions.push(action);
+      if (action.type === "setModel") action.onApplied?.({ ...limited, modelSelection: picked });
+    });
+    switchFromNoReply(limited, picked, "send", [], () => false, dispatch, vi.fn(), vi.fn(), rerunIdle);
+    return actions;
+  }
+
+  it("a pick sends the held line again on the new model", () => {
+    expect(run(true).find((action) => action.type === "editMessage")).toMatchObject({ type: "editMessage", botId: "b1", messageId: "send", text: "keep going", expectedSelection: picked });
+  });
+
+  it("an idle no-reply pick only saves the model", () => {
+    expect(run(false).map((action) => action.type)).toEqual(["setModel"]);
   });
 });

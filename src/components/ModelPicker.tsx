@@ -40,7 +40,7 @@ type ModelPickerProps = {
   contained?: boolean;
   label?: ReactNode;
   defaultOpen?: boolean;
-  switchControl?: Ref<(() => void) | null>;
+  switchControl?: Ref<((rerunIdle?: boolean) => void) | null>;
   onSwitching?: (stage: "saving" | "rerunning" | null) => void;
   onRerunSettled?: () => void;
   dial?: boolean;
@@ -123,6 +123,7 @@ export function ModelPickerControl({
   const [flourishId, setFlourishId] = useState(0);
   const saveTimerRef = useRef(0);
   const switchSourceRef = useRef<string | undefined>(undefined);
+  const rerunIdleRef = useRef(false);
   const followUpRef = useRef(false);
   const queuedReply = useMemo(() => bot.messages.some((message) => message.queued), [bot.messages]);
   followUpRef.current = Boolean(state.pendingQueued?.[bot.threadId]?.length) || queuedReply || Boolean(accepted?.some((send) => send.kind === "sends-next"));
@@ -174,7 +175,7 @@ export function ModelPickerControl({
   const price = pickerPrice(draft.model);
   const runCost = dialRunCost(draft.model, draft.effort);
 
-  const show = (switching = false, tryView: ModelPickerView | null = null) => {
+  const show = (switching = false, tryView: ModelPickerView | null = null, rerunIdle = false) => {
     const next = tryView ?? loadModelPickerView();
     setTriedView(tryView);
     trackScreen(SCREENS[drawn(next)]);
@@ -187,9 +188,10 @@ export function ModelPickerControl({
     focusComposerAfterCloseRef.current = false;
     switchingRef.current = switching;
     switchSourceRef.current = switching ? noReplySource(bot)?.id : undefined;
+    rerunIdleRef.current = rerunIdle;
     setOpen(true);
   };
-  useImperativeHandle(switchControl, () => () => show(true));
+  useImperativeHandle(switchControl, () => (rerunIdle?: boolean) => show(true, null, rerunIdle));
   const close = () => {
     clearTimeout(saveTimerRef.current);
     saveTimerRef.current = 0;
@@ -210,7 +212,7 @@ export function ModelPickerControl({
     pickedMaxWhileOpenRef.current = selectionFlowTier(rows, withPickerEffort(target, candidate)) === "max";
     setDraft(candidate);
     if (switchingRef.current) {
-      switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled);
+      switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled, rerunIdleRef.current);
       close();
     } else {
       dispatch({ type: "setModel", botId: bot.id, selection: candidate });
@@ -234,7 +236,7 @@ export function ModelPickerControl({
   const save = (candidate: ModelSelection = draft, fromKeyboard = false, closeDelay = 0) => {
     if (saveTimerRef.current || !canCommit(candidate)) return false;
     focusComposerAfterCloseRef.current = !contained && (fromKeyboard || !switchingRef.current);
-    if (switchingRef.current) switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled);
+    if (switchingRef.current) switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled, rerunIdleRef.current);
     else {
       if (dialView) switchVia("dial");
       dispatch({ type: "setModel", botId: bot.id, selection: candidate });

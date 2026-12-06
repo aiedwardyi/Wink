@@ -512,7 +512,7 @@ import { createWebReader, webReadRoute } from "./web-read.ts";
 import { createVerifyDoc } from "./verify-doc.ts";
 import { LIVE_VERIFY_V0, VERIFY_ROUTES } from "../shared/live-verify.ts";
 import { keepErrorReports, reportServerFailure, turnOffErrorReports } from "./error-reports.ts";
-import { writeChatError, usageError, startQueuedTurn, runtimeErrorTool } from "./chat-error.ts";
+import { writeChatError, usageError, startQueuedTurn, runtimeErrorTool, repeatedLimitCards } from "./chat-error.ts";
 import { requestError, unknownRoute } from "./request-error.ts";
 import { createBotRoutes } from "./bot-routes.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
@@ -4643,8 +4643,13 @@ bus.subscribe((event: RuntimeEvent) => {
       if (event.paymentDue && event.providerInstanceId) usageBoard.paymentDue(event.providerInstanceId);
       if (!event.usageLimit && !event.setup && !event.signIn && !event.folder && !writeChatError(event.message, terminalBridgeAccess)) break;
       if (event.message === INCOMPLETE_LOG_MESSAGE) void reportServerFailure(terminalBridgeAccess);
-      unreadTurns.start(event.threadId, event.turnId, store.rowMark(event.threadId));
       const previousId = event.usageLimit ? limitWaits.messageId(event.threadId) : undefined;
+      if (event.usageLimit && !previousId && bot) {
+        const repeated = repeatedLimitCards(store.activePath(event.threadId), event.providerInstanceId, (id) => Boolean(limitWaits.store.get(id)));
+        // Removal shifts row counts, so this turn's unread mark starts again after it.
+        if (repeated.length) { store.removeNotices(event.threadId, repeated); unreadTurns.forget(event.threadId); }
+      }
+      unreadTurns.start(event.threadId, event.turnId, store.rowMark(event.threadId));
       const tool = runtimeErrorTool(event, (id) => Boolean(accounts.get(id)));
       const row = previousId
         ? store.patchRow(event.threadId, previousId, { role: "bot", kind: "activity", tool })

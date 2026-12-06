@@ -102,7 +102,7 @@ export interface Message {
     accountRefused?: boolean;
     accountId?: string;
     folder?: string;
-    usageLimit?: { resetsAt: number | null; model?: boolean };
+    usageLimit?: { resetsAt: number | null; model?: boolean; instanceId?: string };
     usageWait?: import("../../server/limit-wait-store").UsageWaitView;
   };
   /** user messages sent into a running turn - the model saw it mid-turn */

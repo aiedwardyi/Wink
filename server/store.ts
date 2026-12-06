@@ -188,7 +188,7 @@ export interface Message {
     accountRefused?: boolean;
     accountId?: string;
     folder?: string;
-    usageLimit?: { resetsAt: number | null; model?: boolean };
+    usageLimit?: { resetsAt: number | null; model?: boolean; instanceId?: string };
     usageWait?: UsageWaitView;
     /** an auto-approval chip; the model replay skips it */
     approval?: boolean;
@@ -2446,7 +2446,7 @@ export class Store {
     return record;
   }
 
-  removeSyncNotices(threadId: string, ids: string[]): void {
+  removeNotices(threadId: string, ids: string[]): void {
     const moved = new Map<string, Message>();
     let leaf: string | null | undefined;
     mdb.withMessageTransaction((db) => {

@@ -2,6 +2,7 @@ import { classifyChatError, quietUsageError } from "../shared/chat-error.ts";
 import { ERROR_SITES } from "../shared/error-report.mjs";
 import type { RuntimeEvent } from "./contracts.ts";
 import { reportServerFailure } from "./error-reports.ts";
+import type { Message } from "./store.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
 export function writeChatError(line: string, access: TerminalBridgeAccess | null): boolean {
@@ -19,12 +20,24 @@ export function runtimeErrorTool(event: Extract<RuntimeEvent, { type: "runtime.e
     name: `error: ${event.message}`,
     ok: false,
     setup: event.setup,
-    usageLimit: event.usageLimit,
+    usageLimit: event.usageLimit && providerInstanceId ? { ...event.usageLimit, instanceId: providerInstanceId } : event.usageLimit,
     signIn: event.signIn,
     accountRefused: event.accountRefused,
     accountId: event.signIn && providerInstanceId && isAccount(providerInstanceId) ? providerInstanceId : undefined,
     folder: event.folder,
   };
+}
+
+/** Earlier cards for the same account's limit with no reply since: one limit is one card, so a new failure takes their place. A card a live wait still updates stays. */
+export function repeatedLimitCards(path: readonly Message[], instanceId: string | undefined, live: (waitId: string) => boolean): string[] {
+  const ids: string[] = [];
+  for (let i = path.length - 1; i >= 0; i -= 1) {
+    const row = path[i]!;
+    if (row.role === "bot" && row.kind === "text") break;
+    const limit = row.tool?.usageLimit;
+    if (limit && (!limit.instanceId || limit.instanceId === instanceId) && !(row.tool?.usageWait && live(row.tool.usageWait.id))) ids.push(row.id);
+  }
+  return ids;
 }
 
 export function usageError(line: string | undefined, access: TerminalBridgeAccess | null): string | undefined {

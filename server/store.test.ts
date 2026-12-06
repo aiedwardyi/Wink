@@ -2394,7 +2394,7 @@ describe("agentRoster", () => {
 });
 
 
-describe("removeSyncNotices", () => {
+describe("removeNotices", () => {
   it("tells clients the new parents and leaf of a chat they already painted", () => {
     const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
     const bot = store.createBot({}, { seedMessages: false });
@@ -2405,7 +2405,7 @@ describe("removeSyncNotices", () => {
     store.flushSaves();
     const changes: StoreChange[] = [];
     store.onChange((change) => { changes.push(change); });
-    store.removeSyncNotices(bot.threadId, [notice.id, tip.id]);
+    store.removeNotices(bot.threadId, [notice.id, tip.id]);
     expect(changes).toEqual([
       { type: "message.patch", threadId: bot.threadId, message: expect.objectContaining({ id: child.id, parentId: base.id }) },
       { type: "thread", threadId: bot.threadId, activeLeafId: child.id },

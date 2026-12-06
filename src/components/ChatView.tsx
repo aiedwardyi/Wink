@@ -217,13 +217,16 @@ export function ErrorRow({
   folder,
   botId,
   identities,
+  instances,
+  engineId,
+  onSwitch,
 }: {
   message: string;
   botName?: string;
   onRetry?: () => void;
   retryDisabled?: boolean;
   setupInstance?: InstanceInfo;
-  usageLimit?: { resetsAt: number | null; model?: boolean };
+  usageLimit?: { resetsAt: number | null; model?: boolean; instanceId?: string };
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
   signIn?: boolean;
   /** message is the provider's own line about the account: shown as written. */
@@ -233,6 +236,9 @@ export function ErrorRow({
   folder?: string;
   botId: string;
   identities?: readonly (string | undefined)[];
+  instances?: InstanceInfo[];
+  engineId?: string;
+  onSwitch?: () => void;
 }) {
   const { t } = useI18n();
   if (folder) return <FolderFix folder={folder} botId={botId} onRetry={onRetry} />;
@@ -247,7 +253,7 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
+  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} instances={instances} engineId={engineId} onSwitch={onSwitch} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
@@ -616,6 +622,7 @@ const MessagesList = memo(function MessagesList({
   onCall,
   hidden,
   queuedActions,
+  onSwitchModel,
 }: {
   bot: Bot;
   messages: Message[];
@@ -642,6 +649,8 @@ const MessagesList = memo(function MessagesList({
   onCall: boolean;
   hidden: boolean;
   queuedActions: (queueId: string) => MessageMenuTarget["queued"];
+  /** Opens this bot's model picker; the pick reruns the last send. */
+  onSwitchModel?: () => void;
 }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
@@ -874,6 +883,9 @@ const MessagesList = memo(function MessagesList({
                     signIn={m.tool.signIn}
                     accountRefused={m.tool.accountRefused}
                     identities={state.instances.map((instance) => instance.snapshot.account)}
+                    instances={state.instances}
+                    engineId={bot.modelSelection.instanceId}
+                    onSwitch={m.id === canonicalLastMessageId && canRetryLast ? onSwitchModel : undefined}
                   />
                 );
               }
@@ -1940,6 +1952,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onCall={onLiveCall}
             queuedActions={queuedActions}
             hidden={hidden}
+            onSwitchModel={modelSwitch.active ? undefined : modelSwitch.openForLimit}
           />
           {!whatsNewAnchor && <WhatsNewSlot hidden={hidden} last={lastMessage?.id} thread={bot.threadId} />}
           {jump.forwardFailed && (

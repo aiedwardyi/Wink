@@ -271,7 +271,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     if (host.running(task.threadId)) return;
     withMessageTransaction((db) => {
       if (!db.prepare("SELECT 1 FROM sync_v2_notices WHERE thread = ?").get(task.threadId)) return;
-      if (ids.length && !engine.hadNativeConflict(task)) host.store.removeSyncNotices(task.threadId, ids);
+      if (ids.length && !engine.hadNativeConflict(task)) host.store.removeNotices(task.threadId, ids);
       db.prepare("INSERT OR IGNORE INTO sync_v2_cleaned VALUES (?)").run(task.threadId);
     });
   }

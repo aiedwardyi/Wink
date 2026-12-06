@@ -15,6 +15,10 @@ const ENGINE_NAMES = new Map([
   ["museAgent", "Muse"],
 ]);
 
+export function engineName(driverKind: string | undefined): string | undefined {
+  return ENGINE_NAMES.get(driverKind ?? "");
+}
+
 export function noReplyLabel(driverKind: string | undefined, minutes: number): string {
   return t("activity.noReply", { engine: ENGINE_NAMES.get(driverKind ?? "") ?? t("activity.noReplyModel"), n: minutes });
 }
