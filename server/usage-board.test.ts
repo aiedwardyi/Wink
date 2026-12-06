@@ -7,7 +7,7 @@ import type { UsageBoard, UsageBoardFrame } from "../src/lib/usage-board.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
 import { createUsageBoard } from "./usage-board.ts";
 import { createUsageHistory } from "./usage-history.ts";
-import { AgyVerifyRequired, createUsageRefresh } from "./usage-refresh.ts";
+import { AGY_NOT_A_PLAN, AgyVerifyRequired, createUsageRefresh, readAntigravityUsageCommand } from "./usage-refresh.ts";
 import { codexRateLimitWindows } from "./drivers/rate-limits.ts";
 
 type Deps = Parameters<typeof createUsageBoard>[0];
@@ -178,6 +178,88 @@ describe("usage board", () => {
     await vi.waitFor(() => refuse(new AgyVerifyRequired("https://accounts.google.com/new-login")));
     await held;
     expect(account(await s.board.read(), "gemini")).toMatchObject({ signIn: "verify", verifyUrl: "https://accounts.google.com/new-login" });
+  });
+
+  const unnamedThenB = () => {
+    const gemini = (account?: string): Row => {
+      const row: Row = { id: "gemini", of: "gemini", driverKind: "gemini", generation: 0, existing: true, state: "ready", status: { state: "available", authenticated: true } };
+      if (account) row.status!.account = account;
+      return row;
+    };
+    const wire = (s: ReturnType<typeof setup>) => {
+      const read = { refuse: (_error: Error) => {} };
+      // Wired as server/index.ts wires the Gemini read to the board.
+      const refresh = createUsageRefresh({ platform: "linux", accountLogin: (id) => s.board.login(id), accountVerify: (id, link, login) => s.board.verify(id, link, login),
+        antigravity: () => new Promise((_, reject) => { read.refuse = reject; }) });
+      return { read, refresh };
+    };
+    return { gemini, wire };
+  };
+
+  it("a Gemini verify link stored for a sign-in its status does not name never shows on the named one after it", async () => {
+    const { gemini, wire } = unnamedThenB();
+    // Google refused the login whose status names no one; login B is then named.
+    const stored = setup();
+    stored.setRows([gemini()]);
+    await stored.board.read();
+    const a = wire(stored);
+    const held = a.refresh("antigravityAgent", { instanceId: "gemini", fresh: true });
+    await vi.waitFor(() => a.read.refuse(new AgyVerifyRequired("https://accounts.google.com/login-a")));
+    await held;
+    stored.setRows([gemini("b@example.test")]);
+    expect(account(await stored.board.read(), "gemini")).toMatchObject({ signIn: "ready" });
+    expect(account(await stored.board.read(), "gemini").verifyUrl).toBeUndefined();
+  });
+
+  it("a Gemini refusal read on a sign-in its status does not name never holds the named one that lands first", async () => {
+    const { gemini, wire } = unnamedThenB();
+    const late = setup();
+    late.setRows([gemini()]);
+    await late.board.read();
+    const b = wire(late);
+    const landing = b.refresh("antigravityAgent", { instanceId: "gemini", fresh: true });
+    late.setRows([gemini("b@example.test")]);
+    await vi.waitFor(() => b.read.refuse(new AgyVerifyRequired("https://accounts.google.com/login-a")));
+    await landing;
+    expect(account(await late.board.read(), "gemini")).toMatchObject({ signIn: "ready" });
+    expect(account(await late.board.read(), "gemini").verifyUrl).toBeUndefined();
+
+    // B's own refusal holds B, and B's status losing its name drops the link.
+    const own = b.refresh("antigravityAgent", { instanceId: "gemini", fresh: true });
+    await vi.waitFor(() => b.read.refuse(new AgyVerifyRequired("https://accounts.google.com/login-b")));
+    await own;
+    expect(account(await late.board.read(), "gemini")).toMatchObject({ signIn: "verify", verifyUrl: "https://accounts.google.com/login-b" });
+    late.setRows([gemini()]);
+    expect(account(await late.board.read(), "gemini").verifyUrl).toBeUndefined();
+    late.setRows([gemini("b@example.test")]);
+    expect(account(await late.board.read(), "gemini").verifyUrl).toBeUndefined();
+  });
+
+  it("a generic agy error leaves Google's verify link alone, and only agy's no-plan answer drops it", async () => {
+    const s = setup();
+    s.setRows([{ id: "gemini", of: "gemini", driverKind: "gemini", generation: 0, existing: true, state: "ready",
+      status: { state: "available", authenticated: true, account: "held@example.test" } }]);
+    await s.board.read();
+    let answer: string | typeof AGY_NOT_A_PLAN | AgyVerifyRequired = new AgyVerifyRequired("https://accounts.google.com/held");
+    // Wired as server/index.ts wires the Gemini read to the board; agy's exit and output come from `answer`.
+    const refresh = createUsageRefresh({ platform: "linux", accountLogin: (id) => s.board.login(id), accountVerify: (id, link, login) => s.board.verify(id, link, login),
+      accountNoPlan: (id, login) => s.board.release(id, login), antigravity: (cli, env) => readAntigravityUsageCommand(cli, env, async () => answer) });
+    await refresh("antigravityAgent", { instanceId: "gemini", fresh: true });
+    expect(account(await s.board.read(), "gemini")).toMatchObject({ signIn: "verify", verifyUrl: "https://accounts.google.com/held" });
+
+    // exit 0 with only an error event or an ERROR result: agy failed, it did not say the login has no plan.
+    for (const line of [{ event: "error", error: "Service temporarily unavailable" },
+      { event: "result", result: { conversation_id: "", status: "ERROR", response: "", error: "Service temporarily unavailable", finished_reason: "error" } }]) {
+      answer = `${JSON.stringify(line)}\n`;
+      await refresh("antigravityAgent", { instanceId: "gemini", fresh: true });
+      expect(account(await s.board.read(), "gemini")).toMatchObject({ signIn: "verify", verifyUrl: "https://accounts.google.com/held" });
+    }
+
+    // agy's own no-plan answer (exit 2 on a Gemini API key).
+    answer = AGY_NOT_A_PLAN;
+    await refresh("antigravityAgent", { instanceId: "gemini", fresh: true });
+    expect(account(await s.board.read(), "gemini")).toMatchObject({ signIn: "ready" });
+    expect(account(await s.board.read(), "gemini").verifyUrl).toBeUndefined();
   });
 
   it.each([undefined, 1440])("records Codex aliases with primary duration %s", async (windowDurationMins) => {

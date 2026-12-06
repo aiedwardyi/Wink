@@ -182,6 +182,17 @@ export function agyVerifyLink(text: string): string | null {
   }
 }
 
+/** agy answered without plan quota. `said`: the answer is about the login (exit 2 on a Gemini API key, a login agy cannot
+ * authenticate, empty quota groups); an error event or ERROR result alone ("Service temporarily unavailable") is not. */
+export class AgyNoPlan extends Error {
+  readonly said: boolean;
+
+  constructor(said: boolean) {
+    super("noplan");
+    this.said = said;
+  }
+}
+
 /** agy's own answers for a login with no plan quota: a Gemini API key (changelog: `-p /usage` exits with code 2) and a
  * login agy cannot authenticate (Cloud ADC, expired or signed out: exit 1 with "authentication required" on stderr,
  * captured from agy 1.5.12). Spawn failures, timeouts and every other exit are transient and are not this. */
@@ -236,10 +247,11 @@ export function readAntigravityUsageCommand(
   };
   return (async (): Promise<JsonValue> => {
     const out = await run(cli, ["-p", "/usage", "--output-format", "stream-json"]);
-    if (out === AGY_NOT_A_PLAN) throw new Error("noplan");
+    if (out === AGY_NOT_A_PLAN) throw new AgyNoPlan(true);
     if (out instanceof AgyVerifyRequired) throw out;
     if (!out) throw new Error("refresh");
     let answered = false;
+    let empty = false;
     for (const line of out.split("\n")) {
       if (!line.trim()) continue;
       let message: unknown;
@@ -253,12 +265,13 @@ export function readAntigravityUsageCommand(
       if (data !== undefined) {
         try {
           if (antigravityRateLimitWindows(data as JsonValue).length > 0) return data as JsonValue;
+          empty = true;
         } catch {
           continue;
         }
       }
     }
-    throw new Error(answered ? "noplan" : "refresh");
+    throw answered ? new AgyNoPlan(empty) : new Error("refresh");
   })();
 }
 
@@ -655,8 +668,8 @@ export function createUsageRefresh(deps: {
   accountLogin?: (instanceId: string) => string | undefined;
   /** Google holds the sign-in `login` until it is verified at `link`. */
   accountVerify?: (instanceId: string, link: string, login: string | undefined) => void;
-  /** agy answered for `login` with no plan (an API key, a Cloud login, signed out): Google is not holding it. */
-  accountNoPlan?: (instanceId: string, login: string | undefined) => void;
+  /** agy said `login` has no plan (an API key, a Cloud login, signed out): Google is not holding it. */
+  accountNoPlan?: (instanceId: string, login: string) => void;
   claude?: typeof readClaudeUsage;
   random?: () => number;
 } = {}) {
@@ -754,7 +767,8 @@ export function createUsageRefresh(deps: {
         return { report, ...(driver === "museAgent" ? { status: "fresh" as const } : {}), retryAt };
       } catch (error) {
         if (driver === "antigravityAgent" && error instanceof Error && error.message === "noplan") {
-          if (epochs.get(options.instanceId) === epoch) deps.accountNoPlan?.(options.instanceId, login);
+          // Only agy saying so for the sign-in this read ran on; a failed run says nothing about the login.
+          if (error instanceof AgyNoPlan && error.said && login !== undefined && epochs.get(options.instanceId) === epoch) deps.accountNoPlan?.(options.instanceId, login);
           return { cleared: true as const, retryAt };
         }
         if (error instanceof AgyVerifyRequired) {

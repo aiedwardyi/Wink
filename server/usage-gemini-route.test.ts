@@ -104,6 +104,8 @@ beforeAll(async () => {
     if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
     await new Promise((r) => setTimeout(r, 150));
   }
+  // Every case starts from Gemini settled, so any one of them runs alone.
+  before = await settled();
 }, 30_000);
 
 afterAll(async () => {
@@ -113,7 +115,6 @@ afterAll(async () => {
 
 describe("Gemini usage follows the login, not a restart", () => {
   it("plan, then ADC, then API key, then plan again: bars appear, clear, and come back; Connections never moves", async () => {
-    before = await settled();
     expect(await geminiWindows()).toEqual([]);
 
     setMode("plan");

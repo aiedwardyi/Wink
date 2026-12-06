@@ -77,8 +77,12 @@ export function createUsageBoard(deps: Deps) {
   const unpaid = new Map<string, { generation: number; at: number }>();
   // The same for a usage read Google refused until the account is verified, with Google's link and the sign-in it refused.
   const unverified = new Map<string, { generation: number; login: string; at: number; link: string }>();
-  // A sign-in as the board knows it: the account's generation and how many times its identity changed.
-  const signInOf = (row: { id: string; generation: number }) => `${row.generation}:${logins.get(row.id) ?? 0}`;
+  // The sign-in a Gemini verify link belongs to: the account's generation and the identity its status names. A status that
+  // names no one (signed in without an address, signed out, not checked yet) has none, so no link is stored or kept for it.
+  const signInOf = (row: { generation: number; status?: Parameters<typeof usageIdentity>[0] }) => {
+    const identity = usageIdentity(row.status ?? {});
+    return identity ? `${row.generation}:${identity}` : undefined;
+  };
 
   for (const row of deps.accounts.list()) {
     const report = observedRateLimits(deps.rateLimits.get(row.id));
@@ -103,6 +107,11 @@ export function createUsageBoard(deps: Deps) {
     const rows = deps.accounts.list().filter((row) => engines.has(row.driverKind) && isInstanceId(row.id) && isInstanceId(row.of))
       .map((row) => ({ ...row, codexPromo: row.driverKind === "codex" && Boolean(deps.codexPromo?.(row.id, row.generation)) }));
     for (const row of rows) {
+      // A verify link lives only while the status names the sign-in it was stored for; the next read finds it again.
+      if (unverified.has(row.id) && unverified.get(row.id)!.login !== signInOf(row)) {
+        unverified.delete(row.id);
+        bump();
+      }
       const known = usageIdentity(row.status ?? {});
       const identity = known === undefined && row.status?.authenticated === true ? SIGNED_IN : known;
       if (identity === undefined) continue;
@@ -116,17 +125,13 @@ export function createUsageBoard(deps: Deps) {
         logins.set(row.id, (logins.get(row.id) ?? 0) + 1);
         deps.rateLimits.delete(row.id);
         unpaid.delete(row.id);
-        unverified.delete(row.id);
         deps.history.purge(row.id);
         reports.delete(row.id);
         for (let i = queue.length - 1; i >= 0; i--) if (queue[i].id === row.id) queue.splice(i, 1);
         seenReports.clear();
         deps.accountChanged?.(row.id, row.status?.authenticated !== false);
       }
-      if (identity === null) {
-        unpaid.delete(row.id);
-        unverified.delete(row.id);
-      }
+      if (identity === null) unpaid.delete(row.id);
     }
     const signature = JSON.stringify(rows.map((row) => [row.id, row.of, row.generation, identities.get(row.id), row.codexPromo]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
     if (signature !== accountSet) {
@@ -235,10 +240,11 @@ export function createUsageBoard(deps: Deps) {
     return row && signInOf(row);
   }
 
-  // `from`: login() when the refused read started. The link is only that sign-in's, so a later one never shows it.
+  // `from`: login() when the refused read started. The link is only that sign-in's, so a later one never shows it, and a
+  // sign-in its status does not name gets none.
   function verify(accountId: string, link: string, from: string | undefined) {
     const row = accounts().find((row) => row.id === accountId);
-    if (!row || from !== signInOf(row)) return;
+    if (!row || from === undefined || from !== signInOf(row)) return;
     unverified.set(accountId, { generation: row.generation, login: from, at: now(), link });
     bump();
   }
@@ -320,7 +326,7 @@ export function createUsageBoard(deps: Deps) {
       else if (row.status?.authenticated === false) signIn = "signed-out";
       if (signIn === "ready" && unpaid.get(row.id)?.generation === row.generation) signIn = "payment-due";
       const held = unverified.get(row.id);
-      const verifyUrl = signIn === "ready" && held?.login === signInOf(row) ? held.link : undefined;
+      const verifyUrl = signIn === "ready" && held && held.login === signInOf(row) ? held.link : undefined;
       if (verifyUrl) signIn = "verify";
       const observedAt = report ? Date.parse(report.observedAt) : NaN;
       const account: UsageBoardAccount = { id: row.id, number, nickname, name: nickname ?? text(named?.name ?? fallback, fallback), main: row.id === group.mainId,
