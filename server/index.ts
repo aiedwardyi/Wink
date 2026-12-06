@@ -3625,6 +3625,7 @@ const accountRuntime = createAccountRuntime({
   invalidateWaits: (id) => limitWaits.store.all().filter((row) => row.selection.instanceId === id).forEach((row) => limitWaits.cancel(row.botId, row.id)),
   botActive: (id) => botHasActiveTurn(id) || hasQueuedSends(id), terminal: () => terminalBridgeAccess, configBusy: () => providerConfigBusy,
   onMainChanged: (change) => { accountNotices.mainChanged(change); usageBoard.recordMain(change); },
+  number: (id) => accountNames.get(id)?.number,
 });
 const accountRoutes = createAccountRoutes(accountRuntime, registry, {
   names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }, usageOrder: () => cfg.usageOrder?.orders,

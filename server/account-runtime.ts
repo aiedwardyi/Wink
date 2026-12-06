@@ -18,6 +18,7 @@ export function createAccountRuntime(deps: {
   bots?: BotAccounts;
   changed?(usageId?: string): void;
   onMainChanged?(change: MainChange): void;
+  number?(id: string): number | undefined;
 }) {
   const bots = deps.bots ?? new BotAccounts(deps.accounts, deps.registry, deps.store, {
     captured: (threadId) => deps.providers.current(threadId),
@@ -27,6 +28,7 @@ export function createAccountRuntime(deps: {
     reload: deps.reload,
     changed: deps.changed,
     onMainChanged: deps.onMainChanged,
+    number: deps.number,
     configBusy: deps.configBusy,
     panesBusy: (id, activeOnly) => accountPanesBusy(deps.terminal(), id, activeOnly),
     referenced: async (id, activeOnly) => {

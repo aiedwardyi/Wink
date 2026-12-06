@@ -15,6 +15,8 @@ type Hooks = {
   configBusy?(): boolean;
   panesBusy?(id: string, activeOnly?: boolean): Promise<boolean>;
   onMainChanged?(change: MainChange): void;
+  /** The account's number in Usage and Connections (Claude 2), when it has one. */
+  number?(id: string): number | undefined;
 };
 
 type Main = { id: string; generation: number };
@@ -73,8 +75,10 @@ export class AccountLifecycle {
       if (drain.phase === "logout") await this.accounts.drain(id, drain.destinationId, "failed");
     }
     const accounts = this.accounts.snapshot.filter((account) => !this.accounts.drains[account.id]);
-    for (const account of accounts) if (account.state === "pending") await this.discard(account.id);
-    const ready = new Map(accounts.filter((account) => account.state === "ready").map((account) => [account.id, this.restoreAccount(account)]));
+    // A slot no sign-in ever finished in has no account behind it, so it goes like a pending one; so does a second slot of one login.
+    const copies = this.copies();
+    for (const account of accounts) if (account.state === "pending" || !account.identity || copies.includes(account.id)) await this.discard(account.id);
+    const ready = new Map(accounts.filter((account) => account.state === "ready" && this.accounts.get(account.id)).map((account) => [account.id, this.restoreAccount(account)]));
     if (!Object.values(this.accounts.drains).some((drain) => drain.phase !== "failed")) this.restoring = ready;
     await Promise.all(ready.values());
     await this.resumeDrains().catch(() => {
@@ -463,10 +467,10 @@ export class AccountLifecycle {
     return capture;
   }
 
-  private duplicateCandidates(account: AccountRecord) {
+  private duplicateCandidates(account: AccountRecord, signedOut = false) {
     const driver = this.registry.get(account.id)?.driverKind;
     return this.accounts.list().filter((row) => row.id !== account.id && row.driverKind === driver
-      && row.state === "ready" && !this.accounts.drains[row.id]);
+      && (signedOut || row.state === "ready") && !this.accounts.drains[row.id]);
   }
 
   private async duplicateProbes(account: AccountRecord) {
@@ -477,7 +481,8 @@ export class AccountLifecycle {
 
   private async duplicate(account: AccountRecord, snapshot: ProviderSnapshot, snapshots?: Map<string, ProviderSnapshot | undefined>) {
     const rows = this.duplicateCandidates(account);
-    const saved = rows.find((row) => snapshot.accountIdentity && this.accounts.get(row.id)?.identity === snapshot.accountIdentity);
+    // A signed-out slot still holds its login: signing that login in again belongs in that slot.
+    const saved = this.duplicateCandidates(account, true).find((row) => snapshot.accountIdentity && this.accounts.get(row.id)?.identity === snapshot.accountIdentity);
     if (saved) return saved.id;
     const probes = snapshots ?? await this.duplicateProbes(account);
     const email = snapshot.account?.trim().toLowerCase();
@@ -506,8 +511,19 @@ export class AccountLifecycle {
     if (force || snapshot.accountIdentity !== account.identity) this.hooks.invalidate(account.id);
     const next = await this.accounts.identify(account.id, snapshot.accountIdentity, force);
     if (next.generation !== account.generation) await this.hooks.reload();
+    // After a sign-in, a copy still in use stays until the next start.
+    if (force || next.identity !== account.identity) {
+      for (const id of this.copies(account.of)) if (!(await this.hooks.referenced(id, true) || await this.hooks.panesBusy?.(id, true).catch(() => true))) await this.discard(id);
+    }
     this.registry.blockAccount(account.id, false);
     this.hooks.changed?.(account.id);
+  }
+
+  // One login lives in one slot of an engine: Main, else the lowest number, keeps it with its name and usage; these are the others.
+  private copies(of?: string) {
+    const rows = this.accounts.snapshot.filter((row) => (of === undefined || row.of === of) && row.identity && !this.accounts.drains[row.id]);
+    const rank = (row: AccountRecord) => this.accounts.defaultFor(row.of) === row.id ? 0 : this.hooks.number?.(row.id) ?? Number.MAX_SAFE_INTEGER;
+    return rows.filter((row) => rows.filter((other) => other.of === row.of && other.identity === row.identity).sort((a, b) => rank(a) - rank(b))[0] !== row).map((row) => row.id);
   }
 
   private promoHome(id: string) {
