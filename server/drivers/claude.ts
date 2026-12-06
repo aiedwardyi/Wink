@@ -918,6 +918,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       closing: boolean;
       /** a task_notification landed between turns; the CLI's wake is due by then */
       wakeDeadline: number | null;
+      /** the chat moved to another instance: no output opens a turn, and it ends once its background work drains */
+      retired?: { cutWake: boolean };
       /** `consumed` of steers no model request has carried yet; an error
        * `result` keeps them, since the CLI then runs them as their own query.
        * `afterReply` marks ones a finished reply overtook. */
@@ -1016,6 +1018,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // before a replacement can bind the same per-thread socket; the old
       // child's later close event must never unlink a new broker.
       detachBroker(s);
+    };
+    /** A retired session that woke or drained: drained, it dies before its wake reaches a tool; else its wake is cut short. */
+    const endRetired = (threadId: string, s: Session) => {
+      if (!hasLiveBackgroundWork(s)) {
+        killCliTree(s.child);
+        closeSession(threadId, "retired");
+        return;
+      }
+      if (!s.retired?.cutWake) return;
+      s.retired.cutWake = false;
+      void writeControl(s, threadId, { type: "control_request", request_id: newId(), request: { subtype: "interrupt" } });
     };
     const armIdle = (threadId: string, ms = SESSION_IDLE_MS) => {
       const s = sessions.get(threadId);
@@ -1313,6 +1326,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // A matching cursor still reuses (Stop / Continuity on uncompacted
       // threads) or --resumes after a contract change.
       const live = sessions.get(threadId);
+      // a turn sent here makes this instance the chat's owner again
+      if (live?.retired && !prepare) live.retired = undefined;
       const idle = !prepare && live && !live.turn && !live.closing && live.child.exitCode === null &&
         (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId);
       let switched = false;
@@ -1741,7 +1756,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           turnId: continuationId,
           broker: session.broker,
         });
-        emit({ ...base(threadId, continuationId), type: "turn.started" });
+        emit({ ...base(threadId, continuationId), type: "turn.started", continuation: true });
       };
       const currentTurnId = () => session.turn?.turnId ?? turnId;
       const toolCalls = new Map<string, { at: number; name: string; input: unknown; summary?: string }>();
@@ -1818,6 +1833,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
         // a prepared process belongs to no turn until one takes it; a model or effort switch's reply still lands
         if (session.prepared && o.type !== "control_response") return;
+        if (session.retired && !(o.type === "system" && (o.subtype === "task_started" || o.subtype === "task_notification"))) {
+          endRetired(threadId, session);
+          return;
+        }
         // a subagent's output belongs to the turn that spawned it, and a replayed echo (set_model's) to none; neither opens one
         if (
           !session.turn &&
@@ -1852,6 +1871,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               });
             } else if (o.subtype === "task_notification" && typeof o.task_id === "string") {
               const tracked = session.background.delete(o.task_id);
+              if (session.retired) {
+                if (tracked) {
+                  emit({ ...base(threadId, currentTurnId()), type: "task.handoff", taskId: o.task_id,
+                    ...(typeof o.status === "string" ? { status: o.status } : {}),
+                    ...(typeof o.summary === "string" ? { summary: o.summary } : {}),
+                    ...(typeof o.output_file === "string" && o.output_file ? { outputFile: o.output_file } : {}) });
+                }
+                session.retired.cutWake = true;
+                endRetired(threadId, session);
+                break;
+              }
               // a duplicate never renews the deadline; a later task's completion may
               if (!session.turn && !session.closing && !wakeDue(session) && (tracked || session.wakeDeadline === null)) {
                 session.wakeDeadline = Date.now() + SESSION_IDLE_MS;
@@ -2503,6 +2533,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         },
         hasSession: (threadId) => active.has(threadId),
+        endSession: (threadId, opts) => {
+          const s = sessions.get(threadId);
+          if (!s || s.child.exitCode !== null) return Promise.resolve();
+          const exited = new Promise<void>((resolve) => s.child.once("exit", () => resolve()));
+          active.get(threadId)?.stop();
+          if (opts?.afterWork) {
+            s.retired = { cutWake: false };
+            endRetired(threadId, s);
+          } else closeSession(threadId, "ended");
+          return exited;
+        },
         hasBackgroundWork: (threadId) => {
           const s = sessions.get(threadId);
           return Boolean(s && (hasLiveBackgroundWork(s) || wakeDue(s)));

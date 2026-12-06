@@ -1114,6 +1114,23 @@ describe("Store", () => {
     expect(new Store(selection).taskByThread(bot.id, bot.threadId)?.paneNotesDeliveredId).toBe(note.id);
   });
 
+  it("a job result handed over from a retired account reaches the chat once across a crash", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "start the eval" });
+    const handed = store.appendMessage(bot.threadId, { role: "bot", kind: "note", text: "[pane earlier session on old] Background task task-1 completed: fake task" });
+
+    // crash before delivery: the result is still pending after a restart
+    const before = new Store(selection);
+    const pending = paneNotesForTurn(before.activePath(bot.threadId), new Set(), before.taskByThread(bot.id, bot.threadId)?.paneNotesDeliveredId ?? undefined, false);
+    expect(pending.notes).toEqual([expect.stringContaining("Background task task-1 completed")]);
+    before.markPaneNotesDelivered(bot.id, bot.threadId, handed.id);
+
+    // crash after delivery: it is not sent again
+    const after = new Store(selection);
+    expect(paneNotesForTurn(after.activePath(bot.threadId), new Set(), after.taskByThread(bot.id, bot.threadId)?.paneNotesDeliveredId ?? undefined, false).notes).toEqual([]);
+  });
+
   it("renameModel moves saved Claude selections off a retired model and leaves other engines", () => {
     const store = new Store(selection);
     const claude = store.createBot();

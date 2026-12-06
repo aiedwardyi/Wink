@@ -17,16 +17,24 @@ export interface ContinuationDeps {
   adopt(botId: string, threadId: string, turnId: string): void;
   /** Busy elsewhere: its completion must not mark the bot idle. */
   disown(turnId: string): void;
+  /** False for an instance the chat has moved away from. */
+  owns(threadId: string, instanceId: string | undefined): boolean;
+  /** A wake from a non-owner: never adopted, never a cursor, stopped on its own engine. */
+  refuse(turnId: string, instanceId: string | undefined): void;
 }
 
-export type ContinuationFold = "ignored" | "owned" | "adopted" | "disowned";
+export type ContinuationFold = "ignored" | "owned" | "adopted" | "disowned" | "refused";
 
 export function foldContinuationStart(
-  event: { threadId: string; turnId?: string },
+  event: { threadId: string; turnId?: string; providerInstanceId?: string; continuation?: boolean },
   deps: ContinuationDeps,
 ): ContinuationFold {
   const bot = deps.botByThread(event.threadId);
   if (!bot || !event.turnId) return "ignored";
+  if (event.continuation && !deps.owns(event.threadId, event.providerInstanceId)) {
+    deps.refuse(event.turnId, event.providerInstanceId);
+    return "refused";
+  }
   if (bot.busy && bot.activeThreadId === event.threadId) return "owned";
   if (bot.busy || deps.claimed(bot.id)) {
     deps.disown(event.turnId);

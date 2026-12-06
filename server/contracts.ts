@@ -81,7 +81,10 @@ export type RuntimeEvent = RuntimeEventBase &
   (
     | { type: "session.started"; sessionId: string | null; model?: string | null }
     | { type: "session.exited"; reason?: string }
-    | { type: "turn.started" }
+    /** `continuation`: the engine woke on its own (a background task's notice), no dispatch started it. */
+    | { type: "turn.started"; continuation?: boolean }
+    /** A finished background task of a session the chat has moved away from; its owner gets the result. */
+    | { type: "task.handoff"; taskId: string; status?: string; summary?: string; outputFile?: string }
     | { type: "turn.stage"; stage: "setup" | "prompt-sent" | "finishing" }
     | {
         type: "turn.retrying";
@@ -404,8 +407,9 @@ export interface ProviderAdapter {
   /** True while the thread's live session still runs background work (a
    * backgrounded subagent or command) that would die with it. Absent = false. */
   hasBackgroundWork?(threadId: ThreadId): boolean;
-  /** Ends the thread's native session and resolves once it has exited. Only team room asks call it. */
-  endSession?(threadId: ThreadId): Promise<void>;
+  /** Ends the thread's native session and resolves once it has exited. `afterWork` lets its background
+   * work finish first; its wakes then run nothing and each finished task arrives as task.handoff. */
+  endSession?(threadId: ThreadId, opts?: { afterWork?: boolean }): Promise<void>;
   stopAll(): Promise<void>;
   onEvent(listener: RuntimeEventListener): () => void;
 }

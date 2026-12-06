@@ -413,6 +413,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     delete process.env.FAKE_CLAUDE_USER_ALLOW;
     delete process.env.FAKE_CLAUDE_TOOL;
     delete process.env.FAKE_CLAUDE_TASK_GATE;
+    delete process.env.FAKE_CLAUDE_EFFECT_LOG;
+    delete process.env.FAKE_CLAUDE_WAKE_MODEL_MS;
     delete process.env.FAKE_CLAUDE_WAKE_DELAY_MS;
     delete process.env.FAKE_CLAUDE_NOTIFY_REPEAT_MS;
     delete process.env.FAKE_CLAUDE_AUTH_GATE;
@@ -2935,6 +2937,58 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(after.pid).not.toBe(pid);
     expect(after.argv).toContain("--session-id");
     expect(await exited(pid)).toBe(true);
+  });
+
+  it("ends a retired session once its job drains: its wake runs nothing and the result is handed over once", async () => {
+    const gate = join(scratch, "task-retired");
+    const effects = join(scratch, "effects.ndjson");
+    process.env.FAKE_CLAUDE_TASK_GATE = gate;
+    process.env.FAKE_CLAUDE_EFFECT_LOG = effects;
+    process.env.FAKE_CLAUDE_WAKE_MODEL_MS = "300";
+    await create("background-task");
+    const dump = join(scratch, "bg-retired.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const first = await instance.adapter.sendTurn({ threadId: "t-retired", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const { pid } = JSON.parse(readFileSync(dump, "utf8")) as { pid: number };
+
+    let ended = false;
+    const ending = instance.adapter.endSession!("t-retired", { afterWork: true }).then(() => (ended = true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(ended).toBe(false);
+    expect(() => process.kill(pid, 0)).not.toThrow();
+
+    writeFileSync(gate, "");
+    await ending;
+    expect(recorder.events.filter((e) => e.type === "task.handoff")).toEqual([
+      expect.objectContaining({ taskId: "task-1", status: "completed", summary: "fake task" }),
+    ]);
+    expect(recorder.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
+    expect(existsSync(effects)).toBe(false);
+    expect(await exited(pid)).toBe(true);
+  });
+
+  it("gives a retired session back to a turn sent to its account before the job ends", async () => {
+    const gate = join(scratch, "task-back");
+    process.env.FAKE_CLAUDE_TASK_GATE = gate;
+    await create("background-task");
+    const dump = join(scratch, "bg-back.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const first = await instance.adapter.sendTurn({ threadId: "t-back", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const { pid } = JSON.parse(readFileSync(dump, "utf8")) as { pid: number };
+    void instance.adapter.endSession!("t-back", { afterWork: true });
+
+    const announced = (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
+    const second = await instance.adapter.sendTurn({ threadId: "t-back", text: "two", resumeCursor: announced });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    expect(JSON.parse(readFileSync(dump, "utf8")).pid).toBe(pid);
+
+    writeFileSync(gate, "");
+    const woken = await recorder.until((e) => e.type === "turn.started" && e.turnId !== first.turnId && e.turnId !== second.turnId);
+    expect(woken).toMatchObject({ continuation: true });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === woken.turnId);
+    expect(recorder.events.some((e) => e.type === "task.handoff")).toBe(false);
   });
 
   it("re-arms the idle close while background work is live", async () => {

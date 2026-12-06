@@ -590,10 +590,17 @@ const playTaskWake = () => {
 };
 const playWakeReply = () => {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
-  out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
-  turnRunning = false;
-  finishIfDone();
+  // FAKE_CLAUDE_WAKE_MODEL_MS: the model call before the wake's first tool; FAKE_CLAUDE_EFFECT_LOG: that tool's side effect
+  const reply = () => {
+    if (process.env.FAKE_CLAUDE_EFFECT_LOG) appendFileSync(process.env.FAKE_CLAUDE_EFFECT_LOG, JSON.stringify({ pid: process.pid, session: sessionId }) + "\n");
+    out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
+    out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+    turnRunning = false;
+    finishIfDone();
+  };
+  const think = Number(process.env.FAKE_CLAUDE_WAKE_MODEL_MS);
+  if (think) setTimeout(reply, think);
+  else reply();
 };
 const watchTaskGate = () => {
   const gate = process.env.FAKE_CLAUDE_TASK_GATE;
@@ -1038,16 +1045,19 @@ const playTurn = (prompt: JsonValue, held = false) => {
   // the real CLI (2.1.x) emits this whenever the API's unified rate-limit
   // headers change; resetsAt is epoch SECONDS on the wire
   if (process.env.FAKE_CLAUDE_RATE_LIMITS) {
+    // "spent": the weekly window is used up and resets in an hour
+    const spent = process.env.FAKE_CLAUDE_RATE_LIMITS === "spent";
+    const weekReset = spent ? Math.floor(Date.now() / 1000) + 3600 : 1_790_172_800;
     out({
       type: "rate_limit_event",
       rate_limit_info: {
         status: "allowed",
         rateLimitType: "seven_day",
-        utilization: 0.76,
-        resetsAt: 1_790_172_800,
+        utilization: spent ? 1 : 0.76,
+        resetsAt: weekReset,
         unifiedWindows: {
           five_hour: { utilization: 0.12, resetsAt: 1_790_000_000 },
-          seven_day: { utilization: 0.76, resetsAt: 1_790_172_800 },
+          seven_day: { utilization: spent ? 1 : 0.76, resetsAt: weekReset },
         },
       },
       uuid: "rl-1",
