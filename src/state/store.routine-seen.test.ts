@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { act, createElement, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { RoutineManager } from "../../server/routines";
+import { ringingRuns } from "@/lib/routine-ring";
 
 import { StoreProvider, useStore, type Action } from "./store";
 
@@ -30,10 +36,11 @@ const run = {
   createdAt: 1,
 };
 
-const box: { plugins: boolean; appSettings: boolean; runs: number; dispatch: ((action: Action) => void) | null } = {
+const box: { plugins: boolean; appSettings: boolean; runs: number; ringing: number; dispatch: ((action: Action) => void) | null } = {
   plugins: false,
   appSettings: false,
   runs: 0,
+  ringing: 0,
   dispatch: null,
 };
 
@@ -42,6 +49,7 @@ function Probe() {
   box.plugins = store.state.pluginsOpen;
   box.appSettings = store.state.appSettingsOpen;
   box.runs = store.state.routineRuns.length;
+  box.ringing = ringingRuns(store.state.routineRuns, "ringer-thread").length;
   box.dispatch = store.dispatch;
   return null;
 }
@@ -68,7 +76,7 @@ afterEach(() => {
   box.dispatch = null;
 });
 
-async function mount(kind: "plugins" | "appSettings") {
+async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string) => unknown) {
   const seen: string[] = [];
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -77,6 +85,7 @@ async function mount(kind: "plugins" | "appSettings") {
   vi.stubGlobal("fetch", vi.fn(async (path: string) => {
     const url = String(path);
     if (url.includes("/seen")) seen.push(url);
+    if (url.includes("/seen") && markSeen) return Response.json({ run: markSeen(url.split("/")[3]!) });
     if (url.startsWith("/api/bots")) {
       return Response.json({ bots: [{ id: "ringer", threadId: "ringer-thread", name: "ringer", messages: [] }], groups: [] });
     }
@@ -102,6 +111,7 @@ async function mount(kind: "plugins" | "appSettings") {
     seen,
     covered: () => kind === "plugins" ? box.plugins : box.appSettings,
     close: () => act(async () => setOpen(false)),
+    open: () => act(async () => setOpen(true)),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -119,6 +129,44 @@ describe("routine seen while a cover is open", () => {
       await vi.waitFor(() => expect(view.seen).toEqual(["/api/routine-runs/ringer/seen"]));
     } finally {
       await view.unmount();
+    }
+  });
+
+  it("stops ringing when the chat comes back after the seen frame was missed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wink-ring-seen-"));
+    const file = join(dir, "routines.json");
+    writeFileSync(file, JSON.stringify({ routines: [], runs: [run] }));
+    const frames: Array<Record<string, unknown>> = [];
+    const server = new RoutineManager({
+      file,
+      now: () => 9,
+      emit: (frame) => frames.push(frame),
+      botState: () => "ready",
+      createTask: () => null,
+      startTurn: async () => {},
+      startChatTurn: async () => {},
+    });
+    const view = await mount("plugins", (runId) => server.markSeen(runId));
+    const deliver = () => act(async () => {
+      for (const frame of frames.splice(0)) {
+        FakeEventSource.current!.onmessage?.({ data: JSON.stringify(frame), lastEventId: "" });
+      }
+    });
+    try {
+      await view.close();
+      await vi.waitFor(() => expect(view.seen).toHaveLength(1));
+      expect(frames).toHaveLength(1);
+      frames.length = 0; // the first seen frame never reaches this client
+      expect(box.ringing).toBe(1);
+
+      await view.open();
+      await view.close();
+      await vi.waitFor(() => expect(view.seen).toHaveLength(2));
+      await deliver();
+      expect(box.ringing).toBe(0);
+    } finally {
+      await view.unmount();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
