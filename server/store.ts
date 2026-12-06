@@ -201,8 +201,8 @@ export interface Message {
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
   steered?: boolean;
-  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. */
-  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true; receipt?: true };
+  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
+  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
   roomEcho?: { groupId: string; noted?: true };
   /** A group line its owner took home, kept under its real author. */
