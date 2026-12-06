@@ -1265,36 +1265,52 @@ test("closing a bot pane on Windows stops what its CLI started, though the kill 
   assert.deepEqual(stopped, [9002]);
 });
 
-const recheckWait = () => new Promise((resolve) => setTimeout(resolve, 3_300));
+// Drives the leftover pass's 3 s wait: every list, scan and stop it makes has landed when this resolves.
+const recheckWait = async (t) => {
+  await new Promise(setImmediate);
+  t.mock.timers.tick(3_000);
+  await new Promise(setImmediate);
+};
+// A Windows host for fake panes on any platform: its shell is only looked up, never run.
+const windowsEnv = (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-windows-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const shell = path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  fs.mkdirSync(path.dirname(shell), { recursive: true });
+  fs.writeFileSync(shell, "");
+  return { SystemRoot: root, ProgramFiles: root };
+};
 
 test("a Windows bot pane whose shell exits by itself stops nothing it left; closing it later stops its traced and tagged leftovers", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const stopped = [];
   const scans = [];
   const table = [{ pid: 101, ppid: 1, created: 999_000 }, { pid: 9001, ppid: 101, created: 1_000_500 }, { pid: 9002, ppid: 1, created: 1_000_600 }];
   let owner;
   let time = 1_000_000;
-  const f = fixture({ owner: () => owner, platform: "win32", now: () => time, processes: { list: async () => table, tagged: async (panes) => { scans.push(panes); return panes.map((pane) => ({ pane, pid: 9002 })); }, stop: (pid) => stopped.push(pid) } });
+  const f = fixture({ owner: () => owner, platform: "win32", env: windowsEnv(t), now: () => time, processes: { list: async () => table, tagged: async (panes) => { scans.push(panes); return panes.map((pane) => ({ pane, pid: 9002 })); }, stop: (pid) => stopped.push(pid) } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   const pane = await f.host.openForBot("bot-1", { label: "EXIT-1" });
   await f.host.write(f.event, pane.sessionId, "node server.js\r");
   time = 1_002_000;
   f.children[0].exit({ exitCode: 0 });
-  await recheckWait();
+  await recheckWait(t);
   assert.deepEqual({ stopped, scans }, { stopped: [], scans: [] });
   await f.host.close(f.event, pane.sessionId);
-  await recheckWait();
+  await recheckWait(t);
   assert.deepEqual(scans, [[pane.sessionId]]);
   assert.deepEqual(stopped.sort((a, b) => a - b), [9001, 9002]);
 });
 
 test("closing a Windows bot pane stops a tagged pid only while the process that held it at close still does, and never the shell", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const stopped = [];
   let table = [{ pid: 101, ppid: 1, created: 999_000 }, { pid: 9100, ppid: 1, created: 1_000_500 }, { pid: 9101, ppid: 1, created: 1_000_600 }, { pid: 9102, ppid: 1, created: 1_000_700 }];
   let owner;
   let time = 1_000_000;
   const tagged = async ([pane]) => [...[101, 9100, 9101, 9103].map((pid) => ({ pane, pid })), { pane: "another-pane", pid: 9102 }];
-  const f = fixture({ owner: () => owner, platform: "win32", now: () => time, processes: { list: async () => table, tagged, stop: (pid) => stopped.push(pid) } });
+  const f = fixture({ owner: () => owner, platform: "win32", env: windowsEnv(t), now: () => time, processes: { list: async () => table, tagged, stop: (pid) => stopped.push(pid) } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   const pane = await f.host.openForBot("bot-1", { label: "PID-1" });
@@ -1303,17 +1319,18 @@ test("closing a Windows bot pane stops a tagged pid only while the process that 
   await f.host.closeForBot("bot-1", pane.sessionId);
   // 9100 ended and its pid went to a newer process; 9103 started after the close.
   table = [table[0], { pid: 9100, ppid: 1, created: 1_002_500 }, table[2], table[3], { pid: 9103, ppid: 1, created: 1_002_600 }];
-  await recheckWait();
+  await recheckWait(t);
   assert.deepEqual(stopped, [9101]);
 });
 
 test("a pane whose worker host connection went is released: closing it stops nothing, even when the loss lands during the wait", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const stopped = [];
   let listed = 0;
   const table = [{ pid: 101, ppid: 1, created: 999_000 }, { pid: 102, ppid: 1, created: 999_000 }, { pid: 9001, ppid: 101, created: 1_000_500 }, { pid: 9002, ppid: 102, created: 1_000_500 }];
   let owner;
   let time = 1_000_000;
-  const f = fixture({ owner: () => owner, platform: "win32", now: () => time, processes: { list: async () => { listed += 1; return table; }, tagged: async (panes) => panes.map((pane, index) => ({ pane, pid: 101 + index })), stop: (pid) => stopped.push(pid) } });
+  const f = fixture({ owner: () => owner, platform: "win32", env: windowsEnv(t), now: () => time, processes: { list: async () => { listed += 1; return table; }, tagged: async (panes) => panes.map((pane, index) => ({ pane, pid: 101 + index })), stop: (pid) => stopped.push(pid) } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   const lost = await f.host.openForBot("bot-1", { label: "LOST-1" });
@@ -1327,28 +1344,29 @@ test("a pane whose worker host connection went is released: closing it stops not
   f.children[1].released = () => released;
   await f.host.closeForBot("bot-1", late.sessionId);
   released = true;
-  await recheckWait();
+  await recheckWait(t);
   assert.deepEqual(stopped, []);
 });
 
 test("closing many Windows bot panes scans for tags one at a time, only for panes that ran something", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const scans = [];
+  const replies = [];
   let running = 0;
   let most = 0;
-  const tagged = async (panes) => {
+  // A scan holds until the test answers it, so the next one could overlap it only by starting early.
+  const tagged = (panes) => {
     scans.push(panes);
     most = Math.max(most, ++running);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    running -= 1;
-    return [];
+    return new Promise((resolve) => replies.push(() => { running -= 1; resolve([]); }));
   };
   let owner;
-  const f = fixture({ owner: () => owner, platform: "win32", processes: { list: async () => [], tagged, stop() {} } });
+  const f = fixture({ owner: () => owner, platform: "win32", env: windowsEnv(t), processes: { list: async () => [], tagged, stop() {} } });
   owner = f.owner;
   t.after(() => f.host.dispose());
   for (let index = 0; index < 8; index++) await f.host.openForBot("bot-1", { label: `IDLE-${index}` });
   await f.host.closeBotPanes("bot-1");
-  await recheckWait();
+  await recheckWait(t);
   assert.deepEqual(scans, []);
   const used = [];
   for (let index = 0; index < 8; index++) {
@@ -1356,14 +1374,22 @@ test("closing many Windows bot panes scans for tags one at a time, only for pane
     await f.host.write(f.event, sessionId, "npm test\r");
     used.push(sessionId);
   }
-  await f.host.closeBotPanes("bot-2");
-  await new Promise((resolve) => setTimeout(resolve, 4_000));
+  const close = (panes) => Promise.all(panes.map((pane) => f.host.closeForBot("bot-2", pane)));
+  // Panes whose wait ends together share one scan; panes that wait on a scan still running share the next.
+  await close(used.slice(0, 4));
+  await recheckWait(t);
+  await close(used.slice(4));
+  await recheckWait(t);
+  assert.deepEqual(scans, [used.slice(0, 4)]);
+  replies.shift()();
+  await new Promise(setImmediate);
+  assert.deepEqual(scans, [used.slice(0, 4), used.slice(4)]);
+  replies.shift()();
   assert.equal(most, 1);
-  assert.ok(scans.length <= 2, `${scans.length} scans`);
-  assert.deepEqual(scans.flat().sort(), used.sort());
 });
 
 test("on Linux and macOS closing a used pane with no descendants reads the table once and scans no tags, as before the sweep", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const platform of ["linux", "darwin"]) {
     const counts = { listed: 0, tagged: 0, stopped: 0 };
     let owner;
@@ -1375,7 +1401,7 @@ test("on Linux and macOS closing a used pane with no descendants reads the table
     await f.host.write(f.event, pane.sessionId, "npm test\r");
     time = 1_002_000;
     await f.host.closeForBot("bot-1", pane.sessionId);
-    await recheckWait();
+    await recheckWait(t);
     assert.deepEqual({ platform, ...counts }, { platform, listed: 1, tagged: 0, stopped: 0 });
   }
 });
@@ -5601,8 +5627,9 @@ const realPanes = (t) => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const output = new Map();
+  const stopped = [];
   let owner;
-  const f = fixture({ platform: process.platform, env: { ...process.env }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: paneProcesses,
+  const f = fixture({ platform: process.platform, env: { ...process.env }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { ...paneProcesses, stop: (pid) => { stopped.push(pid); paneProcesses.stop(pid); } },
     loadPty: () => ({ spawn: (shell, args, options) => {
       const pty = spawnTerminalPty(createRequire(import.meta.url).resolve("node-pty"), shell, args, options);
       pty.onData((data) => { output.set(options.env.ORBIT_PANE, (output.get(options.env.ORBIT_PANE) ?? "") + data); });
@@ -5619,7 +5646,7 @@ const realPanes = (t) => {
     assert.equal(alive(pid), true);
     return pid;
   };
-  return { f, dir, prompts, launched };
+  return { f, dir, prompts, launched, stopped };
 };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -5644,14 +5671,14 @@ test("closing a Windows bot pane stops a detached grandchild whose parent alread
   assert.equal(alive(ended.pid), true);
   await f.host.write(f.event, ended.sessionId, "exit\r");
   await until(() => f.events.some(([channel, value]) => channel === "terminal:exit" && value.id === ended.sessionId));
-  await new Promise((resolve) => setTimeout(resolve, 5_000));
+  // A shell that exits by itself starts no leftover pass (the fixture test above drives its clock); only the close stops the orphan.
   assert.equal(alive(ended.pid), true);
   await f.host.close(f.event, ended.sessionId);
   await until(() => !alive(ended.pid), 20_000);
 });
 
 test("closing a bot pane stops a bare Start-Process its launcher left, and keeps one whose launcher dropped ORBIT_PANE", { skip: process.platform !== "win32", timeout: 120_000 }, async (t) => {
-  const { f, dir, prompts, launched } = realPanes(t);
+  const { f, dir, prompts, launched, stopped } = realPanes(t);
   const keeper = path.join(dir, "keeper.cjs");
   const launcher = path.join(dir, "launch.ps1");
   fs.writeFileSync(keeper, "setInterval(() => {}, 1000);\n");
@@ -5667,7 +5694,8 @@ test("closing a bot pane stops a bare Start-Process its launcher left, and keeps
   const kept = await launch("kept.pid", 3, " -Clear");
   await f.host.closeForBot("bot-1", sessionId);
   await until(() => !alive(bare), 20_000);
-  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  // One pass stops every pid it holds in a single loop, so once bare is gone the pass is over.
+  assert.equal(stopped.includes(kept), false);
   assert.equal(alive(kept), true);
 });
 
@@ -5679,6 +5707,20 @@ test("a process that drops ORBIT_PANE after it starts, as Wink does, is not foun
   t.after(() => { kept.kill(); dropped.kill(); });
   await Promise.all([kept, dropped].map((child) => new Promise((resolve) => child.stdout.once("data", resolve))));
   // Each console child also has a conhost.exe, which keeps the environment it started with.
+  const found = (await paneTagged([pane])).map(({ pid }) => pid);
+  assert.equal(found.includes(kept.pid), true);
+  assert.equal(found.includes(dropped.pid), false);
+});
+
+test("the Windows scan skips a 32-bit process, whose own copy of its environment it cannot read", { skip: process.platform !== "win32", timeout: 60_000 }, async (t) => {
+  const pane = randomUUID();
+  const env = { ...process.env, ORBIT_PANE: pane };
+  // The 64-bit view of a 32-bit process keeps the environment it started with, so a tag it dropped would still show there.
+  const shell = path.join(process.env.SystemRoot ?? "C:\\Windows", "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const dropped = spawn(shell, ["-NoProfile", "-NonInteractive", "-Command", "$env:ORBIT_PANE = $null; 'up'; Start-Sleep 60"], { env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  const kept = spawn(process.execPath, ["-e", 'setInterval(() => {}, 1000); console.log("up");'], { env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  t.after(() => { dropped.kill(); kept.kill(); });
+  await Promise.all([dropped, kept].map((child) => new Promise((resolve) => child.stdout.once("data", resolve))));
   const found = (await paneTagged([pane])).map(({ pid }) => pid);
   assert.equal(found.includes(kept.pid), true);
   assert.equal(found.includes(dropped.pid), false);

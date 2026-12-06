@@ -10,6 +10,7 @@ public static class WinkPaneScan {
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int kind, ref Basic info, int size, out int written);
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")] static extern bool IsWow64Process(IntPtr process, out bool wow64);
   [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, IntPtr size, out IntPtr read);
   static byte[] Read(IntPtr process, IntPtr address, long size) {
     var buffer = new byte[size];
@@ -22,12 +23,17 @@ public static class WinkPaneScan {
   }
   public static string Find(string[] panes) {
     var found = new StringBuilder();
+    // The offsets below are a 64-bit reader's.
+    if (IntPtr.Size != 8) return "";
     foreach (var each in System.Diagnostics.Process.GetProcesses()) {
       var pid = each.Id;
       each.Dispose();
       var process = OpenProcess(0x1010, false, pid);
       if (process == IntPtr.Zero) continue;
       try {
+        // A 32-bit process keeps its live environment in its own 32-bit block; the 64-bit one read here still holds what it started with.
+        bool wow64;
+        if (!IsWow64Process(process, out wow64) || wow64) continue;
         var info = new Basic();
         int written;
         if (NtQueryInformationProcess(process, 0, ref info, Marshal.SizeOf(info), out written) != 0) continue;
