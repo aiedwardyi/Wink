@@ -163,6 +163,15 @@ it.each([undefined, "finished"] as const)("English keeps the base card (wait %s)
   } finally { await view.close(); }
 });
 
+const LINKED = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 7:12 PM.";
+it.each([undefined, "waiting", "manual", "finished", "dispatching"] as const)("the card prints no bare provider links (en, wait %s)", async (state) => {
+  const view = await mountLimit("en", { message: LINKED, instances: [codex(Date.now() + WEEK)], usageWait: state && { ...base, state } });
+  try {
+    expect(view.host.textContent).not.toMatch(/https?:|chatgpt\.com/);
+    expect(view.host.textContent).toContain("You’ve hit your usage limit.");
+  } finally { await view.close(); }
+});
+
 it.each(["en", "ko"] as const)("a weekly limit offers Switch model when another signed-in plan has room (%s)", async (locale) => {
   const onSwitch = vi.fn();
   const view = await mountLimit(locale, { instances: [codex(Date.now() + WEEK), claude(20)], onSwitch, usageWait: { ...base, weekly: true } });

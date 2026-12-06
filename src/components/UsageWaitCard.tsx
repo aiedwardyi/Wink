@@ -41,7 +41,8 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   const reset = !usageWait ? usageLimitReset(usageLimit.resetsAt, now) : null;
   const waiting = usageWait?.state === "waiting";
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
-  const details = safeProviderText(message, identities);
+  // The card has no links of its own and its own lines say when the plan is back, so a provider sentence carrying a link is dropped.
+  const details = safeProviderText(message, identities).split(/(?<=[.!?])\s+/).filter((sentence) => !/https?:\/\/|\bwww\./i.test(sentence)).join(" ");
   const limited = usageAccount(instances, usageLimit.instanceId ?? engineId ?? "");
   const engine = engineName(limited?.driverKind);
   // The card names the account the user signed in with (ChatGPT, not Codex).
@@ -78,7 +79,7 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
               <span className="block break-words">
                 {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{t(usageLimit.model ? "chat.usageLimitModelBody" : "chat.usageLimitBody")}{reset && <> {t(reset.key, reset.vars)}</>}</>
                   : waiting ? <span>{t(!time ? "chat.usageWaitUnknown" : usageWait.weekly ? "chat.usageWaitWeekly" : "chat.usageWaitAt", { time })}</span>
-                    : usageWait.state === "manual" ? <span>{t("chat.usageWaitManual")}</span> : null}
+                    : usageWait.state === "manual" ? <span>{t("chat.usageWaitManual")}</span> : !details ? <span>{t("chat.usageLimit")}</span> : null}
               </span>
             )}
             {lead ? waiting ? <span className={dim}>{t("chat.usageWaitAuto")}</span> : usageWait?.state === "manual" ? <span className={dim}>{t("chat.usageWaitAfter")}</span> : null

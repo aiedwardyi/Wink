@@ -106,7 +106,23 @@ export function chatUsageLimit(
     ["resetsAt", "resets_at", "resetAt", "reset_at"].map((key) => epochMs(detail[key])));
   resets.push(...spent.map((w) => w.resetsAt));
   const known = resets.filter((at): at is number => at !== null);
+  const said = provider === "codex" && !known.length ? codexTryAgainAt(message, now) : null;
+  if (said !== null) known.push(said);
   return { message: message || "Usage limit reached", usageLimit: { resetsAt: known.length ? Math.max(...known) : null, ...(modelCap && { model: true }) } };
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** Codex's app-server names its reset only in its sentence, in this machine's local time:
+ * "try again at 8:31 PM" today, "try again at Dec 10th, 2026 7:12 PM" on another day. A time already past is no reset. */
+function codexTryAgainAt(message: string, now: number): number | null {
+  const said = /try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?(\d{1,2}):(\d{2}) ([ap]m)\b/i.exec(message);
+  if (!said) return null;
+  const today = new Date(now);
+  const month = said[1] ? MONTHS.indexOf(said[1].toLowerCase()) : today.getMonth();
+  const hour = Number(said[4]) % 12 + (said[6]!.toLowerCase() === "pm" ? 12 : 0);
+  const at = new Date(said[3] ? Number(said[3]) : today.getFullYear(), month, said[2] ? Number(said[2]) : today.getDate(), hour, Number(said[5])).getTime();
+  return month >= 0 && at > now ? at : null;
 }
 
 /** Grok Build ACP `x.ai/billing` / CLI `/usage`: one weekly included pool.
