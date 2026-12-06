@@ -84,7 +84,9 @@ export async function refreshUsage(instances: InstanceInfo[], board: UsageBoard,
     && (!only || only.has(each.instanceId))
     && MANUAL_DRIVERS.includes(each.driverKind)
     // Usage shows an unread Gemini account's state too; only one agy has read quota for refreshes.
-    && (each.driverKind !== "antigravityAgent" || board.engines.some((engine) => engine.accounts.some((account) => account.id === each.instanceId && account.windows.length > 0))))
+    // One waiting on verification is read again, so it clears once Google lets it through.
+    && (each.driverKind !== "antigravityAgent" || board.engines.some((engine) => engine.accounts.some((account) => account.id === each.instanceId
+      && (account.windows.length > 0 || account.signIn === "verify")))))
     .map(async (each) => {
       const { instanceId } = each;
       const result = await joinManualRefresh(instanceId, async () => {
