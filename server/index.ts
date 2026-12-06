@@ -3574,7 +3574,9 @@ function boardTurnStarted(botId: string, threadId: string, turnId: string | unde
 const refreshUsage = createUsageRefresh({
   accountIdentity: (account, identity) => accountRuntime.observe(account.id, { state: "available", authenticated: true, accountIdentity: identity }, account.generation),
   accountBlocked: (id) => Boolean(accounts.drains[id]) || Boolean(accounts.get(id) && registry.accountBlocked(id)),
-  accountVerify: (id, link) => usageBoard.verify(id, link),
+  accountLogin: (id) => usageBoard.login(id),
+  accountVerify: (id, link, login) => usageBoard.verify(id, link, login),
+  accountNoPlan: (id, login) => usageBoard.release(id, login),
 });
 const checkMuseUsage = createMuseCheck();
 const refreshSwappedUsage = createUsageSwapRefresh({ registry, configs: () => instanceConfigs(cfg, accounts.snapshot), refresh: refreshUsage,
@@ -8524,7 +8526,7 @@ function dropGeminiLoginMeters() {
     if (instance.driverKind !== "antigravityAgent") continue;
     // a login read still out must not hold the key with Google's verify link
     refreshUsage.invalidate(instance.instanceId);
-    usageBoard.keyMode(instance.instanceId);
+    usageBoard.release(instance.instanceId);
     if (rateLimitsByInstance.delete(instance.instanceId)) {
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.touch();

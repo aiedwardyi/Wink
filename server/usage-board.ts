@@ -75,8 +75,10 @@ export function createUsageBoard(deps: Deps) {
   // Account id to the generation and time the CLI refused it for a past-due payment. It belongs to the signed-in
   // identity: a sign-out or identity change drops it, and only a good send or a usage reading observed after it clears it.
   const unpaid = new Map<string, { generation: number; at: number }>();
-  // The same for a usage read Google refused until the account is verified, with Google's link.
-  const unverified = new Map<string, { generation: number; at: number; link: string }>();
+  // The same for a usage read Google refused until the account is verified, with Google's link and the sign-in it refused.
+  const unverified = new Map<string, { generation: number; login: string; at: number; link: string }>();
+  // A sign-in as the board knows it: the account's generation and how many times its identity changed.
+  const signInOf = (row: { id: string; generation: number }) => `${row.generation}:${logins.get(row.id) ?? 0}`;
 
   for (const row of deps.accounts.list()) {
     const report = observedRateLimits(deps.rateLimits.get(row.id));
@@ -227,15 +229,24 @@ export function createUsageBoard(deps: Deps) {
     bump();
   }
 
-  function verify(accountId: string, link: string) {
+  // The account's sign-in now. Reading it notices a changed identity first, so a read started after reads the new one.
+  function login(accountId: string) {
     const row = accounts().find((row) => row.id === accountId);
-    if (!row) return;
-    unverified.set(accountId, { generation: row.generation, at: now(), link });
+    return row && signInOf(row);
+  }
+
+  // `from`: login() when the refused read started. The link is only that sign-in's, so a later one never shows it.
+  function verify(accountId: string, link: string, from: string | undefined) {
+    const row = accounts().find((row) => row.id === accountId);
+    if (!row || from !== signInOf(row)) return;
+    unverified.set(accountId, { generation: row.generation, login: from, at: now(), link });
     bump();
   }
 
-  // An API key needs no Google account check.
-  function keyMode(accountId: string) {
+  // Google no longer holds the account: chat moved to an API key, or agy answered for `from` with no plan
+  // (an API key, a Cloud login, signed out). Without `from` it is the user's own switch and always applies.
+  function release(accountId: string, from?: string) {
+    if (from !== undefined && from !== login(accountId)) return;
     if (unverified.delete(accountId)) bump();
   }
 
@@ -309,7 +320,7 @@ export function createUsageBoard(deps: Deps) {
       else if (row.status?.authenticated === false) signIn = "signed-out";
       if (signIn === "ready" && unpaid.get(row.id)?.generation === row.generation) signIn = "payment-due";
       const held = unverified.get(row.id);
-      const verifyUrl = signIn === "ready" && held?.generation === row.generation ? held.link : undefined;
+      const verifyUrl = signIn === "ready" && held?.login === signInOf(row) ? held.link : undefined;
       if (verifyUrl) signIn = "verify";
       const observedAt = report ? Date.parse(report.observedAt) : NaN;
       const account: UsageBoardAccount = { id: row.id, number, nickname, name: nickname ?? text(named?.name ?? fallback, fallback), main: row.id === group.mainId,
@@ -379,5 +390,5 @@ export function createUsageBoard(deps: Deps) {
     return () => { listeners.delete(callback); if (!listeners.size) { clearTimeout(frameTimer); frameTimer = undefined; } };
   }
 
-  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, verify, keyMode, recordReport, recordMain, onFrame };
+  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, login, verify, release, recordReport, recordMain, onFrame };
 }

@@ -232,4 +232,22 @@ describe("Gemini usage follows the login, not a restart", () => {
     await refresh();
     expect(await gemini()).toMatchObject({ signIn: "verify", verifyUrl: VERIFY_LINK });
   }, 60_000);
+  it("an account Google holds that agy then reads on an API key drops Verify", async () => {
+    const gemini = async () => {
+      // SAFETY: /api/usage/board answers with the server's own UsageBoard (server/usage-board.ts read()).
+      const board = await get("/api/usage/board") as UsageBoard;
+      return { account: board.engines.find((engine) => engine.engine === "gemini")?.accounts.find((account) => account.id === "gemini"), text: usageStatusText(board, "UTC") };
+    };
+    setMode("verify");
+    await refresh();
+    expect((await gemini()).account).toMatchObject({ signIn: "verify", verifyUrl: VERIFY_LINK });
+    // agy's own "not available with a Gemini API key" (exit 2), with nothing changed in Settings.
+    setMode("apikey");
+    expect((await refresh()).error).toBeUndefined();
+    const { account, text } = await gemini();
+    expect(account?.signIn).toBe("ready");
+    expect(account?.verifyUrl).toBeUndefined();
+    expect(text).not.toContain("verify your account");
+    expect(await connections()).toEqual(before);
+  }, 60_000);
 });

@@ -942,7 +942,7 @@ describe("antigravity usage Google holds for verification", () => {
   const held = (link: string) => {
     let refuse = (_error: Error) => {};
     const accountVerify = vi.fn();
-    const refresh = createUsageRefresh({ platform: "linux", accountVerify, antigravity: () => new Promise((_, reject) => { refuse = reject; }) });
+    const refresh = createUsageRefresh({ platform: "linux", accountLogin: () => "0:0", accountVerify, antigravity: () => new Promise((_, reject) => { refuse = reject; }) });
     const pending = refresh("antigravityAgent", { instanceId: "agy", fresh: true });
     return { accountVerify, refresh, pending, refuse: () => refuse(new AgyVerifyRequired(link)) };
   };
@@ -951,7 +951,7 @@ describe("antigravity usage Google holds for verification", () => {
     const read = held("https://accounts.google.com/this-login");
     await vi.waitFor(() => read.refuse());
     await read.pending;
-    expect(read.accountVerify).toHaveBeenCalledWith("agy", "https://accounts.google.com/this-login");
+    expect(read.accountVerify).toHaveBeenCalledWith("agy", "https://accounts.google.com/this-login", "0:0");
   });
 
   it("a refusal that lands after the login changed never holds the new login", async () => {

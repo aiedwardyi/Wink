@@ -651,8 +651,12 @@ export function createUsageRefresh(deps: {
   throttleMs?: number;
   accountIdentity?: (account: AccountContext, identity: string | undefined) => Promise<void>;
   accountBlocked?: (instanceId: string) => boolean;
-  /** Google holds this account until it is verified at `link`. */
-  accountVerify?: (instanceId: string, link: string) => void;
+  /** The account's sign-in when a Gemini read starts, handed back with what that read found. */
+  accountLogin?: (instanceId: string) => string | undefined;
+  /** Google holds the sign-in `login` until it is verified at `link`. */
+  accountVerify?: (instanceId: string, link: string, login: string | undefined) => void;
+  /** agy answered for `login` with no plan (an API key, a Cloud login, signed out): Google is not holding it. */
+  accountNoPlan?: (instanceId: string, login: string | undefined) => void;
   claude?: typeof readClaudeUsage;
   random?: () => number;
 } = {}) {
@@ -673,6 +677,8 @@ export function createUsageRefresh(deps: {
     const name = driver === "claudeAgent" ? "Claude" : driver === "codex" ? "Codex" : driver === "grokAgent" ? "Grok" : driver === "antigravityAgent" ? "Antigravity" : driver === "museAgent" ? "Muse" : undefined;
     if (!name) return { report: previous, error: "Usage refresh is not supported", retryAt: 0 };
     if (driver === "antigravityAgent" && runsOnGeminiKey(options.environment)) return { cleared: true, retryAt: clock() + (deps.throttleMs ?? 30_000) };
+    // Before the epoch: noticing a new sign-in here invalidates this account first.
+    const login = driver === "antigravityAgent" ? deps.accountLogin?.(options.instanceId) : undefined;
     // Claude reads are cached per login by its probe below.
     const key = options.account ? `${options.instanceId}:${options.account.generation}` : options.instanceId;
     const epoch = epochs.get(options.instanceId);
@@ -747,11 +753,14 @@ export function createUsageRefresh(deps: {
         }
         return { report, ...(driver === "museAgent" ? { status: "fresh" as const } : {}), retryAt };
       } catch (error) {
-        if (driver === "antigravityAgent" && error instanceof Error && error.message === "noplan") return { cleared: true as const, retryAt };
+        if (driver === "antigravityAgent" && error instanceof Error && error.message === "noplan") {
+          if (epochs.get(options.instanceId) === epoch) deps.accountNoPlan?.(options.instanceId, login);
+          return { cleared: true as const, retryAt };
+        }
         if (error instanceof AgyVerifyRequired) {
           // A refusal for the login before the last change must not hold the current one.
           if (epochs.get(options.instanceId) !== epoch) return { retryAt: 0 };
-          deps.accountVerify?.(options.instanceId, error.link);
+          deps.accountVerify?.(options.instanceId, error.link, login);
           return { report: previous, retryAt };
         }
         if (error instanceof MuseUsageFailure && error.kind === "limit") {

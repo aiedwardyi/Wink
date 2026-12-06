@@ -7,7 +7,7 @@ import type { UsageBoard, UsageBoardFrame } from "../src/lib/usage-board.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
 import { createUsageBoard } from "./usage-board.ts";
 import { createUsageHistory } from "./usage-history.ts";
-import { createUsageRefresh } from "./usage-refresh.ts";
+import { AgyVerifyRequired, createUsageRefresh } from "./usage-refresh.ts";
 import { codexRateLimitWindows } from "./drivers/rate-limits.ts";
 
 type Deps = Parameters<typeof createUsageBoard>[0];
@@ -153,6 +153,31 @@ describe("usage board", () => {
       cursor = read.cursor;
     }
     expect(s.rateLimits.has("claude")).toBe(true);
+  });
+
+  it("a Gemini refusal read on the sign-in before never holds the one the board first notices while taking it", async () => {
+    const s = setup();
+    const gemini = (account: string): Row => ({ id: "gemini", of: "gemini", driverKind: "gemini", generation: 0, existing: true, state: "ready",
+      status: { state: "available", authenticated: true, account } });
+    s.setRows([gemini("old@example.test")]);
+    await s.board.read();
+    let refuse = (_error: Error) => {};
+    // Wired as server/index.ts wires the Gemini read to the board.
+    const refresh = createUsageRefresh({ platform: "linux", accountLogin: (id) => s.board.login(id), accountVerify: (id, link, login) => s.board.verify(id, link, login),
+      antigravity: () => new Promise((_, reject) => { refuse = reject; }) });
+    const late = refresh("antigravityAgent", { instanceId: "gemini", fresh: true });
+    // The new sign-in shows in the account's status, but no board read has noticed it before the refusal lands.
+    s.setRows([gemini("new@example.test")]);
+    await vi.waitFor(() => refuse(new AgyVerifyRequired("https://accounts.google.com/old-login")));
+    await late;
+    expect(account(await s.board.read(), "gemini")).toMatchObject({ signIn: "ready" });
+    expect(account(await s.board.read(), "gemini").verifyUrl).toBeUndefined();
+
+    // A refusal read on the new sign-in holds it, with its own link.
+    const held = refresh("antigravityAgent", { instanceId: "gemini", fresh: true });
+    await vi.waitFor(() => refuse(new AgyVerifyRequired("https://accounts.google.com/new-login")));
+    await held;
+    expect(account(await s.board.read(), "gemini")).toMatchObject({ signIn: "verify", verifyUrl: "https://accounts.google.com/new-login" });
   });
 
   it.each([undefined, 1440])("records Codex aliases with primary duration %s", async (windowDurationMins) => {
