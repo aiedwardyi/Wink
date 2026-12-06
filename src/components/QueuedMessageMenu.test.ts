@@ -143,7 +143,7 @@ describe("queued message menu", () => {
     if (!room) await ui.running();
     await ui.open("held");
     const labels = [...document.querySelectorAll("[data-message-menu] button")].map((el) => el.textContent);
-    expect(labels).toEqual(steering ? ["Send now", "Cancel"] : ["Cancel"]);
+    expect(labels).toEqual(steering ? ["Send now", "Cancel", "Copy"] : ["Cancel", "Copy"]);
   });
 
   it.each([false, true])("translates the queued menu, room=%s", async (room) => {
@@ -152,7 +152,7 @@ describe("queued message menu", () => {
     if (!room) await ui.running();
     await ui.open("held");
     expect([...document.querySelectorAll("[data-message-menu] button")].map((el) => el.textContent))
-      .toEqual(["지금 보내기", "취소"]);
+      .toEqual(["지금 보내기", "취소", "복사"]);
   });
 
   it("offers Send now only once this chat has a turn to join, not while the bot works in a room", async () => {
@@ -160,11 +160,11 @@ describe("queued message menu", () => {
     await ui.send("held");
     await ui.open("held");
     expect([...document.querySelectorAll("[data-message-menu] button")].map((el) => el.textContent))
-      .toEqual(["Cancel"]);
+      .toEqual(["Cancel", "Copy"]);
     await ui.running();
     await ui.open("held");
     expect([...document.querySelectorAll("[data-message-menu] button")].map((el) => el.textContent))
-      .toEqual(["Send now", "Cancel"]);
+      .toEqual(["Send now", "Cancel", "Copy"]);
   });
 
   it("hides Send now while the turn still prepares, shows it once the reply runs", async () => {
@@ -173,13 +173,13 @@ describe("queued message menu", () => {
     await ui.emit({ kind: "turn.dispatch", threadId: "thread-helper", createdAt: "2026-01-01T00:00:00.000Z" });
     await ui.open("held");
     expect([...document.querySelectorAll("[data-message-menu] button")].map((el) => el.textContent))
-      .toEqual(["Cancel"]);
+      .toEqual(["Cancel", "Copy"]);
     await ui.emit({ kind: "runtime", event: {
       type: "turn.started", threadId: "thread-helper", turnId: "turn1", createdAt: new Date().toISOString(),
     } });
     await ui.open("held");
     expect([...document.querySelectorAll("[data-message-menu] button")].map((el) => el.textContent))
-      .toEqual(["Send now", "Cancel"]);
+      .toEqual(["Send now", "Cancel", "Copy"]);
   });
 
   it("promotes through Enter's POST with the original send identity", async () => {

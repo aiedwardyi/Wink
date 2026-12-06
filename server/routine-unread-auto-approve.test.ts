@@ -27,9 +27,9 @@ async function readMidRoutine() {
     bot: (id: string) => (id === bot.id ? bot : undefined),
     taskByThread: (botId: string, threadId: string) => (botId === bot.id && threadId === bot.threadId ? { threadId } : undefined),
     groupByThread: () => undefined,
-    messagesFor: () => messages,
+    routineRunRow: (_t: string, runId: string) => messages.find((m) => m.routineRun?.runId === runId),
     appendMessage: (_t: string, m: Omit<Message, "id" | "at">) => { const full = { id: `m${messages.length}`, at: now, ...m } as Message; messages.push(full); return full; },
-    patchMessage: (_t: string, id: string, patch: Partial<Message>) => Object.assign(messages.find((m) => m.id === id)!, patch),
+    patchRow: (_t: string, id: string, patch: Partial<Message>) => Object.assign(messages.find((m) => m.id === id)!, patch),
     // server/store.ts patchBot: unread false stamps readAt
     patchBot: (_id: string, patch: { unread?: boolean }) => { if (patch.unread === false) bot.readAt = now; Object.assign(bot, patch); return bot; },
   };

@@ -4,11 +4,12 @@ import http from "node:http";
 import test from "node:test";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import os from "node:os";
-import { createTerminalBridge, paneCountBody, terminalPaneCountsGrant, terminalReadGrant, terminalSendGrant, updateGrant } from "./terminal-bridge.mjs";
+import { createTerminalBridge, paneCountBody, storageGrant, terminalPaneCountsGrant, terminalReadGrant, terminalSendGrant, updateGrant } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { closeBotPanes } from "../server/terminal-cleanup.ts";
 import { createWorkerLaunch } from "../server/worker-launch.ts";
-import { terminalPaneCountsGrant as serverTerminalPaneCountsGrant, terminalSendGrant as serverTerminalSendGrant, updateGrant as serverUpdateGrant } from "../server/terminal-grant.ts";
+import { storageGrant as serverStorageGrant, terminalPaneCountsGrant as serverTerminalPaneCountsGrant, terminalSendGrant as serverTerminalSendGrant, updateGrant as serverUpdateGrant } from "../server/terminal-grant.ts";
+import { storageResponse } from "../server/storage.ts";
 
 test("delegates verify routes and awaits verify shutdown", async (t) => {
   let factoryToken;
@@ -482,6 +483,33 @@ test("GET /v1/terminal/pane-counts returns worker counts for that grant only", a
   assert.equal((await fetch(`${connection.url}/v1/terminal/pane-counts`, { method: "POST", headers })).status, 405);
   assert.deepEqual(paneCountBody(null), { counts: {}, panes: {} });
   await bridge.close();
+});
+
+test("storage sizes and Clean up answer only the storage grant", async () => {
+  const report = { measuring: false, cleaning: false, at: 1, total: 10, bots: [{ botId: "bot-1", bytes: 10, folders: 1 }], cleaned: null };
+  const calls = [];
+  const bridge = createTerminalBridge({
+    token: "bridge-secret",
+    host: { readBot: () => ({}), sendBot: () => ({}), storage: () => { calls.push("storage"); return report; }, cleanStorage: async () => { calls.push("clean"); return { ...report, cleaning: true }; } },
+  });
+  const connection = await bridge.start();
+  assert.equal(storageGrant("bridge-secret"), serverStorageGrant("bridge-secret"));
+  assert.notEqual(storageGrant("bridge-secret"), terminalPaneCountsGrant("bridge-secret"));
+  const headers = { authorization: `Bearer ${storageGrant(connection.token)}` };
+  assert.equal((await fetch(`${connection.url}/v1/storage`)).status, 401);
+  assert.equal((await fetch(`${connection.url}/v1/storage`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(connection.token)}` } })).status, 401);
+  assert.equal((await fetch(`${connection.url}/v1/storage`, { method: "POST", headers })).status, 405);
+  assert.equal((await fetch(`${connection.url}/v1/storage/clean`, { headers })).status, 405);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await storageResponse(connection, false), { status: 200, body: report });
+  assert.deepEqual(await storageResponse(connection, true), { status: 200, body: { ...report, cleaning: true } });
+  assert.deepEqual(calls, ["storage", "clean"]);
+  assert.deepEqual(await storageResponse(null, false), { status: 503, body: { error: "storage unavailable" } });
+  await bridge.close();
+  const bare = createTerminalBridge({ token: "bridge-secret", host: { readBot: () => ({}), sendBot: () => ({}) } });
+  const plain = await bare.start();
+  assert.deepEqual(await storageResponse(plain, false), { status: 503, body: { error: "storage unavailable" } });
+  await bare.close();
 });
 
 test("pane counts keep a bot with more than 8 workers, and past 192", () => {

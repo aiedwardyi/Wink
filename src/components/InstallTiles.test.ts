@@ -57,6 +57,7 @@ describe("install tiles", () => {
     });
   const shown = () => host.querySelector("[data-shown]")?.firstElementChild;
   const title = () => host.querySelector(".whats-new-tile-title")?.textContent;
+  const sub = () => host.querySelector(".install-tiles-sub[data-current]")?.textContent;
   const dots = () => [...host.querySelectorAll<HTMLButtonElement>(".install-tiles-dots button")];
   const clips = () => [...host.querySelectorAll("video")].map((video) => video.getAttribute("src")?.split("/").pop());
 
@@ -66,14 +67,31 @@ describe("install tiles", () => {
     expect(host.querySelectorAll("[data-shown]")).toHaveLength(1);
     expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[0].clip.en);
     expect(play.mock.contexts).toEqual([shown()]);
-    expect(title()).toBe("Your phone runs your PCs");
-    for (const [index, next] of ["Pick any model", "Hotkeys", "See every code change", "Your phone runs your PCs"].entries()) {
+    expect(title()).toBe("Pick any model");
+    expect(sub()).toBe("Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions");
+    for (const [index, next] of ["Your phone runs your PCs", "Hotkeys", "See every code change", "Pick any model"].entries()) {
       act(() => shown()!.dispatchEvent(new Event("ended")));
       expect(title()).toBe(next);
+      expect(sub()).toBe(index === 3 ? "Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions" : undefined);
       expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[(index + 1) % 4].clip.en);
     }
     expect(play).toHaveBeenCalledTimes(5);
     expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["true", "false", "false", "false"]);
+  });
+
+  it("says the picker tile uses your own subscription, in Korean too, and keeps its row on the other tiles", () => {
+    render();
+    see();
+    const line = () => host.querySelector(".install-tiles-sub")!;
+    expect(host.querySelectorAll(".install-tiles-sub")).toHaveLength(1);
+    act(() => dots()[1].click());
+    expect(line().textContent).toBe("Runs on your own Claude, ChatGPT, Gemini and other AI subscriptions");
+    expect(line().getAttribute("aria-hidden")).toBe("true");
+    act(() => root.unmount());
+    applyLocale("ko");
+    root = createRoot(host);
+    render();
+    expect(line().textContent).toBe("이미 구독 중인 Claude, ChatGPT, Gemini 등으로 바로 사용");
   });
 
   it("tracks installtile.open once on mount", () => {
@@ -107,7 +125,7 @@ describe("install tiles", () => {
     expect(title()).toBe("See every code change");
     expect(shown()?.getAttribute("src")).toBe(INSTALL_TILES[3].clip.en);
     expect(dots().map((dot) => dot.getAttribute("aria-current"))).toEqual(["false", "false", "false", "true"]);
-    expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Your phone runs your PCs", "Pick any model", "Hotkeys", "See every code change"]);
+    expect(dots().map((dot) => dot.getAttribute("aria-label"))).toEqual(["Pick any model", "Your phone runs your PCs", "Hotkeys", "See every code change"]);
   });
 
   it("loads no clip until the card is on screen", () => {
@@ -129,17 +147,17 @@ describe("install tiles", () => {
     document.documentElement.dataset.skin = skin;
     render();
     see();
-    expect(clips()).toEqual(["phone", "picker", "hotkeys", "code"].map((name) => `${name}-ko${suffix}.mp4`));
-    expect(title()).toBe("폰 하나로 내 모든 PC 쓰기");
+    expect(clips()).toEqual(["picker", "phone", "hotkeys", "code"].map((name) => `${name}-ko${suffix}.mp4`));
+    expect(title()).toBe("원하는 모델 고르기");
   });
 
   it("restarts the shown tile with the new language's clip", () => {
     render();
     see();
-    expect(clips()).toEqual(["phone.mp4", "picker.mp4", "hotkeys.mp4", "code.mp4"]);
+    expect(clips()).toEqual(["picker.mp4", "phone.mp4", "hotkeys.mp4", "code.mp4"]);
     applyLocale("ko");
     render();
-    expect(clips()).toEqual(["phone-ko.mp4", "picker-ko.mp4", "hotkeys-ko.mp4", "code-ko.mp4"]);
+    expect(clips()).toEqual(["picker-ko.mp4", "phone-ko.mp4", "hotkeys-ko.mp4", "code-ko.mp4"]);
     expect(play).toHaveBeenCalledTimes(2);
   });
 

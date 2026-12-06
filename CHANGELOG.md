@@ -2,6 +2,35 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.319] - 2026-12-06
+
+### Added
+- Groups have a Workers tab, also on a joined PC, that lists each bot job with who asked, which PC runs it and how it ended; a tap jumps to it.
+
+### Changed
+- Group details lists each bot under the person who brought it, and anyone's bots fold, yours included.
+- Side pane tab keys match their names, Alt+C for Code and Alt+K for Check, and open or close their tab from any text box except a terminal.
+- Usage stats turn on when you finish setup, with no box to untick; an Off you already chose stays Off, and Settings > General turns them off.
+- Usage stats also count minutes in use, side pane tabs and more features.
+- Stats the stats server can't read yet stay on your PC instead of being deleted.
+
+### Fixed
+- The engine install window follows the app language, and Korean lines read naturally.
+- On Windows, the install window adds the engine to your PATH, lets you press G to try Git again, and opens on a PC without Git.
+- Group messages up to 20,000 characters arrive whole from a joined PC; a longer one is refused before it posts and the draft stays.
+- Picking a person with @ in a group, the owner included, wakes no bot.
+- Escape in the message box clears the reply quote first.
+- On the phone, a swipe works over tables and code blocks that fit on screen.
+- On the phone off Wi-Fi, Usage opens without a gray wait.
+- First run shows the accounts step when Gemini sign-in isn't confirmed.
+- An order you send while a bot works stays owed after its holding line, so the bot still acts on it.
+- A note a bot saves about what it's waiting on stays until you send a new message, instead of clearing when its turn ends or a card is answered.
+- Auto Notes keeps a new fact even when its words sit in an unrelated older note.
+- Auto Notes keeps your certainty words, so a guess or plan isn't saved as a fact.
+- Auto Notes skips a message you edited out.
+- Auto Notes saves group messages under who wrote them, and Import Memory reads only your own paste.
+- Memory recall keeps a labeled note when a note in another file uses the same label.
+
 ## [1.0.318] - 2026-12-05
 
 ### Added

@@ -29,9 +29,9 @@ import "./WhatsNewCard.css";
 
 type Clip = Record<LocaleId, string>;
 
-export const INSTALL_TILES: { title: MessageKey; clip: Clip; lightClip: Clip; option?: { clip: Clip; lightClip: Clip } }[] = [
+export const INSTALL_TILES: { title: MessageKey; sub?: MessageKey; clip: Clip; lightClip: Clip; option?: { clip: Clip; lightClip: Clip } }[] = [
+  { title: "engineConnect.tilePicker", sub: "engineConnect.tilePickerSub", clip: { en: pickerClip, ko: pickerKoClip }, lightClip: { en: pickerLightClip, ko: pickerKoLightClip } },
   { title: "engineConnect.tilePhone", clip: { en: phoneClip, ko: phoneKoClip }, lightClip: { en: phoneLightClip, ko: phoneKoLightClip } },
-  { title: "engineConnect.tilePicker", clip: { en: pickerClip, ko: pickerKoClip }, lightClip: { en: pickerLightClip, ko: pickerKoLightClip } },
   {
     title: "engineConnect.tileHotkeys",
     clip: { en: hotkeysClip, ko: hotkeysKoClip },
@@ -83,7 +83,12 @@ export default function InstallTiles() {
         })}
       </div>
       <div className="install-tiles-foot">
-        <p key={shown} className="whats-new-tile-title animate-fade-in">{t(INSTALL_TILES[shown].title)}</p>
+        <div className="install-tiles-text">
+          <p key={shown} className="whats-new-tile-title animate-fade-in">{t(INSTALL_TILES[shown].title)}</p>
+          {INSTALL_TILES.map((tile, index) => tile.sub && (
+            <p key={index} className="whats-new-line install-tiles-sub" data-current={index === shown || undefined} aria-hidden={index !== shown}>{t(tile.sub)}</p>
+          ))}
+        </div>
         <div className="install-tiles-dots">
           {INSTALL_TILES.map((tile, index) => (
             <button key={index} type="button" aria-label={t(tile.title)} aria-current={index === shown} onClick={() => setShown(index)} />

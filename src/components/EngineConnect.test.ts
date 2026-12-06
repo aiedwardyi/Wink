@@ -314,19 +314,22 @@ describe("first engine connection", () => {
     vi.stubEnv("WINK_TEST_INSTALLED", join(temp, "codex.exe"));
     try {
       const handlers = new Map<string, InstallHandler>();
-      const windows: { script: string; env?: NodeJS.ProcessEnv }[] = [];
+      const windows: { file: string; env?: NodeJS.ProcessEnv }[] = [];
       registerEngineInstall({ handle: (channel, fn) => { handlers.set(channel, fn); } }, {
         trusted: () => true, server: () => ({ port: 1 }), copy: vi.fn(), blank: vi.fn(async () => false),
         fetch: async () => ({ ok: true, json: async () => ({ driverKind: "codex", command: "stub" }) }),
         // The first window installs; Open Again's window fails.
         open: (spec) => openInstallTerminal({ ...spec, command: windows.length ? "Write-Output retry-stub-ran; exit 7" : "Set-Content -LiteralPath $env:WINK_TEST_INSTALLED -Value stub" }, "win32", (_file, args, options) => {
-          windows.push({ script: args.at(-1)!, env: options.env });
+          windows.push({ file: args.at(-1)!, env: options.env });
           const child = new EventEmitter();
-          queueMicrotask(() => child.emit("spawn"));
+          queueMicrotask(() => {
+            child.emit("spawn");
+            child.emit("exit", 0, null);
+          });
           return child;
         }),
       });
-      const run = (index: number) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", windows[index]!.script], { encoding: "utf8", windowsHide: true, timeout: 30000, env: windows[index]!.env ?? process.env });
+      const run = (index: number) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", windows[index]!.file], { encoding: "utf8", windowsHide: true, timeout: 30000, env: windows[index]!.env ?? process.env });
       Object.assign(window.ogb!, { openEngineInstall: (id: string) => handlers.get("engine:install")!({}, id) });
       fetchMock.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/api/bots?messages=0" ? { bots: [] } : {
         instances: instances.map((row) => row.instanceId === "codex" && existsSync(process.env.WINK_TEST_INSTALLED!) ? { ...row, snapshot: { state: "available", authenticated: false } } : row),

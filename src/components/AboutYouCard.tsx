@@ -9,6 +9,7 @@ import { UNNAMED_SOURCE } from "../../shared/about-you-note";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { Fold } from "./Fold";
+import { LocalNotesRow } from "./LocalNotesRow";
 import { Card, ROW_BUTTON, Section } from "./SettingsPrimitives";
 
 type Source = { source: string; facts: string[]; date?: string };
@@ -53,7 +54,7 @@ export function ImportPromptBox({ className }: { className?: string }) {
 
   return (
     <div className={cn("flex items-start gap-1 rounded-lg border border-hairline/40 bg-raised p-1.5", className)}>
-      <div tabIndex={0} className="max-h-[129px] min-w-0 flex-1 overflow-hidden whitespace-pre-wrap py-0.5 pl-1.5 text-[13px] leading-relaxed text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+      <div tabIndex={0} className="max-h-[129px] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap py-0.5 pl-1.5 text-[13px] leading-relaxed text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
         {t("aboutYou.prompt")}
       </div>
       <button
@@ -245,6 +246,11 @@ export function AboutYouCard() {
         </div>
       )}
       {note && <div role="status" className={cn("text-[13px]", note.ok ? "mb-5 text-success" : "mb-3 text-ink")}>{note.text}</div>}
+      <LocalNotesRow onSaved={(saved) => {
+        ++listSeq.current;
+        replaceSources(saved.sources);
+        setNote(saved.note);
+      }} />
       {known ? (
         <>
           <Section title={t("aboutYou.importedHeading")}>

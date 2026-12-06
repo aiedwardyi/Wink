@@ -110,6 +110,8 @@ export interface Message {
   /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. */
   quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true };
   roomEcho?: { groupId: string; noted?: true };
+  /** A group line its owner took home, kept under its real author. */
+  takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
   /** The turn ended before this reply finished. */
@@ -141,6 +143,14 @@ export interface Message {
   mentionIds?: string[];
   /** rooms: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: MausColor };
+  /** rooms: the bot whose question card this typed line answers. */
+  askedBy?: string;
+  /** rooms: the line the bot's turn that posted this row answers. */
+  turnLineId?: string;
+  /** Team rooms: an ask's line that ended it without an answer. */
+  askEnd?: "failed" | "cancelled";
+  /** rooms: the row its turn ended on, saved as the turn completed. */
+  turnEnd?: true;
   /** Team rooms: the room log entry this line mirrors, its author and files. */
   author?: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   roomEntryId?: string;
@@ -268,6 +278,8 @@ export interface Task {
    * legacy home-folder session; absent = not pinned yet */
   cwd?: string | null;
   taskState?: TaskResumePacket;
+  /** A private chat holding lines its owner took home from one group. */
+  notesFrom?: { id: string; name: string };
 }
 
 export interface TaskResumePacket {
@@ -571,6 +583,8 @@ export interface AppState {
   /** The server's bot list file is there but did not load: an empty `bots` is not a first run. */
   botsUnreadable: boolean;
   error: string | null;
+  /** A passing "it worked" line; never shown over an error, and never clears one. */
+  notice?: { text: string } | null;
   mascotMotion: {
     botId: string;
     nonce: number;
@@ -768,6 +782,7 @@ export type Action =
   | { type: "stopReleased"; botId: string; until: number }
   | { type: "connected"; value: boolean }
   | { type: "error"; message: string | null }
+  | { type: "notice"; notice: { text: string }; clear?: boolean }
   | { type: "toggleSettings"; open?: boolean; avatar?: boolean; keepGoing?: boolean; memory?: MemoryTarget }
   | { type: "togglePlugins"; open?: boolean }
   | { type: "toggleInspector"; open?: boolean }

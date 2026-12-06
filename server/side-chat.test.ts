@@ -110,6 +110,28 @@ describe("quickAsk on a fork", () => {
     expect(text).toBe("help me answer ur questions");
   });
 
+  it("asks one reply that also covers the earlier unanswered lines, oldest first", async () => {
+    for (const ack of [false, true]) {
+      const stub = stubFork();
+      const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "dont u think?", ack, earlier: ["theres a double account in claude, can we prevent that?", "also remove the dead slot"] });
+      stub.emit({ type: "done", ok: true, text: "Doubles get blocked, the dead slot goes, and yes, the shot needs the file list closed." });
+      expect(await pending).toMatchObject({ route: "answer" });
+      const [, earlier, text] = stub.inputs[0]!.text.split("\n\n");
+      expect(earlier).toMatch(/^\[The person also sent these earlier while you were busy, and no reply reached them yet\..*under 400 characters\./);
+      expect(earlier!.includes("HANDOFF depends on the message below alone")).toBe(!ack);
+      expect(earlier!.split("\n").slice(1)).toEqual(["- theres a double account in claude, can we prevent that?", "- also remove the dead slot"]);
+      expect(text).toBe("dont u think?");
+    }
+  });
+
+  it("adds no earlier block when every line has its reply", async () => {
+    const stub = stubFork();
+    const pending = quickAsk({ instance: instanceWith({ fork: stub.fork }), messages: [] }, "t1", { text: "what port?", earlier: [] });
+    stub.emit({ type: "done", ok: true, text: "Port 8080." });
+    await pending;
+    expect(stub.inputs[0]!.text).not.toContain("also sent these earlier");
+  });
+
   it("hands the main's live state to the fork", async () => {
     const stub = stubFork();
     const at = new Date().toISOString();

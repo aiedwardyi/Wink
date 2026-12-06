@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { z } from "zod";
+import { emailNames } from "@/lib/account-email-names";
 import { accountReady } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { afterFold } from "@/lib/fold-press";
@@ -228,6 +229,8 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
   const highlight = useUsageSwitch(checked);
   const instance = store.instances.find((each) => each.instanceId === account.id);
   const email = settings ? instance?.snapshot.account : null;
+  // Settings and the quick view both name a row by its email; only Settings adds the email line under it.
+  const emailName = emailNames(engine, store.instances).get(account.id);
   const pending = state.pending[engine.base];
   const switching = pending?.target === account.id;
   const spot = cn(SPOT, terminal ? "rounded-none" : "rounded-md");
@@ -250,7 +253,7 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
       className={cn(ACCOUNT_ROW, !reorder && "outline-none")}>
       <div data-account-head="" className="usage-account-head">
         <div className="usage-account-identity min-w-0">
-          {name ?? <EditableAccountName account={account} revision={board.revision} editable={settings && !account.credit && ["claude", "codex", "grok"].includes(engine.engine)} />}
+          {name ?? <EditableAccountName account={account} revision={board.revision} editable={settings && !account.credit && ["claude", "codex", "grok"].includes(engine.engine)} emailName={emailName} />}
           {email && <span data-account-email="" className="usage-email">{email}</span>}
         </div>
         {control}

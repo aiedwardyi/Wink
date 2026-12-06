@@ -28,6 +28,21 @@ export const aboutYouFile = () => join(DATA_DIR, "about-you", "MEMORY.md");
 export const botImportFile = (botId: string) => join(workspaceDir(botId), "memory", IMPORT_FILE);
 // beside Import Memory, so the decline travels wherever that folder does
 const declinedFile = () => join(DATA_DIR, "about-you", "declined");
+const localNotesSeenFile = () => join(DATA_DIR, "about-you", "local-notes-seen.json");
+const seenSchema = z.record(z.string(), z.array(z.string()));
+
+export function localNotesSeen(): Record<string, string[]> {
+  try {
+    return seenSchema.parse(JSON.parse(readFileSync(localNotesSeenFile(), "utf8")));
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalNotesSeen(seen: Record<string, string[]>): void {
+  mkdirSync(join(DATA_DIR, "about-you"), { recursive: true, mode: 0o700 });
+  writeFileAtomic(localNotesSeenFile(), JSON.stringify(seen), { mode: 0o600 });
+}
 
 // a saved line comes from text another AI wrote, so nothing in it may read as markup or as Wink's own framing
 function clean(text: string): string {
@@ -45,7 +60,7 @@ function clean(text: string): string {
 }
 
 // trims only the punctuation around words, so "C++" and "C#" stay two facts
-const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
+export const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
   .map((word) => word.replace(/^[.,;:!?…"'“”‘’()[\]{}。、，！？]+|[.,;:!?…"'“”‘’()[\]{}。、，！？]+$/gu, "")).filter(Boolean).join(" ");
 
 const sourceKey = (source: string, fact: string) => `${source}\n${keyOf(fact)}`;
@@ -252,6 +267,12 @@ export function removeAboutYouSource(source: string): void {
   const kept = savedLines(readSaved()).filter((line) => (TAG.exec(line)?.[1] ?? "") !== source);
   if (kept.length) writeFileAtomic(aboutYouFile(), `${kept.join("\n")}\n`, { mode: 0o600 });
   else rmSync(aboutYouFile(), { force: true });
+  // its notes on this PC are no longer imported, so Import Memory offers them again
+  const seen = localNotesSeen();
+  if (Object.hasOwn(seen, source)) {
+    delete seen[source];
+    saveLocalNotesSeen(seen);
+  }
 }
 
 // what rides in every prompt (the first lines under the memory budget) and the saved lines past it
