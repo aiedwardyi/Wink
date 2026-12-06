@@ -53,19 +53,19 @@ describe("About You card", () => {
     const base = request.getMockImplementation()!;
     const posts: string[] = [];
     request.mockImplementation(async (path: string, init?: RequestInit) => {
-      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code", "Gemini"], notes: 3 });
+      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code"], notes: 3 });
       if (path === "/api/about-you/local" && init?.method === "POST") {
-        return Response.json({ groups: [{ source: "Claude Code", facts: ["The user is a data scientist."] }, { source: "Gemini", facts: ["The user lives in Seoul."] }], found: 3, hidden: 1 });
+        return Response.json({ groups: [{ source: "Claude Code", facts: ["The user is a data scientist.", "The user lives in Seoul."] }], found: 3, hidden: 1, left: 0 });
       }
       if (path === "/api/about-you" && init?.method === "POST") {
         posts.push(JSON.parse(String(init.body)).text);
-        return Response.json({ source: "Gemini", found: 1, added: 1, duplicates: 0, hidden: 0, flagged: [], sources });
+        return Response.json({ source: "Claude Code", found: 2, added: 2, duplicates: 0, hidden: 0, flagged: [], sources });
       }
       return base(path, init);
     });
     await render();
     const row = () => host.querySelector("[data-local-notes]")!;
-    expect(row().textContent).toContain("Found notes from Claude Code and Gemini on this PC");
+    expect(row().textContent).toContain("Found notes from Claude Code on this PC");
     expect(row().textContent).toContain("3 notes");
     expect(request.mock.calls.filter(([, init]) => init?.method)).toEqual([]);
     expect(row().textContent).not.toContain("data scientist");
@@ -75,8 +75,28 @@ describe("About You card", () => {
     expect(row().textContent).toContain("Left out 1 that looked like passwords or keys.");
     expect(posts).toEqual([]);
     await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Add to Memory")!.click());
-    expect(posts).toEqual(["- The user is a data scientist.\nSource: Claude Code", "- The user lives in Seoul.\nSource: Gemini"]);
-    expect(host.textContent).toContain("Successfully added memory from Claude Code and Gemini!");
+    expect(posts).toEqual(["- The user is a data scientist.\n- The user lives in Seoul.\nSource: Claude Code"]);
+    expect(host.textContent).toContain("Successfully added memory from Claude Code!");
+  });
+
+  it("says how many lines had no room, at review and on a tap that brings nothing more", async () => {
+    const base = request.getMockImplementation()!;
+    let taps = 0;
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/about-you/local" && !init?.method) return Response.json({ sources: ["Claude Code"], notes: 1 });
+      if (path === "/api/about-you/local" && init?.method === "POST") {
+        return Response.json(taps++ ? { groups: [], found: 250, hidden: 0, left: 50 } : { groups: [{ source: "Claude Code", facts: ["The user is a data scientist."] }], found: 250, hidden: 0, left: 50 });
+      }
+      return base(path, init);
+    });
+    await render();
+    const row = () => host.querySelector("[data-local-notes]")!;
+    await click("Import");
+    expect(row().textContent).toContain("Left out 50 more lines. Memory has no room for them.");
+    await act(async () => [...row().querySelectorAll("button")].find((node) => node.textContent === "Cancel")!.click());
+    await click("Import");
+    expect(row().querySelector("[role=status]")?.textContent).toBe("Left out 50 more lines. Memory has no room for them.");
+    expect(row().textContent).not.toContain("Nothing new");
   });
 
   it("shows no row when this PC has no notes", async () => {
