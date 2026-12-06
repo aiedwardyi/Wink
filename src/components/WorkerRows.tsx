@@ -46,11 +46,11 @@ export function useWorkerRows(workers: ShownRun[], messages: Message[]) {
   return { workerAt, open, toggle };
 }
 
-export function WorkerMark({ provider, compact = false }: { provider: string | null; compact?: boolean }) {
+export function WorkerMark({ provider, compact = false, small = false }: { provider: string | null; compact?: boolean; small?: boolean }) {
   // brand marks stay untinted; only the script and unknown-model glyphs take the ink color
-  const size = 14;
+  const size = small ? 12 : 14;
   return (
-    <span aria-hidden={compact || undefined} className={compact ? "mr-1.5 inline-flex size-3.5 shrink-0 items-center justify-center align-middle" : "flex size-6 shrink-0 items-center justify-center rounded-md border border-hairline/40 bg-raised"}>
+    <span aria-hidden={compact || undefined} className={compact ? "mr-1.5 inline-flex size-3.5 shrink-0 items-center justify-center align-middle" : cn("flex size-6 shrink-0 items-center justify-center rounded-md border border-hairline/40 bg-raised", small && "size-5")}>
       {provider === "script" ? <ScrollText size={size} className="text-ink-secondary" aria-hidden /> : provider ? <ProviderBrandMark driverKind={provider} size={size} /> : <Bot size={size} className="text-ink-secondary" aria-hidden />}
     </span>
   );
@@ -69,30 +69,30 @@ function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   );
 }
 
-function WorkerStatus({ state, label }: { state: WorkerShownState; label?: string }) {
+function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; label?: string; tag?: boolean }) {
   const { t } = useI18n();
   const status = WORKER_STATUS[state];
   return (
-    <span data-worker-state={state} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
+    <span data-worker-state={state} data-tag-fit={tag ? Object.values(WORKER_STATUS).map(({ key }) => t(key)).join("\n") : undefined} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
       <WorkerStatusMark state={state} />
       {label ?? t(status.key)}
     </span>
   );
 }
 
-function WorkerLine({ run, state, nickFirst = false }: ShownRun & { nickFirst?: boolean }) {
+function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & { nickFirst?: boolean; pane?: boolean }) {
   const { t } = useI18n();
   const effort = run.model && run.effort ? chipEffortLabel(run.effort, t) : "";
   const short = run.model && run.effort ? chipEffortShortLabel(run.effort, t) : "";
   return (
     <>
-      <WorkerMark provider={run.provider} />
+      <WorkerMark provider={run.provider} small={pane} />
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span className="truncate font-medium text-ink">{run.nick}</span>
+        <span className={cn("truncate font-medium text-ink", pane && "min-w-6 flex-1")}>{run.nick}</span>
         {run.model && (nickFirst ? (
-          // Basis zero shrinks the model first and the cap, margin and pre keep the spaced dot beside it.
+          // Basis zero shrinks the model first, or the nick in the pane, and the cap, margin and pre keep the spaced dot beside it.
           <>
-            <span className="min-w-0 max-w-max flex-1 -mr-2 truncate whitespace-nowrap text-ink-secondary">{run.model}</span>
+            <span className={cn("min-w-0 truncate whitespace-nowrap text-ink-secondary", effort && "-mr-2", !pane && "max-w-max flex-1")}>{run.model}</span>
             {effort && <span className="shrink-0 whitespace-pre text-ink-secondary">{" · "}{short}</span>}
           </>
         ) : (
@@ -102,7 +102,7 @@ function WorkerLine({ run, state, nickFirst = false }: ShownRun & { nickFirst?: 
           </span>
         ))}
       </span>
-      <WorkerStatus state={state} />
+      <WorkerStatus state={state} tag={pane} />
     </>
   );
 }
@@ -175,8 +175,8 @@ const FOCUSABLE =
 
 const ENTRY_CLASS = "flex w-full items-center gap-2.5 border-b border-hairline/40 py-2.5 text-left text-[13px] last:border-b-0";
 
-function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, hotkeyOf }: { runs: ShownRun[]; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
-  const entry = cn(ENTRY_CLASS, inset && "px-3");
+function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, pane = false, hotkeyOf }: { runs: ShownRun[]; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; pane?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
+  const entry = cn(ENTRY_CLASS, inset && "px-3", pane && "py-2 max-md:py-[9px]");
   return (
     // The sheet's list spans its padding, so a phone's overlay scrollbar paints there instead of over the status.
     <ul
@@ -193,7 +193,7 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
           return (
             <li key={shown.run.id}>
               <div className={entry}>
-                <WorkerLine {...shown} nickFirst={nickFirst} />
+                <WorkerLine {...shown} nickFirst={nickFirst} pane={pane} />
               </div>
             </li>
           );
@@ -211,7 +211,7 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
               }}
               className={cn(entry, "hover:bg-raised/50")}
             >
-              <WorkerLine {...shown} nickFirst={nickFirst} />
+              <WorkerLine {...shown} nickFirst={nickFirst} pane={pane} />
             </button>
           </li>
         );
@@ -379,13 +379,21 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
       <div className="verify-watch-bar show-frame-bar">
-        <Bot size={14} aria-hidden className="show-frame-icon" />
-        <h2 className="show-frame-name">{source ? t("workers.title", { name: source.name }) : t("show.workers")}</h2>
+        <span aria-hidden className="show-workers-crest"><Bot size={20} /></span>
+        <div className="show-workers-title">
+          <h2 className="show-frame-name">{source ? t("workers.title", { name: source.name }) : t("show.workers")}</h2>
+          {listed.length > 0 && <p>{t(listed.length === 1 ? "workers.countOne" : "workers.countMany", { count: listed.length })}</p>}
+        </div>
       </div>
       {jobs.length > 0 && source?.jobs && <GroupJobEntries jobs={jobs} onJump={source.jobs.onJump} onClose={onClose} />}
       {listed.length > 0
-        ? <WorkerEntries inset nickFirst runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
-        : source && !jobs.length && <p className="px-3 py-4 text-[13px] text-ink-secondary">{t(empty, { name: source.name })}</p>}
+        ? <WorkerEntries inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
+        : source && !jobs.length && (
+          <div className="show-workers-empty">
+            <p><span aria-hidden><Bot size={14} /></span>{t(empty, { name: source.name })}</p>
+            <i aria-hidden /><i aria-hidden /><i aria-hidden />
+          </div>
+        )}
     </div>
   );
 }
