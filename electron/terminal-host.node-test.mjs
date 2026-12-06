@@ -5712,10 +5712,10 @@ test("a process that drops ORBIT_PANE after it starts, as Wink does, is not foun
   assert.equal(found.includes(dropped.pid), false);
 });
 
-test("the Windows scan skips a 32-bit process, whose own copy of its environment it cannot read", { skip: process.platform !== "win32", timeout: 60_000 }, async (t) => {
+test("the Windows scan skips a 32-bit process that cleared its tag", { skip: process.platform !== "win32", timeout: 60_000 }, async (t) => {
   const pane = randomUUID();
   const env = { ...process.env, ORBIT_PANE: pane };
-  // The 64-bit view of a 32-bit process keeps the environment it started with, so a tag it dropped would still show there.
+  // The 64-bit view of a 32-bit process keeps the environment it started with, so the scan reads its own 32-bit one.
   const shell = path.join(process.env.SystemRoot ?? "C:\\Windows", "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe");
   const dropped = spawn(shell, ["-NoProfile", "-NonInteractive", "-Command", "$env:ORBIT_PANE = $null; 'up'; Start-Sleep 60"], { env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
   const kept = spawn(process.execPath, ["-e", 'setInterval(() => {}, 1000); console.log("up");'], { env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
@@ -5724,6 +5724,31 @@ test("the Windows scan skips a 32-bit process, whose own copy of its environment
   const found = (await paneTagged([pane])).map(({ pid }) => pid);
   assert.equal(found.includes(kept.pid), true);
   assert.equal(found.includes(dropped.pid), false);
+});
+
+test("closing a bot pane stops a 32-bit helper still tagged with the pane after its launcher exited", { skip: process.platform !== "win32", timeout: 120_000 }, async (t) => {
+  const { f, dir, prompts, launched, stopped } = realPanes(t);
+  const { sessionId } = await f.host.openForBot("bot-1", { label: "WOW64" });
+  await until(() => prompts(sessionId) >= 1);
+  const shell32 = path.join(process.env.SystemRoot ?? "C:\\Windows", "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const ready = path.join(dir, "ready.txt");
+  const helper = `[IO.File]::WriteAllText('${ready}', [IntPtr]::Size.ToString() + ' ' + $env:ORBIT_PANE); Start-Sleep 120`;
+  const [launcher, out32, out64] = ["launch.ps1", "x86.pid", "x64.pid"].map((name) => path.join(dir, name));
+  fs.writeFileSync(launcher, [
+    `(Start-Process -PassThru -WindowStyle Hidden -FilePath '${shell32}' -ArgumentList '-NoProfile -NonInteractive -EncodedCommand ${Buffer.from(helper, "utf16le").toString("base64")}').Id | Set-Content -Path '${out32}'`,
+    `(Start-Process -PassThru -WindowStyle Hidden -FilePath '${process.execPath}' -ArgumentList '-e "setInterval(() => {}, 1000)"').Id | Set-Content -Path '${out64}'`,
+  ].join("\n"));
+  await f.host.write(f.event, sessionId, `& powershell -NoProfile -ExecutionPolicy Bypass -File "${launcher}"\r`);
+  const [x86, x64] = [await launched(sessionId, out32, 2), await launched(sessionId, out64, 2)];
+  // A 32-bit helper that kept the pane's tag, with no parent left to trace it back to the pane.
+  await until(() => fs.existsSync(ready) && fs.readFileSync(ready, "utf8") === `4 ${sessionId}`);
+  const table = await paneProcesses.list();
+  assert.equal(table.some(({ pid }) => pid === table.find((row) => row.pid === x86).ppid), false);
+  await f.host.closeForBot("bot-1", sessionId);
+  await until(() => !alive(x64), 20_000);
+  // One pass stops every pid it holds in a single loop, so once the 64-bit helper is gone the pass is over.
+  assert.equal(stopped.includes(x86), true);
+  await until(() => !alive(x86), 20_000);
 });
 
 // The real close path over this machine's processes; stops are only recorded, and every process a test starts is stopped after it.

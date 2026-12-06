@@ -8,18 +8,18 @@ using System.Text;
 public static class WinkPaneScan {
   [StructLayout(LayoutKind.Sequential)] struct Basic { public IntPtr ExitStatus; public IntPtr Peb; public IntPtr Affinity; public IntPtr Priority; public IntPtr Pid; public IntPtr Parent; }
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int kind, ref Basic info, int size, out int written);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int kind, out IntPtr info, int size, out int written);
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-  [DllImport("kernel32.dll")] static extern bool IsWow64Process(IntPtr process, out bool wow64);
   [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, IntPtr size, out IntPtr read);
   static byte[] Read(IntPtr process, IntPtr address, long size) {
     var buffer = new byte[size];
     IntPtr read;
     return ReadProcessMemory(process, address, buffer, (IntPtr)size, out read) && (long)read == size ? buffer : null;
   }
-  static IntPtr Pointer(IntPtr process, IntPtr address) {
-    var bytes = Read(process, address, 8);
-    return bytes == null ? IntPtr.Zero : (IntPtr)BitConverter.ToInt64(bytes, 0);
+  static IntPtr Pointer(IntPtr process, IntPtr address, int width) {
+    var bytes = Read(process, address, width);
+    return bytes == null ? IntPtr.Zero : (IntPtr)(width == 8 ? BitConverter.ToInt64(bytes, 0) : BitConverter.ToUInt32(bytes, 0));
   }
   public static string Find(string[] panes) {
     var found = new StringBuilder();
@@ -31,17 +31,21 @@ public static class WinkPaneScan {
       var process = OpenProcess(0x1010, false, pid);
       if (process == IntPtr.Zero) continue;
       try {
-        // A 32-bit process keeps its live environment in its own 32-bit block; the 64-bit one read here still holds what it started with.
-        bool wow64;
-        if (!IsWow64Process(process, out wow64) || wow64) continue;
-        var info = new Basic();
+        // A 32-bit process keeps its live environment in its own 32-bit PEB; its 64-bit one still holds what it started with.
+        IntPtr peb;
         int written;
-        if (NtQueryInformationProcess(process, 0, ref info, Marshal.SizeOf(info), out written) != 0) continue;
-        // x64 PEB.ProcessParameters, then its Environment and EnvironmentSize.
-        var parameters = Pointer(process, info.Peb + 0x20);
+        if (NtQueryInformationProcess(process, 26, out peb, IntPtr.Size, out written) != 0) continue;
+        var width = peb == IntPtr.Zero ? 8 : 4;
+        if (width == 8) {
+          var info = new Basic();
+          if (NtQueryInformationProcess(process, 0, ref info, Marshal.SizeOf(info), out written) != 0) continue;
+          peb = info.Peb;
+        }
+        // PEB.ProcessParameters, then its Environment and EnvironmentSize, at x64 or x86 offsets.
+        var parameters = Pointer(process, peb + (width == 8 ? 0x20 : 0x10), width);
         if (parameters == IntPtr.Zero) continue;
-        var environment = Pointer(process, parameters + 0x80);
-        var size = (long)Pointer(process, parameters + 0x3F0);
+        var environment = Pointer(process, parameters + (width == 8 ? 0x80 : 0x48), width);
+        var size = (long)Pointer(process, parameters + (width == 8 ? 0x3F0 : 0x290), width);
         if (environment == IntPtr.Zero || size <= 0 || size > 1 << 24) continue;
         var block = Read(process, environment, size);
         if (block == null) continue;
