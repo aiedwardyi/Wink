@@ -58,12 +58,13 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
       online: room ? room.online ?? [] : undefined,
     };
   }, [group, teamBots, host]);
-  const workers = useMemo(() => ({ name: group.name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) } }), [group.name, readJobs]);
+  const picture = roomPictureUrl(base, group.picture);
+  const workers = useMemo(() => ({ name: group.name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture } : undefined }), [group.name, readJobs, picture]);
   return (
     <main data-team-room="host" data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={Boolean(group.busyBotId || group.botChain)} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
-        <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={roomPictureUrl(base, group.picture)} />} disabled={missing} />
+        <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={picture} />} disabled={missing} />
         {!missing && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
             <RoomAlertsBell chat={group.id} />
