@@ -459,9 +459,22 @@ it.each([[-117, "card"], [-40, "row"]] as const)("lets go of a question pulled %
     expect(animate).toHaveBeenCalledWith({ gridTemplateRows: ["0.6fr", "1fr"] }, { duration: MOTION_LARGE_MS, easing: EASE_SOFT });
     return;
   }
-  expect(animate).toHaveBeenCalledWith({ gridTemplateRows: [`${1 - shown}fr`, "1fr"], opacity: [1 - shown, 1] }, { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING });
+  expect(animate).toHaveBeenCalledWith({ gridTemplateRows: [`${1 - shown}fr`, "1fr"], opacity: [Math.max(0, 1 - 3 * shown), 1] }, { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING });
   expect(animate).toHaveBeenCalledWith({ gridTemplateRows: [`${shown}fr`, "0fr"] }, { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING });
   await vi.waitFor(() => expect(cardFold()).toBeNull());
   expect(rowFold().style.gridTemplateRows).toBe("");
   expect(dock()!.querySelector("[data-question-row]")!.closest<HTMLElement>("[data-fold]")!.style.overflow).toBe("");
+});
+
+it.each([0, 80, 155, 350])("opens a question its row is tapped on %ims after a short pull lets it back", async (ms) => {
+  screen(true);
+  foldSizes();
+  await renderRow(`tap-back-${ms}`);
+  await pull(dock()!, -40, 600);
+  await act(() => new Promise((done) => setTimeout(done, ms)));
+  await act(async () => dock()!.querySelector<HTMLElement>("[data-question-row] button[aria-label$='Ship to prod or staging?']")!.click());
+  // past the settle's own end, so nothing it left behind can still close the card
+  await act(() => new Promise((done) => setTimeout(done, SWIPE_MOTION_MS + MOTION_LARGE_MS)));
+  expect(cardFold()!.querySelector("[data-question-body]")!.textContent).toBe("Ship to prod or staging?");
+  expect([cardFold()!.style.gridTemplateRows, cardFold()!.style.overflow]).toEqual(["", ""]);
 });

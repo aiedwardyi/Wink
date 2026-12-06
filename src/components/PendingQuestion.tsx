@@ -152,14 +152,26 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   };
   // a pull up on the row opens the card under the finger: the row's fold gives way as the card's grows, as a tap's folds do on their own clock
   const peeked = useRef<{ p: number; travel: number } | null>(null);
-  const settling = useRef<Animation[]>([]);
+  const settling = useRef<{ p: number; motions: Animation[] } | null>(null);
+  // a settle back to the row stops where it is, telling the share of the card it still shows
+  const stopSettle = (): number => {
+    const was = settling.current;
+    settling.current = null;
+    if (!was) return 0;
+    const back = was.motions[1]?.effect?.getComputedTiming().progress ?? 0;
+    for (const motion of was.motions) {
+      motion.finished.catch(() => undefined);
+      motion.cancel();
+    }
+    return was.p * (1 - back);
+  };
   const peekFolds = () => {
     const row = rowButton.current?.closest<HTMLElement>("[data-fold]");
     const open = region.current?.closest<HTMLElement>("[data-fold]");
     return row && open ? [row, open] as const : null;
   };
   const grow = (by: number | null): number => {
-    for (const motion of settling.current.splice(0)) motion.cancel();
+    stopSettle();
     const was = peeked.current;
     if (by === null) {
       peeked.current = null;
@@ -169,14 +181,17 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
       const back = { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING };
       row.style.gridTemplateRows = row.style.opacity = "";
       open.style.gridTemplateRows = "0fr";
-      const motions = [row.animate?.({ gridTemplateRows: [`${1 - was.p}fr`, "1fr"], opacity: [1 - was.p, 1] }, back), open.animate?.({ gridTemplateRows: [`${was.p}fr`, "0fr"] }, back)];
+      const motions = [row.animate?.({ gridTemplateRows: [`${1 - was.p}fr`, "1fr"], opacity: [rowFade(was.p), 1] }, back), open.animate?.({ gridTemplateRows: [`${was.p}fr`, "0fr"] }, back)];
       const done = () => {
+        settling.current = null;
         clipFold(row, false);
         setPeek("drop");
       };
-      settling.current = motions.filter((motion) => motion !== undefined);
-      if (motions[0]) motions[0].onfinish = done;
-      else done();
+      if (!motions[0]) done();
+      else {
+        settling.current = { p: was.p, motions: motions.filter((motion) => motion !== undefined) };
+        motions[0].onfinish = done;
+      }
       return 0;
     }
     if (!was) flushSync(() => {
@@ -199,7 +214,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     }
     at.p = Math.min(1, by / at.travel);
     row.style.gridTemplateRows = `${1 - at.p}fr`;
-    row.style.opacity = String(1 - at.p);
+    row.style.opacity = String(rowFade(at.p));
     open.style.gridTemplateRows = `${at.p}fr`;
     for (const fold of folds) clipFold(fold, true);
     return at.travel;
@@ -212,6 +227,8 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     setPeek("off");
     if (!was || !folds) return;
     const [row, open] = folds;
+    row.style.gridTemplateRows = `${1 - was.p}fr`;
+    row.style.opacity = String(rowFade(was.p));
     const free = (event: Event) => {
       if (event.target !== row) return;
       row.style.gridTemplateRows = row.style.opacity = "";
@@ -226,6 +243,12 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     if (motion) motion.onfinish = () => clipFold(open, false);
     else clipFold(open, false);
   };
+  // a tap that opens the card while a pull settles back lands it from where the settle has it, as a swipe does
+  useLayoutEffect(() => {
+    if (folded || !settling.current) return;
+    peeked.current = { p: stopSettle(), travel: 0 };
+    land();
+  }, [folded]);
   useDockFold(folded ? "row" : lifted ? "tall" : "card", (next) => {
     if (next === "card" && folded) land();
     if (next !== "tall") return fold(next === "row");
@@ -401,6 +424,9 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     </>
   );
 });
+
+// the row is gone once a third of the card shows, so the two never read as two copies of the question
+const rowFade = (p: number) => Math.max(0, 1 - 3 * p);
 
 /** A fold partway open shows only its share of its content. Its own box clips: its content's row gets that share again of the box. */
 function clipFold(fold: HTMLElement, clip: boolean) {
