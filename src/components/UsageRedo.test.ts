@@ -377,7 +377,7 @@ it.each(["desk", "quick view"] as const)("re-reads a Gemini account waiting on v
   await act(async () => scope.querySelector<HTMLElement>("[data-usage-refresh]")!.click());
   expect(h.api).toHaveBeenCalledWith("/api/usage/refresh/gemini?fresh=1", expect.objectContaining({ method: "POST" }));
   expect(scope.querySelector("[role=alert]")).toBeNull();
-  expect(scope.querySelector('[data-account-row="gemini"]')!.textContent).toContain("Verify your account");
+  expect(scope.querySelector('[data-account-row="gemini"] [data-row-status]')!.textContent).toBe("Google needs you to verify this account");
 
   // Google lets it through: the read brings meters and the chat line leaves the verify state.
   const report = { observedAt: new Date(usageBoardNow).toISOString(), windows: [{ id: "daily", usedPercent: 10, resetsAt: usageBoardNow + 3_600_000, windowMinutes: 1440 }] };
@@ -389,7 +389,8 @@ it.each(["desk", "quick view"] as const)("re-reads a Gemini account waiting on v
   h.board = structuredClone(h.board);
   await mount(view === "desk" ? createElement(UsageDesk) : meters());
   expect(host.textContent).not.toContain("Verify your account");
-  expect(document.querySelector('[data-account-row="gemini"] [data-row-status]')?.textContent ?? "").not.toContain("Verify");
+  expect(document.querySelector('[data-account-row="gemini"] [data-row-status]')?.textContent ?? "").not.toContain("verify");
+  expect(document.querySelector('[data-account-row="gemini"] [data-verify]')).toBeNull();
 });
 
 it.each(["en", "ko"] as const)("toggles the chat card on click and preserves both Alt+U presses (%s)", async (locale) => {

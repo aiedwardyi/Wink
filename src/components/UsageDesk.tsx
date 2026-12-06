@@ -213,10 +213,15 @@ function Ticker({ board, engineId, select, phone, terminal, clock, instances }: 
   );
 }
 
-const STATE_KEY = { "signing-in": "usage.desk.signingIn", "signed-out": "engines.notSignedIn", "payment-due": "usage.chat.paymentDue", verify: "usage.desk.verify", "cli-missing": "engines.notInstalled", draining: "usage.desk.draining", unknown: "usage.desk.statusUnknown" } as const;
+const STATE_KEY = { "signing-in": "usage.desk.signingIn", "signed-out": "engines.notSignedIn", "payment-due": "usage.chat.paymentDue", verify: "usage.desk.verifyStatus", "cli-missing": "engines.notInstalled", draining: "usage.desk.draining", unknown: "usage.desk.statusUnknown" } as const;
 /** Main, Switch and Sign In share one box: same height, width floor, radius and right edge; a larger touch target sits outside it on phones. */
 const SPOT = "usage-control relative inline-flex h-[22px] min-w-12 shrink-0 items-center justify-center whitespace-nowrap border px-2 text-[11px] leading-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-x-0 [@media(pointer:coarse)]:after:-inset-y-2";
 const BUTTON = "border-hairline bg-raised text-ink hover:bg-raised-hover";
+/** Electron's openExternal, else a new tab, as ImportProviderButtons opens a link. */
+function openOutside(url: string) {
+  if (window.ogb?.openExternal) void window.ogb.openExternal(url).catch(() => {});
+  else window.open(url, "_blank", "noopener,noreferrer");
+}
 export const ACCOUNT_ROW = "min-w-0 border-hairline/70 [&+&]:border-t";
 
 export function AccountRow({ engine, account, board, state, checked, terminal, clock, reloadInstances, signIn, name, settings = false }: {
@@ -237,6 +242,7 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
   // The small card keeps a Sign In button where the account already reads connected, never a stray "Connected".
   if (account.signIn === "signed-out" && instance && (settings || !accountReady(instance))) control = <div className="min-w-0 [grid-area:1/2] has-[span]:[grid-area:2/1/auto/-1] has-[span]:justify-self-end"><EngineSignIn instance={instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName={cn(spot, BUTTON)} /></div>;
   else if (account.signIn === "signed-out") control = <button type="button" data-sign-in="" onClick={signIn} className={cn(spot, BUTTON)}>{t("engines.signIn")}</button>;
+  else if (account.signIn === "verify" && account.verifyUrl) control = <button type="button" data-verify="" onClick={() => openOutside(account.verifyUrl!)} className={cn(spot, BUTTON)}>{t("usage.desk.verifyButton")}</button>;
   else if (account.signIn === "ready" && checked && !account.codexPromo) control = <span data-main-check="" className={cn(spot, "border-transparent text-accent-text")}>{t("accounts.main")}</span>;
   else if (account.signIn === "ready" && !account.credit && !account.codexPromo) control = (
     <button type="button" data-use="" aria-label={switching ? undefined : t("usage.desk.useAria", { name: account.name })}
@@ -257,9 +263,7 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
       </div>
       {account.codexPromo ? <div data-row-status="" className="mt-1.5 text-[12px] text-ink-secondary">{t("usage.desk.codexPromo")}</div> : account.signIn === "ready" && !account.credit ? <>
         <AccountBars engine={engine.engine} account={account} now={clock.now} t={t} />
-      </> : account.verifyUrl ? <div data-row-status="" className="mt-1.5 text-[12px]">
-        <a href={account.verifyUrl} target="_blank" rel="noreferrer" className="font-medium text-danger underline decoration-danger/40 hover:decoration-danger">{t("usage.desk.verify")}</a>
-      </div> : <div data-row-status="" className="mt-1.5 text-[12px] text-ink-secondary">{t(account.signIn === "ready" ? "usage.desk.apiCredit" : STATE_KEY[account.signIn])}</div>}
+      </> : <div data-row-status="" className="mt-1.5 text-[12px] text-ink-secondary">{t(account.signIn === "ready" ? "usage.desk.apiCredit" : STATE_KEY[account.signIn])}</div>}
     </div>
   );
 }
