@@ -6860,13 +6860,12 @@ function syncRoutineRunToSource(run: RoutineRun): { threadId: string; messageId:
   const sourceThreadId = source.threadId;
   const card = routineRunCard(run);
   const text = routineRunFallbackText(card);
-  const existing = store.messagesFor(sourceThreadId).find(
-    (message) => message.kind === "routine.run" && message.routineRun?.runId === run.id,
-  );
+  // By run id from an index: a long chat is often not loaded, and reading it whole for one card freezes the server for seconds.
+  const existing = store.routineRunRow(sourceThreadId, run.id);
   const statusChanged = existing?.routineRun?.status !== run.status;
   let messageId: string;
   if (existing) {
-    store.patchMessage(sourceThreadId, existing.id, { text, routineRun: card });
+    store.patchRow(sourceThreadId, existing.id, { text, routineRun: card });
     messageId = existing.id;
   } else {
     const message: Omit<Message, "id" | "at"> = {
