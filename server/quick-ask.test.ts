@@ -924,6 +924,155 @@ describe("quick route", () => {
   });
 });
 
+// The real case: a send typed while the bot worked waited in the queue, joined the busy turn at its start, and a later line got the only fast reply.
+describe("one fast reply covers every unanswered line of the busy turn", () => {
+  const ACCOUNT = 'theres double wonikyi@gmail.com in claude! what a weird thing, can we prevent that?\n\n<attached-image path="C:\\shots\\double.png" />';
+  const GITHUB = "for the github, the header is good, but the image is still lacking, dont u think?";
+  const STATEMENT = "the header should be blue";
+
+  // the engine refused the steer, so the send queued; the next turn folds it in at its start
+  async function waitedSend(h: ReturnType<typeof harness>, text: string) {
+    h.steer.mockImplementationOnce(async () => false);
+    expect((await h.send({ text })).data.queued).toBe(true);
+    foldQueuedSends(h.store, h.bot.id, h.bot.threadId, queueMark(), undefined, true);
+    const row = h.rows().find((message) => message.text === text)!;
+    expect(row).toMatchObject({ steered: true });
+    return row;
+  }
+  const replied = (h: ReturnType<typeof harness>) =>
+    h.rows().flatMap((row) => (row.role === "bot" && row.quick?.state === "answer" ? [row.quick.askId!, ...(row.quick.covers ?? [])] : []));
+  const helperInput = (h: ReturnType<typeof harness>, call: number) => (h.ask.mock.calls[call] as unknown[])[2] as { text: string; ack?: boolean; earlier?: string[] };
+
+  it.each([
+    ["a question", GITHUB, false],
+    ["a statement", STATEMENT, true],
+  ])("two lines in one busy turn both get answered, in one reply, when the second is %s", async (_kind, text, ack) => {
+    const h = harness({ consumed: true, result: { route: "answer", text: "Doubles get blocked; the shot needs the file list closed.", ms: 4 } });
+    const account = await waitedSend(h, ACCOUNT);
+    expect(h.ask).not.toHaveBeenCalled();
+    await h.send({ text });
+    await h.settled();
+    const second = h.rows().find((row) => row.role === "user" && row.text === text)!;
+    expect(new Set(replied(h))).toEqual(new Set([account.id, second.id]));
+    expect(h.ask).toHaveBeenCalledOnce();
+    expect(helperInput(h, 0)).toMatchObject({ text, earlier: [ACCOUNT.replace(/\s+/g, " ")] });
+    expect(Boolean(helperInput(h, 0).ack)).toBe(ack);
+    expect(botLines(h)).toEqual(["Doubles get blocked; the shot needs the file list closed."]);
+    expect(h.rows().at(-1)!.quick).toMatchObject({ state: "answer", askId: second.id, covers: [account.id] });
+    // the bot learns every line the reply covered
+    const note = h.steer.mock.calls.map((call) => call[1]).find((line) => line.includes("You already sent the person"));
+    expect(note).toContain(`Q: ${ACCOUNT.trim()} Q: ${text} A: Doubles get blocked`);
+  });
+
+  it("repeats no line a fast reply already covered", async () => {
+    const h = harness({ consumed: true });
+    await waitedSend(h, ACCOUNT);
+    await h.send({ text: GITHUB });
+    await h.settled();
+    await h.send({ text: QUESTION });
+    await vi.waitFor(() => expect(h.ask).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(botLines(h)).toHaveLength(2));
+    expect(helperInput(h, 1).earlier).toBeUndefined();
+    expect(h.rows().at(-1)!.quick?.covers).toBeUndefined();
+  });
+
+  it("covers no automated row, card tap, call line or line before the bot's own reply", async () => {
+    const h = harness({ consumed: true });
+    await waitedSend(h, "an old line the bot already answered");
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Here is the plan." });
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "note", text: "[pane 1] DONE build" });
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "peer bot line", steered: true, from: { botId: "b2", name: "Pokkey", color: "#000" } });
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Push it (my pick)", steered: true, answersCard: "card-1" });
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "said on the call", steered: true, call: { id: "c-0123456789ab" } });
+    await h.send({ text: GITHUB });
+    await h.settled();
+    expect(helperInput(h, 0).earlier).toBeUndefined();
+    expect(h.rows().at(-1)!.quick?.covers).toBeUndefined();
+  });
+
+  it("never lets two helpers running at once both cover one line", async () => {
+    const h = harness({ consumed: true });
+    const account = await waitedSend(h, ACCOUNT);
+    await h.send({ text: GITHUB });
+    await h.send({ text: QUESTION });
+    await h.settled();
+    await vi.waitFor(() => expect(botLines(h)).toHaveLength(2));
+    expect(h.ask).toHaveBeenCalledTimes(2);
+    expect([helperInput(h, 0).earlier, helperInput(h, 1).earlier]).toEqual([[ACCOUNT.replace(/\s+/g, " ")], undefined]);
+    expect(replied(h).filter((id) => id === account.id)).toHaveLength(1);
+  });
+
+  it("leaves a steered line to its own fast reply while that one runs", async () => {
+    const h = harness({ consumed: true });
+    await h.send({ text: STATEMENT });
+    await h.send({ text: GITHUB });
+    await h.settled();
+    await vi.waitFor(() => expect(botLines(h)).toHaveLength(2));
+    expect(h.ask).toHaveBeenCalledTimes(2);
+    expect(h.ask.mock.calls.map((call) => ((call as unknown[])[2] as { earlier?: string[] }).earlier)).toEqual([undefined, undefined]);
+    const statement = h.rows().find((row) => row.role === "user" && row.text === STATEMENT)!;
+    expect(replied(h).filter((id) => id === statement.id)).toHaveLength(1);
+  });
+
+  it("leaves a line the bot was told it still owes to the bot", async () => {
+    const h = harness({ consumed: true });
+    h.ask.mockImplementationOnce(async (): Promise<QuickResult> => ({ route: "answer", text: "", ms: 2 }));
+    await h.send({ text: STATEMENT });
+    await vi.waitFor(() => expect(h.steer.mock.calls.some((call) => call[1].startsWith("[Wink note, automated, not from the person. No fast reply reached"))).toBe(true));
+    await h.send({ text: GITHUB });
+    await h.settled();
+    await vi.waitFor(() => expect(h.ask).toHaveBeenCalledTimes(2));
+    expect(helperInput(h, 1).earlier).toBeUndefined();
+  });
+
+  it("covers an ask the helper handed to the bot, which got no reply of its own", async () => {
+    const h = harness({ consumed: true });
+    h.ask.mockImplementationOnce(async (): Promise<QuickResult> => ({ route: "handoff", ms: 2 }));
+    await h.send({ text: "what changed in the last commit?" });
+    await vi.waitFor(() => expect(h.rows().at(-1)?.quick?.state).toBe("handoff"));
+    const handed = h.rows().at(-1)!;
+    await h.send({ text: GITHUB });
+    await h.settled();
+    expect(helperInput(h, 1).earlier).toEqual(["what changed in the last commit?"]);
+    expect(h.rows().at(-1)!.quick).toMatchObject({ covers: [handed.id] });
+  });
+
+  it("drops a line edited away while the helper ran from the cover", async () => {
+    const h = harness({ consumed: true });
+    const account = await waitedSend(h, ACCOUNT);
+    await h.send({ text: GITHUB });
+    await vi.waitFor(() => expect(h.ask).toHaveBeenCalledOnce());
+    h.store.patchMessage(h.bot.threadId, account.id, { text: "never mind" });
+    await h.settled();
+    expect(h.rows().at(-1)!.quick?.covers).toBeUndefined();
+  });
+
+  it("covers nothing under an order's fixed line, and leaves the waited line for the next reply", async () => {
+    const h = harness({ consumed: true });
+    const account = await waitedSend(h, ACCOUNT);
+    await h.send({ text: "merge both" });
+    await vi.waitFor(() => expect(botLines(h)).toHaveLength(1));
+    expect(h.rows().at(-1)!.quick).toMatchObject({ receipt: true });
+    expect(h.rows().at(-1)!.quick?.covers).toBeUndefined();
+    await h.send({ text: GITHUB });
+    await h.settled();
+    expect(h.rows().at(-1)!.quick).toMatchObject({ covers: [account.id] });
+  });
+});
+
+describe("next-turn block with covered lines", () => {
+  it("names every line one fast reply covered", () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "build it" });
+    const first = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "double account?", steered: true });
+    const second = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "picture ok?", steered: true });
+    store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "Doubles get blocked; the picture needs work.", quick: { state: "answer", askId: second.id, covers: [first.id] } });
+    const [block] = quickAnswersSinceLastUserTurn(store.activePath(bot.threadId), new Set());
+    expect(block).toContain("Q: double account?\nQ: picture ok?\nA: Doubles get blocked; the picture needs work.");
+  });
+});
+
 const recover = (store: Store) => recoverQuickAsks(store, Promise.resolve(bootRowsNow([...quickAskThreads(store).keys()]).asks));
 
 describe("boot recovery", () => {
