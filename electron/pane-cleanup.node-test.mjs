@@ -2027,6 +2027,78 @@ test("a worktree with one change the base lacks stays unpushed after a squash of
   assert.deepEqual(f.warnings, []);
 });
 
+function landedWithoutUpstream(f, from, extra = false) {
+  const { main, target: seed } = repo(f, "seed");
+  git(main, "worktree", "remove", seed);
+  const target = path.join(f.worktreeRoot, "worker");
+  git(main, "worktree", "add", "--quiet", "-b", "test-worker", target, from);
+  f.session.cwd = target;
+  fs.writeFileSync(path.join(target, "file"), "worker change");
+  git(target, "commit", "--quiet", "-am", "work");
+  git(main, "merge", "--quiet", "--squash", "test-worker");
+  git(main, "commit", "--quiet", "-m", "squashed");
+  git(main, "update-ref", "refs/remotes/test/main", "HEAD");
+  if (extra) {
+    fs.writeFileSync(path.join(target, "later"), "not landed");
+    git(target, "add", "later");
+    git(target, "commit", "--quiet", "-m", "later");
+  }
+  assert.equal(git(main, "for-each-ref", "--format=%(upstream)", "refs/heads"), "");
+  assert.notEqual(git(target, "rev-list", "HEAD", "--not", "--remotes"), "");
+  return { main, target };
+}
+
+test("a squash-merged worktree with no upstream is swept once the remote default branch holds it", async (t) => {
+  const f = fixture(t);
+  const { main, target } = landedWithoutUpstream(f, "HEAD");
+  git(main, "symbolic-ref", "refs/remotes/test/HEAD", "refs/remotes/test/main");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept"), []);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a squash-merged worktree with no upstream is swept once the remote branch it was made from holds it", async (t) => {
+  const f = fixture(t);
+  const { target } = landedWithoutUpstream(f, "test/main");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept"), []);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a branch with no upstream and a commit its base lacks stays unpushed", async (t) => {
+  const f = fixture(t);
+  const { main, target } = landedWithoutUpstream(f, "test/main", true);
+  git(main, "symbolic-ref", "refs/remotes/test/HEAD", "refs/remotes/test/main");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.readFileSync(path.join(target, "later"), "utf8"), "not landed");
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => line.reason), ["unpushed"]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("the link index lists node_modules packages without walking into them", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const modules = path.join(f.worktreeRoot, "host", "node_modules");
+  for (let index = 0; index < 50; index++) fs.mkdirSync(path.join(modules, ".pnpm", "pkg@1", "node_modules", "pkg", `dir-${index}`), { recursive: true });
+  fs.mkdirSync(path.join(modules, "plain", "lib", "nested"), { recursive: true });
+  const link = path.join(modules, "@scope", "shared");
+  fs.mkdirSync(path.dirname(link));
+  fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  await eligible(f);
+  await f.cleanup.sweep();
+  const stats = events(f).findLast((line) => line.kind === "links");
+  assert.ok(stats.dirs < 20, `${stats.dirs} dirs walked`);
+  assert.equal(fs.existsSync(path.join(target, "file")), true);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [line.reason, line.link]), [["linked", link]]);
+  assert.deepEqual(f.warnings, []);
+  fs.unlinkSync(link);
+});
+
 test("a commit made after the first unpushed check keeps the worktree", async (t) => {
   const f = fixture(t);
   const { target } = repo(f);

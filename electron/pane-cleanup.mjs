@@ -12,6 +12,7 @@ const FOLLOW_MS = 10 * 60_000;
 const NICK_RE = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
 const KEEP_RE = /^(?:rel-|nm-)|^(?:relay-deploy|release-gate)$/i;
 const BACKUP_RE = /^\.pane-cleanup-/i;
+const MODULES = "node_modules";
 const MARK = ".wink-scratch";
 const RECHECK = new Set(["dirty", "unpushed"]);
 const SETTLE_MS = 50;
@@ -140,6 +141,18 @@ function through(names, file) {
   for (let end = file.length; end > 0; end = file.lastIndexOf(path.sep, end - 1)) if (names.has(file.slice(0, end))) return true;
   return false;
 }
+
+// Links under node_modules sit in node_modules folders, scopes and pnpm's store; a package's own files are never walked.
+const within = (roots, name) => {
+  const root = roots.find((item) => contains(item.normalized, name));
+  const parts = root ? path.relative(root.normalized, name).split(path.sep) : [];
+  const at = parts.lastIndexOf(MODULES);
+  if (at === -1) return null;
+  const rest = parts.slice(at + 1);
+  const group = rest[0]?.startsWith("@") || rest[0] === ".pnpm";
+  if (!rest.length || (rest.length === 1 && group)) return null;
+  return rest.length === 1 || (rest.length === 2 && group) ? MODULES : "";
+};
 
 const into = (target, name, link) => !!link && !contains(target, name) && (contains(target, link.destination) || (!!link.real && contains(target, link.real)));
 
@@ -469,6 +482,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return;
     }
     if (!deep || !stat.isDirectory()) return;
+    const only = within(index.roots, name);
+    if (only === "") return;
+    if (only) return inspect(context, path.join(file, only), canonical(path.join(name, only)));
     stats.dirs++;
     if (section && WATCH) {
       index.sections.get(name)?.close();
@@ -750,11 +766,30 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     };
     const dirty = () => git(target, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
     // A squash merge lands the changes without the commits: merging HEAD into a remote base that holds them leaves its tree as it was.
+    // With no upstream the base is a remote's default branch or the remote branch this one was made from, read from git's files to spare spawns.
     const landed = async () => {
       const bases = new Set();
-      for (const cwd of [target, await git(target, ["rev-parse", "--path-format=absolute", "--git-common-dir"])]) {
+      const [own, shared] = (await git(target, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])).split(/\r?\n/);
+      for (const cwd of [target, shared]) {
         try { bases.add(await git(cwd, ["rev-parse", "--symbolic-full-name", "@{upstream}"])); } catch {}
       }
+      const remotes = path.join(shared, "refs", "remotes");
+      let names = [];
+      try { names = await fsp.readdir(remotes); } catch {}
+      for (const name of names) {
+        try {
+          const head = /^ref: (refs\/remotes\/\S+)/.exec(await fsp.readFile(path.join(remotes, name, "HEAD"), "utf8"))?.[1];
+          if (head) bases.add(head);
+        } catch {}
+      }
+      try {
+        const branch = /^ref: (refs\/heads\/\S+)/.exec(await fsp.readFile(path.join(own, "HEAD"), "utf8"))?.[1];
+        const made = branch ? await fsp.readFile(path.join(shared, "logs", ...branch.split("/")), "utf8") : "";
+        for (const [, from] of made.matchAll(/\tbranch: Created from (\S+)$/gm)) {
+          const ref = from.startsWith("refs/") ? from : `refs/remotes/${from}`;
+          if (names.includes(ref.split("/")[2])) bases.add(ref);
+        }
+      } catch {}
       for (const base of bases) {
         if (!base.startsWith("refs/remotes/")) continue;
         try {
