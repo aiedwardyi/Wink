@@ -400,14 +400,14 @@ describe("ModelPicker cross navigation", () => {
   });
 
   it("shows a model picked mid-reply as the chosen one", async () => {
-    mock.instances = [engine("grok", "grokAgent", ["grok-4.7", "grok-4.6"])];
-    await mount({ instanceId: "grok", model: "grok-4.7", mode: "pinned" }, false, false, "bot-1", { instanceId: "grok", model: "grok-4.6", mode: "pinned" });
+    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"])];
+    await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" }, false, false, "bot-1", { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned" });
     const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
-    expect(trigger.textContent).toContain("4.6");
-    expect(trigger.textContent).not.toContain("4.7");
+    expect(trigger.textContent).toContain("sonnet");
+    expect(trigger.textContent).not.toContain("opus");
     await act(async () => trigger.click());
-    expect(document.querySelector('[data-model-cell="grok-4.6"]')?.getAttribute("aria-pressed")).toBe("true");
-    expect(document.querySelector('[data-model-cell="grok-4.7"]')?.getAttribute("aria-pressed")).toBe("false");
+    expect(document.querySelector('[data-model-cell="claude-sonnet-5-5"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[data-model-cell="claude-opus-5-5"]')?.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("focuses the composer after a pointer model commit", async () => {

@@ -75,6 +75,17 @@ name = "OK"
     expect(catalog.options.map((o) => o.id)).toEqual(["grok-4.7", "ok-model"]);
   });
 
+  it("never brings Grok 4.6 back from a legacy config as a choice or the default", () => {
+    const home = scratchConfig(`
+[models]
+default = "grok-4.6"
+
+[model."grok-4.6"]
+name = "Grok 4.6"
+`);
+    expect(readGrokModelCatalog({ HOME: home })).toEqual(STATIC_GROK_MODELS);
+  });
+
   it("honors GROK_HOME over HOME", () => {
     const ignored = scratchConfig(`[model.ignored]\nname = "Ignored"\n`);
     const grokHomeParent = mkdtempSync(join(tmpdir(), "omb-grok-home-"));

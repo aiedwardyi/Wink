@@ -63,7 +63,7 @@ describe("model index data", () => {
   });
 
   it("charts only models from the picker", () => {
-    const retired = ["gpt-5.6-terra", ...RETIRED_PICKER_MODEL_IDS];
+    const retired = ["gpt-5.6-terra", "grok-4.6", ...RETIRED_PICKER_MODEL_IDS];
     for (const entry of MODEL_INDEX_ENTRIES) {
       expect([...CHARTED, ...retired], entry.model).toContain(entry.model);
     }
