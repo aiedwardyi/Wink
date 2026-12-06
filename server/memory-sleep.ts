@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { renameRetrying, writeFileAtomic } from "./atomic.ts";
 import { anchored, DREAMED_FILE, DREAMED_HEAD, dreamedEntry, dreamedKeys, dreamedPath, markUndone, putBack, type ArchivedMove } from "./dream-archive.ts";
-import { agreed, dreamPrompt, parseDream, planDream, type DreamJudges, type Flag, type JudgeOut } from "./dream-judge.ts";
+import { agreed, DREAM_ENGINES, dreamPrompt, parseDream, planDream, type DreamJudges, type Flag, type JudgeEngine, type JudgeOut } from "./dream-judge.ts";
 import { decisionSpan, type NoteGenerator } from "./memory-pass.ts";
 import type { DreamAsks, DryNotes } from "./dream-live.ts";
 import { pickStamp } from "./picks.ts";
@@ -50,8 +50,10 @@ interface SleepLog {
   input?: number;
   output?: number;
   moved?: number;
+  /** Agreed moves a live pass held back for want of the user's OK. */
+  held?: number;
   ms: number;
-  judges?: Partial<Record<keyof DreamJudges, JudgeLog>>;
+  judges?: Partial<Record<JudgeEngine, JudgeLog>>;
   /** Why nothing moved: a judge missing, failed or unreadable. */
   reason?: string;
   result: "saved" | "none" | "conflict" | "error" | "timeout" | "cancelled" | "dry" | "unjudged";
@@ -73,6 +75,8 @@ export interface MemorySleepDeps {
   live(botId: string): boolean;
   /** Both must answer for anything to move; never one alone. */
   judges(botId: string): DreamJudges;
+  /** The user OK'd this move, item by item: a live pass moves no other line, however the judges agree. */
+  approved(botId: string, move: Move): boolean;
   /** The bot's Auto notes switch, read live; false on a PC that does not tidy this bot. */
   enabled(botId: string): boolean;
   /** Any turn of the bot running. */
@@ -396,17 +400,18 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
   // the day counts: a one-off note expires without MEMORY.md changing
   const digestOf = (raw: string, dry = false) => createHash("sha256").update(JSON.stringify(dry ? [raw, "pair", day(now()), "dry"] : [raw, "pair", day(now())])).digest("hex").slice(0, 16);
 
-  // both judges read the same notes at once; flags is null, with the reason, unless both answered with what was asked
+  // two judges read the same notes at once; flags is null, with the reason, unless both answered with what was asked
   const judge = async (botId: string, lines: NoteLine[], signal: AbortSignal) => {
     let used = 0;
     const shownNotes = lines.filter((line) => (used += Buffer.byteLength(line.text, "utf8") + 8) <= PROMPT_NOTES_MAX);
     const judges = deps.judges(botId);
-    const logs: Partial<Record<keyof DreamJudges, JudgeLog>> = {};
-    const missing = (Object.keys(judges) as (keyof DreamJudges)[]).filter((name) => typeof judges[name] !== "function");
+    const logs: Partial<Record<JudgeEngine, JudgeLog>> = {};
+    const seated = DREAM_ENGINES.filter((name) => typeof judges[name] === "function");
     if (shownNotes.length < 2) return { shownNotes, logs, flags: [] as Flag[] };
-    if (missing.length) {
-      const out = judges[missing[0]!] as JudgeOut | null;
-      return { shownNotes, logs, flags: null, reason: `${missing.join(" and ")} judge unavailable`, out: { judge: missing[0]!, ...(out ?? { why: "unavailable" as const }) } };
+    if (seated.length < DREAM_ENGINES.length) {
+      const missing = DREAM_ENGINES.find((name) => typeof judges[name] !== "function")!;
+      const out = judges[missing] as JudgeOut | null | undefined;
+      return { shownNotes, logs, flags: null, reason: `${missing} judge unavailable`, out: { judge: missing, ...(out ?? { why: "unavailable" as const }) } };
     }
     const today = day(now());
     const prompt = dreamPrompt(shownNotes, today);
@@ -423,16 +428,17 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
         spent.ms = now() - started;
       }
     };
-    const [claude, gemini] = await Promise.allSettled([ask("claude", judges.claude as NoteGenerator), ask("gemini", judges.gemini as NoteGenerator)]);
+    const answers = await Promise.allSettled(seated.map((name) => ask(name, judges[name] as NoteGenerator)));
     if (signal.aborted) throw signal.reason;
-    const failed = ([["claude", claude], ["gemini", gemini]] as const).find(([, result]) => result.status === "rejected" || result.value === null);
+    const failed = seated.map((name, i) => [name, answers[i]!] as const).find(([, result]) => result.status === "rejected" || result.value === null);
     if (failed) {
       const rejected = failed[1].status === "rejected";
       return { shownNotes, logs, flags: null, reason: `${failed[0]} judge ${rejected ? "failed" : "reply unreadable"}`, out: { judge: failed[0], why: rejected ? "failed" as const : "unreadable" as const } };
     }
-    return { shownNotes, logs, flags: agreed((claude as PromiseFulfilledResult<Flag[]>).value, (gemini as PromiseFulfilledResult<Flag[]>).value) };
+    const [first, second] = answers.map((answer) => (answer as PromiseFulfilledResult<Flag[]>).value);
+    return { shownNotes, logs, flags: agreed(first!, second!) };
   };
-  const spent = (logs: Partial<Record<keyof DreamJudges, JudgeLog>>) => ({
+  const spent = (logs: Partial<Record<JudgeEngine, JudgeLog>>) => ({
     input: Object.values(logs).reduce((sum, each) => sum + each.input, 0),
     output: Object.values(logs).reduce((sum, each) => sum + each.output, 0),
     judges: logs,
@@ -521,10 +527,12 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
       return arm(botId);
     }
     if (!deps.live(botId)) return log({ ...base, ms: now() - started, result: "dry" });
-    let moves: Move[];
+    let planned: Move[] = [];
+    let moves: Move[] = [];
     let runId = "";
     try {
-      moves = planMoves(botId, raw, asked.flags);
+      planned = planMoves(botId, raw, asked.flags);
+      moves = planned.filter((move) => deps.approved(botId, move));
       // the same moves on the same day get the same id, so two PCs that make them write the same archive
       runId = createHash("sha256").update(JSON.stringify([day(now()), moves.map(({ text }) => text)])).digest("hex").slice(0, 16);
       if (moves.length && !moveOut(botId, raw, memory.revision, runId, moves, now(), deps.tidied)) {
@@ -546,7 +554,7 @@ export function createMemorySleep(deps: MemorySleepDeps): MemorySleep {
       deps.changed(botId);
       deps.archived?.(botId, { runId, count: moves.length });
     }
-    log({ ...base, moved: moves.length, ms: now() - started, result: moves.length ? "saved" : "none" });
+    log({ ...base, moved: moves.length, held: planned.length - moves.length, ms: now() - started, result: moves.length ? "saved" : "none" });
   };
 
   const latest = (botId: string): MemoryCleanRun | null => {

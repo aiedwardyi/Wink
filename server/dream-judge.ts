@@ -6,11 +6,14 @@ import { loadWindow, negates, noteLines, planTidy, replaces, tokens, twinKey, ty
 import { hiddenFromRecall } from "./recall-row.ts";
 
 export const DREAM_MOVES_MAX = 20;
-export const DREAM_GEMINI = "gemini-4-hydrogen-low";
+/** Claude and Codex judge, two makers; while one cannot run, nothing moves and the row names it. */
+export const DREAM_ENGINES = ["claude", "codex"] as const;
+export const DREAM_CODEX = "gpt-6.2-sol";
+export type JudgeEngine = (typeof DREAM_ENGINES)[number];
 /** Why a judge cannot run here: not set up on this PC, its account not ready, out of usage or signed out. */
 export type JudgeOut = NoteOut | { why: "off" | "unavailable" };
-/** Claude's helper (Haiku 5.5 low) and Gemini 4 Hydrogen low; why not, or null, while that engine cannot run here. */
-export type DreamJudges = { claude: NoteGenerator | JudgeOut | null; gemini: NoteGenerator | JudgeOut | null };
+/** Claude's helper (Haiku 5.5 low) and Codex on GPT-6.2 Sol; why not, or null, while one cannot run here. */
+export type DreamJudges = Partial<Record<JudgeEngine, NoteGenerator | JudgeOut | null>>;
 const REFS_MAX = 60;
 
 export type Kind = "repeat" | "replaced" | "expired";
@@ -29,6 +32,10 @@ const PROMPT_TAGS = /<\/?notes\b[^>]*>/gi;
 const FULL_DATE = /(?<![\d/-])(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?![\d/])/g;
 // 11-19 or 11/19; a one-digit side like 3-5 or 1/3 is a range or a share far more often than a day
 const SHORT_DATE = /(?<![\d/-])(0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])(?![\d/-])/g;
+const MONTH = "(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?";
+// Dec 8, December 8th, 8 Dec, Jan 8, 2027
+const MONTH_DATE = new RegExp(`\\b${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(20\\d{2}))?\\b|\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH}(?:,?\\s+(20\\d{2}))?(?![\\w])`, "gi");
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 // a standing rule, however old its date: an ALL CAPS label, or always, never, must, a rule
 const RULE_CAPS = /^[-*+]\s+(?:\*\*)?[A-Z][A-Z0-9&/'+-]{2,}(?:\s+[A-Z0-9&/'+-]+)*(?:\*\*)?\s*[:(]/;
 const RULE_WORDS = /\b(?:never|always|must|rules?|don['’]?t|do not)\b/i;
@@ -43,13 +50,57 @@ export function writtenDays(text: string, today: string): string[] {
   const body = withoutStamp(text);
   const days = [...body.matchAll(FULL_DATE)].map(([, y, m, d]) => `${y}-${m}-${d}`);
   const rest = body.replace(FULL_DATE, " ");
-  return [...days, ...[...rest.matchAll(SHORT_DATE)].map(([, m, d]) => `${today.slice(0, 4)}-${m}-${d}`)];
+  const named = [...rest.matchAll(MONTH_DATE)].flatMap(([, m1, d1, y1, d2, m2, y2]) => {
+    const [month, day] = [MONTHS.indexOf((m1 ?? m2)!.slice(0, 3).toLowerCase()) + 1, Number(d1 ?? d2)];
+    if (day < 1 || day > 31) return [];
+    const date = (year: number) => `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const year = y1 ?? y2;
+    if (year) return [date(Number(year))];
+    // no year: the next such day, so "Jan 8" written in November is a plan, never a past day
+    const thisYear = Number(today.slice(0, 4));
+    return [date(thisYear) < today ? date(thisYear + 1) : date(thisYear)];
+  });
+  return [...days, ...[...rest.matchAll(SHORT_DATE)].map(([, m, d]) => `${today.slice(0, 4)}-${m}-${d}`), ...named];
 }
 
-/** A one-off whose every written day is before today; a note with no written day never expires. */
+// an Auto Notes stamp without its year dates the note, not an event in it
+const SHORT_STAMP = /\(noted \d{1,2}[-/]\d{1,2}\)/g;
+// a sentence, or a part after a semicolon; a colon's details belong to the day before it
+const CLAUSE = /(?<=[.!?])\s+|;\s*/;
+// what outlives a one-off's day: a file or path it points to, a link or id still in use, a person's tie, a wish or stance, who leads
+const LASTING = [
+  /(?:^|[^\w.])[\w-]+(?:\.[\w-]+)*\.(?:md|txt|json|jsonl|ya?ml|toml|csv|pdf|html?|[cm]?[jt]sx?|py|sh|ps1)\b/i,
+  /\b[a-z][\w-]*[\\/][\w.-]/i,
+  /https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(?:com|net|org|io|dev|ai|app|co|kr|me|gg|xyz)\b/i,
+  /#\d+|\b\d{5,}\b|\b(?=[a-f]*\d)[0-9a-f]{7,40}\b/i,
+  /\b(?:friends?|dad|father|mom|mother|parents?|wife|husband|gf|bf|girlfriend|boyfriend|partner|son|daughter|sister|brother|family|married|anniversary|birthday)\b/i,
+  /\b(?:wants?|wanted|wish(?:es|ed)?|likes?|liked|loves?|loved|prefers?|preferred|hates?|dislikes?|favou?rites?|lean(?:s|ed|ing)?|chose|chosen|picked|eyeing|stances?)\b/i,
+  /\b(?:leads?|led|owns?|owner|in charge|responsible)\b/i,
+];
+// what a done one-off never says: an order or standing rule, a duty or schedule, a state that still holds, a time still open
+const STANDING = [
+  /\b(?:must|never|always|only|don['’]?t|do not|keep|should|avoid|ensure|make sure|remember|even under|uses?)\b/i,
+  /\b(?:handles?|owns?|maintains?|manages?|assigned|daily|weekly|monthly|yearly|every|each|from now on|going forward|starting)\b|부터|담당|매일|매주|매달|매월|항상|절대|앞으로|계속/i,
+  /\b(?:is|are|has|have|will|won['’]?t)\b/i,
+  /\b(?:until|till|by|next|tomorrow|later|due|soon|tonight|pending|upcoming|on hold)\b/i,
+];
+// a past-tense done event: an -ed verb or a common irregular one, or a Korean past ending
+const DONE = /\b(?!hundred\b|embed\b)(?:[a-z]{2,}(?<!e)ed|went|met|sent|ran|did|done|held|took|made|gave|got|paid|bought|sold|left|came|saw|had|was|were|won|lost|spent|brought|told|said|wrote|flew|drove|ate|began|broke|found|kept)\b|(?:했|었|았|였|갔|왔|났|됐|봤|줬|샀|냈)(?:다|음|어|요|습니다)|완료/i;
+// letters the rule cannot read
+const UNREAD = /(?![\p{Script=Latin}\p{Script=Hangul}])\p{L}/u;
+
+/** A done one-off: every sentence names a past day and a past-tense done event, and nothing in it outlives them; unsure keeps. Dreaming moves no other expired line, and the dream check keeps an archived line only when it passes. */
 export function expired(text: string, today: string): boolean {
-  const days = writtenDays(text, today);
-  return days.length > 0 && days.every((day) => day < today);
+  const body = withoutStamp(text).replace(SHORT_STAMP, " ").replace(/^\s*[-*+]\s+/, "");
+  if ([...LASTING, ...STANDING].some((pattern) => pattern.test(body)) || UNREAD.test(body)) return false;
+  const clauses = body.split(CLAUSE).filter((clause) => /[\p{L}\p{N}]/u.test(clause));
+  return (
+    clauses.length > 0 &&
+    clauses.every((clause) => {
+      const days = writtenDays(clause, today);
+      return DONE.test(clause) && days.length > 0 && days.every((day) => day < today);
+    })
+  );
 }
 
 /** Lines no judge may move: a standing rule, the user's quoted words with a date, anything under a pinned, locked, picks or decisions heading, and a line recall could not return from the archive. */
@@ -154,6 +205,19 @@ export function covers(drop: string, by: readonly string[]): boolean {
 /** Exact twins as Sleep finds them that both judges flagged as repeats of a twin, then up to DREAM_MOVES_MAX of the agreed flags that pass the code gates. */
 export function planDream(raw: string, flags: readonly Flag[], today: string, movedBefore: ReadonlySet<string> = new Set()): Move[] {
   const all = raw.split("\n").map((line) => line.replace(/\r$/, ""));
+  // the heading and every heading above it: Mom's Tea and Dad's Tea are two subjects
+  const under = (line: NoteLine) => {
+    if (line.section < 0) return "";
+    const path = [all[line.section]!];
+    let level = /^(#+)\s/.exec(all[line.section]!)?.[1]!.length ?? 7;
+    for (let at = line.section - 1; at >= 0 && level > 1; at--) {
+      const depth = /^(#+)\s/.exec(all[at]!)?.[1]!.length;
+      if (!depth || depth >= level) continue;
+      path.unshift(all[at]!);
+      level = depth;
+    }
+    return path.map((text) => text.replace(/^#+\s*/, "")).join(" ");
+  };
   const lines = new Map(noteLines(raw).map((line) => [line.at, line] as const));
   const twinFlagged = (line: NoteLine) =>
     flags.some((flag) => flag.kind === "repeat" && flag.at === line.at && flag.by.length > 0 && flag.by.every((at) => lines.has(at) && twinKey(lines.get(at)!.text) === twinKey(line.text)));
@@ -172,13 +236,15 @@ export function planDream(raw: string, flags: readonly Flag[], today: string, mo
     if (flag.kind === "expired") {
       if (keep.length || !expired(line.text, today)) continue;
     } else {
-      // never in favor of a line the prompt does not load, and only under the same heading
-      if (!keep.length || keep.some((each) => each.section !== line.section || (loaded(line) && !loaded(each)))) continue;
+      // never in favor of a line the prompt does not load; a replaced line only under the same heading, a repeat under any heading whose keeper says every word
+      if (!keep.length || keep.some((each) => (flag.kind !== "repeat" && each.section !== line.section) || (loaded(line) && !loaded(each)))) continue;
       if (flag.kind === "repeat") {
         // the keeper is newer: by its stamp when both carry one, else by where it sits; a head line stays, since the newest lines roll out
         const newer = (each: NoteLine) => (line.date && each.date ? each.date > line.date : each.at > line.at);
         if (!keep.every(newer) || (line.at < head && keep.some((each) => each.at >= head))) continue;
         if (!covers(line.text, keep.map(({ text }) => text)) || !factsSurvive(line.text, keep.map(({ text }) => text))) continue;
+        // judges never see headings: a keeper elsewhere also says the drop's heading, or Mom's tea would go for Dad's
+        if (under(line) && keep.some((each) => each.section !== line.section) && !covers(under(line), keep.map((each) => `${under(each)} ${each.text}`))) continue;
       } else if (keep.length !== 1 || !replaces(keep[0]!, line)) continue;
     }
     moves.push({ at: line.at, text: line.text, by: keep.map(({ text }) => text).join("\n"), why: flag.kind === "repeat" ? "duplicate" : flag.kind });

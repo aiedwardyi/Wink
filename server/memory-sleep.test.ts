@@ -23,6 +23,7 @@ import {
   withoutLines,
   noteLines,
   type MemorySleep,
+  type Move,
 } from "./memory-sleep.ts";
 import { markTalked, markTidied, memorySyncDir, pinMemoryJobOwner, syncBotMemory, tidiesHere, type LegacyMemoryLedger, type MemorySyncLedger } from "./memory-sync.ts";
 import { listMemoryTopics, loadMemory, shownMemory, MEMORY_MAX_LINES, memoryFileRaw, readMemoryFile, saveMemoryFile, workspaceDir, writeMemoryFile } from "./workspace.ts";
@@ -217,7 +218,7 @@ describe("memory sleep", () => {
   let generator: NoteGenerator | null;
   let generate: ReturnType<typeof vi.fn<NoteGenerator>>;
   let second: NoteGenerator | null | undefined;
-  let gemini: ReturnType<typeof vi.fn<NoteGenerator>>;
+  let codex: ReturnType<typeof vi.fn<NoteGenerator>>;
   let perBot: Map<string, NoteGenerator>;
   let ledgers: Map<string, MemorySyncLedger>;
   let bots: string[];
@@ -230,9 +231,10 @@ describe("memory sleep", () => {
       dataDir,
       bots: () => bots,
       live: () => true,
+      approved: () => true,
       judges: (botId) => {
         const own = perBot.get(botId);
-        return own ? { claude: own, gemini: own } : { claude: generator && generate, gemini: second === null ? null : generator && gemini };
+        return own ? { claude: own, codex: own } : { claude: generator && generate, codex: second === null ? null : generator && codex };
       },
       enabled: (botId) => on && !away.has(botId),
       busy: (botId) => busy.has(botId),
@@ -265,8 +267,8 @@ describe("memory sleep", () => {
     generator = reply({});
     generate = vi.fn<NoteGenerator>((...args) => generator!(...args));
     second = undefined;
-    // the same answer as Claude's, from one call, unless a test gives Gemini its own
-    gemini = vi.fn<NoteGenerator>((...args) => (second ? second(...args) : generate.mock.results.at(-1)!.value as Promise<string>));
+    // the same answer as Claude's, from one call, unless a test gives Codex its own
+    codex = vi.fn<NoteGenerator>((...args) => (second ? second(...args) : generate.mock.results.at(-1)!.value as Promise<string>));
     perBot = new Map();
     ledgers = new Map();
     bots = [`sleep-bot-${++seq}`];
@@ -373,10 +375,10 @@ describe("memory sleep", () => {
   });
 
   it.each([
-    ["is signed out", () => { second = null; }, "gemini judge unavailable"],
-    ["fails", () => { second = async () => { throw new Error("quota"); }; }, "gemini judge failed"],
-    ["answers with no JSON", () => { second = async () => "sorry"; }, "gemini judge reply unreadable"],
-  ])("moves nothing, not even twins, and logs why while the Gemini judge %s", async (_, down, why) => {
+    ["is signed out", () => { second = null; }, "codex judge unavailable"],
+    ["fails", () => { second = async () => { throw new Error("quota"); }; }, "codex judge failed"],
+    ["answers with no JSON", () => { second = async () => "sorry"; }, "codex judge reply unreadable"],
+  ])("moves nothing, not even twins, and logs why while the Codex judge %s", async (_, down, why) => {
     const bot = bots[0]!;
     const raw = memory("- Uses  pnpm.", "- Uses pnpm", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)");
     generator = reply({ disagree: [["L5", "L6"]] });
@@ -388,9 +390,38 @@ describe("memory sleep", () => {
     expect(vi.mocked(console.info).mock.calls.some(([line]) => String(line).includes(`"reason":"${why}"`) && String(line).includes('"result":"unjudged"'))).toBe(true);
   });
 
+  it("calls no judge and names Codex while it is out", async () => {
+    const bot = bots[0]!;
+    const raw = memory("- Uses  pnpm.", "- Uses pnpm");
+    sleep.dispose();
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, approved: () => true, judges: () => ({ claude: generate, codex: { why: "usage", until: null } }), enabled: () => true, busy: () => false, changed: () => {} });
+    writeMemoryFile(bot, raw);
+    await quiet();
+    expect(generate).not.toHaveBeenCalled();
+    expect(memoryFileRaw(bot)).toBe(raw);
+    expect(vi.mocked(console.info).mock.calls.some(([line]) => String(line).includes('"reason":"codex judge unavailable"'))).toBe(true);
+  });
+
+  it.each([
+    ["no item", () => false, (raw: string) => raw, false],
+    ["one item", (_: string, move: Move) => move.text === "- Prefers light mode (noted 2026-10-01)", () => memory("- Uses  pnpm.", "- Uses pnpm", "- Prefers dark mode, not light mode (noted 2026-11-12)"), true],
+  ] as const)("a live pass with %s OK'd moves only that, however the judges agree", async (_, approved, after, archived) => {
+    const bot = bots[0]!;
+    const raw = memory("- Uses  pnpm.", "- Uses pnpm", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)");
+    sleep.dispose();
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, approved, judges: () => ({ claude: generate, codex }), enabled: () => true, busy: () => false, changed: () => {} });
+    generator = reply({ disagree: [["L5", "L6"]] });
+    writeMemoryFile(bot, raw);
+    await quiet();
+    expect(generate).toHaveBeenCalled();
+    expect(memoryFileRaw(bot)).toBe(after(raw));
+    expect(existsSync(dreamedPath(bot))).toBe(archived);
+    expect(vi.mocked(console.info).mock.calls.some(([line]) => String(line).includes(`"held":${archived ? 1 : 2}`))).toBe(true);
+  });
+
   it("moves a line only when both judges flag it for the same kind", async () => {
     const bot = bots[0]!;
-    const raw = memory("- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Dentist on 11-02 at 3pm");
+    const raw = memory("- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Went to the dentist on 11-02 at 3pm");
     writeMemoryFile(bot, raw);
     generator = reply({ disagree: [["L3", "L4"]], stale: ["L5"] });
     second = reply({ stale: ["L3"] });
@@ -402,15 +433,15 @@ describe("memory sleep", () => {
     await quiet(SLEEP_GAP_MS);
     expect(memoryFileRaw(bot)).toBe(memory("- Prefers dark mode, not light mode (noted 2026-11-12)"));
     expect(count(history(bot), "  - from MEMORY.md:")).toBe(2);
-    expect(history(bot)).toContain("- Dentist on 11-02 at 3 pm\n  - from MEMORY.md:5 on 2026-11-19: every date it names is past");
+    expect(history(bot)).toContain("- Went to the dentist on 11-02 at 3 pm\n  - from MEMORY.md:5 on 2026-11-19: every date it names is past");
   });
 
   it("puts every line of the newest run back with one undo, and never moves them again", async () => {
     const bot = bots[0]!;
     const archived: string[] = [];
     sleep.dispose();
-    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, judges: () => ({ claude: generate, gemini }), enabled: () => true, busy: () => false, changed: () => {}, archived: (_, run) => void archived.push(run.runId) });
-    const raw = memory("- Uses  pnpm.", "- Uses pnpm", "## Home", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Dentist on 11-02 at 3pm");
+    sleep = createMemorySleep({ dataDir, bots: () => bots, live: () => true, approved: () => true, judges: () => ({ claude: generate, codex }), enabled: () => true, busy: () => false, changed: () => {}, archived: (_, run) => void archived.push(run.runId) });
+    const raw = memory("- Uses  pnpm.", "- Uses pnpm", "## Home", "- Prefers light mode (noted 2026-10-01)", "- Prefers dark mode, not light mode (noted 2026-11-12)", "- Went to the dentist on 11-02 at 3pm");
     writeMemoryFile(bot, raw);
     generator = reply({ disagree: [["L6", "L7"]], stale: ["L8"] });
     await quiet();
@@ -1047,14 +1078,14 @@ describe("memory sleep", () => {
     });
 
     it("a line between two blank lines where it was", async () => {
-      const raw = memory("- Keeps tea in the blue tin", "", "- Dentist on 11-02 at 3pm", "", "- Lives in Seoul");
+      const raw = memory("- Keeps tea in the blue tin", "", "- Went to the dentist on 11-02 at 3pm", "", "- Lives in Seoul");
       expect(await moveThenUndo(raw, reply({ stale: ["L5"] }))).toMatchObject({ ok: true, restored: 1 });
       expect(memoryFileRaw(bots[0]!)).toBe(raw);
     });
 
     it.each([
-      ["a CRLF file", "# Memory\r\n\r\n- Keeps tea in the blue tin\r\n- Dentist on 11-02 at 3pm\n- Lives in Seoul\r\n"],
-      ["an LF file", "# Memory\n\n- Keeps tea in the blue tin\n- Dentist on 11-02 at 3pm\r\n- Lives in Seoul\n"],
+      ["a CRLF file", "# Memory\r\n\r\n- Keeps tea in the blue tin\r\n- Went to the dentist on 11-02 at 3pm\n- Lives in Seoul\r\n"],
+      ["an LF file", "# Memory\n\n- Keeps tea in the blue tin\n- Went to the dentist on 11-02 at 3pm\r\n- Lives in Seoul\n"],
     ])("a line with its own line ending in %s", async (_, raw) => {
       expect(await moveThenUndo(raw, reply({ stale: ["L4"] }))).toMatchObject({ ok: true, restored: 1 });
       expect(memoryFileRaw(bots[0]!)).toBe(raw);
