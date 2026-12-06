@@ -43,6 +43,10 @@ beforeAll(async () => {
     main: account("main", { FAKE_CLAUDE_MODE: "happy" }),
     spent: account("spent", { ...job("spent"), FAKE_CLAUDE_RATE_LIMITS: "spent" }),
     fresh: account("fresh", job("fresh")),
+    quick: account("quick", { ...job("quick"), FAKE_CLAUDE_RATE_LIMITS: "spent", FAKE_CLAUDE_WAKE_MODEL_MS: "0" }),
+    noticed: account("noticed", { ...job("noticed"), FAKE_CLAUDE_RATE_LIMITS: "spent", FAKE_CLAUDE_WAKE_DELAY_MS: "never" }),
+    effortful: account("effortful", job("effortful")),
+    muse: { driver: "museAgent", environment: { META_API_KEY: "fixture" }, config: { cli: join(SERVER_DIR, "testing", "fake-msp-cli.ts") } },
   } }));
   child = spawn(process.execPath, ["--require", join(SERVER_DIR, "testing", "roomy-host.cjs"), join(SERVER_DIR, "index.ts")], {
     cwd: join(SERVER_DIR, ".."),
@@ -66,7 +70,7 @@ beforeAll(async () => {
 }, 40_000);
 
 afterAll(async () => {
-  for (const gate of ["old", "spent", "fresh"]) writeFileSync(path(gate + "-gate"), "open");
+  for (const gate of ["old", "spent", "fresh", "quick", "noticed", "effortful"]) writeFileSync(path(gate + "-gate"), "open");
   await waitForExit(child, { signal: "SIGTERM" });
   removeTestData(home);
 });
@@ -126,5 +130,42 @@ describe("one owner per chat across an account switch", () => {
     expect.soft(alive(oldPid), "the retired session ends once its job drains").toBe(false);
     expect.soft(handed().length, "its job's result reaches the owner once").toBe(1);
     expect.soft(await doneLines(chat.id), "the owner's own job result is delivered too").toBe(1);
+  }, 90_000);
+
+  it("refuses the retired session's tool even when its wake reaches one at once", async () => {
+    const chat = await newBot("quick");
+    await send(chat.id, "start the quick eval", ["quick"]);
+    const oldPid = pidOf("quick")!;
+    await switchTo(chat.id, "main");
+    expect(await send(chat.id, "move off the spent account", ["quick", "main"])).toEqual(["main"]);
+    writeFileSync(path("quick-gate"), "open");
+    await expect.poll(() => alive(oldPid), { timeout: 15_000 }).toBe(false);
+    expect(effects().filter((effect) => effect.pid === oldPid)).toEqual([]);
+    await expect.poll(async () => (await bot(chat.id)).messages.filter((row: { text?: string }) => /\[pane earlier session on quick\] Background task task-1/.test(row.text ?? "")).length, { timeout: 15_000 }).toBe(1);
+  }, 90_000);
+
+  it("hands over a result whose notice landed before the move", async () => {
+    const chat = await newBot("noticed");
+    await send(chat.id, "start the noticed eval", ["noticed"]);
+    const oldPid = pidOf("noticed")!;
+    writeFileSync(path("noticed-gate"), "open");
+    const native = path(".orbit/native/" + chat.threadId + ".ndjson");
+    await expect.poll(() => existsSync(native) && readFileSync(native, "utf8").includes('"subtype":"task_notification"'), { timeout: 15_000 }).toBe(true);
+    await switchTo(chat.id, "main");
+    expect(await send(chat.id, "send after the notice", ["noticed", "main"])).toEqual(["main"]);
+    await expect.poll(() => alive(oldPid), { timeout: 15_000 }).toBe(false);
+    const results = (await bot(chat.id)).messages.filter((row: { text?: string }) => /Background task task-1 completed|^background task done$/.test(row.text ?? ""));
+    expect(results.map((row: { text: string }) => row.text)).toEqual([expect.stringContaining("[pane earlier session on noticed] Background task task-1 completed: fake task")]);
+  }, 90_000);
+
+  it("runs a held turn with the old engine's own model and effort", async () => {
+    const chat = await newBot("effortful");
+    expect((await api("PATCH", "/api/bots/" + chat.id, { modelSelection: { instanceId: "effortful", model: "claude-sonnet-5", effort: "high" } })).status).toBe(200);
+    await send(chat.id, "start the effort job", ["effortful"]);
+    expect((await api("PATCH", "/api/bots/" + chat.id, { modelSelection: { instanceId: "muse", model: "muse-spark-1.3", effort: "minimal" } })).status).toBe(200);
+    expect(await send(chat.id, "please keep going", ["effortful"])).toEqual(["effortful"]);
+    const held = rows(path("effortful.ndjson")).find((row) => row.text.includes("please keep going")) as unknown as { argv: string[] };
+    expect(held.argv[held.argv.indexOf("--effort") + 1]).toBe("high");
+    writeFileSync(path("effortful-gate"), "open");
   }, 90_000);
 });

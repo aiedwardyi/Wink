@@ -261,6 +261,9 @@ const DWEB_PROXY_PATH = SPAWNED_PROXIES.dweb;
 // in the packaged app process.execPath is the Electron binary — this env
 // makes it behave as plain node for the spawned MCP proxies (harmless in dev)
 const NODE_ENV_FLAG = { ELECTRON_RUN_AS_NODE: "1" };
+// Every tool asks Wink over stdin before it runs, in every permission mode; an unanswered ask blocks the tool.
+const OWNER_HOOKS = { PreToolUse: [{ hookCallbackIds: ["wink-owner"], onFailure: "block" as const }] };
+const OWNER_DENY = { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "This chat moved to another account." } };
 
 // ── permission broker (ported from agentcal drivers/claude.js) ─────────
 // A headless run that hits a permission acceptEdits doesn't cover should
@@ -918,8 +921,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       closing: boolean;
       /** a task_notification landed between turns; the CLI's wake is due by then */
       wakeDeadline: number | null;
-      /** the chat moved to another instance: no output opens a turn, and it ends once its background work drains */
+      /** the chat moved to another instance: no output opens a turn, its own tools are refused, and it ends once its background work drains */
       retired?: { cutWake: boolean };
+      /** finished tasks whose wake no turn has settled yet; retirement hands them over */
+      notices?: Map<string, { status?: string; summary?: string; outputFile?: string }>;
       /** `consumed` of steers no model request has carried yet; an error
        * `result` keeps them, since the CLI then runs them as their own query.
        * `afterReply` marks ones a finished reply overtook. */
@@ -1019,9 +1024,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // child's later close event must never unlink a new broker.
       detachBroker(s);
     };
-    /** A retired session that woke or drained: drained, it dies before its wake reaches a tool; else its wake is cut short. */
+    const handOff = (threadId: string, s: Session, taskId: string, notice: { status?: string; summary?: string; outputFile?: string }) =>
+      emit({ ...base(threadId, s.turn?.turnId ?? newId()), type: "task.handoff", taskId, ...notice });
+    /** A retired session that woke or drained: drained, it hands over results no wake delivered and dies; else its wake is cut short. */
     const endRetired = (threadId: string, s: Session) => {
       if (!hasLiveBackgroundWork(s)) {
+        for (const [taskId, notice] of s.notices ?? []) handOff(threadId, s, taskId, notice);
+        s.notices?.clear();
         killCliTree(s.child);
         closeSession(threadId, "retired");
         return;
@@ -1065,7 +1074,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     const writeControl = (
       s: Session,
       threadId: string,
-      msg: { type: "control_request"; request_id: string; request: { subtype: "interrupt" } | { subtype: "initialize"; appendSystemPrompt?: string } } | SwitchRequest,
+      msg:
+        | { type: "control_request"; request_id: string; request: { subtype: "interrupt" } | { subtype: "initialize"; appendSystemPrompt?: string; hooks: typeof OWNER_HOOKS } }
+        | { type: "control_response"; response: { subtype: "success"; request_id: string; response: object } }
+        | SwitchRequest,
     ): Promise<boolean> => {
       if (!s.child.stdin.writable || s.child.stdin.destroyed) return Promise.resolve(false);
       return new Promise((resolve) => {
@@ -1082,7 +1094,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     };
 
     // true once the CLI acknowledges the system text; false if it refuses or exits first
-    const initialize = (s: Session, threadId: string, system: string): Promise<boolean> => {
+    const initialize = (s: Session, threadId: string, system?: string): Promise<boolean> => {
       const requestId = newId();
       return new Promise((resolve) => {
         const done = (ok: boolean) => {
@@ -1094,7 +1106,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         s.replies.set(requestId, done);
         s.child.once("exit", gone);
         if (s.child.exitCode !== null) return done(false);
-        void writeControl(s, threadId, { type: "control_request", request_id: requestId, request: { subtype: "initialize", appendSystemPrompt: system } }).then((written) => {
+        void writeControl(s, threadId, { type: "control_request", request_id: requestId, request: { subtype: "initialize", ...(system ? { appendSystemPrompt: system } : {}), hooks: OWNER_HOOKS } }).then((written) => {
           if (!written) done(false);
         });
       });
@@ -1414,7 +1426,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           broker: live.broker,
         });
         if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
-        const initialized = !deferred || !turn.system || await initialize(live, threadId, turn.system);
+        // a prepared process takes its one initialize here, so its owner hook rides along even with no system text
+        const initialized = !deferred || await initialize(live, threadId, turn.system) || !turn.system;
         if (!initialized) {
           active.delete(threadId);
           live.turn = null;
@@ -1640,6 +1653,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...(t.promptAccepted ? { promptAccepted: true } : {}),
         });
         session.wakeDeadline = null;
+        // the CLI folds a pending notice into the next turn it runs, so a finished turn delivered it
+        if (ok) session.notices?.clear();
         if (session.child.exitCode === null && !session.closing) armIdle(threadId);
       };
       session.settleTurn = settle;
@@ -1770,6 +1785,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           return;
         }
         appendNative(threadId, { dir: "in", source: "claude.sdk.message", msg: o });
+        if (o.type === "control_request" && o.request?.subtype === "hook_callback") {
+          // A retired session's own tools are refused before they run; its background subagents (agent_id) finish their work.
+          const refuse = Boolean(session.retired) && !o.request.input?.agent_id;
+          void writeControl(session, threadId, { type: "control_response", response: { subtype: "success", request_id: String(o.request_id), response: refuse ? OWNER_DENY : {} } });
+          return;
+        }
         const merging = session.turn?.merging;
         if (merging && !o.parent_tool_use_id && (o.type === "stream_event" || o.type === "assistant")) {
           merging.held.push(o);
@@ -1871,17 +1892,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               });
             } else if (o.subtype === "task_notification" && typeof o.task_id === "string") {
               const tracked = session.background.delete(o.task_id);
+              const notice = {
+                ...(typeof o.status === "string" ? { status: o.status } : {}),
+                ...(typeof o.summary === "string" ? { summary: o.summary } : {}),
+                ...(typeof o.output_file === "string" && o.output_file ? { outputFile: o.output_file } : {}),
+              };
               if (session.retired) {
-                if (tracked) {
-                  emit({ ...base(threadId, currentTurnId()), type: "task.handoff", taskId: o.task_id,
-                    ...(typeof o.status === "string" ? { status: o.status } : {}),
-                    ...(typeof o.summary === "string" ? { summary: o.summary } : {}),
-                    ...(typeof o.output_file === "string" && o.output_file ? { outputFile: o.output_file } : {}) });
-                }
+                if (tracked) handOff(threadId, session, o.task_id, notice);
                 session.retired.cutWake = true;
                 endRetired(threadId, session);
                 break;
               }
+              if (tracked && !session.turn) (session.notices ??= new Map()).set(o.task_id, notice);
               // a duplicate never renews the deadline; a later task's completion may
               if (!session.turn && !session.closing && !wakeDue(session) && (tracked || session.wakeDeadline === null)) {
                 session.wakeDeadline = Date.now() + SESSION_IDLE_MS;
@@ -2238,6 +2260,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
       });
 
+      // the owner hook rides the process's one initialize; a deferred one sends it with the system text
+      if (!session.systemDeferred && child.pid !== undefined) void writeControl(session, threadId, { type: "control_request", request_id: newId(), request: { subtype: "initialize", hooks: OWNER_HOOKS } });
       if (lease) {
         const prepared = lease;
         lease.attach({

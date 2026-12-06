@@ -1375,6 +1375,7 @@ const wireTask = ({
   resumeCursors: _resumeCursors,
   lastInstanceId: _lastInstanceId,
   lastModel: _lastModel,
+  lastEffort: _lastEffort,
   providerSessionBoundId: _providerSessionBoundId,
   resumeSeed: _resumeSeed,
   paneNotesDeliveredId: _paneNotesDeliveredId,
@@ -5627,7 +5628,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // The previous account keeps the chat while it still runs this chat's job, so no second session starts beside it.
   const heldOwner = opts?.runOn !== "cloud" && task.lastInstanceId !== undefined && task.lastModel !== undefined &&
     chatOwners.pick(threadId, chosen.instanceId, task.lastInstanceId) !== chosen.instanceId;
-  const selection = heldOwner ? { ...chosen, instanceId: task.lastInstanceId!, model: task.lastModel! } : chosen;
+  // a held turn runs as the old account last ran it: its model and its effort, never the new selection's
+  const selection = heldOwner ? { ...chosen, instanceId: task.lastInstanceId!, model: task.lastModel!, effort: isEffortLevel(task.lastEffort) ? task.lastEffort : undefined } : chosen;
   // A nested turn's caller holds its instance until the reply lands, so
   // waiting here would deadlock a pending reload (ask_bot times out at 4m).
   if (opts?.runOn !== "cloud" && !commsDepth) await providerReload.wait(selection.instanceId);
@@ -6557,6 +6559,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         if (currentTurnEpoch(bot.id) !== epoch) {
           return Promise.reject(Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true }));
         }
+        // the held account's job and wake may have drained during setup; then the chat moves before anything is sent
+        if (heldOwner && chatOwners.pick(threadId, chosen.instanceId, instanceId) !== instanceId) {
+          return Promise.reject(Object.assign(new Error("held account drained before dispatch"), { holdEnded: true }));
+        }
         const live = providerReload.started(threadId, instanceId);
         if (!live) return Promise.reject(new Error(`provider instance "${instanceId}" is unavailable`));
         workerTurns.capture(bot.id, threadId, live);
@@ -6771,7 +6777,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       // dispatched: the rewind is spent
       if (rewound) store.patchBot(bot.id, { rewound: false });
       // and this engine now owns the thread's most recent turn
-      store.markTaskDispatched(bot.id, threadId, instanceId, model);
+      store.markTaskDispatched(bot.id, threadId, instanceId, model, effort);
       // a turn can settle before dispatch returns, and a poller started
       // after its own turn.completed would never be torn down — it would
       // keep polling the box forever, carrying dead per-turn state. busy
@@ -6797,6 +6803,19 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         store.setActivity(bot.id, "idle");
         clearSendRunning(bot.id);
         drainQueuedSends();
+        paneWake.settled();
+        return;
+      }
+      if ((e as { holdEnded?: boolean }).holdEnded) {
+        // nothing reached an engine: the same message starts again, and this time the chat moves to the selection
+        store.setActivity(bot.id, "idle");
+        clearSendRunning(bot.id);
+        void startTurn(bot.id, text, { ...opts, userMessage, reservation: undefined }).catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          if (writeChatError(message, terminalBridgeAccess)) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `error: ${message}`, ok: false } });
+          opts?.onDispatchError?.(message);
+          drainQueuedSends();
+        });
         paneWake.settled();
         return;
       }

@@ -1764,6 +1764,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.type === "control_request") {
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id } });
+    if (message.request.subtype === "initialize") return;
     onInterrupt?.();
     return;
   }
@@ -1863,6 +1864,7 @@ const gate = setInterval(() => {
 }, 10);
 createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.type === "control_request" && message.request.subtype === "initialize") return;
   if (message.type === "control_request") {
     out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "held partial" } } });
     if (${JSON.stringify(interrupt)} === "result") setTimeout(() => out({ type: "result", is_error: true, total_cost_usd: 0 }), ${resultDelay});
@@ -2965,6 +2967,47 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     ]);
     expect(recorder.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
     expect(existsSync(effects)).toBe(false);
+    expect(await exited(pid)).toBe(true);
+  });
+
+  it("refuses a retired session's own tool before it runs, however fast its wake reaches one", async () => {
+    const gate = join(scratch, "task-quick");
+    const effects = join(scratch, "effects-quick.ndjson");
+    process.env.FAKE_CLAUDE_TASK_GATE = gate;
+    process.env.FAKE_CLAUDE_EFFECT_LOG = effects;
+    process.env.FAKE_CLAUDE_WAKE_MODEL_MS = "0";
+    await create("background-task");
+    const dump = join(scratch, "bg-quick.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const first = await instance.adapter.sendTurn({ threadId: "t-quick", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const { pid } = JSON.parse(readFileSync(dump, "utf8")) as { pid: number };
+
+    const ending = instance.adapter.endSession!("t-quick", { afterWork: true });
+    writeFileSync(gate, "");
+    await ending;
+    expect(await exited(pid)).toBe(true);
+    expect(existsSync(effects)).toBe(false);
+    expect(recorder.events.filter((e) => e.type === "task.handoff")).toHaveLength(1);
+  });
+
+  it("hands over a finished task whose wake had not run when the session retired", async () => {
+    const gate = join(scratch, "task-unwoken");
+    process.env.FAKE_CLAUDE_TASK_GATE = gate;
+    process.env.FAKE_CLAUDE_WAKE_DELAY_MS = "never";
+    await create("background-task");
+    const dump = join(scratch, "bg-unwoken.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const first = await instance.adapter.sendTurn({ threadId: "t-unwoken", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const { pid } = JSON.parse(readFileSync(dump, "utf8")) as { pid: number };
+    writeFileSync(gate, "");
+    await vi.waitFor(() => expect(readFileSync(join(DATA_DIR, "native", "t-unwoken.ndjson"), "utf8")).toContain('"task_notification"'));
+
+    await instance.adapter.endSession!("t-unwoken", { afterWork: true });
+    expect(recorder.events.filter((e) => e.type === "task.handoff")).toEqual([
+      expect.objectContaining({ taskId: "task-1", status: "completed", summary: "fake task" }),
+    ]);
     expect(await exited(pid)).toBe(true);
   });
 

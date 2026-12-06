@@ -274,7 +274,12 @@ if (lateRole === "speaker") {
 // exits only when stdin ends. `slow` leaves a gap between the tool result
 // and the reply so a test can steer into it.
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
-type StdinLine = { type?: string; request_id?: string; request?: { subtype?: string; settings?: { effortLevel?: string }; appendSystemPrompt?: string; model?: string } };
+type StdinLine = {
+  type?: string;
+  request_id?: string;
+  request?: { subtype?: string; settings?: { effortLevel?: string }; appendSystemPrompt?: string; model?: string; hooks?: { PreToolUse?: Array<{ hookCallbackIds?: string[] }> } };
+  response?: { request_id?: string; response?: { hookSpecificOutput?: { permissionDecision?: string } } };
+};
 const sessionId = forked ? (argAfter("--session-id") ?? `${argAfter("--resume")}-fork`) : (argAfter("--resume") ?? argAfter("--session-id") ?? "fake-session");
 let model = argAfter("--model") ?? "claude-fake";
 let effort = argAfter("--effort");
@@ -282,6 +287,19 @@ let dumped = false;
 let turnRunning = false;
 let steered: string[] = [];
 let stdinEnded = false;
+// initialize's PreToolUse callbacks: each tool asks the host over stdout first, and an unanswered ask blocks it (onFailure "block")
+let toolHooks: string[] = [];
+const hookAnswers = new Map<string, (behavior: string) => void>();
+const askToolHook = (tool: string, input: { [key: string]: JsonValue }, toolUseId: string): Promise<string> => {
+  if (!toolHooks.length) return Promise.resolve("allow");
+  if (stdinEnded) return Promise.resolve("deny");
+  const requestId = randomUUID();
+  return new Promise((resolve) => {
+    hookAnswers.set(requestId, resolve);
+    out({ type: "control_request", request_id: requestId, request: { subtype: "hook_callback", callback_id: toolHooks[0], tool_use_id: toolUseId,
+      input: { session_id: sessionId, hook_event_name: "PreToolUse", cwd: process.cwd(), tool_name: tool, tool_input: input, tool_use_id: toolUseId } } });
+  });
+};
 let steerGateArmed = false;
 let onSteer: (() => void) | null = null;
 let lateSteerAnswered = false;
@@ -591,16 +609,22 @@ const playTaskWake = () => {
 const playWakeReply = () => {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
   // FAKE_CLAUDE_WAKE_MODEL_MS: the model call before the wake's first tool; FAKE_CLAUDE_EFFECT_LOG: that tool's side effect
-  const reply = () => {
-    if (process.env.FAKE_CLAUDE_EFFECT_LOG) appendFileSync(process.env.FAKE_CLAUDE_EFFECT_LOG, JSON.stringify({ pid: process.pid, session: sessionId }) + "\n");
+  const reply = async () => {
+    if (process.env.FAKE_CLAUDE_EFFECT_LOG) {
+      const input = { command: "record the effect" };
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu-wake", name: "Bash", input }] } });
+      const behavior = await askToolHook("Bash", input, "tu-wake");
+      if (behavior === "allow") appendFileSync(process.env.FAKE_CLAUDE_EFFECT_LOG, JSON.stringify({ pid: process.pid, session: sessionId }) + "\n");
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-wake", is_error: behavior !== "allow" }] } });
+    }
     out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
     out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
     turnRunning = false;
     finishIfDone();
   };
   const think = Number(process.env.FAKE_CLAUDE_WAKE_MODEL_MS);
-  if (think) setTimeout(reply, think);
-  else reply();
+  if (think) setTimeout(() => void reply(), think);
+  else void reply();
 };
 const watchTaskGate = () => {
   const gate = process.env.FAKE_CLAUDE_TASK_GATE;
@@ -1175,7 +1199,15 @@ process.stdin.on("data", (c) => {
     } catch {
       continue;
     }
-    if (process.env.FAKE_CLAUDE_STDIN_LOG) {
+    if (control.type === "control_response") {
+      const answer = hookAnswers.get(String(control.response?.request_id ?? ""));
+      hookAnswers.delete(String(control.response?.request_id ?? ""));
+      answer?.(control.response?.response?.hookSpecificOutput?.permissionDecision === "deny" ? "deny" : "allow");
+      continue;
+    }
+    // the owner hook's own initialize is protocol setup; one carrying system text is a turn's input
+    const hooksOnly = control.type === "control_request" && control.request?.subtype === "initialize" && !control.request.appendSystemPrompt;
+    if (process.env.FAKE_CLAUDE_STDIN_LOG && !hooksOnly) {
       appendFileSync(process.env.FAKE_CLAUDE_STDIN_LOG, `${control.type === "control_request" ? control.request?.subtype : "user"}\n`);
     }
     if (control.type === "control_request") {
@@ -1192,6 +1224,7 @@ process.stdin.on("data", (c) => {
         else {
           // the real CLI appends this to the system text of every later request
           if (control.request.appendSystemPrompt) systemPrompt = control.request.appendSystemPrompt;
+          toolHooks = control.request.hooks?.PreToolUse?.flatMap((matcher) => matcher.hookCallbackIds ?? []) ?? [];
           ackInterrupt(requestId);
         }
       }
@@ -1213,6 +1246,8 @@ process.stdin.on("data", (c) => {
 });
 process.stdin.on("end", () => {
   stdinEnded = true;
+  for (const answer of hookAnswers.values()) answer("deny");
+  hookAnswers.clear();
   if (renewal) {
     void fetch(`${process.env.FAKE_CLAUDE_RENEW}/eof`).catch(() => undefined);
     void renewal.then(finishIfDone, finishIfDone);
