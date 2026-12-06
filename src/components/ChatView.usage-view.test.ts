@@ -602,7 +602,7 @@ describe("chat usage meter, quick view and wait card", () => {
     expect(text(sections[1]?.querySelector("[data-engine-name]")), "the twin header names its instance").toBe("Claude work");
     expect(text(sections[1]?.querySelector("[data-account-row=\"claude-work\"] [data-account-name]")), "the twin group in All usage").toBe("Work");
     expect(sections[0]?.querySelector("[data-account-row=\"claude-work\"]")).toBeNull();
-    expect(text(sections[0]?.querySelector("[data-account-row=\"claude\"] [data-account-name]")), "the first group keeps its own").toBe(canary.local);
+    expect(text(sections[0]?.querySelector("[data-account-row=\"claude\"] [data-account-name]")), "the first group keeps its own, its email shared with Claude 2").toBe(`${canary.local} 1`);
   });
 
   it("counts bots instead of cutting their names to a stub", async () => {

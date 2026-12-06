@@ -24,6 +24,7 @@ let accounts: InstanceInfo[];
 let reply: (() => Promise<Response>) | null;
 let boardReply: (() => Promise<Response>) | null;
 let mutationReply: (() => Promise<Response>) | null;
+let routes: Record<string, unknown>;
 let calls: { path: string; init?: RequestInit }[];
 let wink: ReturnType<typeof usageOrderHost>;
 const matchMedia = window.matchMedia;
@@ -76,6 +77,7 @@ beforeEach(async () => {
   accounts = board.engines[0]!.accounts.map((account): InstanceInfo => ({
     instanceId: account.id, accountOf: "claude", accountMain: account.main, accountState: "ready",
     driverKind: "claudeAgent", displayName: "Claude", models: { default: "model", options: [] },
+    // Every row signs in with the same address, so each shows its slot number after the email's name.
     snapshot: { state: "available", authenticated: true, account: canary.address },
     install: { login: { args: ["login"], deviceArgs: ["login", "--device"] } },
   }));
@@ -84,9 +86,11 @@ beforeEach(async () => {
   reply = null;
   boardReply = null;
   mutationReply = null;
+  routes = {};
   vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const path = String(url);
     calls.push({ path, init });
+    if (path in routes) return Response.json(routes[path]);
     if (path.startsWith("/api/usage/board")) return boardReply ? boardReply() : Response.json(structuredClone(board));
     const order = wink.answer(path, init);
     if (order) return Response.json(await order);
@@ -168,15 +172,54 @@ it.each([false, true])("names a row without a nickname by its email in Connectio
   board.engines[0]!.accounts[2]!.name = "Claude 3";
   await mount({ phone });
   const name = (account: InstanceInfo) => host.querySelector(`[data-connection-account="${account.instanceId}"] [data-edit-name]`)?.textContent;
-  expect(name(accounts[0]!)).toBe(canary.local);
-  expect(name(accounts[1]!), "the same email again gets a number").toBe(`${canary.local} 2`);
+  expect(name(accounts[0]!), "an email part two accounts share carries the slot number").toBe(`${canary.local} 1`);
+  expect(name(accounts[1]!)).toBe(`${canary.local} 2`);
   expect(name(accounts[2]!), "no email known: the board name").toBe("Claude 3");
   expect(row()?.getAttribute("aria-label") ?? "", "labels keep the board name").not.toContain(canary.local);
 });
 
+it.each([false, true])("names accounts in its messages the way their rows do (phone=%s)", async (phone) => {
+  const emails = ["ana@example.com", "ben@example.com", "cho@example.com"];
+  accounts = accounts.map((account, i) => ({ ...account, snapshot: { ...account.snapshot, account: emails[i] } }));
+  const second = accounts[1]!.instanceId;
+  routes["/api/accounts/claude/destination"] = { destinationId: second };
+  await mount({ phone });
+  const name = (id: string) => host.querySelector(`[data-connection-account="${id}"] [data-edit-name]`)?.textContent;
+  expect(accounts.map(({ instanceId }) => name(instanceId))).toEqual(["ana", "ben", "Studio"]);
+  if (phone) await click(row()!.querySelector<HTMLElement>("[data-connection-menu]"));
+  await click(button("Sign Out", row()));
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  expect(dialog?.textContent).toContain("Sign out and move bots to ben?");
+  await click(button("Cancel", dialog));
+  mutationReply = async () => Response.json({ id: "duplicate" });
+  routes["/api/accounts/duplicate/sign-in"] = { state: "duplicate", existingId: second };
+  await click(button("Add Account"));
+  expect(host.querySelector("[data-existing-account]")?.textContent).toBe("Already added: ben");
+  expect(document.body.textContent).not.toContain("Claude 2");
+});
+
+it.each(["signed-out", "unknown"] as const)("keeps each row's email name when an earlier account is %s", async (signIn) => {
+  accounts = accounts.map((account, i) => ({ ...account, snapshot: { ...account.snapshot, account: `dad@${"abc"[i]}.example.com` } }));
+  board.engines[0]!.accounts[2]!.nickname = null;
+  board.engines[0]!.accounts[2]!.name = "Claude 3";
+  await mount();
+  const names = () => accounts.map(({ instanceId }) => host.querySelector(`[data-connection-account="${instanceId}"] [data-edit-name]`)?.textContent);
+  expect(names()).toEqual(["dad 1", "dad 2", "dad 3"]);
+  board.engines[0]!.accounts[0]!.signIn = signIn;
+  board.revision++;
+  accounts = accounts.map((account, i) => i ? account : { ...account, accountState: signIn === "unknown" ? "pending" : "stopped",
+    snapshot: { ...account.snapshot, authenticated: undefined, account: undefined } });
+  await act(async () => {
+    store.dispatch({ type: "instances", instances: accounts });
+    m.client.usageBoardFrame(board.revision);
+  });
+  await settle();
+  expect(names().slice(1), "no name passes to another account").toEqual(["dad 2", "dad 3"]);
+});
+
 it("renames an account through the names API", async () => {
   await mount();
-  expect(row()?.querySelector("[data-edit-name]")?.textContent).toBe(canary.local);
+  expect(row()?.querySelector("[data-edit-name]")?.textContent).toBe(`${canary.local} 1`);
   expect(row()?.querySelector("[data-tile]")).toBeNull();
   await click(row()!.querySelector<HTMLElement>("[data-edit-name]"));
   await input("  Studio  ");
@@ -213,7 +256,7 @@ it.each([[false, "en"], [false, "ko"], [true, "en"], [true, "ko"]] as const)("sh
   await mount({ phone, locale });
   expect(host.querySelectorAll("[data-connection-account]").length).toBeGreaterThan(1);
   expect(host.querySelector("[data-tile], [data-account-number]")).toBeNull();
-  expect(row()?.querySelector("[data-edit-name]")?.textContent).toBe(canary.local);
+  expect(row()?.querySelector("[data-edit-name]")?.textContent).toBe(`${canary.local} 1`);
   expect(row()?.querySelector("[data-account-head] > div > div")?.firstElementChild?.getAttribute("data-edit-name")).toBe("");
 });
 
@@ -246,7 +289,7 @@ it("clears a nickname with an empty name", async () => {
   await input("   ");
   await click(button("Save"));
   expect(calls.find(({ path }) => path.endsWith("/name"))?.init?.body).toBe('{"nickname":null}');
-  expect(row()?.querySelector("[data-edit-name]")?.textContent, "back to the email's name at once").toBe(canary.local);
+  expect(row()?.querySelector("[data-edit-name]")?.textContent, "back to the email's name at once").toBe(`${canary.local} 1`);
 });
 
 it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"]])("renames a %s account through its own route", async (id, driverKind, displayName) => {
@@ -344,7 +387,7 @@ it.each([false, true])("shows no second copy when the email is tapped (phone=%s)
   });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
   expect(copies()).toBe(1);
-  expect(row()!.querySelector("[data-edit-name]")?.textContent).toBe(canary.local);
+  expect(row()!.querySelector("[data-edit-name]")?.textContent).toBe(`${canary.local} 1`);
   expect(row()!.querySelector("[aria-expanded=true]")).toBeNull();
 });
 
@@ -352,7 +395,7 @@ it.each([false, true])("gives the address its own line under the name on a phone
   await mount({ phone });
   const email = row()!.querySelector<HTMLElement>("[data-account-head] [data-account-email]")!;
   expect(email.textContent).toBe(canary.address);
-  expect(email.previousElementSibling?.querySelector("[data-edit-name]")?.textContent).toBe(canary.local);
+  expect(email.previousElementSibling?.querySelector("[data-edit-name]")?.textContent).toBe(`${canary.local} 1`);
   expect(email.classList.contains("usage-email"), "Usage's full-width address line").toBe(true);
   if (!phone) {
     expect(row()!.querySelector("[data-connection-menu]")).toBeNull();

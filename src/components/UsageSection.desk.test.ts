@@ -355,8 +355,8 @@ describe("Usage desk", () => {
     const emails: Record<string, string> = { claude: "wonikyi@example.test", [CLAUDE_2]: "Wonikyi@example.test", [CLAUDE_3]: "studio@example.test", codex: "wonikyi@example.test", "codex-3": "ana@example.test" };
     await mount({ phone, email: (id) => emails[id] });
     const name = (id: string) => text(row(id)?.querySelector("[data-account-name]"));
-    expect(name("claude")).toBe("wonikyi");
-    expect(name(CLAUDE_2), "the same email again gets a number").toBe("Wonikyi 2");
+    expect(name("claude"), "an email part two accounts share carries the slot number").toBe("wonikyi 1");
+    expect(name(CLAUDE_2)).toBe("Wonikyi 2");
     expect(name(CLAUDE_3), "a nickname wins").toBe("Studio");
     expect(name("codex"), "each engine names its own rows").toBe("wonikyi");
     expect(name(CODEX_2), "no email known: the board name").toBe("Codex 2");

@@ -1,4 +1,4 @@
-import type { UsageBoardAccount, UsageBoardEngine } from "./usage-board";
+import type { UsageBoardEngine } from "./usage-board";
 
 type Instance = { instanceId: string; snapshot: { authenticated?: boolean; account?: string } };
 
@@ -17,25 +17,17 @@ export function emailNames(engine: UsageBoardEngine | undefined, instances: read
     const match = snapshot?.authenticated === true ? EMAIL.exec(snapshot.account?.trim() ?? "") : null;
     if (match) local.set(account.id, match[1]!);
   }
-  // In board order, a later row with the same email part gets " 2", " 3"; nicknames on the engine are taken too.
-  const assign = (nickname: (account: UsageBoardAccount) => string | null) => {
-    const taken = new Set(engine.accounts.flatMap((account) => nickname(account)?.toLowerCase() ?? []));
-    const out = new Map<string, string>();
-    for (const account of engine.accounts) {
-      const base = local.get(account.id);
-      if (!base || nickname(account) !== null) continue;
-      let name = base;
-      for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
-      taken.add(name.toLowerCase());
-      out.set(account.id, name);
-    }
-    return out;
-  };
-  for (const [id, name] of assign((account) => account.nickname)) names.set(id, name);
-  // A nicknamed row's name for when its nickname is cleared, shown before the board catches up.
+  // A part two accounts share carries each one's slot number (the N of "Claude N") on every such row, so a name never
+  // passes to another account when one signs out or is still being checked. A name another row's nickname has takes the
+  // slot number too; if that is taken as well, the row keeps the board name.
+  const shared = new Map<string, number>();
+  for (const base of local.values()) shared.set(base.toLowerCase(), (shared.get(base.toLowerCase()) ?? 0) + 1);
   for (const account of engine.accounts) {
-    if (account.nickname === null || !local.has(account.id)) continue;
-    names.set(account.id, assign((each) => each === account ? null : each.nickname).get(account.id)!);
+    const base = local.get(account.id);
+    if (!base) continue;
+    const taken = new Set(engine.accounts.flatMap((other) => other !== account && other.nickname !== null ? [other.nickname.toLowerCase()] : []));
+    const name = [...shared.get(base.toLowerCase())! < 2 ? [base] : [], `${base} ${account.number}`].find((each) => !taken.has(each.toLowerCase()));
+    if (name) names.set(account.id, name);
   }
   return names;
 }

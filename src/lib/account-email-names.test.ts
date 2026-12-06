@@ -16,16 +16,30 @@ describe("emailNames", () => {
     expect(emailNames(engine([account("a")]), signedIn({ a: "wonikyi@example.test" })).get("a")).toBe("wonikyi");
   });
 
-  it("numbers later rows with the same email part, nicknames included", () => {
-    const names = emailNames(engine([account("a"), account("b"), account("c", { nickname: "wonikyi 2", name: "wonikyi 2" }), account("d")]),
+  it("gives each row sharing an email part its slot number", () => {
+    const names = emailNames(engine([account("a", { number: 1 }), account("b", { number: 4 }), account("c", { number: 2 }), account("d", { number: 3 })]),
       signedIn({ a: "wonikyi@one.test", b: "Wonikyi@two.test", c: "x@y.test", d: "wonikyi@one.test" }));
-    expect([names.get("a"), names.get("b"), names.get("d")]).toEqual(["wonikyi", "Wonikyi 3", "wonikyi 4"]);
+    expect([names.get("a"), names.get("b"), names.get("c"), names.get("d")]).toEqual(["wonikyi 1", "Wonikyi 4", "x", "wonikyi 3"]);
+  });
+
+  it.each(["signed-out", "unknown"] as const)("keeps every other row's name when one is %s", (signIn) => {
+    const rows = [account("a", { number: 1 }), account("b", { number: 2 }), account("c", { number: 3 })];
+    const emails = { a: "dad@one.test", b: "dad@two.test", c: "dad@three.test" };
+    expect([...emailNames(engine(rows), signedIn(emails))]).toEqual([["a", "dad 1"], ["b", "dad 2"], ["c", "dad 3"]]);
+    rows[0]!.signIn = signIn;
+    expect([...emailNames(engine(rows), signedIn(emails))]).toEqual([["b", "dad 2"], ["c", "dad 3"]]);
+  });
+
+  it("steps around another row's nickname", () => {
+    const rows = [account("a", { number: 1 }), account("b", { number: 2, nickname: "dad", name: "dad" }), account("c", { number: 3, nickname: "dad 1", name: "dad 1" })];
+    expect(emailNames(engine(rows.slice(0, 2)), signedIn({ a: "dad@x.test" })).get("a")).toBe("dad 1");
+    expect(emailNames(engine(rows), signedIn({ a: "dad@x.test" })).has("a"), "both taken: the board name").toBe(false);
   });
 
   it("gives a nicknamed row the name it gets once its nickname is cleared", () => {
-    const names = emailNames(engine([account("a", { nickname: "Studio", name: "Studio" }), account("b")]), signedIn({ a: "same@x.test", b: "same@x.test" }));
-    expect(names.get("b")).toBe("same");
-    expect(names.get("a"), "first in board order once cleared").toBe("same");
+    const names = emailNames(engine([account("a", { number: 1, nickname: "Studio", name: "Studio" }), account("b", { number: 2 })]), signedIn({ a: "same@x.test", b: "same@x.test" }));
+    expect(names.get("b"), "a nickname does not rename other rows").toBe("same 2");
+    expect(names.get("a")).toBe("same 1");
   });
 
   it("keeps the board name with no email known", () => {

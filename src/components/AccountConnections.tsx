@@ -279,10 +279,13 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
     finally { setBusy(false); }
   };
   const addable = accounts.length < 8 && accounts.some(accountReady);
+  // Messages name an account the way its row does.
   const accountName = (id: string | null) => {
     const instance = state.instances.find((account) => account.instanceId === id);
-    return board?.engines.flatMap((engine) => engine.accounts).find((account) => account.id === id)?.name
-      ?? instance?.snapshot.account ?? instance?.displayName;
+    const engine = board?.engines.find((each) => each.accounts.some((account) => account.id === id));
+    const named = engine?.accounts.find((account) => account.id === id);
+    return (named?.nickname === null ? emailNames(engine, state.instances).get(named.id) : undefined)
+      ?? named?.name ?? instance?.snapshot.account ?? instance?.displayName;
   };
   const existing = state.instances.find((account) => account.instanceId === existingId);
   const existingName = accountName(existingId);
