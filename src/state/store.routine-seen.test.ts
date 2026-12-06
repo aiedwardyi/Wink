@@ -111,6 +111,7 @@ async function mount(kind: "plugins" | "appSettings", markSeen?: (runId: string)
     seen,
     covered: () => kind === "plugins" ? box.plugins : box.appSettings,
     close: () => act(async () => setOpen(false)),
+    cover: () => act(async () => setOpen(true)),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -233,6 +234,30 @@ describe("routine seen answers arriving one at a time", () => {
         await act(async () => window.dispatchEvent(new Event("focus")));
         expect(view.seen).toHaveLength(2);
       });
+      await vi.waitFor(() => expect(box.ringing).toBe(0));
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  it.each(["focus", "reopen"] as const)("asks again on the next %s when the first answer never comes", async (how) => {
+    let hung = true;
+    const view = await mount("plugins", (runId) => {
+      if (hung) {
+        hung = false;
+        return new Promise(() => {});
+      }
+      return { ...run, id: runId, seenAt: 9 };
+    });
+    try {
+      await view.close();
+      await vi.waitFor(() => expect(view.seen).toHaveLength(1));
+      if (how === "focus") await act(async () => window.dispatchEvent(new Event("focus")));
+      else {
+        await view.cover();
+        await view.close();
+      }
+      await vi.waitFor(() => expect(view.seen).toHaveLength(2));
       await vi.waitFor(() => expect(box.ringing).toBe(0));
     } finally {
       await view.unmount();

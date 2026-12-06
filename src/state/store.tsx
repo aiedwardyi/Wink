@@ -2941,10 +2941,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ? (state.bots.find((b) => b.id === state.selectedId) ?? state.groups.find((g) => g.id === state.selectedId))
     : undefined;
   const ringKey = shownChat ? ringingRuns(state.routineRuns, shownChat.threadId).map((run) => run.id).join(",") : "";
+  // A /seen that never answers must not block the next open or refocus; runs before the settle below.
+  useEffect(() => seenPostsRef.current.clear(), [shownChat?.threadId]);
   useEffect(() => {
     if (!ringKey) return;
-    const settle = () => {
+    const settle = (returned?: Event) => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      if (returned) seenPostsRef.current.clear();
       for (const runId of ringKey.split(",")) dispatch({ type: "markRoutineRunSeen", runId });
     };
     settle();
