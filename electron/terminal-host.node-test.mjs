@@ -5465,3 +5465,48 @@ test("a PowerShell pane is unknown while a Start-Job runs and idle once it ends,
   await until(() => pane.marks("C") >= 2);
   assert.equal(await pane.unknown(), 1);
 });
+
+test("a closed or ended bot pane stops a detached grandchild whose parent already exited, and leaves a sibling pane's", { timeout: 120_000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wink-reap-"));
+  const starter = path.join(dir, "orphan.cjs");
+  fs.writeFileSync(starter, 'const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });\nchild.unref();\nrequire("node:fs").writeFileSync(process.argv[2], String(child.pid));\n');
+  const started = [];
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  t.after(() => {
+    for (const pid of started) { try { process.kill(pid); } catch {} }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const output = new Map();
+  let owner;
+  const f = fixture({ platform: process.platform, env: { ...process.env }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: paneProcesses,
+    loadPty: () => ({ spawn: (shell, args, options) => {
+      const pty = spawnTerminalPty(createRequire(import.meta.url).resolve("node-pty"), shell, args, options);
+      pty.onData((data) => { output.set(options.env.ORBIT_PANE, (output.get(options.env.ORBIT_PANE) ?? "") + data); });
+      return pty;
+    } }) });
+  owner = f.owner;
+  t.after(() => f.host.dispose());
+  const prompts = (sessionId) => (output.get(sessionId) ?? "").split(`\x1b]133;D;${sessionId};`).length - 1;
+  const orphan = async (label) => {
+    const { sessionId } = await f.host.openForBot("bot-1", { label });
+    const file = path.join(dir, `${label}.pid`);
+    await until(() => prompts(sessionId) >= 1);
+    await f.host.write(f.event, sessionId, `${process.platform === "win32" ? "& " : ""}"${process.execPath}" "${starter}" "${file}"\r`);
+    // The next prompt means the starter has exited, so its child has no living parent.
+    await until(() => prompts(sessionId) >= 2 && fs.existsSync(file));
+    const pid = Number(fs.readFileSync(file, "utf8"));
+    started.push(pid);
+    assert.equal(alive(pid), true);
+    return { sessionId, pid };
+  };
+  const [closed, tab, ended] = [await orphan("REAP-A"), await orphan("REAP-B"), await orphan("REAP-C")];
+  await f.host.closeForBot("bot-1", closed.sessionId);
+  await until(() => !alive(closed.pid), 20_000);
+  assert.equal(alive(tab.pid), true);
+  assert.equal(alive(ended.pid), true);
+  await f.host.close(f.event, tab.sessionId);
+  await until(() => !alive(tab.pid), 20_000);
+  assert.equal(alive(ended.pid), true);
+  await f.host.write(f.event, ended.sessionId, "exit\r");
+  await until(() => !alive(ended.pid), 20_000);
+});

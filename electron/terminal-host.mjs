@@ -14,6 +14,7 @@ import { workerResumeStatus } from "./worker-resume.mjs";
 import { watchCodexPromo } from "./codex-promo.mjs";
 import { nudgeApiBlip } from "./pane-blip.mjs";
 import { mapBase } from "./map-base.mjs";
+import { paneTagged } from "./pane-reap.mjs";
 import { createMapEvents } from "./map-events.mjs";
 import { withClaudePaneEnv } from "../shared/claude-launch-env.mjs";
 import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
@@ -558,7 +559,7 @@ export async function listProcesses(platform = process.platform, env = process.e
     .map((match) => ({ pid: Number(match[1]), ppid: Number(match[2]), created: Date.parse(match[3]) })).filter((row) => Number.isFinite(row.created));
 }
 
-export const paneProcesses = { list: () => listProcesses(), stop: (pid) => process.kill(pid) };
+export const paneProcesses = { list: () => listProcesses(), tagged: (pane) => paneTagged(pane), stop: (pid) => process.kill(pid) };
 
 // A pid whose parent is younger than it is a reused pid, not a descendant; so is a child of the root born after the shell died.
 function paneDescendants(table, root, since, until, slack) {
@@ -1018,20 +1019,24 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     return session.stopPromise;
   };
   // The list comes before the kill: a process is traced to the pane only through parents still in the table, and the kill takes the CLI.
+  // An orphan whose parent already exited is in no trace; the pane's env tag finds it.
   const stopLeftovers = (session) => {
     const root = session.pty.pid;
     if (!processes || !session.botPane || !Number.isInteger(root)) return null;
+    if (session.leftovers) return session.leftovers;
     const slack = platform === "win32" ? 0 : 999;
     const until = session.exitedAt ?? now();
     const snapshot = Promise.resolve().then(() => processes.list()).then((table) => paneDescendants(table, root, session.startedAt, until, slack));
     void snapshot.then(async (before) => {
-      if (!before.size) return;
+      if (!before.size && !processes.tagged) return;
       await new Promise((resolve) => setTimeout(resolve, LEFTOVER_MS));
-      for (const row of await processes.list()) {
-        if (before.get(row.pid) !== row.created) continue;
-        try { processes.stop(row.pid); } catch {}
+      const [table, tagged] = await Promise.all([before.size ? processes.list() : [], Promise.resolve(processes.tagged?.(session.id) ?? []).catch(() => [])]);
+      const stale = new Set([...table.filter((row) => before.get(row.pid) === row.created).map((row) => row.pid), ...tagged]);
+      for (const pid of stale) {
+        try { processes.stop(pid); } catch {}
       }
     }).catch(() => {});
+    session.leftovers = snapshot;
     return snapshot;
   };
   // A job the shell left running outlives the prompt that showed it idle; read only when an account action asks.
@@ -1112,6 +1117,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       session.exitCode = exitCode;
       session.exitedAt = now();
       paneCleanup?.exited?.(session);
+      void stopLeftovers(session)?.catch(() => {});
       if (session.botPane && session.mail && exitCode !== 0 && !(session.reportAt && session.reportAt >= session.stallArmedAt)) session.exitNote = { text: exitNoteText(session.screen.text(), exitCode), tries: 0, retryAt: 0 };
     }
     if (session.autoNote || session.finished.length || session.exitNote) exitNotes.add(session);
