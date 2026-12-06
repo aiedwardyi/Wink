@@ -88,6 +88,7 @@ it("streams the latest helper's diffs beside its changed files, PR and commits",
   expect([...host.querySelectorAll(".code-rail-file .code-name")].map(name => name.textContent)).toEqual(["a.ts", "b.ts"]);
   expect(host.querySelector('.code-rail-file[title="b.ts"] .code-rail-clash')?.getAttribute("title")).toBe("BETA changed this file too");
   expect(host.querySelector(".code-pr")?.textContent).toBe("#7Passing");
+  expect(host.querySelector(".code-ci .lucide-check")).not.toBeNull();
   expect(host.querySelector(".code-commit-meta")?.textContent).toBe("abc1234 · 2m ago");
   await click(named(".code-commit", "Add the code view" + "abc1234 · 2m ago"));
   expect(asked()).toContain("/api/bots/bot/map/commit?worker=a&sha=abc1234def");
