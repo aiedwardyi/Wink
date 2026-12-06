@@ -75,6 +75,8 @@ export function createUsageBoard(deps: Deps) {
   // Account id to the generation and time the CLI refused it for a past-due payment. It belongs to the signed-in
   // identity: a sign-out or identity change drops it, and only a good send or a usage reading observed after it clears it.
   const unpaid = new Map<string, { generation: number; at: number }>();
+  // The same for a usage read Google refused until the account is verified, with Google's link.
+  const unverified = new Map<string, { generation: number; at: number; link: string }>();
 
   for (const row of deps.accounts.list()) {
     const report = observedRateLimits(deps.rateLimits.get(row.id));
@@ -112,13 +114,17 @@ export function createUsageBoard(deps: Deps) {
         logins.set(row.id, (logins.get(row.id) ?? 0) + 1);
         deps.rateLimits.delete(row.id);
         unpaid.delete(row.id);
+        unverified.delete(row.id);
         deps.history.purge(row.id);
         reports.delete(row.id);
         for (let i = queue.length - 1; i >= 0; i--) if (queue[i].id === row.id) queue.splice(i, 1);
         seenReports.clear();
         deps.accountChanged?.(row.id, row.status?.authenticated !== false);
       }
-      if (identity === null) unpaid.delete(row.id);
+      if (identity === null) {
+        unpaid.delete(row.id);
+        unverified.delete(row.id);
+      }
     }
     const signature = JSON.stringify(rows.map((row) => [row.id, row.of, row.generation, identities.get(row.id), row.codexPromo]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
     if (signature !== accountSet) {
@@ -167,6 +173,7 @@ export function createUsageBoard(deps: Deps) {
     seenReports.add(key);
     if (seenReports.size > 1024) seenReports.delete(seenReports.values().next().value!);
     if (at > (unpaid.get(accountId)?.at ?? Infinity)) unpaid.delete(accountId);
+    if (at > (unverified.get(accountId)?.at ?? Infinity)) unverified.delete(accountId);
     if (!last || at > last.at) {
       for (const window of windows) {
         const before = last?.windows.find((value) => value.id === window.id);
@@ -205,7 +212,10 @@ export function createUsageBoard(deps: Deps) {
   function turnSettled(turnId: string, ok = false) {
     const turn = turns.get(turnId);
     if (!turns.delete(turnId)) return;
-    if (ok) unpaid.delete(turn!.accountId);
+    if (ok) {
+      unpaid.delete(turn!.accountId);
+      unverified.delete(turn!.accountId);
+    }
     bump();
   }
 
@@ -213,6 +223,13 @@ export function createUsageBoard(deps: Deps) {
     const row = accounts().find((row) => row.id === accountId);
     if (!row) return;
     unpaid.set(accountId, { generation: row.generation, at: now() });
+    bump();
+  }
+
+  function verify(accountId: string, link: string) {
+    const row = accounts().find((row) => row.id === accountId);
+    if (!row) return;
+    unverified.set(accountId, { generation: row.generation, at: now(), link });
     bump();
   }
 
@@ -285,11 +302,16 @@ export function createUsageBoard(deps: Deps) {
       else if (row.status?.authenticated === true) signIn = "ready";
       else if (row.status?.authenticated === false) signIn = "signed-out";
       if (signIn === "ready" && unpaid.get(row.id)?.generation === row.generation) signIn = "payment-due";
+      const held = unverified.get(row.id);
+      const verifyUrl = signIn === "ready" && held?.generation === row.generation ? held.link : undefined;
+      if (verifyUrl) signIn = "verify";
       const observedAt = report ? Date.parse(report.observedAt) : NaN;
-      group.accounts.push({ id: row.id, number, nickname, name: nickname ?? text(named?.name ?? fallback, fallback), main: row.id === group.mainId,
+      const account: UsageBoardAccount = { id: row.id, number, nickname, name: nickname ?? text(named?.name ?? fallback, fallback), main: row.id === group.mainId,
         signIn, coverage: "unknown", windows, observedAt: Number.isFinite(observedAt) ? observedAt : null,
         history: points?.generation === row.generation ? { fine: points.fine, coarse: points.coarse } : { fine: [], coarse: [] },
-        bots: accountBots, workers: null, ...(logins.has(row.id) ? { login: logins.get(row.id)! } : {}), ...(row.credit ? { credit: true as const } : {}), ...(row.codexPromo ? { codexPromo: true as const } : {}) });
+        bots: accountBots, workers: null, ...(logins.has(row.id) ? { login: logins.get(row.id)! } : {}), ...(row.credit ? { credit: true as const } : {}), ...(row.codexPromo ? { codexPromo: true as const } : {}) };
+      if (verifyUrl) account.verifyUrl = verifyUrl;
+      group.accounts.push(account);
     }
     return { board, rows: rows.map((row) => ({ id: row.id, generation: row.generation })), bots, text, counter: history.counter, accounts: accountSet, epoch, duplicates };
   }
@@ -351,5 +373,5 @@ export function createUsageBoard(deps: Deps) {
     return () => { listeners.delete(callback); if (!listeners.size) { clearTimeout(frameTimer); frameTimer = undefined; } };
   }
 
-  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, recordReport, recordMain, onFrame };
+  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, verify, recordReport, recordMain, onFrame };
 }

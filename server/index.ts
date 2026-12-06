@@ -3574,6 +3574,7 @@ function boardTurnStarted(botId: string, threadId: string, turnId: string | unde
 const refreshUsage = createUsageRefresh({
   accountIdentity: (account, identity) => accountRuntime.observe(account.id, { state: "available", authenticated: true, accountIdentity: identity }, account.generation),
   accountBlocked: (id) => Boolean(accounts.drains[id]) || Boolean(accounts.get(id) && registry.accountBlocked(id)),
+  accountVerify: (id, link) => usageBoard.verify(id, link),
 });
 const checkMuseUsage = createMuseCheck();
 const refreshSwappedUsage = createUsageSwapRefresh({ registry, configs: () => instanceConfigs(cfg, accounts.snapshot), refresh: refreshUsage,

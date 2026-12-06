@@ -681,6 +681,21 @@ describe("chat usage meter, quick view and wait card", () => {
     expect(row?.querySelector("[data-window]"), "no stale meter").toBeNull();
   });
 
+  it.each(["en", "ko"] as const)("shows Verify your account on the chat bar, and Alt+U opens the quick view with Google's link (%s)", async (locale) => {
+    const main = server.board.engines[0]!.accounts[0]!;
+    main.signIn = "verify";
+    main.verifyUrl = "https://accounts.google.com/v3/signin/continue?plt=DUMMY-PLT";
+    main.windows = [];
+    await mount(makeBot("bot-atlas", "Atlas", "claude"), { locale });
+    const verify = locale === "en" ? "Verify your account" : "계정 인증하기";
+    expect(text(q("[data-meter-off]"))).toBe(verify);
+    await act(async () => { window.dispatchEvent(new Event("orbit:usage-key", { cancelable: true })); });
+    await settle();
+    const link = quick()?.querySelector<HTMLAnchorElement>("[data-row-status] a");
+    expect(text(link)).toBe(verify);
+    expect(link?.getAttribute("href")).toBe(main.verifyUrl);
+  });
+
   it("starts the signed-out text where the composer text starts", async () => {
     const main = server.board.engines[0]!.accounts[0]!;
     main.signIn = "signed-out";

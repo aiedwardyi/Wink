@@ -157,6 +157,31 @@ const agyQuotaPaths = [
 /** What the run helper hands back when agy says this login has no plan quota at all. */
 export const AGY_NOT_A_PLAN: unique symbol = Symbol("agy-not-a-plan");
 
+/** Google holds the signed-in account until it is verified; `link` is Google's own page for that. */
+export class AgyVerifyRequired extends Error {
+  readonly link: string;
+
+  constructor(link: string) {
+    super("verify");
+    this.link = link;
+  }
+}
+
+/** Google's link from a refusal to run the account until it is verified: `validation_url` of a 403
+ * VALIDATION_REQUIRED body (agy's log prints it), or the link agy prints under "Please verify your account in your
+ * browser to continue:" (agy 1.5.25 stderr). Only an https link on a google.com host; null for anything else. */
+export function agyVerifyLink(text: string): string | null {
+  const body = /"reason"\s*:\s*"VALIDATION_REQUIRED"/.test(text) ? /"validation_url"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text) : null;
+  let link = /verify your account in your browser to continue:\s*(https:\/\/\S+)/i.exec(text)?.[1];
+  try {
+    if (body) link = z.string().parse(parseJson(body[1]));
+    const url = new URL(link ?? "");
+    return url.protocol === "https:" && (url.hostname === "google.com" || url.hostname.endsWith(".google.com")) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** agy's own answers for a login with no plan quota: a Gemini API key (changelog: `-p /usage` exits with code 2) and a
  * login agy cannot authenticate (Cloud ADC, expired or signed out: exit 1 with "authentication required" on stderr,
  * captured from agy 1.5.12). Spawn failures, timeouts and every other exit are transient and are not this. */
@@ -177,13 +202,16 @@ const agyFailedAnswer = z.union([z.object({ event: z.literal("error") }), z.obje
 export function readAntigravityUsageCommand(
   cli: string,
   env: NodeJS.ProcessEnv,
-  run: (command: string, args: string[]) => Promise<string | null | typeof AGY_NOT_A_PLAN> = (command, args) =>
+  run: (command: string, args: string[]) => Promise<string | null | typeof AGY_NOT_A_PLAN | AgyVerifyRequired> = (command, args) =>
     new Promise((resolve) => {
       execCli(
         command,
         args,
         { timeout: 20_000, windowsHide: true, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env, cwd: homedir() },
-        (error, stdout, stderr) => resolve(!error ? stdout : agyNotAPlan(error, String(stderr ?? "")) ? AGY_NOT_A_PLAN : null),
+        (error, stdout, stderr) => {
+          const link = agyVerifyLink(String(stderr ?? ""));
+          resolve(link ? new AgyVerifyRequired(link) : !error ? stdout : agyNotAPlan(error, String(stderr ?? "")) ? AGY_NOT_A_PLAN : null);
+        },
       );
     }),
 ): Promise<JsonValue> {
@@ -209,6 +237,7 @@ export function readAntigravityUsageCommand(
   return (async (): Promise<JsonValue> => {
     const out = await run(cli, ["-p", "/usage", "--output-format", "stream-json"]);
     if (out === AGY_NOT_A_PLAN) throw new Error("noplan");
+    if (out instanceof AgyVerifyRequired) throw out;
     if (!out) throw new Error("refresh");
     let answered = false;
     for (const line of out.split("\n")) {
@@ -415,8 +444,8 @@ export function readAntigravityQuota(
     try {
       return await usage(cli, env);
     } catch (error) {
-      // agy said there is no plan quota to scrape: the language-server leg would only repeat it.
-      if (error instanceof Error && error.message === "noplan") throw error;
+      // agy said there is no plan quota to scrape, or Google holds the account: the language-server leg would only repeat it.
+      if (error instanceof AgyVerifyRequired || (error instanceof Error && error.message === "noplan")) throw error;
       return rpc(cli, env);
     }
   })();
@@ -622,6 +651,8 @@ export function createUsageRefresh(deps: {
   throttleMs?: number;
   accountIdentity?: (account: AccountContext, identity: string | undefined) => Promise<void>;
   accountBlocked?: (instanceId: string) => boolean;
+  /** Google holds this account until it is verified at `link`. */
+  accountVerify?: (instanceId: string, link: string) => void;
   claude?: typeof readClaudeUsage;
   random?: () => number;
 } = {}) {
@@ -717,6 +748,10 @@ export function createUsageRefresh(deps: {
         return { report, ...(driver === "museAgent" ? { status: "fresh" as const } : {}), retryAt };
       } catch (error) {
         if (driver === "antigravityAgent" && error instanceof Error && error.message === "noplan") return { cleared: true as const, retryAt };
+        if (error instanceof AgyVerifyRequired) {
+          deps.accountVerify?.(options.instanceId, error.link);
+          return { report: previous, retryAt };
+        }
         if (error instanceof MuseUsageFailure && error.kind === "limit") {
           return { report: previous, status: "limit_reached", resetsAt: error.resetsAt, retryAt };
         }

@@ -8,16 +8,20 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import type { UsageBoard } from "../src/lib/usage-board.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+import { usageStatusText } from "./usage-status.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
 const FAKE_AGY_CLI = join(SERVER_DIR, "testing", "fake-agy-cli.ts");
 const FAKE_CLAUDE_CLI = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const LIVE = join(SERVER_DIR, "testing", "fixtures", "agy-usage-live.jsonl");
+// The fake's stand-in for Google's link (the real one carries a sign-in token).
+const VERIFY_LINK = "https://accounts.google.com/v3/signin/continue?plt=DUMMY-PLT&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser";
 
 const refreshSchema = z.object({
   report: z.object({ windows: z.array(z.object({ id: z.string(), usedPercent: z.number() })) }).optional(),
@@ -65,6 +69,16 @@ beforeAll(async () => {
   claudeAuthFile = join(home, "claude-auth.json");
   signClaude("alice@example.test");
   copyFileSync(LIVE, join(home, "agy-usage-live.jsonl"));
+  // A saved agy sign-in, and the sign-in agy logged an hour ago: Gemini reads signed in, as for a real user.
+  const logs = join(home, ".gemini", "antigravity-cli", "log");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "not-a-token");
+  const at = new Date(Date.now() - 3_600_000);
+  const pad = (value: number, width = 2) => String(value).padStart(width, "0");
+  const day = `${pad(at.getMonth() + 1)}${pad(at.getDate())}`;
+  const time = [at.getHours(), at.getMinutes(), at.getSeconds()].map((value) => pad(value)).join("");
+  writeFileSync(join(logs, `cli-${at.getFullYear()}${day}_${time}.log`),
+    `I${day} ${time.slice(0, 2)}:${time.slice(2, 4)}:${time.slice(4)}.000000       1 server_oauth.go:221] applyAuthResult: email=ed@example.com, authMethod=consumer, quotaProject=\n`);
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({
     instances: {
       gemini: {
@@ -162,4 +176,32 @@ describe("Gemini usage follows the login, not a restart", () => {
       expect(await connections()).toEqual(before);
     }
   }, 30_000);
+
+  it("an account Google holds: Usage and usage_status say verify with Google's link, and the next good read brings the bars back", async () => {
+    const gemini = async () => {
+      // SAFETY: /api/usage/board answers with the server's own UsageBoard (server/usage-board.ts read()).
+      const board = await get("/api/usage/board") as UsageBoard;
+      return { account: board.engines.find((engine) => engine.engine === "gemini")?.accounts.find((account) => account.id === "gemini"), text: usageStatusText(board, "UTC") };
+    };
+    expect((await gemini()).account?.windows).toEqual([]);
+    for (const mode of ["verify-body", "verify"]) {
+      setMode(mode);
+      const held = await refresh();
+      const { account, text } = await gemini();
+      expect(text).not.toContain("- Gemini (Main): no usage report yet");
+      expect(text).toContain(`- Gemini (Main): verify your account at ${VERIFY_LINK}`);
+      expect(account).toMatchObject({ signIn: "verify", verifyUrl: VERIFY_LINK });
+      expect(held.error).toBeUndefined();
+      expect(await connections()).toEqual(before);
+
+      setMode("plan");
+      expect((await refresh()).report?.windows).toHaveLength(2);
+      const allowed = await gemini();
+      expect(allowed.account).toMatchObject({ signIn: "ready", windows: [{ id: "five_hour" }, { id: "seven_day" }] });
+      expect(allowed.account?.verifyUrl).toBeUndefined();
+      expect(allowed.text).toContain("- Gemini (Main): 5h 70% left");
+      setMode("signedout");
+      await refresh();
+    }
+  }, 60_000);
 });

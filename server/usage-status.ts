@@ -35,6 +35,7 @@ function unavailable(account: UsageBoardAccount) {
   if (account.codexPromo) return "unavailable: API credit promo";
   if (account.signIn === "signed-out") return "unavailable: signed out";
   if (account.signIn === "payment-due") return "unavailable: subscription payment past due";
+  if (account.signIn === "verify") return `verify your account at ${account.verifyUrl}`;
   if (account.signIn === "cli-missing") return "unavailable: engine CLI not installed or not answering";
   if (account.signIn === "signing-in") return "unavailable: signing in";
   if (account.signIn === "unknown") return "unavailable: sign-in not confirmed yet";
