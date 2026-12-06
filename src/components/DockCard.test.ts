@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
-import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
+import { EASE_SOFT, EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
 import { SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
 
 import { DockCard, useDockFold, type DockFold } from "./DockCard";
@@ -410,8 +410,58 @@ it("opens a question a swipe brings up already squeezed into the room the compos
   await vi.waitFor(() => expect(folds()).toHaveLength(1));
   await pull(dock()!, -110);
   expect(dock()!.hasAttribute("data-sheet-moving")).toBe(true);
-  expect(folds().map((fold) => fold.getAttribute("data-fold")).sort()).toEqual(["closing", "opening"]);
+  // the finger already opened the card's fold under the row, so only the row's is still on its way
+  expect(folds().map((fold) => fold.getAttribute("data-fold")).sort()).toEqual(["closing", "open"]);
   // 300px of card in 212px of room, measured as it lands, not once it is at rest
   expect(dock()!.querySelector<HTMLElement>("[role=region]")!.style.maxHeight).toBe("212px");
   column.remove();
+});
+
+// the row's fold is 55px and the card's 250px, so a pull opens the card over 195px
+const foldSizes = () => vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+  return this.matches("[data-fold]") ? (this.querySelector("[data-question-row]") ? 55 : 250) : 0;
+});
+const rowFold = () => dock()!.querySelector("[data-question-row]")!.closest<HTMLElement>("[data-fold]")!;
+const cardFold = () => dock()!.querySelector("[role=region]")?.closest<HTMLElement>("[data-fold]") ?? null;
+const renderRow = async (id: string) => {
+  await renderQuestion(id);
+  await act(async () => foldQuestion(id));
+  await vi.waitFor(() => expect(dock()!.querySelectorAll("[data-fold]")).toHaveLength(1));
+};
+
+it("shows a folded question's card under the finger as it is pulled up, growing as the row gives way, and moves it only past its whole height", async () => {
+  screen(true);
+  foldSizes();
+  await renderRow("reveal");
+  await pull(dock()!, -78, 200, true);
+  expect(cardFold()!.querySelector("[data-question-body]")!.textContent).toBe("Ship to prod or staging?");
+  expect(cardFold()!.getAttribute("data-fold")).toBe("open");
+  expect([rowFold(), cardFold()!].map((fold) => fold.style.gridTemplateRows)).toEqual(["0.6fr", "0.4fr"]);
+  expect([rowFold(), cardFold()!].map((fold) => fold.style.overflow)).toEqual(["clip", "clip"]);
+  expect(dock()!.style.translate).toBe("0 0px");
+  await act(async () => { touch(dock()!, "touchmove", -200, 150); });
+  expect([rowFold(), cardFold()!].map((fold) => fold.style.gridTemplateRows)).toEqual(["0fr", "1fr"]);
+  expect(dock()!.style.translate).toBe("0 -105px");
+});
+
+it.each([[-117, "card"], [-40, "row"]] as const)("lets go of a question pulled %ipx up from its row where the finger left it, landing as the %s", async (dy, lands) => {
+  screen(true);
+  foldSizes();
+  const animate = vi.spyOn(HTMLElement.prototype, "animate");
+  await renderRow(`let-go-${lands}`);
+  await pull(dock()!, dy, 600);
+  const shown = -dy / 195;
+  if (lands === "card") {
+    // the row's fold-close (motion.css) runs on from the row's last size, the card's fold on the same clock from its own
+    expect(rowFold().getAttribute("data-fold")).toBe("closing");
+    expect(rowFold().style.gridTemplateRows).toBe("0.4fr");
+    expect(cardFold()!.getAttribute("data-fold")).toBe("open");
+    expect(animate).toHaveBeenCalledWith({ gridTemplateRows: ["0.6fr", "1fr"] }, { duration: MOTION_LARGE_MS, easing: EASE_SOFT });
+    return;
+  }
+  expect(animate).toHaveBeenCalledWith({ gridTemplateRows: [`${1 - shown}fr`, "1fr"], opacity: [1 - shown, 1] }, { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING });
+  expect(animate).toHaveBeenCalledWith({ gridTemplateRows: [`${shown}fr`, "0fr"] }, { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING });
+  await vi.waitFor(() => expect(cardFold()).toBeNull());
+  expect(rowFold().style.gridTemplateRows).toBe("");
+  expect(dock()!.querySelector("[data-question-row]")!.closest<HTMLElement>("[data-fold]")!.style.overflow).toBe("");
 });

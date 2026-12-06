@@ -7,13 +7,14 @@
 // answers it only when it has no choices. A sideways swipe hides the row here;
 // the bot still waits, and a count on the composer brings it back.
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { ARRIVAL_GLOW_ANIMATION } from "@/lib/arrival-glow";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
-import { isPhone, lockAxis, reducedMotion, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
+import { EASE_SOFT, EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
+import { isPhone, lockAxis, reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
 import { markCut } from "@/lib/scroll-cut";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useDockFold } from "./DockCard";
@@ -133,9 +134,12 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   const [tall, setTall] = useState(false);
   // a card folding stays tall until it is gone; it opens again at its usual height
   const [wasFolded, setWasFolded] = useState(folded);
+  // "on" while a finger opens the card from its row; "drop" puts it away at once when the finger lets it back
+  const [peek, setPeek] = useState<"off" | "on" | "drop">("off");
   if (folded !== wasFolded) {
     setWasFolded(folded);
     if (!folded) setTall(false);
+    if (peek === "drop") setPeek("off");
   }
   const lifted = phone && tall;
   const region = useRef<HTMLDivElement | null>(null);
@@ -146,11 +150,88 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     if (value) foldQuestion(message.id);
     else mark(rowQuestions, message.id, false);
   };
+  // a pull up on the row opens the card under the finger: the row's fold gives way as the card's grows, as a tap's folds do on their own clock
+  const peeked = useRef<{ p: number; travel: number } | null>(null);
+  const settling = useRef<Animation[]>([]);
+  const peekFolds = () => {
+    const row = rowButton.current?.closest<HTMLElement>("[data-fold]");
+    const open = region.current?.closest<HTMLElement>("[data-fold]");
+    return row && open ? [row, open] as const : null;
+  };
+  const grow = (by: number | null): number => {
+    for (const motion of settling.current.splice(0)) motion.cancel();
+    const was = peeked.current;
+    if (by === null) {
+      peeked.current = null;
+      const folds = peekFolds();
+      if (!was || !folds) return 0;
+      const [row, open] = folds;
+      const back = { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING };
+      row.style.gridTemplateRows = row.style.opacity = "";
+      open.style.gridTemplateRows = "0fr";
+      const motions = [row.animate?.({ gridTemplateRows: [`${1 - was.p}fr`, "1fr"], opacity: [1 - was.p, 1] }, back), open.animate?.({ gridTemplateRows: [`${was.p}fr`, "0fr"] }, back)];
+      const done = () => {
+        clipFold(row, false);
+        setPeek("drop");
+      };
+      settling.current = motions.filter((motion) => motion !== undefined);
+      if (motions[0]) motions[0].onfinish = done;
+      else done();
+      return 0;
+    }
+    if (!was) flushSync(() => {
+      setGlowing(false);
+      setPeek("on");
+    });
+    const folds = peekFolds();
+    if (!folds) return 0;
+    const [row, open] = folds;
+    let at = was;
+    if (!at) {
+      // a settle the finger caught leaves its sizes behind
+      for (const fold of folds) fold.style.gridTemplateRows = fold.style.opacity = "";
+      at = { p: 0, travel: open.offsetHeight - row.offsetHeight };
+      if (at.travel <= 0) {
+        flushSync(() => setPeek("drop"));
+        return 0;
+      }
+      peeked.current = at;
+    }
+    at.p = Math.min(1, by / at.travel);
+    row.style.gridTemplateRows = `${1 - at.p}fr`;
+    row.style.opacity = String(1 - at.p);
+    open.style.gridTemplateRows = `${at.p}fr`;
+    for (const fold of folds) clipFold(fold, true);
+    return at.travel;
+  };
+  // the swipe opens the card from where the finger left it: the row's fold-close (motion.css) runs on from its sizes, the card's on the same clock
+  const land = () => {
+    const was = peeked.current;
+    const folds = peekFolds();
+    peeked.current = null;
+    setPeek("off");
+    if (!was || !folds) return;
+    const [row, open] = folds;
+    const free = (event: Event) => {
+      if (event.target !== row) return;
+      row.style.gridTemplateRows = row.style.opacity = "";
+      clipFold(row, false);
+      row.removeEventListener("animationend", free);
+      row.removeEventListener("animationcancel", free);
+    };
+    row.addEventListener("animationend", free);
+    row.addEventListener("animationcancel", free);
+    open.style.gridTemplateRows = "";
+    const motion = open.animate?.({ gridTemplateRows: [`${was.p}fr`, "1fr"] }, { duration: MOTION_LARGE_MS, easing: EASE_SOFT });
+    if (motion) motion.onfinish = () => clipFold(open, false);
+    else clipFold(open, false);
+  };
   useDockFold(folded ? "row" : lifted ? "tall" : "card", (next) => {
+    if (next === "card" && folded) land();
     if (next !== "tall") return fold(next === "row");
     grownFrom.current = region.current?.offsetHeight ?? 0;
     setTall(true);
-  });
+  }, grow);
   const fitCard = useCallback((card: HTMLDivElement | null) => {
     region.current = card;
     return lifted ? fitTall(card) : fitChoices(card);
@@ -268,7 +349,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
           </div>
         </div>
       </Fold>
-      <Fold open={!folded} soft={phone} className={cn(lifted && "min-h-0")}>
+      <Fold open={!folded || peek === "on"} instant={peek !== "off"} soft={phone} className={cn(lifted && "min-h-0")}>
         <div
           ref={fitCard}
           role="region"
@@ -320,6 +401,11 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
     </>
   );
 });
+
+/** A fold partway open shows only its share of its content. Its own box clips: its content's row gets that share again of the box. */
+function clipFold(fold: HTMLElement, clip: boolean) {
+  fold.style.overflow = clip ? "clip" : "";
+}
 
 // all of the card but its question text and choices, in px: border 2 + padding 24 + heading 20 + gaps 16
 const CARD_REST = 62;
@@ -421,7 +507,8 @@ function overflowAtRest(card: HTMLElement, pane: HTMLElement): number {
   for (const fold of card.closest("[data-fold]")?.parentElement?.querySelectorAll<HTMLElement>(":scope > [data-fold]") ?? []) {
     const state = fold.getAttribute("data-fold");
     if (state === "opening" && fold.contains(card)) landing += block - fold.offsetHeight;
-    else if (state === "closing") landing -= fold.offsetHeight;
+    // a row beside the card is on its way out, on its fold's clock or under a finger opening the card (useDockFold)
+    else if (state === "closing" || !fold.contains(card)) landing -= fold.offsetHeight;
   }
   // a dock dragged down overflows the tray by its own offset, which is no lack of room
   const dock = card.closest<HTMLElement>("[data-dock-card]");
