@@ -40,6 +40,7 @@ import { setSaveStatus } from "./description-save-status";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
+import { avatarsHydrated } from "@/lib/avatar-keep";
 import { completedReopenDismissals } from "@/lib/task-recovery";
 import { markUnreadReadAt } from "@/lib/unread";
 import { joinedRoomIdOf, roomFileRefusal } from "@/lib/team-rooms";
@@ -2419,6 +2420,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           queued: snapshot.queued,
           sidebarOrder: loadSidebarOrder(),
         });
+        avatarsHydrated();
         // Snapshot has busy, not StreamState.signal. Without SSE replay a
         // dispatched turn would otherwise read Preparing for the whole wait.
         // workingThreadId is the thread startTurn actually claimed.

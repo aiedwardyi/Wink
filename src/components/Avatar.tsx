@@ -11,9 +11,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
+import { avatarRound, avatarShown, subscribeAvatarRound } from "@/lib/avatar-keep";
 import { DEFAULT_MAUS_COLOR, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
 import { mascotLayerMarkup, mascotSvgMarkup, scopeMascotSvgIds } from "@/lib/mascot-art";
 import {
@@ -146,6 +149,9 @@ export type BotAvatarProps = Omit<MausAvatarProps, "color" | "mascotStyle"> & {
   orbitRing?: boolean;
 };
 
+const useAvatarRound = () => useSyncExternalStore(subscribeAvatarRound, avatarRound, avatarRound);
+const faceLoaded = (event: SyntheticEvent<HTMLImageElement>) => avatarShown(event.currentTarget.src);
+
 /** Wink logo by color family, for a bot with no stored pick or a lost image. */
 function winkFallback(color: string | null | undefined): BotAvatarId {
   switch (color) {
@@ -179,11 +185,12 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   const profile = botAvatarProfile(bot);
   const [imageFailed, setImageFailed] = useState(false);
   const [presetFailed, setPresetFailed] = useState(false);
+  const round = useAvatarRound();
 
   useEffect(() => {
     setImageFailed(false);
     setPresetFailed(false);
-  }, [profile.avatarUrl, profile.mascotStyle]);
+  }, [profile.avatarUrl, profile.mascotStyle, round]);
 
   const image = profile.avatarCrop !== "mascot" && Boolean(profile.avatarUrl) && !imageFailed;
   // only a stored legacy pick still draws the old mascot
@@ -209,6 +216,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
         width={size}
         height={size}
         draggable={false}
+        onLoad={faceLoaded}
         onError={icon === fallback ? undefined : () => setPresetFailed(true)}
         className="block shrink-0"
         style={{ width: size, height: size }}
@@ -228,6 +236,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
         width={size}
         height={size}
         draggable={false}
+        onLoad={faceLoaded}
         onError={() => setImageFailed(true)}
         className="block shrink-0 bg-raised object-cover"
         style={{ width: size, height: size, borderRadius: radius }}
@@ -286,7 +295,8 @@ export function InitialsAvatar({
   tone?: string;
 }) {
   const [imageFailed, setImageFailed] = useState(false);
-  useEffect(() => setImageFailed(false), [imageUrl]);
+  const round = useAvatarRound();
+  useEffect(() => setImageFailed(false), [imageUrl, round]);
   if (pending) {
     return <div aria-hidden="true" className="shrink-0 animate-pulse rounded-full bg-raised motion-reduce:animate-none" style={{ width: size, height: size }} />;
   }
@@ -298,6 +308,7 @@ export function InitialsAvatar({
         width={size}
         height={size}
         draggable={false}
+        onLoad={faceLoaded}
         onError={() => setImageFailed(true)}
         className="block shrink-0 rounded-full bg-raised object-cover"
         style={{ width: size, height: size }}

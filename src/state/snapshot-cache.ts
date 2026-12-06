@@ -107,16 +107,25 @@ export function dropSnapshotCache(explicit?: Storage): void {
   }
 }
 
+function withTails(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
+  const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep ? chat.messages.slice(-keep) : [] });
+  return { ...snapshot, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail) };
+}
+
 export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage): void {
   if (dropped) return;
-  try {
-    const redacted: CachedSnapshot = {
-      ...snapshot,
-      bots: snapshot.bots.map((b) => ({ ...b, messages: redactMessages(b.messages) })),
-      groups: snapshot.groups.map((g) => ({ ...g, messages: redactMessages(g.messages) })),
-    };
-    store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(redacted));
-  } catch {
-    /* over quota or blocked: a reload just shows the connecting screen */
+  const redacted: CachedSnapshot = {
+    ...snapshot,
+    bots: snapshot.bots.map((b) => ({ ...b, messages: redactMessages(b.messages) })),
+    groups: snapshot.groups.map((g) => ({ ...g, messages: redactMessages(g.messages) })),
+  };
+  // A full store still keeps the list and the profile: chat tails shrink until the save fits.
+  for (const keep of [Infinity, 10, 1, 0]) {
+    try {
+      store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(keep === Infinity ? redacted : withTails(redacted, keep)));
+      return;
+    } catch {
+      /* over quota: shorter tails next; blocked: a reload just shows the connecting screen */
+    }
   }
 }

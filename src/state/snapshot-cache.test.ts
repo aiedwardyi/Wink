@@ -77,3 +77,26 @@ describe("snapshot cache", () => {
     expect(local.getItem("omb-snapshot")).toBeNull();
   });
 });
+
+describe("snapshot cache on a full store", () => {
+  it("still saves the bot list and profile when the whole snapshot is over quota", () => {
+    const full = storage();
+    const setItem = full.setItem.bind(full);
+    full.setItem = (key: string, value: string) => {
+      if (value.length > 20_000) throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      setItem(key, value);
+    };
+    const chat = (id: string): Bot => ({
+      ...bot(Array.from({ length: 50 }, (_, i): Message => ({ id: `${id}-m${i}`, at: i, role: "bot", kind: "text", text: "word ".repeat(100) }))),
+      id,
+      threadId: `t-${id}`,
+      name: `Bot ${id}`,
+    });
+    const profile = { name: "Edward", email: "e@example.com", avatarUrl: "/api/attachments/me.webp" };
+    writeSnapshotCache({ bots: [chat("a"), chat("b"), chat("c")], groups: [], selectedId: "a", profile }, full);
+    const saved = readSnapshotCache(full);
+    expect(saved?.bots.map((b) => b.name)).toEqual(["Bot a", "Bot b", "Bot c"]);
+    expect(saved?.profile).toEqual(profile);
+    expect(saved?.bots[0].messages.at(-1)?.id).toBe("a-m49");
+  });
+});

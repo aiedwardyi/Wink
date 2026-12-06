@@ -135,13 +135,13 @@ async function offlinePage({ status, pcAnswers, retriedAt = null, statuses = [st
 describe("service worker", () => {
   it("registers the app shell and push handlers on tailnet and local origins", () => {
     for (const host of ["home.tail1234.ts.net", "abcdefghijklmnop.tail1234.ts.net", "127.0.0.1", "localhost"]) {
-      expect(Object.keys(worker(host).listeners).sort(), host).toEqual(["activate", "fetch", "install", "notificationclick", "push"]);
+      expect(Object.keys(worker(host).listeners).sort(), host).toEqual(["activate", "fetch", "install", "message", "notificationclick", "push"]);
     }
   });
 
   it("keeps an offline fallback on a relay origin without a reachable app shell", async () => {
     const { listeners, cache } = worker(RELAY);
-    expect(Object.keys(listeners).sort()).toEqual(["activate", "fetch", "install", "notificationclick", "push"]);
+    expect(Object.keys(listeners).sort()).toEqual(["activate", "fetch", "install", "message", "notificationclick", "push"]);
     await install(listeners);
     expect([...cache.keys()]).toEqual(["/offline.html"]);
   });
