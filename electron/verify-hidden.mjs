@@ -248,6 +248,8 @@ export function runHiddenVerify(input) {
         return seen;
       });
       let y = viewport?.y ?? 0, lastTarget = y;
+      // Pages often fill in after the opening shot; picture what the rules just measured.
+      if (stops.length) { shots.delete(`${tile}:${y}`); await shot(tile, y); }
       const failed = new Set();
       for (const { look, element } of stops) {
         if (failed.has(look)) continue;

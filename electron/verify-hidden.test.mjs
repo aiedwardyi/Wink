@@ -324,6 +324,21 @@ it("records a picture of every new scroll stop before moving on, even on a fast 
   expect(order.indexOf("frame")).toBeLessThan(order.indexOf("checks"));
 });
 
+it("pictures content that appears after the opening shot before checking it", async () => {
+  f.values.set("copy", { texts: [{ where: "p#card", text: "Ready", box: [1, 100, 30, 40], scrollY: 0 }], viewport: { y: 0, height: 720, maxScroll: 0 } });
+  const i = input(), pictures = {}, atCheck = {};
+  for (const tile of ["desktop", "phone"]) {
+    i.pages[tile].capturePage = async () => {
+      const filled = f.observations.some(row => row.startsWith(tile));
+      return { getSize: () => ({ width: 1280, height: 720 }), resize: () => ({ toJPEG: () => Buffer.from([255, 216, filled ? 1 : 0, 255, 217]) }) };
+    };
+  }
+  i.frame = ({ tile, data }) => { pictures[tile] = Buffer.from(data, "base64")[2]; };
+  i.emit.mockImplementation(event => { if (event.kind === "checks") atCheck[event.checks[0].tile] ??= pictures[event.checks[0].tile]; });
+  expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
+  expect(atCheck).toEqual({ desktop: 1, phone: 1 });
+});
+
 it("checks every rule in one pass down the page, so the live view never climbs back up", async () => {
   const viewport = { y: 0, height: 720, maxScroll: 4_000 };
   f.values.set("copy", { texts: [{ where: "p#a", text: "Hello", box: [1, 100, 30, 40], scrollY: 0 }, { where: "p#b", text: "undefined", box: [1, 1_500, 30, 40], scrollY: 0 }, { where: "p#c", text: "Bye", box: [1, 3_000, 30, 40], scrollY: 0 }], viewport });
