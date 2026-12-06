@@ -147,6 +147,36 @@ describe("Picker style strip", () => {
     }
   });
 
+  it.each(["dial", "list", "chart"])("%s keeps its model while the strip is open, whatever key lands behind it", async (view) => {
+    for (const keysWhileOpen of [true, false]) {
+      await mount(view);
+      for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
+      await altT();
+      expect(strip()).not.toBeNull();
+      if (keysWhileOpen) {
+        // Shift+Tab out of the strip lands on the Style button; the dialog itself can hold focus too.
+        await press("Tab", { shiftKey: true });
+        for (const target of [document.querySelector("[data-picker-style-button]"), picker()]) {
+          for (const key of ["ArrowDown", "ArrowRight", "Tab", " ", "s", "3", "Enter"]) await press(key, {}, target);
+          await press("Tab", { shiftKey: true }, target);
+        }
+        expect(dispatch.mock.calls.map(([action]) => `${action.selection.model}/${action.selection.effort}`)).toEqual([]);
+        expect([strip()?.hasAttribute("data-closing"), picker() !== null]).toEqual([false, true]);
+      }
+      await press("Escape");
+      await wait(PRESENCE_EXIT_MS + 40);
+      expect(strip()).toBeNull();
+      // Picker keys work again once the strip is closed.
+      if (!keysWhileOpen) await press("ArrowDown", {}, picker());
+      await press("Enter", {}, picker());
+      const selection = dispatch.mock.calls.at(-1)?.[0]?.selection;
+      expect(selection?.model === "claude-opus-5-5" && selection?.effort === "high").toBe(keysWhileOpen);
+      await act(async () => root.unmount());
+      document.body.replaceChildren();
+      dispatch.mockReset();
+    }
+  });
+
   it("opens the strip with Alt+T from the local-model search box", async () => {
     await mount("list");
     await tap('button[aria-expanded="false"]:not([data-picker-style-button])');
