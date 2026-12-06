@@ -1182,8 +1182,7 @@ describe("LiveCall", () => {
     await vi.advanceTimersByTimeAsync(4_000);
     expect(engine().texts).toEqual([]);
     call.end();
-    engine().events.answering();
-    await flush();
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(posts.find((p) => p.path.endsWith("/call/end"))!.body.stats.start).toMatchObject({ greet: "dropped", greetMs: 0 });
   });
 
@@ -1244,8 +1243,7 @@ describe("LiveCall", () => {
     engine().events.ready();
     await vi.advanceTimersByTimeAsync(2_000);
     engine().events.heard("Send the report.");
-    engine().events.answering();
-    await flush();
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body.text)).toEqual(["Send the report."]);
   });
 

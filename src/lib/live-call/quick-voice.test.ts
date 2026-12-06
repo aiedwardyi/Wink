@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallLine } from "../../../shared/live-call";
 import { LiveCall, READY_MS, type CallAudioPort, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents } from "./engine";
+import { route } from "./gemini";
 
 const CALL = "c-0123456789ab";
 const GREETING = /^\[Wink\] The call just started/;
@@ -127,36 +128,21 @@ describe("hang-up keeps his words", () => {
     expect(engine().paused).toBe(1);
     await tick(300);
     engine().events.heard(" file real quick.");
-    engine().events.answering();
-    await tick(0);
+    await tick(1_000);
     expect(engine().closed).toBe(true);
     expect(linesOf(posts)).toEqual(["user: Hey, rename the logo file real quick."]);
     expect(sent(posts)).toEqual([expect.objectContaining({ text: "Hey, rename the logo file real quick.", call: { id: CALL, order: true } })]);
     expect(posts.map((p) => p.path.split("/").at(-1))).toEqual(["token", "lines", "messages", "end"]);
   });
 
-  it("waits for the voice to answer his last words, not a set second", async () => {
+  it("waits at most about a second", async () => {
     const { call, audio, engine, posts, tick } = await live();
     audio.word(0);
     engine().events.heard("Push the branch");
     call.end();
-    await tick(2_000);
+    await tick(900);
     expect(sent(posts)).toEqual([]);
-    engine().events.heard(" to main.");
-    engine().events.answering();
-    await tick(0);
-    expect(sent(posts).map((body) => body.text)).toEqual(["Push the branch to main."]);
-    expect(ends(posts)).toBe(1);
-  });
-
-  it("waits at most READY_MS when the voice never answers", async () => {
-    const { call, audio, engine, posts, tick } = await live();
-    audio.word(0);
-    engine().events.heard("Push the branch");
-    call.end();
-    await tick(READY_MS - 100);
-    expect(sent(posts)).toEqual([]);
-    await tick(100);
+    await tick(200);
     expect(sent(posts).map((body) => body.text)).toEqual(["Push the branch"]);
     expect(ends(posts)).toBe(1);
   });
@@ -333,8 +319,7 @@ describe("hang-up keeps his words, review cases", () => {
     expect(engine().paused).toBe(1);
     expect(engine().texts).toEqual([]);
     engine().transcribe();
-    engine().events.answering();
-    await tick(0);
+    await tick(1_100);
     expect(engine().closed).toBe(true);
     expect(sent(posts)).toEqual([expect.objectContaining({ text: "rename the logo", call: { id: CALL, order: true } })]);
   });
@@ -350,8 +335,7 @@ describe("hang-up keeps his words, review cases", () => {
     call.end();
     engine().events.ready();
     engine().transcribe();
-    engine().events.turnDone();
-    await tick(0);
+    await tick(1_100);
     expect(sent(posts).map((body) => body.text)).toEqual(["push it"]);
   });
 });
@@ -439,8 +423,7 @@ describe("say it and hang up", () => {
     engine().transcribe();
     call.end();
     expect(call.state().status).toBe("ended");
-    engine().events.answering();
-    await tick(0);
+    await tick(1_100);
     expect(sent(posts)).toEqual([expect.objectContaining({ text: "hey do this real quick", call: { id: CALL, order: true } })]);
     expect(engine().texts).toEqual([]);
     expect(ends(posts)).toBe(1);
@@ -489,5 +472,137 @@ describe("a quick call never waits on the greeting", () => {
     call.resume();
     await tick(5_000);
     expect(engine().texts.filter((text) => GREETING.test(text))).toEqual([]);
+  });
+});
+
+describe("hang-up drain: his words and the voice's reply in any order", () => {
+  const order = "Send the report.";
+  async function early(path: "early" | "lateConnect") {
+    const s = setup({ words: [order], tokenMs: path === "lateConnect" ? 500 : 0, responses: { "/messages": ACCEPTED } });
+    const start = s.call.start();
+    await s.tick(10);
+    s.audio.word(0);
+    s.call.end();
+    expect(s.call.state().status).toBe("ended");
+    if (path === "lateConnect") await s.tick(500);
+    await start;
+    return s;
+  }
+
+  for (const path of ["early", "lateConnect", "normal"] as const) {
+    for (const reply of ["answering", "turnDone"] as const) {
+      it(`${path}: his words after the voice's ${reply} still send whole`, async () => {
+        const s = path === "normal" ? await live() : await early(path);
+        if (path === "normal") {
+          s.audio.word(0);
+          s.engine().events.heard("Send the");
+          s.call.end();
+        } else s.engine().events.ready();
+        const socket = s.engine();
+        const turn = { answering: false };
+        await s.tick(100);
+        route({ serverContent: reply === "answering" ? { outputTranscription: { text: "Okay." } } : { turnComplete: true } }, socket.events, turn);
+        await s.tick(100);
+        route({ serverContent: { inputTranscription: { text: path === "normal" ? " report." : order } } }, socket.events, turn);
+        await s.tick(1_000);
+        expect(sent(s.posts).map((body) => body.text)).toEqual([order]);
+        expect(linesOf(s.posts)).toContain(`user: ${order}`);
+        expect(ends(s.posts)).toBe(1);
+      });
+    }
+  }
+
+  for (const path of ["early", "lateConnect"] as const) {
+    it(`${path}: a voice ready near READY_MS still gets time to hear him`, async () => {
+      const s = await early(path);
+      await s.tick(14_800);
+      s.engine().events.ready();
+      expect(s.engine().frames.length).toBe(1);
+      await s.tick(400);
+      s.engine().transcribe();
+      s.engine().events.answering();
+      await s.tick(1_000);
+      expect(sent(s.posts).map((body) => body.text)).toEqual([order]);
+    });
+  }
+
+  for (const noise of [false, true]) {
+    it(`holds the socket and the end ${noise ? "3 s after noise that never comes back as words" : "not at all when he said nothing"}`, async () => {
+      const s = await live();
+      const mic = vi.spyOn(s.audio, "close");
+      if (noise) s.audio.word(0);
+      s.call.end();
+      expect(s.call.state().status).toBe("ended");
+      expect(mic).toHaveBeenCalledTimes(1);
+      await s.tick(0);
+      if (noise) {
+        await s.tick(2_999);
+        expect([s.engine().closed, ends(s.posts)]).toEqual([false, 0]);
+        await s.tick(1);
+      }
+      expect([s.engine().closed, ends(s.posts)]).toEqual([true, 1]);
+      expect(sent(s.posts)).toEqual([]);
+    });
+  }
+
+  it("words already back with no reply send a second after the hang-up", async () => {
+    const s = await live();
+    s.audio.word(0);
+    s.engine().events.heard(order);
+    s.call.end();
+    await s.tick(999);
+    expect(sent(s.posts)).toEqual([]);
+    await s.tick(1);
+    expect(sent(s.posts).map((body) => body.text)).toEqual([order]);
+  });
+
+  for (const words of ["oops", order]) {
+    it(`a hang-up before connect is finished 1.1 s after ready: "${words}"`, async () => {
+      const s = setup({ words: [words], tokenMs: 800, responses: { "/messages": ACCEPTED } });
+      const start = s.call.start();
+      s.audio.word(0);
+      await s.tick(300);
+      s.call.end();
+      await s.tick(500);
+      await start;
+      s.engine().events.ready();
+      s.engine().transcribe();
+      await s.tick(1_100);
+      expect(ends(s.posts)).toBe(1);
+      const atFinish = sent(s.posts).map((body) => body.text);
+      await s.tick(READY_MS);
+      expect(sent(s.posts).map((body) => body.text)).toEqual(atFinish);
+      expect(atFinish).toEqual(words === order ? [order] : []);
+    });
+  }
+
+  for (const waiting of ["token", "ready"] as const) {
+    it(`a silent hang-up while waiting for the ${waiting} ends at once`, async () => {
+      const s = setup({ tokenMs: waiting === "token" ? 500 : 0 });
+      const start = s.call.start();
+      await s.tick(10);
+      const mic = vi.spyOn(s.audio, "close");
+      s.call.end();
+      expect(mic).toHaveBeenCalledOnce();
+      expect(s.call.state().status).toBe("ended");
+      expect(s.engines.every((engine) => engine.closed)).toBe(true);
+      await s.tick(1_000);
+      await start;
+      expect(s.engines.every((engine) => engine.closed)).toBe(true);
+      expect(sent(s.posts)).toEqual([]);
+    });
+  }
+
+  it("a new call can start while the last one still drains", async () => {
+    const s = await live();
+    s.audio.word(0);
+    s.call.end();
+    expect(s.engine().closed).toBe(false);
+    const next = setup();
+    await next.call.start();
+    next.engine().events.ready();
+    expect(next.call.state().status).toBe("listening");
+    expect(s.engine().closed).toBe(false);
+    next.call.end();
   });
 });
