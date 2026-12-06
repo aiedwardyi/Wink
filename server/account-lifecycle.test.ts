@@ -1518,26 +1518,26 @@ describe("base sign-out beside added accounts", () => {
   });
 });
 
-describe("a user Sign Out removes the account from Usage and Connections", () => {
-  type Fixture = Awaited<ReturnType<typeof fixture>>;
-  // What Usage lists for this engine and what Connections hides, built the way the server builds them.
-  async function listed(f: Fixture, base: string, accounts = f.accounts) {
-    const status = new Map((await f.registry.describeCached()).map((row) => [row.instanceId, row.snapshot]));
-    const board = createUsageBoard({
-      accounts: { list: () => accounts.list().map((row) => {
-        const snapshot = status.get(row.id);
-        return { ...row, blocked: f.registry.accountStopped(row.id), checking: f.registry.accountChecking(row.id),
-          status: snapshot && { state: snapshot.state === "available" ? "available" as const : "unavailable" as const, authenticated: snapshot.authenticated, account: snapshot.account, accountIdentity: snapshot.accountIdentity } };
-      }), defaultFor: (of) => accounts.defaultFor(of), get drains() { return accounts.drains; } },
-      names: { get: () => null }, rateLimits: new Map(), history: createUsageHistory(join(f.dir, "usage")),
-      runs: async () => ({ known: true, runs: [] }), bots: () => [],
-    });
-    const engine = (await board.read()).engines.find((group) => group.base === base)!;
-    const hidden = engine.duplicates ?? [];
-    return { usage: engine.accounts.map((row) => row.id), connections: accounts.list().filter((row) => row.of === base && !hidden.includes(row.id)).map((row) => row.id),
-      signIn: Object.fromEntries(engine.accounts.map((row) => [row.id, row.signIn])), mainId: engine.mainId };
-  }
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+// What Usage lists for this engine and what Connections hides, built the way the server builds them.
+async function listed(f: Fixture, base: string, accounts = f.accounts) {
+  const status = new Map((await f.registry.describeCached()).map((row) => [row.instanceId, row.snapshot]));
+  const board = createUsageBoard({
+    accounts: { list: () => accounts.list().map((row) => {
+      const snapshot = status.get(row.id);
+      return { ...row, blocked: f.registry.accountStopped(row.id), checking: f.registry.accountChecking(row.id),
+        status: snapshot && { state: snapshot.state === "available" ? "available" as const : "unavailable" as const, authenticated: snapshot.authenticated, account: snapshot.account, accountIdentity: snapshot.accountIdentity } };
+    }), defaultFor: (of) => accounts.defaultFor(of), get drains() { return accounts.drains; } },
+    names: { get: () => null }, rateLimits: new Map(), history: createUsageHistory(join(f.dir, "usage")),
+    runs: async () => ({ known: true, runs: [] }), bots: () => [],
+  });
+  const engine = (await board.read()).engines.find((group) => group.base === base)!;
+  const hidden = engine.duplicates ?? [];
+  return { usage: engine.accounts.map((row) => row.id), connections: accounts.list().filter((row) => row.of === base && !hidden.includes(row.id)).map((row) => row.id),
+    signIn: Object.fromEntries(engine.accounts.map((row) => [row.id, row.signIn])), mainId: engine.mainId };
+}
 
+describe("a user Sign Out removes the account from Usage and Connections", () => {
   it.each(["codex", "claude"])("takes a signed-out %s base off both lists, after a restart too, while another account is left", async (base) => {
     const f = await fixture(vi.fn());
     const added = await f.add(base);
@@ -1715,5 +1715,105 @@ describe("a base sign-in that ends without signing in", () => {
     release();
     await f.controller.settled("claude");
     expect(f.registry.accountBlocked("claude")).toBe(false);
+  });
+});
+
+describe("one login, one row beside the engine's own account", () => {
+  const signedIn = (identity: string | undefined): ProviderSnapshot => ({ state: "available", authenticated: true, accountIdentity: identity, account: "user@example.com" });
+  async function expire(f: Fixture, id: string) {
+    f.statuses.set(id, { state: "available", authenticated: false });
+    await f.controller.observe(id, f.statuses.get(id)!);
+    expect(f.accounts.get(id)?.state).toBe("stopped");
+  }
+
+  it.each(["claude", "codex", "grok"])("a signed-out %s slot signs back in to its own login while the engine's own account holds it", async (of) => {
+    const f = await fixture(undefined, true);
+    const slot = await f.add(of);
+    await f.accounts.setDefault(of, slot.id);
+    f.statuses.set(of, signedIn(slot.identity));
+    f.statuses.set(slot.id, signedIn(slot.identity));
+    expect((await listed(f, of)).usage).toEqual([slot.id]);
+    await expire(f, slot.id);
+    f.statuses.set(slot.id, signedIn(slot.identity));
+    await f.controller.signIn(slot.id, false, "pc:");
+    await f.controller.settled(slot.id);
+    expect(f.accounts.get(slot.id)).toMatchObject({ state: "ready", identity: slot.identity });
+    expect(f.registry.accountBlocked(slot.id)).toBe(false);
+    expect(f.controller.signInResult(slot.id, "pc:")).toEqual({ state: "complete" });
+    expect(await listed(f, of)).toMatchObject({ usage: [slot.id], connections: [slot.id], mainId: slot.id });
+  });
+
+  it("a slot whose sign-in ended signs back in and its bots on Main work again while Claude 1 holds the same login", async () => {
+    const f = await fixture();
+    const two = await f.add();
+    await f.accounts.setDefault("claude", two.id);
+    f.statuses.set("claude", signedIn(two.identity));
+    f.statuses.set(two.id, signedIn(two.identity));
+    const bot = { id: "bot1", name: "Bot", threadId: "t1", modelSelection: { instanceId: "claude", model: "claudeAgent-1" }, resumeCursors: {}, tasks: [] };
+    const bots = new BotAccounts(f.accounts, f.registry, { bots: [bot] } as unknown as Store, { captured: () => null });
+    await expire(f, two.id);
+    expect(() => bots.resolve(bot as never)).toThrow("This account is signed out. Sign in again, then send your message.");
+    f.statuses.set(two.id, signedIn(two.identity));
+    await f.controller.signIn(two.id, false, "pc:");
+    await f.controller.settled(two.id);
+    expect(f.accounts.get(two.id)?.state).toBe("ready");
+    expect(bots.resolve(bot as never).instanceId).toBe(two.id);
+  });
+
+  it.each(["claude", "codex", "grok"])("a signed-out %s slot signing back in to the login the engine's own account (Main) holds takes Main and leaves one row", async (of) => {
+    const mainChanged = vi.fn();
+    const f = await fixture(mainChanged, true);
+    const slot = await f.add(of);
+    f.statuses.set(of, signedIn(slot.identity));
+    f.statuses.set(slot.id, signedIn(slot.identity));
+    await expire(f, slot.id);
+    f.statuses.set(slot.id, signedIn(slot.identity));
+    await f.controller.signIn(slot.id, false, "pc:");
+    await f.controller.settled(slot.id);
+    expect(f.accounts.get(slot.id)?.state).toBe("ready");
+    await vi.waitFor(async () => expect(await listed(f, of)).toMatchObject({ usage: [slot.id], connections: [slot.id], mainId: slot.id }));
+  });
+
+  it.each(["claude", "codex", "grok"])("Sign In on the engine's own %s account (Main) landing on an added slot's login leaves one row, after a restart too", async (of) => {
+    const mainChanged = vi.fn();
+    const f = await fixture(mainChanged, true);
+    const added = await f.add(of);
+    f.statuses.set(added.id, signedIn(added.identity));
+    f.statuses.set(of, { state: "available", authenticated: false });
+    await f.controller.signedOut(of);
+    f.statuses.set(of, signedIn(of === "claude" ? undefined : added.identity));
+    await f.controller.signIn(of, false, "pc:");
+    await f.controller.settled(of);
+    await vi.waitFor(() => expect(f.accounts.defaultFor(of)).toBe(added.id));
+    expect(mainChanged).toHaveBeenCalledWith(expect.objectContaining({ base: of, from: { id: of, generation: 0 }, to: { id: added.id, generation: added.generation } }));
+    expect(await listed(f, of)).toMatchObject({ usage: [added.id], connections: [added.id], mainId: added.id });
+    expect(f.accounts.get(added.id)).toEqual(added);
+    const restarted = new core!.AccountService(f.dir, () => f.bases);
+    expect(restarted.defaultFor(of)).toBe(added.id);
+    expect(restarted.snapshot.map((row) => row.id)).toEqual([added.id]);
+  });
+
+  it("the engine's own account (Main) and an added slot already on one login end as one row on start", async () => {
+    const f = await fixture();
+    const added = await f.add();
+    f.statuses.set("claude", signedIn(undefined));
+    f.statuses.set(added.id, signedIn(added.identity));
+    await f.controller.restore();
+    await vi.waitFor(async () => expect(await listed(f, "claude")).toMatchObject({ usage: [added.id], connections: [added.id], mainId: added.id }));
+    expect(f.accounts.snapshot.map((row) => [row.id, row.state])).toEqual([[added.id, "ready"]]);
+  });
+
+  it("the engine's own account stays Main beside an added slot on another login or a signed-out one", async () => {
+    const f = await fixture();
+    const other = await f.add();
+    const expired = await f.add();
+    f.statuses.set("claude", signedIn(undefined));
+    f.statuses.set(other.id, { ...signedIn(other.identity), account: "other@example.com" });
+    await expire(f, expired.id);
+    f.statuses.set(expired.id, signedIn(expired.identity));
+    await f.controller.restore();
+    await f.registry.describe({ refresh: true });
+    expect(f.accounts.defaultFor("claude")).toBeUndefined();
+    expect((await listed(f, "claude")).usage).toEqual(["claude", other.id, expired.id]);
   });
 });

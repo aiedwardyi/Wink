@@ -52,6 +52,8 @@ export class AccountLifecycle {
     // Any confirmed login on a base ends its user Sign Out, also one made outside Wink: when it expires later its Sign In row stays.
     this.stopProbed = registry.onProbed((id) => {
       if (accounts.isBase(id) && registry.accountAvailable(id, true)) void accounts.markSignedOut(id, false).catch(() => { console.error("Signed-in base could not be saved"); });
+      const of = accounts.get(id)?.of ?? id;
+      void this.foldBase(of).catch(() => { console.error("Main could not move to the account holding its login"); });
     });
     for (const account of accounts.snapshot) if (account.state !== "ready") registry.blockAccount(account.id, true);
     for (const id of Object.keys(accounts.drains)) registry.blockAccount(id, true);
@@ -189,6 +191,8 @@ export class AccountLifecycle {
           if (snapshot?.authenticated === true && home && state === "complete") clearCodexPromo(home);
           if (guarded) this.registry.blockAccount(id, snapshot?.authenticated === true ? false : blocked);
           if (snapshot?.authenticated === true) await this.accounts.markSignedOut(id, false).catch(() => { console.error("Signed-in base could not be saved"); });
+          // Not awaited: this sign-in's end is awaited inside the queue.
+          if (snapshot?.authenticated === true) void this.foldBase(id, snapshot).catch(() => { console.error("Main could not move to the account holding its login"); });
         }).catch(() => {
           if (guarded) this.registry.blockAccount(id, blocked);
           console.error("Account sign-in snapshot could not be refreshed");
@@ -476,19 +480,21 @@ export class AccountLifecycle {
     return capture;
   }
 
-  private duplicateCandidates(account: AccountRecord, signedOut = false) {
+  private duplicateCandidates(account: { id: string }, signedOut = false) {
     const driver = this.registry.get(account.id)?.driverKind;
     return this.accounts.list().filter((row) => row.id !== account.id && row.driverKind === driver
       && (signedOut || row.state === "ready") && !this.accounts.drains[row.id]);
   }
 
-  private async duplicateProbes(account: AccountRecord) {
+  private async duplicateProbes(account: { id: string }) {
     return new Map(await Promise.all(this.duplicateCandidates(account).map(async (row) => [
       row.id, await this.registry.get(row.id)?.snapshot({ refresh: true }).catch(() => undefined),
     ] as const)));
   }
 
-  private async duplicate(account: AccountRecord, snapshot: ProviderSnapshot, snapshots?: Map<string, ProviderSnapshot | undefined>) {
+  // The one identity check of every sign-in: which other row already holds this login. A slot signing back in to its own login keeps it.
+  private async duplicate(account: { id: string; identity?: string }, snapshot: ProviderSnapshot, snapshots?: Map<string, ProviderSnapshot | undefined>) {
+    if (account.identity && account.identity === snapshot.accountIdentity) return undefined;
     const rows = this.duplicateCandidates(account);
     // A signed-out slot still holds its login: signing that login in again belongs in that slot.
     const saved = this.duplicateCandidates(account, true).find((row) => snapshot.accountIdentity && this.accounts.get(row.id)?.identity === snapshot.accountIdentity);
@@ -544,6 +550,20 @@ export class AccountLifecycle {
     const of = this.accounts.get(copy.id)?.of;
     if (of && this.accounts.defaultFor(of) === copy.id && this.accounts.get(copy.keep)?.state === "ready") await this.accounts.setDefault(of, copy.keep);
     await this.discard(copy.id);
+  }
+
+  // The engine's own account can't be retired: while it is Main on the login a signed-in added slot holds, that slot takes Main and the engine's own row folds into it.
+  // A fresh sign-in probes the other slots as any sign-in does; otherwise the last checks are read.
+  private async foldBase(of: string, signedIn?: ProviderSnapshot) {
+    if (this.accounts.defaultFor(of) || !this.registry.accountAvailable(of, true) || !this.accounts.snapshot.some((row) => row.of === of && row.state === "ready")) return;
+    const saved = signedIn ? undefined : new Map(this.registry.describeSaved().map((row) => [row.instanceId, row.snapshot]));
+    const snapshot = signedIn ?? saved!.get(of);
+    const id = snapshot?.authenticated === true ? await this.duplicate({ id: of }, snapshot, saved) : undefined;
+    const holder = id ? this.accounts.get(id) : undefined;
+    if (holder?.of !== of || this.registry.accountBlocked(holder.id)) return;
+    await this.exclusive(async () => {
+      if (!this.accounts.defaultFor(of) && this.accounts.get(holder.id)?.state === "ready" && !this.accounts.drains[holder.id]) await this.accounts.setDefault(of, holder.id);
+    }, false);
   }
 
   private promoHome(id: string) {
