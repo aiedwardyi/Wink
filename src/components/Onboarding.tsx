@@ -159,10 +159,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           <OnboardingFinish onDone={onDone} />
         ) : step === 0 ? (
           <div className="flex flex-col items-center px-8 py-9">
-            <div className="relative">
-              <div className="absolute inset-2 rounded-full bg-accent/20 blur-2xl" />
-              <OrbitMark size={82} shadow="tight" />
-            </div>
+            <OrbitMark size={82} shadow="tight" />
             <h1 id="onboarding-title" className="mt-5 text-[22px] font-semibold tracking-[-0.02em] text-ink">{t("onboarding.welcomeTitle")}</h1>
             <p className="mt-1.5 max-w-[420px] text-center text-[13.5px] leading-relaxed text-ink-secondary">
               {t("onboarding.welcomeBody")}

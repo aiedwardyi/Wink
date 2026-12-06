@@ -55,6 +55,10 @@ describe("onboarding empty-engine path", () => {
     expect(overlay).not.toMatch(/backdrop-blur|bg-app\//);
   });
 
+  it("puts no glow behind the logo on any step", () => {
+    expect(source).not.toMatch(/\bblur-/);
+  });
+
   it("keeps Shift+Tab from the focused last-step dialog inside the trap", () => {
     expect(source).toContain("document.activeElement === first || document.activeElement === dialog");
   });
