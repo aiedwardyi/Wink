@@ -6850,9 +6850,8 @@ function syncRoutineRunToSource(run: RoutineRun): { threadId: string; messageId:
   const sourceThreadId = source.threadId;
   const card = routineRunCard(run);
   const text = routineRunFallbackText(card);
-  // By key: a long chat is often not loaded, and reading it whole for one card freezes the server for seconds.
-  const known = run.cardMessageId ? store.row(sourceThreadId, run.cardMessageId) : undefined;
-  const existing = known?.kind === "routine.run" && known.routineRun?.runId === run.id ? known : undefined;
+  // By run id from an index: a long chat is often not loaded, and reading it whole for one card freezes the server for seconds.
+  const existing = store.routineRunRow(sourceThreadId, run.id);
   const statusChanged = existing?.routineRun?.status !== run.status;
   let messageId: string;
   if (existing) {

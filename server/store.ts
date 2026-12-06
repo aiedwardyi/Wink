@@ -1430,6 +1430,12 @@ export class Store {
     return t ? t.messages.find((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
   }
 
+  /** A routine run's card: the cached copy when the thread is loaded, else an index read. */
+  routineRunRow(threadId: string, runId: string): Message | undefined {
+    const t = this.threads.peek(threadId);
+    return t ? t.messages.find((m) => m.kind === "routine.run" && m.routineRun?.runId === runId) : mdb.routineRunRow(threadId, runId);
+  }
+
   activeLeaf(threadId: string): string | null {
     const head = this.threads.has(threadId) ? undefined : this.diskHead(threadId);
     return head === undefined ? this.thread(threadId).activeLeafId : head;
