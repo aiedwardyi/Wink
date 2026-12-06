@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { PICKER_MODEL_IDS, pickerColumn, pickerModels, movePicker, pickerRows, pickerEfforts, selectPickerModel, withPickerEffort } from "./cross-model-picker";
+import { PICKER_MODEL_IDS, pickerModels, movePicker, pickerRows, pickerEfforts, selectPickerModel, withPickerEffort } from "./cross-model-picker";
 import type { InstanceInfo } from "@/state/store";
 import { STATIC_CLAUDE_MODELS } from "../../server/drivers/claude.ts";
 import { STATIC_ANTIGRAVITY_MODELS } from "../../server/drivers/antigravity.ts";
@@ -310,8 +310,8 @@ describe("picker catalogs", () => {
     ]);
   });
 
-  it("shows a bot still on 4.6 one Grok 4.7 cell, selected, with xhigh", () => {
-    const older: InstanceInfo = {
+  it("lists 4.7 above 4.6 and offers xhigh on both", () => {
+    const instance: InstanceInfo = {
       instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", snapshot: { state: "available" },
       models: {
         default: "grok-4.6",
@@ -319,11 +319,10 @@ describe("picker catalogs", () => {
       },
       capabilities: { effortLevels: ["low", "medium", "high", "xhigh"] },
     };
-    for (const instance of [{ ...older, models: STATIC_GROK_MODELS }, older]) {
-      const row = pickerRows([instance], { instanceId: "grok", model: "grok-4.6", mode: "automatic" })[0]!;
-      expect(row.cells).toEqual([{ label: "Grok 4.7", options: [expect.objectContaining({ id: "grok-4.7" })] }]);
-      expect(row.cells[pickerColumn(row, "grok-4.6")]!.options[0]!.id).toBe("grok-4.7");
-      expect(pickerEfforts(row, row.cells[0]!).map((option) => option.id)).toEqual(["low", "medium", "high", "xhigh"]);
+    const row = pickerRows([instance], { instanceId: "grok", model: "grok-4.6" })[0]!;
+    expect(row.cells.map((cell) => cell.options[0]!.id)).toEqual(["grok-4.7", "grok-4.6"]);
+    for (const cell of row.cells) {
+      expect(pickerEfforts(row, cell).map((option) => option.id)).toEqual(["low", "medium", "high", "xhigh"]);
     }
   });
 

@@ -28,7 +28,7 @@ function engine(instanceId: string, driverKind: string, ids: string[], effortLev
   };
 }
 
-async function mount(selection: ModelSelection, defaultOpen = true, contained = false, selectedId = "bot-1", pending?: ModelSelection) {
+async function mount(selection: ModelSelection, defaultOpen = true, contained = false, selectedId = "bot-1", pending?: ModelSelection, dial = false) {
   const host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -39,6 +39,7 @@ async function mount(selection: ModelSelection, defaultOpen = true, contained = 
       store: { state: { instances: mock.instances, selectedId }, dispatch: mock.dispatch, refreshInstances: mock.refreshInstances },
       defaultOpen,
       contained,
+      dial,
     })));
   });
 }
@@ -400,14 +401,14 @@ describe("ModelPicker cross navigation", () => {
   });
 
   it("shows a model picked mid-reply as the chosen one", async () => {
-    mock.instances = [engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"])];
-    await mount({ instanceId: "claude", model: "claude-opus-5-5", mode: "pinned" }, false, false, "bot-1", { instanceId: "claude", model: "claude-sonnet-5-5", mode: "pinned" });
+    mock.instances = [engine("grok", "grokAgent", ["grok-4.7", "grok-4.6"])];
+    await mount({ instanceId: "grok", model: "grok-4.7", mode: "pinned" }, false, false, "bot-1", { instanceId: "grok", model: "grok-4.6", mode: "pinned" });
     const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
-    expect(trigger.textContent).toContain("sonnet");
-    expect(trigger.textContent).not.toContain("opus");
+    expect(trigger.textContent).toContain("4.6");
+    expect(trigger.textContent).not.toContain("4.7");
     await act(async () => trigger.click());
-    expect(document.querySelector('[data-model-cell="claude-sonnet-5-5"]')?.getAttribute("aria-pressed")).toBe("true");
-    expect(document.querySelector('[data-model-cell="claude-opus-5-5"]')?.getAttribute("aria-pressed")).toBe("false");
+    expect(document.querySelector('[data-model-cell="grok-4.6"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[data-model-cell="grok-4.7"]')?.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("focuses the composer after a pointer model commit", async () => {
@@ -763,6 +764,83 @@ describe("ModelPicker cross navigation", () => {
     expect(document.activeElement).toBe(trigger);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
+});
+
+describe("ModelPicker on a saved Grok 4.6", () => {
+  const efforts = ["low", "medium", "high", "xhigh"] as const;
+  const pressed = (selector: string) => [...document.querySelectorAll(`[role="dialog"] ${selector}[aria-pressed="true"]`)];
+  const cells = (selector: string) => pressed(selector).map((item) => item.getAttribute("data-model-cell"));
+  const selection: ModelSelection = { instanceId: "grok", model: "grok-4.6", mode: "pinned", effort: "high" };
+
+  async function show(view: string, defaultOpen = true) {
+    await act(async () => root?.unmount());
+    document.body.replaceChildren();
+    localStorage.setItem("omb-model-picker-view", view);
+    await mount(selection, defaultOpen, false, "bot-1", undefined, true);
+  }
+
+  async function deliver(instances: InstanceInfo[]) {
+    const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Picker", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: selection };
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(ModelPickerControl, {
+        bot,
+        store: { state: { instances, selectedId: "bot-1" }, dispatch: mock.dispatch, refreshInstances: mock.refreshInstances },
+        dial: true,
+      })));
+    });
+    await nextFrame();
+    await nextFrame();
+  }
+
+  async function wide(run: () => Promise<void>) {
+    vi.stubGlobal("localStorage", window.localStorage);
+    const media = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+      matches: !query.includes("reduce") && query.split(", ").some((part) => !part.startsWith("(max-width")),
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    }));
+    try {
+      await run();
+    } finally {
+      media.mockRestore();
+      localStorage.clear();
+      vi.unstubAllGlobals();
+    }
+  }
+
+  const catalog = () => [engine("claude", "claudeAgent", ["claude-opus-5-5"], [...efforts, "max"]), engine("grok", "grokAgent", ["grok-4.7"], [...efforts])];
+
+  async function expectGrokSelected(view: string, later: boolean) {
+    if (later) {
+      mock.instances = [];
+      await show(view, false);
+      await act(async () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
+      await deliver(catalog());
+    } else {
+      mock.instances = catalog();
+      await show(view);
+    }
+    if (view === "dial") {
+      expect(cells(".dial-card")).toEqual(["grok-4.6"]);
+      return;
+    }
+    expect(cells("[data-model-cell]")).toEqual(["grok-4.6"]);
+    expect(document.querySelector('[data-model-cell="grok-4.7"]')).not.toBeNull();
+    await key("ArrowRight");
+    expect(pressed("[data-picker-effort]").map((effort) => effort.getAttribute("data-picker-effort"))).toEqual(["xhigh"]);
+    await key("ArrowUp");
+    expect(cells("[data-model-cell]")).not.toEqual(["grok-4.6"]);
+    expect(cells("[data-model-cell]")).toHaveLength(1);
+  }
+
+  it.each([
+    ["dial", false], ["list", false], ["dial", true], ["list", true],
+  ] as const)("keeps the saved Grok cell selected in %s (engines arrive after open: %s)", (view, later) => wide(() => expectGrokSelected(view, later)));
 });
 
 describe("ModelPicker commit and selection", () => {

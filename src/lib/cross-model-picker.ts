@@ -21,7 +21,6 @@ const MODELS = new Map<string, string[]>(Object.entries({
   grokAgent: ["grok-4.7"],
   museAgent: ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.0"],
 }));
-const pickerModel = (kind: string, model: string) => kind === "grokAgent" ? currentModel(kind, model) : model;
 const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
 
 /** Every model the picker grid offers; Gemini ids drop their -high/-medium/-low suffix. */
@@ -89,7 +88,7 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
       cells = options.map((option) => ({ label: option.label.replace(/^Claude /, ""), options: [option] }));
     }
     for (const selection of [current, preview]) {
-      if (instance.instanceId !== selection.instanceId || !selection.model || cells.some((cell) => cell.options.some((option) => option.id === pickerModel(instance.driverKind, selection.model)))) continue;
+      if (instance.instanceId !== selection.instanceId || !selection.model || cells.some((cell) => cell.options.some((option) => option.id === selection.model))) continue;
       const option = instance.models.options.find((option) => option.id === selection.model) ?? { id: selection.model, label: selection.model };
       const family = instance.driverKind === "antigravityAgent" ? option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/)?.[1] : undefined;
       const variants = family ? catalog.filter((model) => model.id.replace(/-(xhigh|high|medium|low)$/, "") === family) : [];
@@ -101,7 +100,6 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
 }
 
 export function pickerColumn(row: PickerRow, model: string): number {
-  model = pickerModel(row.instance.driverKind, model);
   return Math.max(0, row.cells.findIndex((cell) => cell.options.some((option) => option.id === model)));
 }
 
