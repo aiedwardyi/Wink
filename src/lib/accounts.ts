@@ -2,6 +2,9 @@ import type { InstanceInfo } from "@/state/store";
 
 export type UsageAccount = InstanceInfo;
 
+/** The account each engine signs in with, as the sign-in screen names it. */
+export const SIGN_IN_ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
+
 export function usageAccount(instances: InstanceInfo[], instanceId: string): UsageAccount | undefined {
   const selected = instances.find((instance) => instance.instanceId === instanceId);
   const account = selected?.accountOf && selected.accountOf !== instanceId ? selected

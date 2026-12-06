@@ -238,7 +238,7 @@ export function ErrorRow({
   identities?: readonly (string | undefined)[];
   instances?: InstanceInfo[];
   engineId?: string;
-  onSwitch?: () => void;
+  onSwitch?: (account?: InstanceInfo) => void;
 }) {
   const { t } = useI18n();
   if (folder) return <FolderFix folder={folder} botId={botId} onRetry={onRetry} />;
@@ -649,8 +649,8 @@ const MessagesList = memo(function MessagesList({
   onCall: boolean;
   hidden: boolean;
   queuedActions: (queueId: string) => MessageMenuTarget["queued"];
-  /** Opens this bot's model picker; the pick reruns the last send. */
-  onSwitchModel?: () => void;
+  /** Moves to another account of the engine, or opens this bot's model picker; either reruns the last send. */
+  onSwitchModel?: (account?: InstanceInfo) => void;
 }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
@@ -1360,7 +1360,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const toolInFlight = lastMessage?.kind === "activity" && lastMessage.tool?.ok === undefined;
   const phase = turnPhase({ signal: turn.signal, lastMessage, messages: canonicalMessages, streaming: turn.streaming, reasoning: turn.reasoning });
   const noReply = useNoReply(phase === "waiting" ? `${bot.threadId}:${turn.turnId}:${turn.heard}` : null, engine?.driverKind);
-  const modelSwitch = useNoReplySwitch(bot, lastUserMessage?.id, turnSignal !== undefined);
+  const modelSwitch = useNoReplySwitch(bot, lastUserMessage?.id, turnSignal !== undefined, refreshInstances);
   const activityLabel = turnStageLabel(
     phase,
     liveActivityLabel(lastMessage, showActivities, bot.activity === "no-signal"),

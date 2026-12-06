@@ -5,7 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TurnPresence } from "@/components/TurnPresence";
 import type { Action, Bot, ModelSelection } from "@/state/store";
-import { switchFromNoReply, useNoReplySwitch } from "./no-reply-switch";
+import { switchAccount, switchFromNoReply, useNoReplySwitch } from "./no-reply-switch";
+
+const main = vi.hoisted(() => ({ ok: true, calls: [] as string[][] }));
+vi.mock("@/lib/usage-board-client", () => ({
+  requestMain: vi.fn((engine: string, id: string, afterSave?: () => unknown, failed?: () => void) => {
+    main.calls.push([engine, id]);
+    if (main.ok) afterSave?.(); else failed?.();
+  }),
+}));
 
 let root: Root;
 let host: HTMLDivElement;
@@ -90,5 +98,26 @@ describe("switch from a limit card", () => {
 
   it("an idle no-reply pick only saves the model", () => {
     expect(run(false).map((action) => action.type)).toEqual(["setModel"]);
+  });
+
+  it("another account takes Main and the held line goes again once on the same model", () => {
+    main.ok = true; main.calls = [];
+    const actions: Action[] = [];
+    const reload = vi.fn(); const fallback = vi.fn();
+    switchAccount(limited, "codex", "codex-b", (action) => actions.push(action), vi.fn(), vi.fn(), reload, fallback);
+    expect(main.calls).toEqual([["codex", "codex-b"]]);
+    expect(actions).toEqual([expect.objectContaining({ type: "editMessage", botId: "b1", messageId: "send", text: "keep going", expectedSelection: limited.modelSelection })]);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("a refused account move opens the picker instead of sending", () => {
+    main.ok = false; main.calls = [];
+    const actions: Action[] = [];
+    const onSwitching = vi.fn(); const fallback = vi.fn();
+    switchAccount(limited, "codex", "codex-b", (action) => actions.push(action), onSwitching, vi.fn(), vi.fn(), fallback);
+    expect(actions).toEqual([]);
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(onSwitching).toHaveBeenLastCalledWith(null);
   });
 });

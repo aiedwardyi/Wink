@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 import type { InstanceInfo } from "@/state/store";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
-import { usageAccount } from "@/lib/accounts";
+import { SIGN_IN_ACCOUNTS, usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteInstallSignIn, useEngineInstall } from "@/lib/use-engine-install";
 import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
@@ -15,7 +15,6 @@ import { lazyView } from "@/lib/stale-build";
 import { LazyView } from "./LazyView";
 
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
-const ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
 const InstallTiles = lazyView(() => import("./InstallTiles"));
 
 export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, tiles = false, footer }: {
@@ -92,7 +91,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
         : working ? t("engineConnect.openAgain")
           : failed ? t("engineConnect.tryAgain")
             : t("engineConnect.install", { name: instance.displayName });
-    const accountKey = ACCOUNTS[instance.driverKind as keyof typeof ACCOUNTS];
+    const accountKey = SIGN_IN_ACCOUNTS[instance.driverKind as keyof typeof SIGN_IN_ACCOUNTS];
     const buttonClassName = "flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink hover:bg-control disabled:cursor-default";
     const mark = <ProviderBrandMark driverKind={instance.driverKind} size={16} />;
     const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{installed ? t("engines.signIn") : working || failed ? label : t("engines.install")}</span>;

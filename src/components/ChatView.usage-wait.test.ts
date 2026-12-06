@@ -138,8 +138,9 @@ it.each([undefined, "waiting", "manual", "finished", "dispatching"] as const)("K
   const back = Date.now() + WEEK;
   const view = await mountLimit("ko", { instances: [codex(back)], usageWait: state && { ...base, state, resumesAt: null, weekly: true } });
   try {
-    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "Codex", time: when("ko", back) }));
+    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "ChatGPT 계정", time: when("ko", back) }));
     expect(view.host.textContent).not.toContain("usage limit");
+    expect(view.host.textContent).not.toContain("Codex");
     expect(view.host.querySelector("[data-engine-details-body]")).toBeNull();
   } finally { await view.close(); }
 });
@@ -169,6 +170,7 @@ it.each(["en", "ko"] as const)("a weekly limit offers Switch model when another 
     expect(button?.textContent).toContain(translate(locale, "activity.switchModel"));
     await act(async () => button!.click());
     expect(onSwitch).toHaveBeenCalledTimes(1);
+    expect(onSwitch).toHaveBeenCalledWith();
     expect(view.host.textContent).not.toContain("Claude 2");
   } finally { await view.close(); }
 });
@@ -186,5 +188,37 @@ it("a short wait keeps the base card with no switch", async () => {
   const view = await mountLimit("en", { instances: [codex(Date.now() + 60 * 60_000), claude(20)], onSwitch: vi.fn(), usageWait: { ...base, resumesAt: Date.now() + 60 * 60_000 } });
   try {
     expect(view.host.querySelector("[data-usage-room], [data-usage-switch]")).toBeNull();
+  } finally { await view.close(); }
+});
+
+const other = (instanceId: string, usedPercent: number): InstanceInfo => ({
+  ...codex(null), instanceId, accountMain: false,
+  rateLimits: { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent, resetsAt: Date.now() + 2 * WEEK }] },
+});
+
+it.each([["en", "Use other ChatGPT account"], ["ko", "다른 ChatGPT 계정에서 계속"]] as const)("a weekly limit keeps the model on the other ChatGPT account with the most room (%s)", async (locale, label) => {
+  const onSwitch = vi.fn();
+  const view = await mountLimit(locale, { instances: [codex(Date.now() + WEEK), other("codex-c", 60), other("codex-b", 30), other("codex-d", 100), claude(20)], onSwitch, usageWait: { ...base, weekly: true } });
+  try {
+    const button = view.host.querySelector<HTMLButtonElement>("[data-usage-switch]");
+    expect(button?.textContent?.trim()).toBe(label);
+    expect(view.host.querySelector("[data-usage-room]")?.textContent).toContain(locale === "en" ? "other ChatGPT account" : "다른 ChatGPT 계정");
+    expect(view.host.textContent).not.toContain(translate(locale, "activity.switchModel"));
+    await act(async () => button!.click());
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+    expect(onSwitch.mock.calls[0]![0]).toMatchObject({ instanceId: "codex-b", accountOf: "codex" });
+  } finally { await view.close(); }
+});
+
+it.each(["en", "ko"] as const)("Cancel sits on the action row beside the pill, not in the wait line (%s)", async (locale) => {
+  const view = await mountLimit(locale, { instances: [codex(Date.now() + WEEK), other("codex-b", 30)], onSwitch: vi.fn(), usageWait: { ...base, weekly: true } });
+  try {
+    const row = view.host.querySelector("[data-usage-actions]")!;
+    expect(row.querySelector("[data-usage-switch]")).not.toBeNull();
+    expect([...row.querySelectorAll("button")].map((button) => button.textContent)).toContain(translate(locale, "chat.cancelQueuedAction"));
+    if (locale === "ko") {
+      expect(view.host.querySelector("[data-usage-lead]")?.parentElement?.className).toMatch(/break-keep/);
+      expect(view.host.querySelector("[data-usage-lead]")?.className).toMatch(/text-balance/);
+    }
   } finally { await view.close(); }
 });

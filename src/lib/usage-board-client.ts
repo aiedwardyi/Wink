@@ -173,8 +173,8 @@ export function createUsageBoardClient(
     },
     invalidate: load,
     /** One save per board group (its `base`): a repeat while one is pending sends nothing. The check moves only on the confirming read. */
-    requestMain(engine: string, accountId: string, afterSave?: () => unknown) {
-      if (state.pending[engine]) return;
+    requestMain(engine: string, accountId: string, afterSave?: () => unknown, onFailed?: () => void) {
+      if (state.pending[engine]) return onFailed?.();
       const failed = new Set(state.failed);
       failed.delete(engine);
       const from = state.board?.engines.find((each) => each.base === engine)?.mainId ?? null;
@@ -188,6 +188,7 @@ export function createUsageBoardClient(
         const pending = { ...state.pending };
         delete pending[engine];
         set({ pending, failed: new Set(state.failed).add(engine), refused: { ...state.refused, [engine]: { code: error?.code, bot: error?.bot } } });
+        onFailed?.();
       });
     },
   };
