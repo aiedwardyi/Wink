@@ -2,6 +2,7 @@ import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { trackFeature } from "@/lib/usage-stats";
 import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
 import { UNNAMED_SOURCE } from "../../shared/about-you-note";
@@ -52,7 +53,7 @@ export function ImportPromptBox({ className }: { className?: string }) {
 
   return (
     <div className={cn("flex items-start gap-1 rounded-lg border border-hairline/40 bg-raised p-1.5", className)}>
-      <div tabIndex={0} className="max-h-[129px] min-w-0 flex-1 overflow-hidden whitespace-pre-wrap py-0.5 pl-1.5 text-[13px] leading-relaxed text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+      <div tabIndex={0} className="max-h-[129px] min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap py-0.5 pl-1.5 text-[13px] leading-relaxed text-ink-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
         {t("aboutYou.prompt")}
       </div>
       <button
@@ -169,6 +170,7 @@ export function AboutYouCard() {
     setImportDraft({ text, pending: adding });
     try {
       const body = await adding;
+      trackFeature("memory.import");
       if (seq === listSeq.current) replaceSources(body.sources);
       setImportDraft({ text: "", pending: null });
       setMore(false);

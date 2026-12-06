@@ -471,8 +471,8 @@ describe("localizeServerLine", () => {
     ["Reply from @Atlas", "@Atlas의 답장"],
     ["Queued for @Atlas, sends when this reply ends", "@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요"],
     ["Queued for @Atlas, sends when this reply ends: check the build", "@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요: check the build"],
-    ["error: delegation failed \u2014 Atlas is offline", "봇이(가) 작업을 마치지 못했어요."],
-    ["error: delegation to @Atlas could not start \u2014 spawn failed", "봇이(가) 작업을 마치지 못했어요."],
+    ["error: delegation failed \u2014 Atlas is offline", "봇의 작업이 끝나지 못했어요."],
+    ["error: delegation to @Atlas could not start \u2014 spawn failed", "봇의 작업이 끝나지 못했어요."],
     ["Delegation to @Atlas dropped - the turn did not finish", "@Atlas에게 한 위임 취소됨 - 턴이 끝나지 않았습니다"],
     ["1 queued delegation dropped \u2014 the turn did not finish", "대기 중이던 위임 1건 취소됨 - 턴이 끝나지 않았습니다"],
     ["3 queued delegations dropped \u2014 the turn did not finish", "대기 중이던 위임 3건 취소됨 - 턴이 끝나지 않았습니다"],
@@ -528,7 +528,7 @@ describe("localizeServerLine", () => {
   it("passes free text through untouched, even when it looks like a placeholder or a replacement pattern", () => {
     const why = "bad $& $$ {name} {why} \u2014 “quoted”\n2nd line";
     expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, en)).toBe("The bot couldn't finish that.");
-    expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, ko)).toBe("봇이(가) 작업을 마치지 못했어요.");
+    expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, ko)).toBe("봇의 작업이 끝나지 못했어요.");
     expect(localizeServerLine(`Queued for @Atlas, sends when this reply ends: ${why}`, ko)).toBe(`@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요: ${why}`);
   });
 
@@ -536,14 +536,14 @@ describe("localizeServerLine", () => {
     const line = "error: delegation failed \u2014 Atlas is offline";
     expect(localizeServerLine(line, en).startsWith("error: ")).toBe(false);
     expect(localizeServerLine(line, ko).startsWith("오류: ")).toBe(false);
-    expect(localizeServerLine("error: the CLI exited", ko)).toBe("봇이(가) 작업을 마치지 못했어요.");
+    expect(localizeServerLine("error: the CLI exited", ko)).toBe("봇의 작업이 끝나지 못했어요.");
     expect(localizeServerLine("error: the CLI exited", en)).toBe("The bot couldn't finish that.");
   });
 
   it("never shows the id of a deleted bot", () => {
     const stored = "error: delegation to b7 failed \u2014 no such bot";
     expect(localizeServerLine(stored, en)).toBe("The bot couldn't finish that.");
-    expect(localizeServerLine(stored, ko)).toBe("봇이(가) 작업을 마치지 못했어요.");
+    expect(localizeServerLine(stored, ko)).toBe("봇의 작업이 끝나지 못했어요.");
     expect(localizeServerLine(stored.slice(7), en)).toBe("delegation failed - that bot was deleted");
     expect(localizeServerLine(stored.slice(7), ko)).toBe("위임 실패 - 삭제된 봇입니다");
   });

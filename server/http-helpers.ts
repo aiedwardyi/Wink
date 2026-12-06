@@ -8,7 +8,7 @@ export function json(res: ServerResponse, status: number, body: unknown) {
 
 export function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<any> {
   return new Promise((resolve, reject) => {
-    // decoded in one piece: a chunk may end inside a character
+    // Decoded whole: a chunk can end inside a multi-byte character.
     const chunks: Buffer[] = [];
     let bytes = 0;
     let done = false;
@@ -20,7 +20,7 @@ export function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<an
     };
     req.on("data", (c) => {
       if (done) return;
-      const chunk = typeof c === "string" ? Buffer.from(c) : c;
+      const chunk = Buffer.from(c);
       bytes += chunk.length;
       if (bytes > maxBytes) {
         // Keep draining the socket, but stop retaining attacker-controlled
@@ -32,7 +32,7 @@ export function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<an
     });
     req.on("end", () => {
       if (done) return;
-      const data = Buffer.concat(chunks).toString();
+      const data = Buffer.concat(chunks).toString("utf8");
       let body: any;
       try {
         body = data ? JSON.parse(data) : {};

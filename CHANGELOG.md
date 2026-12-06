@@ -2,6 +2,97 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.319] - 2026-12-06
+
+### Added
+- Groups have a Workers tab, also on a joined PC, that lists each bot job with who asked, which PC runs it and how it ended; a tap jumps to it.
+
+### Changed
+- Group details lists each bot under the person who brought it, and anyone's bots fold, yours included.
+- Side pane tab keys match their names, Alt+C for Code and Alt+K for Check, and open or close their tab from any text box except a terminal.
+- Usage stats turn on when you finish setup, with no box to untick; an Off you already chose stays Off, and Settings > General turns them off.
+- Usage stats also count minutes in use, side pane tabs and more features.
+- Stats the stats server can't read yet stay on your PC instead of being deleted.
+
+### Fixed
+- The engine install window follows the app language, and Korean lines read naturally.
+- On Windows, the install window adds the engine to your PATH, lets you press G to try Git again, and opens on a PC without Git.
+- Group messages up to 20,000 characters arrive whole from a joined PC; a longer one is refused before it posts and the draft stays.
+- Picking a person with @ in a group, the owner included, wakes no bot.
+- Escape in the message box clears the reply quote first.
+- On the phone, a swipe works over tables and code blocks that fit on screen.
+- On the phone off Wi-Fi, Usage opens without a gray wait.
+- First run shows the accounts step when Gemini sign-in isn't confirmed.
+- An order you send while a bot works stays owed after its holding line, so the bot still acts on it.
+- A note a bot saves about what it's waiting on stays until you send a new message, instead of clearing when its turn ends or a card is answered.
+- Auto Notes keeps a new fact even when its words sit in an unrelated older note.
+- Auto Notes keeps your certainty words, so a guess or plan isn't saved as a fact.
+- Auto Notes skips a message you edited out.
+- Auto Notes saves group messages under who wrote them, and Import Memory reads only your own paste.
+- Memory recall keeps a labeled note when a note in another file uses the same label.
+
+## [1.0.318] - 2026-12-05
+
+### Added
+- Bots note finished and dropped work in their memory.
+- Groups use one shared rule, show live status across PCs and invite with one tap.
+- A PC reached through the relay opens in the Wink window.
+- Precision uses Messenger's font, and Night Rain shows Korean pocha signs.
+
+### Changed
+- Shortcut keys show the way the computer names them, like Option and ⌘ on a Mac.
+- A live Grok session gets only its changed instructions, so replies start sooner.
+
+### Fixed
+- The install preview and sign-in hint read right in Korean.
+- Usage refresh keeps its reading times and still works when one account fails.
+- Muse keeps its held instructions across a restart.
+- A Grok token refresh no longer shows as a sign-in change.
+- Gemini sign-in state agrees across chat, Connections and Usage.
+- Group status, teammate routing and the working indicator stay in sync, and a group's Media lists its pictures and files.
+- Asking for the same key again posts a fresh box at the bottom.
+- A second Alt+number goes back from the worker terminal.
+- The phone's reporting switch shows the PC's choice.
+- A reply cut off by a restart shows Resume.
+- Pairing cancel waits for the PC.
+
+## [1.0.317] - 2026-12-04
+
+### Changed
+- Bot replies are easier to read, with more space between paragraphs and list items and clearer headings.
+- The model picker opens in Quick unless you already picked another style.
+
+### Fixed
+- In a window showing another PC, right-clicking a link in a chat lets you copy it.
+
+## [1.0.316] - 2026-12-03
+
+### Fixed
+- Bots get all your saved decisions in full again, not just the newest ones when you have many.
+
+## [1.0.315] - 2026-12-02
+
+### Added
+- Editing a sent message shows its files, and you can remove them before you save.
+- Ctrl+K and chat search offer "Show more messages" when there are more matches.
+
+### Changed
+- Teammates' bots on a joined PC get the group's instructions, the same as the host's bots.
+- A second Call asks before it replaces a call that is still on.
+
+### Fixed
+- Chat: a Reply target survives a restart, a paste too big to send attaches as a file, a tapped answer to a bot question is kept, a failed model pick puts the saved model back, and Copy only shows its check once the text is copied.
+- Settings: Keys, usage order, Import Memory, Devices, Connections, Updates and crash reports say plainly when something fails and offer Retry.
+- Groups: New group, group details, invites, Join and bot delete Undo work as expected, with plain warnings for same or long names and folder errors.
+- Code tab and side pane: Open File from a commit shows that commit's file, long diffs offer Show more, and a failed read shows Retry instead of old changes.
+- Phone: Settings and other panels cover the chat while they load, so a tap closes them; Back closes the + menu first; Enter in the edit box adds a line.
+- Memory edits are kept when a save fails, and phone pairing names only the phone that used the code.
+- Pasted text no longer trims the text you typed beside it.
+- Group routing reads only what you typed, so a name in pasted text or a file name no longer wakes or silences bots.
+- A fact two AIs gave stays until both are removed.
+- The Open on PC file link opens in a new tab.
+- Swipe up makes the phone question card tall again.
+
 ## [1.0.314] - 2026-12-02
 
 ### Added

@@ -1,5 +1,5 @@
 // Draft rows survive failed creates.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 import { api, useStore, type Bot } from "@/state/store";
@@ -19,6 +19,9 @@ import {
 } from "@/lib/group-wizard";
 import { trackFeature } from "@/lib/usage-stats";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
+
+/** The new bot whose name box has the keyboard, and its caret: set on create, and when the box unmounts holding focus. */
+export type NameFocus = RefObject<{ key: number; start: number; end: number } | null>;
 
 export interface NewRow {
   key: number;
@@ -241,6 +244,7 @@ export function NewBotRow({
   onAdd,
   taken = [],
   keptOnCancel = false,
+  focus,
 }: {
   row: NewRow;
   preferIndex: number;
@@ -250,6 +254,8 @@ export function NewBotRow({
   /** Names of the bots you already have. */
   taken?: readonly string[];
   keptOnCancel?: boolean;
+  /** Takes focus only when this names the row, so a remount never pulls the keyboard from elsewhere. */
+  focus?: NameFocus;
 }) {
   const { t } = useI18n();
   const { dispatch } = useStore();
@@ -265,6 +271,20 @@ export function NewBotRow({
   const typed = row.name.trim();
   const tooLong = typed.length > BOT_PROFILE_LIMITS.name;
   const repeated = typed !== "" && taken.some((other) => other.trim().toLowerCase() === typed.toLowerCase());
+  useLayoutEffect(() => {
+    const input = nameRef.current;
+    if (!focus || !input) return;
+    const held = focus.current;
+    if (held?.key === row.key) {
+      focus.current = null;
+      input.focus();
+      input.setSelectionRange(held.start, held.end);
+    }
+    // runs before the box leaves the page, so it still knows if it had focus
+    return () => {
+      if (document.activeElement === input) focus.current = { key: row.key, start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 };
+    };
+  }, []);
   const submit = () => {
     if (!row.name.trim()) {
       setNameInvalid(true);
@@ -282,7 +302,7 @@ export function NewBotRow({
       <input
         ref={nameRef}
         id={`group-wizard-name-${row.key}`}
-        autoFocus
+        autoFocus={!focus}
         value={row.name}
         onChange={(e) => {
           setNameInvalid(false);

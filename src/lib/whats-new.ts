@@ -249,6 +249,11 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
   "1.0.314": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.315": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.316": { tile: "none", reason: "memory fix only" },
+  "1.0.317": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.318": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.319": { tile: "none", reason: "worker list held for review" },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

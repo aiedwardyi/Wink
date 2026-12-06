@@ -7,6 +7,7 @@ import { useSearchFindSeed } from "@/lib/chat-find";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { JoinedView } from "@/lib/team-rooms";
 import { bulletinSaved } from "@/lib/room-bulletin";
+import * as usageStats from "@/lib/usage-stats";
 import { setSaveStatus } from "@/state/description-save-status";
 import type { Action, Bot, Group, InstanceInfo } from "@/state/store";
 
@@ -45,7 +46,12 @@ const section = (id: string) => host.querySelector<HTMLElement>(`[data-room-deta
 const button = (label: string) => [...document.querySelectorAll("button")].find((each) => each.textContent === label || each.getAttribute("aria-label") === label)!;
 const order = () => [...host.querySelectorAll("[data-room-details-section]")].map((each) => each.getAttribute("data-room-details-section"));
 const headings = () => [...host.querySelectorAll("h3")].map((each) => each.textContent);
-const removeButtons = () => [...section("bots").querySelectorAll<HTMLButtonElement>("[data-room-bot] button")];
+const removeButtons = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] button")];
+const lists = () => [...section("people").querySelectorAll("ul[aria-label]")].map((each) => each.getAttribute("aria-label"));
+const listed = (label: string) => [...section("people").querySelectorAll(`ul[aria-label="${label}"] > li`)].map((each) => each.getAttribute("data-room-team-bot") ?? each.getAttribute("data-room-bot") ?? each.textContent);
+const rowNames = () => [...section("people").querySelectorAll('ul[aria-label="People"] > li:not([data-roster-strays])')].flatMap((each) => each.querySelector(".truncate")?.textContent ?? []);
+const point = (target: Element, type: "pointerover" | "pointerout") => act(async () => target.dispatchEvent(new PointerEvent(type, { bubbles: true, relatedTarget: type === "pointerout" ? document.body : null })));
+const reducedMotion = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", media: query, addEventListener() {}, removeEventListener() {} }));
 const bulletins = () => mock.dispatched.flatMap((action) => action.type === "patchGroup" && "bulletin" in action.patch ? [action.patch.bulletin] : []);
 const type = (box: HTMLTextAreaElement, text: string) => act(async () => {
   Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
@@ -85,14 +91,14 @@ afterEach(async () => {
 
 describe("Room details", () => {
   it.each([
-    ["en", "Group details", "People (2)", "Bots (1)", "Add instructions for every bot…", "+ Add bot"],
-    ["ko", "그룹 세부 정보", "참여자 (2)", "봇 (1)", "모든 봇에게 줄 지침 추가…", "+ 봇 추가"],
-  ] as const)("reads top down like group info in %s: room, people, bots", async (locale, title, people, bots, placeholder, addBot) => {
+    ["en", "Group details", "People (2) · Bots (1)", "Add instructions for every bot…", "+ Add bot"],
+    ["ko", "그룹 세부 정보", "참여자 (2) · 봇 (1)", "모든 봇에게 줄 지침 추가…", "+ 봇 추가"],
+  ] as const)("reads top down like group info in %s: room, then people with their bots", async (locale, title, people, placeholder, addBot) => {
     mock.state.bots = [bot("b1", "Wink"), bot("b2", "Ada")];
     await open({ group: shared([{ id: "p1", name: "Mina" }]) }, () => json({ code: "old-code" }), locale);
     expect(host.querySelector("aside[data-room-details]")!.textContent).toContain(title);
-    expect(order()).toEqual(["room", "people", "bots"]);
-    expect(headings()).toEqual([people, bots]);
+    expect(order()).toEqual(["room", "people"]);
+    expect(headings()).toEqual([people]);
     const instructions = section("room").querySelector("textarea")!;
     expect(instructions.placeholder).toBe(placeholder);
     expect(instructions.getAttribute("rows")).toBe("1");
@@ -119,6 +125,14 @@ describe("Room details", () => {
     expect(section("room").textContent).toContain("Saved");
     await act(async () => box.blur());
     expect(bulletins()).toEqual(["Cite sources."]);
+  });
+
+  it("counts focusing the instructions as room-instructions", async () => {
+    const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+    await open({ group });
+    expect(track).not.toHaveBeenCalledWith("room-instructions");
+    await act(async () => section("room").querySelector("textarea")!.focus());
+    expect(track).toHaveBeenCalledWith("room-instructions");
   });
 
   it("keeps instructions typed just before the panel closes", async () => {
@@ -440,10 +454,10 @@ describe("People", () => {
     const room = shared([{ id: "mina", name: "Mina" }, joon], []);
     await open({ group: room }, (path) => json(path.endsWith("/works") ? { ok: true } : { code: "old-code" }), locale);
     const switches = [...section("people").querySelectorAll<HTMLButtonElement>('[role="switch"]')];
-    const named = locale === "en" ? ["Mina can make bots work", "Joon can make bots work"] : ["Mina 님이 봇에게 일 시키기", "Joon 님이 봇에게 일 시키기"];
-    expect(switches.map((each) => [each.getAttribute("aria-label"), each.getAttribute("aria-checked")])).toEqual([[named[0], "false"], [named[1], "true"]]);
+    const named = locale === "en" ? ["Joon can make bots work", "Mina can make bots work"] : ["Joon 님이 봇에게 일 시키기", "Mina 님이 봇에게 일 시키기"];
+    expect(switches.map((each) => [each.getAttribute("aria-label"), each.getAttribute("aria-checked")])).toEqual([[named[0], "true"], [named[1], "false"]]);
     expect(section("people").textContent).toContain(locale === "en" ? "Can make bots work" : "봇에게 일 시키기");
-    await act(async () => switches[0]!.click());
+    await act(async () => switches[1]!.click());
     await settle();
     expect(calls).toContainEqual({ method: "POST", path: "/api/rooms/r1/people/mina/works" });
     expect(mock.dispatched).toContainEqual({ type: "groupPatched", group: { id: "group-1", room: { ...room.room, people: [{ id: "mina", name: "Mina", works: true }, joon] } } });
@@ -458,12 +472,31 @@ describe("People", () => {
     expect(section("people").querySelector('[role="alert"]')).not.toBeNull();
   });
 
-  it("says Phone Access is off only after a tap on Invite, never on open", async () => {
-    await open({ group: shared([{ id: "p1", name: "Mina" }], []) }, () => json({ error: "phone access is off" }, 409));
+  it("turns Phone Access on from Invite in one tap and shows the code, asking only after a tap", async () => {
+    let on = false;
+    await open({ group: shared([{ id: "p1", name: "Mina" }], []) }, (path, method) => {
+      if (path === "/api/phone-relay" && method === "PUT") return (on = true), json({ enabled: true });
+      return on ? json({ code: CODE }) : json({ error: "phone access is off" }, 409);
+    });
     expect(calls).toHaveLength(1);
-    expect(section("people").querySelector('[role="alert"]')).toBeNull();
-    expect(section("people").textContent).not.toContain("Turn on Phone Access");
+    expect(document.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
     await act(async () => section("people").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
+    await settle();
+    expect(document.body.textContent).toContain("Teammates reach this group through this PC's Phone Access. This turns it on and makes the invite code.");
+    await confirm("Turn On and Invite");
+    await settle();
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/rooms/r1/invites", "POST /api/rooms/r1/invites", "PUT /api/phone-relay", "POST /api/rooms/r1/invites"]);
+    expect(section("people").textContent).toContain(CODE.slice(0, 12));
+    expect(section("people").querySelector('[role="alert"]')).toBeNull();
+    expect(mock.dispatched).not.toContainEqual(expect.objectContaining({ type: "toggleAppSettings" }));
+  });
+
+  it("sends a PC that needs Phone Access set up to Settings, saying so", async () => {
+    await open({ group: shared([{ id: "p1", name: "Mina" }], []) }, (path, method) =>
+      path === "/api/phone-relay" && method === "PUT" ? json({ error: "phone access is not set up on this PC" }, 409) : json({ error: "phone access is off" }, 409));
+    await act(async () => section("people").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
+    await settle();
+    await confirm("Turn On and Invite");
     await settle();
     expect(section("people").querySelector('[role="alert"]')!.textContent).toBe("Turn on Phone Access in Settings first.");
     await act(async () => button("Open Phone Access").click());
@@ -513,12 +546,13 @@ describe("People", () => {
     expect(section("people").querySelector("[data-team-room-code]")!.textContent).toContain(CODE);
   });
 
-  it("lists teammates' bots with their owner in the host's Bots, and Remove takes one out", async () => {
+  it("lists a teammate's bot under them, and Remove takes one out", async () => {
     mock.state.bots = [bot("b1", "Wink")];
     const room = { ...shared([{ id: "p1", name: "Peter" }]), room: { name: "Channel", people: [{ id: "p1", name: "Peter" }], joins: [], teamBots: [{ id: "tb-A", name: "Pete-Coder", color: "teal", owner: "p1" }] } };
     await open({ group: room }, () => json({ code: "old-code" }));
-    expect(headings()).toContain("Bots (2)");
-    expect(section("bots").querySelector("[data-room-team-bot]")!.textContent).toContain("Pete-Coder · Peter's");
+    expect(headings()).toEqual(["People (2) · Bots (2)"]);
+    expect(listed("Peter's bots")).toEqual(["tb-A"]);
+    expect(section("people").querySelector('[data-room-team-bot="tb-A"]')!.textContent).toBe("Pete-CoderRemove");
     await act(async () => button("Remove Pete-Coder").click());
     expect(calls).toContainEqual({ method: "DELETE", path: "/api/rooms/r1/bots/tb-A" });
   });
@@ -531,9 +565,9 @@ describe("People", () => {
     }];
     const room = { ...shared([{ id: "p1", name: "JJ" }]), room: { name: "Channel", people: [{ id: "p1", name: "JJ" }], joins: [], teamBots: [{ id: "tb-A", name: "Pokey", color: "teal", owner: "p1" }] } };
     await open({ group: room });
-    expect(section("bots").querySelector('[data-room-bot="b1"] [data-bot-model-line]')!.textContent).toBe("Codex Pro");
-    expect(section("bots").querySelector('[data-room-team-bot="tb-A"]')!.textContent).not.toContain("Codex");
-    expect(section("bots").querySelector('[data-room-team-bot="tb-A"] [data-bot-model-line]')).toBeNull();
+    expect(section("people").querySelector('[data-room-bot="b1"] [data-bot-model-line]')!.textContent).toBe("Codex Pro");
+    expect(section("people").querySelector('[data-room-team-bot="tb-A"]')!.textContent).not.toContain("Codex");
+    expect(section("people").querySelector('[data-room-team-bot="tb-A"] [data-bot-model-line]')).toBeNull();
   });
 
   it("scrolls 40 people and 15 bots in one panel", async () => {
@@ -542,8 +576,157 @@ describe("People", () => {
     await open({ group: crowd }, () => json({ roomId: "r1", code: CODE, carried: 0, group: crowd }));
     const body = section("people").parentElement!;
     expect(body.className.split(" ")).toEqual(expect.arrayContaining(["min-h-0", "flex-1", "overflow-y-auto"]));
-    expect(section("people").querySelectorAll("li")).toHaveLength(41);
+    expect(section("people").querySelector('ul[aria-label="People"]')!.children).toHaveLength(41);
     expect(removeButtons()).toHaveLength(15);
+  });
+
+  it("nests each bot under the person whose id brought it: you, A-Z, removed, then Not in the group", async () => {
+    mock.state.bots = [bot("b1", "Wink")];
+    const teamBots = [{ id: "tb-A", name: "Ada", color: "teal", owner: "p3" }, { id: "tb-B", name: "Bo", color: "", owner: "p2" }, { id: "tb-C", name: "Cy", color: "", owner: "Mina" }, { id: "tb-D", name: "Di", color: "", owner: "seat" }, { id: "tb-E", name: "Ed", color: "", owner: "p9" }];
+    const room: Group = { ...shared([]), room: { name: "Channel", joins: [], people: [{ id: "p3", name: "Mina" }, { id: "p1", name: "Joon" }, { id: "p2", name: "mina" }], removed: [{ id: "p9", name: "Abe" }], hostSeats: ["seat"], teamBots } };
+    await open({ group: room }, (_path, method) => json(method === "DELETE" ? { ok: true } : { code: "old-code" }));
+    expect(order()).toEqual(["room", "people"]);
+    expect(rowNames()).toEqual(["Edward", "Joon", "mina", "Mina", "Abe"]);
+    expect(lists()).toEqual(["People", "Bots", "mina's bots", "Mina's bots", "Not in the group"]);
+    expect(listed("Bots")).toEqual(["b1", "tb-D"]);
+    expect(listed("mina's bots")).toEqual(["tb-B"]);
+    expect(listed("Mina's bots")).toEqual(["tb-A"]);
+    expect(listed("Not in the group")).toEqual(["tb-C", "tb-E"]);
+    expect(section("people").lastElementChild!.textContent).toContain("Who answers");
+    await act(async () => button("Remove Cy").click());
+    expect(calls).toContainEqual({ method: "DELETE", path: "/api/rooms/r1/bots/tb-C" });
+  });
+
+  it("folds a person's bots behind a real disclosure that shows their faces", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", media: query, addEventListener() {}, removeEventListener() {} }));
+    mock.state.bots = [bot("b1", "Wink")];
+    const room: Group = { ...shared([{ id: "p1", name: "Mina" }]), room: { name: "Channel", people: [{ id: "p1", name: "Mina" }], joins: [], teamBots: [{ id: "tb-A", name: "Ada", color: "teal", owner: "p1" }, { id: "tb-B", name: "Bo", color: "", owner: "p1" }] } };
+    await open({ group: room }, () => json({ code: "old-code" }));
+    const toggle = button("Mina's bots");
+    expect([toggle.tagName, toggle.getAttribute("type"), toggle.getAttribute("aria-expanded")]).toEqual(["BUTTON", "button", "true"]);
+    expect(document.getElementById(toggle.getAttribute("aria-controls")!)!.querySelectorAll("[data-room-team-bot]")).toHaveLength(2);
+    expect(toggle.querySelectorAll("[data-roster-faces] > *")).toHaveLength(0);
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.getElementById(toggle.getAttribute("aria-controls")!)!.hidden).toBe(true);
+    expect(section("people").querySelector("[data-room-team-bot]")).toBeNull();
+    expect(toggle.querySelectorAll("[data-roster-faces] > *")).toHaveLength(2);
+    expect(toggle.textContent).not.toContain("2");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(section("people").querySelectorAll("[data-room-team-bot]")).toHaveLength(2);
+  });
+
+  it("holds rows still under the pointer or focus while a name changes, and sorts them once both leave", async () => {
+    const mina = { id: "p1", name: "Mina" };
+    await open({ group: shared([mina, { id: "p2", name: "Zoe" }]) }, () => json({ code: "old-code" }));
+    const list = section("people").querySelector('ul[aria-label="People"]')!;
+    await point(button("Remove Mina"), "pointerover");
+    await open({ group: shared([mina, { id: "p2", name: "Ada" }]) }, () => json({ code: "old-code" }));
+    expect(rowNames()).toEqual(["Edward", "Mina", "Ada"]);
+    await act(async () => button("Remove Mina").focus());
+    await point(list, "pointerout");
+    expect(rowNames()).toEqual(["Edward", "Mina", "Ada"]);
+    await act(async () => button("Remove Mina").blur());
+    expect(rowNames()).toEqual(["Edward", "Ada", "Mina"]);
+    await act(async () => button("Remove Mina").click());
+    expect(document.querySelector('[role="dialog"], [role="alertdialog"]')!.textContent).toContain("Remove Mina?");
+  });
+
+  it("keeps an open Add bot and the new bot's typed name when the first teammate joins", async () => {
+    mock.state.bots = [bot("b1", "Wink")];
+    await open({ group: shared([]) }, () => json({ code: "old-code" }));
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-room-add-bot]")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-manage-create-bot]")!.click());
+    const name = () => host.querySelector<HTMLInputElement>('input[id^="group-wizard-name-"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name(), "Research Finch");
+      name().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await open({ group: shared([{ id: "p1", name: "Mina" }]) }, () => json({ code: "old-code" }));
+    expect(order()).toEqual(["room", "people"]);
+    expect(section("people").querySelector("[data-room-add-bot]")!.getAttribute("aria-expanded")).toBe("true");
+    expect(section("people").querySelectorAll('input[id^="group-wizard-name-"]')).toHaveLength(1);
+    expect(name().value).toBe("Research Finch");
+    expect(document.activeElement).toBe(name());
+  });
+
+  describe("when the list moves between Bots and People", () => {
+    const mina = [{ id: "p1", name: "Mina" }];
+    const name = () => host.querySelector<HTMLInputElement>('input[id^="group-wizard-name-"]')!;
+    const draftOpen = async (people: typeof mina | []) => {
+      mock.state.bots = [bot("b1", "Wink")];
+      mock.state.instances = [{
+        instanceId: "codex-1", driverKind: "codex", displayName: "Codex", snapshot: { state: "available", authenticated: true },
+        models: { default: "codex-default", options: [{ id: "codex-default", label: "Codex Default" }] },
+      }];
+      await open({ group: shared(people) }, () => json({ code: "old-code" }));
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-room-add-bot]")!.click());
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-manage-create-bot]")!.click());
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name(), "Research Finch");
+        name().dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+
+    it.each([
+      ["the first teammate joins, in the chat box", [], mina, true],
+      ["the last teammate leaves, in the chat box", mina, [], true],
+      ["the first teammate joins, on nothing", [], mina, false],
+    ] as const)("leaves the keyboard where it was when %s, and Enter there makes no bot", async (_, before, after, inChat) => {
+      await draftOpen([...before]);
+      const chat = document.body.appendChild(document.createElement("textarea"));
+      await act(async () => (inChat ? chat.focus() : name().blur()));
+      const focused = document.activeElement;
+      await open({ group: shared([...after]) }, () => json({ code: "old-code" }));
+      await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      await settle();
+      expect(calls.filter((call) => call.path === "/api/bots")).toEqual([]);
+      expect(document.activeElement).toBe(focused);
+      expect(name().value).toBe("Research Finch");
+    });
+
+    it.each([
+      ["the first teammate joins", [], mina],
+      ["the last teammate leaves", mina, []],
+    ] as const)("keeps the new bot's name box focused with its caret where it was when %s", async (_, before, after) => {
+      await draftOpen([...before]);
+      await act(async () => {
+        name().focus();
+        name().setSelectionRange(8, 8);
+      });
+      await open({ group: shared([...after]) }, () => json({ code: "old-code" }));
+      expect(document.activeElement).toBe(name());
+      expect([name().selectionStart, name().selectionEnd]).toEqual([8, 8]);
+    });
+  });
+
+  it("folds your own bots, your synced PCs' too, like anyone's and keeps + Add bot", async () => {
+    reducedMotion();
+    mock.state.bots = [bot("b1", "Wink")];
+    const room: Group = { ...shared([{ id: "p1", name: "Mina" }]), room: { name: "Channel", people: [{ id: "p1", name: "Mina" }], joins: [], hostSeats: ["seat"], teamBots: [{ id: "tb-D", name: "Di", color: "", owner: "seat" }] } };
+    await open({ group: room }, () => json({ code: "old-code" }));
+    const toggle = button("Edward's bots");
+    const box = () => document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect([toggle.tagName, toggle.getAttribute("type"), toggle.getAttribute("aria-expanded")]).toEqual(["BUTTON", "button", "true"]);
+    expect([...box().querySelectorAll("li")].map((each) => each.getAttribute("data-room-bot") ?? each.getAttribute("data-room-team-bot"))).toEqual(["b1", "tb-D"]);
+    await act(async () => toggle.click());
+    expect([toggle.getAttribute("aria-expanded"), box().hidden]).toEqual(["false", true]);
+    expect(section("people").querySelector("[data-room-bot], [data-room-team-bot]")).toBeNull();
+    expect(toggle.querySelectorAll("[data-roster-faces] > *")).toHaveLength(2);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-room-add-bot]")!.click());
+    expect(section("people").querySelectorAll('[role="checkbox"]')).toHaveLength(1);
+    await act(async () => toggle.click());
+    expect(box().querySelectorAll("li")).toHaveLength(2);
+  });
+
+  it("keeps today's flat Bots list in a group with only you", async () => {
+    mock.state.bots = [bot("b1", "Wink")];
+    await open({ group: shared([]) }, () => json({ code: "old-code" }));
+    expect(order()).toEqual(["room", "people", "bots"]);
+    expect(headings()).toEqual(["People (1)", "Bots (1)"]);
+    expect(section("bots").querySelector('[data-room-bot="b1"]')).not.toBeNull();
+    expect(host.querySelector("[data-roster-fold], [data-roster-strays]")).toBeNull();
   });
 });
 
@@ -649,7 +832,7 @@ describe("a joined room", () => {
     await confirm("Leave");
     expect(calls).toEqual([{ method: "POST", path: "/api/joined/rooms/j1/leave" }]);
   });
-  it("lists the room's bots once the host takes teammates' bots, and Add bot and Remove act on this PC's own", async () => {
+  it("nests the room's bots under who brought them once the host takes teammates' bots, and Add bot and Remove act on this PC's own", async () => {
     mock.state.bots = [bot("b1", "Scout"), bot("b2", "Ada")];
     mock.joined = [{
       ...joined,
@@ -657,15 +840,19 @@ describe("a joined room", () => {
       myBots: [{ id: "tb-A", botId: "b1" }],
     }];
     await open({ joinedId: "j1" });
-    expect(order()).toEqual(["room", "people", "bots", "leave"]);
-    expect(headings()).toEqual(["People (3)", "Bots (3)"]);
-    expect([...section("bots").querySelectorAll("[data-room-team-bot]")].map((row) => row.textContent)).toEqual(["EdBot", "Scout · Mina'sRemove", "Mini · Seo-yeon Park's"]);
+    expect(order()).toEqual(["room", "people", "leave"]);
+    expect(headings()).toEqual(["People (3) · Bots (3)"]);
+    expect(lists()).toEqual(["People", "Bots", "Edward's bots", "Seo-yeon Park's bots"]);
+    expect(listed("Bots")).toEqual(["tb-A"]);
+    expect(listed("Edward's bots")).toEqual(["h1"]);
+    expect(listed("Seo-yeon Park's bots")).toEqual(["tb-B"]);
+    expect(section("people").querySelector('[data-room-team-bot="tb-B"]')!.textContent).toBe("Mini");
     await act(async () => button("Remove Scout").click());
     expect(calls).toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/tb-A" });
     const scrolled: Element[] = [];
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
     await act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
-    const picks = [...section("bots").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')];
+    const picks = [...section("people").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')];
     expect(scrolled).toHaveLength(1);
     expect(scrolled[0]!.contains(picks[0]!)).toBe(true);
     expect(scrolled[0]!.contains(host.querySelector("[data-add-my-bot]"))).toBe(false);
@@ -717,16 +904,74 @@ it("keeps Leave open with an error when this PC can't leave", async () => {
       ? (refuse ? json({ error: "someone in this room already has that name" }, 409) : json({ bot: { id: "tb-A" } }))
       : json({}), locale);
     const add = () => act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
-    const pickBot = (name: string) => act(async () => [...section("bots").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((each) => each.textContent === name)!.click());
+    const pickBot = (name: string) => act(async () => [...section("people").querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((each) => each.textContent === name)!.click());
     await add();
     await pickBot("Mina");
     await settle();
-    expect(section("bots").querySelector('[role="alert"]')!.textContent).toBe(taken);
+    expect(section("people").querySelector('[role="alert"]')!.textContent).toBe(taken);
     refuse = false;
     await add();
     await pickBot("Ada");
     await settle();
-    expect(section("bots").querySelector('[role="alert"]')).toBeNull();
+    expect(section("people").querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("puts the host's bots and Add bot under the host row when this PC is one of the host's", async () => {
+    mock.state.bots = [bot("b1", "Scout")];
+    mock.joined = [{ ...joined, me: { id: "me", name: "Edward", host: true }, state: { ...joined.state!, people: [{ id: "p2", name: "Seo-yeon Park" }], hostSeats: ["me"], bots: [{ id: "h1", name: "EdBot", color: "blue" }], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }, { id: "tb-B", name: "Mini", color: "", owner: "p2" }] }, myBots: [{ id: "tb-A", botId: "b1" }] }];
+    await open({ joinedId: "j1" });
+    expect(headings()).toEqual(["People (2) · Bots (3)"]);
+    expect(lists()).toEqual(["People", "Bots", "Seo-yeon Park's bots"]);
+    expect(listed("Bots")).toEqual(["h1", "tb-A"]);
+    expect(section("people").querySelector('ul[aria-label="People"] > li:first-child [data-add-my-bot]')).not.toBeNull();
+    expect(host.querySelectorAll("[data-roster-fold]")).toHaveLength(2);
+  });
+
+  it.each([
+    ["a teammate", { id: "me", name: "Mina" }, [], "Mina's bots", ["tb-A"]],
+    ["one of the host's PCs", { id: "me", name: "Edward", host: true as const }, ["me"], "Edward's bots", ["h1", "tb-A"]],
+  ])("folds your own bots as %s like anyone's and keeps + Add bot", async (_who, me, hostSeats, label, ids) => {
+    // the server never lists a host seat among the people
+    const people = "host" in me ? joined.state!.people.filter((person) => person.id !== me.id) : joined.state!.people;
+    reducedMotion();
+    mock.state.bots = [bot("b1", "Scout"), bot("b2", "Ada")];
+    mock.joined = [{ ...joined, me, state: { ...joined.state!, people, hostSeats, bots: [{ id: "h1", name: "EdBot", color: "blue" }], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }] }, myBots: [{ id: "tb-A", botId: "b1" }] }];
+    await open({ joinedId: "j1" });
+    const toggle = button(label);
+    const box = () => document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect([...box().querySelectorAll("li")].map((each) => each.getAttribute("data-room-team-bot"))).toEqual(ids);
+    await act(async () => toggle.click());
+    expect([toggle.getAttribute("aria-expanded"), box().hidden]).toEqual(["false", true]);
+    expect(toggle.querySelectorAll("[data-roster-faces] > *")).toHaveLength(ids.length);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
+    expect(section("people").querySelectorAll('[role="checkbox"]')).toHaveLength(1);
+  });
+
+  it("keeps a host seat's open Add bot list when the first teammate joins", async () => {
+    mock.state.bots = [bot("b1", "Scout"), bot("b2", "Ada")];
+    const seat = (people: Array<{ id: string; name: string }>): JoinedView => ({ ...joined, me: { id: "me", name: "Edward", host: true }, state: { ...joined.state!, people, hostSeats: ["me"], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }] }, myBots: [{ id: "tb-A", botId: "b1" }] });
+    mock.joined = [seat([])];
+    await open({ joinedId: "j1" });
+    expect(order()).toEqual(["room", "people", "bots", "leave"]);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
+    mock.joined = [seat([{ id: "p2", name: "Seo-yeon Park" }])];
+    await open({ joinedId: "j1" });
+    expect(order()).toEqual(["room", "people", "leave"]);
+    expect(host.querySelector("[data-add-my-bot]")!.getAttribute("aria-expanded")).toBe("true");
+    expect([...section("people").querySelectorAll('[role="checkbox"]')].map((each) => each.textContent)).toEqual(["Ada"]);
+  });
+
+  it("holds joined rows still under the pointer while a name changes", async () => {
+    const view = (name: string): JoinedView => ({ ...joined, state: { ...joined.state!, people: [...joined.state!.people, { id: "p3", name }], teamBots: [] } });
+    mock.joined = [view("Zoe")];
+    await open({ joinedId: "j1" });
+    await point(section("people").querySelector('ul[aria-label="People"] > li:last-child')!, "pointerover");
+    mock.joined = [view("Ada")];
+    await open({ joinedId: "j1" });
+    expect(rowNames()).toEqual(["Mina", "Edward", "Seo-yeon Park", "Ada"]);
+    await point(section("people").querySelector('ul[aria-label="People"]')!, "pointerout");
+    expect(rowNames()).toEqual(["Mina", "Edward", "Ada", "Seo-yeon Park"]);
   });
 });
 

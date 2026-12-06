@@ -1,4 +1,5 @@
 import "@/components/ProfileFields.test-dom.ts";
+import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -7,15 +8,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store";
 import { BUILT_REMINDER } from "../../shared/pane-note";
 import { workerRuns, type WorkerShownState } from "@/lib/worker-runs";
+import type { GroupJobsInput, JobLine } from "@/lib/group-jobs";
 import { ProviderMark } from "./ProviderIcons";
 import { applyLocale } from "@/lib/i18n";
 import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
-import { WORKER_STATUS, WorkerChip, WorkerRow, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
+import { WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
 import { MediaViewer } from "./MediaViewer";
 
 const run = (label: string) => {
   const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", text: `Launched ${label}\nLabel: ${label}\nWorking folder: C:\\repo\nSession: aaaaaaaa-1` };
   return workerRuns([launch])[0]!;
+};
+
+const shown = (nick: string, state: ShownRun["state"], sessionId: string, at: number): ShownRun => {
+  const base = run(`${nick} | Opus 5.5 | high`);
+  return { run: { ...base, id: sessionId, nick, sessionId, at }, state };
 };
 
 describe("useShareWorkers", () => {
@@ -226,6 +233,88 @@ describe("WorkerRow notes", () => {
   });
 });
 
+describe("WorkerPage", () => {
+  afterEach(() => { applyLocale("en"); });
+
+  const page = async (runs: ShownRun[]) => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Scout", runs, livePanes: new Set(runs.map((each) => each.run.sessionId!)) }, maximized: false, onClose() {} })));
+    return { host, unmount: () => act(async () => root.unmount()) };
+  };
+
+  it.each(["en", "ko"] as const)("fits every status tag to the same labels in %s, so the tags line up", async (locale) => {
+    applyLocale(locale);
+    const { host, unmount } = await page([shown("MOCHI", "waiting", "s-1", 1), shown("NOVA", "failed", "s-2", 2), shown("PIXEL", "working", "s-3", 3), shown("COMET", "done", "s-4", 4)]);
+    const tags = [...host.querySelectorAll<HTMLElement>("[data-worker-state]")];
+    const fits = tags.map((tag) => tag.dataset.tagFit!.split("\n"));
+    expect(tags).toHaveLength(4);
+    expect(fits).toEqual(tags.map(() => fits[0]));
+    expect(fits[0]).toHaveLength(Object.keys(WORKER_STATUS).length);
+    for (const tag of tags) expect(fits[0]).toContain(tag.textContent);
+    await unmount();
+  });
+
+  it("leaves group job tags as plain labels: no fit copy, and the box rules only reach tags that carry one", async () => {
+    const line = (id: string, at: number, author: JobLine["author"], tie?: string): JobLine => ({ id, at, author, tie });
+    const input: GroupJobsInput = {
+      lines: [line("a1", 1, { kind: "host", id: "", name: "Me" }), line("r1", 2, { kind: "bot", id: "b3", name: "Juno" }, "a1")],
+      bots: [{ id: "b1", name: "Vega" }, { id: "b2", name: "Lyra" }, { id: "b3", name: "Juno" }],
+      people: [],
+      host: "Me",
+      me: { id: "me", host: true },
+      working: [{ id: "b1", since: 1 }],
+      queued: ["b2"],
+    };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs: [], jobs: { read: () => input, onJump() {} } }, maximized: false, onClose() {} })));
+    const tags = [...host.querySelectorAll<HTMLElement>("[data-group-jobs] [data-worker-state]")];
+    expect(tags).toHaveLength(3);
+    for (const tag of tags) expect(tag.hasAttribute("data-tag-fit")).toBe(false);
+    await act(async () => root.unmount());
+    const boxed = readFileSync("src/components/PaneTray.css", "utf8").split("\n").filter((rule) => /^\.show-workers \[data-(worker-state|worker-mark)/.test(rule));
+    expect(boxed).toEqual([]);
+  });
+
+  it("keeps one short line per worker: a smaller mark, and the name cuts before the model", async () => {
+    const { host, unmount } = await page([shown("ARGON-TEST-LANE1", "working", "s-1", 1)]);
+    const row = host.querySelector("li > *")!;
+    const [nick, model] = row.querySelectorAll("span.min-w-0 > span");
+    expect(row.className.split(" ")).toEqual(expect.arrayContaining(["py-2", "items-center"]));
+    expect(row.className).not.toMatch(/(^|\s)py-2\.5(\s|$)/);
+    expect(row.firstElementChild!.className.split(" ")).toContain("size-5");
+    expect(nick!.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "flex-1"]));
+    expect(nick!.className.split(" ")).not.toContain("max-w-max");
+    expect(model!.className.split(" ")).toContain("whitespace-nowrap");
+    expect(model!.className).not.toMatch(/(^|\s)flex-1(\s|$)/);
+    await unmount();
+  });
+
+  it("ends every model at the same edge in a list where only some workers have an effort", async () => {
+    const plain = { run: { ...run("Pixel-1 | Opus 5.5"), id: "s-1", sessionId: "s-1", at: 1 }, state: "working" } as ShownRun;
+    const { host, unmount } = await page([plain, shown("Pixel-13", "waiting", "s-2", 2)]);
+    const models = [...host.querySelectorAll("li")].map((row) => [...row.querySelectorAll("span")].find((span) => span.textContent === "Opus 5.5")!);
+    // The pull-in only closes the gap before the effort; with none it would end the model 8 px past the others.
+    expect(models.map((model) => [model.nextElementSibling?.textContent ?? null, model.classList.contains("-mr-2")]).sort()).toEqual([[" · High", true], [null, false]]);
+    await unmount();
+  });
+
+  it("counts the workers under the title and fades empty slots only when there are none", async () => {
+    const two = await page([shown("MOCHI", "waiting", "s-1", 1), shown("NOVA", "failed", "s-2", 2)]);
+    expect(two.host.querySelector(".show-workers-title")!.textContent).toBe("Scout's workers2 workers");
+    expect(two.host.querySelector(".show-workers-empty")).toBeNull();
+    await two.unmount();
+    const one = await page([shown("MOCHI", "waiting", "s-1", 1)]);
+    expect(one.host.querySelector(".show-workers-title p")!.textContent).toBe("1 worker");
+    await one.unmount();
+    const none = await page([]);
+    expect(none.host.querySelector(".show-workers-title")!.textContent).toBe("Scout's workers");
+    expect(none.host.querySelectorAll(".show-workers-empty > i[aria-hidden]")).toHaveLength(3);
+    await none.unmount();
+  });
+});
+
 describe("WorkerChip", () => {
   const realMatchMedia = window.matchMedia.bind(window);
   afterEach(() => {
@@ -238,10 +327,6 @@ describe("WorkerChip", () => {
     Object.defineProperty(window, "matchMedia", { value: () => media, configurable: true, writable: true });
   };
 
-  const shown = (nick: string, state: ShownRun["state"], sessionId: string, at: number): ShownRun => {
-    const base = run(`${nick} | Opus 5.5 | high`);
-    return { run: { ...base, id: sessionId, nick, sessionId, at }, state };
-  };
   const mount = async (runs: ShownRun[], opts?: { onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; livePanes?: Set<string> | null; endedPanes?: Set<string>; hotkeyOf?: (sessionId: string | null) => number | undefined; waitForLive?: boolean; locale?: "en" | "ko" }) => {
     applyLocale(opts?.locale ?? "en");
     const host = document.createElement("div");

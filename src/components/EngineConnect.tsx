@@ -5,12 +5,12 @@ import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
 import { usageAccount } from "@/lib/accounts";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
+import { noteInstallSignIn, useEngineInstall } from "@/lib/use-engine-install";
+import { EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
-import { trackOnboard } from "@/lib/usage-stats";
+import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { lazyView } from "@/lib/stale-build";
 import { LazyView } from "./LazyView";
 
@@ -55,12 +55,14 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const command = installCommandFor(instance.install, instance.installHost);
     if (!canInstall || !command) { trackOnboard("commands"); setCommands(true); return; }
     trackOnboard("installing", instance.driverKind);
+    trackFeature("engine.connect", { kind: instance.driverKind });
     begin(id);
     setOpened((current) => ({ ...current, [id]: false }));
     setBusy((current) => ({ ...current, [id]: true }));
     try {
       const result = await openEngineInstallOrCopy(id, command);
       if (result === "copied") fail(id);
+      if (result === "running" && installSignsIn(instance.install)) noteInstallSignIn(id);
       if (result === "opened") {
         setOpened((current) => ({ ...current, [id]: true }));
         setCommands(true);

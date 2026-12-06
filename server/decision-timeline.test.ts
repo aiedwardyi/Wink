@@ -37,6 +37,8 @@ function fakeStore() {
       return () => listeners.delete(listener);
     },
     messagesFor: (threadId: string) => threads.get(threadId) ?? [],
+    // a fake thread never branches
+    onActivePath: (_threadId: string, ids: readonly string[]) => new Set(ids),
     groups,
     groupByThread: (threadId: string) => groups.get(threadId),
     bot: (id: string) => ({ id, threadId: id.slice(4) }) as never,

@@ -13,6 +13,8 @@ import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
 import type { Message } from "@/state/store";
 import type { PaneNote } from "../../shared/pane-note";
+import { groupJobs, type GroupJob, type GroupJobState, type GroupJobsSource } from "@/lib/group-jobs";
+import { termElapsed } from "@/lib/terminal-skin";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
@@ -44,11 +46,11 @@ export function useWorkerRows(workers: ShownRun[], messages: Message[]) {
   return { workerAt, open, toggle };
 }
 
-export function WorkerMark({ provider, compact = false }: { provider: string | null; compact?: boolean }) {
+export function WorkerMark({ provider, compact = false, small = false }: { provider: string | null; compact?: boolean; small?: boolean }) {
   // brand marks stay untinted; only the script and unknown-model glyphs take the ink color
-  const size = 14;
+  const size = small ? 12 : 14;
   return (
-    <span aria-hidden={compact || undefined} className={compact ? "mr-1.5 inline-flex size-3.5 shrink-0 items-center justify-center align-middle" : "flex size-6 shrink-0 items-center justify-center rounded-md border border-hairline/40 bg-raised"}>
+    <span aria-hidden={compact || undefined} className={compact ? "mr-1.5 inline-flex size-3.5 shrink-0 items-center justify-center align-middle" : cn("flex size-6 shrink-0 items-center justify-center rounded-md border border-hairline/40 bg-raised", small && "size-5")}>
       {provider === "script" ? <ScrollText size={size} className="text-ink-secondary" aria-hidden /> : provider ? <ProviderBrandMark driverKind={provider} size={size} /> : <Bot size={size} className="text-ink-secondary" aria-hidden />}
     </span>
   );
@@ -67,30 +69,30 @@ function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   );
 }
 
-function WorkerStatus({ state }: { state: WorkerShownState }) {
+function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; label?: string; tag?: boolean }) {
   const { t } = useI18n();
   const status = WORKER_STATUS[state];
   return (
-    <span data-worker-state={state} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
+    <span data-worker-state={state} data-tag-fit={tag ? Object.values(WORKER_STATUS).map(({ key }) => t(key)).join("\n") : undefined} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
       <WorkerStatusMark state={state} />
-      {t(status.key)}
+      {label ?? t(status.key)}
     </span>
   );
 }
 
-function WorkerLine({ run, state, nickFirst = false }: ShownRun & { nickFirst?: boolean }) {
+function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & { nickFirst?: boolean; pane?: boolean }) {
   const { t } = useI18n();
   const effort = run.model && run.effort ? chipEffortLabel(run.effort, t) : "";
   const short = run.model && run.effort ? chipEffortShortLabel(run.effort, t) : "";
   return (
     <>
-      <WorkerMark provider={run.provider} />
+      <WorkerMark provider={run.provider} small={pane} />
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span className="truncate font-medium text-ink">{run.nick}</span>
+        <span className={cn("truncate font-medium text-ink", pane && "min-w-6 flex-1")}>{run.nick}</span>
         {run.model && (nickFirst ? (
-          // Basis zero shrinks the model first and the cap, margin and pre keep the spaced dot beside it.
+          // Basis zero shrinks the model first, or the nick in the pane, and the cap, margin and pre keep the spaced dot beside it.
           <>
-            <span className="min-w-0 max-w-max flex-1 -mr-2 truncate whitespace-nowrap text-ink-secondary">{run.model}</span>
+            <span className={cn("min-w-0 truncate whitespace-nowrap text-ink-secondary", effort && "-mr-2", !pane && "max-w-max flex-1")}>{run.model}</span>
             {effort && <span className="shrink-0 whitespace-pre text-ink-secondary">{" · "}{short}</span>}
           </>
         ) : (
@@ -100,7 +102,7 @@ function WorkerLine({ run, state, nickFirst = false }: ShownRun & { nickFirst?: 
           </span>
         ))}
       </span>
-      <WorkerStatus state={state} />
+      <WorkerStatus state={state} tag={pane} />
     </>
   );
 }
@@ -173,8 +175,8 @@ const FOCUSABLE =
 
 const ENTRY_CLASS = "flex w-full items-center gap-2.5 border-b border-hairline/40 py-2.5 text-left text-[13px] last:border-b-0";
 
-function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, hotkeyOf }: { runs: ShownRun[]; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
-  const entry = cn(ENTRY_CLASS, inset && "px-3");
+function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, pane = false, hotkeyOf }: { runs: ShownRun[]; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; pane?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
+  const entry = cn(ENTRY_CLASS, inset && "px-3", pane && "py-2 max-md:py-[9px]");
   return (
     // The sheet's list spans its padding, so a phone's overlay scrollbar paints there instead of over the status.
     <ul
@@ -191,7 +193,7 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
           return (
             <li key={shown.run.id}>
               <div className={entry}>
-                <WorkerLine {...shown} nickFirst={nickFirst} />
+                <WorkerLine {...shown} nickFirst={nickFirst} pane={pane} />
               </div>
             </li>
           );
@@ -209,7 +211,7 @@ function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, ni
               }}
               className={cn(entry, "hover:bg-raised/50")}
             >
-              <WorkerLine {...shown} nickFirst={nickFirst} />
+              <WorkerLine {...shown} nickFirst={nickFirst} pane={pane} />
             </button>
           </li>
         );
@@ -321,8 +323,8 @@ function WorkerList({ title, runs, livePanes, onClose, onOpenTerminalPane, onOpe
   );
 }
 
-/** A chat's worker list as its header hands it to the side pane. */
-export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void };
+/** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs. */
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource };
 
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
@@ -341,10 +343,10 @@ const emitSources = () => { for (const listener of sourceListeners) listener(); 
 /** The pane renders in App, away from the chat that owns the runs and terminal callbacks, so the chat shares them by thread. */
 export function useShareWorkers(threadId: string, source: WorkerSource | undefined) {
   const on = source !== undefined;
-  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal } = source ?? {};
+  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs } = source ?? {};
   useEffect(() => {
     if (!on) return;
-    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal };
+    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs };
     sources.set(threadId, shared);
     emitSources();
     return () => {
@@ -352,7 +354,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
       sources.delete(threadId);
       emitSources();
     };
-  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal]);
+  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs]);
 }
 
 export function useSharedWorkers(threadId: string | undefined): WorkerSource | undefined {
@@ -371,16 +373,93 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
     return () => window.removeEventListener("orbit:close-worker-menu", onClose);
   }, [onClose, phone]);
   const listed = source ? listedFor(source) : [];
+  const read = source?.jobs?.read;
+  const jobs = useMemo(() => read ? groupJobs(read()) : [], [read]);
+  const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
       <div className="verify-watch-bar show-frame-bar">
-        <Bot size={14} aria-hidden className="show-frame-icon" />
-        <h2 className="show-frame-name">{source ? t("workers.title", { name: source.name }) : t("show.workers")}</h2>
+        <span aria-hidden className="show-workers-crest"><Bot size={20} /></span>
+        <div className="show-workers-title">
+          <h2 className="show-frame-name">{source ? t("workers.title", { name: source.name }) : t("show.workers")}</h2>
+          {listed.length > 0 && <p>{t(listed.length === 1 ? "workers.countOne" : "workers.countMany", { count: listed.length })}</p>}
+        </div>
       </div>
+      {jobs.length > 0 && source?.jobs && <GroupJobEntries jobs={jobs} onJump={source.jobs.onJump} onClose={onClose} />}
       {listed.length > 0
-        ? <WorkerEntries inset nickFirst runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
-        : source && <p className="px-3 py-4 text-[13px] text-ink-secondary">{t("terminal.workersEmpty", { name: source.name })}</p>}
+        ? <WorkerEntries inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
+        : source && !jobs.length && (
+          <div className="show-workers-empty">
+            <p><span aria-hidden><Bot size={14} /></span>{t(empty, { name: source.name })}</p>
+            <i aria-hidden /><i aria-hidden /><i aria-hidden />
+          </div>
+        )}
     </div>
+  );
+}
+
+const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", cancelled: "ended", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
+const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", waiting: "groupJobs.needsSomeone", done: "workers.done", failed: "groupJobs.couldntFinish", cancelled: "groupJobs.cancelled", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;
+
+/** A group's bot jobs: a tap lands on the ask, or on a finished job's answer. A live row names no ask, so it has no tap. */
+function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: (messageId: string) => void; onClose: () => void }) {
+  const { t } = useI18n();
+  const ticking = jobs.some((job) => job.state === "working");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return (
+    <ul data-group-jobs className="min-h-0 shrink-0 overflow-y-auto">
+      {jobs.map((job) => {
+        const target = job.askId && (job.state === "done" && job.answerId ? job.answerId : job.askId);
+        const minutes = Math.max(0, Math.floor((now - job.since) / 60_000));
+        const meta = [
+          job.asker === undefined ? "" : job.asker === null ? t("groupJobs.forYou") : t("groupJobs.for", { name: job.asker }),
+          // the status already names the PC it can't reach, and a phone row has no room for both
+          job.state === "unreachable" ? "" : job.pc === null ? t("groupJobs.onYourPc") : t("groupJobs.onPc", { name: job.pc }),
+          job.state === "working" ? termElapsed(now - job.since)
+            : job.state === "done" && job.took !== undefined ? termElapsed(job.took)
+            : job.state === "unreachable" ? (minutes ? t("groupJobs.lastUpdate", { count: minutes }) : t("groupJobs.lastUpdateNow"))
+            : "",
+          job.state === "done" && !job.answerId ? t("groupJobs.noAnswer") : "",
+        ].filter(Boolean).join(" · ");
+        const row = (
+          <>
+            <WorkerMark provider={null} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate font-medium text-ink">{job.bot}</span>
+              <span data-job-meta className="truncate text-[12.5px] text-ink-secondary">{meta}</span>
+            </span>
+            <WorkerStatus state={JOB_MARK[job.state]} label={t(JOB_LABEL[job.state], { name: job.pc ?? "" })} />
+          </>
+        );
+        return (
+          <li key={job.id}>
+            {target ? (
+              <button
+                type="button"
+                data-group-job={job.id}
+                data-job-state={job.state}
+                data-job-target={target}
+                onClick={() => {
+                  onJump(target);
+                  onClose();
+                }}
+                className={cn(ENTRY_CLASS, "px-3 hover:bg-raised/50")}
+              >
+                {row}
+              </button>
+            ) : (
+              <div data-group-job={job.id} data-job-state={job.state} className={cn(ENTRY_CLASS, "px-3")}>{row}</div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

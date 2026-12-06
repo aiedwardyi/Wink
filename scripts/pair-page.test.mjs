@@ -35,6 +35,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
+  sessionStorage.clear();
   document.body.innerHTML = "";
 });
 
@@ -330,6 +331,102 @@ describe("pair page", () => {
       await vi.waitFor(() => expect(page.status.className).toBe("status error"));
       expect(page.status.textContent).toBe(text);
       expect(page.form.hidden).toBe(false);
+    }
+  });
+});
+
+describe("pair page for the Wink app", () => {
+  const KEY = "A".repeat(42) + "w";
+  const CODE = "C".repeat(42) + "w";
+
+  it("carries the app's key and port to the Google start, and drops a malformed or partial one", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    const heads = [];
+    const answer = async (url, init = {}) => (init.method === "HEAD" ? (heads.push(url), new Response(null, { status: 204 })) : new Promise(() => {}));
+    open(`/pair?g=1&app=${KEY}&port=51234`, answer);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(`/api/phone/google/start?app=${KEY}&port=51234`));
+    expect(heads).toEqual([`/api/phone/google/start?app=${KEY}&port=51234`]);
+    for (const query of ["app=x%26y&port=51234", `app=${KEY}`, `app=${KEY}&port=0`, `app=${KEY}&port=1%26x`]) {
+      assign.mockClear();
+      open(`/pair?g=1&${query}`, answer);
+      await vi.waitFor(() => expect(assign, query).toHaveBeenCalledExactlyOnceWith("/api/phone/google/start"));
+    }
+  });
+
+  it("takes the code to the app's loopback and stays put, instead of loading the PC in this tab", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    const replace = vi.spyOn(location, "replace").mockImplementation(() => {});
+    const page = open("/pair#g=id.token.sig&n=Home", googlePc({ signIn: () => Response.json({ ok: true, app: { port: 51234, code: CODE } }) }));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(`http://127.0.0.1:51234/?code=${CODE}`));
+    const title = document.getElementById("title");
+    expect(title.querySelector(".spinner")).toBeNull();
+    expect(title.textContent).toBe("Opening Home…");
+    expect(replace).not.toHaveBeenCalled();
+    expect(page.status.textContent).toBe("");
+    expect(page.form.hidden).toBe(true);
+  });
+
+  it("keeps the app's key and port through a failed Google return, so trying again still signs the app in", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    const limited = googlePc({ signIn: () => Response.json({ error: "rate-limited" }, { status: 429 }) });
+    const ready = async (url, init = {}) => (init.method === "HEAD" ? new Response(null, { status: 204 }) : new Promise(() => {}));
+    open(`/pair?g=1&app=${KEY}&port=51234`, ready);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledOnce());
+    assign.mockClear();
+    let page = open("/pair#g=id.token.sig&n=Home", async (url, init = {}) => (init.method === "HEAD" ? new Response(null, { status: 204 }) : limited(url, init)));
+    await vi.waitFor(() => expect(page.google.hidden).toBe(false));
+    page.google.click();
+    expect(assign).toHaveBeenCalledExactlyOnceWith(`/api/phone/google/start?app=${KEY}&port=51234`);
+    // A later visit of its own is the browser's sign-in again.
+    assign.mockClear();
+    open("/pair", ready);
+    page = open("/pair#g=id.token.sig&n=Home", async (url, init = {}) => (init.method === "HEAD" ? new Response(null, { status: 204 }) : limited(url, init)));
+    await vi.waitFor(() => expect(page.google.hidden).toBe(false));
+    page.google.click();
+    expect(assign).toHaveBeenCalledExactlyOnceWith("/api/phone/google/start");
+  });
+
+  it("offers a fresh app sign-in when the successful Google return loses its body", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    const replace = vi.spyOn(location, "replace").mockImplementation(() => {});
+    const start = `/api/phone/google/start?app=${KEY}&port=51234`;
+    const answer = vi.fn(async (url, init) => {
+      if (url === start && init.method === "HEAD") return new Response(null, { status: 204 });
+      const body = new ReadableStream({ start: (stream) => stream.error(new TypeError("connection closed")) });
+      return new Response(body, { status: 200 });
+    });
+    open(`/pair?g=1&app=${KEY}&port=51234`, answer);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(start));
+    assign.mockClear();
+    answer.mockClear();
+    const page = open("/pair#g=id.token.sig&n=Home", answer);
+    await vi.waitFor(() => expect(replace.mock.calls.length > 0 || !page.google.hidden).toBe(true));
+    expect(replace).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(answer.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+    expect(page.status.className).toBe("status error");
+    expect(page.google.hidden).toBe(false);
+    page.google.click();
+    expect(assign).toHaveBeenCalledExactlyOnceWith(start);
+  });
+
+  it("clears the Google fragment and delivers the callback when tab storage is unavailable", async () => {
+    vi.stubGlobal("sessionStorage", {
+      getItem() { throw new DOMException("disabled", "SecurityError"); },
+      removeItem() { throw new DOMException("disabled", "SecurityError"); },
+    });
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    open("/pair#g=id.token.sig&n=Home", googlePc({ signIn: () => Response.json({ ok: true, app: { port: 51234, code: CODE } }) }));
+    expect(location.hash).toBe("");
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledExactlyOnceWith(`http://127.0.0.1:51234/?code=${CODE}`));
+  });
+
+  it("goes nowhere but its own error for a malformed app answer", async () => {
+    const assign = vi.spyOn(location, "assign").mockImplementation(() => {});
+    for (const app of [{ port: "51234", code: CODE }, { port: 51234, code: "x/y" }, { port: 0, code: CODE }, { port: 51234 }, true]) {
+      const page = open("/pair#g=id.token.sig&n=Home", googlePc({ signIn: () => Response.json({ ok: true, app }) }));
+      await vi.waitFor(() => expect(page.status.className).toBe("status error"));
+      expect(assign).not.toHaveBeenCalled();
     }
   });
 });

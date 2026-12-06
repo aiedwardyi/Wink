@@ -26,6 +26,7 @@ const en = {
   "packaged.deviceLinkInvalid": "That is not this PC's phone link.",
   "packaged.deviceUnreachable": "Can't reach {name}",
   "packaged.deviceUnreachableHelp": "Check that it's on and Tailscale is connected.",
+  "packaged.deviceRelayUnreachableHelp": "Check that it's on and connected to the internet.",
   "packaged.deviceRetry": "Retry",
   "packaged.deviceConnecting": "Connecting to {name}",
   "packaged.deviceFileFailed": "Couldn't download that file from the other PC.",
@@ -65,6 +66,13 @@ const en = {
   "update.restartNow": "Restart now",
   "update.later": "Later",
   "update.backToStable": "Back to stable release",
+  "install.installing": "Installing {name}. This can take 1-2 minutes...",
+  "install.theEngine": "the engine",
+  "install.gitFailed": "Git was skipped. Chat works without it; Git is only needed for code projects. Press G to ask for Git again, or any other key to go on.",
+  "install.pathAdded": "Done: Wink added {folder} to your PATH.",
+  "install.signedIn": "Signed in. Go back to Wink; you can close this window.",
+  "install.nodeFailed": "Node.js didn't install. Install Node.js LTS from https://nodejs.org, then try the install again in Wink.",
+  "install.failed": "The install didn't finish. See the error above, then try the install again in Wink.",
 };
 
 const ko = {
@@ -85,6 +93,7 @@ const ko = {
   "packaged.deviceLinkInvalid": "이 PC의 휴대폰 링크가 아닙니다.",
   "packaged.deviceUnreachable": "{name}에 연결할 수 없습니다",
   "packaged.deviceUnreachableHelp": "켜져 있고 Tailscale이 연결되어 있는지 확인하세요.",
+  "packaged.deviceRelayUnreachableHelp": "켜져 있고 인터넷에 연결되어 있는지 확인하세요.",
   "packaged.deviceRetry": "다시 시도",
   "packaged.deviceConnecting": "{name}에 연결 중",
   "packaged.deviceFileFailed": "다른 PC에서 파일을 내려받지 못했습니다.",
@@ -124,6 +133,13 @@ const ko = {
   "update.restartNow": "지금 다시 시작",
   "update.later": "나중에",
   "update.backToStable": "안정 버전으로 돌아가기",
+  "install.installing": "{name} 설치 중이에요. 1~2분 정도 걸릴 수 있어요...",
+  "install.theEngine": "엔진",
+  "install.gitFailed": "Git 설치를 건너뛰었어요. 채팅은 Git 없이도 돼요. Git은 코드 작업에만 필요해요. Git을 다시 요청하려면 G, 계속하려면 다른 키를 누르세요.",
+  "install.pathAdded": "완료: Wink가 {folder} 폴더를 PATH에 추가했어요.",
+  "install.signedIn": "로그인했어요. Wink로 돌아가세요. 이 창은 닫아도 돼요.",
+  "install.nodeFailed": "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
+  "install.failed": "설치가 끝나지 않았어요. 위의 오류를 확인한 뒤 Wink에서 다시 설치해 주세요.",
 };
 
 const catalogs = { en, ko };

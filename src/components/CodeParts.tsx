@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, ChevronDown, ChevronRight, GitMerge, GitPullRequest, PanelRight } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Check, ChevronDown, ChevronRight, GitMerge, GitPullRequest, PanelRight } from "lucide-react";
 import type { MapDiff, MapDiffLine, MapFile } from "../../shared/map-pane";
 import { mapFlowStages, type MapFlow } from "../../shared/map-flow";
 import { request } from "@/lib/api-request";
@@ -54,7 +54,12 @@ export function Pr({ flow }: { flow: MapFlow | null | undefined }) {
     <div className="code-pr" data-ci={ci} title={pr.title}>
       <Icon size={14} aria-hidden />
       <span className="code-pr-number">#{pr.number}</span>
-      {ci && <span className="code-ci">{t(`code.ci.${ci}`, { count: (ci === "fail" ? checks?.fail : checks?.pending) ?? 0 })}</span>}
+      {ci && (
+        <span className="code-ci">
+          {ci === "pass" ? <Check size={12} aria-hidden /> : ci === "fail" ? <AlertTriangle size={12} aria-hidden /> : ci === "run" && <i />}
+          <span>{t(`code.ci.${ci}`, { count: (ci === "fail" ? checks?.fail : checks?.pending) ?? 0 })}</span>
+        </span>
+      )}
     </div>
   );
 }

@@ -1,11 +1,11 @@
 import * as fs from "node:fs";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as auth from "./antigravity-auth.ts";
-import { ANTIGRAVITY_KEYRING, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, signedOutMarkFile } from "./antigravity-auth.ts";
+import { ANTIGRAVITY_KEYRING, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
 
 // Spied on below: a mark another process holds open cannot be removed.
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
@@ -74,6 +74,68 @@ describe("Antigravity keyring sign-in", () => {
     expect(await auth.check(true)).toBe(false);
     probe.mockResolvedValue(true);
     expect(await auth.check()).toBe(true);
+  });
+
+  it("keeps agy's refusal over a sign-in that is still saved, until agy signs in after it", async () => {
+    let signedInAt: number | undefined = 900;
+    const probe = vi.fn(async () => true);
+    const auth = antigravitySignIn(probe, () => undefined, () => signedInAt, () => 1_000);
+    expect(await auth.check()).toBe(true);
+    auth.refuse();
+    expect(await auth.check()).toBe(false);
+    // The refused run's own startup sign-in is older than the refusal.
+    expect(await auth.check(true)).toBe(false);
+    signedInAt = 1_000;
+    expect(await auth.check(true)).toBe(false);
+    signedInAt = undefined;
+    expect(await auth.check(true)).toBe(false);
+    signedInAt = 1_001;
+    expect(await auth.check()).toBe(true);
+  });
+
+  it("ends a refusal on a turn that went through, and reads nothing saved as signed out either way", async () => {
+    const probe = vi.fn<() => Promise<boolean | undefined>>(async () => true);
+    const auth = antigravitySignIn(probe, () => undefined, () => undefined);
+    auth.refuse();
+    expect(await auth.check(true)).toBe(false);
+    auth.record(true);
+    expect(await auth.check(true)).toBe(true);
+    auth.refuse();
+    probe.mockResolvedValue(undefined);
+    expect(await auth.check(true)).toBe(false);
+    auth.record(true);
+    probe.mockResolvedValue(false);
+    expect(await auth.check(true)).toBe(false);
+  });
+
+  it("keeps agy's refusal across a restart, until a turn goes through", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-agy-refused-"));
+    try {
+      const mark = () => signedOutMarkFile(join(dir, "gemini-sign-in-refused"));
+      const open = () => antigravitySignIn(async () => true, () => undefined, () => 900, () => 1_000, mark());
+      open().refuse();
+      const reopened = open();
+      expect(await reopened.check(true)).toBe(false);
+      reopened.record(true);
+      expect(existsSync(join(dir, "gemini-sign-in-refused"))).toBe(false);
+      expect(await open().check(true)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("tells listeners when a turn's answer changes what it reads, and only then", async () => {
+    const auth = antigravitySignIn(async () => true);
+    expect(await auth.check()).toBe(true);
+    const seen: (boolean | undefined)[] = [];
+    auth.onChange((authenticated) => seen.push(authenticated));
+    auth.record(true);
+    auth.refuse();
+    auth.refuse();
+    auth.record(true);
+    auth.record(true);
+    auth.record(false);
+    expect(seen).toEqual([false, true, false]);
   });
 
   it("falls back to the log only when the keyring cannot be probed", async () => {
@@ -480,6 +542,17 @@ describe("Antigravity account from agy's logs", () => {
     expect(readAntigravityLogSignIn(home({ "cli-20261119_100000.log": "I1119 11:00:00.1 1 main.go:1] started\n" }))).toBeUndefined();
   });
 
+  it("reads when agy last signed in from the line's own time, and nothing after a logout", () => {
+    // agy's real line head: month and day, local time to the microsecond, no year.
+    const line = "I1204 11:18:49.607525       1 server_oauth.go:221] applyAuthResult: email=ed@example.com, authMethod=consumer, quotaProject=\n";
+    expect(readAntigravitySignedInAt(home({ "cli-20261204_111849.log": line }))).toBe(new Date(2026, 11, 4, 11, 18, 49, 607).getTime());
+    // A sign-in made hours into a run counts from its line, not from when the run started.
+    expect(readAntigravitySignedInAt(home({ "cli-20261204_080000.log": line }))).toBe(new Date(2026, 11, 4, 11, 18, 49, 607).getTime());
+    expect(readAntigravitySignedInAt(home({ "cli-20261231_235959.log": line.replace("I1204", "I0101") }))).toBe(new Date(2027, 0, 1, 11, 18, 49, 607).getTime());
+    expect(readAntigravitySignedInAt(home({ "cli-20261204_111849.log": `${line}I1204 11:19:00.000001 1 auth_manager.go:315] Logging out current user\n` }))).toBeUndefined();
+    expect(readAntigravitySignedInAt(home({ "cli-20261204_111849.log": "I1204 11:18:49.607525 1 main.go:1] started\n" }))).toBeUndefined();
+  });
+
   it("reads the ACP server's logs, where Wink's own sign-out lands, by time and not by name", () => {
     // Real agy 1.5.14: an ACP logout writes to acp-server-<stamp>-<n>.log, not cli-*.log.
     const { logFile, logLine } = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/antigravity/acp-logout.json", import.meta.url), "utf8")).reply;
@@ -489,8 +562,39 @@ describe("Antigravity account from agy's logs", () => {
     }))).toBe(false);
     expect(readAntigravityAccount(home({
       [logFile]: `${logLine}\n`,
-      "cli-20261122_170000.log": signedIn("new@example.com", "consumer"),
+      "cli-20261122_170000.log": signedIn("new@example.com", "consumer").replace("I1119 10:47:13.5", "I1122 17:00:01.2"),
     }))).toBe("new@example.com");
+  });
+
+  it("takes the newest sign-in across every log, not the newest log's", async () => {
+    const line = (clock: string, email: string) => `I1204 ${clock}.123000 1 server_oauth.go:221] applyAuthResult: email=${email}, authMethod=consumer, quotaProject=\n`;
+    const env = home({ "cli-20261204_090000.log": line("09:00:00", "old@example.com"), "cli-20261204_100000.log": line("10:00:00", "old@example.com") });
+    const auth = antigravitySignIn(async () => true, () => true, () => readAntigravitySignedInAt(env), () => new Date(2026, 11, 4, 11).getTime());
+    auth.refuse();
+    expect(await auth.check(true)).toBe(false);
+    // The 09:00 run is still open and signs in again at noon.
+    appendFileSync(join(env.HOME, ".gemini", "antigravity-cli", "log", "cli-20261204_090000.log"), line("12:00:00", "new@example.com"));
+    expect(readAntigravitySignedInAt(env)).toBe(new Date(2026, 11, 4, 12, 0, 0, 123).getTime());
+    expect(readAntigravityAccount(env)).toBe("new@example.com");
+    expect(await auth.check(true)).toBe(true);
+  });
+
+  it("sees a sign-in from an older run that is still open after 20 newer runs started", async () => {
+    const line = (clock: string) => `I1204 ${clock}.123000 1 server_oauth.go:221] applyAuthResult: email=ed@example.com, authMethod=consumer, quotaProject=\n`;
+    const at = (hour: number, minute = 0, second = 0) => new Date(2026, 11, 4, hour, minute, second).getTime();
+    const newer = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`cli-20261204_1000${String(i).padStart(2, "0")}.log`, line(`10:00:${String(i).padStart(2, "0")}`)]));
+    const env = home({ "cli-20261204_090000.log": line("09:00:00"), ...newer });
+    const dir = join(env.HOME, ".gemini", "antigravity-cli", "log");
+    for (const name of Object.keys(newer)) utimesSync(join(dir, name), at(10) / 1000, at(10) / 1000);
+    const auth = antigravitySignIn(async () => true, () => true, () => readAntigravitySignedInAt(env), () => at(11));
+    auth.refuse();
+    expect(await auth.check(true)).toBe(false);
+    // The 09:00 run (a terminal left open) signs in again at noon, after the refusal.
+    const open = join(dir, "cli-20261204_090000.log");
+    appendFileSync(open, line("12:00:00"));
+    utimesSync(open, at(12) / 1000, at(12) / 1000);
+    expect(readAntigravitySignedInAt(env)).toBe(at(12) + 123);
+    expect(await auth.check(true)).toBe(true);
   });
 
   it("forgets logs that are no longer listed", () => {
@@ -529,8 +633,8 @@ describe("agy's code-flow sign-in log", () => {
     expect(readAntigravityLogSignIn(env)).toBe(true);
   });
 
-  it("orders acp-login logs by stamp with the others", () => {
-    const env = home({ "acp-login-20261125_191430-29948.log": signedIn, "acp-server-20261125_200000-1.log": loggedOut });
+  it("orders acp-login logs by time with the others", () => {
+    const env = home({ "acp-login-20261125_191430-29948.log": signedIn, "acp-server-20261125_200000-1.log": loggedOut.replace("19:07:20", "20:00:05") });
     expect(readAntigravityAccount(env)).toBeUndefined();
     expect(readAntigravityLogSignIn(env)).toBe(false);
   });

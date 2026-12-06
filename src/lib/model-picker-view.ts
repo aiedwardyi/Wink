@@ -5,12 +5,14 @@ export type ModelPickerView = "dial" | "list" | "chart" | "quick";
 
 const KEY = "omb-model-picker-view";
 const watchers = new Set<() => void>();
-let kept: ModelPickerView = "dial";
+let kept: ModelPickerView = "quick";
 
 export function loadModelPickerView(): ModelPickerView {
   try {
     const view = localStorage.getItem(KEY);
-    return view === "list" || view === "chart" || view === "quick" ? view : "dial";
+    if (view === "dial" || view === "list" || view === "chart") return view;
+    // A saved Machine style predates its removal and opens Dial.
+    return view === "machine" ? "dial" : "quick";
   } catch {
     return kept;
   }

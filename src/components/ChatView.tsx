@@ -15,6 +15,7 @@ import {
   Crown,
   ListTree,
   Loader2,
+  NotebookPen,
   Pin,
   RefreshCw,
   Search,
@@ -34,6 +35,7 @@ import {
 } from "@/state/store";
 import { EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
+import { LinkedText } from "./LinkedText";
 import { GeminiKeyCard } from "./GeminiKey";
 import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
@@ -124,7 +126,8 @@ import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
-import { activeRunForBot, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { activeRunForBot, notesThreadReturn, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
@@ -209,6 +212,7 @@ export function ErrorRow({
   usageLimit,
   usageWait,
   signIn,
+  accountRefused,
   bound,
   folder,
   botId,
@@ -222,6 +226,8 @@ export function ErrorRow({
   usageLimit?: { resetsAt: number | null; model?: boolean };
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
   signIn?: boolean;
+  /** message is the provider's own line about the account: shown as written. */
+  accountRefused?: boolean;
   /** setupInstance is the account the turn failed on, not the bot's engine. */
   bound?: boolean;
   folder?: string;
@@ -242,7 +248,7 @@ export function ErrorRow({
     );
   }
   if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
-  const shown = chatErrorText(message, botName ?? t("errors.bot"), t);
+  const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
     <button
@@ -265,14 +271,14 @@ export function ErrorRow({
         <div className="flex items-start gap-2">
           <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" />
           <span className="min-w-0 break-words">
-            {setupInstance ? localizeServerLine(message, t) : shown?.text ?? message}
+            {setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}
           </span>
         </div>
         {!setupInstance && <ErrorDetails raw={shown?.raw} />}
         {action === "cli" && setupInstance ? (
           <>
             <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
-            {/* agy never reports signed-in, so the card can't flip to Retry */}
+            {/* a sign-in made outside Wink shows only at the next engine check */}
             {signIn && retryButton}
           </>
         ) : (
@@ -372,6 +378,8 @@ export const NoteMessage = memo(function NoteMessage({ message }: { message: Mes
   const [open, setOpen] = useState(false);
   const note = parsePaneNote(message.text ?? "");
   const title = noteTitle(note, t, message.noteType);
+  // a taken-home line is the whole note, so it shows open
+  if (message.takenHome) return <div data-orbit-note data-taken-home className="w-full max-w-2xl whitespace-pre-wrap break-words rounded-lg border border-hairline/30 bg-inset/25 px-3 py-2 text-[12.5px] leading-relaxed text-ink-secondary">{message.text}</div>;
   return (
     <div className="flex w-full flex-col items-start gap-1">
       <button
@@ -864,6 +872,7 @@ const MessagesList = memo(function MessagesList({
                     usageLimit={m.tool.usageLimit}
                     usageWait={m.tool.usageWait}
                     signIn={m.tool.signIn}
+                    accountRefused={m.tool.accountRefused}
                     identities={state.instances.map((instance) => instance.snapshot.account)}
                   />
                 );
@@ -1023,7 +1032,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     tasks: bot.tasks,
     runs: state.routineRuns,
     groups: state.groups,
-  });
+  }) ?? notesThreadReturn({ viewedThreadId: bot.threadId, tasks: bot.tasks, runs: state.routineRuns });
   const find = useSearchFindSeed(bot.threadId, !preview);
   const findOpen = find.findOpen;
   const { replyTo, selectReply: pickReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
@@ -1067,7 +1076,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
-  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => row.secret?.target === "geminiApiKey" && !row.secret.provided && !row.secret.dismissed);
+  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
     () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
@@ -1785,9 +1794,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             role="status"
             className="mb-2 flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] px-3 py-1.5"
           >
-            <Clock size={13} className="shrink-0 text-accent" />
+            {"notes" in runReturn ? <NotebookPen size={13} className="shrink-0 text-accent" /> : <Clock size={13} className="shrink-0 text-accent" />}
             <p className="min-w-0 flex-1 truncate text-[12.5px] text-ink">
-              {t("chat.routineRunThread", { name: runReturn.name })}
+              {t("notes" in runReturn ? "chat.notesFromThread" : "chat.routineRunThread", { name: runReturn.name })}
             </p>
             {(runReturn.group || runReturn.botThreadId) && (
               <button

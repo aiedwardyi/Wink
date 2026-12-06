@@ -63,6 +63,8 @@ export interface SecretRequestCardData {
   provided?: boolean;
   dismissed?: boolean;
   resumed?: boolean;
+  /** Asked again below: the newer box is the open one. */
+  retired?: boolean;
   error?: string;
 }
 
@@ -97,6 +99,7 @@ export interface Message {
     detail?: ToolDetail;
     setup?: boolean;
     signIn?: boolean;
+    accountRefused?: boolean;
     accountId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
@@ -107,6 +110,8 @@ export interface Message {
   /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. */
   quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true };
   roomEcho?: { groupId: string; noted?: true };
+  /** A group line its owner took home, kept under its real author. */
+  takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
   /** The turn ended before this reply finished. */
@@ -134,8 +139,18 @@ export interface Message {
   replyToId?: string;
   /** Stable client identity for at-most-once chat POST retries. */
   sendId?: string;
+  /** rooms: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
+  mentionIds?: string[];
   /** rooms: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: MausColor };
+  /** rooms: the bot whose question card this typed line answers. */
+  askedBy?: string;
+  /** rooms: the line the bot's turn that posted this row answers. */
+  turnLineId?: string;
+  /** Team rooms: an ask's line that ended it without an answer. */
+  askEnd?: "failed" | "cancelled";
+  /** rooms: the row its turn ended on, saved as the turn completed. */
+  turnEnd?: true;
   /** Team rooms: the room log entry this line mirrors, its author and files. */
   author?: { kind: "host" | "person" | "bot"; id: string; name: string; owner?: string };
   roomEntryId?: string;
@@ -213,7 +228,7 @@ export interface Group {
   hasMore?: boolean;
   /** A team room this PC hosts; `room` is its live roster. */
   hosted?: { roomId: string };
-  room?: { name: string; people: Array<{ id: string; name: string; works?: boolean }>; joins: RoomJoin[]; teamBots?: TeamBot[]; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
+  room?: { name: string; people: Array<{ id: string; name: string; works?: boolean }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number }>; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
 }
 
 /** A teammate's own bot in a team room; it runs on its owner's PC. */
@@ -263,6 +278,8 @@ export interface Task {
    * legacy home-folder session; absent = not pinned yet */
   cwd?: string | null;
   taskState?: TaskResumePacket;
+  /** A private chat holding lines its owner took home from one group. */
+  notesFrom?: { id: string; name: string };
 }
 
 export interface TaskResumePacket {
@@ -566,6 +583,8 @@ export interface AppState {
   /** The server's bot list file is there but did not load: an empty `bots` is not a first run. */
   botsUnreadable: boolean;
   error: string | null;
+  /** A passing "it worked" line; never shown over an error, and never clears one. */
+  notice?: { text: string } | null;
   mascotMotion: {
     botId: string;
     nonce: number;
@@ -763,6 +782,7 @@ export type Action =
   | { type: "stopReleased"; botId: string; until: number }
   | { type: "connected"; value: boolean }
   | { type: "error"; message: string | null }
+  | { type: "notice"; notice: { text: string }; clear?: boolean }
   | { type: "toggleSettings"; open?: boolean; avatar?: boolean; keepGoing?: boolean; memory?: MemoryTarget }
   | { type: "togglePlugins"; open?: boolean }
   | { type: "toggleInspector"; open?: boolean }

@@ -2,8 +2,9 @@ import "./ProfileFields.test-dom.ts";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { persistPreference, I18nProvider } from "@/lib/i18n";
+import { persistPreference, I18nProvider, translate } from "@/lib/i18n";
 import { MOTION_LARGE_MS } from "@/lib/motion";
+import * as usageStats from "@/lib/usage-stats";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { InstanceInfo } from "@/state/store";
 import { Onboarding } from "./Onboarding";
@@ -193,6 +194,14 @@ describe("first engine connection", () => {
     expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
   });
 
+  it("tracks engine.connect with the driver kind when Install is pressed", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature");
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    expect(track).not.toHaveBeenCalled();
+    await click("ClaudeInstall");
+    expect(track).toHaveBeenCalledExactlyOnceWith("engine.connect", { kind: "claudeAgent" });
+  });
+
   it("shows each engine once with four Claude and two Codex accounts", async () => {
     const bases = fleet().map((instance) => ({ ...instance, accountOf: instance.instanceId,
       snapshot: { state: "available" as const, authenticated: true } }));
@@ -305,19 +314,22 @@ describe("first engine connection", () => {
     vi.stubEnv("WINK_TEST_INSTALLED", join(temp, "codex.exe"));
     try {
       const handlers = new Map<string, InstallHandler>();
-      const windows: { script: string; env?: NodeJS.ProcessEnv }[] = [];
+      const windows: { file: string; env?: NodeJS.ProcessEnv }[] = [];
       registerEngineInstall({ handle: (channel, fn) => { handlers.set(channel, fn); } }, {
         trusted: () => true, server: () => ({ port: 1 }), copy: vi.fn(), blank: vi.fn(async () => false),
         fetch: async () => ({ ok: true, json: async () => ({ driverKind: "codex", command: "stub" }) }),
         // The first window installs; Open Again's window fails.
         open: (spec) => openInstallTerminal({ ...spec, command: windows.length ? "Write-Output retry-stub-ran; exit 7" : "Set-Content -LiteralPath $env:WINK_TEST_INSTALLED -Value stub" }, "win32", (_file, args, options) => {
-          windows.push({ script: args.at(-1)!, env: options.env });
+          windows.push({ file: args.at(-1)!, env: options.env });
           const child = new EventEmitter();
-          queueMicrotask(() => child.emit("spawn"));
+          queueMicrotask(() => {
+            child.emit("spawn");
+            child.emit("exit", 0, null);
+          });
           return child;
         }),
       });
-      const run = (index: number) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", windows[index]!.script], { encoding: "utf8", windowsHide: true, timeout: 30000, env: windows[index]!.env ?? process.env });
+      const run = (index: number) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", windows[index]!.file], { encoding: "utf8", windowsHide: true, timeout: 30000, env: windows[index]!.env ?? process.env });
       Object.assign(window.ogb!, { openEngineInstall: (id: string) => handlers.get("engine:install")!({}, id) });
       fetchMock.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/api/bots?messages=0" ? { bots: [] } : {
         instances: instances.map((row) => row.instanceId === "codex" && existsSync(process.env.WINK_TEST_INSTALLED!) ? { ...row, snapshot: { state: "available", authenticated: false } } : row),
@@ -562,8 +574,8 @@ describe("first engine connection", () => {
     await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
     const row = host.querySelector('[data-engine-connect="claude"]')!;
     expect(row.querySelector("button")!.textContent).toBe(locale === "en" ? "ClaudeSign In" : "Claude로그인");
-    expect(row.textContent).toContain(locale === "en" ? "Claude can answer once you're signed in." : "로그인하면 Claude이(가) 답할 수 있어요.");
-    expect(row.textContent).not.toContain(locale === "en" ? "A window opens and installs Claude." : "창이 열리고 Claude를 설치합니다.");
+    expect(row.textContent).toContain(locale === "en" ? "Claude can answer once you're signed in." : "로그인하면 Claude의 답변을 받을 수 있어요.");
+    expect(row.textContent).not.toContain(translate(locale, "engineConnect.note"));
   });
 
   it.each(["en", "ko"] as const)("shows Claude as its name with one action and no download arrow in %s", async (locale) => {
