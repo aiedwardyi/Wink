@@ -163,20 +163,25 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   const first = lastAskIdOf(book);
   let lastAskId = first;
   // an ask filed without a key (an engine's own, or older) matches on its text; a clipped one proves no repeat
-  const keys = asks.map((filed) => filed.key ?? (/…\??$/.test(filed.ask) ? undefined : keyOf(filed.ask)));
+  // keyed by kind as well, so each item is one lookup rather than a pass over every filed ask
+  const filedKey = (promise: boolean, key: string) => `${promise ? "promise" : "ask"} ${key}`;
+  const keys = new Set(asks.flatMap((filed) => {
+    const key = filed.key ?? (/…\??$/.test(filed.ask) ? undefined : keyOf(filed.ask));
+    return key === undefined || isQuestion(filed) ? [] : [filedKey(isPromise(filed), key)];
+  }));
   for (const item of left) {
     // a long question keeps its "?" so a later turn still reads it as one
     const mark = item.promise ? undefined : QUESTION_MARK.exec(item.ask.trim())?.[0];
     const ask = mark ? `${clip(item.ask.trim().slice(0, -1), ASK_LIMITS.ask - 1)}${mark}` : clip(item.ask, ASK_LIMITS.ask);
     const key = keyOf(item.ask);
-    if (!ask || asks.some((filed, index) => isPromise(filed) === Boolean(item.promise) && !isQuestion(filed) && keys[index] === key)) continue;
+    if (!ask || keys.has(filedKey(Boolean(item.promise), key))) continue;
     lastAskId += 1;
     // shown 0: no turn showed it yet, so the next one does, resumed or not
     const filed: TaskAsk = { id: `A${lastAskId}`, ask, status: "open", shown: 0, key, at: now, changedAt: now };
     if (item.promise) filed.kind = "promise";
     if (item.note) filed.ref = clip(item.note, ASK_LIMITS.ref);
     asks.push(filed);
-    keys.push(key);
+    keys.add(filedKey(Boolean(item.promise), key));
   }
   if (lastAskId === first) return null;
   trimClosed(asks);

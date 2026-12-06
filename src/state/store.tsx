@@ -661,6 +661,10 @@ export function reducer(state: AppState, action: Action): AppState {
           ? { ...b, pendingModelSelection: sameModelSelection(b.modelSelection, action.selection) ? null : action.selection }
           : { ...b, modelSelection: action.selection, pendingModelSelection: null },
       );
+    case "notice":
+      // a clear takes down only its own notice, never one that came after
+      if (!action.clear) return { ...state, notice: action.notice };
+      return state.notice === action.notice ? { ...state, notice: null } : state;
     case "connected":
       return state.connected === action.value ? state : { ...state, connected: action.value, hasConnected: state.hasConnected || action.value };
     case "error":
