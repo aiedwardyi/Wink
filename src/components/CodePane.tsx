@@ -55,9 +55,9 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const [view, setView] = useState<View>("changed");
   const [current, setCurrent] = useState<string | null>(null);
   const { ref, narrow } = useNarrow();
-  const [rail, setRail] = useState(true);
-  const [list, setList] = useState<boolean | null>(null);
-  const files = narrow ? list ?? current === null : rail;
+  const [rail, setRail] = useState(false);
+  const [list, setList] = useState(false);
+  const files = narrow ? list : rail;
   const stream = useRef<HTMLDivElement>(null);
   const jump = useRef<string | null>(null);
   const pinned = useRef(false);
@@ -109,10 +109,10 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
     }
     setCurrent(at);
   };
-  const toTop = (list: boolean | null) => {
+  const toTop = () => {
     setCurrent(null);
     if (stream.current) stream.current.scrollTop = 0;
-    setList(list);
+    setList(false);
   };
   const pickFile = (path: string) => {
     setCurrent(path);
@@ -125,7 +125,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   return frame(
     <>
       <header className="code-bar">
-        <Picker workers={workers} helper={helper} color={color} runs={runs} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(!phone && (narrow || null)); }} />
+        <Picker workers={workers} helper={helper} color={color} runs={runs} onPick={worker => { setPicked(worker.id); setCommitPick(null); toTop(); }} />
         <Pr flow={flow} />
         <span className="verify-watch-grow" />
         <FilesToggle on={files} onChange={narrow ? setList : setRail} />
@@ -157,7 +157,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
                   ))}
                   {!sha && helper.more ? <p className="code-empty">{t(helper.more === 1 ? "chat.folder.moreOne" : "chat.folder.more", { count: helper.more })} <button type="button" className="underline" onClick={() => setView("all")}>{t("code.allFiles")}</button></p> : null}
                 </div>
-                {flow?.commits.length ? <Commits flow={flow} sha={sha} onCommit={pick => { setCommitPick(pick ? { worker: helper.id, sha: pick } : null); toTop(false); }} /> : null}
+                {flow?.commits.length ? <Commits flow={flow} sha={sha} onCommit={pick => { setCommitPick(pick ? { worker: helper.id, sha: pick } : null); toTop(); }} /> : null}
               </>
             )}
           </nav>

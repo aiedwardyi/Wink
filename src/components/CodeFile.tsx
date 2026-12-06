@@ -37,7 +37,7 @@ export default function CodeFile({ item, at, busy, active, maximized, kept, plai
   const [vscode, setVscode] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const { ref, narrow } = useNarrow();
-  const [rail, setRail] = useState(true);
+  const [rail, setRail] = useState(false);
   const [list, setList] = useState(false);
   const runs = useSharedWorkers(item.threadId)?.runs ?? [];
   const workers = snapshot?.workers ?? [];

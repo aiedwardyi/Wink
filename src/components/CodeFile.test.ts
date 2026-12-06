@@ -264,13 +264,16 @@ it("the bot's own checkout counts as running while the bot is busy", async () =>
   expect(note()).toBe("also Wink");
 });
 
-it("a narrow pane gives the file its whole width and lists files over it, keeping text, selection and place", async () => {
+it("opens on the file alone at any width; Files lists files beside it, or over it when narrow, keeping text, selection and place", async () => {
   const path = fresh();
   const other = fresh("other\n");
   await open(path);
   const resize = async (to: number) => { width = to; await act(async () => { for (const hear of resized) hear(); }); await settle(); };
   const shown = () => [Boolean(host.querySelector(".code-edit:not([inert])")), Boolean(host.querySelector(".code-rail"))];
+  expect(shown()).toEqual([true, false]);
+  await click(button("Files", host));
   expect(shown()).toEqual([true, true]);
+  await click(button("Files", host));
   const box = editor()!;
   await type("draft text\n");
   box.setSelectionRange(2, 7);
@@ -281,6 +284,8 @@ it("a narrow pane gives the file its whole width and lists files over it, keepin
   await click(host.querySelector<HTMLElement>(`.code-tree-row[title="${path}"]`));
   expect(shown()).toEqual([true, false]);
   await resize(1200);
+  expect(shown()).toEqual([true, false]);
+  await click(button("Files", host));
   expect(shown()).toEqual([true, true]);
   expect(editor()).toBe(box);
   expect([box.value, box.selectionStart, box.selectionEnd, Boolean(dot())]).toEqual(["draft text\n", 2, 7, true]);
@@ -387,6 +392,12 @@ it("offers VS Code only where it is installed, and hands it the file on this PC"
   await click(button("Open in VS Code"));
   expect(openInVsCode.mock.calls).toEqual([["D:\\my work\\f.ts"]]);
   expect(host.querySelector("[data-show-action-error]")?.textContent).toBe("Could not open VS Code");
+});
+
+it("opens on the file alone in a pane first laid out narrow", async () => {
+  width = 500;
+  await open(fresh());
+  expect([Boolean(host.querySelector(".code-edit:not([inert])")), host.querySelector(".code-rail"), button("Files", host)?.getAttribute("aria-pressed")]).toEqual([true, null, "false"]);
 });
 
 it("draws an unsaved dot on a tab behind the open one", async () => {
