@@ -25,6 +25,7 @@ import { ShowPaneButton } from "./ShowPaneButton";
 import { listedFor, useSharedWorkers, WorkerPage } from "./WorkerRows";
 import "./VerifyWatch.css";
 import "./ShowPane.css";
+import "./PaneTray.css";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
 const CodePane = lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
