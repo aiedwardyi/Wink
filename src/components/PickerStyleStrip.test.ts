@@ -120,12 +120,14 @@ describe("Picker style strip", () => {
     expect(live().length).toBeGreaterThan(3);
     await altT();
     expect(live()).toEqual([]);
-    expect([...content.querySelectorAll("[inert]")].every((el) => el.classList.contains("invisible"))).toBe(true);
+    // Dimmed and blurred in view, never blanked: in Chart and Dial a hidden picker left an empty screen behind the strip.
+    expect(content.querySelector(".invisible")).toBeNull();
+    expect([...content.querySelectorAll("[inert]")].every((el) => el.classList.contains("picker-under-strip"))).toBe(true);
     expect(document.querySelector("[data-picker-style-button]")?.closest("[inert]")).toBeNull();
     await press("Escape");
     await wait(PRESENCE_EXIT_MS + 40);
     expect(live().length).toBeGreaterThan(3);
-    expect(content.querySelector("[inert], .invisible")).toBeNull();
+    expect(content.querySelector("[inert], .invisible, .picker-under-strip")).toBeNull();
   });
 
   it.each(["list", "quick"])("%s comes back as it was when the strip closes without a pick", async (view) => {

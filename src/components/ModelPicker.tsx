@@ -512,9 +512,9 @@ export function ModelPickerControl({
         <header className="model-cross-header">
           <h2 className="sr-only">{t("model.choose")}</h2>
           {styleButton}
-          <button data-picker-action type="button" className={cn(styleOpen && "invisible")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
+          <button data-picker-action type="button" className={cn(styleOpen && "picker-under-strip")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
-        <div className={cn("contents", styleOpen && "invisible")} inert={styleOpen}>
+        <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
         {dialView ? <ModelDial rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
