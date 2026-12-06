@@ -590,7 +590,7 @@ describe("chat usage meter, quick view and wait card", () => {
     twin.base = "claude-work";
     twin.mainId = "claude-work";
     twin.events = [];
-    twin.accounts = [{ ...structuredClone(claude.accounts[0]!), id: "claude-work", name: "Claude Work 1", bots: [] }];
+    twin.accounts = [{ ...structuredClone(claude.accounts[0]!), id: "claude-work", nickname: "Work", name: "Work", bots: [] }];
     board.engines.splice(1, 0, twin);
     server.board = board;
     const instances = instancesFor(board).map((each) => each.instanceId === "claude-work" ? { ...each, displayName: "Claude work" } : each);
@@ -600,9 +600,9 @@ describe("chat usage meter, quick view and wait card", () => {
     expect(q("[role=\"tab\"]")).toBeNull();
     expect(text(sections[0]?.querySelector("[data-engine-name]")), "the first group").toBe("Claude");
     expect(text(sections[1]?.querySelector("[data-engine-name]")), "the twin header names its instance").toBe("Claude work");
-    expect(text(sections[1]?.querySelector("[data-account-row=\"claude-work\"] [data-account-name]")), "the twin group in All usage").toBe("Claude Work 1");
+    expect(text(sections[1]?.querySelector("[data-account-row=\"claude-work\"] [data-account-name]")), "the twin group in All usage").toBe("Work");
     expect(sections[0]?.querySelector("[data-account-row=\"claude-work\"]")).toBeNull();
-    expect(text(sections[0]?.querySelector("[data-account-row=\"claude\"] [data-account-name]")), "the first group keeps its own").toBe("Claude 1");
+    expect(text(sections[0]?.querySelector("[data-account-row=\"claude\"] [data-account-name]")), "the first group keeps its own").toBe(canary.local);
   });
 
   it("counts bots instead of cutting their names to a stub", async () => {

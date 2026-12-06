@@ -154,16 +154,29 @@ it("keeps account identities inside Connections account rows", async () => {
       await act(async () => store.dispatch({ type: "toggleAppSettings", section, open: true }));
       await settle();
       const clone = document.body.cloneNode(true) as HTMLElement;
-      clone.querySelectorAll("[data-account-email]").forEach((el) => { el.textContent = ""; });
+      clone.querySelectorAll("[data-account-email], [data-account-email-name]").forEach((el) => { el.textContent = ""; });
       expect(scanForCanary(canary, clone), `${section}, phone=${phone}, ${locale}`).toEqual([]);
     }
     await unmount();
   }
 });
 
+it.each([false, true])("names a row without a nickname by its email in Connections (phone=%s)", async (phone) => {
+  accounts[1] = { ...accounts[1]!, snapshot: { ...accounts[1]!.snapshot, account: canary.address } };
+  accounts[2] = { ...accounts[2]!, snapshot: { ...accounts[2]!.snapshot, account: undefined } };
+  board.engines[0]!.accounts[2]!.nickname = null;
+  board.engines[0]!.accounts[2]!.name = "Claude 3";
+  await mount({ phone });
+  const name = (account: InstanceInfo) => host.querySelector(`[data-connection-account="${account.instanceId}"] [data-edit-name]`)?.textContent;
+  expect(name(accounts[0]!)).toBe(canary.local);
+  expect(name(accounts[1]!), "the same email again gets a number").toBe(`${canary.local} 2`);
+  expect(name(accounts[2]!), "no email known: the board name").toBe("Claude 3");
+  expect(row()?.getAttribute("aria-label") ?? "", "labels keep the board name").not.toContain(canary.local);
+});
+
 it("renames an account through the names API", async () => {
   await mount();
-  expect(row()?.textContent ?? "").toContain("Claude 1");
+  expect(row()?.querySelector("[data-edit-name]")?.textContent).toBe(canary.local);
   expect(row()?.querySelector("[data-tile]")).toBeNull();
   await click(row()!.querySelector<HTMLElement>("[data-edit-name]"));
   await input("  Studio  ");
@@ -171,6 +184,7 @@ it("renames an account through the names API", async () => {
   expect(calls.find(({ path }) => path.endsWith("/name"))).toMatchObject({ path: "/api/accounts/claude/name", init: { method: "POST", body: '{"nickname":"Studio"}' } });
   expect(row()?.textContent).toContain("Studio");
   expect(host.querySelector("[data-account-name-editor]")).toBeNull();
+  board.engines[0]!.accounts[0]!.nickname = "Remote";
   board.engines[0]!.accounts[0]!.name = "Remote";
   board.revision++;
   await act(async () => m.client.usageBoardFrame(board.revision));
@@ -199,7 +213,7 @@ it.each([[false, "en"], [false, "ko"], [true, "en"], [true, "ko"]] as const)("sh
   await mount({ phone, locale });
   expect(host.querySelectorAll("[data-connection-account]").length).toBeGreaterThan(1);
   expect(host.querySelector("[data-tile], [data-account-number]")).toBeNull();
-  expect(row()?.querySelector("[data-edit-name]")?.textContent).toBe("Claude 1");
+  expect(row()?.querySelector("[data-edit-name]")?.textContent).toBe(canary.local);
   expect(row()?.querySelector("[data-account-head] > div > div")?.firstElementChild?.getAttribute("data-edit-name")).toBe("");
 });
 
@@ -232,7 +246,7 @@ it("clears a nickname with an empty name", async () => {
   await input("   ");
   await click(button("Save"));
   expect(calls.find(({ path }) => path.endsWith("/name"))?.init?.body).toBe('{"nickname":null}');
-  expect(row()?.textContent).toContain("Claude 1");
+  expect(row()?.querySelector("[data-edit-name]")?.textContent, "back to the email's name at once").toBe(canary.local);
 });
 
 it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"]])("renames a %s account through its own route", async (id, driverKind, displayName) => {
@@ -330,7 +344,7 @@ it.each([false, true])("shows no second copy when the email is tapped (phone=%s)
   });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
   expect(copies()).toBe(1);
-  expect(row()!.textContent!.split("Claude 1")).toHaveLength(2);
+  expect(row()!.querySelector("[data-edit-name]")?.textContent).toBe(canary.local);
   expect(row()!.querySelector("[aria-expanded=true]")).toBeNull();
 });
 
@@ -338,7 +352,7 @@ it.each([false, true])("gives the address its own line under the name on a phone
   await mount({ phone });
   const email = row()!.querySelector<HTMLElement>("[data-account-head] [data-account-email]")!;
   expect(email.textContent).toBe(canary.address);
-  expect(email.previousElementSibling?.querySelector("[data-edit-name]")?.textContent).toBe("Claude 1");
+  expect(email.previousElementSibling?.querySelector("[data-edit-name]")?.textContent).toBe(canary.local);
   expect(email.classList.contains("usage-email"), "Usage's full-width address line").toBe(true);
   if (!phone) {
     expect(row()!.querySelector("[data-connection-menu]")).toBeNull();

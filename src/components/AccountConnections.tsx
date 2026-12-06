@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Ellipsis } from "lucide-react";
 import { api, useStore, type InstanceInfo } from "@/state/store";
+import { emailNames } from "@/lib/account-email-names";
 import { accountReady, type UsageAccount } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { engineSignInFlow } from "@/lib/devices-setup";
@@ -104,10 +105,12 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
   );
 }
 
-function ConnectionAccount({ account, label, named, revision, busy, disabled, removable, signOut, reload, reorder }: {
+function ConnectionAccount({ account, label, named, emailName, revision, busy, disabled, removable, signOut, reload, reorder }: {
   account: UsageAccount;
   label: string;
   named?: UsageBoardAccount;
+  /** Shown for an account without a nickname; labels keep the board name. */
+  emailName?: string;
   revision: number;
   busy: boolean;
   disabled: boolean;
@@ -131,6 +134,7 @@ function ConnectionAccount({ account, label, named, revision, busy, disabled, re
   const menuButton = useRef<HTMLButtonElement>(null);
   const actions = useRef<HTMLDivElement>(null);
   const name = named && saved && saved.revision >= revision ? saved : named;
+  const fromEmail = name?.nickname === null && emailName ? emailName : undefined;
   const ready = accountReady(account);
   const canName = Boolean(named) && ["claudeAgent", "codex", "grokAgent"].includes(account.driverKind);
   useEffect(() => {
@@ -172,7 +176,7 @@ function ConnectionAccount({ account, label, named, revision, busy, disabled, re
     {editing && named ? <AccountNameEditor id={account.instanceId} nickname={name?.nickname ?? null} inline
       onSaved={(next) => setSaved({ ...next, revision: version.current })} onClose={closeEditor} />
       : <button ref={inlineNameButton} type="button" data-edit-name="" disabled={!canName || busy} onClick={() => { inlineEditor.current = true; setEditing(true); }}
-        className="min-w-0 max-w-full truncate text-left">{name?.name}</button>}
+        data-account-email-name={fromEmail === undefined ? undefined : ""} className="min-w-0 max-w-full truncate text-left">{fromEmail ?? name?.name}</button>}
   </>} />;
   return (
     <div data-connection-account={account.instanceId} data-account-row={account.instanceId} tabIndex={-1} {...(reorder && reorderable(t("usage.desk.reorder", { name: name?.name ?? account.displayName })))} className={ACCOUNT_ROW}>
@@ -246,6 +250,7 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
   // Usage shows one row per sign-in; the base signed in as an added account folds into that account's row here too.
   const folded = board?.engines.find((engine) => engine.base === base)?.duplicates ?? [];
   const shown = accounts.filter((account) => !folded.includes(account.instanceId));
+  const emailed = emailNames(board?.engines.find((engine) => engine.base === base), state.instances);
   const login = accounts[0]!.install?.login;
   const { device, computerOnly } = engineSignInFlow(login, true);
   const mutate = async (path: string, body: object, sourceId?: string) => {
@@ -296,7 +301,7 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
           return (
             <ConnectionAccount key={account.instanceId} reorder={shown.length > 1} account={account} label={account.snapshot.account || (account.displayName === accounts[0]!.displayName ? t("connections.connected") : account.displayName)} busy={busy} disabled={Boolean(main && !hasDestination && !drain)}
               removable={account.instanceId !== base || shown.some((other) => other !== account && !other.drain)}
-              named={board?.engines.flatMap((engine) => engine.accounts).find((row) => row.id === account.instanceId)} revision={board?.revision ?? -1}
+              named={board?.engines.flatMap((engine) => engine.accounts).find((row) => row.id === account.instanceId)} emailName={emailed.get(account.instanceId)} revision={board?.revision ?? -1}
               reload={reload} signOut={() => void mutate(`/api/accounts/${encodeURIComponent(account.instanceId)}/sign-out`, drain ? { destinationId: drain.destinationId } : { login: shownLogin(account.snapshot) }, main && !drain ? account.instanceId : undefined)} />
           );
         })}
