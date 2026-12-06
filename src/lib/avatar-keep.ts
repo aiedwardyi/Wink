@@ -8,7 +8,9 @@ const FACE_PATH = /^\/(?:avatars|api\/attachments)\//;
 let round = 0;
 const listeners = new Set<() => void>();
 const shown = new Set<string>();
-let hydrated = false;
+/** The photos the bots and the profile use now; null until the first hydrate, when the list may still be partial. */
+let inUse: Set<string> | null = null;
+let signedOut = false;
 
 export function avatarRound(): number {
   return round;
@@ -25,23 +27,41 @@ export function retryAvatars(): void {
   for (const listener of listeners) listener();
 }
 
-/** A picture loaded. Until the first hydrate the list may be partial, and naming it would drop the rest. */
-export function avatarShown(src: string): void {
+function facePath(src: string): string | undefined {
   const url = new URL(src, location.href);
-  if (url.origin !== location.origin || !FACE_PATH.test(url.pathname)) return;
-  const path = url.pathname + url.search;
-  if (shown.has(path)) return;
+  return url.origin === location.origin && FACE_PATH.test(url.pathname) ? url.pathname + url.search : undefined;
+}
+
+/** The worker that keeps the pictures: none in the desktop app, and none once signed out. */
+function worker(): ServiceWorker | undefined {
+  return signedOut || globalThis.window?.ogb ? undefined : (globalThis.navigator?.serviceWorker?.controller ?? undefined);
+}
+
+/** A picture loaded. */
+export function avatarShown(src: string): void {
+  if (!worker()) return;
+  const path = facePath(src);
+  if (!path || shown.has(path)) return;
   shown.add(path);
-  if (hydrated) nameFaces();
+  if (inUse) nameFaces();
 }
 
-/** The chat snapshot landed. */
-export function avatarsHydrated(): void {
-  hydrated = true;
+/** The photos the bots and the profile use now, after a hydrate. */
+export function avatarsInUse(photos: Array<string | null | undefined>): void {
+  inUse = new Set(photos.flatMap((photo) => (photo && facePath(photo)) || []));
   nameFaces();
-  retryAvatars();
 }
 
+/** Signed out: the worker forgets the kept pictures, and this page names none again. */
+export async function dropAvatars(): Promise<void> {
+  worker()?.postMessage({ type: "wink-faces-drop" });
+  signedOut = true;
+  shown.clear();
+  await globalThis.caches?.delete(FACE_CACHE).catch(() => false);
+}
+
+// A replaced photo is never named again, so the worker drops it before it keeps the current ones.
 function nameFaces(): void {
-  navigator.serviceWorker?.controller?.postMessage({ type: "wink-faces", paths: [...shown] });
+  const paths = [...shown].filter((path) => path.startsWith("/avatars/") || inUse?.has(path));
+  worker()?.postMessage({ type: "wink-faces", paths });
 }

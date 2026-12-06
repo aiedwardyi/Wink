@@ -40,7 +40,7 @@ import { setSaveStatus } from "./description-save-status";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
-import { avatarsHydrated } from "@/lib/avatar-keep";
+import { avatarsInUse, retryAvatars } from "@/lib/avatar-keep";
 import { completedReopenDismissals } from "@/lib/task-recovery";
 import { markUnreadReadAt } from "@/lib/unread";
 import { joinedRoomIdOf, roomFileRefusal } from "@/lib/team-rooms";
@@ -2420,7 +2420,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           queued: snapshot.queued,
           sidebarOrder: loadSidebarOrder(),
         });
-        avatarsHydrated();
+        retryAvatars();
         // Snapshot has busy, not StreamState.signal. Without SSE replay a
         // dispatched turn would otherwise read Preparing for the whole wait.
         // workingThreadId is the thread startTurn actually claimed.
@@ -2966,6 +2966,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => saveSnapshotCache(stateRef.current), 1500);
     return () => clearTimeout(timer);
   }, [state.hydrated, state.selectedId]);
+
+  const facePhotos = [...state.bots.map((bot) => bot.avatarUrl), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
+  useEffect(() => {
+    if (state.hydrated) avatarsInUse(facePhotos.split("\n"));
+  }, [state.hydrated, facePhotos]);
 
   const flushBotPatches = useCallback(
     (botId: string) => botPatchQueue.flush(botId),

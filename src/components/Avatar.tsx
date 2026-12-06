@@ -185,11 +185,14 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   const profile = botAvatarProfile(bot);
   const [imageFailed, setImageFailed] = useState(false);
   const [presetFailed, setPresetFailed] = useState(false);
+  // the logo itself failed: the next round mounts it afresh, since the same src never loads again
+  const [logoFailed, setLogoFailed] = useState(false);
   const round = useAvatarRound();
 
   useEffect(() => {
     setImageFailed(false);
     setPresetFailed(false);
+    setLogoFailed(false);
   }, [profile.avatarUrl, profile.mascotStyle, round]);
 
   const image = profile.avatarCrop !== "mascot" && Boolean(profile.avatarUrl) && !imageFailed;
@@ -211,13 +214,14 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   } else if (!image) {
     face = (
       <img
+        key={logoFailed ? "failed" : "logo"}
         src={botAvatarAssetPath(icon)}
         alt={label ?? (bot.name ? `${bot.name} avatar` : "Bot avatar")}
         width={size}
         height={size}
         draggable={false}
         onLoad={faceLoaded}
-        onError={icon === fallback ? undefined : () => setPresetFailed(true)}
+        onError={icon === fallback ? () => setLogoFailed(true) : () => setPresetFailed(true)}
         className="block shrink-0"
         style={{ width: size, height: size }}
       />

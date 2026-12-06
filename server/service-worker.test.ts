@@ -60,7 +60,7 @@ function worker(serve: (path: string) => Response | Promise<Response>) {
   };
   new Function("self", "caches", "fetch", source)(self, caches, fetch);
 
-  const dispatch = (type: string, request?: FakeRequest, data?: { type: string; paths: string[] }) => {
+  const dispatch = (type: string, request?: FakeRequest, data?: { type: string; paths?: string[] }) => {
     let response: Promise<Response> | undefined;
     const waits: Promise<unknown>[] = [];
     handlers[type]?.({
@@ -79,6 +79,7 @@ function worker(serve: (path: string) => Response | Promise<Response>) {
     get: (path: string) => dispatch("fetch", new FakeRequest(ORIGIN + path, "cors")),
     image: (path: string) => dispatch("fetch", new FakeRequest(ORIGIN + path, "no-cors", "image")),
     name: (paths: string[]) => dispatch("message", undefined, { type: "wink-faces", paths }).settled(),
+    drop: () => dispatch("message", undefined, { type: "wink-faces-drop" }).settled(),
     faces: async () => (await (await caches.open("wink-faces-v1")).keys()).map((entry) => new URL(entry.url).pathname).sort(),
     shell,
   };
@@ -171,6 +172,22 @@ describe("service worker pictures", () => {
     const sw = worker(() => new Response(big));
     await sw.name([A, B]);
     expect(await sw.faces()).toEqual([A]);
+    await sw.name([B]);
+    expect(await sw.faces()).toEqual([B]);
+  });
+
+  it("never keeps a picture named before sign-out, even one still loading or queued when it came", async () => {
+    let land!: () => void;
+    const loading = new Promise<void>((resolve) => (land = resolve));
+    const sw = worker(async (path) => {
+      if (path === A) await loading;
+      return new Response(`picture ${path}`);
+    });
+    const named = [sw.name([A]), sw.name([A, B])];
+    const dropped = sw.drop();
+    land();
+    await Promise.all([...named, dropped]);
+    expect(await sw.faces()).toEqual([]);
     await sw.name([B]);
     expect(await sw.faces()).toEqual([B]);
   });

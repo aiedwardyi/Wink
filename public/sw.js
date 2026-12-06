@@ -17,10 +17,12 @@ const RELAY_ORIGIN = /^[a-z2-7]{16}\./.test(self.location.hostname) && !self.loc
 
 let keeping = Promise.resolve();
 let facing = Promise.resolve();
+// Bumped on sign-out: names that came before it never write after it.
+let faceEpoch = 0;
 
 async function storeShell(response) {
   if (response.redirected || response.type === "opaqueredirect" || (response.status >= 300 && response.status < 500)) {
-    await Promise.all([caches.delete(SHELL_CACHE), caches.delete(FACE_CACHE)]);
+    await Promise.all([caches.delete(SHELL_CACHE), dropFaces()]);
     return;
   }
   if (!response.ok) return;
@@ -68,13 +70,19 @@ async function shellAsset(request) {
   return (await (await caches.open(SHELL_CACHE)).match(request.url)) ?? fetch(request);
 }
 
+function dropFaces() {
+  faceEpoch += 1;
+  return caches.delete(FACE_CACHE);
+}
+
 // Only the pictures the page named, so a chat picture is never kept; the copy comes from the browser cache.
-async function keepFaces(paths) {
+async function keepFaces(paths, epoch) {
   const named = new Set();
   for (const path of paths) {
     const url = new URL(path, self.location.origin);
     if (url.origin === self.location.origin && FACE_PATH.test(url.pathname)) named.add(url.href);
   }
+  if (epoch !== faceEpoch) return;
   const cache = await caches.open(FACE_CACHE);
   let total = 0;
   for (const key of await cache.keys()) {
@@ -85,6 +93,7 @@ async function keepFaces(paths) {
     const response = await fetch(url, { cache: "force-cache" }).catch(() => null);
     if (!response?.ok || response.redirected) continue;
     const body = await response.blob();
+    if (epoch !== faceEpoch) return;
     if (total + body.size > FACE_CAP) continue;
     total += body.size;
     const type = response.headers.get("content-type");
@@ -130,8 +139,10 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "wink-faces-drop") return event.waitUntil(dropFaces());
   if (event.data?.type !== "wink-faces" || !Array.isArray(event.data.paths)) return;
-  facing = facing.then(() => keepFaces(event.data.paths)).catch(() => {});
+  const epoch = faceEpoch;
+  facing = facing.then(() => keepFaces(event.data.paths, epoch)).catch(() => {});
   event.waitUntil(facing);
 });
 

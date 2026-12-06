@@ -107,9 +107,16 @@ export function dropSnapshotCache(explicit?: Storage): void {
   }
 }
 
-function withTails(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
-  const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep ? chat.messages.slice(-keep) : [] });
-  return { ...snapshot, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail) };
+/** Chat tails kept per save try, least needed first; -1 also gives up task lists and engine icons. The bot list and profile stay. */
+const TRIMS = [Infinity, 10, 1, 0, -1];
+
+function trimmed(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
+  if (keep === Infinity) return snapshot;
+  const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep > 0 ? chat.messages.slice(-keep) : [] });
+  const bots = snapshot.bots.map(tail);
+  return keep < 0
+    ? { ...snapshot, bots: bots.map((bot) => ({ ...bot, tasks: undefined })), groups: snapshot.groups.map(tail), instances: undefined }
+    : { ...snapshot, bots, groups: snapshot.groups.map(tail) };
 }
 
 export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage): void {
@@ -119,13 +126,13 @@ export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage)
     bots: snapshot.bots.map((b) => ({ ...b, messages: redactMessages(b.messages) })),
     groups: snapshot.groups.map((g) => ({ ...g, messages: redactMessages(g.messages) })),
   };
-  // A full store still keeps the list and the profile: chat tails shrink until the save fits.
-  for (const keep of [Infinity, 10, 1, 0]) {
+  for (const keep of TRIMS) {
     try {
-      store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(keep === Infinity ? redacted : withTails(redacted, keep)));
+      store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(trimmed(redacted, keep)));
       return;
-    } catch {
-      /* over quota: shorter tails next; blocked: a reload just shows the connecting screen */
+    } catch (error) {
+      // over quota: shorter tails next; blocked: a reload just shows the connecting screen
+      if (!(error instanceof DOMException && error.name === "QuotaExceededError")) return;
     }
   }
 }
