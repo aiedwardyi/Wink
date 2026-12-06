@@ -76,6 +76,13 @@
 //                      "never" sends the notification and no wake
 //   FAKE_CLAUDE_NOTIFY_REPEAT_MS  ms between replays of that same notification,
 //                      until the process exits
+//   FAKE_CLAUDE_WAKE_GATE  path; that wake starts only once it exists
+//   FAKE_CLAUDE_WAKE_REPLY_GATE  path; the wake's model call creates <path>.started,
+//                      then answers once the path exists
+//   FAKE_CLAUDE_SECOND_TASK_GATE  path; the first turn also starts background
+//                      task-2, which finishes and wakes the CLI once it exists
+//   FAKE_CLAUDE_INIT_GATE  path; an `initialize` creates <path>.seen and is
+//                      answered once the path exists
 //   FAKE_CLAUDE_USER_ALLOW  tools the user's own settings.json allows, e.g.
 //                      "Write,Bash" — only `edit` reads it
 //   FAKE_CLAUDE_DUMP   path to write {argv, env, prompt, mcpConfig} as JSON,
@@ -592,11 +599,19 @@ const playSubagentWake = () => {
 // outlives its turn; its notification lands between turns, then the parent
 // wakes and replies itself.
 let taskStarted = false;
+const afterGate = (gate: string, then: () => void) => {
+  const poll = setInterval(() => {
+    if (!existsSync(gate)) return;
+    clearInterval(poll);
+    then();
+  }, 10);
+};
 const playTaskWake = () => {
   turnRunning = true;
   const notify = () => out({ type: "system", subtype: "task_notification", task_id: "task-1", tool_use_id: "tu-task", status: "completed", output_file: "", summary: "fake task", session_id: sessionId });
   notify();
   if (process.env.FAKE_CLAUDE_NOTIFY_REPEAT_MS) setInterval(notify, Number(process.env.FAKE_CLAUDE_NOTIFY_REPEAT_MS));
+  if (process.env.FAKE_CLAUDE_WAKE_GATE) return afterGate(process.env.FAKE_CLAUDE_WAKE_GATE, playWakeReply);
   const delay = process.env.FAKE_CLAUDE_WAKE_DELAY_MS;
   if (delay === "never") {
     turnRunning = false;
@@ -622,6 +637,11 @@ const playWakeReply = () => {
     turnRunning = false;
     finishIfDone();
   };
+  const replyGate = process.env.FAKE_CLAUDE_WAKE_REPLY_GATE;
+  if (replyGate) {
+    writeFileSync(replyGate + ".started", "");
+    return afterGate(replyGate, () => void reply());
+  }
   const think = Number(process.env.FAKE_CLAUDE_WAKE_MODEL_MS);
   if (think) setTimeout(() => void reply(), think);
   else void reply();
@@ -1036,6 +1056,16 @@ const playTurn = (prompt: JsonValue, held = false) => {
     taskStarted = true;
     const backgrounded = mode === "background-task";
     out({ type: "system", subtype: "task_started", task_id: "task-1", tool_use_id: "tu-task", description: "fake task", is_backgrounded: backgrounded, task_type: "local_agent", session_id: sessionId });
+    const second = process.env.FAKE_CLAUDE_SECOND_TASK_GATE;
+    if (backgrounded && second) {
+      out({ type: "system", subtype: "task_started", task_id: "task-2", tool_use_id: "tu-task-2", description: "second job", is_backgrounded: true, task_type: "local_agent", session_id: sessionId });
+      afterGate(second, () => {
+        out({ type: "system", subtype: "task_notification", task_id: "task-2", tool_use_id: "tu-task-2", status: "completed", output_file: "", summary: "second job", session_id: sessionId });
+        out({ type: "system", subtype: "init", session_id: sessionId, model });
+        out({ type: "assistant", message: { content: [{ type: "text", text: "second job done" }] } });
+        out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+      });
+    }
     if (backgrounded) watchTaskGate();
   }
 
@@ -1225,7 +1255,11 @@ process.stdin.on("data", (c) => {
           // the real CLI appends this to the system text of every later request
           if (control.request.appendSystemPrompt) systemPrompt = control.request.appendSystemPrompt;
           toolHooks = control.request.hooks?.PreToolUse?.flatMap((matcher) => matcher.hookCallbackIds ?? []) ?? [];
-          ackInterrupt(requestId);
+          const initGate = process.env.FAKE_CLAUDE_INIT_GATE;
+          if (initGate) {
+            writeFileSync(initGate + ".seen", "");
+            afterGate(initGate, () => ackInterrupt(requestId));
+          } else ackInterrupt(requestId);
         }
       }
       else ackInterrupt(requestId);

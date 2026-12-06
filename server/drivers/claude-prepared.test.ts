@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,6 +134,26 @@ describe("Claude prepared children", () => {
       await instance.prepare!(undefined, { threadId: "t-first", approval: "ask", fresh: { cwd: tmpdir() } });
       await expect(instance.adapter.sendTurn({ threadId: "t-first", text: "hi", approval: "ask", cwd: tmpdir(), system: "You are Wink." })).rejects.toThrow("did not accept its system prompt");
       expect(existsSync(log)).toBe(false);
+    });
+
+    it("sends a prompt with no system text without waiting on the owner hook's initialize", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "claude-first-"));
+      const log = join(dir, "prompts.ndjson");
+      const gate = join(dir, "initialize");
+      vi.stubEnv("FAKE_CLAUDE_PROMPT_LOG", log);
+      vi.stubEnv("FAKE_CLAUDE_INIT_GATE", gate);
+      await instance.prepare!(undefined, { threadId: "t-first", approval: "ask", fresh: { cwd: tmpdir() } });
+      const pending = instance.adapter.sendTurn({ threadId: "t-first", text: "hi", approval: "ask", cwd: tmpdir() });
+      await vi.waitFor(() => expect(existsSync(gate + ".seen")).toBe(true));
+      try {
+        await vi.waitFor(() => expect(existsSync(log), "the prompt reaches the CLI while its initialize is unanswered").toBe(true));
+      } finally {
+        writeFileSync(gate, "");
+      }
+      const { turnId } = await pending;
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId);
+      expect(children).toHaveLength(1);
+      expect(sentSystem(log)).toHaveLength(1);
     });
 
     it("cold-starts when the turn's shape differs from the prepared one", async () => {

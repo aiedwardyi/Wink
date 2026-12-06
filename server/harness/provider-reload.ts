@@ -26,6 +26,9 @@ export class ProviderReload {
     return live;
   }
 
+  /** A config change waits to replace this instance once its turns end. */
+  reloading(instanceId: string): boolean { return this.pending.has(instanceId); }
+
   inUse(instanceId: string): boolean { return [...this.active.values()].includes(instanceId); }
   current(threadId: string): ProviderInstance | null { return this.registry.get(this.active.get(threadId) ?? ""); }
 

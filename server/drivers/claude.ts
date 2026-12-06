@@ -924,7 +924,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       /** the chat moved to another instance: no output opens a turn, its own tools are refused, and it ends once its background work drains */
       retired?: { cutWake: boolean };
       /** finished tasks whose wake no turn has settled yet; retirement hands them over */
-      notices?: Map<string, { status?: string; summary?: string; outputFile?: string }>;
+      notices?: Map<string, { status?: string; summary?: string; outputFile?: string; during?: string }>;
       /** `consumed` of steers no model request has carried yet; an error
        * `result` keeps them, since the CLI then runs them as their own query.
        * `afterReply` marks ones a finished reply overtook. */
@@ -1024,13 +1024,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // child's later close event must never unlink a new broker.
       detachBroker(s);
     };
-    const handOff = (threadId: string, s: Session, taskId: string, notice: { status?: string; summary?: string; outputFile?: string }) =>
+    const handOff = (threadId: string, s: Session, taskId: string, { during: _during, ...notice }: { status?: string; summary?: string; outputFile?: string; during?: string }) =>
       emit({ ...base(threadId, s.turn?.turnId ?? newId()), type: "task.handoff", taskId, ...notice });
-    /** A retired session that woke or drained: drained, it hands over results no wake delivered and dies; else its wake is cut short. */
+    /** A retired session's output reaches no chat, so the owner gets every pending result now; drained, it dies, else its running turn is cut short. */
     const endRetired = (threadId: string, s: Session) => {
+      for (const [taskId, notice] of s.notices ?? []) handOff(threadId, s, taskId, notice);
+      s.notices?.clear();
       if (!hasLiveBackgroundWork(s)) {
-        for (const [taskId, notice] of s.notices ?? []) handOff(threadId, s, taskId, notice);
-        s.notices?.clear();
+        active.get(threadId)?.stop();
         killCliTree(s.child);
         closeSession(threadId, "retired");
         return;
@@ -1093,6 +1094,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
     };
 
+    // the owner hook needs no answer before a prompt: the CLI reads stdin in order
+    const initializeHooks = (s: Session, threadId: string) => {
+      void writeControl(s, threadId, { type: "control_request", request_id: newId(), request: { subtype: "initialize", hooks: OWNER_HOOKS } });
+      return true;
+    };
     // true once the CLI acknowledges the system text; false if it refuses or exits first
     const initialize = (s: Session, threadId: string, system?: string): Promise<boolean> => {
       const requestId = newId();
@@ -1427,7 +1433,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         });
         if (!relaunchOf) emit({ ...base(threadId, turnId), type: "turn.started" });
         // a prepared process takes its one initialize here, so its owner hook rides along even with no system text
-        const initialized = !deferred || await initialize(live, threadId, turn.system) || !turn.system;
+        const initialized = !deferred || (turn.system ? await initialize(live, threadId, turn.system) : initializeHooks(live, threadId));
         if (!initialized) {
           active.delete(threadId);
           live.turn = null;
@@ -1653,8 +1659,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...(t.promptAccepted ? { promptAccepted: true } : {}),
         });
         session.wakeDeadline = null;
-        // the CLI folds a pending notice into the next turn it runs, so a finished turn delivered it
-        if (ok) session.notices?.clear();
+        // the CLI folds a pending notice into the next turn it runs; one that landed during this turn may still be owed
+        if (ok) for (const [taskId, notice] of session.notices ?? []) if (notice.during !== t.turnId) session.notices!.delete(taskId);
         if (session.child.exitCode === null && !session.closing) armIdle(threadId);
       };
       session.settleTurn = settle;
@@ -1855,6 +1861,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // a prepared process belongs to no turn until one takes it; a model or effort switch's reply still lands
         if (session.prepared && o.type !== "control_response") return;
         if (session.retired && !(o.type === "system" && (o.subtype === "task_started" || o.subtype === "task_notification"))) {
+          // the cut turn still ends, unseen
+          if (o.type === "result") settle(false, "interrupted");
           endRetired(threadId, session);
           return;
         }
@@ -1898,12 +1906,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 ...(typeof o.output_file === "string" && o.output_file ? { outputFile: o.output_file } : {}),
               };
               if (session.retired) {
-                if (tracked) handOff(threadId, session, o.task_id, notice);
+                if (tracked) (session.notices ??= new Map()).set(o.task_id, notice);
                 session.retired.cutWake = true;
                 endRetired(threadId, session);
                 break;
               }
-              if (tracked && !session.turn) (session.notices ??= new Map()).set(o.task_id, notice);
+              if (tracked) (session.notices ??= new Map()).set(o.task_id, { ...notice, ...(session.turn ? { during: session.turn.turnId } : {}) });
               // a duplicate never renews the deadline; a later task's completion may
               if (!session.turn && !session.closing && !wakeDue(session) && (tracked || session.wakeDeadline === null)) {
                 session.wakeDeadline = Date.now() + SESSION_IDLE_MS;
@@ -2261,7 +2269,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
 
       // the owner hook rides the process's one initialize; a deferred one sends it with the system text
-      if (!session.systemDeferred && child.pid !== undefined) void writeControl(session, threadId, { type: "control_request", request_id: newId(), request: { subtype: "initialize", hooks: OWNER_HOOKS } });
+      if (!session.systemDeferred && child.pid !== undefined) initializeHooks(session, threadId);
       if (lease) {
         const prepared = lease;
         lease.attach({
@@ -2561,11 +2569,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           const s = sessions.get(threadId);
           if (!s || s.child.exitCode !== null) return Promise.resolve();
           const exited = new Promise<void>((resolve) => s.child.once("exit", () => resolve()));
-          active.get(threadId)?.stop();
           if (opts?.afterWork) {
-            s.retired = { cutWake: false };
+            // a turn running here is cut, never killed: the process still runs this chat's other jobs
+            s.retired = { cutWake: active.has(threadId) };
             endRetired(threadId, s);
-          } else closeSession(threadId, "ended");
+          } else {
+            active.get(threadId)?.stop();
+            closeSession(threadId, "ended");
+          }
           return exited;
         },
         hasBackgroundWork: (threadId) => {
