@@ -105,6 +105,13 @@ describe("turn leftovers", () => {
     expect(answeredRows(undefined, (id) => rows.get(id))).toEqual([]);
   });
 
+  it("drops a question one fast reply covered along with a later line of the same busy turn", () => {
+    const color = user("What color is it?", { steered: true });
+    const logo = user("Use the blue logo.", { steered: true });
+    const reply = bot("Blue, like the toolbar, and the blue logo goes in.", { quick: { state: "answer", askId: logo.id, covers: [color.id] } });
+    expect(turnLeftovers([user("Build the page."), bot("Starting on the page."), color, logo, reply, bot("The page is built.")])).toEqual([]);
+  });
+
   it("keeps a question the quick helper handed into the turn as a steer", () => {
     expect(turnLeftovers([user("What font is it?"), user("And the ramp color?", { steered: true, quick: { state: "handoff" } }), bot("The ramp color is blue, like the toolbar.")])).toEqual([{ ask: "What font is it?" }, { ask: "And the ramp color?", held: true }]);
   });
