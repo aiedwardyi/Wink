@@ -2099,6 +2099,72 @@ test("the link index lists node_modules packages without walking into them", asy
   fs.unlinkSync(link);
 });
 
+test("Clean up removes what the sweep would and says why each other folder stayed", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f, "gone");
+  fs.writeFileSync(path.join(target, "big"), "x".repeat(4096));
+  git(target, "add", "big");
+  git(target, "commit", "--quiet", "-m", "big");
+  git(target, "update-ref", "refs/remotes/test/main", "HEAD");
+  const shared = path.join(f.home, "shared");
+  fs.writeFileSync(shared, "y".repeat(1000));
+  fs.linkSync(shared, path.join(f.scratch, "linked"));
+  const add = (name) => {
+    const dir = path.join(f.worktreeRoot, name);
+    git(main, "worktree", "add", "--quiet", "-b", `test-${name}`, dir);
+    f.cleanup.opened({ ...f.session, id: name, label: "worker", cwd: dir });
+    return dir;
+  };
+  const dirty = add("dirty");
+  fs.writeFileSync(path.join(dirty, "file"), "changed");
+  const local = add("local");
+  fs.writeFileSync(path.join(local, "file"), "local");
+  git(local, "commit", "--quiet", "-am", "local");
+  const pinned = add("pinned");
+  for (const id of ["dirty", "local", "pinned"]) await f.cleanup.closed({ ...f.session, id, label: "worker" });
+  await eligible(f);
+  const recent = add("recent");
+  await f.cleanup.closed({ ...f.session, id: "recent", label: "worker", cwd: recent });
+  const cleanup = createPaneCleanup({ ...f.options, pinned: [pinned] });
+  cleanup.start(() => []);
+  t.after(() => cleanup.dispose());
+  const before = await cleanup.measure();
+  assert.equal(before.measuring, false);
+  assert.deepEqual(before.bots.map((bot) => [bot.botId, bot.folders]), [["bot", 6]]);
+  assert.ok(before.total >= 4096 + 7 && before.total < 4096 + 1000, `${before.total} bytes`);
+  const after = await cleanup.clean();
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.existsSync(f.scratch), false);
+  assert.equal(fs.readFileSync(shared, "utf8"), "y".repeat(1000));
+  for (const dir of [dirty, local, pinned, recent]) assert.equal(fs.existsSync(dir), true, dir);
+  assert.deepEqual(after.cleaned.kept, [
+    { reason: "inUse", count: 1, names: ["recent"] },
+    { reason: "dirty", count: 1, names: ["dirty"] },
+    { reason: "unpushed", count: 1, names: ["local"] },
+    { reason: "pinned", count: 1, names: ["pinned"] },
+  ]);
+  assert.equal(after.cleaned.removed, 2);
+  assert.ok(after.cleaned.freed >= 4096 + 7 && after.cleaned.freed < 4096 + 1000, `${after.cleaned.freed} freed`);
+  assert.deepEqual([after.measuring, after.cleaning, after.bots[0].folders], [false, false, 4]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("Settings reaches the sizes and Clean up through the cleanup worker", async (t) => {
+  const f = fixture(t);
+  const worker = createPaneCleanupWorker({ home: f.home, tempRoot: f.tempRoot, worktreeRoot: f.worktreeRoot, dataDir: path.join(f.home, ".orbit"), instance: "app", warn: (error) => f.warnings.push(error) });
+  t.after(() => worker.dispose());
+  const first = await worker.storage();
+  assert.deepEqual([first.measuring, first.cleaning, first.cleaned], [true, false, null]);
+  const started = await worker.clean();
+  assert.equal(started.cleaning, true);
+  await worker.flush();
+  let done = await worker.storage();
+  while (done.cleaning || done.measuring) done = await worker.storage();
+  assert.deepEqual(done.cleaned.kept, []);
+  assert.equal(done.cleaned.removed, 0);
+  assert.deepEqual(f.warnings, []);
+});
+
 test("a commit made after the first unpushed check keeps the worktree", async (t) => {
   const f = fixture(t);
   const { target } = repo(f);

@@ -1,0 +1,101 @@
+import { useEffect, useState } from "react";
+import { Info } from "lucide-react";
+
+import { formatSize } from "@/lib/composer-attachments";
+import { useI18n, type MessageKey } from "@/lib/i18n";
+import { storageReportSchema, type StorageReport } from "@/lib/storage-report";
+import { useIsPhone } from "@/lib/use-phone-swipe";
+import { api, useStore } from "@/state/store";
+
+import { Card, ROW_BUTTON } from "./SettingsPrimitives";
+
+type Reason = NonNullable<StorageReport["cleaned"]>["kept"][number]["reason"];
+
+const POLL_MS = 1_500;
+const REASON = {
+  inUse: "settings.storage.reason.inUse",
+  dirty: "settings.storage.reason.dirty",
+  unpushed: "settings.storage.reason.unpushed",
+  pinned: "settings.storage.reason.pinned",
+  unsure: "settings.storage.reason.unsure",
+} satisfies Record<Reason, MessageKey>;
+
+/** Leftover bot folders on this PC and one Clean up that runs the auto-clean's own checks. */
+export function StorageRow() {
+  const { t } = useI18n();
+  const { state } = useStore();
+  const phone = useIsPhone();
+  const [report, setReport] = useState<StorageReport | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [rules, setRules] = useState(false);
+  const [asked, setAsked] = useState(0);
+  const busy = !report || report.measuring || report.cleaning;
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try {
+        const next = storageReportSchema.parse(await api("/api/storage"));
+        if (!alive) return;
+        setReport(next);
+        if (next.measuring || next.cleaning) timer = setTimeout(() => void load(), POLL_MS);
+      } catch { if (alive) setMissing(true); }
+    };
+    void load();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [asked]);
+  const clean = async () => {
+    if (busy) return;
+    try {
+      setReport(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" })));
+      setAsked((count) => count + 1);
+    } catch { setMissing(true); }
+  };
+  if (missing) return null;
+  const botName = (botId: string | null) => state.bots.find((bot) => bot.id === botId)?.name ?? t("settings.storage.otherBot");
+  const kept = report?.cleaned?.kept ?? [];
+  return (
+    <Card>
+      <div data-storage-row className="flex min-w-0 items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-[14px] font-medium text-ink">
+            {t("settings.storage.title")}
+            <button
+              type="button"
+              aria-label={t("settings.storage.infoLabel")}
+              aria-expanded={phone ? rules : undefined}
+              title={phone ? undefined : t("settings.storage.info")}
+              onClick={() => { if (phone) setRules((open) => !open); }}
+              className="relative rounded p-0.5 text-ink-secondary hover:text-ink pointer-coarse:after:absolute pointer-coarse:after:-inset-3"
+            >
+              <Info size={13} />
+            </button>
+          </div>
+          <div className="mt-1 text-[12px] text-ink-secondary">
+            {!report || report.measuring ? t("settings.storage.measuring") : t("settings.storage.total", { size: formatSize(report.total) })}
+          </div>
+          {report && !report.measuring && report.bots.length > 0 && (
+            <div data-storage-bots className="mt-0.5 break-words text-[12px] text-ink-secondary">
+              {report.bots.map((bot) => `${botName(bot.botId)} ${formatSize(bot.bytes)}`).join(" · ")}
+            </div>
+          )}
+        </div>
+        <button type="button" disabled={busy} onClick={() => void clean()} className={ROW_BUTTON}>
+          {t(report?.cleaning ? "settings.storage.cleaning" : "settings.storage.clean")}
+        </button>
+      </div>
+      {phone && rules && <p data-storage-rules className="mt-2 whitespace-pre-line text-[12px] leading-relaxed text-ink-secondary">{t("settings.storage.info")}</p>}
+      {report?.cleaned && !report.cleaning && (
+        <div role="status" data-storage-cleaned className="mt-2 text-[12px] leading-relaxed text-ink-secondary">
+          <div className="text-ink">{t("settings.storage.freed", { size: formatSize(report.cleaned.freed) })}</div>
+          {kept.length > 0 && <div className="mt-1">{t("settings.storage.stayed")}</div>}
+          {kept.map(({ reason, count, names }) => (
+            <div key={reason} data-storage-reason={reason} className="break-words">
+              {t(REASON[reason])} ({count}): {count > names.length ? t("settings.storage.more", { names: names.join(", "), count: count - names.length }) : names.join(", ")}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}

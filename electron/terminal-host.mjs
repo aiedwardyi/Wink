@@ -1819,6 +1819,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     workerResumeStatus(id) {
       return workerResumeStatus(sessions.get(id));
     },
+    storage: () => paneCleanup?.storage?.() ?? null,
+    cleanStorage: () => paneCleanup?.clean?.() ?? null,
     paneLabels() {
       const labels = {};
       for (const session of sessions.values()) {
