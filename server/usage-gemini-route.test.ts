@@ -89,6 +89,8 @@ beforeAll(async () => {
       },
       claude: { driver: "claudeAgent", displayName: "Fixture Claude", environment: { FAKE_CLAUDE_AUTH_FILE: claudeAuthFile }, config: { cli: FAKE_CLAUDE_CLI } },
     },
+    // A key saved beside the sign-in: chat stays on the login until the user picks the key.
+    gemini: { apiKey: "fake-gemini-key", chatAuth: "login" },
   }));
   const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1) };
   if (process.env.PATH) env.PATH = process.env.PATH;
@@ -203,5 +205,31 @@ describe("Gemini usage follows the login, not a restart", () => {
       setMode("signedout");
       await refresh();
     }
+  }, 60_000);
+  it("an account Google holds that moves to its API key drops Verify, and back on the login Google's check shows again", async () => {
+    const gemini = async () => {
+      // SAFETY: /api/usage/board answers with the server's own UsageBoard (server/usage-board.ts read()).
+      const board = await get("/api/usage/board") as UsageBoard;
+      return board.engines.find((engine) => engine.engine === "gemini")?.accounts.find((account) => account.id === "gemini");
+    };
+    const chatAuth = async (mode: "login" | "key") => expect((await fetch(`${origin()}/api/config`, {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ gemini: { chatAuth: mode } }),
+    })).status).toBe(200);
+    setMode("verify");
+    await refresh();
+    expect(await gemini()).toMatchObject({ signIn: "verify", verifyUrl: VERIFY_LINK });
+    try {
+      // An API key needs no Google account check.
+      await chatAuth("key");
+      expect((await gemini())?.signIn).toBe("ready");
+      await refresh();
+      const keyed = await gemini();
+      expect(keyed?.signIn).toBe("ready");
+      expect(keyed?.verifyUrl).toBeUndefined();
+    } finally {
+      await chatAuth("login");
+    }
+    await refresh();
+    expect(await gemini()).toMatchObject({ signIn: "verify", verifyUrl: VERIFY_LINK });
   }, 60_000);
 });

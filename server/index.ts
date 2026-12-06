@@ -8521,7 +8521,11 @@ const googleSignedIn = async () => (await antigravityCredentialStore().has()) ??
 // a key has no account quota: the sign-in's last meter would show as the key's
 function dropGeminiLoginMeters() {
   for (const instance of registry.instances()) {
-    if (instance.driverKind === "antigravityAgent" && rateLimitsByInstance.delete(instance.instanceId)) {
+    if (instance.driverKind !== "antigravityAgent") continue;
+    // a login read still out must not hold the key with Google's verify link
+    refreshUsage.invalidate(instance.instanceId);
+    usageBoard.keyMode(instance.instanceId);
+    if (rateLimitsByInstance.delete(instance.instanceId)) {
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.touch();
     }

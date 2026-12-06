@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { z } from "zod";
 
-import { canRefreshUsage, createMuseCheck, createUsageRefresh, isCsrfRejection, museCheckModel, AGY_NOT_A_PLAN, agyNotAPlan, readAntigravityQuota, readAntigravityUsageCommand, readGrokBillingRpc, readMuseUsage, usageRefreshResponse } from "./usage-refresh.ts";
+import { canRefreshUsage, createMuseCheck, createUsageRefresh, isCsrfRejection, museCheckModel, AgyVerifyRequired, AGY_NOT_A_PLAN, agyNotAPlan, readAntigravityQuota, readAntigravityUsageCommand, readGrokBillingRpc, readMuseUsage, usageRefreshResponse } from "./usage-refresh.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 import { antigravityRateLimitWindows } from "./drivers/rate-limits.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -935,5 +935,30 @@ describe("antigravity usage on a Gemini API key", () => {
     expect(result.cleared).toBe(true);
     expect(result.report).toBeUndefined();
     expect(antigravity).not.toHaveBeenCalled();
+  });
+});
+
+describe("antigravity usage Google holds for verification", () => {
+  const held = (link: string) => {
+    let refuse = (_error: Error) => {};
+    const accountVerify = vi.fn();
+    const refresh = createUsageRefresh({ platform: "linux", accountVerify, antigravity: () => new Promise((_, reject) => { refuse = reject; }) });
+    const pending = refresh("antigravityAgent", { instanceId: "agy", fresh: true });
+    return { accountVerify, refresh, pending, refuse: () => refuse(new AgyVerifyRequired(link)) };
+  };
+
+  it("holds the login the read ran on, with Google's link", async () => {
+    const read = held("https://accounts.google.com/this-login");
+    await vi.waitFor(() => read.refuse());
+    await read.pending;
+    expect(read.accountVerify).toHaveBeenCalledWith("agy", "https://accounts.google.com/this-login");
+  });
+
+  it("a refusal that lands after the login changed never holds the new login", async () => {
+    const read = held("https://accounts.google.com/previous-login");
+    read.refresh.invalidate("agy");
+    await vi.waitFor(() => read.refuse());
+    expect(await read.pending).toEqual({ retryAt: 0 });
+    expect(read.accountVerify).not.toHaveBeenCalled();
   });
 });

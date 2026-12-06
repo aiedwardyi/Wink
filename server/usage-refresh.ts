@@ -749,6 +749,8 @@ export function createUsageRefresh(deps: {
       } catch (error) {
         if (driver === "antigravityAgent" && error instanceof Error && error.message === "noplan") return { cleared: true as const, retryAt };
         if (error instanceof AgyVerifyRequired) {
+          // A refusal for the login before the last change must not hold the current one.
+          if (epochs.get(options.instanceId) !== epoch) return { retryAt: 0 };
           deps.accountVerify?.(options.instanceId, error.link);
           return { report: previous, retryAt };
         }

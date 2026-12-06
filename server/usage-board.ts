@@ -134,6 +134,7 @@ export function createUsageBoard(deps: Deps) {
         if (current.get(id) !== generation) deps.history.purge(id);
       }
       for (const [id, report] of reports) if (current.get(id) !== report.generation) reports.delete(id);
+      for (const [id, held] of unverified) if (current.get(id) !== held.generation) unverified.delete(id);
       for (const [id, turn] of turns) if (current.get(turn.accountId) !== turn.generation) turns.delete(id);
       for (const id of working) if (!current.has(id)) working.delete(id);
       previous = current;
@@ -231,6 +232,11 @@ export function createUsageBoard(deps: Deps) {
     if (!row) return;
     unverified.set(accountId, { generation: row.generation, at: now(), link });
     bump();
+  }
+
+  // An API key needs no Google account check.
+  function keyMode(accountId: string) {
+    if (unverified.delete(accountId)) bump();
   }
 
   function freeze(cursor?: string) {
@@ -373,5 +379,5 @@ export function createUsageBoard(deps: Deps) {
     return () => { listeners.delete(callback); if (!listeners.size) { clearTimeout(frameTimer); frameTimer = undefined; } };
   }
 
-  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, verify, recordReport, recordMain, onFrame };
+  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, verify, keyMode, recordReport, recordMain, onFrame };
 }
