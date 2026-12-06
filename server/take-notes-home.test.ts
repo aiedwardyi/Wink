@@ -20,12 +20,12 @@ function world() {
 
 const noRooms: RoomReads = { people: () => [], joined: () => null };
 
-async function post(store: Store, body: unknown, rooms = noRooms) {
+async function post(store: Store, body: unknown, rooms = noRooms, working: (bot: { id: string }) => string | null = () => null) {
   const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
   let status = 0;
   let sent: any;
   const res = { writeHead: (code: number) => { status = code; return res; }, setHeader: () => res, end: (data: string) => { sent = JSON.parse(data); } } as unknown as ServerResponse;
-  await notesHomeRoute(req, res, { store, rooms, owner: () => "Edward" });
+  await notesHomeRoute(req, res, { store, rooms, owner: () => "Edward", working });
   return { status, body: sent };
 }
 
@@ -40,6 +40,16 @@ describe("take notes home", () => {
     const [row] = store.messagesFor(body.threadId);
     expect(row).toMatchObject({ role: "bot", kind: "note", takenHome: true, quiet: true, text: "Mina in Design: ship the tamarind pricing on Friday" });
     expect(store.bot(body.botId)!.threadId).not.toBe(body.threadId);
+  });
+
+  it("a working bot saves the line and says so instead of opening its notes", async () => {
+    const { store, design, mina } = world();
+    const busy = notesHomeBot(store.bots)!;
+    const working = await post(store, { groupId: design.id, messageId: mina.id }, noRooms, (bot) => (bot.id === busy.id ? busy.threadId : null));
+    expect(working.status).toBe(200);
+    expect(working.body).toMatchObject({ botId: busy.id, open: false, bot: "Pixel", group: "Design" });
+    expect(store.messagesFor(working.body.threadId).map((row) => row.text)).toEqual(["Mina in Design: ship the tamarind pricing on Friday"]);
+    expect((await post(store, { groupId: design.id, messageId: mina.id })).body).toMatchObject({ threadId: working.body.threadId, open: true });
   });
 
   it("posts nothing to the group, so teammates see what they saw before", async () => {

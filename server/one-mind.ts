@@ -4,6 +4,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { readContextCompaction } from "../shared/context-compaction.ts";
+import { canSwitchWhileWorking } from "../shared/working-thread.ts";
 import { estimateContextTokens, isFallbackSummary } from "./context-compaction.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
@@ -183,7 +184,7 @@ export function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms
 export async function notesHomeRoute(
   req: IncomingMessage,
   res: ServerResponse,
-  deps: { store: Pick<Store, "bots" | "tasks" | "createTask" | "appendMessage" | "group" | "messagesFor">; rooms: RoomReads; owner: () => string },
+  deps: { store: Pick<Store, "bots" | "tasks" | "createTask" | "appendMessage" | "group" | "messagesFor">; rooms: RoomReads; owner: () => string; working: (bot: BotRecord) => string | null },
 ): Promise<void> {
   const body = await readBody(req);
   const groupId = typeof body?.groupId === "string" ? body.groupId : "";
@@ -194,7 +195,10 @@ export async function notesHomeRoute(
   const bot = notesHomeBot(deps.store.bots);
   if (!bot) return json(res, 409, { error: "add a bot first" });
   const saved = takeNoteHome(deps.store, bot.id, line.group, line.author, line.text, line.repliedTo);
-  return saved ? json(res, 200, { botId: bot.id, threadId: saved.threadId }) : json(res, 404, { error: "no such bot" });
+  if (!saved) return json(res, 404, { error: "no such bot" });
+  // a working bot keeps its chat (switchTask answers 409), so the caller only says where the line went
+  const open = canSwitchWhileWorking(saved.threadId, deps.working(bot));
+  return json(res, 200, { botId: bot.id, threadId: saved.threadId, open, bot: bot.name, group: line.group.name });
 }
 
 /** One hidden row in the bot's active 1:1 for a settled room turn; none when it said nothing. */

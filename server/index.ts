@@ -9563,7 +9563,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "POST") {
       return await threadRoutes.reaction(req, res, m);
     }
-    if (method === "POST" && path === "/api/notes-home") return await notesHomeRoute(req, res, { store, rooms: notesHomeRooms, owner: () => cfg.profile?.name?.trim() || "User" });
+    if (method === "POST" && path === "/api/notes-home") {
+      return await notesHomeRoute(req, res, {
+        store,
+        rooms: notesHomeRooms,
+        owner: () => cfg.profile?.name?.trim() || "User",
+        working: (bot) => workingThreadId({ busy: Boolean(bot.busy), viewedThreadId: bot.threadId, liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}) }),
+      });
+    }
     if (method === "POST" && path === "/api/bots") {
       return await botRoutes.create(req, res);
     }
