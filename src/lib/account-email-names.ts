@@ -11,17 +11,19 @@ export function emailNames(engine: UsageBoardEngine | undefined, instances: read
   const names = new Map<string, string>();
   if (!engine || !NAMED.has(engine.engine)) return names;
   const local = new Map<string, string>();
-  for (const account of engine.accounts) {
-    if (account.credit || engine.duplicates?.includes(account.id) || ["signed-out", "signing-in", "unknown"].includes(account.signIn)) continue;
-    const snapshot = instances.find((instance) => instance.instanceId === account.id)?.snapshot;
-    const match = snapshot?.authenticated === true ? EMAIL.exec(snapshot.account?.trim() ?? "") : null;
-    if (match) local.set(account.id, match[1]!);
-  }
   // A part two accounts share carries each one's slot number (the N of "Claude N") on every such row, so a name never
-  // passes to another account when one signs out or is still being checked. A name another row's nickname has takes the
-  // slot number too; if that is taken as well, the row keeps the board name.
+  // passes to another account when one signs out or is still being checked: an account whose email is still known counts
+  // here even while it shows no name. A name another row's nickname has takes the slot number too; if that is taken as
+  // well, the row keeps the board name.
   const shared = new Map<string, number>();
-  for (const base of local.values()) shared.set(base.toLowerCase(), (shared.get(base.toLowerCase()) ?? 0) + 1);
+  for (const account of engine.accounts) {
+    if (account.credit || engine.duplicates?.includes(account.id)) continue;
+    const snapshot = instances.find((instance) => instance.instanceId === account.id)?.snapshot;
+    const base = EMAIL.exec(snapshot?.account?.trim() ?? "")?.[1];
+    if (!base) continue;
+    shared.set(base.toLowerCase(), (shared.get(base.toLowerCase()) ?? 0) + 1);
+    if (snapshot!.authenticated === true && !["signed-out", "signing-in", "unknown"].includes(account.signIn)) local.set(account.id, base);
+  }
   for (const account of engine.accounts) {
     const base = local.get(account.id);
     if (!base) continue;

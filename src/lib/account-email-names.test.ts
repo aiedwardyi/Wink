@@ -30,6 +30,15 @@ describe("emailNames", () => {
     expect([...emailNames(engine(rows), signedIn(emails))]).toEqual([["b", "dad 2"], ["c", "dad 3"]]);
   });
 
+  it.each(["signed-out", "signing-in", "unknown"] as const)("keeps the slot number when the other of two sharing a part is %s", (signIn) => {
+    const rows = [account("a", { number: 1 }), account("b", { number: 2 })];
+    const emails = { a: "dad@one.test", b: "dad@two.test" };
+    expect([...emailNames(engine(rows), signedIn(emails))]).toEqual([["a", "dad 1"], ["b", "dad 2"]]);
+    rows[0]!.signIn = signIn;
+    const instances = [...signedIn({ a: emails.a }, false), ...signedIn({ b: emails.b })];
+    expect([...emailNames(engine(rows), instances)], "b keeps its name; a's email is still known").toEqual([["b", "dad 2"]]);
+  });
+
   it("steps around another row's nickname", () => {
     const rows = [account("a", { number: 1 }), account("b", { number: 2, nickname: "dad", name: "dad" }), account("c", { number: 3, nickname: "dad 1", name: "dad 1" })];
     expect(emailNames(engine(rows.slice(0, 2)), signedIn({ a: "dad@x.test" })).get("a")).toBe("dad 1");
