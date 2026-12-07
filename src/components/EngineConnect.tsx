@@ -89,7 +89,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const featured = recommended && !ready && !checking;
     const attempt = attempts[instance.instanceId];
     const working = installing(instance);
-    const failed = inWink ? !working && !ready && failedIds.has(instance.instanceId) : !installed && attempt?.failed;
+    // An install that could not start, with its command only copied, fails here alone: the shared set holds installs that ran.
+    const failed = inWink ? !working && !ready && (failedIds.has(instance.instanceId) || !installed && Boolean(attempt?.failed)) : !installed && attempt?.failed;
     const signsIn = installed && !failed;
     const paste = working && opened[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })

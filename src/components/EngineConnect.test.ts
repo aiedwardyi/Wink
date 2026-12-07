@@ -894,6 +894,18 @@ describe("install on a Mac", () => {
     expect(signIns()).toEqual([]);
   });
 
+  it("says an install that could not start didn't finish and offers it again", async () => {
+    await connect();
+    await click("ClaudeInstall");
+    await loaded();
+    await act(async () => finish("copied"));
+    expect(host.textContent).toContain("Didn't finish?");
+    expect(row("claude").querySelector("button")!.textContent).toContain("Try Again");
+    await click("ClaudeTry Again");
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledTimes(2);
+    await act(async () => finish("copied"));
+  });
+
   it("says a failed install didn't finish and offers it again", async () => {
     await connect();
     await click("ClaudeInstall");
