@@ -971,10 +971,12 @@ describe("account lifecycle", () => {
     expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toMatchObject({ authenticated: true, account: "restored@example.test" });
   });
 
-  it.each([3_000, 0])("offers sign-in after an unanswered restore check (%i ms) while keeping sends blocked", async (deadline) => {
+  it.each([3_000, 0])("keeps the row's last answer after an unanswered restore check (%i ms) while keeping sends blocked", async (deadline) => {
     const f = await fixture();
     const account = await f.add();
     await f.registry.describe();
+    const answered = (await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot;
+    expect(answered).toMatchObject({ state: "available", authenticated: true });
     f.statuses.set(account.id, { state: "available" });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     if (deadline) vi.spyOn(f.registry.get(account.id)!, "snapshot").mockImplementationOnce(
@@ -987,7 +989,7 @@ describe("account lifecycle", () => {
     }
     await restored;
     await vi.advanceTimersByTimeAsync(180_000);
-    expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toEqual({ state: "available", authChecked: true });
+    expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toEqual(answered);
     expect(f.registry.accountAvailable(account.id)).toBe(false);
     expect(f.providers.started("unverified", account.id)).toBeNull();
     expect(f.accounts.get(account.id)).toEqual(account);
@@ -1013,7 +1015,7 @@ describe("account lifecycle", () => {
     expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot.state).toBe("unavailable");
   });
 
-  it.each([{ refresh: true }, { rescan: true }])("keeps a failed restore from showing an earlier sign-in during an explicit %j", async (options) => {
+  it.each([{ refresh: true }, { rescan: true }])("keeps the row's last answer through a restore that could not tell, during an explicit %j", async (options) => {
     const f = await fixture();
     const account = await f.add();
     f.statuses.set(account.id, { state: "available", authenticated: true, accountIdentity: account.identity, account: "old@example.test" });
@@ -1021,7 +1023,7 @@ describe("account lifecycle", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     f.statuses.set(account.id, { state: "available" });
     await f.controller.restore();
-    expect((await f.registry.describe(options)).find((row) => row.instanceId === account.id)?.snapshot).toEqual({ state: "available", authChecked: true });
+    expect((await f.registry.describe(options)).find((row) => row.instanceId === account.id)?.snapshot).toMatchObject({ state: "available", authenticated: true, account: "old@example.test" });
     expect(f.registry.accountAvailable(account.id)).toBe(false);
   });
 
@@ -1473,6 +1475,21 @@ describe("account HTTP routes", () => {
     expect(f.start.mock.calls.some((call) => call[2].includes("logout"))).toBe(true);
   });
 
+  it("saves no removal for a stale Main confirmation while a turn holds the replacement login", async () => {
+    const f = await fixture(vi.fn());
+    const added = await f.add("codex");
+    f.statuses.set("codex", { state: "available", authenticated: true, account: "first@example.test" });
+    await f.registry.describe({ refresh: true });
+    f.statuses.set("codex", { state: "available", authenticated: true, account: "replacement@example.test" });
+    const release = f.holdStarting!("codex", 0);
+    f.start.mockClear();
+    expect(await request(f, "POST", "/api/accounts/codex/sign-out", { destinationId: added.id, login: "first@example.test" })).toMatchObject({ status: 409, body: { code: "login-changed" } });
+    release();
+    // A restart finishes a saved removal without the press's login: none may be saved for another one.
+    expect(f.accounts.drains.codex).toBeUndefined();
+    expect(f.start.mock.calls.some((call) => call[2].includes("logout"))).toBe(false);
+  });
+
   it("refuses a stale single-account Sign Out on the instance route before the provider runs", async () => {
     const f = await fixture(vi.fn());
     f.statuses.set("codex", { state: "available", authenticated: true, account: "replacement@example.test" });
@@ -1481,6 +1498,16 @@ describe("account HTTP routes", () => {
     expect(await request(f, "POST", "/api/instances/codex/sign-out", { login: "first@example.test" })).toMatchObject({ status: 409, body: { code: "login-changed" } });
     expect(f.start.mock.calls.some((call) => call[2].includes("logout"))).toBe(false);
     expect(f.registry.accountAvailable("codex", true)).toBe(true);
+  });
+
+  it("keeps an added account running when a stale Sign Out names a login it no longer holds", async () => {
+    const f = await fixture();
+    const added = await f.add("codex");
+    f.statuses.set(added.id, { state: "available", authenticated: true, accountIdentity: added.identity, account: "replacement@example.test" });
+    f.start.mockClear();
+    await expect(f.controller.remove(added.id, undefined, undefined, "first@example.test")).rejects.toMatchObject({ status: 409, code: "login-changed" });
+    expect(f.start.mock.calls.some((call) => call[2].includes("logout"))).toBe(false);
+    expect(f.accounts.get(added.id)?.state).toBe("ready");
   });
 
   it("uses the same removal guard for legacy managed-instance sign-out", async () => {
@@ -1815,5 +1842,33 @@ describe("one login, one row beside the engine's own account", () => {
     await f.registry.describe({ refresh: true });
     expect(f.accounts.defaultFor("claude")).toBeUndefined();
     expect((await listed(f, "claude")).usage).toEqual(["claude", other.id, expired.id]);
+  });
+});
+
+describe("sign-out review threads", () => {
+  it("marks a Main removal failed when its sign-out rejects, so the same press can retry", async () => {
+    const { LoginBusyError } = await import("./engine-login.ts");
+    const f = await fixture(vi.fn());
+    const first = await f.add("codex");
+    const second = await f.add("codex");
+    await f.controller.useForBots(first.id);
+    vi.spyOn(f.registry, "signOut").mockRejectedValueOnce(new LoginBusyError());
+    await expect(f.controller.remove(first.id, second.id)).rejects.toThrow();
+    expect(f.accounts.drains[first.id]?.phase).toBe("failed");
+    await expect(f.controller.remove(first.id, second.id)).resolves.toEqual({ state: "removed", destinationId: second.id });
+  });
+
+  it("counts a sign-out that waits on its login's check as busy for provider settings", async () => {
+    const f = await fixture();
+    const account = await f.add();
+    let end!: (success: boolean) => void;
+    const signOut = vi.spyOn(f.registry, "signOut").mockReturnValue(new Promise((resolve) => { end = resolve; }));
+    vi.spyOn(f.registry, "queuesSignOut").mockReturnValue(true);
+    const press = f.controller.remove(account.id);
+    await vi.waitFor(() => expect(signOut).toHaveBeenCalled());
+    expect(f.controller.busy).toBe(true);
+    end(true);
+    await press;
+    expect(f.controller.busy).toBe(false);
   });
 });
