@@ -87,12 +87,12 @@ export function brandWindowOptions(brand, appIcon) {
  * reads that icon only from an .ico (or an exe), so a .png brand keeps Wink's button. */
 export function brandTaskbar(win, brand, { appId, packaged, platform = process.platform, execPath = process.execPath }) {
   if (!brand || platform !== "win32" || path.extname(brand.iconPath).toLowerCase() !== ".ico") return;
-  win.setAppDetails({
-    appId,
-    appIconPath: brand.iconPath,
-    appIconIndex: 0,
-    ...(packaged ? { relaunchCommand: `"${execPath}"`, relaunchDisplayName: brand.name } : {}),
-  });
+  const details = { appId, appIconPath: brand.iconPath, appIconIndex: 0 };
+  if (packaged) {
+    details.relaunchCommand = `"${execPath}"`;
+    details.relaunchDisplayName = brand.name;
+  }
+  win.setAppDetails(details);
 }
 
 /** The page's own <title> would otherwise rename the window back to Wink. */
