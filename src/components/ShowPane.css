@@ -39,7 +39,7 @@
 }
 .show-pane-tools { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 10px; padding-top: 16vh; }
 .show-pane-tools > p { color: var(--color-ink-secondary); font-size: 12px; }
-.show-pane > .verify-watch-frame { flex: 0 1 auto; margin: 0 8px 8px; max-height: calc(100% - var(--head) - 8px); }
+.show-pane > .verify-watch-frame { flex: 0 1 auto; margin: 0 4px 8px; max-height: calc(100% - var(--head) - 8px); }
 .show-pane > .verify-watch-frame[data-maximized], .show-pane > .show-frame, .show-pane > .show-media, .show-pane > .show-workers { min-height: calc(100% - var(--head) - 8px); }
 .show-pane > .verify-watch-frame.show-terminal { min-height: calc(100% - var(--head) - 8px); max-height: none; }
 .show-terminal header { height: 63px; }
@@ -99,7 +99,7 @@
   .show-pane-tab:not([data-selected]) .show-pane-tab-close { pointer-events: none; }
   .show-pane-tab-close { position: relative; }
   .show-pane-tab-close::after { content: ""; position: absolute; inset: -7px -4px; }
-  .show-pane > .verify-watch-frame { margin: 0 6px; max-height: none; min-height: 0; flex: 1; border-bottom-width: 0; }
+  .show-pane > .verify-watch-frame { margin: 0 4px; max-height: none; min-height: 0; flex: 1; border-bottom-width: 0; }
   /* The sheet also covers a narrow desktop window, where the native buttons sit over its top right. */
   html[data-orbit-caption="win32"] .verify-watch.show-pane { top: var(--orbit-caption-height); }
   /* a thumb a finger can catch */

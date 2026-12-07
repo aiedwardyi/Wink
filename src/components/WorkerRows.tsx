@@ -86,23 +86,25 @@ function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & 
   const { t } = useI18n();
   const effort = run.model && run.effort ? chipEffortLabel(run.effort, t) : "";
   const short = run.model && run.effort ? chipEffortShortLabel(run.effort, t) : "";
+  const model = run.model && (nickFirst ? (
+    // Basis zero shrinks the model first, and the cap, margin and pre keep the spaced dot beside it.
+    <>
+      <span className={cn("min-w-0 max-w-max flex-1 truncate whitespace-nowrap text-ink-secondary", effort && "-mr-2")}>{run.model}</span>
+      {effort && <span className="shrink-0 whitespace-pre text-ink-secondary">{" · "}{short}</span>}
+    </>
+  ) : (
+    <span className="shrink-0 whitespace-nowrap text-ink-secondary">
+      {run.model}
+      {effort && <> · {short === effort ? effort : (<><span className="max-md:hidden">{effort}</span><span className="md:hidden">{short}</span></>)}</>}
+    </span>
+  ));
   return (
     <>
       <WorkerMark provider={run.provider} small={pane} />
-      <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span className={cn("truncate font-medium text-ink", pane && "min-w-6 flex-1")}>{run.nick}</span>
-        {run.model && (nickFirst ? (
-          // Basis zero shrinks the model first, or the nick in the pane, and the cap, margin and pre keep the spaced dot beside it.
-          <>
-            <span className={cn("min-w-0 truncate whitespace-nowrap text-ink-secondary", effort && "-mr-2", !pane && "max-w-max flex-1")}>{run.model}</span>
-            {effort && <span className="shrink-0 whitespace-pre text-ink-secondary">{" · "}{short}</span>}
-          </>
-        ) : (
-          <span className="shrink-0 whitespace-nowrap text-ink-secondary">
-            {run.model}
-            {effort && <> · {short === effort ? effort : (<><span className="max-md:hidden">{effort}</span><span className="md:hidden">{short}</span></>)}</>}
-          </span>
-        ))}
+      {/* The pane's slot sets the model under the nick, so the nick gets the slot's width. */}
+      <span className={cn("flex min-w-0 flex-1 items-baseline gap-2", pane && "flex-col items-stretch gap-0")}>
+        <span className={cn("truncate font-medium text-ink", pane && "text-[14px] font-semibold")}>{run.nick}</span>
+        {pane && model ? <span className="flex min-w-0 items-baseline gap-2">{model}</span> : model}
       </span>
       <WorkerStatus state={state} tag={pane} />
     </>
@@ -178,11 +180,11 @@ const FOCUSABLE =
 const ENTRY_CLASS = "flex w-full items-center gap-2.5 border-b border-hairline/40 py-2.5 text-left text-[13px] last:border-b-0";
 
 function WorkerEntries({ runs, livePanes, onOpenTerminalPane, onClose, inset, nickFirst = false, pane = false, hotkeyOf }: { runs: ShownRun[]; livePanes: Set<string> | null; onOpenTerminalPane?: (sessionId: string) => void; onClose: () => void; inset?: boolean; nickFirst?: boolean; pane?: boolean; hotkeyOf?: (sessionId: string | null) => number | undefined }) {
-  const entry = cn(ENTRY_CLASS, inset && "px-3", pane && "py-2 max-md:py-[9px]");
+  const entry = cn(ENTRY_CLASS, inset && "px-3", pane && "show-workers-slot");
   return (
     // The sheet's list spans its padding, so a phone's overlay scrollbar paints there instead of over the status.
     <ul
-      className={cn("min-h-0 overflow-y-auto", !inset && "-mx-5 px-5 overscroll-y-contain touch-pan-down touch-pinch-zoom")}
+      className={cn("min-h-0 overflow-y-auto", !inset && "-mx-5 px-5 overscroll-y-contain touch-pan-down touch-pinch-zoom", pane && "flex flex-col gap-2 p-3 max-md:p-2.5")}
       onScroll={!inset ? (event) => {
         // Set this before the next touch starts; changing it during a gesture is too late.
         // pan-down names the scroll, not the finger: it lets a finger move up only.
@@ -389,7 +391,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   const jobs = useMemo(() => read ? groupJobs(read()) : [], [read]);
   const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
-    <div data-worker-list className="verify-watch-frame show-workers" data-rows="slots" data-maximized={maximized || undefined} data-kept={kept}>
+    <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
       <div className="verify-watch-bar show-frame-bar">
         <WorkerCrest face={source?.face} size={phone ? 36 : 38} />
         <div className="show-workers-title">

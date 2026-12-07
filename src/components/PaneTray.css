@@ -36,10 +36,10 @@
 .show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
 .show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }
 .show-pane .show-pane-tab[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
-.show-pane .show-pane-tab[data-selected]::before { inset: 0 0 -1px; border-color: var(--tray-edge); border-radius: 10px 10px 0 0; background: var(--tray-face); box-shadow: inset 0 1px 0 var(--tray-hi); }
-.show-pane .show-pane-tab[data-selected]::after { --l: 8px; --r: 8px; content: ""; position: absolute; z-index: -1; right: calc(-1 * var(--r)); bottom: -1px; left: calc(-1 * var(--l)); height: 9px; background: radial-gradient(circle at .5px .5px, transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--tray-face) calc(var(--l) + .8px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--r) + .5px) .5px, transparent calc(var(--r) - .8px), var(--tray-edge) calc(var(--r) - .3px) calc(var(--r) + .3px), var(--tray-face) calc(var(--r) + .8px)) 100% 100% / calc(var(--r) + 1px) calc(var(--r) + 1px) no-repeat; pointer-events: none; }
-.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 3px; }
-.show-pane .show-pane-tab[data-selected]:last-child::after { --r: 2px; }
+.show-pane .show-pane-tab[data-selected]::before { inset: 0 3px -1px; border-color: var(--tray-edge); border-radius: 10px 10px 0 0; background: var(--tray-face); box-shadow: inset 0 1px 0 var(--tray-hi); }
+.show-pane .show-pane-tab[data-selected]::after { --l: 8px; --r: 8px; content: ""; position: absolute; z-index: -1; right: calc(3px - var(--r)); bottom: -1px; left: calc(3px - var(--l)); height: 9px; background: radial-gradient(circle at .5px .5px, transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--tray-face) calc(var(--l) + .8px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--r) + .5px) .5px, transparent calc(var(--r) - .8px), var(--tray-edge) calc(var(--r) - .3px) calc(var(--r) + .3px), var(--tray-face) calc(var(--r) + .8px)) 100% 100% / calc(var(--r) + 1px) calc(var(--r) + 1px) no-repeat; pointer-events: none; }
+.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 7px; }
+.show-pane .show-pane-tab[data-selected]:last-child::after { --r: 5px; }
 .show-pane-holder [data-worker-badge] { --tw-ring-color: var(--tray-bay-top); }
 @media (min-width: 768px) {
   .show-pane-holder { position: relative; isolation: isolate; display: flex; flex-shrink: 0; gap: 4px; }
@@ -52,22 +52,27 @@
 .show-workers-title > h2 { flex: none; font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
 .show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
-.show-workers[data-rows="slots"] > ul:not([data-group-jobs]) { display: flex; flex-direction: column; gap: 4px; padding: 6px 4px; }
-.show-workers[data-rows="slots"] > ul:not([data-group-jobs]) > li > * { --st: var(--color-ink-secondary); padding: 5px 7px; border: 1px solid var(--tray-slot-edge); border-radius: 9px; background: color-mix(in oklab, var(--color-card) 55%, transparent); box-shadow: inset 0 1px 0 var(--tray-hi-soft); }
-.show-workers[data-rows="slots"] > ul:not([data-group-jobs]) > li > :has([data-worker-state="waiting"]) { --st: var(--color-warning); }
-.show-workers[data-rows="slots"] > ul:not([data-group-jobs]) > li > :has([data-worker-state="failed"]) { --st: var(--color-danger); }
-.show-workers[data-rows="slots"] > ul:not([data-group-jobs]) > li > :has(:is([data-worker-state="waiting"], [data-worker-state="failed"])) { border-color: color-mix(in oklab, var(--st) 20%, var(--tray-slot-edge)); background: linear-gradient(90deg, color-mix(in oklab, var(--st) 5%, transparent), transparent 40%), color-mix(in oklab, var(--color-card) 55%, transparent); }
-.show-workers[data-rows="slots"] > ul:not([data-group-jobs]) > li > :has([data-worker-state="ended"]) { border-color: var(--tray-edge-soft); background: color-mix(in oklab, var(--color-card) 25%, transparent); }
-@media (hover: hover) { .show-workers[data-rows="slots"] > ul:not([data-group-jobs]) > li > button:hover { border-color: color-mix(in oklab, var(--color-hairline), var(--color-ink) 22%); background: color-mix(in oklab, var(--color-card) 80%, transparent); } }
+/* Each worker sits in a raised slot in the well, its engine in a socket ringed in its state's color. Waiting and Failed tint the slot's edge; Ended sinks back. */
+.show-workers-slot { --st: var(--color-ink-secondary); --ring: color-mix(in oklab, var(--st) 40%, transparent); gap: 12px; min-height: 64px; padding: 0 12px; border: 1px solid var(--tray-slot-edge); border-radius: 12px; background: var(--tray-slot); box-shadow: var(--tray-slot-shadow), 0 10px 18px -12px var(--tray-shade-deep); font-size: 12.5px; line-height: 1.3; }
+.show-workers-slot:has([data-worker-state="working"]) { --st: var(--color-accent); }
+.show-workers-slot:has([data-worker-state="waiting"]) { --st: var(--color-warning); }
+.show-workers-slot:has([data-worker-state="failed"]) { --st: var(--color-danger); }
+.show-workers-slot:has([data-worker-state="done"]) { --st: var(--color-success); --ring: color-mix(in oklab, var(--st) 24%, transparent); }
+.show-workers-slot:has(:is([data-worker-state="waiting"], [data-worker-state="failed"])) { border-color: color-mix(in oklab, var(--st) 32%, var(--tray-slot-edge)); background: linear-gradient(90deg, color-mix(in oklab, var(--st) 8%, transparent), transparent 46%), var(--tray-slot); }
+.show-workers-slot:has([data-worker-state="ended"]) { --ring: var(--tray-edge-soft); border-color: var(--tray-edge-soft); background: color-mix(in oklab, var(--color-card) 50%, var(--tray-well)); box-shadow: inset 0 1px 0 var(--tray-hi-soft); }
+.show-workers-slot:has([data-worker-state="ended"]) > :nth-child(2) > :first-child { color: color-mix(in oklab, var(--color-ink) 80%, var(--color-ink-secondary)); }
+@media (hover: hover) { button.show-workers-slot:hover { border-color: color-mix(in oklab, var(--color-hairline), var(--color-ink) 22%); } }
+.show-workers-slot > :first-child { width: 40px; height: 40px; border: 0; border-radius: 10px; background: var(--color-inset); box-shadow: inset 0 1px 3px var(--tray-socket), inset 0 0 0 1px var(--ring), 0 1px 0 var(--tray-hi-soft); }
+.show-workers-slot > :first-child svg { width: 20px; height: 20px; }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
-.show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 22px; padding: 0 9px; border-radius: 7px; background: color-mix(in oklab, currentColor 13%, light-dark(var(--color-card), transparent)); box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
+.show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 26px; padding: 0 9px; border-radius: 8px; background: color-mix(in oklab, currentColor 13%, light-dark(var(--color-card), transparent)); box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
 .show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 18px; overflow: hidden; white-space: pre; visibility: hidden; }
 .show-workers [data-tag-fit][data-worker-state="ended"] { background: color-mix(in oklab, currentColor 8%, transparent); box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
 .show-workers [data-tag-fit] > [data-worker-mark] { grid-column: 2; margin-right: 6px; }
 .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] { position: relative; isolation: isolate; }
-.show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark]::before { content: ""; position: absolute; z-index: -1; inset: -3px; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in oklab, var(--color-accent) 55%, transparent), transparent); animation: worker-glow 3.2s ease-in-out infinite; }
-@keyframes worker-glow { 50% { opacity: .45; } }
+.show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark]::before { content: ""; position: absolute; z-index: -1; inset: -1px; border-radius: 50%; background: currentColor; opacity: .24; animation: worker-breathe 2.4s ease-in-out infinite; }
+@keyframes worker-breathe { 50% { opacity: .09; scale: 1.21; } }
 @media (prefers-reduced-motion: reduce) { .show-workers [data-worker-mark]::before { animation: none; } }
 
 .show-workers-empty { display: grid; gap: 8px; padding: 12px; }
@@ -78,9 +83,8 @@
 .show-workers-empty > :nth-child(4) { opacity: .13; }
 
 @media (max-width: 767px) {
-  .show-pane > .verify-watch-frame { border-radius: 12px 12px 0 0; }
+  .show-pane > .verify-watch-frame { border-radius: 10px 10px 0 0; }
   .show-pane-holder { display: contents; }
-  .show-workers[data-rows="slots"] > ul:not([data-group-jobs]) > li > * { padding-block: 6px; }
   .show-workers > .verify-watch-bar { height: 60px; padding: 0 14px; }
   .show-workers-crest { width: 36px; height: 36px; }
   .show-workers-empty { padding: 10px; }
