@@ -1247,6 +1247,34 @@ describe("LiveCall", () => {
     expect(posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body.text)).toEqual(["Send the report."]);
   });
 
+  it("the voice's words heard after End do not send as the user's message", async () => {
+    vi.useFakeTimers();
+    let frame!: (pcm: ArrayBuffer) => void;
+    const audio = {
+      ...fakeAudio(),
+      async capture(fn: (pcm: ArrayBuffer) => void) { frame = fn; },
+      close() { this.playing = false; },
+    };
+    const { call, engine, posts } = await started({ "/messages": { status: 202, data: { ok: true } } }, audio);
+    engine().events.answering();
+    engine().events.said("The report is ready.");
+    engine().events.audio(new Int16Array([500]));
+    audio.playing = true;
+    frame(new Int16Array([5_000]).buffer);
+    call.end();
+    await vi.advanceTimersByTimeAsync(2_000);
+    engine().events.heard("The report");
+    await vi.advanceTimersByTimeAsync(500);
+    engine().events.heard(" is ready.");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(engine().closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(engine().closed).toBe(true);
+    expect(posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body.text)).toEqual([]);
+    const lines: CallLine[] = posts.filter((p) => p.path.endsWith("/call/lines")).flatMap((p) => p.body.lines);
+    expect(lines.filter((line) => line.who === "user")).toEqual([]);
+  });
+
   it("ends the call only after its last lines are saved", async () => {
     let save!: () => void;
     const { call, engine, posts } = await started({ "/call/lines": () => new Promise((resolve) => { save = () => resolve({ status: 200, data: {} }); }) });

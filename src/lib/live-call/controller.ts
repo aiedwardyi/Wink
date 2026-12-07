@@ -647,15 +647,12 @@ export class LiveCall {
         else this.deps.audio.play(pcm);
       },
       heard: (text) => {
-        if (draining()) {
-          this.mark("heardMs");
-          this.heardBuf += text;
-          return this.awaitWords(WORDS_MS);
-        }
-        if (!mine()) return;
+        const late = draining();
+        if (!late && !mine()) return;
         this.mark("heardMs");
-        this.stir();
+        if (!late) this.stir();
         this.heardBuf += text;
+        if (late) this.awaitWords(WORDS_MS);
         // The voice's own words back through a phone speaker are not his, however many chunks they come in.
         const echo = this.deps.audio.playing || this.echoed || this.talkedOver ? echoOf(spokenText(this.echoed + this.heardBuf), `${this.lastSaid} ${this.saidBuf}`) : "no";
         if (echo === "echo") {
@@ -664,6 +661,7 @@ export class LiveCall {
           return;
         }
         this.echoed = "";
+        if (late) return;
         // His words can arrive after the voice starts answering them.
         // A late bare yes is the answer already acked, so the second ack stays held.
         if (spokenText(this.heardBuf) && !(this.ackEcho && bareYes(spokenText(this.heardBuf)))) {
@@ -1810,6 +1808,8 @@ export class LiveCall {
     clearInterval(this.micTimer);
     clearTimeout(this.readyTimer);
     clearTimeout(this.closeTimer);
+    // Words from the speaker can still come back after close clears playback.
+    if (hangUp) this.talkedOver ||= this.deps.audio.playing;
     this.deps.audio.close();
     const finish = (heard: LiveEngine | null) => {
       heard?.close();
