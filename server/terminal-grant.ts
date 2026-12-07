@@ -5,6 +5,7 @@ export const TERMINAL_SEND_GRANT_PREFIX = "orbit-terminal-send-v1";
 export const TERMINAL_INPUT_GRANT_PREFIX = "orbit-terminal-input-v1";
 export const TERMINAL_PANE_COUNTS_GRANT_PREFIX = "orbit-terminal-pane-counts-v1";
 export const UPDATE_GRANT_PREFIX = "orbit-update-v1";
+export const STORAGE_GRANT_PREFIX = "orbit-storage-v1";
 
 const BOT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -32,4 +33,10 @@ export function updateGrant(token: string): string {
 export function terminalPaneCountsGrant(token: string): string {
   if (!token) throw new Error("the shared terminal grant is invalid");
   return createHmac("sha256", token).update(TERMINAL_PANE_COUNTS_GRANT_PREFIX).digest("base64url");
+}
+
+/** Leftover-folder sizes and Clean up on the desktop. Not a terminal grant. */
+export function storageGrant(token: string): string {
+  if (!token) throw new Error("the shared storage grant is invalid");
+  return createHmac("sha256", token).update(STORAGE_GRANT_PREFIX).digest("base64url");
 }

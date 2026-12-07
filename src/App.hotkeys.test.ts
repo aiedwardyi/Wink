@@ -249,7 +249,7 @@ describe("worker list shortcut", () => {
     try {
       expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Show and media");
       expect((await press()).defaultPrevented).toBe(true);
-      expect((openLists()[0] ?? null)).toBeNull();
+      expect((await paneList()).textContent).toContain("No bot jobs in Team yet.");
     } finally {
       await unmount();
     }

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { googleSignInError } from "@/lib/google-signin-error";
+import { trackFeature } from "@/lib/usage-stats";
 import { AccountRow } from "./AccountRow";
 
 type SyncStatus = {
@@ -140,6 +141,7 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
   const signOut = () =>
     run(async () => {
       await window.ogb?.googleAccount?.signOut();
+      if (google?.state !== "ready") trackFeature("sync.off");
       await refresh();
     });
 
@@ -148,6 +150,7 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
       const init: RequestInit = { method: "POST" };
       if (google?.move) init.body = JSON.stringify({ move: true });
       setGoogle(await api("/api/google-sync/start", init));
+      trackFeature("sync.on");
     });
 
   const chooseFolder = async () => {
@@ -157,10 +160,14 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
       setFolder(await api("/api/profile-sync", { method: "PUT", body: JSON.stringify({ folder: picked }) }));
       // The chats switch is gone, so folder sync always includes chats.
       setFolder(await api("/api/profile-sync/chats", { method: "PUT", body: JSON.stringify({ enabled: true }) }));
+      if (!folder?.configured) trackFeature("sync.on");
     });
   };
 
-  const disconnect = () => run(async () => setFolder(await api("/api/profile-sync", { method: "DELETE" })));
+  const disconnect = () => run(async () => {
+    setFolder(await api("/api/profile-sync", { method: "DELETE" }));
+    trackFeature("sync.off");
+  });
 
   const revealFolder = () => {
     setShowFolder(true);

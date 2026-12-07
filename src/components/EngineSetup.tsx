@@ -36,8 +36,8 @@ export function needsSignIn(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
 }
 
-// Claude and Codex report unknown when their auth check times out, so only a confirmed sign-in is ready.
-const CONFIRMED_SIGN_IN = new Set(["claudeAgent", "codex"]);
+// Claude, Codex and Gemini report unknown when their auth check cannot tell, so only a confirmed sign-in is ready.
+const CONFIRMED_SIGN_IN = new Set(["claudeAgent", "codex", "antigravityAgent"]);
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access">): boolean {
   const { state, authenticated } = instance.snapshot;

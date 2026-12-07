@@ -556,7 +556,7 @@
         async function runGoogle(credential) {
           const result = await pair("/api/phone/google", JSON.stringify({ credential, name: phoneName() }));
           // The Wink app that opened this tab takes the code on its own loopback and opens the PC itself.
-          // Its empty answer leaves this page as it is.
+          // It answers once its claim settles, with a page saying whether Wink opened.
           const { port, code } = result?.app ?? {};
           if (Number.isInteger(port) && port > 0 && port < 65536 && /^[A-Za-z0-9_-]{43}$/.test(code)) {
             try {

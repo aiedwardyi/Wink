@@ -53,7 +53,9 @@ if (argv.includes("--version")) {
 // `-p /usage`: FAKE_AGY_USAGE_MODE_FILE names a file holding the mode, read on every call so a test can switch
 // accounts without a restart. plan = FAKE_AGY_USAGE_FIXTURE's stream-json lines; apikey = agy's own refusal
 // (exit 2); adc = what agy 1.5.12 printed for Cloud ADC with unusable credentials (exit 1, "authentication required");
-// transient = any other plain failure (exit 1); signedout = empty groups, exit 0.
+// transient = any other plain failure (exit 1); signedout = empty groups, exit 0. verify = an account Google holds until it
+// is verified: agy 1.5.25's eligibility refusal (exit 1); verify-body = the 403 VALIDATION_REQUIRED body agy's log holds
+// (cli-*.log, 2026-12-06), the plt token cut to a stand-in.
 if (argv.includes("-p") && argv[argv.indexOf("-p") + 1] === "/usage") {
   const mode = process.env.FAKE_AGY_USAGE_MODE_FILE && existsSync(process.env.FAKE_AGY_USAGE_MODE_FILE)
     ? readFileSync(process.env.FAKE_AGY_USAGE_MODE_FILE, "utf8").trim() : "plan";
@@ -72,6 +74,24 @@ if (argv.includes("-p") && argv[argv.indexOf("-p") + 1] === "/usage") {
   if (mode === "adc") {
     process.stdout.write(`${JSON.stringify({ event: "result", result: { conversation_id: "", status: "ERROR", response: "", error: "authentication failed or timed out", finished_reason: "error" } })}\n`);
     process.stderr.write("Error: authentication required. Run 'agy.exe' to log in.\nerror: authentication failed or timed out\n");
+    process.exit(1);
+  }
+  const link = "https://accounts.google.com/v3/signin/continue?plt=DUMMY-PLT&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser";
+  if (mode === "verify") {
+    const words = `Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.\n\nAlternatively, try signing in with another personal Google account.\n\nPlease verify your account in your browser to continue:\n${link}`;
+    process.stdout.write(`${JSON.stringify({ event: "result", result: { conversation_id: "", status: "ERROR", response: "", error: words, finished_reason: "error" } })}\n`);
+    process.stderr.write(`error: ${words}\n`);
+    process.exit(1);
+  }
+  if (mode === "verify-body") {
+    const help = [{ description: "Verify your account", url: link }, { description: "Learn more", url: "https://support.google.com/accounts?p=al_alert" }];
+    process.stderr.write(`Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary): ${JSON.stringify({ error: {
+      code: 403, message: "Verify your account to continue.", status: "PERMISSION_DENIED", details: [
+        { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "VALIDATION_REQUIRED", domain: "cloudcode-pa.googleapis.com", metadata: {
+          validation_error_message: "Verify your account to continue.", validation_url_link_text: "Verify your account", validation_url: link,
+          validation_learn_more_link_text: "Learn more", validation_learn_more_url: "https://support.google.com/accounts?p=al_alert" } },
+        { "@type": "type.googleapis.com/google.rpc.Help", links: help },
+      ] } }, null, 2)}\n`);
     process.exit(1);
   }
   process.stderr.write("usage failed\n");

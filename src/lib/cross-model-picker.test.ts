@@ -4,6 +4,7 @@ import { PICKER_MODEL_IDS, pickerModels, movePicker, pickerRows, pickerEfforts, 
 import type { InstanceInfo } from "@/state/store";
 import { STATIC_CLAUDE_MODELS } from "../../server/drivers/claude.ts";
 import { STATIC_ANTIGRAVITY_MODELS } from "../../server/drivers/antigravity.ts";
+import { STATIC_GROK_MODELS } from "../../server/drivers/acp/grok.ts";
 import { catalogModelLabel } from "./model-chip";
 
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
@@ -36,10 +37,10 @@ describe("picker catalogs", () => {
   it("offers only the declared effort levels", () => {
     const instance: InstanceInfo = {
       instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", snapshot: { state: "available" },
-      models: { default: "grok-4.6", options: [{ id: "grok-4.6", label: "Grok 4.6" }] },
+      models: { default: "grok-4.7", options: [{ id: "grok-4.7", label: "Grok 4.7" }] },
       capabilities: { effortLevels: ["low", "medium", "high"] },
     };
-    const row = pickerRows([instance], { instanceId: "grok", model: "grok-4.6" })[0]!;
+    const row = pickerRows([instance], { instanceId: "grok", model: "grok-4.7" })[0]!;
     expect(pickerEfforts(row, row.cells[0]!).map((option) => option.id)).toEqual(["low", "medium", "high"]);
   });
 
@@ -95,6 +96,19 @@ describe("picker catalogs", () => {
     expect(catalogModelLabel(instance, "claude-fable-5")).toBe("Claude Fable 5");
   });
 
+  it("offers only Grok 4.7, even from an older catalog that still lists Grok 4.6", () => {
+    expect(STATIC_GROK_MODELS).toEqual({ default: "grok-4.7", options: [{ id: "grok-4.7", label: "Grok 4.7", contextWindow: 500_000 }] });
+    const older: InstanceInfo = {
+      instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", snapshot: { state: "available" },
+      models: { default: "grok-4.6", options: [{ id: "grok-4.7", label: "Grok 4.7" }, { id: "grok-4.6", label: "Grok 4.6" }] },
+    };
+    for (const instance of [{ ...older, models: STATIC_GROK_MODELS }, older]) {
+      const row = pickerRows([instance], { instanceId: "grok", model: "grok-4.7", mode: "pinned" })[0]!;
+      expect(row.cells.flatMap((cell) => cell.options.map((option) => option.id))).toEqual(["grok-4.7"]);
+    }
+    expect(PICKER_MODEL_IDS).not.toContain("grok-4.6");
+  });
+
   it("never offers Gemini 4 Argon", () => {
     const instance: InstanceInfo = {
       instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", snapshot: { state: "available" }, models: STATIC_ANTIGRAVITY_MODELS,
@@ -139,14 +153,14 @@ describe("picker catalogs", () => {
 
   it.each(["ArrowUp", "ArrowDown"])("wraps past the boundary with %s and skips empty rows", (key) => {
     const instances: InstanceInfo[] = ["empty-first", "first", "empty-middle", "last", "empty-last"].map((instanceId) => ({
-      instanceId, driverKind: "grokAgent", displayName: instanceId, snapshot: { state: "available" },
-      models: { default: "grok-4.7", options: (instanceId.startsWith("empty") ? [] : ["grok-4.7", "grok-4.6"]).map((id) => ({ id, label: id })) },
+      instanceId, driverKind: "codex", displayName: instanceId, snapshot: { state: "available" },
+      models: { default: "gpt-6.2-sol", options: (instanceId.startsWith("empty") ? [] : ["gpt-6.2-sol", "gpt-6.1-terra"]).map((id) => ({ id, label: id })) },
     }));
-    const current = { instanceId: key === "ArrowDown" ? "last" : "first", model: key === "ArrowDown" ? "grok-4.6" : "grok-4.7", mode: "pinned" as const };
+    const current = { instanceId: key === "ArrowDown" ? "last" : "first", model: key === "ArrowDown" ? "gpt-6.1-terra" : "gpt-6.2-sol", mode: "pinned" as const };
     const rows = pickerRows(instances, current);
     expect(movePicker(rows, current, key)).toEqual({
       instanceId: key === "ArrowUp" ? "last" : "first",
-      model: key === "ArrowUp" ? "grok-4.6" : "grok-4.7", mode: "pinned",
+      model: key === "ArrowUp" ? "gpt-6.1-terra" : "gpt-6.2-sol", mode: "pinned",
     });
   });
 
@@ -336,7 +350,7 @@ describe("picker catalogs", () => {
   it("preserves effort when jumping across engines that support it", () => {
     const grok: InstanceInfo = {
       instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", snapshot: { state: "available" },
-      models: { default: "grok-4.6", options: [{ id: "grok-4.6", label: "Grok 4.6" }] },
+      models: { default: "grok-4.7", options: [{ id: "grok-4.7", label: "Grok 4.7" }] },
       capabilities: { effortLevels: ["low", "medium", "high"] },
     };
     const muse: InstanceInfo = {
@@ -344,7 +358,7 @@ describe("picker catalogs", () => {
       models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
       capabilities: { effortLevels: ["low", "medium", "high", "xhigh"] },
     };
-    const current = { instanceId: "grok", model: "grok-4.6", mode: "pinned" as const, effort: "high" as const };
+    const current = { instanceId: "grok", model: "grok-4.7", mode: "pinned" as const, effort: "high" as const };
     const rows = pickerRows([grok, muse], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
       instanceId: "muse", model: "muse-spark-1.3", mode: "pinned" as const, effort: "high" as const,
@@ -354,7 +368,7 @@ describe("picker catalogs", () => {
   it("carries an Antigravity id-encoded tier across the jump as effort", () => {
     const grok: InstanceInfo = {
       instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", snapshot: { state: "available" },
-      models: { default: "grok-4.6", options: [{ id: "grok-4.6", label: "Grok 4.6" }] },
+      models: { default: "grok-4.7", options: [{ id: "grok-4.7", label: "Grok 4.7" }] },
       capabilities: { effortLevels: ["low", "medium", "high"] },
     };
     const antigravity: InstanceInfo = {
@@ -372,7 +386,7 @@ describe("picker catalogs", () => {
     const current = { instanceId: "antigravity", model: "gemini-3.8-flash-high", mode: "pinned" as const };
     const rows = pickerRows([grok, antigravity], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
-      instanceId: "grok", model: "grok-4.6", mode: "pinned", effort: "high" as const,
+      instanceId: "grok", model: "grok-4.7", mode: "pinned", effort: "high" as const,
     });
   });
 
@@ -404,7 +418,7 @@ describe("picker catalogs", () => {
   it("clears effort when jumping to an engine that does not support it", () => {
     const grok: InstanceInfo = {
       instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", snapshot: { state: "available" },
-      models: { default: "grok-4.6", options: [{ id: "grok-4.6", label: "Grok 4.6" }] },
+      models: { default: "grok-4.7", options: [{ id: "grok-4.7", label: "Grok 4.7" }] },
       capabilities: { effortLevels: ["low", "medium", "high"] },
     };
     const muse: InstanceInfo = {
@@ -412,7 +426,7 @@ describe("picker catalogs", () => {
       models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
       capabilities: {},
     };
-    const current = { instanceId: "grok", model: "grok-4.6", mode: "pinned" as const, effort: "high" as const };
+    const current = { instanceId: "grok", model: "grok-4.7", mode: "pinned" as const, effort: "high" as const };
     const rows = pickerRows([grok, muse], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
       instanceId: "muse", model: "muse-spark-1.3", mode: "pinned",

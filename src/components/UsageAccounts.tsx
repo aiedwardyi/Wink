@@ -14,7 +14,7 @@ import { AccountNameEditor, type SavedAccountName } from "./AccountNameEditor";
 
 const PRESS = "transition-transform motion-reduce:transition-none";
 
-export function EditableAccountName({ account, revision, editable }: { account: UsageBoardAccount; revision: number; editable: boolean }) {
+export function EditableAccountName({ account, revision, editable, emailName }: { account: UsageBoardAccount; revision: number; editable: boolean; emailName?: string }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState<(SavedAccountName & { revision: number }) | null>(null);
@@ -23,6 +23,9 @@ export function EditableAccountName({ account, revision, editable }: { account: 
   const version = useRef(revision);
   version.current = revision;
   const name = saved && saved.revision >= revision ? saved : account;
+  // Settings shows the email's name for an account without a nickname; the element is marked so identity checks can allow it.
+  const fromEmail = name.nickname === null && emailName ? emailName : undefined;
+  const label = <span data-account-name="" data-account-email-name={fromEmail === undefined ? undefined : ""} className="min-w-0 break-keep [overflow-wrap:anywhere]">{fromEmail ?? name.name}</span>;
   useLayoutEffect(() => {
     if (!editing && restoreFocus.current) { restoreFocus.current = false; button.current?.focus(); }
   }, [editing]);
@@ -31,8 +34,8 @@ export function EditableAccountName({ account, revision, editable }: { account: 
     onSaved={(next) => { setSaved({ ...next, revision: version.current }); invalidateUsageBoard(); }} />;
   return editable ? <button ref={button} type="button" data-edit-name="" aria-label={t("accounts.name.edit")}
     onClick={() => setEditing(true)} className="usage-name-button min-w-0 text-left">
-    <span data-account-name="" className="min-w-0 break-keep [overflow-wrap:anywhere]">{name.name}</span><Pencil size={10} aria-hidden="true" />
-  </button> : <span data-account-name="" className="min-w-0 break-keep [overflow-wrap:anywhere]">{name.name}</span>;
+    {label}<Pencil size={10} aria-hidden="true" />
+  </button> : label;
 }
 
 /** Shared radio menu for account inspection and settings fields. */
