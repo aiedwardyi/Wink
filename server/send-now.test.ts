@@ -8,7 +8,7 @@ import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, switchHeld } from "./pending-model.ts";
-import { quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
+import { holdForReply, quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
 import { isOrder } from "./quick-route.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
@@ -58,8 +58,8 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     botHasActiveTurn: () => false, registry: new Map([["fake", { adapter: { capabilities: { queueing }, steer, interruptTurn } }]]),
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, cfg: {},
-    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_COVERED: "[covered]",
-    userTurnReactionKeys: () => [], hasPeerWatch, clearUnattended: noop,
+    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_COVERED: "[covered]", ACK_OWED: "[owed]",
+    userTurnReactionKeys: () => [], hasPeerWatch, holdForReply, clearUnattended: noop,
     resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined,
     ...extra,
   };
@@ -238,7 +238,7 @@ describe("a line typed while the bot works", () => {
   it("steers into a turn a pane note started in this chat", async () => {
     const h = working("thread");
     expect((await h.post({ text: "tldr pls ?" })).body).toMatchObject({ steered: true });
-    expect(h.steer).toHaveBeenCalledWith("thread", "[covered]\n\ntldr pls ?", expect.any(Function), { fromUser: true, peerTurn: false });
+    expect(h.steer).toHaveBeenCalledWith("thread", "[owed]\n\ntldr pls ?", expect.any(Function), { fromUser: true, peerTurn: false });
     expect(h.startQuick).not.toHaveBeenCalled();
   });
 

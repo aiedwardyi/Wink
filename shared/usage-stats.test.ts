@@ -40,6 +40,7 @@ const SAMPLES: Record<(typeof EVENT_NAMES)[number], Record<string, unknown>> = {
   send: { e: "send", h, c: "browser", input: "voice", bubbleMs: 18, firstMs: 2400 },
   switch: { e: "switch", h, what: "model", via: "dial", ms: 35, from: "claude-opus-5-5", to: "gpt-6-astra" },
   screen: { e: "screen", h, c: "desktop", name: "settings-themes", n: 4 },
+  active: { e: "active", h, c: "phone", min: 42 },
   setting: { e: "setting", h, c: "phone", key: "skin", from: "default", to: "tokyo-night", via: "settings" },
   feature: { e: "feature", h, c: "desktop", name: "attach.add", n: 2, kind: "pdf" },
   worker: { e: "worker", h, phase: "end", engine: "codex", model: "gpt-6-astra", effort: "auto", parallel: 4, outcome: "done", min: 15 },
@@ -80,8 +81,8 @@ function patched(value: unknown, path: Path, next: unknown): unknown {
 }
 
 describe("events", () => {
-  it("has 17 events and a sample for each", () => {
-    expect(EVENT_NAMES).toHaveLength(17);
+  it("has 18 events and a sample for each", () => {
+    expect(EVENT_NAMES).toHaveLength(18);
     expect(Object.keys(SAMPLES)).toEqual([...EVENT_NAMES]);
   });
 
@@ -124,6 +125,7 @@ describe("events", () => {
       ["turn", ["tools"], 1000], ["turn", ["h"], h + 0.5], ["worker", ["parallel"], 33], ["worker", ["min"], 20], ["crash", ["up"], 4],
       ["crash", ["stack"], "0123456789abcdef"], ["crash", ["frame"], "C:/Users/minsu/app.js:1:2"], ["crash", ["frame"], "index.js"],
       ["error", ["status"], 99], ["error", ["n"], 0], ["stall", ["ms"], 1500], ["update", ["to"], "1.0"], ["screen", ["n"], 0],
+      ["active", ["min"], 0], ["active", ["min"], 61], ["active", ["min"], 1.5],
     ];
     for (const [name, path, value] of bad) {
       expect(statsEventSchema.safeParse(patched(SAMPLES[name], path, value)).success, `${name}.${path.join(".")} = ${String(value)}`).toBe(false);
@@ -150,6 +152,17 @@ describe("events", () => {
     for (const [name, kinds] of Object.entries(FEATURES)) {
       for (const kind of kinds) expect(statsEventSchema.safeParse({ e: "feature", h, c: "desktop", name, kind }).success, `${name} ${kind}`).toBe(true);
     }
+  });
+
+  it("takes the side pane tabs and the new feature names, and no look-alikes", () => {
+    for (const name of ["pane-code", "pane-files", "pane-media", "pane-check", "pane-timeline"]) expect(statsEventSchema.safeParse({ ...SAMPLES.screen, name }).success, name).toBe(true);
+    for (const name of ["mention.use", "agentic.on", "agentic.off", "memory.import", "whatsnew.open", "installtile.open"]) {
+      expect(statsEventSchema.safeParse({ ...SAMPLES.feature, name, kind: undefined }).success, name).toBe(true);
+    }
+    for (const kind of ["workers", "media", "check", "map", "timeline"]) expect(statsEventSchema.safeParse({ ...SAMPLES.feature, name: "pane.key", kind }).success, kind).toBe(true);
+    expect(statsEventSchema.safeParse({ ...SAMPLES.feature, name: "pane.key", kind: "terminal" }).success).toBe(false);
+    expect(statsEventSchema.safeParse({ ...SAMPLES.screen, name: "pane-terminal" }).success).toBe(false);
+    for (const name of ["skill.install", "routine.run", "mention.used"]) expect(statsEventSchema.safeParse({ ...SAMPLES.feature, name, kind: undefined }).success, name).toBe(false);
   });
 
   it("accepts every screen, and no other name", () => {

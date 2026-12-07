@@ -607,6 +607,36 @@ it("switches a folder to git once it becomes a repo after Map first read it", as
   map.close();
 });
 
+it("reads a folder that became a repo while Map was closed as git when Map opens again", async () => {
+  const { root, git } = plain();
+  writeFileSync(join(root, "a.md"), "a\n");
+  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-l", cwd: root, label: "LATER" }], subscribe: () => () => {} });
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, "http://localhost");
+    if (url.pathname === "/live") streams.push(res);
+    void feature.handle(req, res, "bot", url.pathname.slice(1), url);
+  });
+  servers.push(server);
+  const url = `http://127.0.0.1:${await listenLocal(server)}`;
+  // A reopen first replays the last snapshot, then sends its own read.
+  const open = async (frames: number) => {
+    const abort = new AbortController();
+    const reader = (await fetch(`${url}/live`, { signal: abort.signal })).body!.getReader();
+    let buffered = "";
+    while (buffered.split("\n\n").length <= frames) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("Map stream ended");
+      buffered += new TextDecoder().decode(value);
+    }
+    abort.abort();
+    return (JSON.parse(buffered.split("\n\n")[frames - 1]!.slice(6)) as MapSnapshot).workers[0];
+  };
+  expect((await open(1)).git).toBe(false);
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "empty");
+  expect(await open(2)).toMatchObject({ git: true, files: [{ path: "a.md" }] });
+});
+
 it("subscribes to authorized lifecycle events and disconnects when Map closes", async () => {
   const listener = vi.fn();
   let response: ServerResponse | undefined;

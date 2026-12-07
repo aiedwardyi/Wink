@@ -223,6 +223,10 @@ describe("normal-reopen shutdown stamps", () => {
     expect(indexSource).toMatch(/hostShutdown[\s\S]*shutdownStampsForClose[\s\S]*taskPacketForWrite/);
     expect(indexSource).toContain("if (packet && !hostShutdownStarted)");
   });
+
+  it("waits for the done log before quitting", () => {
+    expect(indexSource.replace(/\r\n/g, "\n")).toMatch(/hostShutdown = [\s\S]*void flushDoneLogAfter\(registry\.disposeAll\(\)\)\.finally\(\(\) => \{\n\s*store\.flushSaves\(\);\n\s*process\.exit\(0\);/);
+  });
 });
 
 describe("Continuity Resume prompt", () => {

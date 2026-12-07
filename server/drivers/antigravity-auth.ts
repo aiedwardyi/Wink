@@ -212,17 +212,37 @@ const LOG_EVENT = /applyAuthResult: email=([^,\s]+),|Logging out current user/g;
 const LOG_NAME = /^[a-z]+(?:-[a-z]+)*-(\d{8}_\d{6})\S*\.log$/;
 const LOG_FILES = 20;
 const LOG_MAX_BYTES = 8 * 1024 * 1024;
-const logResults = new Map<string, { identity: string; last: string | null | undefined }>();
+// glog's line head: month, day and local time, no year.
+const LOG_LINE_TIME = /^[A-Z](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/;
+/** A sign-in (its email) or a logout (null), and when agy logged it. */
+type LogEvent = { account: string | null; at: number };
+const logResults = new Map<string, { identity: string; last: LogEvent | undefined }>();
 
-/** What one agy log says last: an email, null for a logout, undefined for neither. */
-function logAccount(path: string): string | null | undefined {
+/** When a log line was written: the year comes from the log's name, which is when its run started. */
+function logLineTime(line: string, stamp: string): number {
+  const year = Number(stamp.slice(0, 4));
+  const started = new Date(year, Number(stamp.slice(4, 6)) - 1, Number(stamp.slice(6, 8)), Number(stamp.slice(9, 11)), Number(stamp.slice(11, 13)), Number(stamp.slice(13, 15))).getTime();
+  const head = LOG_LINE_TIME.exec(line);
+  if (!head) return started;
+  const [month, day, hour, minute, second] = head.slice(1, 6).map(Number);
+  // A run that crosses New Year logs January lines in a December log.
+  const at = new Date(month < Number(stamp.slice(4, 6)) ? year + 1 : year, month - 1, day, hour, minute, second, Number((head[6] ?? "").padEnd(3, "0").slice(0, 3))).getTime();
+  return Number.isFinite(at) ? at : started;
+}
+
+/** What one agy log says last; undefined for neither a sign-in nor a logout. */
+function logEvent(path: string, stamp: string): LogEvent | undefined {
   const stat = statSync(path);
   const identity = `${stat.size}:${stat.mtimeMs}`;
   const cached = logResults.get(path);
   if (cached?.identity === identity) return cached.last;
-  let last: string | null | undefined;
+  let last: LogEvent | undefined;
   if (stat.size <= LOG_MAX_BYTES) {
-    for (const match of readFileSync(path, "utf8").matchAll(LOG_EVENT)) last = match[1] ?? null;
+    const text = readFileSync(path, "utf8");
+    let found: RegExpMatchArray | undefined;
+    for (const match of text.matchAll(LOG_EVENT)) found = match;
+    const index = found?.index ?? 0;
+    if (found) last = { account: found[1] ?? null, at: logLineTime(text.slice(text.lastIndexOf("\n", index) + 1, index), stamp) };
   }
   logResults.set(path, { identity, last });
   return last;
@@ -259,18 +279,38 @@ export function antigravityCredentialStore(env: Record<string, string | undefine
   };
 }
 
-function latestLogEvent(env: Record<string, string | undefined>): string | null | undefined {
+/** The logs written last: an older run still open after LOG_FILES newer ones started is among them. Stats every log. */
+function lastWritten(dir: string, names: string[]): string[] {
+  const written = names.flatMap((name) => {
+    try {
+      return [{ name, at: statSync(join(dir, name)).mtimeMs }];
+    } catch (error) {
+      // A run's log can be deleted between the listing and its stat.
+      // SAFETY: Filesystem failures expose Node's errno code.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  });
+  return written.sort((a, b) => b.at - a.at).slice(0, LOG_FILES).map(({ name }) => name);
+}
+
+/** `written` also reads the logs written last, not only the runs started last. */
+function latestLogEvent(env: Record<string, string | undefined>, written = false): LogEvent | undefined {
   const dir = logDir(env);
   try {
     const stamp = (name: string) => LOG_NAME.exec(name)![1];
-    const names = readdirSync(dir).filter((name) => LOG_NAME.test(name))
-      .sort((a, b) => stamp(b).localeCompare(stamp(a)) || b.localeCompare(a)).slice(0, LOG_FILES);
+    const all = readdirSync(dir).filter((name) => LOG_NAME.test(name));
+    const started = all.toSorted((a, b) => stamp(b).localeCompare(stamp(a)) || b.localeCompare(a)).slice(0, LOG_FILES);
+    const names = written ? [...new Set([...started, ...lastWritten(dir, all)])] : started;
     const listed = new Set(names.map((name) => join(dir, name)));
     for (const path of logResults.keys()) if (dirname(path) === dir && !listed.has(path)) logResults.delete(path);
+    // An older run that is still open can log a sign-in after a newer run's: the newest event wins, not the newest log.
+    let latest: LogEvent | undefined;
     for (const name of names) {
-      const last = logAccount(join(dir, name));
-      if (last !== undefined) return last;
+      const last = logEvent(join(dir, name), stamp(name));
+      if (last && (!latest || last.at > latest.at)) latest = last;
     }
+    return latest;
   } catch (error) {
     // SAFETY: Filesystem failures expose Node's errno code.
     const code = (error as NodeJS.ErrnoException).code;
@@ -281,19 +321,49 @@ function latestLogEvent(env: Record<string, string | undefined>): string | null 
 
 /** agy keeps no account file; its own logs name the email on every sign-in, subscription or Cloud project. */
 export function readAntigravityAccount(env: Record<string, string | undefined> = process.env): string | undefined {
-  return latestLogEvent(env) ?? undefined;
+  return latestLogEvent(env)?.account ?? undefined;
 }
 
 /** Sign-in as agy's logs last recorded it, for platforms whose keyring cannot be probed. */
 export function readAntigravityLogSignIn(env: Record<string, string | undefined> = process.env): boolean | undefined {
   const last = latestLogEvent(env);
-  return last === undefined ? undefined : last !== null;
+  return last === undefined ? undefined : last.account !== null;
 }
 
-export function antigravitySignIn(probe = probeAntigravitySignIn, unprobed: () => boolean | undefined = () => undefined) {
+/** When agy last signed in, by its logs; undefined when they end on a logout or record neither.
+ * Reads the logs written last too, so a sign-in in a run left open counts: it stats every log, so only a held refusal asks. */
+export function readAntigravitySignedInAt(env: Record<string, string | undefined> = process.env): number | undefined {
+  const last = latestLogEvent(env, true);
+  return last?.account ? last.at : undefined;
+}
+
+/** `probe` only says a sign-in is saved, not that agy can use it: agy's refusal holds, across restarts through `refusal`,
+ * until agy signs in after it (`signedInAt`) or `record(true)`. */
+export function antigravitySignIn(
+  probe = probeAntigravitySignIn,
+  unprobed: () => boolean | undefined = () => undefined,
+  signedInAt: () => number | undefined = () => undefined,
+  now: () => number = Date.now,
+  refusal?: SignedOutMark,
+) {
   let revision = 0;
   let applied = 0;
   let authenticated: boolean | undefined;
+  let refusedAt = refusal?.read();
+  const listeners = new Set<(authenticated: boolean | undefined) => void>();
+  const current = () => refusedAt === undefined ? authenticated : false;
+  const refused = (at: number | undefined) => {
+    refusedAt = at;
+    try {
+      refusal?.write(at);
+    } catch (error) {
+      console.warn("[antigravity] could not save agy's refused sign-in", error);
+    }
+  };
+  const changed = (before: boolean | undefined) => {
+    const after = current();
+    if (after !== before) for (const listener of listeners) listener(after);
+  };
   const check = cachedSignIn(async () => {
     const started = ++revision;
     const result = (await probe()) ?? unprobed();
@@ -306,11 +376,26 @@ export function antigravitySignIn(probe = probeAntigravitySignIn, unprobed: () =
   return {
     async check(refresh = false) {
       await check(refresh);
-      return authenticated;
+      if (refusedAt !== undefined && (signedInAt() ?? -Infinity) > refusedAt) refused(undefined);
+      return current();
     },
     record(signedIn: boolean) {
+      const before = current();
       applied = ++revision;
       authenticated = signedIn;
+      if (signedIn && refusedAt !== undefined) refused(undefined);
+      changed(before);
+    },
+    /** agy said it cannot sign in with what is saved. */
+    refuse() {
+      const before = current();
+      refused(now());
+      changed(before);
+    },
+    /** record() or refuse() changed what check() reads. */
+    onChange(listener: (authenticated: boolean | undefined) => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
   };
 }

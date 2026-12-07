@@ -60,6 +60,7 @@ function open(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS messages_parent ON messages(thread_id, json_extract(json, '$.parentId'));
     CREATE INDEX IF NOT EXISTS messages_bot_text_at ON messages(at) WHERE role = 'bot' AND kind = 'text';
     CREATE INDEX IF NOT EXISTS messages_bot_engine ON messages(thread_id, json_extract(json, '$.from.botId'), json_extract(json, '$.engine')) WHERE role = 'bot' AND kind = 'text';
+    CREATE INDEX IF NOT EXISTS messages_routine_run ON messages(thread_id, json_extract(json, '$.routineRun.runId')) WHERE kind = 'routine.run';
     CREATE TABLE IF NOT EXISTS thread_state (
       thread_id TEXT PRIMARY KEY,
       active_leaf_id TEXT
@@ -400,6 +401,13 @@ export function linkRows(threadId: string): Array<{ id: string; role: string; te
 export function readMessage(threadId: string, id: string): Message | undefined {
   // SAFETY: This projection selects the stored message JSON.
   const row = db().prepare("SELECT json FROM messages WHERE thread_id = ? AND id = ?").get(threadId, id) as { json: string } | undefined;
+  return row && rowToMessage(row);
+}
+
+/** A routine run's card by run id, from its index. */
+export function routineRunRow(threadId: string, runId: string): Message | undefined {
+  // SAFETY: This projection selects the stored message JSON.
+  const row = db().prepare("SELECT json FROM messages WHERE thread_id = ? AND kind = 'routine.run' AND json_extract(json, '$.routineRun.runId') = ? ORDER BY rowid LIMIT 1").get(threadId, runId) as { json: string } | undefined;
   return row && rowToMessage(row);
 }
 

@@ -36,8 +36,8 @@ export function needsSignIn(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
 }
 
-// Claude and Codex report unknown when their auth check times out, so only a confirmed sign-in is ready.
-const CONFIRMED_SIGN_IN = new Set(["claudeAgent", "codex"]);
+// Claude, Codex and Gemini report unknown when their auth check cannot tell, so only a confirmed sign-in is ready.
+const CONFIRMED_SIGN_IN = new Set(["claudeAgent", "codex", "antigravityAgent"]);
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access">): boolean {
   const { state, authenticated } = instance.snapshot;
@@ -107,7 +107,8 @@ export function setupErrorAction(
   signIn?: boolean,
 ): "cli" | "retry" {
   if (instance && needsCli(instance)) return "cli";
-  if (instance && (needsSignIn(instance) || signIn)) return "cli";
+  // Gemini's driver publishes each turn's sign-in answer, so a Gemini sign-in error on an engine that reads signed in by now is ready to retry.
+  if (instance && (needsSignIn(instance) || (signIn && !(instance.driverKind === "antigravityAgent" && accountReady(instance))))) return "cli";
   return "retry";
 }
 

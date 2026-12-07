@@ -34,6 +34,7 @@ const SAMPLES: StatsInput[] = [
   { e: "error", c: "desktop", site: "rendererError", code: "UNKNOWN_ERROR", stack: "0123456789ab", n: 1 },
   { e: "stall", c: "phone", where: "ui", ms: 2600 },
   { e: "update", phase: "installed", from: "1.0.255", to: "1.0.256", ms: 60_000 },
+  { e: "active", c: "desktop", min: 42 },
 ];
 // What must never leave: a path, an email, a name, an address, a code, a typed sentence.
 const POISON = ["C:\\Users\\dana\\secret plan.docx", "/home/dana/notes.md", "dana@example.com", "Dana Kim", "192.168.1.20", "fd7a:115c:a1e0::1", "ROOM-7Q2K", "please fix my resume", "sk-live-abcdef0123456789"];
@@ -364,19 +365,37 @@ ${row({ n: 2 })}
     expect(queued()).toEqual([]);
   });
 
-  it.each([400, 404, 413])("drops a batch the relay refuses with %i", async (status) => {
+  it.each([[400, "bad-stats"], [400, ""], [413, "too-large"], [415, "content-type"]])("drops a batch the relay calls malformed with %i %s", async (status, error) => {
     consent(true);
     const on = stats();
     on.start();
     on.capture(SAMPLES[8]!);
     await on.flush();
-    answers.push(new Response("{}", { status }));
+    answers.push(new Response(error && JSON.stringify({ error }), { status }));
     await on.upload();
     expect(queued()).toEqual([]);
     on.capture(SAMPLES[8]!);
     await on.flush();
     await on.upload();
     expect(posts[1]!.batch.events[0]!.e).toBe("state");
+  });
+
+  it.each([[400, "unknown-events"], [403, "forbidden"], [404, "not-found"]])("keeps the rows a relay behind this build refuses with %i %s for the next upload", async (status, error) => {
+    consent(true);
+    const on = stats();
+    on.start();
+    on.capture(SAMPLES[8]!);
+    await on.flush();
+    answers.push(new Response(JSON.stringify({ error }), { status }));
+    await on.upload();
+    expect(queued()).toHaveLength(1);
+    expect(posts).toHaveLength(1);
+    on.capture(SAMPLES[6]!);
+    await on.flush();
+    await on.upload();
+    expect(posts[1]!.batch.batch).not.toBe(posts[0]!.batch.batch);
+    expect(posts[1]!.batch.events.map((event) => event.e)).toEqual(["state", "screen", "send"]);
+    expect(queued()).toEqual([]);
   });
 
   it.each([408, 429, 500, 503, 507])("keeps a batch after %i and sends it again under the same id", async (status) => {
@@ -656,6 +675,23 @@ describe("screens", () => {
       { e: "feature", c: "phone", name: "engine.signin", kind: "other" },
       { e: "onboard", step: "signin", ms: 4000, engine: "other" },
     ]);
+  });
+
+  it("keeps the hour just gone on a screen's hourly counts, and dates anything else on arrival", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 12, 14, 0, 30) });
+    consent(true);
+    const on = stats();
+    on.start();
+    const now = Math.floor(Date.now() / 3_600_000);
+    expect(on.ingest({ events: [
+      { e: "active", c: "phone", min: 42, h: now - 1 },
+      { e: "screen", c: "phone", name: "chat", n: 2, h: now - 1 },
+      { e: "active", c: "phone", min: 5, h: now - 5 },
+      { e: "active", c: "phone", min: 6, h: now + 1 },
+      { e: "active", c: "phone", min: 7 },
+    ] })).toBe(true);
+    await on.flush();
+    expect(queued().map((event) => [event.min ?? event.n, event.h])).toEqual([[42, now - 1], [2, now - 1], [5, now], [6, now], [7, now]]);
   });
 
   it("refuses a batch a screen recorded before stats last went off", async () => {
