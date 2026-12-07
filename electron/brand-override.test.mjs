@@ -133,7 +133,7 @@ describe("brand override", () => {
     expect(prevented).toBe(true);
   });
 
-  it("gives the Windows taskbar button the brand icon and name only when branded", () => {
+  it("gives a branded window its own taskbar app id, icon and name, and leaves plain Wink alone", () => {
     const calls = [];
     const win = { setAppDetails: (details) => calls.push(details) };
     const options = { appId: "com.orbit.agentdesk", packaged: true, platform: "win32", execPath: "C:\\Wink\\Orbit.exe" };
@@ -143,14 +143,14 @@ describe("brand override", () => {
     expect(calls).toEqual([]);
     brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.ico" }, options);
     expect(calls).toEqual([{
-      appId: "com.orbit.agentdesk",
+      appId: "com.orbit.agentdesk.brand",
       appIconPath: "C:\\data\\brand-icon.ico",
       appIconIndex: 0,
       relaunchCommand: '"C:\\Wink\\Orbit.exe"',
       relaunchDisplayName: "Desk",
     }]);
     brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.ico" }, { ...options, appId: "com.orbit.agentdesk.dev", packaged: false });
-    expect(calls[1]).toEqual({ appId: "com.orbit.agentdesk.dev", appIconPath: "C:\\data\\brand-icon.ico", appIconIndex: 0 });
+    expect(calls[1]).toEqual({ appId: "com.orbit.agentdesk.dev.brand", appIconPath: "C:\\data\\brand-icon.ico", appIconIndex: 0 });
   });
 
   it("is wired into the windows, toasts and renderer from the data folder", () => {
