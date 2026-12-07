@@ -85,6 +85,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
     // Output in flight from an earlier attach would move `seen` past the replay that follows the reply.
     let replaying = begin.mode === "host";
     let finished = false;
+    let released = false;
     let timer = null;
     let settle;
     let resolveReady;
@@ -145,6 +146,8 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       terminate: () => hosted((pty) => pty ? pty.terminate?.() : peer.request("kill", [{ id, force: true }]).then(() => undefined)).catch(() => {}),
       /** True while the worker host runs this pane, so it can outlive this app. */
       hosted: () => mode === "host" && !finished,
+      /** True once the host connection went while it ran the pane: it may run on under another Wink, which alone may end what it left. */
+      released: () => released,
       /** Lets go of a hosted pane without stopping it; false means the pane is local and cannot outlive this app. */
       detach() {
         if (mode !== "host" || finished) return false;
@@ -178,7 +181,10 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       },
       ended: (exitCode, error) => mode ? finish(exitCode, error) : fall("failed to start a pane", error ?? `exit ${exitCode}`),
       gone: leave,
-      lost: (detail) => mode || closed ? entry.failed(new Error(`Worker host lost: ${detail}`)) : fall("not answering", detail),
+      lost(detail) {
+        if (mode === "host") released = true;
+        return mode || closed ? entry.failed(new Error(`Worker host lost: ${detail}`)) : fall("not answering", detail);
+      },
       fall,
       failed(error) {
         handles.delete(id);

@@ -9,6 +9,7 @@ import { UNNAMED_SOURCE } from "../../shared/about-you-note";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
 import { Fold } from "./Fold";
+import { LocalNotesRow } from "./LocalNotesRow";
 import { Card, ROW_BUTTON, Section } from "./SettingsPrimitives";
 
 type Source = { source: string; facts: string[]; date?: string };
@@ -245,6 +246,11 @@ export function AboutYouCard() {
         </div>
       )}
       {note && <div role="status" className={cn("text-[13px]", note.ok ? "mb-5 text-success" : "mb-3 text-ink")}>{note.text}</div>}
+      <LocalNotesRow onSaved={(saved) => {
+        ++listSeq.current;
+        replaceSources(saved.sources);
+        setNote(saved.note);
+      }} />
       {known ? (
         <>
           <Section title={t("aboutYou.importedHeading")}>

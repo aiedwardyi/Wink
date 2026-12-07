@@ -8,7 +8,7 @@ import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, switchHeld } from "./pending-model.ts";
-import { quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
+import { holdForReply, quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
 import { isOrder } from "./quick-route.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
@@ -59,7 +59,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, cfg: {},
     composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ACK_COVERED: "[covered]", ACK_OWED: "[owed]",
-    userTurnReactionKeys: () => [], hasPeerWatch, clearUnattended: noop,
+    userTurnReactionKeys: () => [], hasPeerWatch, holdForReply, clearUnattended: noop,
     resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined,
     ...extra,
   };

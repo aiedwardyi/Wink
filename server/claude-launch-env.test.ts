@@ -26,6 +26,7 @@ const SITES = {
   "electron/main.mjs": { launches: 2 },
   "electron/map-base.mjs": { launches: 1 },
   "electron/pane-cleanup.mjs": { launches: 1 },
+  "electron/pane-reap.mjs": { launches: 1 },
   "electron/server-boot-probe.mjs": { launches: 1 },
   "electron/speech.mjs": { launches: 1 },
   "electron/terminal-pty.mjs": { launches: 1 },
