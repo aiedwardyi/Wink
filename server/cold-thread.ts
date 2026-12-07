@@ -444,16 +444,22 @@ export function warmChats(
     const cold = chats().filter((chat) => !store.loaded(chat.threadId) && !tried.has(chat.threadId));
     return cold.find((chat) => chat.id === first) ?? cold[0];
   };
+  const settle = (threadId: string) => {
+    // a chat coldLoad is reading lands off this thread, and a warm would read it whole here; one that ends without landing it is warmed then
+    const load = loads.get(threadId);
+    if (load) return void load.then(() => settle(threadId));
+    try {
+      if (!store.loaded(threadId) && !threadOver(threadId, WARM_ROW_CAP)) store.warm(threadId);
+    } catch (error) {
+      // a failed thread stays cold, and loads (or fails) on its own request
+      console.error("warm chats failed", threadId, error);
+    }
+  };
   const warm = async () => {
     for (let chat = next(); chat; chat = next()) {
       tried.add(chat.threadId);
       await new Promise((resolve) => setImmediate(resolve));
-      try {
-        if (!store.loaded(chat.threadId) && !threadOver(chat.threadId, WARM_ROW_CAP)) store.warm(chat.threadId);
-      } catch (error) {
-        // a failed thread stays cold, and loads (or fails) on its own request
-        console.error("warm chats failed", chat.threadId, error);
-      }
+      settle(chat.threadId);
     }
   };
   // not awaited: the warm stays out of the startup line's checks time

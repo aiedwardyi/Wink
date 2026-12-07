@@ -1,7 +1,8 @@
 // Preloaded with --import into a harness boot: each Claude sendTurn unloads its chat and starts the chat's background
 // load, so the turn runs while Map would still be loading the chat; a COLD_TURN_GATES/unload file holding a thread id
 // does the same at once. The load's page reads wait for a COLD_TURN_GATES/<threadId> file. COLD_TURN_LOG gets a line
-// for each whole read of a chat while its load waits, each started and settled turn and each load that lands.
+// for each whole read of a chat while its load waits, each started and settled turn and each load that lands. A
+// COLD_TURN_GATES/paint file paints the app, as its first open does, and the log gets a line once the after-paint warm has run.
 import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -9,6 +10,7 @@ import { Worker } from "node:worker_threads";
 import { coldLoad } from "../cold-thread.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { ClaudeDriver } from "../drivers/claude.ts";
+import { startupTiming } from "../startup-timing.ts";
 import { Store } from "../store.ts";
 
 const log = process.env.COLD_TURN_LOG!;
@@ -39,6 +41,13 @@ setInterval(() => {
     rmSync(ask);
     unload(threadId);
   }
+  const paint = join(gates, "paint");
+  if (existsSync(paint)) {
+    rmSync(paint);
+    startupTiming.paint();
+    // the warm takes a turn of the loop before each chat
+    void startupTiming.waitFor("warm chats").then(() => setImmediate(() => setImmediate(() => write({ painted: true }))));
+  }
   for (const entry of held.filter((entry) => existsSync(join(gates, entry.threadId)))) {
     held.splice(held.indexOf(entry), 1);
     entry.read();
@@ -52,6 +61,11 @@ internals.thread = function (this: Store, threadId: string) {
   store ??= this;
   if (loading.has(threadId) && !this.loaded(threadId)) write({ wholeRead: threadId, stack: new Error().stack?.split("\n").slice(2, 10).map((line) => line.trim()) });
   return thread.call(this, threadId);
+};
+const warm = Store.prototype.warm;
+Store.prototype.warm = function (this: Store, threadId) {
+  if (loading.has(threadId) && !this.loaded(threadId)) write({ wholeRead: threadId, stack: new Error().stack?.split("\n").slice(2, 10).map((line) => line.trim()) });
+  warm.call(this, threadId);
 };
 const adopt = Store.prototype.adopt;
 Store.prototype.adopt = function (this: Store, threadId, read) {
