@@ -2,6 +2,17 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.321] - 2026-12-07
+
+### Changed
+- Grok 4.6 is retired because the grok app no longer serves it: bots saved on Grok 4.6 move to Grok 4.7 and send again, and the model picker and Model Index offer Grok 4.7 only.
+
+### Fixed
+- Usage shows Not Installed, or a finished sign-in, as soon as Wink's startup checks land, without a reload.
+- With the model picker's Style menu open, arrow keys, letters and Enter no longer move or pick the model behind it, and Tab stays inside the picker.
+- Opening Files on a worker folder that became a Git repo while Files was closed shows it as Git.
+- A bot row stops glowing once you open its chat and its routine run is seen, even when Wink missed the first seen signal.
+
 ## [1.0.320] - 2026-12-07
 
 ### Added
