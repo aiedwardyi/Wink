@@ -491,9 +491,29 @@ describe("People", () => {
     expect(mock.dispatched).not.toContainEqual(expect.objectContaining({ type: "toggleAppSettings" }));
   });
 
-  it("sends a PC that needs Phone Access set up to Settings, saying so", async () => {
-    await open({ group: shared([{ id: "p1", name: "Mina" }], []) }, (path, method) =>
-      path === "/api/phone-relay" && method === "PUT" ? json({ error: "phone access is not set up on this PC" }, 409) : json({ error: "phone access is off" }, 409));
+  it("sets up Phone Access from Invite on a new PC and shows the code", async () => {
+    let on = false;
+    await open({ group: shared([], []) }, (path, method) => {
+      if (path === "/api/phone-relay" && method === "PUT") return json({ error: "phone access is not set up on this PC" }, 409);
+      if (path === "/api/phone-relay/status" && method === "GET") return json({ configured: false, joinable: true });
+      if (path === "/api/phone-relay/google-enroll" && method === "POST") return (on = true), json({ enabled: true });
+      return on ? json({ code: CODE }) : json({ error: "phone access is off" }, 409);
+    });
+    await act(async () => section("people").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
+    await settle();
+    await confirm("Turn On and Invite");
+    await settle();
+    expect(section("people").querySelector('[role="alert"]')).toBeNull();
+    expect(section("people").textContent).toContain(CODE.slice(0, 12));
+  });
+
+  it.each([false, true])("sends a signed-out PC to Phone Access in Settings (joinable: %s)", async (joinable) => {
+    await open({ group: shared([], []) }, (path, method) => {
+      if (path === "/api/phone-relay" && method === "PUT") return json({ error: "phone access is not set up on this PC" }, 409);
+      if (path === "/api/phone-relay/status" && method === "GET") return json({ configured: false, joinable });
+      if (path === "/api/phone-relay/google-enroll" && method === "POST") return json({ error: "signed-out" }, 409);
+      return json({ error: "phone access is off" }, 409);
+    });
     await act(async () => section("people").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
     await settle();
     await confirm("Turn On and Invite");
