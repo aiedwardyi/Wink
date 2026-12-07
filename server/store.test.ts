@@ -23,6 +23,7 @@ import * as taskState from "./task-state.ts";
 import { readTaskResumePacket, type TaskResumePacket } from "./task-state.ts";
 import { buildResumeFallback, engineIsFresh } from "./turn-context.ts";
 import { workspaceDir } from "./workspace.ts";
+import * as compactionSchema from "../shared/context-compaction.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
 import { RETIRED_GEMINI_FLASH_IDS } from "../shared/model-selection.ts";
 import { REPLACED_MODELS, replacedModelMoves, type ReplacedModel } from "../shared/replaced-models.ts";
@@ -143,7 +144,18 @@ describe("Store", () => {
       return checked.status === "valid" ? { ...row, compaction: { ...checked.value, summary: expect.not.stringContaining("SummaryCanary987654321") } } : row;
     };
     expect(readContextCompaction({ value: undefined }).status).not.toBe("valid");
-    for (const row of rows) expect(redactBotAuthored(row as never)).toEqual(base(row));
+    const expected = rows.map(base);
+    // the fix: a row with no compaction field never reaches the schema check
+    const check = vi.spyOn(compactionSchema, "readContextCompaction");
+    try {
+      rows.forEach((row, i) => {
+        check.mockClear();
+        expect(redactBotAuthored(row as never)).toEqual(expected[i]);
+        expect(check).toHaveBeenCalledTimes("compaction" in row ? 1 : 0);
+      });
+    } finally {
+      check.mockRestore();
+    }
   });
 
   it.each([
