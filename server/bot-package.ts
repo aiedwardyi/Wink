@@ -2,6 +2,7 @@ import { z } from "zod";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 import { botAvatarChoiceSchema } from "../shared/bot-avatar.ts";
+import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { schemaIssue, type JsonValue } from "./schema.ts";
 import type { MausColor } from "./store.ts";
 import type { TeamManifestMember } from "./team-manifest.ts";
@@ -70,7 +71,7 @@ const packageSchema = z.object({
       key,
       name: requiredText(100),
       title: optionalText(200),
-      description: optionalText(4_000),
+      description: optionalText(BOT_PROFILE_LIMITS.description),
       appearance: z.object({
         color: z.enum(COLORS, { error: "is not supported" }),
         mascotExpression: optionalText(80),

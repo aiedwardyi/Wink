@@ -1860,7 +1860,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             avatarUrl: source.avatarUrl,
             avatarCrop: source.avatarCrop,
           };
-          api("/api/bots", { method: "POST" })
+          // the create checks the copy's name and Instructions, so a source the server refuses leaves no blank bot behind
+          api("/api/bots", { method: "POST", body: JSON.stringify({ name: duplicateProfile.name, title: duplicateProfile.title, description: duplicateProfile.description }) })
             .then(({ bot }) =>
               api(`/api/bots/${bot.id}`, {
                 method: "PATCH",

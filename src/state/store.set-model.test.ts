@@ -317,4 +317,22 @@ describe("duplicateBot", () => {
     await vi.waitFor(() => expect(duplicatePatch).toHaveBeenCalledOnce());
     expect(duplicatePatch.mock.calls[0][0].modelSelection).toEqual(next);
   });
+
+  it("creates no bot when the source's Instructions are over the limit", async () => {
+    await mount({ ...botOf(false), description: "x".repeat(4_001) });
+    duplicatePatch.mockClear();
+    const fetchBefore = fetch;
+    const create = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url) !== "/api/bots" || init?.method !== "POST") return fetchBefore(url, init);
+      // the server refuses over-limit Instructions before it creates anything
+      const created = String(JSON.parse(String(init.body ?? "{}")).description ?? "").length <= 4_000;
+      create(created);
+      return created ? fetchBefore(url, init) : Response.json({ error: "description must be at most 4000 characters" }, { status: 400 });
+    }));
+    await act(async () => store.dispatch({ type: "duplicateBot", botId: "b1" }));
+    await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+    expect(create).toHaveBeenCalledWith(false);
+    expect(duplicatePatch).not.toHaveBeenCalled();
+  });
 });
