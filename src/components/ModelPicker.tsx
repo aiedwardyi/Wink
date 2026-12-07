@@ -472,7 +472,7 @@ export function ModelPickerControl({
             toggleStrip();
             return;
           }
-          const modelKey = event.altKey && !event.ctrlKey && !event.shiftKey && event.code === shortcutCode("model");
+          const modelKey = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("model");
           // The view sits inert under the style menu: only the focus trap's Tab and Alt+M reach past it.
           if (styleOpen && event.key !== "Tab" && !modelKey) return;
           if ((dialView || chartView) && dialRef.current?.key(event)) return;
