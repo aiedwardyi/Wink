@@ -6,6 +6,7 @@ import { onThisPc } from "@/lib/devices-setup";
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
 import { googleSignInError } from "@/lib/google-signin-error";
 import { cn } from "@/lib/cn";
+import { needsGoogleSignIn, phoneAccessSignInAccount, type GoogleAccountStatus } from "@/lib/phone-access-sign-in";
 import { api } from "@/state/store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DeviceRow, DevicesSection, PendingRow } from "./DeviceRows";
@@ -67,13 +68,11 @@ const button = "rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-ra
 const input = "min-w-0 flex-1 rounded-lg border border-hairline bg-inset px-3 py-2 font-mono text-[13px] text-ink outline-none focus:border-accent";
 const note = "mt-2 break-words text-[12px] leading-relaxed text-ink-secondary";
 
-type Google = { state: string; email?: string };
-const needsSignIn = (google: Google | null) => google !== null && ["signed-out", "needs-sign-in"].includes(google.state);
 // The dashboard lists only PCs on its own relay base.
 const onFrontDoor = (relay: RelayStatus | null) => (relay?.host ? relay.host.endsWith(`.${FRONT_DOOR}`) : !relay?.base || relay.base === FRONT_DOOR);
 // PUT answers 200 enabled for a PC with no ticket (enrolling) or a dead one (rejected): that PC is not on.
 const live = (relay: RelayStatus) => relay.enabled && !relay.problem && ["connected", "certifying", "reconnecting"].includes(relay.state);
-type Saved = { status: RelayStatus | null; google: Google | null; phones: Phone[] | null };
+type Saved = { status: RelayStatus | null; google: GoogleAccountStatus | null; phones: Phone[] | null };
 const KEY = "omb-phone-relay";
 let last: Saved | null = null;
 let pending: Promise<unknown> | null = null;
@@ -104,7 +103,7 @@ export function warmRelay(): Promise<unknown> {
   if (!onThisPc()) return Promise.resolve();
   pending ??= Promise.all([
     api("/api/phone-relay/status").then((status: RelayStatus) => keep({ status }), () => {}),
-    api("/api/google-account").then((google: Google) => keep({ google }), () => {}),
+    api("/api/google-account").then((google: GoogleAccountStatus) => keep({ google }), () => {}),
     api("/api/phone/devices").then((body: { phones: Phone[] }) => keep({ phones: body.phones }), () => {}),
   ]).finally(() => { pending = null; });
   return pending;
@@ -123,7 +122,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const unavailableKey = mac ? "settings.devices.reachUnavailableMac" : "settings.devices.reachUnavailable";
   const [status, setStatus] = useState<RelayStatus | null>(() => saved().status);
   const [refused, setRefused] = useState(false);
-  const [google, setGoogle] = useState<Google | null>(() => saved().google);
+  const [google, setGoogle] = useState<GoogleAccountStatus | null>(() => saved().google);
   const [phones, setPhones] = useState<Phone[] | null>(() => saved().phones);
   const [now, setNow] = useState(() => Date.now());
   const [asking, setAsking] = useState(false);
@@ -140,7 +139,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const mounted = useRef(true);
 
   const loadGoogle = useCallback(
-    () => request("/api/google-account").then((body: Google) => {
+    () => request("/api/google-account").then((body: GoogleAccountStatus) => {
       keep({ google: body });
       setGoogle(body);
       return body;
@@ -298,9 +297,9 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const turnOn = () => (joinable ? joinWithGoogle() : save(true));
   const confirm = async () => {
     setAsking(false);
-    const account = window.ogb?.googleAccount;
     // On first open the account read can still be out: wait for it, so a signed-out PC signs in first.
-    if (!account || !needsSignIn(google ?? (await loadGoogle()))) return void turnOn();
+    const account = await phoneAccessSignInAccount(google, loadGoogle);
+    if (!account) return void turnOn();
     if (!(await signIn())) return;
     // The Google tab waits here: it opens this PC's relay dashboard only once the PC is on it.
     const send = (on: RelayStatus | null) => {
@@ -358,7 +357,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   );
 
   // Without a relay a sign-in cannot turn this on: the switch opens the other ways instead.
-  const signedOut = known && (configured || joinable) && needsSignIn(google);
+  const signedOut = known && (configured || joinable) && needsGoogleSignIn(google);
   const unavailable = known && ((refused && !status) || status?.available === false || (!configured && status?.available !== true));
   const toggle = (
     <button

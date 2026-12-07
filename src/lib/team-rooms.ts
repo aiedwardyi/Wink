@@ -7,6 +7,7 @@ import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 import { fetchResponse, request, responseBody } from "./api-request";
 import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
 import { t, type MessageKey } from "./i18n";
+import { phoneAccessSignInAccount } from "./phone-access-sign-in";
 
 export type RoomFile = NonNullable<Message["roomFiles"]>[number];
 export type RoomAuthor = NonNullable<Message["author"]>;
@@ -214,7 +215,12 @@ export async function inviteToRoom(roomId: string): Promise<RoomInviteCode | Ref
 /** Invite's one tap: Phone Access on, as its Settings switch does. False when this PC has to be set up there first. */
 export async function turnOnPhoneAccess(): Promise<boolean> {
   try {
-    return (await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) })).ok;
+    const res = await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) });
+    if (res.status !== 409) return res.ok;
+    const status = await request("/api/phone-relay/status");
+    if (status?.joinable !== true) return false;
+    if (await phoneAccessSignInAccount(null, () => request("/api/google-account"))) return false;
+    return (await fetchResponse("/api/phone-relay/google-enroll", { method: "POST" })).ok;
   } catch {
     return false;
   }
