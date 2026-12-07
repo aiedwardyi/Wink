@@ -553,6 +553,12 @@ it("phone tabs keep even room around the open tab's icon, word and x", () => {
   expect(tray).toMatch(new RegExp(`--label-center: calc\\(\\(${17 + margin}px \\+ var\\(--tray-tab-left\\) - var\\(--tab-label-inset\\)\\) / 2\\)`));
 });
 
+it("the open tab's x takes clicks across its whole box: the label moved toward it takes none", () => {
+  const moved = readFileSync("src/components/PaneTray.css", "utf8").match(/\.show-pane \.show-pane-tab > \[role="tab"\] > \* \{[^}]*\}/)![0];
+  expect(moved).toMatch(/translate:/);
+  expect(moved).toMatch(/pointer-events: none;/);
+});
+
 it("the pane head's buttons point and take focus like the chat header's", () => {
   const css = readFileSync("src/components/ShowPane.css", "utf8");
   expect(css).toMatch(/\.show-pane-head \.verify-watch-icon \{[^}]*cursor: default/);
