@@ -1275,6 +1275,32 @@ describe("LiveCall", () => {
     expect(lines.filter((line) => line.who === "user")).toEqual([]);
   });
 
+  it("words heard after End keep a caller's full instruction when its start matches the voice", async () => {
+    vi.useFakeTimers();
+    let frame!: (pcm: ArrayBuffer) => void;
+    const audio = {
+      ...fakeAudio(),
+      async capture(fn: (pcm: ArrayBuffer) => void) { frame = fn; },
+      close() { this.playing = false; },
+    };
+    const { call, engine, posts } = await started({ "/messages": { status: 202, data: { ok: true } } }, audio);
+    engine().events.answering();
+    engine().events.said("I can hold off until Friday.");
+    engine().events.audio(new Int16Array([500]));
+    audio.playing = true;
+    frame(new Int16Array([5_000]).buffer);
+    call.end();
+    await vi.advanceTimersByTimeAsync(2_000);
+    engine().events.heard("Hold off until");
+    await vi.advanceTimersByTimeAsync(500);
+    engine().events.heard(" Monday.");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(engine().closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(engine().closed).toBe(true);
+    expect(messagesOf(posts).map((p) => p.body.text)).toEqual(["Hold off until Monday."]);
+  });
+
   it("ends the call only after its last lines are saved", async () => {
     let save!: () => void;
     const { call, engine, posts } = await started({ "/call/lines": () => new Promise((resolve) => { save = () => resolve({ status: 200, data: {} }); }) });

@@ -352,6 +352,7 @@ export class LiveCall {
   private holdTimer?: ReturnType<typeof setTimeout>;
   private wordsTimer?: ReturnType<typeof setTimeout>;
   private lateFinish?: (engine: LiveEngine | null) => void;
+  private lateHeard = "";
   private app: "en" | "ko" = "en";
   // His last line was in another language: the next turn is held until its words show the app's.
   private offTongue = false;
@@ -650,18 +651,19 @@ export class LiveCall {
         const late = draining();
         if (!late && !mine()) return;
         this.mark("heardMs");
-        if (!late) this.stir();
+        if (late) {
+          this.lateHeard += text;
+          return this.awaitWords(WORDS_MS);
+        }
+        this.stir();
         this.heardBuf += text;
-        if (late) this.awaitWords(WORDS_MS);
-        // The voice's own words back through a phone speaker are not his, however many chunks they come in.
-        const echo = this.deps.audio.playing || this.echoed || this.talkedOver ? echoOf(spokenText(this.echoed + this.heardBuf), `${this.lastSaid} ${this.saidBuf}`) : "no";
+        const echo = this.heardEcho(this.echoed + this.heardBuf);
         if (echo === "echo") {
           this.echoed += this.heardBuf;
           this.heardBuf = "";
           return;
         }
         this.echoed = "";
-        if (late) return;
         // His words can arrive after the voice starts answering them.
         // A late bare yes is the answer already acked, so the second ack stays held.
         if (spokenText(this.heardBuf) && !(this.ackEcho && bareYes(spokenText(this.heardBuf)))) {
@@ -1214,6 +1216,10 @@ export class LiveCall {
     if (!text) return;
     this.lineIds[who] ||= ++this.lines;
     this.set({ caption: { id: this.lineIds[who], who, text } });
+  }
+
+  private heardEcho(text: string) {
+    return this.deps.audio.playing || this.echoed || this.talkedOver ? echoOf(spokenText(text), `${this.lastSaid} ${this.saidBuf}`) : "no";
   }
 
   // Speech cut off mid-line (a reconnect) is kept as a line but never answers a card or an offer.
@@ -1837,6 +1843,12 @@ export class LiveCall {
       clearTimeout(this.holdTimer);
       clearTimeout(this.wordsTimer);
       this.draining = this.drained = this.lateFinish = undefined;
+      // A matching start can belong to the caller once the rest of the words arrive.
+      if (this.lateHeard) {
+        const heard = this.echoed + this.heardBuf + this.lateHeard;
+        this.heardBuf = this.heardEcho(heard) === "echo" ? "" : heard;
+        this.lateHeard = "";
+      }
       finish(engine);
     };
     if (firstWordsMs) this.awaitWords(firstWordsMs);
