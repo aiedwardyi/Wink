@@ -312,8 +312,8 @@ describe("Antigravity decodeConfig", () => {
     expect(() => AntigravityDriver.decodeConfig({ fullAuto: "yes" })).toThrow(/invalid fullAuto/);
   });
 
-  it("sends sign-in to the agy command", () => {
-    expect(AntigravityDriver.install?.signInCommand).toBe("agy");
+  it("signs in with Google and exits, past agy's login menu and color-scheme picker", () => {
+    expect(AntigravityDriver.install?.signInCommand).toBe("agy acp --login");
   });
 });
 

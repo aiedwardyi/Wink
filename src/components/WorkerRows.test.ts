@@ -1,6 +1,6 @@
 import "@/components/ProfileFields.test-dom.ts";
 import { readFileSync } from "node:fs";
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,21 @@ import { applyLocale } from "@/lib/i18n";
 import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
 import { WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
 import { MediaViewer } from "./MediaViewer";
+import { hostRoomBase, joinedRoomBase, roomPictureUrl } from "@/lib/team-rooms";
+
+// round 1's crest read the whole store; this stand-in keeps the render count honest against it
+const store = vi.hoisted(() => ({ state: null as null | { bots: unknown[]; groups: unknown[] }, listeners: new Set<() => void>() }));
+vi.mock("@/state/store", async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void) => { store.listeners.add(listener); return () => { store.listeners.delete(listener); }; };
+  return { ...await original<typeof import("@/state/store")>(), useOptionalStore: () => { const state = useSyncExternalStore(subscribe, () => store.state); return state && { state }; } };
+});
+const faces = vi.hoisted(() => ({ drawn: 0 }));
+vi.mock("./Avatar", async (original) => {
+  const actual = await original<typeof import("./Avatar")>();
+  const { createElement } = await import("react");
+  return { ...actual, BotAvatar: (props: Parameters<typeof actual.BotAvatar>[0]) => { faces.drawn++; return createElement(actual.BotAvatar, props); } };
+});
 
 const run = (label: string) => {
   const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", text: `Launched ${label}\nLabel: ${label}\nWorking folder: C:\\repo\nSession: aaaaaaaa-1` };
@@ -234,7 +249,62 @@ describe("WorkerRow notes", () => {
 });
 
 describe("WorkerPage", () => {
-  afterEach(() => { applyLocale("en"); });
+  afterEach(() => { applyLocale("en"); store.state = null; });
+
+  const runs: ShownRun[] = [];
+  const faceOf: Record<string, WorkerSource["face"]> = {
+    "t-bot": { bot: { name: "Scout", color: "blue", mascotStyle: "icon-35" } },
+    "t-group": { picture: roomPictureUrl(hostRoomBase("r1"), "pic-1")! },
+    "t-joined": { picture: roomPictureUrl(joinedRoomBase("j1"), "pic-9")!, retry: "link-1" },
+  };
+  function Host({ threadId }: { threadId: string }) {
+    useShareWorkers(threadId, { name: "Scout", runs, face: faceOf[threadId] });
+    return createElement(WorkerPage, { source: useSharedWorkers(threadId), maximized: false, onClose() {} });
+  }
+
+  it("tops the list with the chat's own bot, or the group's picture, and keeps the robot for a chat with no picture", async () => {
+    const crest = async (threadId: string) => {
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      await act(async () => root.render(createElement(Host, { threadId })));
+      const bar = host.querySelector(".show-frame-bar")!.firstElementChild as HTMLElement;
+      const seen = { kind: bar.dataset.workerCrest, img: bar.querySelector("img")?.getAttribute("src"), robot: Boolean(bar.querySelector(".lucide-bot")) };
+      await act(async () => root.unmount());
+      return seen;
+    };
+    expect(await crest("t-bot")).toEqual({ kind: "bot", img: "/avatars/icon-35-wink-lavender.png", robot: false });
+    expect(await crest("t-group")).toEqual({ kind: "group", img: roomPictureUrl(hostRoomBase("r1"), "pic-1"), robot: false });
+    expect(await crest("t-joined")).toEqual({ kind: "group", img: "/api/joined/rooms/j1/picture?id=pic-9", robot: false });
+    expect(await crest("t-elsewhere")).toEqual({ kind: undefined, img: undefined, robot: true });
+  });
+
+  it("hands a joined room's header picture to the crest", () => {
+    const view = readFileSync(new URL("./JoinedRoomView.tsx", import.meta.url), "utf8");
+    expect(view).toContain("<RoomPicture src={picture} retry={room?.link} />");
+    expect(view).toContain("face: picture ? { picture, retry: room?.link } : undefined");
+  });
+
+  it("draws the crest once, not again on each unrelated store update or pane render", async () => {
+    store.state = { bots: [{ id: "b1", threadId: "t-bot", name: "Scout", color: "blue", mascotStyle: "icon-35" }], groups: [] };
+    let repaint = () => {};
+    function Pane() {
+      const [, setTick] = useState(0);
+      repaint = () => setTick((tick) => tick + 1);
+      return createElement(Host, { threadId: "t-bot" });
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(Pane)));
+    expect(faces.drawn).toBeGreaterThan(0);
+    faces.drawn = 0;
+    for (let update = 0; update < 60; update++) {
+      await act(async () => { store.state = { ...store.state!, groups: [{ id: `g${update}` }] }; for (const listener of store.listeners) listener(); });
+    }
+    const afterStore = faces.drawn;
+    for (let update = 0; update < 60; update++) await act(async () => repaint());
+    expect({ afterStore, afterPane: faces.drawn - afterStore }).toEqual({ afterStore: 0, afterPane: 0 });
+    await act(async () => root.unmount());
+  });
 
   const page = async (runs: ShownRun[]) => {
     const host = document.createElement("div");

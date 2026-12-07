@@ -399,6 +399,14 @@ describe("SyncPanel folder view", () => {
     await click(button(host, "Drive Folder"));
     expect(buttons(host)).toEqual(["Choose Drive Folder", "Back"]);
   });
+
+  it("says computers, not PCs, when sync is off on a Mac", async () => {
+    ogbStub().ogb.platform = "darwin";
+    routes.set(GOOGLE, () => google("signed-out", { email: null }));
+    const host = await mount();
+    expect(host.textContent).toContain("Syncing across your computers is off.");
+    expect(host.textContent).not.toContain("PC");
+  });
 });
 
 describe("SyncPanel move to Google", () => {

@@ -324,6 +324,7 @@ import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./tur
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { updateBridgeResponse, updateStateFromMessage } from "./update-proxy.ts";
 import { botClosedPanes, paneLabel, paneOpen, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
+import { storageResponse } from "./storage.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
@@ -353,6 +354,7 @@ import { createMemoryPass } from "./memory-pass.ts";
 import { createMemorySleep } from "./memory-sleep.ts";
 import { createDreamLive } from "./dream-live.ts";
 import { aboutYouPrompt, aboutYouRoutes } from "./about-you.ts";
+import { localNotesFound, markLocalNotesSeen, readLocalNotes } from "./local-memory.ts";
 import { importMemoryPins } from "./import-memory-pin.ts";
 import { importMemoryRoute, importMemoryTool, importTurnGate } from "./memory-import-offer.ts";
 import { goalRoute } from "./goal-route.ts";
@@ -401,7 +403,7 @@ import { GoogleAccount, applyGoogleAccountMessage, googlePhotoOffered, googlePro
 import { quorumRoute } from "./quorum-route.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks } from "./quick-ask.ts";
 import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndStamp, type GroupTurn } from "./stopped-reply.ts";
-import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
+import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, ownerSearchListed, ownerSearchOpen, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
 import { notesThreadIds } from "./notes-thread.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
@@ -1202,7 +1204,7 @@ const teamReports = new TeamReports({
 });
 initializeSteerQueue(store, drainQueuedSends, () => threadSyncGate.enabled && profileSyncSettings.syncChats && !!profileSyncSettings.folder);
 if (store.botsFile === "unreadable") console.warn("bot sync: bots.json is there but did not load; not syncing bots until it does");
-for (const engine of ["claudeAgent", "codex", "antigravityAgent"] as const) {
+for (const engine of ["claudeAgent", "codex", "antigravityAgent", "grokAgent"] as const) {
   const ids = registry.instances().filter((i) => i.driverKind === engine).map((i) => i.instanceId);
   for (const { from, to, resetSession } of replacedModelMoves(engine)) store.renameModel(ids, from, to, resetSession ? { resetSession } : {});
 }
@@ -2232,6 +2234,13 @@ const notesHomeRooms: RoomReads = {
 };
 
 const notOwnerChats = () => new Set([...routineThreadIds(), ...roomTaskThreads()]);
+
+// per bot and chat, the search_my_chats grant of the turn dispatched there last: one token serves all of a chat's turns
+const searchGrants = new Map<string, { before?: string }>();
+function grantSearch(botId: string, threadId: string, open: boolean, before?: string): void {
+  if (open) searchGrants.set(`${botId} ${threadId}`, { before });
+  else searchGrants.delete(`${botId} ${threadId}`);
+}
 
 const pendingSyncFollows = new Set<string>();
 
@@ -3574,6 +3583,9 @@ function boardTurnStarted(botId: string, threadId: string, turnId: string | unde
 const refreshUsage = createUsageRefresh({
   accountIdentity: (account, identity) => accountRuntime.observe(account.id, { state: "available", authenticated: true, accountIdentity: identity }, account.generation),
   accountBlocked: (id) => Boolean(accounts.drains[id]) || Boolean(accounts.get(id) && registry.accountBlocked(id)),
+  accountLogin: (id) => usageBoard.login(id),
+  accountVerify: (id, link, login) => usageBoard.verify(id, link, login),
+  accountNoPlan: (id, login) => usageBoard.release(id, login),
 });
 const checkMuseUsage = createMuseCheck();
 const refreshSwappedUsage = createUsageSwapRefresh({ registry, configs: () => instanceConfigs(cfg, accounts.snapshot), refresh: refreshUsage,
@@ -3625,6 +3637,7 @@ const accountRuntime = createAccountRuntime({
   invalidateWaits: (id) => limitWaits.store.all().filter((row) => row.selection.instanceId === id).forEach((row) => limitWaits.cancel(row.botId, row.id)),
   botActive: (id) => botHasActiveTurn(id) || hasQueuedSends(id), terminal: () => terminalBridgeAccess, configBusy: () => providerConfigBusy,
   onMainChanged: (change) => { accountNotices.mainChanged(change); usageBoard.recordMain(change); },
+  number: (id) => accountNames.get(id)?.number,
 });
 const accountRoutes = createAccountRoutes(accountRuntime, registry, {
   names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }, usageOrder: () => cfg.usageOrder?.orders,
@@ -5546,7 +5559,7 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
     const cua = readCuaConnection();
     if (cua) integrations.localComputer = cua;
   }
-  const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, false, false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;
+  const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, ownerSearchListed(bot, bot.threadId, notOwnerChats(), false), false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;
   if (agents) integrations.agents = agents;
   const cwd = task.cwd !== undefined
     ? task.cwd
@@ -6477,8 +6490,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           sectionKey(candidate.section) === sectionKey(bot.section),
       );
       if (instance.adapter.capabilities.agentsMcp === true && opts?.webReader !== true) {
-        integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, false, readOnly, false, importMemory);
+        integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, ownerSearchListed(bot, threadId, notOwnerChats(), readOnly), readOnly, false, importMemory);
       }
+      // a teammate bot's ask, a routine or a wake runs here on the same token, so it is refused at the search too; a typed turn's search stops short of its own ask
+      grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1" && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts), readOnly), userMessage.id);
       const canMessage = !readOnly && Boolean(integrations.agents) && commsDepth < MAX_COMMS_DEPTH;
       // @mentions in the user's message (the composer's tagging UI) become
       // an explicit delegation nudge — the agent still does the ask_bot call
@@ -7646,6 +7661,7 @@ async function runClaimedGroupMemberTurn(
     // a lane is read-only for the engine only: its own hand_off and the owner's tools stay
     integrations.agents = agentsIntegration(bot.id, threadId, hop, searchable, !works || guestReadOnly, Boolean(handoff));
   }
+  grantSearch(bot.id, threadId, searchable);
   const canMessage = works && Boolean(integrations.agents) && hop < MAX_COMMS_DEPTH;
   const selectedSkills = selectBundledSkills(
     roomContext,
@@ -8520,7 +8536,11 @@ const googleSignedIn = async () => (await antigravityCredentialStore().has()) ??
 // a key has no account quota: the sign-in's last meter would show as the key's
 function dropGeminiLoginMeters() {
   for (const instance of registry.instances()) {
-    if (instance.driverKind === "antigravityAgent" && rateLimitsByInstance.delete(instance.instanceId)) {
+    if (instance.driverKind !== "antigravityAgent") continue;
+    // a login read still out must not hold the key with Google's verify link
+    refreshUsage.invalidate(instance.instanceId);
+    usageBoard.release(instance.instanceId);
+    if (rateLimitsByInstance.delete(instance.instanceId)) {
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.touch();
     }
@@ -8946,7 +8966,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === BOARD_ROUTES.search) return await boardRoutes.search(req, res);
       if (method === "POST" && path === BOARD_ROUTES.post) return await boardRoutes.post(req, res);
       if (method === "POST" && path === "/api/internal/my-chats") {
-        return await myChatsRoute(req, res, { store, caller: (header) => commsCallers.resolve(header), sideThreads: notOwnerChats, owner: () => cfg.profile?.name?.trim() || "User" });
+        return await myChatsRoute(req, res, { store, caller: (header) => commsCallers.resolve(header), grant: ({ botId, threadId }) => searchGrants.get(`${botId} ${threadId}`), sideThreads: notOwnerChats, owner: () => cfg.profile?.name?.trim() || "User" });
       }
       if (method === "POST" && path === "/api/internal/import-memory") {
         await importMemoryRoute(req, res, {
@@ -9268,6 +9288,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }));
     }
 
+    if ((method === "GET" && path === "/api/storage") || (method === "POST" && path === "/api/storage/clean")) {
+      const result = await storageResponse(terminalBridgeAccess, method === "POST");
+      return json(res, result.status, result.body);
+    }
     if (method === "GET" && path === "/api/analytics") {
       const { enabled } = loadAnalyticsChoice(DATA_DIR);
       // chosen: an answer is saved, so setup run again keeps it.
@@ -9737,6 +9761,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       });
     }
     if (path === "/api/about-you/decline" && method === "POST") return aboutYouRoutes.decline(res);
+    // notes Claude Code and Gemini keep on this PC: GET only lists them, POST reads them on the user's tap
+    if (path === "/api/about-you/local" && method === "GET") return json(res, 200, localNotesFound());
+    if (path === "/api/about-you/local" && method === "POST") return json(res, 200, readLocalNotes());
+    if (path === "/api/about-you/local" && method === "PUT") {
+      const sent = z.object({ seen: z.array(z.string()) }).safeParse(await readBody(req));
+      return sent.success ? json(res, 200, markLocalNotesSeen(sent.data.seen)) : json(res, 400, { error: "seen must be a list" });
+    }
     m = path.match(/^\/api\/about-you\/sources\/([^/]+)$/);
     if (m && method === "DELETE") {
       // the removed lines are out of every bot's lookup before the removal is answered

@@ -179,6 +179,7 @@ describe("V1 a hang-up sends only what was for the bot", () => {
     engine().events.ready();
     engine().transcribe();
     await tick(1_100);
+    expect(ended(posts)).toHaveLength(1);
     expect(sent(posts)).toEqual([]);
   });
 });

@@ -207,6 +207,19 @@ it("lifts a tall question off the measured fit: no cap of its own, the composer'
   expect(region().hasAttribute("data-tall")).toBe(false);
 });
 
+it("drops a lifted card's fade from its rows once they all fit", async () => {
+  screen(true);
+  // squeezed at rest the rows scroll; lifted they all fit
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-choice-rows]") && !this.closest("[data-tall]") ? 300 : 0; });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-choice-rows]") && !this.closest("[data-tall]") ? 100 : 0; });
+  await renderQuestion("lift");
+  const rows = () => dock()!.querySelector<HTMLElement>("[data-choice-rows]")!;
+  expect(rows().hasAttribute("data-cut")).toBe(true);
+  await pull(dock()!, -200);
+  expect(dock()!.querySelector("[data-tall]")).not.toBeNull();
+  expect(rows().hasAttribute("data-cut")).toBe(false);
+});
+
 it("keeps a question's fit while it is dragged and its arrival glow ends", async () => {
   screen(true);
   await renderQuestion("glow");

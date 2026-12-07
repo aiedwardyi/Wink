@@ -87,6 +87,8 @@ export interface OptionCardData {
   title: string;
   subtitle: string;
   options: string[];
+  /** an ask_user card: each option's one-line detail, "" for none */
+  details?: string[];
   answered?: string;
   /** a provider question's typed answer; `answered` holds only "answer" */
   answerText?: string;
@@ -201,8 +203,8 @@ export interface Message {
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
   steered?: boolean;
-  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. */
-  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true; receipt?: true };
+  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
+  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
   roomEcho?: { groupId: string; noted?: true };
   /** A group line its owner took home, kept under its real author. */
@@ -455,8 +457,9 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
   if (message.role !== "bot" && !message.from) return message;
   const out = { ...message };
   if (typeof out.text === "string") out.text = redactSecretsInText(out.text);
-  const compaction = readContextCompaction({ value: out.compaction });
-  if (compaction.status === "valid") {
+  // an absent field is never valid, and the schema check was most of a long chat's frame build
+  const compaction = out.compaction === undefined ? undefined : readContextCompaction({ value: out.compaction });
+  if (compaction?.status === "valid") {
     out.compaction = { ...compaction.value, summary: redactSecretsInText(compaction.value.summary) };
   }
   if (out.tool) {
@@ -489,6 +492,7 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
     // them. The grant "always allow" matches on card.allowKey, not on these.
     if (typeof card.tool === "string") card.tool = redactSecretsInText(card.tool);
     if (Array.isArray(card.options)) card.options = card.options.map(redactSecretsInText);
+    if (Array.isArray(card.details)) card.details = card.details.map(redactSecretsInText);
     // Routine definitions are executable bot-authored text stored behind the
     // visible summary. Scrub the durable payload too so nesting it on a card
     // cannot bypass the transcript's secret-redaction boundary.

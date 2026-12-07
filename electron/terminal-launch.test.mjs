@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { translate } from "./i18n.mjs";
 import { buildInstallScript, openBlankTerminal, openInstallTerminal, openSignInTerminal } from "./terminal-launch.mjs";
 
 const tempDir = mkdtempSync(join(tmpdir(), "wink-install-test-"));
@@ -74,6 +75,25 @@ describe("install window language", () => {
       "완료: Wink가 $winkDir 폴더를 PATH에 추가했어요.",
       "로그인했어요. Wink로 돌아가세요. 이 창은 닫아도 돼요.",
     ]);
+  });
+
+  it.each([["en", "Installing Codex. It needs Git first: one admin popup, about 5 minutes..."], ["ko", "Codex 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요..."]])("says up front that Codex needs Git, one admin popup and about 5 minutes (%s)", async (locale, line) => {
+    const opened = async (hasGit) => {
+      const fake = launcher(["spawn"]);
+      const where = { pathEnv: "C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe"), tempDir };
+      expect(await openInstallTerminal({ ...claude, driverKind: "codex", locale }, "win32", fake.run, where)).toBe(true);
+      return said(written(fake.calls[0]))[0];
+    };
+    expect(await opened(false)).toBe(line);
+    expect(await opened(true)).toBe(translate(locale, "install.installing", { name: "Codex" }));
+  });
+
+  it.each([["en"], ["ko"]])("keeps every %s install line safe inside the quotes it is written in", (locale) => {
+    const keys = [...new Set(readFileSync(new URL("./i18n.mjs", import.meta.url), "utf8").match(/"install\.\w+"/g))].map((key) => key.slice(1, -1));
+    expect(keys.length).toBeGreaterThan(5);
+    for (const key of keys) expect(translate(locale, key), key).not.toMatch(/["`$]/);
+    // The first line is single-quoted: Write-Host '...' on Windows, echo '...' on macOS.
+    for (const key of ["install.installing", "install.installingWithGit", "install.theEngine"]) expect(translate(locale, key), key).not.toContain("'");
   });
 
   it("keeps English when no language is given", () => {

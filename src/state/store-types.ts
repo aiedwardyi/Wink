@@ -17,6 +17,8 @@ export interface OptionCardData {
   title: string;
   subtitle: string;
   options: string[];
+  /** an ask_user card: each option's one-line detail, "" for none */
+  details?: string[];
   answered?: string;
   dismissed?: boolean;
   /** Present when this card is a live provider ask (approval/question). */
@@ -653,6 +655,7 @@ export type Action =
   | { type: "routineDeleted"; routineId: string }
   | { type: "routineRunPatched"; run: RoutineRun }
   | { type: "markRoutineRunSeen"; runId: string }
+  | { type: "routineRunSeen"; runId: string; seenAt: number }
   | { type: "groupPatched"; group: Partial<Group> & { id: string } }
   | { type: "groupDeleted"; groupId: string }
   | {

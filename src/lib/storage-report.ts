@@ -1,0 +1,18 @@
+import { z } from "zod";
+
+/** Leftover bot folder sizes and the last Clean up, as the desktop reports them. */
+export const storageReportSchema = z.object({
+  measuring: z.boolean(),
+  cleaning: z.boolean(),
+  at: z.number().nullable(),
+  total: z.number().nonnegative(),
+  bots: z.array(z.object({ botId: z.string().nullable(), bytes: z.number().nonnegative(), folders: z.number().int().nonnegative() })),
+  cleaned: z.object({
+    at: z.number(),
+    freed: z.number().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    kept: z.array(z.object({ reason: z.enum(["inUse", "dirty", "unpushed", "pinned", "unsure"]), count: z.number().int().positive(), names: z.array(z.string()) })),
+  }).nullable(),
+});
+
+export type StorageReport = z.infer<typeof storageReportSchema>;

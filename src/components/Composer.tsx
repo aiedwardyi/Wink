@@ -338,7 +338,7 @@ export function Composer({
     draftId,
     !group && bot ? `bot:${bot.id}` : undefined,
   );
-  const failedSends = useFailedComposerSends(draftId);
+  const failedSends = useFailedComposerSends(draftId, group?.messages ?? bot?.messages);
   const textRef = useRef(text);
   textRef.current = text;
   const hostName = state.config?.profile?.name;

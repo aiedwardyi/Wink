@@ -2,6 +2,48 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.321] - 2026-12-07
+
+### Changed
+- Grok 4.6 is retired because the grok app no longer serves it: bots saved on Grok 4.6 move to Grok 4.7 and send again, and the model picker and Model Index offer Grok 4.7 only.
+
+### Fixed
+- Usage shows Not Installed, or a finished sign-in, as soon as Wink's startup checks land, without a reload.
+- With the model picker's Style menu open, arrow keys, letters and Enter no longer move or pick the model behind it, and Tab stays inside the picker.
+- Opening Files on a worker folder that became a Git repo while Files was closed shows it as Git.
+- A bot row stops glowing once you open its chat and its routine run is seen, even when Wink missed the first seen signal.
+
+## [1.0.320] - 2026-12-07
+
+### Added
+- A group message's menu has Take notes home, which copies the line, who wrote it and the group into a private notes chat for that group with your own bot; the group sees nothing, and the notes stay on this PC.
+- Settings has a Storage row that shows how much disk bots' leftover work folders use, per bot, with a Clean up button that says what it freed and what it kept and why.
+- Import Memory offers Claude Code notes already on this PC: tap Import to review the lines, then Add to Memory; lines that look like passwords are skipped.
+
+### Changed
+- The Workers list in the side pane shows one line per worker with its model and a same-size status tag, a worker count under the title, and the chat's bot or the group's picture at the top.
+- The side pane's Workers and Code tabs have a new look, and the Code tab shows a pull request's checks as a colored tag with a mark.
+- A fast reply while a bot works also answers your earlier lines from that turn that got no reply yet, in one bubble, oldest first.
+- A bot woken by an automated note, such as a helper's report, skips progress lines and sends only a final message when one is due, unless you write while it works.
+- On the phone, pulling up a folded question card shows its text and choices under your finger; let go to open it, or let it fold back.
+- Settings > Connections and Usage name an account with no nickname by the part of its email before @, with its number when two share it; chats and bots keep the usual name.
+- First-run screens sit on a plain background with no glow behind the logo, and Star on GitHub moves to a strip at the bottom of the finish screen.
+- While an engine installs, the feature clips show your phone running your PCs and the hotkeys, with Option keys on a Mac, in place of bots talking to each other.
+- The Pick any model clip says it runs on your own Claude, ChatGPT, Gemini and other AI subscriptions.
+- The update card shows the Wink icon.
+
+### Fixed
+- Korean typing sends with one Enter instead of two.
+- During setup, your first bot waits until the install window's sign-in finishes, and sign-in cards say to finish in that window instead of offering a second sign-in.
+- The Import Memory prompt box scrolls when its text is longer than the box.
+- Your own message sent while the bot is still answering, or waiting in the queue, can be copied: Copy shows on hover and in the phone menu.
+- When Google holds a Gemini account until you verify it, Usage says so with a Verify button that opens Google's page, and Refresh brings the meters back once Google lets it through.
+- Signing in to a login another account slot already holds no longer makes a second copy; existing copies merge into one, Main and its bots move with it, and slots whose sign-in never finished go away.
+- On Windows, closing a bot's terminal pane also ends servers and other programs it left running in the background.
+- After you sign in to another PC, the browser tab shows the Wink logo and says Wink is open and the tab can be closed, instead of staying on Opening Wink; if opening fails, it says to go back to Wink and try again.
+- A routine's run updates no longer stall Wink for seconds on a long chat.
+- With the model picker's Style menu open, the picker stays in view, dimmed and blurred, instead of going blank.
+
 ## [1.0.319] - 2026-12-06
 
 ### Added

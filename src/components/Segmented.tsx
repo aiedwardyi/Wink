@@ -1,9 +1,11 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
+/** Whether a sideways row has more past its start and past its end. */
+export const scrollEnds = (el: HTMLElement): readonly [boolean, boolean] => [el.scrollLeft > 1, el.scrollWidth - el.clientWidth - el.scrollLeft > 1];
+
 export function edgeFade(el: HTMLElement, fade = 24): string | undefined {
-  const start = el.scrollLeft > 1;
-  const end = el.scrollWidth - el.clientWidth - el.scrollLeft > 1;
+  const [start, end] = scrollEnds(el);
   if (!start && !end) return undefined;
   return `linear-gradient(to right, ${start ? "transparent" : "black"}, black ${fade}px, black calc(100% - ${fade}px), ${end ? "transparent" : "black"})`;
 }

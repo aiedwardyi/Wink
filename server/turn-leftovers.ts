@@ -101,8 +101,8 @@ export function turnLeftovers(rows: readonly Message[]): Leftover[] {
   const lead = rows.findIndex((row) => row.role !== "user");
   const asked = rows.filter((row, at) => row.role === "user" && row.kind === "text" && Boolean(row.text?.trim()) && (!row.quick || row.quick.state === "handoff") && (lead < 0 || at < lead || row.steered));
   for (const row of asked) {
-    // the quick helper answered it; a receipt only promised the order
-    if (rows.some((other) => other.quick?.askId === row.id && !other.quick.receipt)) continue;
+    // the quick helper answered it, alone or covered with a later line; a receipt only promised the order
+    if (rows.some((other) => other.quick && !other.quick.receipt && (other.quick.askId === row.id || other.quick.covers?.includes(row.id)))) continue;
     const held = row === asked.at(-1);
     for (const ask of sentences(row.text!).filter((line) => QUESTION.test(line))) left.push(held ? { ask, held } : { ask });
   }

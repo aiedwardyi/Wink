@@ -138,8 +138,18 @@ describe("ask-user endpoint", () => {
     expect(h.appended[0].message.card?.subtitle).toHaveLength(ASK_USER_QUESTION_MAX);
     expect(askUserRequestSchema.parse({ choices: [" a ", "a", "", 4, "b", "c", "d", "e", "f"] }).choices).toHaveLength(9);
     expect(askUserChoices(askUserRequestSchema.parse({ choices: [" a ", "a", "", 4, "b", "c", "d", "e", "f"] }).choices)).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(askUserChoices(askUserRequestSchema.parse({ choices: [{ detail: "no label" }, { label: "b" }] }).choices)).toEqual(["b"]);
     expect(askUserRequestSchema.parse({ choices: "a,b" }).choices).toEqual([]);
     expect(askUserRequestSchema.parse("not an object")).toEqual({ fromBotId: "", fromThreadId: "", question: "", choices: [] });
+  });
+
+  it("keeps a choice's label in the card's options and its one-line detail beside them, only when one was sent", () => {
+    const h = harness();
+    ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Ship?", choices: [{ label: " Now ", detail: " Everyone gets\n it today. " }, "Wait", { label: "Beta" }, { label: "Now", detail: "dupe" }] });
+    expect(h.appended[0].message.card).toMatchObject({ options: ["Now", "Wait", "Beta"], details: ["Everyone gets it today.", "", ""] });
+    ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Plain?", choices: [{ label: "Yes", detail: " " }, "No"] });
+    expect(h.appended[1].message.card?.options).toEqual(["Yes", "No"]);
+    expect(h.appended[1].message.card).not.toHaveProperty("details");
   });
 
   it("is routed in the harness with the question alert and never sets waiting-on-you", () => {

@@ -168,6 +168,14 @@ describe("Devices first paint", () => {
   });
 });
 
+it.each([["en", "This Mac"], ["ko", "이 Mac"]])("names this computer a Mac on a Mac in %s", async (locale, mac) => {
+  localStorage.setItem("omb-locale", locale);
+  vi.stubGlobal("ogb", { platform: "darwin" });
+  store.api.mockResolvedValue(body);
+  await open();
+  expect(host.querySelector("[data-pc-ready] .text-ink")?.textContent).toBe(mac);
+});
+
 describe("Devices list", () => {
   const follows = (a: Element | null, b: Element | null) => Boolean(a && b && a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
