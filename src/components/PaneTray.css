@@ -29,8 +29,9 @@
 .show-pane > .verify-watch-frame { border-color: var(--tray-edge); border-radius: 10px; box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), transparent), 0 18px 40px -22px light-dark(rgb(16 24 40 / .3), transparent), 0 22px 44px -20px light-dark(transparent, rgb(0 0 0 / .8)); }
 .show-pane > :is(.show-workers, .code-pane) { background: var(--tray-well); }
 .show-pane > .verify-watch-frame > :is(.verify-watch-bar, .code-bar) { z-index: 1; border-bottom-color: var(--tray-groove); background: linear-gradient(180deg, var(--tray-plate-top), var(--tray-plate)); box-shadow: 0 1px 0 var(--tray-hi-soft); }
-/* The drag reads each tab's box, so the tabs' look lives on ::before/::after only; the strip paints over the frame's top edge so the open tab joins it. */
-.show-pane .show-pane-tabs { z-index: 1; border-radius: 0; background: none; }
+/* The drag reads each tab's box, so the tabs' look lives on ::before/::after only; the row paints over the frame's top edge so the open tab joins it, and its edge chevron over the tabs. */
+.show-pane .show-pane-row { z-index: 1; }
+.show-pane .show-pane-tabs { isolation: isolate; border-radius: 0; background: none; }
 .show-pane .show-pane-tab::before { content: ""; position: absolute; z-index: -1; inset: 5px 3px 0; border: 1px solid var(--tray-edge-soft); border-bottom: 0; border-radius: 9px 9px 0 0; background: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 30%, var(--tray-bay-top)), color-mix(in oklab, var(--color-card) 12%, var(--tray-bay-top))) var(--tray-bay-top); box-shadow: inset 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
 .show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
 .show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }

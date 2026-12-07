@@ -1,8 +1,16 @@
 .show-pane { --head: 43px; flex-direction: column; align-items: stretch; }
 .show-pane-head { display: flex; flex-shrink: 0; align-items: center; gap: 4px; height: var(--head); padding: 10px 6px 3px 12px; }
 /* Tabs that do not fit scroll and fade at the edge like Segmented, so the Maximize and Close buttons stay in the pane. */
+.show-pane-tabs { position: relative; display: flex; min-width: 0; padding: 2px; border-radius: 8px; background: var(--color-inset); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 /* The row starts 4px in, clear of the frame's round corner, and gives them back on its right: its tabs keep the room the drag measures and + stays put. */
-.show-pane-tabs { position: relative; display: flex; align-self: flex-start; min-width: 0; margin: -5px -4px 0 4px; padding: 2px; border-radius: 8px; background: var(--color-inset); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.show-pane-row { position: relative; display: flex; align-self: flex-start; min-width: 0; margin: -5px -4px 0 4px; }
+/* Over a faded edge, a hover shows a chevron that nudges once toward the hidden tabs; it takes no pointer, so a close x under it still gets the click. */
+.show-pane-more { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; width: 24px; color: var(--color-ink-secondary); pointer-events: none; }
+.show-pane-more[data-tab-edge="left"] { left: 0; --nudge: -3px; }
+.show-pane-more[data-tab-edge="right"] { right: 0; --nudge: 3px; }
+.show-pane-more > svg { animation: show-pane-nudge var(--motion-large) var(--ease-standard); }
+@keyframes show-pane-nudge { from { opacity: 0; } 45% { opacity: 1; translate: var(--nudge) 0; } }
+@media (prefers-reduced-motion: reduce) { .show-pane-more > svg { animation: none; } }
 /* A tab keeps room for its close x, so the x showing on hover never moves the row. */
 .show-pane-tab { position: relative; display: flex; flex-shrink: 0; align-items: center; height: 36px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 @media (hover: hover) { .show-pane-tab:hover { color: var(--color-ink); } }
@@ -79,7 +87,7 @@
 @media (max-width: 767px) {
   .verify-watch.show-pane { position: fixed; inset: 0; z-index: 50; width: 100%; margin: 0; padding-top: env(safe-area-inset-top); border-left-width: 0; box-shadow: none; }
   .show-pane-head { height: auto; padding: 6px 0 0 12px; }
-  .show-pane-tabs { margin: 2px -4px -2px 4px; }
+  .show-pane-row { margin: 2px -4px -2px 4px; }
   .show-pane-tab { height: 40px; }
   .show-media-kinds button { height: 32px; }
   .show-pane-tab > [role="tab"] { position: relative; padding-left: 9px; }

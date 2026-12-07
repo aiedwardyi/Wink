@@ -34,6 +34,16 @@ it("keeps paired particles out of first-run Korean lines", () => {
   expect(paired, "first-run lines: write them without paired particles like 이(가) or 을(를), as in {name}의 답변").toEqual([]);
 });
 
+it("keeps paired particles out of the chat error and activity lines", () => {
+  const paired = (["errors.unfinished", "errors.cliMissing"] as const).filter((key) => /\([가-힣]{1,2}\)/.test(ko[key]));
+  expect(paired, "write them without paired particles like 이(가), as in {bot}의 작업").toEqual([]);
+});
+
+it("speaks 해요 in the empty sidebar and the Devices tab", () => {
+  const formal = (["chrome.noBots", "settings.devices.reachUnavailable", "settings.devices.reachUnavailableMac"] as const).filter((key) => /니다/.test(ko[key]));
+  expect(formal, "write these in 해요 like the rest of the app, not 합니다").toEqual([]);
+});
+
 it("keeps English effort chips short and Korean effort explicit", () => {
   expect(translate("en", "model.effortChip", { level: "Medium" })).toBe("Medium");
   expect(translate("ko", "model.effortChip", { level: "중간" })).toBe("추론 중간");

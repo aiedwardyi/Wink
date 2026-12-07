@@ -357,6 +357,13 @@ describe("install terminal script", () => {
     expect(lines[first]).toContain(`Installing ${driver.metadata.displayName}`.replace(/^Installing Claude$/, "Installing Claude Code"));
     expect(lines[first]).toContain("This can take 1-2 minutes...");
   });
+
+  it("signs Gemini in with Google straight from its window and ends on where to go next", () => {
+    const driver = BUILT_IN_DRIVERS.find((entry) => entry.driverKind === "antigravityAgent");
+    const lines = terminal.buildInstallScript({ ...driver.install, command: driver.install.command.win32, driverKind: driver.driverKind }, "win32").split("\n");
+    expect(Buffer.from(lines.at(-2).split(" ").at(-1), "base64").toString("utf16le")).toBe("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy acp --login");
+    expect(lines.at(-1)).toBe('if ($LASTEXITCODE -eq 0) { Write-Host "Signed in. Go back to Wink; you can close this window." }');
+  });
 });
 
 // Each official installer's real target dir; they edit rc files but never the shell that ran them.

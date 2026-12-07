@@ -631,7 +631,8 @@ export function forgetFailedComposerSend(id: string, failedId: string): void {
   publishFailedSends(id);
 }
 
-export function useFailedComposerSends(id: string): FailedComposerSend[] {
+/** A failed POST can still have reached the PC, so a row whose send landed in `messages` is dropped, never shown. */
+export function useFailedComposerSends(id: string, messages: readonly { role: string; sendId?: string }[] | undefined): FailedComposerSend[] {
   const [sends, setSends] = useState(() => failedComposerSends(id));
   useEffect(() => {
     setSends(failedComposerSends(id));
@@ -643,6 +644,15 @@ export function useFailedComposerSends(id: string): FailedComposerSend[] {
       if (listeners.size === 0) failedSendListeners.delete(id);
     };
   }, [id]);
+  const landed = sends.length && messages?.length
+    ? new Set(messages.flatMap((message) => (message.role === "user" && message.sendId ? [message.sendId] : [])))
+    : undefined;
+  const delivered = landed ? sends.filter((send) => landed.has(send.sendId)) : [];
+  const deliveredIds = delivered.map((send) => send.id).join(" ");
+  useEffect(() => {
+    for (const failedId of deliveredIds ? deliveredIds.split(" ") : []) forgetFailedComposerSend(id, failedId);
+  }, [id, deliveredIds]);
+  if (delivered.length) return sends.filter((send) => !delivered.includes(send));
   return sends;
 }
 
