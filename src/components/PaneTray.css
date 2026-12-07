@@ -41,6 +41,10 @@
   --label-with-close: calc(5.5px + var(--tray-tab-left) - var(--tab-label-inset));
   translate: calc(var(--label-center) + var(--tab-close-visible, 0) * (var(--label-with-close) - var(--label-center)));
 }
+@media (max-width: 767px) and (hover: none) {
+  /* Keep the original gap to the x when centering the label inside the remaining face. */
+  .show-pane .show-pane-tab[data-selected] > [role="tab"] > * { --label-with-close: calc((var(--tray-tab-left) - var(--tab-label-inset)) / 2); }
+}
 .show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
 .show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }
 .show-pane .show-pane-tab[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
