@@ -342,6 +342,7 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
   // a new row takes the table's top rowid + 1, so once a page's last row is deleted an insert can land behind the cursor
   const deletedAt = new Map<string, number>();
   let deletes = 0;
+  let holding = true;
   const stop = onMessageChange((thread, id, deleted) => {
     if (thread !== threadId) return;
     changed.add(id);
@@ -403,7 +404,10 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
       if (from >= 0) {
         rewind(from);
         next = ask(cursor);
-      } else if (!page.length) break;
+      } else if (!page.length) {
+        holding = false;
+        break;
+      }
     }
     // rows added since the worker's last page
     for (let tail = scanThreadRows(threadId, cursor, 1024); tail.messages.length; tail = scanThreadRows(threadId, tail.cursor, 1024)) {
@@ -425,6 +429,8 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
     return { messages: gone.size ? messages.filter((_, index) => !gone.has(index)) : messages, activeLeafId, chars };
   } finally {
     stop();
+    // the reader holds its handle until the last page, so a load that stops early lets it go
+    if (holding) await reader?.({ threadId, release: true }).catch(() => {});
   }
 }
 
