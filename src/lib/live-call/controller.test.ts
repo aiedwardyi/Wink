@@ -7,6 +7,7 @@ import type { LiveEngine, LiveEvents } from "./engine";
 import { GeminiLive } from "./gemini";
 import { readsBack } from "./guard";
 import { GAP_MS } from "./manners";
+import type { SpeechGate } from "./speech-gate";
 
 class FakeEngine implements LiveEngine {
   events!: LiveEvents;
@@ -3416,5 +3417,95 @@ describe("LiveCall in a team room", () => {
     expect(sent[1]!.body).toEqual(sent[0]!.body);
     expect(roomOffer(call)).toBeUndefined();
     call.end();
+  });
+});
+
+describe("end of his speech", () => {
+  class FakeGate implements SpeechGate {
+    frames = 0;
+    closed = false;
+    onSpeech = (_speaking: boolean) => {};
+    push() { this.frames += 1; }
+    close() { this.closed = true; }
+  }
+  const loudFrame = () => new Int16Array(640).fill(8_000).buffer;
+  const quietFrame = () => new Int16Array(640).buffer;
+
+  async function gated(live = true) {
+    let frame!: (pcm: ArrayBuffer) => void;
+    const audio = { ...fakeAudio(), async capture(onFrame: (pcm: ArrayBuffer) => void) { frame = onFrame; } };
+    const gate = new FakeGate();
+    const engines: FakeEngine[] = [];
+    const call = new LiveCall({
+      botId: "b1",
+      botName: "Nova",
+      device: "phone",
+      engine: () => { const engine = new FakeEngine(); engines.push(engine); return engine; },
+      audio,
+      gate,
+      post: async (path) => path.endsWith("/call/token") ? { status: 200, data: { callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" } } : { status: 200, data: {} },
+    });
+    await call.start();
+    if (live) {
+      engines.at(-1)!.events.ready();
+      engines.at(-1)!.events.turnDone();
+    }
+    return { call, gate, audio, frame, engine: () => engines.at(-1)! };
+  }
+
+  it("speech then quiet with nothing back from Google ends his turn", async () => {
+    const { gate, frame, engine } = await gated();
+    frame(loudFrame());
+    gate.onSpeech(true);
+    frame(quietFrame());
+    gate.onSpeech(false);
+    expect(gate.frames).toBe(2);
+    expect(engine().paused).toBe(1);
+  });
+
+  it("words said while it connects reach the gate at ready, and their quiet ends the turn", async () => {
+    const { gate, frame, engine } = await gated(false);
+    frame(loudFrame());
+    frame(loudFrame());
+    frame(quietFrame());
+    expect(gate.frames).toBe(0);
+    engine().events.ready();
+    expect(gate.frames).toBe(3);
+    gate.onSpeech(true);
+    gate.onSpeech(false);
+    expect(engine().paused).toBe(1);
+  });
+
+  it("Google's own end of his turn stands: no second one", async () => {
+    const { gate, engine } = await gated();
+    gate.onSpeech(true);
+    engine().events.heard("Is the build done?");
+    engine().events.answering();
+    gate.onSpeech(false);
+    expect(engine().paused).toBe(0);
+  });
+
+  it("speech over the voice is left to Google", async () => {
+    const { gate, audio, engine } = await gated();
+    audio.playing = true;
+    gate.onSpeech(true);
+    audio.playing = false;
+    gate.onSpeech(false);
+    expect(engine().paused).toBe(0);
+  });
+
+  it("a mute already ended the stream, so the quiet after it sends nothing more", async () => {
+    const { call, gate, engine } = await gated();
+    gate.onSpeech(true);
+    call.mute(true);
+    call.mute(false);
+    gate.onSpeech(false);
+    expect(engine().paused).toBe(1);
+  });
+
+  it("closes the gate with the call", async () => {
+    const { call, gate } = await gated();
+    call.end();
+    expect(gate.closed).toBe(true);
   });
 });
