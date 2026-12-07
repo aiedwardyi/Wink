@@ -1151,7 +1151,7 @@ describe("context compaction e2e", () => {
     expect(recordedLine(fresh.prompt)).not.toContain(join(launch, "My Drive", "release.md"));
     expect(fresh.prompt).toContain(`Follow ${join(launch, "My Drive", "release.md")}`);
     expect(fresh.prompt).not.toContain("search_my_chats");
-    expect(fresh.dump.mcpConfig.mcpServers.agents.env.OMB_OWNER_CHATS).not.toBe("1");
+    expect(fresh.dump.mcpConfig.mcpServers.agents.env.OMB_OWNER_CHATS).toBe("1");
     await send("and friday?");
     const next = readFileSync(claudePromptLogPath, "utf8").trim().split("\n")
       .map((line) => z.object({ pid: z.number(), text: z.string() }).parse(JSON.parse(line)))

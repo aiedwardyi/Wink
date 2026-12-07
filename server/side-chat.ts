@@ -16,6 +16,10 @@ const PREAMBLE =
 // The message already reached the main task as the person's own words; the helper only shows it landed.
 const ACK_PREAMBLE =
   "[Quick helper. The person sent the message below while you are busy on the main task. It already reached your main task as their own words, and that task will handle it. You are a read-only copy of yourself replying beside that work so they know it landed. Reply in one short line under 200 characters, in your own voice: lead with what you take from it, or answer a question in it that this conversation already settles. Never open with filler like \"Got it\", \"Sure\", \"Okay\", \"On it\", \"알겠어요\" or \"네\". Never say anything is done, fixed or decided, never promise a time, never ask them anything, and never mention a helper, a copy or a main task. Do not look anything up and never reply HANDOFF.]";
+// Earlier lines of the same busy turn that got no reply: the one reply covers them too, so none reads as ignored.
+const EARLIER_HEAD =
+  "[The person also sent these earlier while you were busy, and no reply reached them yet. Each already reached your main task as their own words. Cover them in this same reply, before the message below: for each, a few words in your own voice on what you take from it, or its answer if this conversation already settles it. Never say anything is done, never promise a time, and keep the whole reply under 400 characters.";
+const EARLIER_QUICK = " Whether to reply HANDOFF depends on the message below alone.";
 const READ_TOOLS = new Set(["Read", "Glob", "Grep"]);
 // "On item 3" or "네가" stays: an opener only counts with punctuation after it
 const OPENER = /^(?:(?:got it|sure|okay|ok|on it|alright|all right|understood|noted|will do|sounds good|알겠어요|알겠습니다|알았어요|네|넵|좋아요)\s*[,.!:;\u2014\u2013-]+\s*)+/i;
@@ -213,9 +217,10 @@ async function viaText(bot: QuickBot, threadId: string, ask: string, started: nu
 }
 
 /** One ask: the engine's fork when it has one, else a chat-only one-shot. */
-export function quickAsk(bot: QuickBot, threadId: string, ask: { text: string; notes?: string; ack?: boolean }): Promise<QuickResult> {
+export function quickAsk(bot: QuickBot, threadId: string, ask: { text: string; notes?: string; ack?: boolean; earlier?: string[] }): Promise<QuickResult> {
   const started = Date.now();
-  const text = [ask.ack ? ACK_PREAMBLE : PREAMBLE, ask.notes?.trim(), ask.text].filter(Boolean).join("\n\n");
+  const earlier = ask.earlier?.length ? `${EARLIER_HEAD}${ask.ack ? "" : EARLIER_QUICK}]\n${ask.earlier.map((line) => `- ${line}`).join("\n")}` : "";
+  const text = [ask.ack ? ACK_PREAMBLE : PREAMBLE, ask.notes?.trim(), earlier, ask.text].filter(Boolean).join("\n\n");
   const live = liveBlock(threadId);
   let handle: SideHandle | null = null;
   try {

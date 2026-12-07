@@ -5,6 +5,7 @@ import { Bell, BellOff } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { fallbackError } from "@/lib/error-text";
 import { setRoomAlerts, useRoomAlertsOn } from "@/lib/room-alerts";
+import { trackScreen } from "@/lib/usage-stats";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { enableWebPush, readWebPushState, syncWebPushRooms, webPushSupported, type WebPushState } from "@/lib/web-push";
 import { useStore } from "@/state/store";
@@ -34,6 +35,7 @@ export function useRoomAlerts(chat: string) {
     note.current = null;
     const current = ++version.current;
     const next = !on;
+    trackScreen("room-alerts");
     setRoomAlerts(chat, next);
     setEnabling(next && pushable && push !== "on");
     if (next && pushable && push !== "on") {

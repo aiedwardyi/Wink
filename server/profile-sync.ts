@@ -7,6 +7,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
+import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 
 export const PROFILE_SYNC_FORMAT = "orbit.profile-sync" as const;
 export const PROFILE_SYNC_VERSION = 1 as const;
@@ -24,7 +25,7 @@ const COLOR = z.enum([
 const portableBotChanges = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   title: z.string().trim().max(200).optional(),
-  description: z.string().trim().max(4_000).optional(),
+  description: z.string().trim().max(BOT_PROFILE_LIMITS.description).optional(),
   color: COLOR.optional(),
   mascotExpression: z.string().trim().max(80).nullable().optional(),
   mascotStyle: botAvatarChoiceSchema.nullable().optional(),
@@ -240,10 +241,11 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+const CHANGE_SCHEMAS = { bot: portableBotChanges, section: sectionChanges, order: orderChanges, room: roomChanges };
+
 function validateChanges(operation: ProfileSyncOperation): Record<string, unknown> | undefined {
   if (!operation.changes) return undefined;
-  const schema = { bot: portableBotChanges, section: sectionChanges, order: orderChanges, room: roomChanges }[operation.entity];
-  const parsed = schema.safeParse(operation.changes);
+  const parsed = CHANGE_SCHEMAS[operation.entity].safeParse(operation.changes);
   if (!parsed.success) throw new Error(`Invalid ${operation.entity} sync changes`);
   return parsed.data as Record<string, unknown>;
 }
@@ -748,6 +750,27 @@ export function ownOpSyncChanges(item: SyncEntityValues): SyncEntityValues[] {
   return [rest, ...own.map((field) => ({ [field]: item.changes[field] }))]
     .filter((changes) => Object.keys(changes).length)
     .map((changes) => ({ ...item, changes }));
+}
+
+const refusedWarned = new Set<string>();
+// the fields applySyncOperations needs in one op to count it as a bot's creation
+const FULL_WRITE_FIELDS = ["name", "title", "description", "color"];
+
+/** Fields the sync schema refuses stay on this PC, warned once per value, so the other fields still publish. A bot never published waits whole, so its creation never goes out without them. */
+export function publishableSyncChanges(synced: Record<string, string>, item: SyncEntityValues): SyncEntityValues {
+  const parsed = CHANGE_SCHEMAS[item.entity].safeParse(item.changes);
+  if (parsed.success) return item;
+  const refused = new Set(parsed.error.issues.flatMap((issue) =>
+    issue.code === "unrecognized_keys" ? issue.keys : issue.path.slice(0, 1).map(String)));
+  for (const field of refused) {
+    const key = `${syncedKey(item.entity, item.entityId, field)}:${syncValueHash(item.changes[field])}`;
+    if (refusedWarned.has(key)) continue;
+    refusedWarned.add(key);
+    console.warn(`bot sync: kept ${item.entity} ${item.entityId} ${field} on this PC, sync refuses its value`);
+  }
+  const created = FULL_WRITE_FIELDS.some((field) => synced[syncedKey(item.entity, item.entityId, field)] !== undefined);
+  if (item.entity === "bot" && !created && FULL_WRITE_FIELDS.some((field) => refused.has(field))) return { ...item, changes: {} };
+  return { ...item, changes: Object.fromEntries(Object.entries(item.changes).filter(([field]) => !refused.has(field))) };
 }
 
 /** Only the model fields the import plan allows move; the merged selection must still be one the instance offers. */

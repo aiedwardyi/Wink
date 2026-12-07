@@ -22,6 +22,7 @@ import { ProviderRegistry } from "./harness/registry.ts";
 import { ProviderReload } from "./harness/provider-reload.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { Store, type BotRecord } from "./store.ts";
+import { readGrokModelCatalog } from "./drivers/acp/grok.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 
@@ -386,6 +387,19 @@ describe("engine default account routing", () => {
     expect(f.accounts.defaultFor("claude")).toBeUndefined();
   });
 
+  it("lets a new Grok bot made under a legacy grok-4.6 config switch Main", async () => {
+    const f = await fixture(false, "grok");
+    const home = join(f.root, "grok-home");
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(join(home, ".grok", "config.toml"), '[models]\ndefault = "grok-4.6"\n\n[model."grok-4.6"]\nname = "Grok 4.6"\n');
+    const legacy = readGrokModelCatalog({ HOME: home });
+    Object.assign(f.registry.get("grok")!.models, legacy);
+    f.registry.get(f.added[0].id)!.models.options.push({ id: "grok-4.7", label: "Grok 4.7" });
+    const bot = f.store.createBot({ name: "New Grok", modelSelection: { instanceId: "grok", model: legacy.default, mode: "automatic" } });
+    expect(bot.modelSelection.model).toBe("grok-4.7");
+    expect((await f.useDefault(f.added[0].id)).status).toBe(200);
+  });
+
   it("does not let a hidden bot block a Main switch or removal, and refuses its send once un-hidden", async () => {
     const f = await fixture();
     const hidden = f.store.createBot({ name: "Momo" });
@@ -524,7 +538,7 @@ describe("account removal drain", () => {
     f.store.setActivity(next.id, "working", next.threadId);
     f.providers.settled("in-flight");
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(id, undefined);
     expect(f.providers.current(next.threadId)?.instanceId).toBe(destinationId);
     expect(f.resolve().instanceId).toBe(destinationId);
     f.providers.settled(next.threadId);
@@ -623,7 +637,7 @@ describe("account removal drain", () => {
     const before = JSON.stringify(f.bot.modelSelection);
     await f.controller.remove("claude");
     expect(JSON.stringify(f.bot.modelSelection)).toBe(before);
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith("claude", undefined);
   });
 
   it("moves the base default and every follower only after successful sign-out", async () => {
@@ -659,7 +673,7 @@ describe("account removal drain", () => {
     finish("done");
     await work;
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith("claude", undefined);
   });
 
   it.each(["turn", "claim", "queued", "routine", "helper", "pending"])("waits for a live %s before logout and moves only after success", async (kind) => {
@@ -685,7 +699,7 @@ describe("account removal drain", () => {
     f.providers.settled(f.bot.threadId); f.providers.settled("routine-thread");
     await f.controller.resumeDrains?.();
     if (kind === "pending") { f.bot.modelSelection = f.bot.pendingModelSelection!; delete f.bot.pendingModelSelection; }
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(f.accounts.get(f.added[0].id)).toBeUndefined();
     expect(f.resolve().instanceId).toBe(f.added[2].id);
   });
@@ -732,7 +746,7 @@ describe("account removal drain", () => {
     expect(f.logout).not.toHaveBeenCalled();
     expect(readFileSync(join(f.root, "accounts.json"), "utf8")).toBe(before);
     expect((await f.request("POST", `/api/accounts/${f.added[0].id}/sign-out`, selected.body)).status).toBe(200);
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
   });
 
   it.each(["claude", "codex"])("skips unconfirmed %s authentication when selecting a sign-out destination", async (of) => {
@@ -806,7 +820,7 @@ describe("account removal drain", () => {
     controllers.push(controller);
     f.active.clear();
     await controller.restore();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(accounts.get(f.added[0].id)).toBeUndefined();
     expect(controller.bots?.resolve(f.bot).instanceId).toBe(f.added[2].id);
   });
@@ -964,7 +978,7 @@ describe("account removal drain", () => {
     finish({ account: { type: "chatgpt", email: "fixture@example.test" }, rateLimits: { primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: 2000000000 } } });
     await reading;
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(f.resolve().instanceId).toBe(f.added[2].id);
   });
 
@@ -986,7 +1000,7 @@ describe("account removal drain", () => {
     finish();
     await Promise.all([probing, polling]);
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
   });
 
   it("clears the default when a successful drain moves it to the base sign-in", async () => {
@@ -1006,7 +1020,7 @@ describe("account removal drain", () => {
     expect(f.logout).not.toHaveBeenCalled();
     f.active.clear();
     await f.controller.resumeDrains();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(f.resolve().instanceId).toBe(f.added[1].id);
   });
 

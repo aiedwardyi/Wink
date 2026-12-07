@@ -18,17 +18,71 @@
     /\bwv\b/.test(navigator.userAgent) &&
     /Android/.test(navigator.userAgent) &&
     globalThis.matchMedia?.("(max-width: 800px) and (min-aspect-ratio: 4/5) and (max-aspect-ratio: 5/4)").matches === true;
-  const EMPTY = "Sign in with Google in Wink on your PC first: Settings, Devices.";
-  // Same words as public/offline.html: only live PCs are listed, so a PC this browser opened before is asleep or closed.
-  const ASLEEP = "Your PC is asleep or Wink is closed.";
-  const OFFLINE = "Could not reach your PC. Check your connection and try again.";
-  const BAD_LINK = "That PC link is not valid.";
-  const NOT_YOURS = "That PC is not signed in to this Google account.";
-  const UNCONFIGURED = "Sign-in is not configured.";
-  const GOOGLE_DOWN = "Could not load Google sign-in. Check your connection and try again.";
-  // One message for every miss, so a wrong code never tells whether a PC is behind it.
-  const BAD_CODE = "That code did not work. Check it in Wink on your PC: Settings, Devices.";
-  const TOO_MANY = "Too many tries. Wait a minute and try again.";
+  const LANG = "wink-signin-lang";
+  // Wink saves its language on the PC's own address, so it comes on the link and is held for the trip through Google and back; else the phone's.
+  const systemLang = /^(?:ko|kor)(?:$|[-_])/i.test(String(navigator.language || "").trim()) ? "ko" : "en";
+  let lang = new URLSearchParams(location.search).get("lang");
+  try {
+    if (lang === "ko" || lang === "en") sessionStorage.setItem(LANG, lang);
+    else lang = sessionStorage.getItem(LANG) || localStorage.getItem("omb-locale");
+  } catch {}
+  if (lang !== "ko" && lang !== "en") lang = systemLang;
+  const WORDS = {
+    en: {
+      signIn: "Sign in",
+      choose: "Choose a PC",
+      opening: "Opening {name}…",
+      offline: "{name} is offline.",
+      browser: "Reach Wink on your PC from this browser.",
+      phone: "Reach Wink on your PC from this phone.",
+      useCode: "Use a code from Wink on your PC",
+      code: "Code",
+      pick: "Choose another PC",
+      privacy: "Privacy",
+      empty: "Sign in with Google in Wink on your PC first: Settings, Devices.",
+      // Same words as public/offline.html: only live PCs are listed, so a PC this browser opened before is asleep or closed.
+      asleep: "Your PC is asleep or Wink is closed.",
+      unreachable: "Could not reach your PC. Check your connection and try again.",
+      badLink: "That PC link is not valid.",
+      notYours: "That PC is not signed in to this Google account.",
+      unconfigured: "Sign-in is not configured.",
+      googleDown: "Could not load Google sign-in. Check your connection and try again.",
+      // One message for every miss, so a wrong code never tells whether a PC is behind it.
+      badCode: "That code did not work. Check it in Wink on your PC: Settings, Devices.",
+      tooMany: "Too many tries. Wait a minute and try again.",
+    },
+    ko: {
+      signIn: "로그인",
+      choose: "PC 선택",
+      opening: "{name} 여는 중…",
+      offline: "{name}은(는) 오프라인입니다.",
+      browser: "이 브라우저에서 PC의 Wink에 연결하세요.",
+      phone: "이 휴대폰에서 PC의 Wink에 연결하세요.",
+      useCode: "PC의 Wink에 표시된 코드 사용",
+      code: "코드",
+      pick: "다른 PC 선택",
+      privacy: "개인정보 처리방침",
+      empty: "먼저 PC의 Wink에서 설정 > 기기로 가서 Google로 로그인하세요.",
+      asleep: "PC가 절전 상태이거나 Wink가 닫혀 있습니다.",
+      unreachable: "PC에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요.",
+      badLink: "PC 링크가 올바르지 않습니다.",
+      notYours: "이 PC는 이 Google 계정으로 로그인되어 있지 않습니다.",
+      unconfigured: "로그인이 설정되지 않았습니다.",
+      googleDown: "Google 로그인을 불러오지 못했습니다. 네트워크를 확인하고 다시 시도하세요.",
+      badCode: "코드가 맞지 않습니다. PC의 Wink에서 설정 > 기기를 확인하세요.",
+      tooMany: "시도가 너무 많습니다. 1분 뒤에 다시 시도하세요.",
+    },
+  }[lang];
+  const named = (key, name) => WORDS[key].replace("{name}", () => name);
+  const EMPTY = WORDS.empty;
+  const ASLEEP = WORDS.asleep;
+  const OFFLINE = WORDS.unreachable;
+  const BAD_LINK = WORDS.badLink;
+  const NOT_YOURS = WORDS.notYours;
+  const UNCONFIGURED = WORDS.unconfigured;
+  const GOOGLE_DOWN = WORDS.googleDown;
+  const BAD_CODE = WORDS.badCode;
+  const TOO_MANY = WORDS.tooMany;
 
   let gis = null;
   let config = null;
@@ -38,7 +92,7 @@
 
   const $ = (id) => document.getElementById(id);
   const say = (text, tone) => {
-    if (tone === "error" && $("title").querySelector(".spinner")) $("title").textContent = "Sign in";
+    if (tone === "error" && $("title").querySelector(".spinner")) $("title").textContent = WORDS.signIn;
     const status = $("status");
     status.textContent = text;
     status.className = tone ? `status ${tone}` : "status";
@@ -158,7 +212,7 @@
   }
 
   function opening(name) {
-    $("title").replaceChildren(spinner(), `Opening ${name || "Wink"}…`);
+    $("title").replaceChildren(spinner(), named("opening", name || "Wink"));
   }
 
   function decodePcs(payload) {
@@ -224,7 +278,7 @@
   async function openPc(button, pc) {
     if (button.disabled) return false;
     for (const other of $("list").children) other.disabled = true;
-    button.replaceChildren(spinner(), `Opening ${pc.name}…`);
+    button.replaceChildren(spinner(), named("opening", pc.name));
     button.setAttribute("aria-busy", "true");
     // A PC that left the relay has no certificate, so the browser would land on a raw TLS error page.
     if (await reachable(pc.label)) {
@@ -232,14 +286,14 @@
       return true;
     }
     showList(listed);
-    say(`${pc.name} is offline.`, "error");
+    say(named("offline", pc.name), "error");
     showBoxes(true);
     return false;
   }
 
   function showList(pcs) {
     listed = pcs;
-    $("title").textContent = "Choose a PC";
+    $("title").textContent = WORDS.choose;
     say("");
     const list = $("list");
     list.hidden = false;
@@ -386,7 +440,7 @@
 
     for (let i = 0; i < CODE_LENGTH; i++) {
       const box = document.createElement("input");
-      box.setAttribute("aria-label", `Code ${i + 1}`);
+      box.setAttribute("aria-label", `${WORDS.code} ${i + 1}`);
       box.inputMode = "text";
       box.autocomplete = "one-time-code";
       box.setAttribute("autocapitalize", "characters");
@@ -520,7 +574,7 @@
         const slot = $("google");
         if (!slot) return;
         buttonShown = true;
-        $("title").textContent = "Sign in";
+        $("title").textContent = WORDS.signIn;
         slot.hidden = false;
         slot.classList.remove("ready");
         slot.classList.toggle("last", LABEL_RE.test(remembered()));
@@ -590,7 +644,7 @@
     uncover();
     codeLink();
     // From a PC the account is usually known to Google, so try its quiet sign-in before drawing the button.
-    if (pick) $("title").textContent = "Choose a PC";
+    if (pick) $("title").textContent = WORDS.choose;
     if (!gis) gis = await google;
     // Google would otherwise sign the browser straight back in on the PC's return leg.
     if (signedOut) gis.disableAutoSelect();
@@ -676,7 +730,13 @@
     void returnLeg(pc, m).catch(() => say(GOOGLE_DOWN, "error"));
   }
 
-  if (PHONE_RE.test(navigator.userAgent)) $("subtitle").textContent = "Reach Wink on your PC from this phone.";
+  document.documentElement.lang = lang;
+  $("title").textContent = WORDS.signIn;
+  $("subtitle").textContent = PHONE_RE.test(navigator.userAgent) ? WORDS.phone : WORDS.browser;
+  $("usecode").textContent = WORDS.useCode;
+  $("boxes").setAttribute("aria-label", WORDS.code);
+  $("pick").textContent = WORDS.pick;
+  document.querySelector('a[href="/privacy"]').textContent = WORDS.privacy;
   const leg = new URLSearchParams(location.search);
   config = readConfig();
   if (LABEL_RE.test(leg.get("pc") || "") && M_RE.test(leg.get("m") || "")) {

@@ -20,7 +20,7 @@ import { redactSecretsInText } from "./redact.ts";
 import { appendRotatingLog } from "./rotating-log.ts";
 import { parseJson } from "./schema.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
-import { IMPORT_FILE, loadMemory, memoryFileRaw, PARKED_COPY, workspaceDir } from "./workspace.ts";
+import { DONE_LOG, IMPORT_FILE, loadMemory, memoryFileRaw, PARKED_COPY, workspaceDir } from "./workspace.ts";
 
 // Its own file: bots.json and profile-sync.json are parsed strictly by older builds.
 const PICKS_SOURCE = `memory/${PICKS_FILE}`;
@@ -66,7 +66,8 @@ const localDay = (at: number) => new Date(at).toLocaleDateString("sv-SE");
 const yieldLoop = () => new Promise((resolve) => setImmediate(resolve));
 
 export type NoteFile = { source: string; tier: 0 | 1; text: string; mtime: number; firstLine?: number };
-type Piece = { key: string; ref: string; source: string; tier: 0 | 1; date: string; topic: string; title: string[]; text: string; tokens: string[] };
+// order: what decides the newest row of a topic, the date unless the row carries its own entry stamp
+type Piece = { key: string; ref: string; source: string; tier: 0 | 1; date: string; order: string; topic: string; title: string[]; text: string; tokens: string[] };
 export type RecallHit = Piece & { score: number };
 type Terms = { list: string[]; groups: string[][] };
 
@@ -89,6 +90,27 @@ function rowDate(text: string, mtime: number): string {
     if (date > newest) newest = date;
   }
   return newest || modified;
+}
+
+const isDoneLog = (source: string) => DONE_LOG.test(source.replace(/^memory\//, ""));
+// a done-log entry's own stamp, right after its status: "- Ask A1 (chat 63796fef): done 2026-12-04 15:00 — ..."
+const ENTRY_STAMP = /^[^—]*?\b(20\d{2}-\d{2}-\d{2}) (\d{2}:\d{2})\b/;
+
+const ASK_LINE = /^(- Ask [^:]{1,60}: [^—]*?) — (.*)$/;
+function doneHead(line: string): string {
+  const match = ASK_LINE.exec(line);
+  if (!match) return "";
+  let ask = match[2]!.split(` — owner's last message: "`)[0]!;
+  // the ref is the last bracketed part
+  for (let at = ask.length - 1, depth = 0; ask.endsWith(")") && at >= 0; at--) {
+    if (ask[at] === ")") depth++;
+    else if (ask[at] === "(" && !--depth) {
+      ask = ask.slice(0, at).trimEnd();
+      break;
+    }
+  }
+  const head = `${match[1]} — ${ask}`;
+  return !hiddenFromRecall(head) ? head : !hiddenFromRecall(match[1]!) ? match[1]! : "";
 }
 
 function firstCell(text: string): string {
@@ -125,20 +147,27 @@ function piecesOfFile(file: NoteFile): Piece[][] {
       heading = words(clean(line));
       return;
     }
-    if (hiddenFromRecall(line)) return;
-    const text = clean(line);
+    // a hidden done-log line still decides its ask's state, so Wink's own head of it stays: state, time and ask, never the ref or the quote
+    const text = clean(hiddenFromRecall(line) ? (isDoneLog(file.source) && doneHead(line)) || "" : line);
+    if (!text) return;
     const table = line.startsWith("|");
     const cell = words(firstCell(text).slice(0, TITLE_CHARS));
     // a timeline field like "Picked:", a goal or an archived note belongs to its own entry, never one topic across entries
     const label = file.source === DREAMED_FILE ? [] : table ? cell : file.source === PICKS_SOURCE || /^(?:[-*]\s+)?Goal:\s/i.test(text) ? [] : words(/^(?:[-*]\s+)?([^:]{2,60}):\s/.exec(text)?.[1] ?? "");
     const key = `${file.source}\0${text.slice(0, 80)}`;
+    // a label is one topic only within its file and section; the done log's months are one file
+    const scope = `${isDoneLog(file.source) ? "memory/done" : file.source}\0${heading.join(" ")}`;
+    // the owner's quoted words can name any day, so a done-log row is dated by its stamp alone, and the later line wins within a minute
+    const stamp = isDoneLog(file.source) ? ENTRY_STAMP.exec(text) : null;
+    const date = stamp ? stamp[1]! : rowDate(text, file.mtime);
     const shared = {
       key,
       ref: `${file.source}:${at + (file.firstLine ?? 1)}`,
       source: file.source,
       tier: file.tier,
-      date: rowDate(text, file.mtime),
-      topic: label.length ? label.join(" ") : key,
+      date,
+      order: stamp ? `${stamp[1]} ${stamp[2]} ${String(at).padStart(7, "0")}` : date,
+      topic: label.length ? `${scope}\0${label.join(" ")}` : key,
       title: table ? cell : [...cell, ...heading],
     };
     rows.push(piecesOf(text).map((part) => ({ ...shared, text: part, tokens: words(part) })));
@@ -193,8 +222,8 @@ function hasNearPair(positions: number[][]): boolean {
 export async function buildRecallIndex(files: NoteFile[]): Promise<RecallIndex> {
   const parsed = files.flatMap(piecesOfFile);
   const latest = new Map<string, string>();
-  for (const piece of parsed.flat()) if (piece.date > (latest.get(piece.topic) ?? "")) latest.set(piece.topic, piece.date);
-  const rows = parsed.filter((row) => row.every((piece) => piece.date === latest.get(piece.topic)));
+  for (const piece of parsed.flat()) if (piece.order > (latest.get(piece.topic) ?? "")) latest.set(piece.topic, piece.order);
+  const rows = parsed.filter((row) => row.every((piece) => piece.order === latest.get(piece.topic)));
   const pieces = rows.flat();
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE VIRTUAL TABLE notes USING fts5(text, tokenize='porter unicode61')");
@@ -480,6 +509,9 @@ function withinBudget(text: string, room: number): string {
   return kept.join("\n");
 }
 
+// the corpus cap skips what no longer fits, so the done log's oldest months leave recall first; their files stay
+const doneMonthsNewestFirst = (files: string[]) => [...files.filter((file) => !isDoneLog(file)), ...files.filter(isDoneLog).reverse()];
+
 async function readNoteFiles(botId: string, sources: Source[]): Promise<NoteFile[]> {
   const files: NoteFile[] = [];
   let bytes = 0;
@@ -546,7 +578,7 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
       ...(ownOverflow ? [statSource(IMPORT_SOURCE, 0, botImportFile(botId))] : []),
     ] : [
       statSource("MEMORY.md", 0, join(workspaceDir(botId), "MEMORY.md")),
-      ...(await sideFiles(memoryDir)).map((file) => statSource(file, 0, join(memoryDir, file.slice("memory/".length)))),
+      ...doneMonthsNewestFirst(await sideFiles(memoryDir)).map((file) => statSource(file, 0, join(memoryDir, file.slice("memory/".length)))),
       ...(notes ? [statSource(basename(notes), 1, notes)] : []),
       ...(overflow ? [statSource(ABOUT_YOU_SOURCE, 0, aboutYouFile())] : []),
     ]);

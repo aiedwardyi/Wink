@@ -14,6 +14,7 @@ import { dropCall, onQueueCancelled, switchAnswer, useActiveCall, type ActiveCal
 import { CallAudio } from "@/lib/live-call/audio";
 import { LiveCall, MIC_BLOCKED, MIC_BUSY, MIC_MISSING, VOICE_OUT, type CallState, type CallStatus, type Posted } from "@/lib/live-call/controller";
 import { GeminiLive } from "@/lib/live-call/gemini";
+import { SileroGate } from "@/lib/live-call/speech-gate";
 import { useCallVolume } from "@/lib/live-call/volume";
 import { usePresence } from "@/lib/use-presence";
 import { firstNeed } from "../../shared/call-status";
@@ -209,6 +210,7 @@ function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
       device: matchMedia("(pointer: coarse)").matches ? "phone" : "desktop",
       engine: () => new GeminiLive(),
       audio,
+      gate: new SileroGate(),
       post,
       opener: active.opener,
       prefs: bot.call,

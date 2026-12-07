@@ -6,6 +6,7 @@
  * this supervisor uses it as liveness, owns reconnects itself, and carries an
  * explicit replay cursor whenever it replaces the native EventSource.
  */
+import { retryAvatars } from "./avatar-keep";
 import { COLD_OPEN_QUERY, firstStreamId, markColdOpen, noteResumeCurrent, noteSse } from "./cold-open-timing";
 
 export const LIVE_EVENTS_PATH = "/api/events";
@@ -312,6 +313,7 @@ export function openLiveEvents(
       clearWakeQuiet();
       markColdOpen("sseOpen");
       noteSse("open");
+      retryAvatars();
       handlers.onOpen?.();
     };
     current.onerror = () => {

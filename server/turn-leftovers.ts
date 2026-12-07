@@ -89,18 +89,20 @@ export function turnLeftovers(rows: readonly Message[]): Leftover[] {
     for (const promise of dropped) promise.commit = false;
   }
   // no line after a promise decides it is done: a Read, "PC B is updated" or "updated" is for the next reply to check
+  // running lines are found once: a scan of every later line per promise grows with promises times lines
+  const running = lines.flatMap(({ line }, at) => (RUNNING.test(line) ? [{ at, line, words: [...terms(line)] }] : []));
   const left = lines.flatMap(({ line, commit }, at): Leftover[] => {
     if (!commit) return [];
     const about = promised(line);
-    const note = lines.slice(at + 1).find((later) => RUNNING.test(later.line) && [...terms(later.line)].some((word) => about.has(word)))?.line;
+    const note = running.find((later) => later.at > at && later.words.some((word) => about.has(word)))?.line;
     return [note ? { ask: line, promise: true, note } : { ask: line, promise: true }];
   });
   // the messages the turn answered, folded ones too, and the steers it took
   const lead = rows.findIndex((row) => row.role !== "user");
   const asked = rows.filter((row, at) => row.role === "user" && row.kind === "text" && Boolean(row.text?.trim()) && (!row.quick || row.quick.state === "handoff") && (lead < 0 || at < lead || row.steered));
   for (const row of asked) {
-    // the quick helper answered it; a receipt only promised the order
-    if (rows.some((other) => other.quick?.askId === row.id && !other.quick.receipt)) continue;
+    // the quick helper answered it, alone or covered with a later line; a receipt only promised the order
+    if (rows.some((other) => other.quick && !other.quick.receipt && (other.quick.askId === row.id || other.quick.covers?.includes(row.id)))) continue;
     const held = row === asked.at(-1);
     for (const ask of sentences(row.text!).filter((line) => QUESTION.test(line))) left.push(held ? { ask, held } : { ask });
   }

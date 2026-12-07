@@ -4,7 +4,7 @@ import { ArrowLeftRight, Check, Laptop, Monitor, Pencil, Plus } from "lucide-rea
 
 import { leaveFor } from "@/lib/back-navigation";
 import { onThisPc } from "@/lib/devices-setup";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type LocaleId } from "@/lib/i18n";
 import { isPhone } from "@/lib/phone-swipe";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
@@ -98,10 +98,10 @@ export function useDevices(enabled: boolean, watching = false, saved = false) {
 type Navigate = (url: string) => void;
 
 /** The sign-in page's PC list, for a relay browser; it also reaches PCs missing from this PC's roster. */
-function choosePcUrl(): string | null {
+function choosePcUrl(locale: LocaleId): string | null {
   const host = window.location.hostname;
   const pc = /^[a-z2-7]{16}\.(.+)$/.exec(host);
-  return window.ogb || host.endsWith(".ts.net") || !pc ? null : `https://${pc[1]}/?pick=1`;
+  return window.ogb || host.endsWith(".ts.net") || !pc ? null : `https://${pc[1]}/?pick=1&lang=${locale}`;
 }
 
 /** Browsers jump in place, leaving no Back step to this PC; the desktop app opens the PC in its own window. */
@@ -119,7 +119,7 @@ export function DeviceSwitcher({
   /** Phone drawer state: the portaled menu shuts with it. */
   drawerOpen?: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const dispatch = useStoreDispatch();
   const deviceWindow = window.ogb?.deviceWindow;
   // Another PC's desktop app window has no preload, and its server can't know which PC you sit at.
@@ -142,7 +142,7 @@ export function DeviceSwitcher({
   }, [labeled, drawerOpen]);
 
   const here = devices.find((device) => device.current);
-  const picker = choosePcUrl();
+  const picker = choosePcUrl(locale);
   const shown = visible && (Boolean(picker) || (devices.length >= 2 && (!labeled || Boolean(here))));
   const tip = iconOnly && here ? `${t("chrome.devices")}: ${here.name}` : undefined;
   const close = () => {

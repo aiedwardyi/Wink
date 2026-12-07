@@ -12,6 +12,7 @@ import { applyPicks, currentPicks, KEY_MAX, LABELED, parseTimeline, PICKS_FILE, 
 import { loadProfileSyncSettings } from "./profile-sync.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import { redactRoomMemory, redactSecretsInText } from "./redact.ts";
+import { typedByHost } from "./replies.ts";
 import type { Message, Store, StoreChange } from "./store.ts";
 import { chatSyncBotId } from "./thread-sync.ts";
 import { startTurnTrace, type UsageObserver } from "./turn-timing.ts";
@@ -112,7 +113,7 @@ export type NoteGenerator = ((prompt: string, signal: AbortSignal, onUsage?: Usa
 export type Fact = z.infer<typeof factsSchema>[number];
 export type Note = { line: string; replaces?: string; kind?: "decision" | "tweak"; pick?: PickChange };
 /** A user line, with the end of the bot's reply before it when the line is short, the pictures the bot showed before it, and the user's own attached images; typedAnswer: a card answer in the user's typed words, not a press of one of its own options; cardOnly: filed under its card in code, never sent to the note-taker. */
-export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; files?: string[]; at?: number; tap?: boolean; typedAnswer?: boolean; cardOnly?: boolean; thread?: string; pasted?: string[] };
+export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; files?: string[]; at?: number; tap?: boolean; typedAnswer?: boolean; cardOnly?: boolean; thread?: string; repliedTo?: string; contextFrom?: string; priorFrom?: string; pasted?: string[] };
 type DroppedCount = z.infer<typeof droppedSchema>;
 type Landed = z.infer<typeof landedSchema>;
 // the user's words it came from, so a restart checks it against MEMORY.md as a retry does
@@ -121,12 +122,13 @@ type HeldNote = Note & { quote?: string };
 export type DroppedNotes = DroppedCount & { lost?: DroppedCount };
 
 export interface MemoryPassDeps {
-  store: Pick<Store, "onChange" | "messagesFor" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync">>;
+  store: Pick<Store, "onChange" | "messagesFor" | "onActivePath" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync">>;
   /** The selected account's one-shot call, if it can run. */
   generate(botId: string): NoteGenerator | null;
   /** The bot's Auto notes switch, read live. */
   enabled(botId: string): boolean;
   busy(botId: string, threadId: string): boolean;
+  isRoomTask?(threadId: string): boolean;
   dataDir: string;
   /** This PC; pending ids restored from another PC stay that PC's work while this copy syncs chats with it. */
   host?: string;
@@ -188,10 +190,11 @@ export function noteGenerator(
 }
 
 /** A user row typed on this PC into the chat, not a bot, routine, peer, draft or attachment. */
-export function eligibleRow(message: Message | undefined): message is Message & { text: string } {
+export function eligibleRow(message: Message | undefined, { roomTask = false, allowQueued = false } = {}): message is Message & { text: string } {
   return Boolean(
     message && message.role === "user" && message.kind === "text" && message.text !== undefined &&
-      !message.from && !message.origin && !message.comm && !message.queued && !message.image && !message.hasImage,
+      !message.guest && (!roomTask || message.guest === false) && (!message.author || message.author.kind === "host") &&
+      !message.from && !message.origin && !message.comm && (allowQueued || !message.queued) && !message.image && !message.hasImage,
   );
 }
 
@@ -260,12 +263,15 @@ export function attachedImages(text: string): string[] {
 const promptPictures = (pictures: Picture[]) => pictures.map(({ path, caption }) =>
   (caption ? `${path} (${caption})` : path).replace(CONTEXT_TAGS, " ")).join("\n");
 
-const promptLine = ({ id, questionId, text, context, pictures, prior }: UserLine) =>
+const from = (name?: string) => (name ? ` from="${name.replace(/"/g, "'")}"` : "");
+
+const promptLine = ({ id, questionId, text, context, pictures, prior, repliedTo, contextFrom, priorFrom }: UserLine) =>
   [
     ...(id ? [`<source message_id="${id}" question_id="${questionId ?? id}" />`] : []),
-    ...(prior ? [`<prior question_id="${prior.questionId}">\n${[prior.context, promptPictures(prior.pictures)].filter(Boolean).join("\n")}\n</prior>`] : []),
-    ...(context ? [`<context>${context}</context>`] : []),
+    ...(prior ? [`<prior question_id="${prior.questionId}"${from(priorFrom)}>\n${[prior.context, promptPictures(prior.pictures)].filter(Boolean).join("\n")}\n</prior>`] : []),
+    ...(context ? [`<context${from(contextFrom)}>${context}</context>`] : []),
     ...(pictures?.length ? [`<pictures>\n${promptPictures(pictures)}\n</pictures>`] : []),
+    ...(repliedTo ? [`The user replied to ${repliedTo}:`] : []),
     text,
   ].join("\n");
 
@@ -276,6 +282,7 @@ export function notePrompt(notes: string, lines: UserLine[], picks = ""): string
     "Rules:",
     "- Use only USER LINES. Never guess, infer or add anything they did not say.",
     "- Keep facts that stay true: who they are, their age, languages, tools they use, likes and dislikes, how they want things done.",
+    "- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.",
     "- Skip one-off requests that are not tweaks, questions, task details, and anything CURRENT NOTES already says.",
     "- A decision is a choice the user made between options, or a direction they set for how something should look or work. Keep it only if it will still matter next time that thing comes up.",
     "- goal: something the user wants built or reached, with its spec, like \"Glasses v1: person brief, top 3 competitors, 1 news line\". Never task details.",
@@ -286,7 +293,6 @@ export function notePrompt(notes: string, lines: UserLine[], picks = ""): string
     "- tweak: a change the user asked for on a pick, like \"make the header smaller\"; key: that pick's key. Never a new pick.",
     "- Never record passwords, PINs, codes, keys, tokens, account numbers or one-time codes.",
     "- fact: one short plain line about the user, for example \"38 years old\" or \"Can't read Korean\".",
-    "- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.",
     `- quote: the user's exact words that state the fact, copied verbatim from a user line, never from CONTEXT, ${QUOTE_MAX} characters max.`,
     "- Copy the decision's message_id from <source>. Use <prior> and its question_id only for a continued question.",
     "- replaces: only when the fact makes a CURRENT NOTES line untrue or outdated, that whole line copied exactly. Otherwise leave it out.",
@@ -395,16 +401,12 @@ export function secretValue(text: string): boolean {
 
 const STOP_WORDS = new Set(["the", "and", "but", "for", "with", "are", "was", "that", "this", "you", "your", "can", "can't", "cant", "don't", "dont", "just", "have", "has", "not", "i'm", "it's", "its", "really"]);
 
-function quoteWords(quote: string): string[] {
-  return (quote.toLowerCase().match(/[a-z0-9']+/g) ?? []).filter(
-    (word) => (word.length >= 3 || /\d/.test(word)) && !STOP_WORDS.has(word),
-  );
-}
-
 const squash = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
 const words = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
 const sameLine = (line: string, target: string) => line.replace(/\r$/, "") === target;
 const factLine = (fact: string) => fact.replace(/^[-*]\s+/, "").replace(/\s+/g, " ").trim();
+// a note is the same fact only in the same words; shared words alone are often another person's or a negated fact
+const noteKey = (line: string) => words(line.replace(/\s*\(noted \d{4}-\d{2}-\d{2}\)\s*$/, "")).join(" ");
 
 /** A line only the note-taker wrote, found exactly once and claimed by one fact. */
 function replaceable(target: string | null | undefined, lines: string[], claims: Map<string, number>): target is string {
@@ -631,12 +633,12 @@ function askedWords(paragraph: string): string {
 }
 
 /** Facts that quote one non-sensitive user paragraph verbatim, carry no secret, and are not already noted. Decisions first, each picked in the user's own words; a tweak only on a current pick. A fact on a decision's quote yields to it. */
-export function acceptFacts(facts: Fact[], userText: string | UserLine[], notes: string, archived = ""): Note[] {
-  return acceptQuoted(facts, userText, notes, archived).map(({ quote: _quote, ...note }) => note);
+export function acceptFacts(facts: Fact[], userText: string | UserLine[], notes: string, archived = "", dropped: string[] = []): Note[] {
+  return acceptQuoted(facts, userText, notes, archived, dropped).map(({ quote: _quote, ...note }) => note);
 }
 
 // a fact keeps the quote it passed on, so a held batch rechecks that one and never a turned-away twin
-function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: string, archived = ""): HeldNote[] {
+function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: string, archived = "", dropped: string[] = []): HeldNote[] {
   const sources = Array.isArray(userText) ? userText : [{ text: userText }];
   const paragraphs = sources.filter(({ cardOnly }) => !cardOnly).map(({ text }) => text).join("\n\n").split(/\n\s*\n/).filter((paragraph) => !secretValue(paragraph));
   const lines = notes.split("\n");
@@ -733,11 +735,13 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
     }
     if (decided.has(squash(said))) return null;
     const target = replaceable(replaces, lines, claims) && !inSection(replaces) ? replaces : undefined;
-    const noted = (target ? lines.filter((note) => !sameLine(note, target)) : [...lines, ...archived.split("\n")]).map(words);
-    const quoted = quoteWords(said);
-    if (quoted.length && noted.some((note) => quoted.every((word) => note.includes(word)))) return null;
-    const known = words(line).join(" ") || squash(line);
-    if (seen.has(known) || noted.some((note) => ` ${note.join(" ")} `.includes(` ${known} `))) return null;
+    const noted = (target ? lines.filter((note) => !sameLine(note, target)) : [...lines, ...archived.split("\n")]).map(noteKey);
+    const known = noteKey(line) || squash(line);
+    if (seen.has(known)) return null;
+    if (noted.includes(known)) {
+      dropped.push("dup-line");
+      return null;
+    }
     seen.add(known);
     const note: HeldNote = { line, quote: said };
     if (target) note.replaces = target;
@@ -892,7 +896,7 @@ interface Batch {
   // owed cards it files
   owes?: string[];
   facts: Fact[];
-  source: UserLine[];
+  source: Array<UserLine & { id: string }>;
   // accepted before a restart, since asking the note-taker again can word them another way
   notes?: HeldNote[];
   // its picks are in the timeline, held only for MEMORY.md
@@ -901,6 +905,8 @@ interface Batch {
   wrote?: Landed[];
   // its lines an earlier try left out as already the newest row, so a row landing after them never makes a retry add them
   seen?: Landed[];
+  // its repeats were logged on an earlier try
+  logged?: boolean;
 }
 
 /** Notes passing facts from new user lines into MEMORY.md once a 1:1 chat goes quiet. Never on the reply path. */
@@ -1062,9 +1068,15 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       console.warn(`[memory-pass] ${PICKS_FILE} read failed (${error instanceof Error ? error.name : "error"})`);
       return arm(botId, threadId);
     }
+    const dropped: string[] = [];
+    // an edit since the batch was read takes its old rows off the branch, and they no longer back a note
+    const live = deps.store.onActivePath(sourceThread(threadId), batch.source.map(({ id }) => id));
+    const source = batch.source.filter(({ id }) => live.has(id));
     const checked = batch.notes?.map((note) => note.kind || note.quote === undefined ? [note] :
-      acceptQuoted([{ fact: note.line, quote: note.quote, replaces: note.replaces }], note.quote, memory.text, timeline));
-    const accepted = checked?.flat() ?? acceptQuoted(batch.facts, batch.source, memory.text, timeline);
+      acceptQuoted([{ fact: note.line, quote: note.quote, replaces: note.replaces }], note.quote, memory.text, timeline, dropped));
+    const accepted = checked?.flat() ?? acceptQuoted(batch.facts, source, memory.text, timeline, dropped);
+    if (!batch.logged) for (const reason of dropped) console.info(`[memory-pass] ${JSON.stringify({ result: "dropped", reason })}`);
+    batch.logged = true;
     // MEMORY.md may have taken a note in before the restart; the overflow row this batch wrote for it still earns its receipt
     const owed = batch.notes?.filter((note, index) => !checked?.[index]?.length && batch.wrote?.some(({ line }) => line === note.line)) ?? [];
     if (!accepted.length && !owed.length) {
@@ -1237,11 +1249,20 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     const owes = [...(owedCards.get(threadId) ?? [])];
     if (!ids.length && !owes.length) return;
     if (busy(botId, threadId)) return arm(botId, threadId);
+    const roomTask = deps.isRoomTask?.(sourceThread(threadId));
     const kept = held.get(threadId);
     if (kept) {
-      land(botId, threadId, kept, readMemoryFile(botId), memoryFileRaw(botId), 0);
-      if ((pending.has(threadId) || owedCards.has(threadId)) && !held.has(threadId)) arm(botId, threadId);
-      return;
+      const restored = kept.source.length === 0;
+      const rows = restored && pendingRows(deps.store.messagesFor(sourceThread(threadId)), kept.ids);
+      const live = rows && deps.store.onActivePath(sourceThread(threadId), kept.ids);
+      if (!rows || kept.ids.every((id) => live && live.has(id) && eligibleRow(rows.get(id), { roomTask }))) {
+        land(botId, threadId, kept, readMemoryFile(botId), memoryFileRaw(botId), 0);
+        if ((pending.has(threadId) || owedCards.has(threadId)) && !held.has(threadId)) arm(botId, threadId);
+        return;
+      }
+      held.delete(threadId);
+      replays.delete(threadId);
+      save();
     }
     const generate = deps.generate(botId);
     if (!generate) return;
@@ -1250,8 +1271,15 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     // a reply whose pass ran before the bot closed its card: filed under the card now, its notes already taken
     const closed = new Set([...pendingRows(messages, owes).values()].flatMap(({ card }) => card?.answeredBy && !ids.includes(card.answeredBy) ? [card.answeredBy] : []));
     for (const [id, row] of pendingRows(messages, [...closed])) rows.set(id, row);
-    const eligible = [...ids, ...closed].filter((id) => eligibleRow(rows.get(id)));
+    const live = deps.store.onActivePath(sourceThread(threadId), [...ids, ...closed]);
+    const eligible = [...ids, ...closed].filter((id) => live.has(id) && eligibleRow(rows.get(id), { roomTask }));
     const replies = replyTurns(messages, eligible, join(deps.dataDir, "attachments"));
+    // a group or joined-room Reply names whose message it answers; the bot words around it reach the helper labelled with who wrote them
+    const group = deps.store.groupByThread(sourceThread(threadId));
+    const byId = eligible.some((id) => (group && rows.get(id)!.replyToId) || rows.get(id)!.repliedTo) ? new Map(messages.map((message) => [message.id, message])) : undefined;
+    const nameOf = (name?: string) => name?.replace(CONTEXT_TAGS, " ").replace(/\s+/g, " ").trim() || undefined;
+    const authorOf = (message: Message) => nameOf(message.author?.name ?? message.from?.name ?? (!group && message.role === "bot" ? sourceBot(threadId)?.name : undefined));
+    const authorsOf = (ids: string[] = []) => [...new Set(ids.flatMap((id) => { const row = byId?.get(id); return row ? [authorOf(row)] : []; }))].filter(Boolean).join(", ") || undefined;
     const typed = eligible.flatMap((id) => {
       const row = rows.get(id)!;
       const first = replies.get(id);
@@ -1268,7 +1296,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       });
     });
     const lines = typed.sort((a, b) => a.at - b.at).map(({ id, reply, text, at, tap, pressed, cardOnly, files, pasted }) => {
-      const line: UserLine = { id, text, at, thread: sourceThread(threadId) };
+      const line: UserLine & { id: string } = { id, text, at, thread: sourceThread(threadId) };
       if (tap) line.tap = true;
       if (tap && !pressed) line.typedAnswer = true;
       if (cardOnly) line.cardOnly = true;
@@ -1282,6 +1310,15 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         line.question = reply.question;
         line.choice = reply.choice;
         if (reply.prior) line.prior = { ...reply.prior, context: reply.prior.context ? replyContext(reply.prior.context) : undefined };
+      }
+      const { replyToId, repliedTo } = rows.get(id)!;
+      const target = group && replyToId ? byId?.get(replyToId) : undefined;
+      // a local group's own rows carry no author snapshot
+      const author = target ? authorOf(target) ?? (typedByHost(target) ? "themselves" : undefined) : nameOf(repliedTo);
+      if (author) {
+        line.repliedTo = author;
+        if (line.context) line.contextFrom = authorsOf(reply?.contextIds);
+        if (line.prior) line.priorFrom = authorsOf(reply?.prior?.contextIds);
       }
       if (files.length) line.files = files;
       if (pasted.length) line.pasted = pasted;
@@ -1376,9 +1413,9 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     }
     if (change.type !== "message" || change.imported) return;
     const { message, threadId } = change;
-    if (message.role !== "user" || message.kind !== "text") return;
-    const group = deps.store.groupByThread(threadId);
-    if (group && (!eligibleRow(message) || message.author?.kind === "person" || message.author?.kind === "bot")) return;
+    if (!eligibleRow(message, { allowQueued: true })) return;
+    // A queued 1:1 message can become typed input in place when it sends.
+    if (message.queued && deps.store.groupByThread(threadId)) return;
     let queued = false;
     for (const { key } of targetsOf(threadId)) {
       const ids = pending.get(key) ?? [];

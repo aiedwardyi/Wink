@@ -1,7 +1,15 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 
+import { translate } from "./i18n.mjs";
 import { buildInstallScript, openBlankTerminal, openInstallTerminal, openSignInTerminal } from "./terminal-launch.mjs";
+
+const tempDir = mkdtempSync(join(tmpdir(), "wink-install-test-"));
+afterAll(() => rmSync(tempDir, { recursive: true, force: true }));
+const written = (call) => readFileSync(call.args.at(-1), "utf8");
 
 describe("install PATH refresh", () => {
   it("merges registry paths with the inherited session PATH before checking npm", () => {
@@ -19,11 +27,11 @@ describe("install PATH refresh", () => {
 
 describe("install Git step", () => {
   const claude = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login" };
-  const where = (hasGit) => ({ pathEnv: "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe") });
+  const where = (hasGit) => ({ pathEnv: "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe"), tempDir });
   const opened = async (install, hasGit) => {
     const fake = launcher(["spawn"]);
     expect(await openInstallTerminal(install, "win32", fake.run, where(hasGit))).toBe(true);
-    return Buffer.from(fake.calls[0].args.at(-1), "base64").toString("utf16le");
+    return written(fake.calls[0]);
   };
 
   it.each([["claudeAgent"], ["codex"]])("installs Git with %s only when git is not on PATH", async (driverKind) => {
@@ -38,10 +46,64 @@ describe("install Git step", () => {
   it("installs Git before the engine, refreshes PATH after it, and keeps going when it fails", () => {
     const lines = buildInstallScript({ ...claude, needsGit: true }, "win32").split("\n");
     const winget = lines.findIndex((line) => line.includes("Git.Git"));
-    expect(lines[winget - 1]).toBe("if (-not (Get-Command git -ErrorAction SilentlyContinue)) {");
-    expect(lines[winget + 1]).toBe(`if (-not $git) { Write-Host "Git didn't install. Install Git from https://git-scm.com/download/win, then try again in Wink." }`);
-    expect(lines[winget + 2]).toMatch(/^\$env:Path=.*GetEnvironmentVariable\('Path', 'Machine'\)/);
+    expect(lines.slice(winget - 2, winget)).toEqual(["if (-not (Get-Command git -ErrorAction SilentlyContinue)) {", "do {"]);
+    expect(lines[winget + 3]).toMatch(/^\$env:Path=.*GetEnvironmentVariable\('Path', 'Machine'\)/);
     expect(winget).toBeLessThan(lines.findIndex((line) => line.includes("-EncodedCommand")));
+  });
+
+  it("says plainly that Git was skipped and asks again on G in the same window", () => {
+    const lines = buildInstallScript({ ...claude, needsGit: true }, "win32").split("\n");
+    const winget = lines.findIndex((line) => line.includes("Git.Git"));
+    expect(lines[winget + 1]).toBe(`if (-not $git) { Write-Host "Git was skipped. Chat works without it; Git is only needed for code projects. Press G to ask for Git again, or any other key to go on." }`);
+    expect(lines[winget + 2]).toBe("} while (-not $git -and $(try { [Console]::ReadKey($true).Key -eq 'G' } catch { $false }))");
+    expect(buildInstallScript({ ...claude, needsGit: true, locale: "ko" }, "win32")).toContain("Git 설치를 건너뛰었어요. 채팅은 Git 없이도 돼요.");
+  });
+});
+
+describe("install window language", () => {
+  const claude = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login" };
+  const said = (script) => script.split("\n").flatMap((line) => [...line.matchAll(/Write-Host ["']([^"']+)["']/g)].map((match) => match[1]));
+
+  it("speaks Korean in the Windows window the launcher opens", async () => {
+    const fake = launcher(["spawn"]);
+    expect(await openInstallTerminal({ ...claude, command: "npm install -g official", needsNode: true, locale: "ko" }, "win32", fake.run, { pathEnv: "", tempDir })).toBe(true);
+    expect(said(written(fake.calls[0]))).toEqual([
+      "Claude Code 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요...",
+      "Git 설치를 건너뛰었어요. 채팅은 Git 없이도 돼요. Git은 코드 작업에만 필요해요. Git을 다시 요청하려면 G, 계속하려면 다른 키를 누르세요.",
+      "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
+      "설치가 끝나지 않았어요. 위의 오류를 확인한 뒤 Wink에서 다시 설치해 주세요.",
+      "완료: Wink가 $winkDir 폴더를 PATH에 추가했어요.",
+      "로그인했어요. Wink로 돌아가세요. 이 창은 닫아도 돼요.",
+    ]);
+  });
+
+  it.each([
+    ["Claude Code", "claudeAgent", "en", "Installing Claude Code. It needs Git first: one admin popup, about 5 minutes..."],
+    ["Claude Code", "claudeAgent", "ko", "Claude Code 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요..."],
+    ["Codex", "codex", "en", "Installing Codex. It needs Git first: one admin popup, about 5 minutes..."],
+    ["Codex", "codex", "ko", "Codex 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요..."],
+  ])("says up front when %s (%s, %s) needs Git", async (name, driverKind, locale, line) => {
+    const opened = async (hasGit) => {
+      const fake = launcher(["spawn"]);
+      const where = { pathEnv: "C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe"), tempDir };
+      expect(await openInstallTerminal({ ...claude, driverKind, locale }, "win32", fake.run, where)).toBe(true);
+      return said(written(fake.calls[0]))[0];
+    };
+    expect(await opened(true)).toBe(translate(locale, "install.installing", { name }));
+    expect(await opened(false)).toBe(line);
+  });
+
+  it.each([["en"], ["ko"]])("keeps every %s install line safe inside the quotes it is written in", (locale) => {
+    const keys = [...new Set(readFileSync(new URL("./i18n.mjs", import.meta.url), "utf8").match(/"install\.\w+"/g))].map((key) => key.slice(1, -1));
+    expect(keys.length).toBeGreaterThan(5);
+    for (const key of keys) expect(translate(locale, key), key).not.toMatch(/["`$]/);
+    // The first line is single-quoted: Write-Host '...' on Windows, echo '...' on macOS.
+    for (const key of ["install.installing", "install.installingWithGit", "install.theEngine"]) expect(translate(locale, key), key).not.toContain("'");
+  });
+
+  it("keeps English when no language is given", () => {
+    expect(said(buildInstallScript(claude, "win32"))[0]).toBe("Installing Claude Code. This can take 1-2 minutes...");
+    expect(buildInstallScript({ ...claude, locale: "ko" }, "darwin").split("\n")[0]).toBe("echo 'Claude Code 설치 중이에요. 1~2분 정도 걸릴 수 있어요...'");
   });
 });
 
@@ -56,12 +118,48 @@ describe("sign-in right after an install", () => {
   it.each(engines)("finds %s on Windows the way the install window does", async (driverKind) => {
     const lines = buildInstallScript({ driverKind, command: "install", signInCommand: "engine login" }, "win32").split("\n");
     const decode = (base64) => Buffer.from(base64, "base64").toString("utf16le");
-    expect(decode((await signedIn(driverKind, "win32")).at(-1))).toBe(`${lines.at(-2)}\n${decode(lines.at(-1).split(" ").at(-1))}`);
+    expect(decode((await signedIn(driverKind, "win32")).at(-1))).toBe(`${lines.at(-3)}\n${decode(lines.at(-2).split(" ").at(-1))}`);
   });
 
   it.each(engines)("finds %s on macOS the way the install window does", async (driverKind) => {
     const afterInstall = buildInstallScript({ driverKind, command: "install", signInCommand: "engine login" }, "darwin").split("\n} && ")[1];
     expect((await signedIn(driverKind, "darwin")).join("\n")).toContain(`do script ${JSON.stringify(afterInstall)}`);
+  });
+});
+
+describe("install window after the engine installs", () => {
+  const engines = [["claudeAgent", "Join-Path $HOME '.local\\bin'"], ["codex", "Join-Path $env:LOCALAPPDATA 'Programs\\OpenAI\\Codex\\bin'"],
+    ["antigravityAgent", "Join-Path $env:LOCALAPPDATA 'agy\\bin'"], ["grokAgent", "Join-Path $HOME '.grok\\bin'"], ["museAgent", "Join-Path $env:LOCALAPPDATA 'Programs\\muse'"]];
+  const script = (driverKind, extra = {}) => buildInstallScript({ driverKind, command: "install", signInCommand: "engine login", ...extra }, "win32").split("\n");
+
+  it.each(engines)("puts %s's folder on the user PATH after the install and before sign-in", (driverKind, dir) => {
+    const lines = script(driverKind);
+    const at = lines.indexOf(`$winkDir = ${dir}`);
+    const done = lines.findIndex((line) => line.includes("Done: Wink added $winkDir to your PATH."));
+    expect(at).toBeGreaterThan(lines.findIndex((line) => line.startsWith("if ($LASTEXITCODE -ne 0)")));
+    expect(done).toBe(at + 1);
+    expect(lines[done]).toBe('try { if ((Test-Path -LiteralPath $winkDir) -and (Add-WinkUserPath $winkDir $winkUserPath)) { Write-Host "Done: Wink added $winkDir to your PATH." } } catch {}');
+    expect(done).toBeLessThan(lines.findLastIndex((line) => line.startsWith("$env:Path=")));
+    expect(done).toBeLessThan(lines.findLastIndex((line) => line.includes("-EncodedCommand")));
+  });
+
+  it("says the PATH line in Korean", () => {
+    expect(script("grokAgent", { locale: "ko" })).toContain('try { if ((Test-Path -LiteralPath $winkDir) -and (Add-WinkUserPath $winkDir $winkUserPath)) { Write-Host "완료: Wink가 $winkDir 폴더를 PATH에 추가했어요." } } catch {}');
+  });
+
+  it("writes the registry as REG_EXPAND_SZ and tells new terminals", () => {
+    const text = script("claudeAgent").join("\n");
+    expect(text).toContain("GetValue('Path', '', 'DoNotExpandEnvironmentNames')");
+    expect(text).toContain("$kind = 'ExpandString'; try { $kind = $key.GetValueKind('Path') } catch {}");
+    expect(text).toMatch(/SendMessageTimeout\(\[IntPtr\]0xffff, 0x1a, .*'Environment'/);
+    expect(text).not.toMatch(/SetEnvironmentVariable|setx/i);
+  });
+
+  it.each([["en", "Signed in. Go back to Wink; you can close this window."], ["ko", "로그인했어요. Wink로 돌아가세요. 이 창은 닫아도 돼요."]])("ends a sign-in with where to go next (%s)", (locale, line) => {
+    const lines = script("claudeAgent", { locale });
+    expect(lines.at(-1)).toBe(`if ($LASTEXITCODE -eq 0) { Write-Host "${line}" }`);
+    expect(lines.at(-2)).toMatch(/-EncodedCommand \S+$/);
+    expect(script("claudeAgent", { signInCommand: undefined }).join("\n")).not.toContain(line);
   });
 });
 
@@ -74,7 +172,10 @@ function launcher(outcomes) {
     const outcome = outcomes.shift() ?? "spawn";
     queueMicrotask(() => {
       if (outcome === "throw") child.emit("error", new Error("missing terminal"));
-      else child.emit("spawn");
+      else {
+        child.emit("spawn");
+        child.emit("exit", 0, null);
+      }
     });
     return child;
   };

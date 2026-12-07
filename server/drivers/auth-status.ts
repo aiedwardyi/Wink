@@ -51,15 +51,14 @@ export function cachedSignIn<T = boolean | undefined>(
 ) {
   let cached: Promise<T> | undefined;
   let reuseUntil = 0;
-  return (refresh = false) => {
-    if (refresh || !cached || Date.now() >= reuseUntil) {
-      const current = probe();
-      cached = current;
-      reuseUntil = Infinity;
-      void current.then((result) => {
-        if (cached === current) reuseUntil = signedIn(result) ? Date.now() + 30_000 : 0;
-      });
-    }
-    return cached;
+  const keep = (current: Promise<T>) => {
+    cached = current;
+    reuseUntil = Infinity;
+    void current.then((result) => {
+      if (cached === current) reuseUntil = signedIn(result) ? Date.now() + 30_000 : 0;
+    });
+    return current;
   };
+  return Object.assign((refresh = false) => refresh || !cached || Date.now() >= reuseUntil ? keep(probe()) : cached,
+    { /** An answer read elsewhere replaces the kept one. */ keep: (result: T) => { keep(Promise.resolve(result)); } });
 }

@@ -14,10 +14,12 @@ class FakeRequest {
   readonly method = "GET";
   readonly url: string;
   readonly mode: string;
+  readonly destination: string;
 
-  constructor(url: string, mode: string) {
+  constructor(url: string, mode: string, destination = "") {
     this.url = url;
     this.mode = mode;
+    this.destination = destination;
   }
 
   toString() {
@@ -29,13 +31,21 @@ function worker(serve: (path: string) => Response | Promise<Response>) {
   const handlers: Record<string, Handler> = {};
   const stores = new Map<string, Map<string, Response>>();
   const key = (input: string | FakeRequest) => new URL(String(input), ORIGIN).href;
-  const fetch = async (input: string | FakeRequest) => serve(new URL(key(input)).pathname);
+  // the browser's own cache: force-cache answers from it without asking the PC
+  const http = new Map<string, Response>();
+  const fetch = async (input: string | FakeRequest, init?: { cache?: string }) => {
+    const url = key(input);
+    if (init?.cache === "force-cache" && http.has(url)) return http.get(url)!.clone();
+    const response = await serve(new URL(url).pathname);
+    if (response.ok) http.set(url, response.clone());
+    return response;
+  };
   const cache = (store: Map<string, Response>) => ({
     match: async (input: string) => store.get(key(input))?.clone(),
     put: async (input: string, response: Response) => void store.set(key(input), response),
     add: async (input: FakeRequest) => void store.set(key(input), await fetch(input)),
     addAll: async (inputs: string[]) => {
-      const responses = await Promise.all(inputs.map(fetch));
+      const responses = await Promise.all(inputs.map((input) => fetch(input)));
       if (responses.some((response) => !response.ok)) throw new TypeError("addAll failed");
       responses.forEach((response, i) => store.set(key(inputs[i]), response));
     },
@@ -58,11 +68,12 @@ function worker(serve: (path: string) => Response | Promise<Response>) {
   };
   new Function("self", "caches", "fetch", source)(self, caches, fetch);
 
-  const dispatch = (type: string, request?: FakeRequest) => {
+  const dispatch = (type: string, request?: FakeRequest, data?: { type: string; paths?: string[] }) => {
     let response: Promise<Response> | undefined;
     const waits: Promise<unknown>[] = [];
     handlers[type]?.({
       request,
+      data,
       preloadResponse: Promise.resolve(undefined),
       respondWith: (value: Promise<Response>) => (response = value),
       waitUntil: (value: Promise<unknown>) => waits.push(value),
@@ -74,6 +85,10 @@ function worker(serve: (path: string) => Response | Promise<Response>) {
     install: () => dispatch("install").settled(),
     navigate: (path: string) => dispatch("fetch", new FakeRequest(ORIGIN + path, "navigate")),
     get: (path: string) => dispatch("fetch", new FakeRequest(ORIGIN + path, "cors")),
+    image: (path: string) => dispatch("fetch", new FakeRequest(ORIGIN + path, "no-cors", "image")),
+    name: (paths: string[]) => dispatch("message", undefined, { type: "wink-faces", paths }).settled(),
+    drop: () => dispatch("message", undefined, { type: "wink-faces-drop" }).settled(),
+    faces: async () => (await (await caches.open("wink-faces-v1")).keys()).map((entry) => new URL(entry.url).pathname).sort(),
     shell,
   };
 }
@@ -136,5 +151,73 @@ describe("service worker app shell", () => {
     expect(sw.navigate("/pair").response).toBeUndefined();
     expect(sw.navigate("/api/files/a.png").response).toBeUndefined();
     expect(sw.get("/api/bots").response).toBeUndefined();
+  });
+});
+
+describe("service worker pictures", () => {
+  const A = "/api/attachments/123e4567-e89b-12d3-a456-426614174000.webp";
+  const B = "/api/attachments/223e4567-e89b-12d3-a456-426614174000.webp";
+
+  it("answers the pictures the page named while the PC does not answer, and leaves chat pictures to the network", async () => {
+    let up = true;
+    const sw = worker((path) => {
+      if (!up) throw new TypeError("Failed to fetch");
+      return new Response(`picture ${path}`, { headers: { "content-type": "image/webp" } });
+    });
+    await sw.name([A, "/avatars/icon-31.png", "https://elsewhere.test/api/attachments/x.webp", "/api/bots"]);
+    expect(await sw.faces()).toEqual([A, "/avatars/icon-31.png"]);
+    up = false;
+    const face = await sw.image(A).response!;
+    expect(await face.text()).toBe(`picture ${A}`);
+    expect(face.headers.get("content-type")).toBe("image/webp");
+    expect(await (await sw.image("/avatars/icon-31.png").response!).text()).toBe("picture /avatars/icon-31.png");
+    await expect(sw.image(B).response!).rejects.toThrow("Failed to fetch");
+    expect(sw.get(A).response).toBeUndefined();
+  });
+
+  it("keeps only the pictures named last, about 25 MB in all, a big photo included", async () => {
+    const big = "x".repeat(13 * 1024 * 1024);
+    const sw = worker(() => new Response(big));
+    await sw.name([A, B]);
+    expect(await sw.faces()).toEqual([A]);
+    await sw.name([B]);
+    expect(await sw.faces()).toEqual([B]);
+  });
+
+  it("never keeps a picture named before sign-out, even one still loading or queued when it came", async () => {
+    let land!: () => void;
+    const loading = new Promise<void>((resolve) => (land = resolve));
+    const sw = worker(async (path) => {
+      if (path === A) await loading;
+      return new Response(`picture ${path}`);
+    });
+    const named = [sw.name([A]), sw.name([A, B])];
+    const dropped = sw.drop();
+    land();
+    await Promise.all([...named, dropped]);
+    expect(await sw.faces()).toEqual([]);
+    await sw.name([B]);
+    expect(await sw.faces()).toEqual([B]);
+  });
+
+  it("keeps nothing another open page names after sign-out, though the browser still holds the picture", async () => {
+    let signedIn = true;
+    const sw = worker((path) => (signedIn ? new Response(`picture ${path}`) : Response.json({ code: "SIGNED_OUT" }, { status: 401 })));
+    await sw.name([A]);
+    signedIn = false;
+    await sw.drop();
+    await sw.name([A]);
+    expect(await sw.faces()).toEqual([]);
+  });
+
+  it("drops the kept pictures when the PC sends the phone to pairing", async () => {
+    let serve = build("AAAA");
+    const sw = worker((path) => (path === A ? new Response("picture") : serve(path)));
+    await sw.install();
+    await sw.name([A]);
+    expect(await sw.faces()).toEqual([A]);
+    serve = () => Response.redirect(`${ORIGIN}/pair`, 302);
+    await sw.navigate("/").settled();
+    expect(await sw.faces()).toEqual([]);
   });
 });

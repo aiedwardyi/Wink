@@ -17,6 +17,7 @@ import { createRoom, noticeText, roomEntry, roomPeople } from "./rooms/db.ts";
 import { roomBotsRefusal } from "./rooms/guards.ts";
 import { roomFile } from "./rooms/files.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoster, setPeopleOnly } from "./rooms/people-only.ts";
+import { groupOthers } from "./group-responders.ts";
 import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
 import { acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
@@ -468,7 +469,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const sendSeq = typeof body.sendSeq === "number" && Number.isSafeInteger(body.sendSeq) && body.sendSeq > 0 ? body.sendSeq : undefined;
       const anchor = body.sentAfterId;
       const sentAfterId = anchor === null || typeof anchor === "string" ? anchor : undefined;
-      const picked = Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string => typeof id === "string" && group.memberIds.includes(id)) : [];
+      const picked = Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string => typeof id === "string" && (group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id))) : [];
       const mentionIds = picked.length ? picked : undefined;
       // nobody was asked to answer: no busy patch will come to end the sender's Thinking
       const idle = () => !groupIsWorking(store.group(group.id) ?? group);
@@ -487,7 +488,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           }
           const stops = roomStops.get(group.id);
           await deps.syncSettled?.(threadId);
-          const roomFileIds = group.hosted && !deps.botCaller?.(req) ? await hostRoomFiles(group as HostedGroup, text, sendId) : [];
+          const roomFileIds = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, !deps.botCaller?.(req)) : [];
           const current = store.group(group.id);
           if (!current) throw Object.assign(new Error("no such group"), { status: 404 });
           if (current.threadId !== threadId) {
@@ -506,7 +507,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         },
       ).catch((error: Error & { status?: number; code?: string; file?: string }) => {
         // a teammate's upload names its refused file the same way; the generic 5xx body would hide a full room
-        if (error.code !== "ROOM_FILE") throw error;
+        if (error.code !== "ROOM_FILE" && error.code !== "ROOM_TEXT") throw error;
         return { status: error.status ?? 500, body: { error: error.message, code: error.code, ...(error.file === undefined ? {} : { file: error.file }) } };
       });
       return "body" in receipt ? json(res, receipt.status, receipt.body) : json(res, 202, receipt);

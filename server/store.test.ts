@@ -23,6 +23,7 @@ import * as taskState from "./task-state.ts";
 import { readTaskResumePacket, type TaskResumePacket } from "./task-state.ts";
 import { buildResumeFallback, engineIsFresh } from "./turn-context.ts";
 import { workspaceDir } from "./workspace.ts";
+import * as compactionSchema from "../shared/context-compaction.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
 import { RETIRED_GEMINI_FLASH_IDS } from "../shared/model-selection.ts";
 import { REPLACED_MODELS, replacedModelMoves, type ReplacedModel } from "../shared/replaced-models.ts";
@@ -137,6 +138,36 @@ describe("Store", () => {
     expect(projected.text).toBe(text);
     expect(JSON.stringify(projected.tool)).not.toContain("ReplyCanary987654321");
     expect(message.tool.detail.output).toEqual([text]);
+  });
+
+  it("redacts a compaction row as the schema check always did, and skips the check only when the field is absent", async () => {
+    const { redactBotAuthored } = await import("./store.ts");
+    const summary = "They pasted sk-ant-api03-SummaryCanary987654321abcdefghijklmnop into the chat.";
+    const valid = { v: 1, summary, coveredThroughId: "m-1", firstKeptId: null, contextWindow: 128_000, estimatedTokensBefore: 100_000, sourceMessageCount: 2 };
+    const rows = [
+      { role: "bot" as const, kind: "compaction" as const, text: "summary", compaction: valid },
+      { role: "bot" as const, kind: "compaction" as const, text: "summary", compaction: { v: 99, summary } },
+      { role: "bot" as const, kind: "compaction" as const, text: "summary", compaction: null },
+      { role: "bot" as const, kind: "text" as const, text: "plain reply" },
+    ];
+    // base: every row ran the schema check, and only a valid field had its summary scrubbed
+    const base = (row: (typeof rows)[number]) => {
+      const checked = readContextCompaction({ value: (row as { compaction?: unknown }).compaction });
+      return checked.status === "valid" ? { ...row, compaction: { ...checked.value, summary: expect.not.stringContaining("SummaryCanary987654321") } } : row;
+    };
+    expect(readContextCompaction({ value: undefined }).status).not.toBe("valid");
+    const expected = rows.map(base);
+    // the fix: a row with no compaction field never reaches the schema check
+    const check = vi.spyOn(compactionSchema, "readContextCompaction");
+    try {
+      rows.forEach((row, i) => {
+        check.mockClear();
+        expect(redactBotAuthored(row as never)).toEqual(expected[i]);
+        expect(check).toHaveBeenCalledTimes("compaction" in row ? 1 : 0);
+      });
+    } finally {
+      check.mockRestore();
+    }
   });
 
   it.each([
@@ -1193,6 +1224,36 @@ describe("Store", () => {
 
     const reloaded = new Store(selection);
     expect(bots.map((bot) => reloaded.bot(bot.id)?.modelSelection)).toEqual(saved.map(([, model, effort]) => ({ instanceId: "codex", model, effort })));
+  });
+
+  it("moves every bot saved on Grok 4.6 to Grok 4.7 in one save, pinned, Automatic and hidden, on any Grok account", () => {
+    const store = new Store(selection);
+    const pinned = store.createBot({ modelSelection: { instanceId: "grok", model: "grok-4.6", mode: "pinned", effort: "xhigh" } });
+    const automatic = store.createBot({ modelSelection: { instanceId: "grok", model: "grok-4.6", mode: "automatic", effort: "medium" } });
+    const hidden = store.createBot({ modelSelection: { instanceId: "grok", model: "grok-4.6", mode: "pinned", effort: "low" } });
+    store.patchBot(hidden.id, { hidden: true });
+    store.appendMessage(automatic.threadId, { role: "user", kind: "text", text: "Continue" });
+    store.markTaskDispatched(automatic.id, automatic.threadId, "grok-account", "grok-4.6");
+    store.setResumeCursor(automatic.id, "grok-account", "grok-session", automatic.threadId);
+    const save = vi.spyOn(store, "saveBots");
+    const start = () => {
+      for (const { from, to, resetSession } of replacedModelMoves("grokAgent")) store.renameModel(["grok", "grok-account"], from, to, resetSession ? { resetSession } : {});
+    };
+
+    start();
+    start();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    const reloaded = new Store(selection);
+    expect([pinned, automatic, hidden].map((bot) => reloaded.bot(bot.id)?.modelSelection)).toEqual([
+      { instanceId: "grok", model: "grok-4.7", mode: "pinned", effort: "xhigh" },
+      { instanceId: "grok", model: "grok-4.7", mode: "automatic", effort: "medium" },
+      { instanceId: "grok", model: "grok-4.7", mode: "pinned", effort: "low" },
+    ]);
+    expect(reloaded.bot(hidden.id)?.hidden).toBe(true);
+    const task = reloaded.taskByThread(automatic.id, automatic.threadId)!;
+    expect(task.lastModel).toBe("grok-4.7");
+    expect(task.resumeCursors["grok-account"]).toBe("grok-session");
   });
 
   it("a new replaced-models row moves a saved bot with no other code change", () => {

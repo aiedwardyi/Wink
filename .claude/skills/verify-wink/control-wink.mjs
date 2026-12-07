@@ -29,7 +29,7 @@ const BUSY = "[data-orbit-composer-stop], [data-turn-mascot]";
 // A browser-host with no command for this long closes; every connect resets it.
 const IDLE_MS = 10 * 60_000;
 const SHELLS = new Set(["bash.exe", "sh.exe", "cmd.exe", "pwsh.exe", "powershell.exe"]);
-const SYSTEM_VARS = ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "ALLUSERSPROFILE", "PUBLIC", "COMPUTERNAME", "USERNAME", "USERDOMAIN"];
+const SYSTEM_VARS = ["SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "OS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "NUMBER_OF_PROCESSORS", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "ALLUSERSPROFILE", "PUBLIC", "COMPUTERNAME", "USERNAME", "USERDOMAIN", "ORBIT_PANE"];
 
 const HELP = `node control-wink.mjs <command> [args] [--page <name>] [--timeout <ms>]   scratch: ${ROOT}
   launch [--checkout <path>]                     build a checkout's UI + server into scratch, start it on 8970-8979

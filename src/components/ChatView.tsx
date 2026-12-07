@@ -15,6 +15,7 @@ import {
   Crown,
   ListTree,
   Loader2,
+  NotebookPen,
   Pin,
   RefreshCw,
   Search,
@@ -125,7 +126,8 @@ import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
-import { activeRunForBot, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { activeRunForBot, notesThreadReturn, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
@@ -376,6 +378,8 @@ export const NoteMessage = memo(function NoteMessage({ message }: { message: Mes
   const [open, setOpen] = useState(false);
   const note = parsePaneNote(message.text ?? "");
   const title = noteTitle(note, t, message.noteType);
+  // a taken-home line is the whole note, so it shows open
+  if (message.takenHome) return <div data-orbit-note data-taken-home className="w-full max-w-2xl whitespace-pre-wrap break-words rounded-lg border border-hairline/30 bg-inset/25 px-3 py-2 text-[12.5px] leading-relaxed text-ink-secondary">{message.text}</div>;
   return (
     <div className="flex w-full flex-col items-start gap-1">
       <button
@@ -1028,7 +1032,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     tasks: bot.tasks,
     runs: state.routineRuns,
     groups: state.groups,
-  });
+  }) ?? notesThreadReturn({ viewedThreadId: bot.threadId, tasks: bot.tasks, runs: state.routineRuns });
   const find = useSearchFindSeed(bot.threadId, !preview);
   const findOpen = find.findOpen;
   const { replyTo, selectReply: pickReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
@@ -1072,7 +1076,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
-  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => row.secret?.target === "geminiApiKey" && !row.secret.provided && !row.secret.dismissed);
+  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
     () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
@@ -1093,7 +1097,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
   const workers = useMemo(() => runs.map((run) => ({ run, state: shownState(run, livePanes, lastChanged.get(bot.id)) })), [runs, livePanes, bot.id]);
   const paneMap = listedRuns(workers, livePanes).some((shown) => shown.state === "working" || shown.state === "waiting") ? "live" : "idle";
-  const paneSource = { name: bot.name, runs: workers, livePanes, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal };
+  const paneFace = useMemo(() => ({ bot: { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, avatarUrl: bot.avatarUrl, avatarCrop: bot.avatarCrop } }), [bot.name, bot.color, bot.mascotStyle, bot.avatarUrl, bot.avatarCrop]);
+  const paneSource = { name: bot.name, runs: workers, livePanes, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal, face: paneFace };
   const paneWorkerTab = paneWorkers(paneSource);
   // The side pane opens on Media, which waits for the whole chat's list: ask once the page is idle, with no turn live and nothing typed, only when the button would open Media.
   useEffect(() => {
@@ -1790,9 +1795,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             role="status"
             className="mb-2 flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] px-3 py-1.5"
           >
-            <Clock size={13} className="shrink-0 text-accent" />
+            {"notes" in runReturn ? <NotebookPen size={13} className="shrink-0 text-accent" /> : <Clock size={13} className="shrink-0 text-accent" />}
             <p className="min-w-0 flex-1 truncate text-[12.5px] text-ink">
-              {t("chat.routineRunThread", { name: runReturn.name })}
+              {t("notes" in runReturn ? "chat.notesFromThread" : "chat.routineRunThread", { name: runReturn.name })}
             </p>
             {(runReturn.group || runReturn.botThreadId) && (
               <button

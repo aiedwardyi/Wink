@@ -72,7 +72,7 @@ describe("QA 17 one Bot-details header entry", () => {
     expect(chatHeader).not.toContain("data-chat-terminal");
     expect(chatHeader).not.toContain("TerminalSquare");
     expect(chatHeader).toContain("workers={paneSource} />");
-    expect(chatView).toContain("onOpenTerminalPane, onOpenTerminal };");
+    expect(chatView).toContain("onOpenTerminalPane, onOpenTerminal, face: paneFace };");
     expect(chatHeader).toContain('className="min-w-0 flex-1 overflow-hidden max-md:hidden"');
   });
 
@@ -221,7 +221,10 @@ describe("ChatView mid-turn sends", () => {
       expect(pending).toContain("Follow-up");
       expect(pending).toContain("Responding");
       expect(pending).toContain("A reply still streaming");
-      expect(pending.match(/data-message-hover-actions/g)).toHaveLength(1);
+      // the line still in flight copies, but takes no Reply or Edit until it is stored
+      expect(pending.match(/data-message-hover-actions/g)).toHaveLength(2);
+      expect(pending.match(/aria-label="Copy message"/g)).toHaveLength(2);
+      expect(pending.match(/aria-label="Reply to message"/g)).toHaveLength(1);
       expect(pending.match(/class="tabular-nums"/g)).toHaveLength(1);
       const confirmed = renderToStaticMarkup(createElement(ChatView, {
         bot: { ...bot, activeLeafId: "u2", messages: [...bot.messages, { id: "u2", sendId: "s1", parentId: "u1", role: "user", kind: "text", text: "Follow-up", at: 42 }] },

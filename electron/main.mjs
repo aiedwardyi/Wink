@@ -10,7 +10,7 @@ import { localMediaFile, registerMediaImageIpc } from "./media-file.mjs";
 import { startCua, stopCua, registerCuaIpc, setCuaStateListener } from "./cua.mjs";
 import { assemblyAICredential, mintAssemblyAIStreamingToken } from "./assemblyai.mjs";
 import { finishSpeech, startSpeech, stopSpeech } from "./speech.mjs";
-import { openBlankTerminal } from "./terminal-launch.mjs";
+import { openBlankTerminal, openInstallTerminal } from "./terminal-launch.mjs";
 import { openEngineSignIn } from "./engine-signin.mjs";
 import { registerEngineInstall } from "./engine-install.mjs";
 import { createGoogleAccountController, createGoogleSessionPush, googleClient, googleServerEnv, watchDevServer } from "./google-signin.mjs";
@@ -1346,6 +1346,7 @@ async function openDeviceWindow(rawHost, rawName, relayHost) {
           setCookie: (cookie) => session.fromPartition(DEVICE_WINDOW_PARTITION).cookies.set(cookie),
           signal: stop.signal,
           name: os.hostname(),
+          tab: { lang: uiLocale(), open: nativeText("packaged.deviceTabOpen"), close: nativeText("packaged.deviceTabClose"), failed: nativeText("google.failedHint") },
         }).catch(() => "refused");
         pairing = false;
         if (!win.isDestroyed()) win.off("closed", abort);
@@ -1842,6 +1843,7 @@ ipcMain.handle("engine:open-terminal", async (_event, command) => {
 
 registerEngineInstall(ipcMain, {
   trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin()),
+  open: (install) => openInstallTerminal({ ...install, locale: uiLocale() }),
   copy: (command) => clipboard.writeText(command),
   server: () => {
     if (app.isPackaged && !serverToken) throw new Error("Server is not ready");

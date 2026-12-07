@@ -95,5 +95,8 @@
   },
   "link": {
     "src/components/DeviceSwitcher.tsx": 1
+  },
+  "keys": {
+    "src/components/MessageMenu.tsx": 2
   }
 }

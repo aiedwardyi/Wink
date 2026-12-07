@@ -90,9 +90,9 @@ const localFilePath = (href?: string): string | null => {
 
 // react-markdown's default transform blanks file: URLs and "C:\…" paths (an
 // unknown scheme to it), and a blank href opened the app origin. Keep those
-// for links only; LocalFileLink never puts them in the DOM.
+// for links and pictures only; fileTarget never lets them into the DOM.
 const urlTransform = (url: string, key: string): string =>
-  key === "href" && (/^file:/i.test(url) || WINDOWS_PATH.test(decodeHref(url))) ? url : defaultUrlTransform(url);
+  (key === "href" || key === "src") && (/^file:/i.test(url) || WINDOWS_PATH.test(decodeHref(url))) ? url : defaultUrlTransform(url);
 
 function remarkWindowsPaths(this: { data(): object }) {
   // SAFETY: remark-parse reads its mdast extensions from this list on the processor data.
@@ -129,6 +129,18 @@ export const resolveRelativePath = (href: string, base?: string | null): string 
     } else if (seg && seg !== ".") parts.push(seg);
   }
   return drive + parts.join(win ? "\\" : "/");
+};
+
+// The one rule for a link or picture naming a file on this machine: "web" for any
+// other target, else the file's path, null where there is nothing to open.
+// A picture at a root-relative address outside a system folder ("/api/…", "/avatars/…", the app's own), "//host/…" or any relative address is a web one; the file route serves none.
+const FILE_PICTURE = /^\/(?:[a-zA-Z]:[\\/]|(?:Users|home|root|tmp|private|var|Volumes|mnt|media|opt|srv)\/)/;
+const fileTarget = (target: string, baseDir: string | null | undefined, localLinks: boolean, picture = false): "web" | { path: string | null; base?: string } => {
+  if (picture && target.startsWith("/") && !FILE_PICTURE.test(target)) return "web";
+  const path = localFilePath(target);
+  if (!path && (picture || !isRelativeHref(target))) return "web";
+  if (!localLinks) return { path: null };
+  return path ? { path } : { path: resolveRelativePath(target, baseDir), base: baseDir ?? undefined };
 };
 
 const cardLink = (href: string) => {
@@ -666,6 +678,13 @@ function LocalFileLink({
   return <DesktopFileLink filePath={filePath} base={base} threadId={threadId} card={Boolean(window.ogb && threadId && (showKind(filePath) || cardFile(filePath)))} inline={inline} pictured={pictured}>{children}</DesktopFileLink>;
 }
 
+/** A picture embedded by file path. Its file is only served once the reply is a saved message, so it waits for the stream to end. */
+function LocalPicture({ src, alt }: { src: string; alt?: string }) {
+  const streaming = useContext(StreamingContext);
+  if (streaming) return <>{alt}</>;
+  return <ReadableImage src={src} alt={alt ?? ""} loading="lazy" className="rounded-lg border border-hairline/30" />;
+}
+
 /** A picture a sentence links to, drawn under the reply with the card's pane mark and file menu. A click opens the viewer; one that can't load draws nothing. */
 function LinkedPicture({ threadId, path }: { threadId: string; path: string }) {
   const [failed, setFailed] = useState(false);
@@ -832,6 +851,9 @@ function ChatMarkdownComponent({
       return <CodeBlock code={code} lang={offer ? "text" : lang} importOffer={offer} />;
     },
     img({ src, alt }: { src?: string; alt?: string }) {
+      const local = src ? fileTarget(src, baseDir, localLinks, true) : "web";
+      const linked = local !== "web" && local.path && threadId ? linkedFileSrc(threadId, local.path) : null;
+      if (local !== "web") return linked ? <LocalPicture src={linked} alt={alt} /> : <>{alt}</>;
       return (
         <ReadableImage
           src={src}
@@ -849,13 +871,9 @@ function ChatMarkdownComponent({
     a({ href, children, "data-inline": inline }: { href?: string; children?: ReactNode; "data-inline"?: string }) {
       // a stripped target (javascript:, empty) would open the app origin
       if (!href) return <>{children}</>;
-      const localPath = localFilePath(href);
-      if (!localLinks && (localPath || isRelativeHref(href))) return <>{children}</>;
-      const file = { threadId, inline: inline !== undefined, pictured };
-      if (localPath) return <LocalFileLink filePath={localPath} {...file}>{children}</LocalFileLink>;
-      if (isRelativeHref(href)) {
-        const resolved = resolveRelativePath(href, baseDir);
-        return resolved ? <LocalFileLink filePath={resolved} base={baseDir ?? undefined} {...file}>{children}</LocalFileLink> : <>{children}</>;
+      const local = fileTarget(href, baseDir, localLinks);
+      if (local !== "web") {
+        return local.path ? <LocalFileLink filePath={local.path} base={local.base} threadId={threadId} inline={inline !== undefined} pictured={pictured}>{children}</LocalFileLink> : <>{children}</>;
       }
       return (
         <a

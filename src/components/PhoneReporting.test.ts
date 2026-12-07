@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { loadAnalyticsConsent, saveAnalyticsConsent } from "../../server/analytics-consent.ts";
+import { loadAnalyticsChoice, loadAnalyticsConsent, saveAnalyticsConsent } from "../../server/analytics-consent.ts";
 import { createUsageStats } from "../../server/usage-stats.ts";
 
 const disk = vi.hoisted(() => ({ full: false }));
@@ -18,6 +18,14 @@ vi.mock("../../server/atomic.ts", async (load) => {
 });
 
 const settle = () => new Promise<void>((done) => setImmediate(done));
+async function until<T>(found: () => T | null | undefined) {
+  for (let tries = 0; tries < 150 && !found(); tries++) await act(() => new Promise<void>((done) => setTimeout(done, 20)));
+  return found();
+}
+const ENGINE = {
+  instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
+  snapshot: { state: "available", authenticated: true }, models: { default: "", options: [] }, install: { login: { args: ["auth", "login"] } },
+};
 const later = () => {
   let release!: (r: Response) => void;
   const response = new Promise<Response>((done) => { release = done; });
@@ -58,9 +66,12 @@ async function fixture(
   let pc = makePc();
   pc.start();
   // The /api/analytics routes in server/index.ts.
-  const state = () => ({ enabled: loadAnalyticsConsent(dir, crashReports?.() === true), capture: pc.capturing(), period: pc.period() });
-  const save = (enabled: boolean) => {
+  const state = () => ({ enabled: loadAnalyticsConsent(dir, crashReports?.() === true), chosen: loadAnalyticsChoice(dir).enabled !== null, capture: pc.capturing(), period: pc.period() });
+  const reports: boolean[] = [];
+  const save = (enabled: boolean, ifUnchosen = false) => {
+    if (ifUnchosen && loadAnalyticsChoice(dir).enabled !== null) return Response.json(state());
     try { pc.setEnabled(enabled); } catch { return Response.json({ error: "save failed" }, { status: 500 }); }
+    reports.push(enabled);
     return Response.json(state());
   };
   const restart = async () => {
@@ -69,15 +80,15 @@ async function fixture(
     pc.start();
   };
   const reads: Array<() => Response | Promise<Response>> = [];
-  const writes: Array<(enabled: boolean) => Response | Promise<Response>> = [];
+  const writes: Array<(enabled: boolean, ifUnchosen?: boolean) => Response | Promise<Response>> = [];
   const calls: string[] = [];
   let statsReads = 0;
   const posts: { period: number; status: number; events: unknown[] }[] = [];
   vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
     if (path === "/api/analytics" && init?.method === "PUT") {
-      const value = JSON.parse(String(init.body)).enabled;
+      const { enabled: value, ifUnchosen } = JSON.parse(String(init.body));
       calls.push("PUT " + value);
-      return (writes.shift() ?? save)(value);
+      return (writes.shift() ?? save)(value, ifUnchosen);
     }
     if (path === "/api/analytics") {
       if (!init) { calls.push("stats GET"); return startupRead(() => Response.json(state()), ++statsReads); }
@@ -92,8 +103,8 @@ async function fixture(
     }
     throw new Error("Unexpected fixture request " + path);
   });
-  const [{ AnalyticsRow }, { I18nProvider }, phone, { OnboardingFinish }] = await Promise.all([
-    import("@/components/AnalyticsRow"), import("@/lib/i18n"), import("@/lib/usage-stats"), import("@/components/OnboardingFinish"),
+  const [{ AnalyticsRow }, { I18nProvider }, phone] = await Promise.all([
+    import("@/components/AnalyticsRow"), import("@/lib/i18n"), import("@/lib/usage-stats"),
   ]);
   let flush!: () => void;
   let visible!: () => void;
@@ -121,18 +132,38 @@ async function fixture(
     if (root) await act(async () => root!.unmount());
     root = undefined;
   };
+  const setup = document.createElement("div");
+  let setupRoot: Root | undefined;
+  const setupButton = (text: string) => Array.from(setup.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find(node => node.textContent === text && !node.disabled);
+  // Setup in the app, which sends its own first-run steps; the PC has a signed-in engine.
+  const startFirstRun = async () => {
+    const serve = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/api/analytics" || path === "/api/stats") return serve(path, init);
+      if (String(path).startsWith("/api/instances")) return Response.json({ instances: [ENGINE] });
+      if (path === "/api/bots?messages=0") return Response.json({ bots: [] });
+      return new Promise<Response>(() => {});
+    });
+    vi.stubGlobal("EventSource", class { onmessage = null; close() {} });
+    const { default: App } = await import("@/App");
+    document.body.appendChild(setup);
+    setupRoot = createRoot(setup);
+    await act(async () => setupRoot!.render(createElement(App)));
+    expect(await until(() => setupButton("Continue"))).toBeTruthy();
+  };
   const completeFirstRun = async () => {
-    const setup = document.createElement("div");
-    const firstRunRoot = createRoot(setup);
-    const onDone = vi.fn();
+    if (!setupRoot) await startFirstRun();
     try {
-      await act(async () => firstRunRoot.render(createElement(I18nProvider, null, createElement(OnboardingFinish, { onDone }))));
-      const button = Array.from(setup.querySelectorAll("button")).find(node => node.textContent === "Open Wink");
+      await act(async () => setupButton("Continue")!.click());
+      const button = await until(() => setupButton("Open Wink"));
       expect(button).toBeTruthy();
       await act(async () => button!.click());
-      expect(onDone).toHaveBeenCalledOnce();
+      expect(setup.querySelector('[aria-labelledby="onboarding-title"]')).toBeNull();
+      await act(settle);
     } finally {
-      await act(async () => firstRunRoot.unmount());
+      await act(async () => setupRoot!.unmount());
+      setupRoot = undefined;
+      setup.remove();
     }
   };
   const reopen = async () => { await close(); await open(); };
@@ -152,12 +183,14 @@ async function fixture(
   const alert = () => container.querySelector('[role="alert"]');
   cleanup = async () => {
     await close();
+    if (setupRoot) await act(async () => setupRoot!.unmount());
+    setup.remove();
     disk.full = false;
     pc.setEnabled(false);
     rmSync(dir, { recursive: true, force: true });
     expect(outbound).toHaveBeenCalledTimes(0);
   };
-  return { state, save, restart, alert, visible: () => act(async () => { visible(); await settle(); }), reads, writes, calls, posts, phone, completeFirstRun, open, reopen, toggle, retry, checked, click, emitStall,
+  return { state, save, reports, restart, alert, visible: () => act(async () => { visible(); await settle(); }), reads, writes, calls, posts, phone, startFirstRun, completeFirstRun, open, reopen, toggle, retry, checked, click, emitStall,
     tick: async () => { flush(); await settle(); }, queuedStalls };
 }
 
@@ -246,8 +279,8 @@ it("keeps an older startup read from re-enabling capture after Settings confirme
 });
 
 it("keeps a successful Settings Retry from counting as the first-run answer", async () => {
-  const f = await fixture(false);
-  f.phone.trackOnboard("welcome");
+  const f = await fixture(() => false);
+  await f.startFirstRun();
   f.reads.push(() => Response.json({}, { status: 503 }));
   await f.open();
   await f.click(f.retry());
@@ -255,12 +288,12 @@ it("keeps a successful Settings Retry from counting as the first-run answer", as
   await f.completeFirstRun();
   const postedEvents = f.posts.flatMap(post => post.events) as Array<{ e: string; step?: string }>;
   expect(firstBeforeAnswer).not.toBe("done");
-  expect(postedEvents.filter(event => event.e === "onboard").map(event => event.step)).toEqual(["welcome", "finish"]);
+  expect(postedEvents.filter(event => event.e === "onboard").map(event => event.step)).toEqual(["welcome", "ready", "finish"]);
 });
 
-it("does not upload while the first-run box is open if another screen enabled reporting and Settings reads", async () => {
+it("does not upload while first run is open if another screen enabled reporting and Settings reads", async () => {
   const f = await fixture(false);
-  f.phone.trackOnboard("welcome");
+  await f.startFirstRun();
   await f.open();
   const whenRecorded = f.state();
   f.emitStall();
@@ -273,8 +306,8 @@ it("does not upload while the first-run box is open if another screen enabled re
 });
 
 it("does not re-enable capture when the first-run opt-in reply arrives after a Settings opt-out", async () => {
-  const f = await fixture(false);
-  f.phone.trackOnboard("welcome");
+  const f = await fixture(() => false);
+  await f.startFirstRun();
   const reply = later();
   let old!: Response;
   f.writes.push(value => { old = f.save(value); return reply.response; });
@@ -289,6 +322,37 @@ it("does not re-enable capture when the first-run opt-in reply arrives after a S
   const queued = await f.queuedStalls();
   expect(queued).toEqual([]);
   expect(f.posts.every((post) => post.status === 409)).toBe(true);
+});
+
+it("keeps an Off saved on the PC when setup runs again on the phone", async () => {
+  const f = await fixture(false);
+  await f.startFirstRun();
+  await f.completeFirstRun();
+  f.emitStall();
+  await f.tick();
+  expect(f.reports).toEqual([]);
+  expect(f.state().enabled).toBe(false);
+  expect(f.posts).toEqual([]);
+  expect(await f.queuedStalls()).toEqual([]);
+});
+
+it.each(["before", "after"])("keeps stats and crash reports Off when Settings saves Off %s the finish screen's first reply", async (when) => {
+  const f = await fixture(() => false);
+  if (when === "before") f.save(false);
+  const serve = globalThis.fetch;
+  let first = true;
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    const reply = await serve(path, init);
+    if (path === "/api/analytics" && first) {
+      first = false;
+      if (when === "after") f.save(false);
+    }
+    return reply;
+  });
+  await f.completeFirstRun();
+  await act(settle);
+  expect(f.state()).toMatchObject({ enabled: false, chosen: true, capture: false });
+  expect(f.reports.at(-1)).toBe(false);
 });
 
 it("refuses a phone stall recorded while the default was Off between PC restarts", async () => {

@@ -524,7 +524,7 @@ export function QuickModelPicker({
       {effortIndex >= 0 && <div aria-hidden="true" className="quick-card-neon" />}
 
       <div className="quick-head">
-        <div className={cn("quick-head-left", styleOpen && "invisible")} inert={styleOpen}>
+        <div className={cn("quick-head-left", styleOpen && "picker-under-strip")} inert={styleOpen}>
           <span className="quick-head-title">{t("model.engineAxis")}</span>
           {(previewIntel != null || previewPriceCompact) && (
             <span
@@ -542,7 +542,7 @@ export function QuickModelPicker({
         </span>
       </div>
 
-      <div className={cn("contents", styleOpen && "invisible")} inert={styleOpen}>
+      <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
       <div className="quick-labs-wrap">
         <div className="quick-labs" role="tablist" aria-label={t("model.engineAxis")} style={cssVars({ "--lab-count": Math.max(rows.length, 1), "--lab-idx": viewedRowIndex })}>
           <div aria-hidden="true" className="quick-lab-thumb" />
