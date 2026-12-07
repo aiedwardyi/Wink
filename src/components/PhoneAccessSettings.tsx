@@ -446,7 +446,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
         </>}
       >
         <DeviceRow name={t("settings.devices.reach")} sub={sub} control={control} />
-        {enabled && link ? (
+        {connected && link ? (
           <div data-account-row="" className="min-w-0 border-hairline/70 [&+&]:border-t">
             <div className="flex items-start gap-4">
               <div data-relay-qr data-url={link} className="shrink-0 rounded-lg bg-white p-2 max-[379px]:[&>svg]:size-[88px]" aria-label={t("settings.devices.openAnywhere")}>

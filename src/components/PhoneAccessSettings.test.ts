@@ -903,7 +903,22 @@ describe("This PC", () => {
     await act(async () => root.unmount());
   });
 
-  it("shows this PC's address as a QR while on, and the devices signed in to it", async () => {
+  it.each([
+    ["certifying", "Getting a security certificate..."],
+    ["cert-error", "Certificate problem. Wink keeps retrying."],
+  ] as const)("hides the QR and link while %s", async (state, line) => {
+    serve({ "GET /api/phone-relay/status": () => status({ state }), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }) });
+    const { host, root } = await renderView();
+    try {
+      expect(host.querySelector("[data-phone-access-state]")?.textContent).toBe(line);
+      expect(host.querySelector("[data-relay-qr], [data-relay-link]")).toBeNull();
+      expect(button(host, "Copy Link")).toBeUndefined();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("shows this PC's address as a QR when connected, and the devices signed in to it", async () => {
     serve({
       "GET /api/phone-relay/status": () => status(),
       "GET /api/google-account": signedIn,
