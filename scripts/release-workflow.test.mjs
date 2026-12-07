@@ -63,6 +63,11 @@ describe("release.yml", () => {
     expect(release({ mac: false, publish: false })).toEqual({ draft: true, published: false });
   });
 
+  it("refuses a release whose stats schema the prod relay does not read, before any build", () => {
+    const step = workflow().jobs.prepare.steps.find((s) => /node scripts\/check-stats-relay\.mjs/.test(s.run ?? ""));
+    expect(step?.env?.WINK_STATS_URL).toBe("${{ vars.WINK_STATS_URL }}");
+  });
+
   it("builds Mac by default", () => {
     expect(workflow().on.workflow_dispatch.inputs.mac.default).toBe(true);
   });

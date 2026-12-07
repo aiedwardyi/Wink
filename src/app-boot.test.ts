@@ -35,9 +35,10 @@ describe("first-chat boot keeps off-screen panels out of the initial module grap
   });
 
   it("warms lazy screens in every window once the first chat is up", () => {
-    const warmed = app.match(/useEffect\(\(\) => \{\s*if \(state\.hydrated\) return warmViews\(\[([^\]]*)\]\);\s*\}, \[state\.hydrated\]\);/)?.[1].split(", ");
+    const warmed = app.match(/useEffect\(\(\) => \{\s*if \(state\.hydrated\) return warmViews\(\[([^\]]*)\], \[([^\]]*)\]\);\s*\}, \[state\.hydrated\]\);/)?.slice(1).map((list) => list.split(", "));
     expect(warmed).toEqual([
-      "SettingsPanel.preload", "SettingsModal.preload", "CreateBotSheet.preload", "ShowPane.preload", "warmCallSlots", "warmCallViews", "RoomDetailsPanel.preload",
+      ["SettingsPanel.preload", "SettingsModal.preload"],
+      ["CreateBotSheet.preload", "ShowPane.preload", "warmCallSlots", "warmCallViews", "RoomDetailsPanel.preload"],
     ]);
   });
 

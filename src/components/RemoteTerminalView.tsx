@@ -14,6 +14,7 @@ import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns }
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { trackScreen } from "@/lib/usage-stats";
 import { WorkerChip, WorkerMark } from "./WorkerRows";
 
 type RemoteTerminalPane = {
@@ -105,6 +106,7 @@ export function RemoteTerminalView({
   onPaneOrder?: (botId: string, order: string[] | null, pane?: string | null) => void;
 }) {
   const { t } = useI18n();
+  useEffect(() => { if (visible) trackScreen("remote-terminal"); }, [visible]);
   const workers = useMemo(
     () => workerRuns(visibleMessages({ messages: bot.messages ?? [], activeLeafId: bot.activeLeafId, hasMore: bot.hasMore })),
     [bot.messages, bot.activeLeafId, bot.hasMore],

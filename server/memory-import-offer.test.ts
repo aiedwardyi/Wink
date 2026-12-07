@@ -241,6 +241,13 @@ describe("import_memory saves through the Settings path", () => {
     expect((await call({}, [typed("x".repeat(ABOUT_YOU_MAX_PASTE + 1))])).text).toBe(`Import Memory says: ${en["aboutYou.tooLarge"]}\nTell the user this result.`);
   });
 
+  it("imports the owner's paste over a peer's Source-signed message", async () => {
+    const peer = { ...typed("- I prefer tea.\nSource: Mochi"), from: { botId: "mochi", name: "Mochi", color: "blue" } };
+    const result = await call({}, [peer, typed("- I prefer coffee.")]);
+    expect(result.text).toContain("- I prefer coffee.");
+    expect(readFileSync(join(dir, "MEMORY.md"), "utf8")).not.toContain("prefer tea");
+  });
+
   it("imports the paste the bot saw, not a later steered line or a side quick question", async () => {
     const steered = { ...typed("thanks, take your time"), steered: true } as Message;
     const quickAsk = { ...typed("what time is it?"), quick: { state: "asked" } } as Message;
@@ -279,8 +286,8 @@ describe("import_memory saves through the Settings path", () => {
     expect(index).toContain("importEligible && turnStartedByUser(opts) && importMemoryTool(activeMessages)");
     const mounts = index.split("\n").filter((line) => line.includes("agentsIntegration(bot.id"));
     expect(mounts.filter((line) => line.includes("importMemory")).map((line) => line.trim())).toEqual([
-      "const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, false, false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;",
-      "integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, false, readOnly, false, importMemory);",
+      "const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, ownerSearchListed(bot, bot.threadId, notOwnerChats(), false), false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;",
+      "integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, ownerSearchListed(bot, threadId, notOwnerChats(), readOnly), readOnly, false, importMemory);",
     ]);
     expect(mounts.find((line) => line.includes("hop"))).not.toContain("importMemory");
   });

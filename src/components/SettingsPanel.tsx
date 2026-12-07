@@ -56,7 +56,7 @@ import { SaveStatus } from "./SaveStatus";
 import { STACK_BELOW, useStage } from "./MemoryMapStage";
 // the map's CSS comes with Bot details, so a Memory tab open never waits on a stylesheet
 import "./MemoryMap.css";
-import { trackFeatureOnce } from "@/lib/usage-stats";
+import { trackFeature, trackFeatureOnce } from "@/lib/usage-stats";
 
 // One Bot Details is up at a time. A bot switch mounts the next panel (keyed by
 // bot) while the last is still up, and must not replay the slide-in.
@@ -136,6 +136,7 @@ function KeepGoingCard({ bot }: { bot: Bot }) {
         method: "POST",
         body: JSON.stringify({ on: !on }),
       });
+      trackFeature(on ? "agentic.off" : "agentic.on");
       if (result.bot) dispatch({ type: "botPatched", bot: result.bot });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

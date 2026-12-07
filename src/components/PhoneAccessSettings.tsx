@@ -119,6 +119,8 @@ export function resetRelay(): void {
 /** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in while it shows one, else null. `onPairable` hears whether Wink can issue a pairing code now: connected with a host. */
 export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onPairable?: (ready: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
   const { t, locale } = useI18n();
+  const mac = window.ogb?.platform === "darwin";
+  const unavailableKey = mac ? "settings.devices.reachUnavailableMac" : "settings.devices.reachUnavailable";
   const [status, setStatus] = useState<RelayStatus | null>(() => saved().status);
   const [refused, setRefused] = useState(false);
   const [google, setGoogle] = useState<Google | null>(() => saved().google);
@@ -260,7 +262,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       },
       (cause) => {
         onNoRelay();
-        return t(cause instanceof Error && cause.message === "relay-full" ? "settings.devices.reachFull" : "settings.devices.reachUnavailable");
+        return t(cause instanceof Error && cause.message === "relay-full" ? "settings.devices.reachFull" : unavailableKey);
       },
     );
   const remove = (phone: Phone) =>
@@ -386,7 +388,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
         {t("settings.devices.signIn")}
       </button>
     ) : toggle;
-  const sub = enabled ? google?.email : unavailable || (known && !configured && !joinable) ? t("settings.devices.reachUnavailable") : signedOut ? t(signingIn ? "settings.sync.waitingGoogle" : "settings.devices.reachSignIn") : google?.email;
+  const sub = enabled ? google?.email : unavailable || (known && !configured && !joinable) ? t(unavailableKey) : signedOut ? t(signingIn ? "settings.sync.waitingGoogle" : "settings.devices.reachSignIn") : google?.email;
 
   const tag = localeTag(locale);
   const day = (ms: number) => new Date(ms).toLocaleDateString(tag, { month: "short", day: "numeric" });
@@ -424,7 +426,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   return (
     <>
       <DevicesSection
-        title={t("settings.devices.thisPc")}
+        title={t(mac ? "settings.devices.thisMac" : "settings.devices.thisPc")}
         data-this-pc=""
         after={<>
           {enabled && !connected ? <p data-phone-access-state={state} className={note}>{stateText}</p> : null}

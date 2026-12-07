@@ -179,7 +179,8 @@ export function createMapPane(deps: MapPaneDeps) {
           if (pane.host) return { pane, root: "", base: null, running: false, dirty: false, worker };
           try {
             let base = pane.baseHead && /^[a-f0-9]{40,64}$/.test(pane.baseHead) ? pane.baseHead : fallback.get(key);
-            if (base === undefined) { base = await mapHead(pane.cwd); fallback.set(key, base); }
+            // Only a found base is kept: a folder can become a repo while Map is closed.
+            if (!base) { base = await mapHead(pane.cwd); if (base) fallback.set(key, base); }
             const root = base ? (await mapGit(pane.cwd, ["rev-parse", "--show-toplevel"])).trim() : pane.cwd;
             return { pane, root, base, running: false, dirty: false, worker: { ...worker, git: base !== null } };
           } catch { return { pane, root: "", base: null, running: false, dirty: false, worker: { ...worker, error: true } }; }

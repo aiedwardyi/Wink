@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive } from "./auto-approve.ts";
+import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive, UNATTENDED_DENY_NOTE } from "./auto-approve.ts";
 import { redactSecretsInText } from "./redact.ts";
 
 describe("looksDestructive", () => {
@@ -382,6 +382,19 @@ describe("unattended turns", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("lets a bot write its own note with the file tool, whatever the note says", () => {
+    const note = "C:/Users/you/Notes/built.md";
+    const text = "Done; shutdown flushes logs. Cleanup: rm -rf dist, then git reset --hard";
+    for (const [tool, summary] of [
+      ["Write", JSON.stringify({ file_path: note, content: text })],
+      ["Edit", JSON.stringify({ file_path: note, old_string: "- todo", new_string: text })],
+    ]) {
+      expect(autoVerdict(bot, tool, summary, away), `${tool} ${summary}`).toMatchObject({ source: "auto-mode" });
+    }
+    expect(autoVerdict(bot, "Bash", `echo "Done; shutdown flushes logs" >> ${note}`, away)).toMatchObject({ approve: null, source: "unattended-deny" });
+    expect(UNATTENDED_DENY_NOTE).toContain("If the step only writes a file, write it with the file tool instead.");
   });
 
   it("leaves an attended Auto turn as it was", () => {

@@ -57,7 +57,7 @@ describe("pair page", () => {
     const page = open("/pair");
     expect(page.help.hidden).toBe(false);
     expect(page.help.textContent).toContain("6 digit code");
-    expect(page.help.textContent).toContain(`${en["settings.title"]} > ${en["settings.section.devices"]} > ${en["settings.devices.otherWays"]} > ${en["settings.devices.getCode"]}.`);
+    expect(page.help.textContent).toContain(`Settings, ${en["settings.section.devices"]}, ${en["settings.devices.otherWays"]}, ${en["settings.devices.getCode"]}.`);
     expect(page.form.hidden).toBe(false);
   });
 
@@ -102,8 +102,8 @@ describe("pair page", () => {
 
   it.each([
     // Named as Settings names them, so the page cannot point at a place Settings no longer has.
-    ["en", en, `Get a new code on your PC: ${en["settings.title"]} > ${en["settings.section.devices"]} > ${en["settings.devices.otherWays"]} > ${en["settings.devices.getCode"]}.`],
-    ["ko", ko, `PC의 ${ko["settings.title"]} > ${ko["settings.section.devices"]} > ${ko["settings.devices.otherWays"]} > ${ko["settings.devices.getCode"]}로 새 코드를 받으세요.`],
+    ["en", en, `Get a new code on your PC: Settings, ${en["settings.section.devices"]}, ${en["settings.devices.otherWays"]}, ${en["settings.devices.getCode"]}.`],
+    ["ko", ko, `PC의 설정 > ${ko["settings.section.devices"]} > ${ko["settings.devices.otherWays"]} > ${ko["settings.devices.getCode"]}에서 새 코드를 받으세요.`],
   ])("sends a refused phone through Other ways to connect to Get Code for a new code (%s)", async (locale, catalog, next) => {
     localStorage.setItem("omb-locale", locale);
     for (const error of ["no-pairing", "too-many-attempts", "something-else"]) {

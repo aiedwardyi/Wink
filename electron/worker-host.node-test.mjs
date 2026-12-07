@@ -227,6 +227,8 @@ test("kill stops a hosted shell, and an app that cannot adopt takes its panes wi
   client.close();
   assert.deepEqual(await left, { exitCode: 1 });
   assert.match(errors[0], /^Worker host lost/);
+  assert.equal(second.released(), true);
+  assert.equal(first.released(), false);
   await assert.rejects(second.write("x"), /Terminal has exited/);
   await until(() => !alive(second.pid) && workerHostRecord(path.join(f.slot, "panes.json")).panes.length === 0);
   const goneAt = Date.now();
@@ -373,6 +375,7 @@ test("a second controller fences the first", { ...windows, timeout: 120_000 }, a
   assert.deepEqual(last.welcome.panes, []);
   assert.deepEqual(await exit, { exitCode: 1 });
   assert.match(errors[0], /another Wink took over/);
+  assert.equal(held.pty.released(), true);
   assert.equal(app.state().connected, false);
   assert.equal(await app.prewarm(), false);
   assert.equal(app.spawn(f.pane("late"), noLocal), null);

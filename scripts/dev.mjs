@@ -4,6 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { waitForAppToken } from "../electron/local-api-auth.mjs";
+import { leavePane } from "../electron/pane-reap.mjs";
+
+// The desktop is handed to the user, so it and the server and Vite it needs outlive the pane that started them.
+if (process.argv.includes("--desktop")) leavePane();
 
 const require = createRequire(import.meta.url);
 const root = fileURLToPath(new URL("../", import.meta.url));

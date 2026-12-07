@@ -23,12 +23,15 @@ function rpc(handle: (msg: Record<string, unknown>) => Promise<unknown>, frame: 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 afterAll(() => { vi.unstubAllEnvs(); });
 
-it.each([0, 1])("searches the owner's chats from a room turn at depth %s", async (depth) => {
+it.each([0, 1])("searches the owner's chats at depth %s", async (depth) => {
   vi.stubEnv("OMB_TURN_DEPTH", String(depth));
   vi.resetModules();
   const { handle } = await import("./agents-proxy.ts");
   const list = await rpc(handle, { jsonrpc: "2.0", id: 1, method: "tools/list" });
   expect(list.result.tools.map((tool: { name: string }) => tool.name)).toContain("search_my_chats");
+  const { description } = list.result.tools.find((tool: { name: string }) => tool.name === "search_my_chats");
+  expect(description).toContain("before saying you don't remember, can't find it, or never did it");
+  expect(description).toContain("say you searched, never that it didn't happen");
   const fetch = vi.fn(async () => new Response(JSON.stringify({ text: "[Private: from your 1:1 with Edward. Share only what this task needs.]\n- hit" })));
   vi.stubGlobal("fetch", fetch);
   const result = await rpc(handle, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "search_my_chats", arguments: { query: "starzum" } } });
@@ -38,7 +41,7 @@ it.each([0, 1])("searches the owner's chats from a room turn at depth %s", async
   expect(result.result).toEqual({ isError: false, content: [{ type: "text", text: "[Private: from your 1:1 with Edward. Share only what this task needs.]\n- hit" }] });
 });
 
-it("is not offered outside a room turn", async () => {
+it("is not offered to a turn the server did not give it", async () => {
   vi.stubEnv("OMB_OWNER_CHATS", "0");
   vi.resetModules();
   const { handle } = await import("./agents-proxy.ts");
