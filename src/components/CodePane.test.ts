@@ -27,6 +27,7 @@ const settle = () => act(async () => { await new Promise(done => setTimeout(done
 const emit = async (items: MapWorker[] = workers) => { streamed = true; await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: items }) })); }); await settle(); };
 const click = async (el: HTMLElement | null | undefined) => { expect(el).toBeTruthy(); await act(async () => { el?.click(); }); await settle(); };
 const named = (selector: string, text: string) => [...host.querySelectorAll<HTMLElement>(selector)].find(el => el.textContent === text);
+const filesToggle = () => host.querySelector<HTMLElement>(".code-toggle");
 const rows = () => [...host.querySelectorAll(".code-tree-row")].map(row => row.textContent);
 const show = async () => { await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" }))); await emit(); };
 const type = (text: string) => act(async () => {
@@ -67,6 +68,7 @@ it("says in one plain line when there are no helpers, no changes or no git", asy
   await emit([]);
   expect(host.textContent).toBe("No helpers yet" + "Files show here once a helper starts or the bot edits a file");
   await emit([{ ...workers[0], files: [] }]);
+  await click(filesToggle());
   expect(host.querySelector(".code-stream")?.textContent).toBe("No changes yet");
   await emit([{ ...workers[0], git: false, files: [] }]);
   expect(host.querySelector(".code-stream")?.textContent).toBe("Not a git folder");
@@ -81,8 +83,22 @@ it("says in one plain line when there are no helpers, no changes or no git", asy
   expect(host.querySelector(".code-stream")?.textContent).toBe("Git 폴더가 아니에요");
 });
 
+it("opens with the changed stream and shows the file list only when Files is pressed", async () => {
+  await show();
+  expect(filesToggle()?.getAttribute("aria-pressed")).toBe("false");
+  expect(host.querySelector(".code-rail")).toBeNull();
+  expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
+  await click(filesToggle());
+  expect(filesToggle()?.getAttribute("aria-pressed")).toBe("true");
+  expect(host.querySelectorAll(".code-rail-file")).toHaveLength(2);
+  await click(filesToggle());
+  expect(filesToggle()?.getAttribute("aria-pressed")).toBe("false");
+  expect(host.querySelector(".code-rail")).toBeNull();
+});
+
 it("streams the latest helper's diffs beside its changed files, PR and commits", async () => {
   await show();
+  await click(filesToggle());
   expect(host.querySelector(".code-pick")?.textContent).toBe("ALPHA");
   expect([...host.querySelectorAll(".code-stream-file")].map(file => file.getAttribute("data-path"))).toEqual(["src/a.ts", "b.ts"]);
   expect(host.querySelector(".code-stream")?.textContent).toContain("const edited = true;");
@@ -95,13 +111,11 @@ it("streams the latest helper's diffs beside its changed files, PR and commits",
   expect(asked()).toContain("/api/bots/bot/map/commit?worker=a&sha=abc1234def");
   expect([...host.querySelectorAll(".code-stream-file")].map(file => file.getAttribute("data-path"))).toEqual(["src/a.ts"]);
   expect(asked()).toContain("/api/bots/bot/map/file?worker=a&path=src/a.ts&sha=abc1234def");
-  await click(host.querySelector<HTMLElement>(".code-toggle"));
-  expect(host.querySelector(".code-rail")).toBeNull();
-  expect(host.querySelector(".code-toggle")?.getAttribute("aria-pressed")).toBe("false");
 });
 
 it("switches the rail to All files, filters the tree and opens a tapped file as a file tab", async () => {
   await show();
+  await click(filesToggle());
   await click(named('[role="radio"]', "All files"));
   expect(host.querySelector(".code-rail-files")).toBeNull();
   expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
@@ -120,6 +134,7 @@ it("switches the rail to All files, filters the tree and opens a tapped file as 
 
 it("keeps the All files tree when Code comes back, reading it again only once the stream is open", async () => {
   await show();
+  await click(filesToggle());
   await click(named('[role="radio"]', "All files"));
   expect(rows()).toEqual(["server", "src", "b.ts", "README.md"]);
   for (const away of [false, true]) {
@@ -138,6 +153,7 @@ it("keeps the All files tree when Code comes back, reading it again only once th
 
 it("opens a file from a picked commit at that commit", async () => {
   await show();
+  await click(filesToggle());
   await click(named(".code-commit", "Add the code view" + "abc1234 · 2m ago"));
   await click(host.querySelector<HTMLElement>('.code-stream-file[data-path="src/a.ts"] [aria-label="Open the whole file"]'));
   expect(paneTabs("t1")).toContainEqual(expect.objectContaining({ path: "src/a.ts", src: "/api/bots/bot/map/raw?worker=a&path=src%2Fa.ts&sha=abc1234def" }));
@@ -146,6 +162,7 @@ it("opens a file from a picked commit at that commit", async () => {
 it("says how many new files Changed left out, with a way to All files", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], more: 3 }]);
+  await click(filesToggle());
   const more = host.querySelector(".code-rail-files .code-empty");
   expect(more?.textContent).toBe("3 more files All files");
   await click(named(".code-rail-files .code-empty button", "All files"));
@@ -154,6 +171,7 @@ it("says how many new files Changed left out, with a way to All files", async ()
 
 it("adds and drops files in an open All files tree as the helper's changes land", async () => {
   await show();
+  await click(filesToggle());
   await click(named('[role="radio"]', "All files"));
   await emit([{ ...workers[0], files: [...workers[0].files, { path: "src/fresh.ts", added: 1, removed: 0 }, { path: "README.md", added: 0, removed: 3, deleted: true }] }, workers[1]]);
   await type("fresh");
@@ -185,6 +203,8 @@ it("shows why Changed is empty in the phone's file list", async () => {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], git: false, files: [] }]);
+  expect(host.querySelector(".code-stream")?.textContent).toBe("Not a git folder");
+  await click(filesToggle());
   expect(host.querySelector(".code-stream")).toBeNull();
   expect(host.querySelector(".code-rail")?.textContent).toContain("Not a git folder");
   await emit([{ ...workers[0], files: [] }]);
@@ -193,6 +213,7 @@ it("shows why Changed is empty in the phone's file list", async () => {
 
 it("says the All files list stops short in a large folder", async () => {
   await show();
+  await click(filesToggle());
   vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths: ["a.txt"], partial: true }));
   await click(named('[role="radio"]', "All files"));
   await type("zzz");
@@ -201,6 +222,7 @@ it("says the All files list stops short in a large folder", async () => {
 
 it("folds and unfolds a folder while filtering", async () => {
   await show();
+  await click(filesToggle());
   await click(named('[role="radio"]', "All files"));
   await type(".ts");
   expect(rows()).toEqual(["server", "x.ts", "src", "lib", "c.ts", "a.ts", "b.ts"]);
@@ -213,6 +235,7 @@ it("folds and unfolds a folder while filtering", async () => {
 
 it("mounts only the rows in view when a filter matches a huge tree", async () => {
   await show();
+  await click(filesToggle());
   const paths = Array.from({ length: 20_000 }, (_, i) => `src/m${i % 50}/f${i}.ts`);
   vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths }));
   await click(named('[role="radio"]', "All files"));
@@ -226,6 +249,7 @@ it("mounts only the rows in view when a filter matches a huge tree", async () =>
 
 it("shows the matches at once when a filter narrows a tree scrolled deep", async () => {
   await show();
+  await click(filesToggle());
   const paths = Array.from({ length: 20_000 }, (_, i) => `src/m${i % 50}/f${i}.ts`);
   vi.mocked(fetch).mockImplementation(async () => Response.json({ name: "big", paths }));
   await click(named('[role="radio"]', "All files"));
@@ -269,6 +293,7 @@ it("opens a text file with no text ending as a file tab, and still downloads a b
   const saved: HTMLAnchorElement[] = [];
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push(this); });
   await show();
+  await click(filesToggle());
   repo.paths.push("Dockerfile", "tool.bin");
   onTestFinished(() => void repo.paths.splice(-2));
   await click(named('[role="radio"]', "All files"));
