@@ -141,4 +141,52 @@ describe("question card look", () => {
     root = undefined;
     tray.remove();
   });
+
+  it("keeps a squeezed desktop card's pills on the bot's own words when the chip would push them to scroll", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    screen(false);
+    const isPane = (el: Element) => el.matches("[data-composer-tray]");
+    // with the chip the three pills wrap to two rows (78); with the bot's words they fit one (34)
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-term-choices]") ? (this.hasAttribute("data-plain") ? 34 : 78) : this.matches('[role="region"]') ? 329 : 0; });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? 400 : isPane(this) ? 600 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return isPane(this) ? 400 : 0; });
+    const tray = document.body.appendChild(document.createElement("div"));
+    tray.setAttribute("data-composer-tray", "");
+    host = tray.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(PendingQuestionPanel, { message: asked(["Ship it as is", "Beta first (my pick)", "Split the release"]), askerName: "Wink", count: 1, onPick, onDismiss: vi.fn() })));
+    const card = host.querySelector<HTMLElement>('[role="region"]')!;
+    // 329 tall, 200 over: 129 = the card's own 62, a 22px line of the question and the 34px row of pills
+    expect(card.style.maxHeight).toBe("129px");
+    const pills = card.querySelector<HTMLElement>("[data-term-choices]")!;
+    expect(pills.hasAttribute("data-plain")).toBe(true);
+    expect([pills.style.maxHeight, pills.style.overflowY]).toEqual(["", ""]);
+    expect(card.querySelector("[data-choice]")?.getAttribute("data-choice")).toBe("Beta first (my pick)");
+    await act(async () => root!.unmount());
+    root = undefined;
+    tray.remove();
+  });
+
+  it("keeps the keyboard on the same choice when a resize swaps the pills for rows and back", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    let phone = false;
+    const changes = new Set<() => void>();
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ get matches() { return phone && query.includes("max-width"); }, media: query, addEventListener: (_: string, flip: () => void) => changes.add(flip), removeEventListener: (_: string, flip: () => void) => changes.delete(flip) }) as unknown as MediaQueryList);
+    const resize = (to: boolean) => act(async () => {
+      phone = to;
+      for (const flip of [...changes]) flip();
+      window.dispatchEvent(new Event("resize"));
+    });
+    await render(asked(["Today (my pick)", "Wait"]));
+    choices()[1].focus();
+    await resize(true);
+    expect(host!.querySelector("[data-choice-rows]")).not.toBeNull();
+    expect(document.activeElement).toBe(choices()[1]);
+    await resize(false);
+    expect(host!.querySelector("[data-choice-rows]")).toBeNull();
+    expect(document.activeElement).toBe(choices()[1]);
+    await act(async () => (document.activeElement as HTMLButtonElement).click());
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith("Wait");
+  });
 });

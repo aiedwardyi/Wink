@@ -153,6 +153,19 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   }
   const lifted = phone && tall;
   const region = useRef<HTMLDivElement | null>(null);
+  // crossing the phone width swaps the pills for rows, so the choice in focus takes it back once the new list is in
+  const [wasPhone, setWasPhone] = useState(phone);
+  const refocus = useRef(-1);
+  if (phone !== wasPhone) {
+    setWasPhone(phone);
+    const focused = document.activeElement;
+    refocus.current = focused?.parentElement?.matches("[data-ask-choices]") && region.current?.contains(focused) ? [...focused.parentElement.children].indexOf(focused) : -1;
+  }
+  useLayoutEffect(() => {
+    const at = refocus.current;
+    refocus.current = -1;
+    if (at >= 0) region.current?.querySelectorAll<HTMLElement>("[data-ask-choices] > button")[at]?.focus();
+  }, [phone]);
   const grownFrom = useRef(0);
   const fold = (value: boolean, keyboard = false) => {
     setGlowing(false);
@@ -476,7 +489,8 @@ function fitChoices(card: HTMLDivElement | null) {
       const kept = Math.min(body.scrollHeight, KEPT_LINES * line);
       body.style.minHeight = `${kept}px`;
       choices.style.maxHeight = choices.style.overflowY = "";
-      const tall = choices.offsetHeight;
+      choices.removeAttribute("data-plain");
+      let tall = choices.offsetHeight;
       // the squeeze below takes a phone's extra lines back first, down to the three kept
       const opened = phone ? Math.max(kept, Math.min(body.scrollHeight, PHONE_LINES * line)) : kept;
       card.style.maxHeight = `max(30dvh, ${tall + CARD_REST + opened}px)`;
@@ -494,6 +508,11 @@ function fitChoices(card: HTMLDivElement | null) {
             choices.style.overflowY = "auto";
           }
         } else {
+          // pills that would scroll keep the bot's own words in place of the wider chip, as they read before it
+          if (tall + CARD_REST + line > room) {
+            choices.setAttribute("data-plain", "");
+            tall = choices.offsetHeight;
+          }
           // the question gives lines back, down to one, while that keeps every choice in sight
           if (tall + CARD_REST + line <= room || room - CARD_REST - kept < line) body.style.minHeight = "";
           if (tall + CARD_REST + line > room) {
@@ -543,7 +562,10 @@ function fitTall(card: HTMLDivElement | null) {
   if (!card || !body) return;
   // fitChoices' sizes would hold the card at its old height
   card.style.maxHeight = body.style.maxHeight = body.style.minHeight = "";
-  if (choices) choices.style.maxHeight = choices.style.overflowY = "";
+  if (choices) {
+    choices.style.maxHeight = choices.style.overflowY = "";
+    choices.removeAttribute("data-plain");
+  }
   const cut = () => {
     markCut(body);
     if (choices) markCut(choices);
@@ -604,7 +626,7 @@ function RowChoices({ options, onPick, onOpen }: { options: string[]; onPick: (c
     <span ref={list} data-row-choices="" className="flex min-w-0 items-center gap-1 overflow-hidden">
       {options.map((choice) => (
         <button key={choice} type="button" data-row-choice="" onClick={() => onPick(choice)} className={ROW_CHIP}>
-          {choice}
+          {choiceLabel(choice).text}
         </button>
       ))}
     </span>
@@ -664,7 +686,7 @@ export function AskChoices({ options, onPick, className }: { options: string[]; 
   if (!options.length) return null;
   // 34px pills on phone too, their 44px touch targets splitting the gap between rows
   return (
-    <div data-term-choices data-ask-choices className={cn("mt-2.5 flex shrink-0 flex-wrap gap-2 pointer-coarse:gap-y-2.5", className)}>
+    <div data-term-choices data-ask-choices className={cn("group/choices mt-2.5 flex shrink-0 flex-wrap gap-2 pointer-coarse:gap-y-2.5", className)}>
       {options.map((choice) => {
         const { text, recommended } = choiceLabel(choice);
         return (
@@ -674,8 +696,13 @@ export function AskChoices({ options, onPick, className }: { options: string[]; 
             onClick={() => onPick(choice)}
             className={cn(CHIP, "relative min-w-12 max-w-full break-words px-3.5 py-1.5 text-center leading-5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]")}
           >
-            {text}
-            {recommended && <span className={cn(RECOMMENDED_CHIP, "ml-2")}>{t("ask.recommended")}</span>}
+            {recommended ? (
+              <>
+                <span data-choice={choice} className="hidden before:content-[attr(data-choice)] group-data-[plain]/choices:inline" />
+                <span className="group-data-[plain]/choices:hidden">{text}</span>
+                <span className={cn(RECOMMENDED_CHIP, "ml-2 group-data-[plain]/choices:hidden")}>{t("ask.recommended")}</span>
+              </>
+            ) : text}
           </button>
         );
       })}
