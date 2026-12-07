@@ -15,6 +15,8 @@ const sr = new ort.Tensor("int64", BigInt64Array.from([16_000n]), []);
 let state: ort.Tensor = new ort.Tensor("float32", new Float32Array(2 * 128), [2, 1, 128]);
 let running = false;
 let failed = false;
+// Samples scored so far: each start or end says where in his audio it was heard.
+let heard = 0;
 
 async function drain() {
   if (running || failed) return;
@@ -24,8 +26,9 @@ async function drain() {
     while (queue.length) {
       const out = await vad.run({ input: new ort.Tensor("float32", queue.shift()!, [1, CONTEXT + CHUNK]), state, sr });
       state = out.stateN!;
+      heard += CHUNK;
       const speaking = turns.score(Number(out.output!.data[0]));
-      if (speaking !== undefined) self.postMessage({ speaking });
+      if (speaking !== undefined) self.postMessage({ speaking, at: heard });
     }
   } catch {
     failed = true;

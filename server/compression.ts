@@ -6,7 +6,7 @@ import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 export type Encoding = "br" | "gzip";
 
-export const STATIC_TEXT_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".webmanifest", ".svg", ".wasm"]);
+export const STATIC_TEXT_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".webmanifest", ".svg"]);
 export const JSON_COMPRESS_MIN_BYTES = 8 * 1024;
 export const IMMUTABLE_CACHE = "private, max-age=31536000, immutable";
 // Level 4 gzips a 1.3 MB /api/bots body in about 11 ms; brotli q5 runs once per static file.

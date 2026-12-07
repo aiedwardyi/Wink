@@ -379,12 +379,16 @@ export class LiveCall {
   private closeTimer?: ReturnType<typeof setTimeout>;
   // He is talking with nothing from Google yet: when he stops, the turn is ours to end.
   private unanswered = false;
+  // Samples sent to the gate, the last of them with sound, and where the voice last began to answer.
+  private heard = 0;
+  private loudHeard = 0;
+  private answeredHeard = 0;
 
   constructor(deps: Deps) {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.prefs = deps.prefs;
-    if (deps.gate) deps.gate.onSpeech = (speaking) => this.speech(speaking);
+    if (deps.gate) deps.gate.onSpeech = (speaking, at) => this.speech(speaking, at);
     deps.audio.onStart = () => {
       // Queued is not heard: a suspended context or a paused output plays nothing.
       const sound = deps.audio.sound?.();
@@ -481,16 +485,24 @@ export class LiveCall {
     }
     if (this.early) return this.early.add(pcm, speech);
     this.engine?.sendAudio(pcm);
-    this.deps.gate?.push(pcm);
+    this.hear(pcm, speech);
+  }
+
+  private hear(pcm: ArrayBuffer, speech: boolean) {
+    if (!this.deps.gate) return;
+    this.heard += pcm.byteLength / 2;
+    if (speech) this.loudHeard = this.heard;
+    this.deps.gate.push(pcm);
   }
 
   // Google can miss the end of his line and stay silent until hang-up; his own quiet ends the turn so the voice answers.
-  private speech(speaking: boolean) {
+  // A gate running behind speaks of old audio: speech the voice already answered, or quiet he has since talked over.
+  private speech(speaking: boolean, at: number) {
     if (speaking) {
-      this.unanswered = !this.generating && !this.deps.audio.playing;
+      this.unanswered = at > this.answeredHeard && !this.generating && !this.deps.audio.playing;
       return;
     }
-    if (!this.unanswered) return;
+    if (!this.unanswered || at < this.loudHeard) return;
     this.unanswered = false;
     if (this.connected && !this.snapshot.muted) this.engine?.audioPaused();
   }
@@ -645,7 +657,7 @@ export class LiveCall {
         this.early = undefined;
         for (const pcm of early?.frames ?? []) {
           engine.sendAudio(pcm);
-          this.deps.gate?.push(pcm);
+          this.hear(pcm, loud(pcm));
         }
         // Sound from the tap may be a quick call or a click: the greeting waits a beat for his words, and goes only if none came.
         if (!resumed) this.held.unshift(this.deps.opener ? { text: openerLine(this.deps.opener, this.app) } : { text: GREETING[this.app], greet: true, valid: () => !this.greeted && !this.stats.userLines && !spokenText(this.heardBuf) });
@@ -733,6 +745,7 @@ export class LiveCall {
         if (!mine()) return;
         this.mark("answerMs");
         this.unanswered = false;
+        this.answeredHeard = this.heard;
         this.stir();
         this.generating = true;
         this.flushHeard();
