@@ -351,7 +351,7 @@ export function createUsageStats(options: UsageStatsOptions) {
     plan(next);
   });
 
-  const begin = () => {
+  const begin = (now = false) => {
     let last: { start?: number; end?: number; day?: number } | undefined;
     let seen = 0;
     try {
@@ -374,7 +374,7 @@ export function createUsageStats(options: UsageStatsOptions) {
     flushTimer.unref();
     stopStalls?.();
     stopStalls = onLoopStall((stall) => capture({ e: "stall", where: "server", ms: stall.ms }));
-    plan(FIRST_UPLOAD_MS);
+    plan(now ? 0 : FIRST_UPLOAD_MS);
   };
 
   const halt = () => {
@@ -430,7 +430,7 @@ export function createUsageStats(options: UsageStatsOptions) {
       saveAnalyticsConsent(options.dataDir, enabled, current());
       if (!enabled || !available || on) return;
       on = started ? true : undefined;
-      if (started) begin();
+      if (started) begin(true);
     },
     /** Startup spans, once the first paint and the boot checks are in. */
     launched(values: Record<string, number>) {

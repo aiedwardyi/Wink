@@ -504,6 +504,18 @@ describe("timing", () => {
     await on.flush();
     expect(posts).toHaveLength(1);
   });
+
+  it("sends at once when stats are switched on, with the state and the launch", async () => {
+    vi.useFakeTimers();
+    const on = stats();
+    on.start();
+    on.launched({ mainFork: 800, mainWindow: 300, serverReady: 450, checksReady: 2000 });
+    on.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(0);
+    await on.flush();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(posts[0]!.batch.events.map((event) => event.e)).toEqual(expect.arrayContaining(["state", "launch"]));
+  });
 });
 
 describe("sessions", () => {
