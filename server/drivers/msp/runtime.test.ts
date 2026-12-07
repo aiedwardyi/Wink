@@ -3,7 +3,7 @@
 // folds into canonical events, interrupts and crashes settle cleanly.
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -14,6 +14,8 @@ import { ensureDirs } from "../../config.ts";
 import type { PrepareTurn, ProviderInstance, SendTurnInput } from "../../contracts.ts";
 import { toWslPath } from "../../env-path.ts";
 import * as procs from "../../procs.ts";
+import { readSessionSystem, SESSION_SYSTEM_DIR, sessionSystemFile, writeSessionSystem } from "../../session-system.ts";
+import { Store, type BotRecord } from "../../store.ts";
 import { createTempDirs, removeTempDir } from "../../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { fakeMuseInstall, museUpdate } from "../../testing/fake-muse-install.ts";
@@ -129,6 +131,7 @@ describe("MSP turns (fake host)", () => {
     delete process.env.FAKE_MSP_GATE_FILE;
     delete process.env.FAKE_MSP_VERSION;
     delete process.env.FAKE_MSP_CONTRIBUTOR;
+    delete process.env.FAKE_MSP_SESSION_ID;
     delete process.env.META_API_KEY;
     recorder?.stop();
     await instance?.dispose();
@@ -237,6 +240,93 @@ describe("MSP turns (fake host)", () => {
       await turn("two", "RULES", "gone-session");
       expect(JSON.parse(readFileSync(rpcDump, "utf8"))).toContain("session/resume");
       expect(sent(dump)).toBe("RULES\n\ntwo");
+    });
+
+    describe("across a Wink restart", () => {
+      let n = 0;
+      let id: string;
+      let CURSOR: string;
+      let store: Store;
+      let bot: BotRecord;
+      let dump: string;
+      const open = async () => {
+        store = new Store(() => ({ instanceId: "msp-test", model: "muse-spark-1.3" }));
+        bot ??= store.createBot({}, { seedMessages: false });
+        await create();
+        instance.adapter.onEvent((event) => {
+          if (event.type === "session.started" && event.sessionId) store.setResumeCursor(bot.id, "msp-test", event.sessionId, event.threadId);
+        });
+      };
+      // every bots save prunes system text whose cursor is gone
+      const restart = async () => {
+        recorder.stop();
+        await instance.dispose();
+        await open();
+        store.saveBots();
+      };
+      const send = async (text: string, system: string, guest = false) => {
+        const resumeCursor = store.taskByThread(bot.id, bot.threadId)?.resumeCursors["msp-test"] as string | undefined;
+        const { turnId } = await instance.adapter.sendTurn({ threadId: bot.threadId, text, system, resumeCursor, ...(guest && { readOnly: true }) });
+        await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+        return sent(dump);
+      };
+
+      beforeEach(async () => {
+        dump = join(scratch, "muse-system-restart.json");
+        process.env.FAKE_MSP_DUMP = dump;
+        bot = undefined as unknown as BotRecord;
+        // bots from earlier tests share this home, so each session needs its own id
+        id = `fake-msp-restart-${++n}`;
+        CURSOR = `project:${id}`;
+        process.env.FAKE_MSP_SESSION_ID = id;
+        await open();
+      });
+
+      it("sends only the turn text to a session that already holds the system", async () => {
+        expect(await send("one", "RULES")).toBe("RULES\n\none");
+        expect(store.taskByThread(bot.id, bot.threadId)?.resumeCursors["msp-test"]).toBe(CURSOR);
+        await restart();
+        expect(readSessionSystem("msp-test", CURSOR)).toBe("RULES");
+        expect(await send("two", "RULES")).toBe("two");
+        expect(await send("three", "RULES v2")).toBe("RULES v2\n\nthree");
+        await restart();
+        expect(readSessionSystem("msp-test", CURSOR)).toBe("RULES v2");
+        expect(await send("four", "RULES v2")).toBe("four");
+      });
+
+      it("keeps a desk session's held system across a restart", async () => {
+        const desk = `desk:${id}`;
+        expect(await send("one", "RULES", true)).toBe("RULES\n\none");
+        expect(store.taskByThread(bot.id, bot.threadId)?.resumeCursors["msp-test"]).toBe(desk);
+        await restart();
+        expect(readSessionSystem("msp-test", desk)).toBe("RULES");
+        expect(await send("two", "RULES", true)).toBe("RULES\n\ntwo");
+        await restart();
+        expect(readSessionSystem("msp-test", desk)).toBe("RULES");
+      });
+
+      it("drops the held system with its cursor", async () => {
+        await send("one", "RULES");
+        const held = join(SESSION_SYSTEM_DIR, sessionSystemFile("msp-test", CURSOR));
+        store.saveBots();
+        expect(existsSync(held)).toBe(true);
+        store.clearResumeCursors(bot.id, bot.threadId);
+        store.saveBots();
+        expect(existsSync(held)).toBe(false);
+        await restart();
+        expect(await send("two", "RULES")).toBe("RULES\n\ntwo");
+      });
+
+      it("sends the whole system once to a session an older build recorded under its bare id", async () => {
+        await send("one", "RULES");
+        rmSync(join(SESSION_SYSTEM_DIR, sessionSystemFile("msp-test", CURSOR)), { force: true });
+        writeSessionSystem("msp-test", id, "RULES");
+        await restart();
+        expect(existsSync(join(SESSION_SYSTEM_DIR, sessionSystemFile("msp-test", id)))).toBe(false);
+        expect(await send("two", "RULES")).toBe("RULES\n\ntwo");
+        await restart();
+        expect(await send("three", "RULES")).toBe("three");
+      });
     });
   });
 

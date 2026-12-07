@@ -187,7 +187,7 @@ it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queue
 it("keeps the comms depth cap and wires captured roots into every busy room path", () => {
   expect(source.text).toContain("const MAX_COMMS_DEPTH = 1;");
   const busy = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "queueBusyRoomMember");
-  const busyPath = ["rootId", "authority", "hands", "chainAsk"];
+  const busyPath = ["rootId", "authority", "hands", "chainAsk", "turnRootId"];
   // the lane's hand-off: the teammate's ask is settled, so it carries the ask only for its start recheck, plus the chain's asker
   expect(busy.map((call) => call.arguments.slice(8).map((arg) => arg.getText(source)))).toEqual([busyPath, busyPath, busyPath, ["rootId", "undefined", "authority ?? true", "asked"]]);
   const prepares = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "turnRegistry.prepare");

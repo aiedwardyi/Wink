@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { VERIFY_ROUTES, verifyCardStale, type VerifyCardData, type VerifyCounts, type VerifyIssue, type VerifyTile } from "../../shared/live-verify";
 import { request } from "@/lib/api-request";
-import { checkThread, closeShow, followPane, parkShow, showCheck, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
+import { checkThread, closeShow, followPane, onTab, parkShow, showCheck, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
 import type { Message } from "@/state/store";
 import { trackFeature, trackScreen } from "./usage-stats";
 
@@ -76,6 +76,14 @@ export function openPaneTool(tool: PaneTool, threadId: string, card: VerifyCardD
     showTerminal(threadId);
   } else if (open?.threadId === threadId) showCheck(threadId);
   else if (card && canWatch(card, phone)) openVerifyWatch({ threadId, owner: card.owner, live: verifyCardAction(card, phone && !card.doc) === "live" });
+}
+
+/** Every tab's Alt key: shuts the pane from that tab, else opens or fronts it. */
+export function togglePaneTool(tool: PaneTool, threadId: string, card: VerifyCardData | undefined) {
+  // A checker that shut itself leaves its tab picked with no pane on screen.
+  if (onTab(threadId) !== tool || tool === "check" && open?.threadId !== threadId) return openPaneTool(tool, threadId, card);
+  window.dispatchEvent(new Event("orbit:pane-key-close"));
+  closePane();
 }
 
 /** Whether the Check tab can open this check: live while it runs, its replay once done. A phone watches a doc check live; only a site check waits for the end. */

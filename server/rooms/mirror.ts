@@ -7,9 +7,10 @@ import { teamBot } from "./team-bots.ts";
 
 type MirrorStore = Pick<Store, "appendMessage" | "messagesFor" | "bot">;
 
-export type LocalRow = { text?: string; replyToId?: string };
+export type LocalRow = { text?: string; replyToId?: string } & Pick<Message, "answersCard" | "actedAt" | "waited" | "mentionIds">;
 
 function mirrorRoomEntry(store: MirrorStore, roomId: string, threadId: string, entry: RoomEntry, sendId?: string, local: LocalRow = {}): Message {
+  const { text: _text, replyToId: _replyToId, ...marks } = local;
   const replyTo = local.replyToId ? { id: local.replyToId } : entry.replyToId && store.messagesFor(threadId).find((message) => message.roomEntryId === entry.replyToId);
   const bot = entry.author.kind === "bot" ? store.bot(entry.author.id) : undefined;
   return store.appendMessage(threadId, {
@@ -22,9 +23,11 @@ function mirrorRoomEntry(store: MirrorStore, roomId: string, threadId: string, e
     ...(entry.author.kind === "person" ? { origin: "person" } : {}),
     ...(entry.author.kind === "bot" ? { from: { botId: entry.author.id, name: entry.author.name, color: bot?.color ?? (entry.author.owner ? teamBot(roomId, entry.author.id)?.color : undefined) ?? "" } } : {}),
     ...(replyTo ? { replyToId: replyTo.id } : {}),
+    ...(entry.askEnd ? { askEnd: entry.askEnd } : {}),
     ...(sendId ? { sendId } : {}),
     // the host's own text keeps its local files; the room's copies of them would show twice
     ...(entry.files && local.text === undefined ? { roomFiles: entry.files } : {}),
+    ...marks,
   });
 }
 

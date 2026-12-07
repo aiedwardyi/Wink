@@ -56,7 +56,7 @@ import { SaveStatus } from "./SaveStatus";
 import { STACK_BELOW, useStage } from "./MemoryMapStage";
 // the map's CSS comes with Bot details, so a Memory tab open never waits on a stylesheet
 import "./MemoryMap.css";
-import { trackFeatureOnce } from "@/lib/usage-stats";
+import { trackFeature, trackFeatureOnce } from "@/lib/usage-stats";
 
 // One Bot Details is up at a time. A bot switch mounts the next panel (keyed by
 // bot) while the last is still up, and must not replay the slide-in.
@@ -136,6 +136,7 @@ function KeepGoingCard({ bot }: { bot: Bot }) {
         method: "POST",
         body: JSON.stringify({ on: !on }),
       });
+      trackFeature(on ? "agentic.off" : "agentic.on");
       if (result.bot) dispatch({ type: "botPatched", bot: result.bot });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -614,6 +615,10 @@ export function SettingsPanel({
   const [localAutoWarning, setLocalAutoWarning] = useState<"auto" | null>(null);
   const [nameBefore, setNameBefore] = useState<{ id: string; name: string } | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  // over-limit Instructions stay in the field unsaved; a native maxLength would trim a paste silently
+  const [longDescription, setLongDescription] = useState<{ id: string; text: string } | null>(null);
+  const description = longDescription?.id === bot.id ? longDescription.text : (bot.description ?? "");
+  const descriptionTooLong = description.length > BOT_PROFILE_LIMITS.description;
   const patch = (
     p: Partial<
       Pick<
@@ -807,14 +812,20 @@ export function SettingsPanel({
                     onChange={(e) => patch({ title: e.target.value })}
                   />
                 </Field>
-                <Field label={t("bot.description")} hint={t("bot.descriptionHelp")} status={<SaveStatus id={bot.id} />}>
+                <Field label={t("bot.description")} hint={t("bot.descriptionHelp")} status={descriptionTooLong ? <span className="absolute right-0 top-0.5 text-[12px] font-normal leading-4 text-danger">{t("bot.descriptionTooLong")}</span> : <SaveStatus id={bot.id} />}>
                   <FitTextarea
                     watchMetrics
                     aria-label={t("bot.description")}
+                    aria-invalid={descriptionTooLong || undefined}
                     className={cn(DETAILS_INPUT, "min-h-[96px]")}
                     placeholder={t("bot.descriptionPlaceholder")}
-                    value={bot.description}
-                    onChange={(e) => patch({ description: e.target.value })}
+                    value={description}
+                    onChange={(e) => {
+                      const text = e.target.value;
+                      if (text.length > BOT_PROFILE_LIMITS.description) return setLongDescription({ id: bot.id, text });
+                      setLongDescription(null);
+                      patch({ description: text });
+                    }}
                   />
                 </Field>
               </div>

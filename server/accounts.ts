@@ -110,6 +110,9 @@ export class AccountService {
     return (this.defaultFor(of) ?? of) === id;
   }
   get drains(): Readonly<Record<string, AccountDrain>> { return this.state.drains ?? {}; }
+  /** Sign-outs still waiting on their login's check (not saved): each row shows one as a removal whose account stays in place. */
+  readonly signingOut = new Set<string>();
+  shownDrain(id: string): AccountDrain | undefined { return this.drains[id] ?? (this.signingOut.has(id) ? { destinationId: id, phase: "logout" } : undefined); }
 
   setDefault(of: string, accountId: string): Promise<void> {
     return this.change(() => {

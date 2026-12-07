@@ -8,6 +8,7 @@ import { removeTestData, testHome } from "../testing/test-home.ts";
 
 import { findCliCandidates, refreshPathCache, resetPathCacheForTests } from "../env-path.ts";
 import * as procs from "../procs.ts";
+import type { ProviderInstance, ProviderSnapshot } from "../contracts.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { ProviderRegistry } from "./registry.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
@@ -668,7 +669,7 @@ describe("ProviderRegistry", () => {
     const start = vi.spyOn(registry.logins, "start").mockImplementation(() => new Promise((resolve) => { finish = () => resolve({}); }));
     vi.spyOn(registry.logins, "state").mockReturnValue("complete");
     const logout = registry.signOut("a");
-    await Promise.resolve();
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
     expect(cancel).toHaveBeenCalledWith("a");
     expect(start).toHaveBeenCalledWith("a", "fake-cli", ["logout"], expect.any(Object), [], { scope: "fake", account: undefined, mode: "sign-out" });
     expect(await registry.startSignIn("a", false, "pc:")).toBeNull();
@@ -1314,6 +1315,71 @@ describe("ProviderRegistry", () => {
       expect(canReserve(pool, "t1")).toBe(true);
     } finally {
       vi.restoreAllMocks();
+      await registry.disposeAll();
+    }
+  });
+
+  it("shows the sign-in a driver's turn reports in its row at once, both ways, with no check", async () => {
+    const fake = makeFakeDriver();
+    type Changed = Parameters<NonNullable<ProviderInstance["onSignInChanged"]>>[0];
+    let changed: Changed | undefined;
+    const create = fake.driver.create;
+    fake.driver.create = async (input) => {
+      const instance = await create(input);
+      instance.onSignInChanged = (listener) => { changed = listener; return () => {}; };
+      return instance;
+    };
+    const registry = new ProviderRegistry([fake.driver]);
+    try {
+      await registry.load({ a: { driver: "fake" } });
+      let signedIn = true;
+      const snapshot = vi.fn(async (): Promise<ProviderSnapshot> => signedIn ? { state: "available", authenticated: true, account: "ed@example.com" } : { state: "available", authenticated: false });
+      registry.get("a")!.snapshot = snapshot;
+      await registry.describe();
+      const probed: string[] = [];
+      registry.onProbed((id) => probed.push(id));
+      const shown = async () => (await registry.describeKnown()).find((row) => row.instanceId === "a")!.snapshot;
+      signedIn = false;
+      changed!({ authenticated: false, account: undefined });
+      expect(await shown()).toEqual(expect.objectContaining({ authenticated: false, account: undefined }));
+      expect(registry.signedIn("a")).toBe(false);
+      signedIn = true;
+      changed!({ authenticated: true, account: "ed@example.com" });
+      changed!({ authenticated: true, account: "ed@example.com" });
+      expect(await shown()).toEqual(expect.objectContaining({ authenticated: true, account: "ed@example.com" }));
+      expect(registry.signedIn("a")).toBe(true);
+      expect(probed).toEqual(["a", "a"]);
+      expect(snapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      await registry.disposeAll();
+    }
+  });
+
+  it("shows a turn's sign-out even when the last check could not reach the CLI", async () => {
+    const fake = makeFakeDriver();
+    let changed: Parameters<NonNullable<ProviderInstance["onSignInChanged"]>>[0] | undefined;
+    const create = fake.driver.create;
+    fake.driver.create = async (input) => {
+      const instance = await create(input);
+      instance.onSignInChanged = (listener) => { changed = listener; return () => {}; };
+      return instance;
+    };
+    const registry = new ProviderRegistry([fake.driver]);
+    try {
+      await registry.load({ a: { driver: "fake" } });
+      let answers = true;
+      registry.get("a")!.snapshot = async (): Promise<ProviderSnapshot> => answers
+        ? { state: "available", authenticated: true, account: "ed@example.com" }
+        : { state: "unavailable", reason: "`agy` did not answer --version" };
+      await registry.describe();
+      // A check during a busy turn times out, then that turn says the saved sign-in is refused.
+      answers = false;
+      await registry.describe({ refresh: true });
+      changed!({ authenticated: false, account: undefined });
+      const row = (await registry.describeKnown()).find((entry) => entry.instanceId === "a")!.snapshot;
+      expect(row).toEqual(expect.objectContaining({ state: "unavailable", authenticated: false }));
+      expect(registry.signedIn("a")).toBe(false);
+    } finally {
       await registry.disposeAll();
     }
   });

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { shouldGuardTestData } from "../companion/src/test-profile.ts";
 import { augmentedPath } from "./env-path.ts";
 import { DATA_DIR, scrubbedEnv } from "./config.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
@@ -198,6 +199,8 @@ LABEL ${MANAGED_LABEL}="1" \\
 }
 
 async function sh(cmd: string, args: string[], timeout = 8000): Promise<{ stdout: string }> {
+  // A test's HOME is its fixture home: a real podman leaves storage there (mode-000 overlay work dirs) that cleanup cannot remove.
+  if (shouldGuardTestData()) throw new Error("tests never run a container engine");
   const { stdout } = await run(cmd, args, {
     timeout,
     windowsHide: true,

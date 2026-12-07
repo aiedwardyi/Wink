@@ -153,7 +153,7 @@ function openStream(roomId: string, key: string, after: number | string, withRea
           if (block.startsWith(": ")) stream.pings += 1;
           else if (block.startsWith("data: ")) {
             const frame = JSON.parse(block.slice(6)) as DoorFrame;
-            if (withReactions || frame.kind !== "reactions") stream.frames.push(frame);
+            if ((withReactions || frame.kind !== "reactions") && frame.kind !== "status") stream.frames.push(frame);
           }
         }
       });
@@ -642,6 +642,7 @@ describe("join", () => {
 
 describe("snapshot and stream", () => {
   it("snapshot: head, the last 200 entries and full state, 30 a minute", async () => {
+    configureRoomDoor({ store, hostName: () => "Hana" });
     const group = peopleRoom();
     store.patchGroup(group.id, { bulletin: "Be kind" });
     const { key, personId } = await joined(group, "Mina");
@@ -652,7 +653,7 @@ describe("snapshot and stream", () => {
     expect(res.body.entries).toHaveLength(200);
     expect(res.body.entries[0]).toEqual({ seq: 6, id: expect.any(String), at: expect.any(Number), author: { kind: "host", id: "host", name: "Edward" }, text: "line 6" });
     expect(res.body.state).toEqual({
-      version: expect.any(Number), roomName: "Team", instructions: "Be kind", host: "Edward",
+      version: expect.any(Number), roomName: "Team", instructions: "Be kind", answers: { kind: "everyone" }, host: "Hana",
       me: { id: personId, name: "Mina" }, people: [{ id: personId, name: "Mina", works: false }], bots: [], teamBots: [], myAsks: [],
     });
     for (let i = 1; i < 30; i += 1) expect((await call(`/room/v1/rooms/${group.hosted.roomId}/snapshot`, { key })).status).toBe(200);
@@ -929,17 +930,31 @@ describe("send", () => {
     expect(recentRoomEntries(group.hosted.roomId, 5).map((entry) => entry.text)).toEqual(["hi"]);
   });
 
-  it("cuts bodies over 16 KB before parse and refuses bad lines", async () => {
+  it("cuts oversized bodies before parse and refuses bad lines", async () => {
     const group = peopleRoom();
     const { key } = await joined(group, "Mina");
     const path = `/room/v1/rooms/${group.hosted.roomId}/send`;
-    expect(await post(path, { text: "x".repeat(16 * 1024) }, { key })).toMatchObject({ status: 413, body: { error: "too large" } });
+    expect(await post(path, { text: "x".repeat(160 * 1024) }, { key })).toMatchObject({ status: 413, body: { error: "too large" } });
     expect((await call(path, { method: "POST", key, body: "{" })).body).toEqual({ error: "bad request" });
     expect((await post(path, { text: 5 }, { key })).body).toEqual({ error: "bad request" });
     expect(await post(path, { text: "   " }, { key })).toMatchObject({ status: 400, body: { error: "message is empty" } });
     expect(await post(path, { text: "<attached-file>x" }, { key })).toMatchObject({ status: 400, body: { error: "team rooms don't take attachments" } });
-    expect((await post(path, { text: "y".repeat(5000) }, { key })).body.entry.text).toHaveLength(4000);
+    expect((await post(path, { text: "y".repeat(20_000) }, { key })).body.entry.text).toHaveLength(20_000);
     expect(recentRoomEntries(group.hosted.roomId, 5)).toHaveLength(1);
+  });
+
+  it("refuses a fresh line past the limit and keeps none of it, while a retry of a committed one finds its entry", async () => {
+    const group = peopleRoom();
+    const { key } = await joined(group, "Mina");
+    const path = `/room/v1/rooms/${group.hosted.roomId}/send`;
+    const long = `${"가".repeat(20_000)} and the tail.`;
+    expect(await post(path, { text: long, sendId: "send-fresh-0123456789" }, { key })).toMatchObject({ status: 413, body: { error: "too large" } });
+    expect(recentRoomEntries(group.hosted.roomId, 5)).toEqual([]);
+    for (const [sendId, cut] of [["send-older-0123456789", 4_000], ["send-capped-012345678", 20_000]] as const) {
+      const first = await post(path, { text: "가".repeat(cut), sendId }, { key });
+      expect(await post(path, { text: long, sendId }, { key })).toMatchObject({ status: 200, body: first.body });
+    }
+    expect(recentRoomEntries(group.hosted.roomId, 5)).toHaveLength(2);
   });
 });
 

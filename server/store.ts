@@ -19,7 +19,9 @@ import { syncPathChanged } from "./thread-sync-path.ts";
 import { THREAD_CACHE_CHARS, ThreadCache, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
-import { typedText } from "../shared/room-routing.ts";
+import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
+
+export { mentionedBots, roomResponders };
 import { removeWorkspace } from "./workspace.ts";
 import { readSessionSystem, SESSION_SYSTEM_DIR, sessionSystemFile, writeSessionSystem } from "./session-system.ts";
 import { newId, type CloudBackend, type ModelSelection, type ThreadId } from "./contracts.ts";
@@ -29,6 +31,8 @@ import { clearAccountSessions } from "./account-sessions.ts";
 import { validateProjectNotes } from "./project-notes.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { noticeText } from "./rooms/db.ts";
+import { roomTaskThreads } from "./rooms/joined.ts";
+import { typedByHost } from "./replies.ts";
 import { coalescedSave } from "./save-defer.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
@@ -42,7 +46,7 @@ import {
   writeTaskResumePacket,
   type TaskResumePacket,
 } from "./task-state.ts";
-import { logDroppedAsks } from "./task-dropped.ts";
+import { appendDoneLog, doneLines, logDroppedAsks } from "./task-dropped.ts";
 import { lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
 import {
   botAvatarChoiceSchema,
@@ -83,6 +87,8 @@ export interface OptionCardData {
   title: string;
   subtitle: string;
   options: string[];
+  /** an ask_user card: each option's one-line detail, "" for none */
+  details?: string[];
   answered?: string;
   /** a provider question's typed answer; `answered` holds only "answer" */
   answerText?: string;
@@ -139,6 +145,8 @@ export interface SecretRequestCardData {
   provided?: boolean;
   dismissed?: boolean;
   resumed?: boolean;
+  /** Asked again below: the newer box is the open one. */
+  retired?: boolean;
   error?: string;
 }
 
@@ -178,6 +186,8 @@ export interface Message {
     writes?: string[];
     setup?: boolean;
     signIn?: boolean;
+    /** the provider refuses this signed-in account; `name` carries its own line */
+    accountRefused?: boolean;
     accountId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
@@ -193,10 +203,12 @@ export interface Message {
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
   steered?: boolean;
-  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. */
-  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true; receipt?: true };
+  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
+  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
   roomEcho?: { groupId: string; noted?: true };
+  /** A group line its owner took home, kept under its real author. */
+  takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
   /** Hidden: a later text of its turn says the same, so replay skips it. */
@@ -230,6 +242,12 @@ export interface Message {
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
   askedBy?: string;
+  /** group threads: the line the bot's turn that posted this row answers. */
+  turnLineId?: string;
+  /** Team room rows: an ask's line that ended it without an answer. */
+  askEnd?: import("../shared/ask-end.ts").AskEnd;
+  /** group threads: the row its turn ended on, saved as the turn completed; a row before it is never the answer. */
+  turnEnd?: true;
   /** group threads: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
   /** A tapped choice's line: the ask_user card it answers. */
@@ -247,12 +265,14 @@ export interface Message {
   author?: import("./rooms/db.ts").RoomAuthor;
   /** A joined room's row that anyone but this PC's person typed: no replay lets its @ name a file. */
   guest?: boolean;
+  /** A joined room's Reply: who wrote the room line it answers; that line stays in the room. */
+  repliedTo?: string;
   roomEntryId?: string;
   roomFiles?: import("./rooms/db.ts").RoomFile[];
   quiet?: true;
   snagIds?: string[];
   reportIds?: string[];
-  noteType?: "team-report";
+  noteType?: "team-report" | "held-spawn";
   /** emoji reactions; by = "user" or a member botId. */
   reactions?: Array<{ emoji: string; by: string }>;
   /** comm chips: "Message to @X" in the caller's chat, linking to the
@@ -371,6 +391,8 @@ export interface TaskRecord {
    * taken turns since — so this is what decides an inline replay. Absent
    * on tasks from before the field existed. */
   lastInstanceId?: string;
+  /** A private chat holding lines its owner took home from one group; group turns never read it. */
+  notesFrom?: { id: string; name: string };
   /** model used by the most recent dispatch; absent on older tasks */
   lastModel?: string;
   /** what this task has spent: banked once per turn from turn.completed */
@@ -435,8 +457,9 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
   if (message.role !== "bot" && !message.from) return message;
   const out = { ...message };
   if (typeof out.text === "string") out.text = redactSecretsInText(out.text);
-  const compaction = readContextCompaction({ value: out.compaction });
-  if (compaction.status === "valid") {
+  // an absent field is never valid, and the schema check was most of a long chat's frame build
+  const compaction = out.compaction === undefined ? undefined : readContextCompaction({ value: out.compaction });
+  if (compaction?.status === "valid") {
     out.compaction = { ...compaction.value, summary: redactSecretsInText(compaction.value.summary) };
   }
   if (out.tool) {
@@ -469,6 +492,7 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
     // them. The grant "always allow" matches on card.allowKey, not on these.
     if (typeof card.tool === "string") card.tool = redactSecretsInText(card.tool);
     if (Array.isArray(card.options)) card.options = card.options.map(redactSecretsInText);
+    if (Array.isArray(card.details)) card.details = card.details.map(redactSecretsInText);
     // Routine definitions are executable bot-authored text stored behind the
     // visible summary. Scrub the durable payload too so nesting it on a card
     // cannot bypass the transcript's secret-redaction boundary.
@@ -712,34 +736,6 @@ export function agentRoster<T extends { id: string; hidden?: boolean; section?: 
   return [...peers.filter(home), ...peers.filter((bot) => !home(bot))];
 }
 
-/** Resolve @mentions in a message against a bot roster: `@` must start a
- * word, the name must end on a word boundary (so "@New Bottle" never matches
- * "New Bot"), names match case-insensitively, longest name wins (so
- * "@New Bot 2" never half-matches "New Bot"), hidden bots skipped, results
- * deduped. Callers pre-filter the sender out of `peers`. */
-export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: T[], picked: readonly string[] = []): T[] {
-  const candidates = peers
-    .filter((p) => !p.hidden && p.name.trim())
-    .sort((a, b) => b.name.length - a.name.length);
-  const lower = text.toLowerCase();
-  const found: T[] = [];
-  let at = -1;
-  while ((at = lower.indexOf("@", at + 1)) !== -1) {
-    if (at > 0 && !/\s/.test(text[at - 1])) continue; // user@host, not a tag
-    const rest = lower.slice(at + 1);
-    const named = candidates.filter((p) => {
-      const name = p.name.toLowerCase();
-      if (!rest.startsWith(name)) return false;
-      const after = rest[name.length]; // must not run into a longer word
-      return after === undefined || !/[a-z0-9]/i.test(after);
-    });
-    const chosen = named.filter((p) => p.name.length === named[0]!.name.length && p.id !== undefined && picked.includes(p.id));
-    // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake
-    const hit = chosen.find((p) => !found.includes(p)) ?? chosen[0] ?? named[0];
-    if (hit && !found.includes(hit)) found.push(hit);
-  }
-  return found;
-}
 
 /** Normalize persisted or API-provided routing. Old rooms did not have this
  * field; giving them their first member as lead fixes the old silent-send
@@ -766,35 +762,6 @@ export function normalizeGroupDefaultResponder(
   return { kind: "member", botId: memberIds[0] };
 }
 
-/** Resolve the bots invoked by a human room message. Explicit targets win,
- * then the member it replies to; otherwise the room policy chooses one
- * member, everyone, or nobody. A reply to an archived member or a
- * teammate's bot wakes nobody here, as a guest's does. */
-export function roomResponders<T extends { id: string; name: string; hidden?: boolean }>(
-  text: string,
-  members: T[],
-  defaultResponder: GroupDefaultResponder,
-  replyTo?: Pick<Message, "from" | "author">,
-  picked?: readonly string[],
-  others: readonly string[] = [],
-): T[] {
-  const available = members.filter((member) => !member.hidden);
-  const typed = typedText(text);
-  if (/(?:^|\s)@everyone\b/i.test(typed)) return available;
-  const mentioned = mentionedBots(typed, available, picked);
-  if (mentioned.length) return mentioned;
-  const replied = members.find((member) => member.id === replyTo?.from?.botId);
-  if (replied) return replied.hidden ? [] : [replied];
-  if (replyTo?.author?.owner) return [];
-  // a line to a person or a teammate's bot is not for this PC's bots
-  if (mentionedBots(typed, others.map((name) => ({ name }))).length) return [];
-  if (defaultResponder.kind === "everyone") return available;
-  if (defaultResponder.kind === "member") {
-    const lead = available.find((member) => member.id === defaultResponder.botId);
-    return lead ? [lead] : [];
-  }
-  return [];
-}
 
 /** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key), and a parent is stored
  * before its children, so the walk reads back through the rows once and builds an id map only for one that is not. */
@@ -1469,6 +1436,12 @@ export class Store {
   row(threadId: string, messageId: string): Message | undefined {
     const t = this.threads.peek(threadId);
     return t ? t.messages.find((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
+  }
+
+  /** A routine run's card: the cached copy when the thread is loaded, else an index read. */
+  routineRunRow(threadId: string, runId: string): Message | undefined {
+    const t = this.threads.peek(threadId);
+    return t ? t.messages.find((m) => m.kind === "routine.run" && m.routineRun?.runId === runId) : mdb.routineRunRow(threadId, runId);
   }
 
   activeLeaf(threadId: string): string | null {
@@ -2373,7 +2346,24 @@ export class Store {
     const saved = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(packet) : writeTaskResumePacket(packet);
     this.taskPackets.set(packet.threadId, saved);
     logDroppedAsks(saved, before?.asks, seen, packet.asks);
+    this.logDoneWork(before, packet, seen);
     return saved;
+  }
+
+  // closes, parks, finished notes and skipped steps go to the bot's done log, never a joined room's; the owner's words ride only when he typed them
+  private logDoneWork(before: TaskResumePacket | null | undefined, packet: TaskResumePacket, seen: readonly TaskAsk[]): void {
+    try {
+      const said = () => {
+        const message = packet.instructionId ? this.row(packet.threadId, packet.instructionId) : undefined;
+        // a pasted block or an attached file's tag is not the owner's words
+        return message && typedByHost(message) ? typedText(message.text ?? "").trim() || undefined : undefined;
+      };
+      const writer = packet.updatedBy === "bot" ? this.bot(packet.botId)?.name ?? packet.botId : "Wink";
+      const lines = doneLines(before, packet, seen, { writer, said });
+      if (lines.length && !roomTaskThreads().has(packet.threadId)) appendDoneLog(packet.botId, lines);
+    } catch (error) {
+      console.error("task state: done log failed", error);
+    }
   }
 
   settleTaskPacket(threadId: string): void {
@@ -2387,7 +2377,7 @@ export class Store {
 
   /** A fresh context on the same bot: new thread, new session, same
    * persona/tools/computer. Becomes the active task. */
-  createTask(botId: string, title?: string, activate = true): TaskRecord | null {
+  createTask(botId: string, title?: string, activate = true, notesFrom?: TaskRecord["notesFrom"]): TaskRecord | null {
     const bot = this.bot(botId);
     if (!bot) return null;
     const task: TaskRecord = {
@@ -2395,6 +2385,7 @@ export class Store {
       title: title?.trim() || UNTITLED_TASK,
       createdAt: Date.now(),
       resumeCursors: {},
+      ...(notesFrom ? { notesFrom } : {}),
     };
     bot.tasks = [task, ...(bot.tasks ?? [])];
     if (activate) {

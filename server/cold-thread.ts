@@ -4,7 +4,7 @@ import { Worker } from "node:worker_threads";
 
 import { offscreenLimit } from "./chat-tail.ts";
 import type { TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadVersion, type FindPlace, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadVersion, type FindPlace, type RecallHit, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars } from "./thread-cache.ts";
@@ -186,6 +186,18 @@ export async function findInChat(threadId: string, query: string, limit: number,
     stop();
   }
   return { hits: hits.slice(0, limit), more: hits.length > limit };
+}
+
+/** search_my_chats' hits in one chat, read on the scan worker; a failed read throws, never falling back to the thread that serves the app. */
+export async function recallInChat(threadId: string, read: RecallRead): Promise<{ hits: RecallHit[]; through?: number }> {
+  await committed();
+  return (scans ??= startReader())({ threadId, recall: read });
+}
+
+/** The id of the bot's answer to the ask at rowid `row`, read on the scan worker; none when someone else spoke first or nobody answered. */
+export async function replyInChat(threadId: string, row: number): Promise<string | undefined> {
+  await committed();
+  return (await (scans ??= startReader())({ threadId, replyTo: row })).replyId;
 }
 
 /** A Map row's reason from an unloaded chat, or null when the store must answer (loaded, no rows here, or the read failed). */
@@ -432,16 +444,22 @@ export function warmChats(
     const cold = chats().filter((chat) => !store.loaded(chat.threadId) && !tried.has(chat.threadId));
     return cold.find((chat) => chat.id === first) ?? cold[0];
   };
+  const settle = (threadId: string) => {
+    // a chat coldLoad is reading lands off this thread, and a warm would read it whole here; one that ends without landing it is warmed then
+    const load = loads.get(threadId);
+    if (load) return void load.then(() => settle(threadId));
+    try {
+      if (!store.loaded(threadId) && !threadOver(threadId, WARM_ROW_CAP)) store.warm(threadId);
+    } catch (error) {
+      // a failed thread stays cold, and loads (or fails) on its own request
+      console.error("warm chats failed", threadId, error);
+    }
+  };
   const warm = async () => {
     for (let chat = next(); chat; chat = next()) {
       tried.add(chat.threadId);
       await new Promise((resolve) => setImmediate(resolve));
-      try {
-        if (!store.loaded(chat.threadId) && !threadOver(chat.threadId, WARM_ROW_CAP)) store.warm(chat.threadId);
-      } catch (error) {
-        // a failed thread stays cold, and loads (or fails) on its own request
-        console.error("warm chats failed", chat.threadId, error);
-      }
+      settle(chat.threadId);
     }
   };
   // not awaited: the warm stays out of the startup line's checks time

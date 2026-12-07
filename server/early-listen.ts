@@ -27,6 +27,7 @@ export const EARLY_MIME: Record<string, string> = {
   ".woff2": "font/woff2",
   ".mp3": "audio/mpeg",
   ".mp4": "video/mp4",
+  ".wasm": "application/wasm",
 };
 
 export type HarnessHandler = (req: IncomingMessage, res: ServerResponse) => unknown;

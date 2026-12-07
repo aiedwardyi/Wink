@@ -152,7 +152,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
   const [commitPick, setCommitPick] = useState<{ worker: string; sha: string } | null>(null);
   const sha = helper && commitPick?.worker === helper.id ? commitPick.sha : null;
   const [view, setView] = useState<View>("changed");
-  const [files, setFiles] = useState(true);
+  const [files, setFiles] = useState(false);
   const [current, setCurrent] = useState<string | null>(null);
   const [slots, setSlots] = useState<ReadonlyMap<string, number>>(() => new Map());
   const stream = useRef<HTMLDivElement>(null);

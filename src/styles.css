@@ -2270,6 +2270,20 @@ html:lang(ko) {
     color: var(--color-ink-secondary);
   }
 
+  /* the counter above numbers the question's rows, so their own number box steps aside */
+  [data-term-choices] [data-choice-number] {
+    display: none;
+  }
+
+  /* and the answer runs on from that number, as a pill's does */
+  [data-term-choices] [data-choice-label] {
+    display: inline;
+  }
+
+  [data-term-choices] [data-choice-label] > * + * {
+    margin-left: 0.5rem;
+  }
+
   .term-status {
     position: relative;
     z-index: 1;
@@ -2527,12 +2541,6 @@ html:lang(ko) {
     "Malgun Gothic", system-ui, sans-serif;
   --radius-lg: 6px;
   --radius-xl: 8px;
-}
-
-/* Precision reads in the roomier Geist; Snow Night keeps Space Grotesk. */
-[data-skin="precision"]:not(:lang(ko)) {
-  --font-sans: var(--font-geist) "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
-    "Malgun Gothic", system-ui, sans-serif;
 }
 
 /* Korean keeps the old faces: Space Grotesk first would set the Hangul baseline and spaces. */
@@ -2947,10 +2955,15 @@ html:lang(ko) {
   --color-syntax-tag: #166534;
   --color-syntax-invalid: #b42318;
 
-  --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system,
-    BlinkMacSystemFont, "Malgun Gothic", system-ui, sans-serif;
   --radius-lg: 12px;
   --radius-xl: 18px;
+}
+
+/* Precision reads in Messenger's system face; Snow Night keeps Space Grotesk. */
+[data-skin="messenger"],
+[data-skin="precision"]:not(:lang(ko)) {
+  --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system,
+    BlinkMacSystemFont, "Malgun Gothic", system-ui, sans-serif;
 }
 
 [data-skin="messenger"] [data-orbit-message] [data-orbit-message-content] {

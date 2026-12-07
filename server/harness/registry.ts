@@ -19,6 +19,7 @@ import { EngineLogin, type LoginCapture, type SignInMode } from "../engine-login
 import { withWslProbeSnapshot } from "../wsl-gate.ts";
 import { warmPool as sharedWarmPool, type WarmPool } from "../drivers/warm-pool.ts";
 import { retiredEngineLabel } from "../../shared/model-selection.ts";
+import { shownLogin } from "../../shared/usage-identity.ts";
 import type {
   AnyProviderDriver,
   InstanceConfigMap,
@@ -52,18 +53,19 @@ interface Probe {
   models?: ModelCatalog;
 }
 
-// The last confirmed sign-in: a check that could not tell (a timeout, a missing CLI) never changes it. Cleared with the probe, so a new account starts unconfirmed.
+// The last finished answer about the sign-in, address included: a check that could not tell (a timeout, a missing CLI) changes neither.
+// Only rows read it; a sign-out compares a fresh answer. Cleared with the probe, so a new account starts unconfirmed.
 class Probes extends Map<InstanceId, Probe> {
-  private confirmed = new Map<InstanceId, boolean>();
+  private confirmed = new Map<InstanceId, Pick<ProviderSnapshot, "authenticated" | "account">>();
   override set(id: InstanceId, probe: Probe) {
-    const { state, authenticated } = probe.snapshot;
-    if (authenticated !== undefined) this.confirmed.set(id, authenticated);
-    else if (state === "available" && this.confirmed.has(id)) probe.snapshot = { ...probe.snapshot, authenticated: this.confirmed.get(id) };
+    const { state, authenticated, account } = probe.snapshot;
+    if (authenticated !== undefined) this.confirmed.set(id, { authenticated, account });
+    else if (state === "available" && this.confirmed.has(id)) probe.snapshot = { ...probe.snapshot, ...this.confirmed.get(id) };
     return super.set(id, probe);
   }
   override delete(id: InstanceId) { this.confirmed.delete(id); return super.delete(id); }
   override clear() { this.confirmed.clear(); super.clear(); }
-  signedIn(id: InstanceId) { return this.confirmed.get(id); }
+  signedIn(id: InstanceId) { return this.confirmed.get(id)?.authenticated; }
 }
 
 const CHECKING: Probe = { snapshot: { state: "checking" }, cliCandidates: [] };
@@ -116,10 +118,12 @@ function cliOfRaw(raw: unknown): string | undefined {
 export class ProviderRegistry {
   readonly logins = new EngineLogin();
   // The sign-out in flight per instance; a press while one runs gets its answer.
-  private signingOut = new Map<string, Promise<boolean>>();
+  private signingOut = new Map<string, Promise<boolean | "changed">>();
+  private logouts = new Map<string, Promise<unknown>>();
   private accounts = new Map<string, AccountContext>();
   private blockedAccounts = new Set<string>();
   private checkingAccounts = new Set<string>();
+  private unverifiedAccounts = new Set<string>();
   private accountIdentity?: (id: string, snapshot: ProviderSnapshot) => Promise<void>;
   private userSignedOut?: (id: string) => boolean;
   private environmentByInstance = new Map<InstanceId, Record<string, string>>();
@@ -200,6 +204,7 @@ export class ProviderRegistry {
           // A provider reload defers like a cold load where the check would start the CLI in a missing home; Sign In creates it.
           ...(entry.account && (options?.deferAccountAuth || missingAccountHome(entry.account)) ? { deferAccountAuth: true } : {}),
         });
+        live.onSignInChanged?.((signIn) => this.signInChanged(instanceId, live, signIn));
         return { entry: { instanceId, live }, rawCli, incarnation } satisfies { entry: RegistryEntry; rawCli?: string; incarnation?: string };
       } catch (e) {
         return {
@@ -278,7 +283,8 @@ export class ProviderRegistry {
     const id = instance.instanceId;
     for (const key of ["generateText", "reviewPermission", "prepare", "snapshot"] as const) {
       const method = instance[key];
-      if (!method) continue;
+      // Where checks and the logout share one line, a check holds nothing: the logout waits its turn.
+      if (!method || (key === "snapshot" && instance.afterSignInCheck)) continue;
       Object.assign(instance, { [key]: async (...args: unknown[]) => {
         if (key !== "snapshot" && this.accountBlocked(id)) throw new Error("Account authentication is unavailable");
         this.helperWork.set(id, (this.helperWork.get(id) ?? 0) + 1);
@@ -300,6 +306,7 @@ export class ProviderRegistry {
   }
   blockAccount(id: string, blocked: boolean) {
     this.checkingAccounts.delete(id);
+    this.unverifiedAccounts.delete(id);
     if (blocked) this.blockedAccounts.add(id);
     else {
       this.blockedAccounts.delete(id);
@@ -315,14 +322,15 @@ export class ProviderRegistry {
     this.blockAccount(id, true);
     this.checkingAccounts.add(id);
   }
-  /** Blocked for a reason that shows as signed out; an account whose check is still running is not. */
-  accountStopped(id: string) { return this.blockedAccounts.has(id) && !this.checkingAccounts.has(id); }
+  /** Blocked for a reason that shows as signed out; an account whose check is still running, or could not tell, is not. */
+  accountStopped(id: string) { return this.blockedAccounts.has(id) && !this.checkingAccounts.has(id) && !this.unverifiedAccounts.has(id); }
   accountChecking(id: string) { return this.checkingAccounts.has(id); }
-  recordUnverifiedAccountCheck(id: string, snapshot: ProviderSnapshot) {
+  /** Its check could not tell: held from new turns until one answers, while its row keeps the last answer. A CLI that is not available shows so, as before. */
+  holdUnverifiedAccount(id: string, snapshot: ProviderSnapshot) {
     this.probing.delete(id);
     this.blockAccount(id, true);
-    this.recordAccountCheck(id, { ...snapshot, authenticated: undefined, account: undefined,
-      accountIdentity: undefined, accountAuthenticated: undefined, authChecked: snapshot.state === "available" });
+    if (snapshot.state === "available") this.unverifiedAccounts.add(id);
+    else this.recordAccountCheck(id, { ...snapshot, authenticated: undefined, account: undefined, accountIdentity: undefined, accountAuthenticated: undefined });
   }
   recordAccountCheck(id: string, snapshot: ProviderSnapshot) {
     if (!this.accounts.has(id) || this.probing.has(id)) return;
@@ -342,22 +350,48 @@ export class ProviderRegistry {
   // An account under a check never shows an earlier probe: its sign-in may have changed since.
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
-  cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
-  async retryAccount(id: string) {
-    const entry = this.byId.get(id);
-    if (entry?.live) await (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan(), { refresh: true }, true));
+  /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
+   * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
+  private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
+    const probe = this.probed.get(id);
+    if (this.get(id) !== live || this.accounts.has(id) || !probe) return;
+    if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
+    this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
+    this.probeVersion += 1;
+    for (const listener of this.probedListeners) listener(id);
   }
-  /** Reads the account's CLI home again, a signed-out base's too, so an account action sees the login there now. */
+  cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
+  /** The sign-in a check started now finds, as a row shows it (shownLogin): the check's own answer, never the row's. */
+  async checkedLogin(id: InstanceId) {
+    const live = this.get(id);
+    const now: Pick<ProviderSnapshot, "authenticated" | "account"> = await (live?.afterSignInCheck ? live.afterSignInCheck(async (answer) => answer) : live?.snapshot({ refresh: true }))?.catch(() => undefined) ?? {};
+    return shownLogin({ authenticated: now.authenticated, account: now.account });
+  }
+  /** Reads the account's CLI home again, a signed-out base's too, so a refused sign-out shows the login there now. */
   async recheck(id: string) {
     const entry = this.byId.get(id);
     if (entry?.live) await (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan(), { refresh: true }));
+  }
+  async retryAccount(id: string) {
+    const entry = this.byId.get(id);
+    if (entry?.live) await (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan(), { refresh: true }, true));
   }
   accountAvailable(id: string, confirmed = false) {
     const snapshot = this.probed.get(id)?.snapshot;
     return Boolean(this.get(id)?.enabled) && !this.accountBlocked(id) && snapshot?.state !== "unavailable" &&
       (confirmed ? snapshot?.authenticated === true : snapshot?.authenticated !== false);
   }
-  accountBusy(id: string) { return this.probing.has(id) || this.modelRefreshInFlight.has(id) || this.helperWork.has(id) || this.logins.state(id) === "pending" || this.get(id)?.accountBusy?.() === true; }
+  accountBusy(id: string) { return this.accountBusyReason(id) !== undefined; }
+  accountBusyReason(id: string) {
+    // Where checks and the logout share one line, a running check holds nothing: the logout waits its turn.
+    if (this.probing.has(id) && !this.queuesSignOut(id)) return "sign-in check";
+    if (this.modelRefreshInFlight.has(id)) return "model refresh";
+    if (this.helperWork.has(id)) return `${this.helperWork.get(id)} helper call${this.helperWork.get(id) === 1 ? "" : "s"}`;
+    if (this.logins.state(id) === "pending") return "pending sign-in";
+    if (this.get(id)?.accountBusy?.() === true) return "engine turn or helper";
+  }
+  /** Its sign-out waits in the login's line of checks, which may take as long as a check does. */
+  queuesSignOut(id: string) { return Boolean(this.get(id)?.afterSignInCheck); }
   invalidateAccount(id: string) { this.holdIdentity(id, "account"); this.get(id)?.invalidateAccount?.(); this.forget(id); }
 
   /** Warm helpers for this instance stay unadoptable until a later probe settles who is signed in. */
@@ -467,28 +501,48 @@ export class ProviderRegistry {
     return this.signingOut.has(instanceId);
   }
 
-  async signOut(instanceId: InstanceId) {
+  /** `login` is the sign-in the pressed row showed (shownLogin): the logout runs only when a check that ends after the press finds it, else "changed". */
+  async signOut(instanceId: InstanceId, login?: string | null): Promise<boolean | "changed" | null> {
     const config = this.loginConfig(instanceId);
     if (!config?.install?.logout) return null;
     // A second press (another client, the phone, a reload, a retry) waits for the running sign-out and gets its answer.
     const running = this.signingOut.get(instanceId);
     if (running) return running;
-    let join!: (out: Promise<boolean>) => void;
-    const shared = new Promise<boolean>((resolve) => { join = resolve; });
+    let join!: (out: Promise<boolean | "changed">) => void;
+    const shared = new Promise<boolean | "changed">((resolve) => { join = resolve; });
     shared.catch(() => undefined);
     this.signingOut.set(instanceId, shared);
-    const out = this.signOutOnce(instanceId, config, config.install.logout);
+    const out = this.signOutOnce(instanceId, config, config.install.logout, login);
     join(out);
     return out;
   }
 
-  private async signOutOnce(instanceId: InstanceId, config: NonNullable<ReturnType<ProviderRegistry["loginConfig"]>>, logout: string[]) {
+  private async signOutOnce(instanceId: InstanceId, config: NonNullable<ReturnType<ProviderRegistry["loginConfig"]>>, logout: string[], login?: string | null) {
     const since = this.holdIdentity(instanceId, "sign-out");
     try {
       await this.logins.cancel(instanceId);
-      await this.logins.start(instanceId, config.cli, logout, config.env, [], { scope: config.engine, account: config.account, mode: "sign-out" });
-      await this.logins.wait(instanceId);
-      let success = this.logins.state(instanceId) === "complete";
+      const checked = this.get(instanceId);
+      // One logout helper per engine at a time, as the account queue kept them before sign-outs waited on their checks.
+      const logOut = () => {
+        const run = (this.logouts.get(config.engine) ?? Promise.resolve()).then(async () => {
+          await this.logins.start(instanceId, config.cli, logout, config.env, [], { scope: config.engine, account: config.account, mode: "sign-out" });
+          await this.logins.wait(instanceId);
+          return this.logins.state(instanceId) === "complete";
+        });
+        this.logouts.set(config.engine, run.catch(() => {}));
+        return run;
+      };
+      // A check's own answer, never the row: the row keeps its last answer through a check that could not tell.
+      const shown = async (now: Pick<ProviderSnapshot, "authenticated" | "account">) => {
+        if (login === undefined || shownLogin({ authenticated: now.authenticated, account: now.account }) === login) return logOut();
+        console.warn(`accounts: sign-out of ${instanceId} refused, its sign-in ${now.authenticated === undefined ? "could not be read" : "is not the one shown"}`);
+        if (checked && now.authenticated !== undefined) this.signInChanged(instanceId, checked, now);
+        return "changed" as const;
+      };
+      const ran = checked?.afterSignInCheck ? await checked.afterSignInCheck(shown)
+        : login === undefined ? await logOut() : await shown(await checked?.snapshot({ refresh: true }).catch(() => ({})) ?? {});
+      if (ran === "changed") { this.settleIdentity(instanceId, since); return ran; }
+      let success = ran;
       const signingOut = this.get(instanceId);
       if (success && !config.account) signingOut?.signedOutByCli?.();
       else if (!success && !config.account && signingOut?.signOutWithoutCli) success = await signingOut.signOutWithoutCli(this.logins.capture(instanceId).error);
@@ -499,7 +553,10 @@ export class ProviderRegistry {
         if (live) {
           // A probe started before logout must not restore the old authentication.
           this.probing.delete(instanceId);
-          const snapshot = await live.snapshot({ refresh: true });
+          // In a shared line the check after the logout is a new one, and its real answer decides.
+          const snapshot: ProviderSnapshot = live.afterSignInCheck
+            ? { ...previous?.snapshot ?? { state: "available" }, ...await live.afterSignInCheck(async (now) => now) }
+            : await live.snapshot({ refresh: true });
           success = success && (this.accounts.has(instanceId) ? snapshot.accountAuthenticated === false : snapshot.authenticated === false);
           if (this.get(instanceId) === live) this.probed.set(instanceId, {
             ...previous, snapshot,

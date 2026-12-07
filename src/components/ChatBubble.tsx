@@ -375,14 +375,14 @@ const Bubble = memo(function Bubble({
   };
 
   const menuTarget =
-    message.kind === "text" && (!message.placeholder || queuedActions)
+    message.kind === "text" && (!message.placeholder || user)
       ? {
         threadId,
         message,
         copyText: user ? visibleText : text,
         user: user && !message.from,
         pinned,
-        canPin: (user && !message.from) || (!streaming && !dock?.live),
+        canPin: !message.placeholder && ((user && !message.from) || (!streaming && !dock?.live)),
         queued: queuedActions,
       }
       : null;
@@ -424,14 +424,14 @@ const Bubble = memo(function Bubble({
         style={dock?.wrap && !hasReactions ? { paddingBottom: "2.5rem" } : undefined}
       >
         {!user && <div className="orbit-message-speaker hidden">{botName}</div>}
-        {user && !message.placeholder && (
+        {user && (
           <div
             data-message-hover-actions
             className="pointer-events-none absolute right-0 bottom-0 z-20 flex items-center gap-0.5 whitespace-nowrap opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100"
           >
             {/* editing rewinds the thread, so it waits for the turn to end -
                 same rule as the version switcher below */}
-            {message.kind === "text" && !webhookView && !busy && (
+            {message.kind === "text" && !webhookView && !busy && !message.placeholder && (
               <button
                 onClick={() => onStartEdit(message.id)}
                 aria-label={t("chat.editMessage")}
@@ -442,15 +442,17 @@ const Bubble = memo(function Bubble({
               </button>
             )}
             <CopyButton text={visibleText} className="opacity-100" />
-            <button
-              type="button"
-              onClick={() => onReply(message)}
-              aria-label={t("chat.replyToMessage")}
-              className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-              title={t("chat.replyToMessage")}
-            >
-              <MessageSquareReply size={14} />
-            </button>
+            {!message.placeholder && (
+              <button
+                type="button"
+                onClick={() => onReply(message)}
+                aria-label={t("chat.replyToMessage")}
+                className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
+                title={t("chat.replyToMessage")}
+              >
+                <MessageSquareReply size={14} />
+              </button>
+            )}
 
           </div>
         )}

@@ -1,10 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
-import { roomResponders } from "../../server/store.ts";
+import { groupResponders } from "../../server/group-responders";
+import { configureRoomAsks } from "../../server/rooms/asks";
+import { closeRoomsDb, createRoom } from "../../server/rooms/db";
+import { addTeamBot } from "../../server/rooms/team-bots";
+import { roomResponders, Store } from "../../server/store.ts";
 
-import { translate } from "./i18n";
+import { imageSupportForTargets } from "./composer-attachments";
 import { roomLineSteers } from "./composer-busy";
-import { groupComposerHint, groupResponseHint, roomRespondersForComposer } from "./group-routing";
+import { groupComposerHint, groupResponseHint, roomRespondersForComposer, taggedResponder } from "./group-routing";
+import { translate } from "./i18n";
+import { roomPeople, roomTeamBots } from "./team-rooms";
+
+afterAll(() => {
+  configureRoomAsks(null);
+  closeRoomsDb();
+});
 
 describe("roomRespondersForComposer", () => {
   const members = [
@@ -53,8 +64,58 @@ describe("the composer routes a room line as the server does", () => {
     expect(roomLineSteers("why?", members, "scout", botLine("scout"))).toBe(true);
     for (const replyTo of [botLine("pixel"), botLine("ray"), teamLine]) expect(roomLineSteers("why?", members, "scout", replyTo)).toBe(false);
   });
-});
 
+  it("posts a teammate mention to the room while a mention of the busy bot still steers", () => {
+    const defaultResponder = { kind: "member", botId: "scout" } as const;
+    const people = ["Mina Park"];
+    const text = "@Mina Park lunch?";
+    expect(roomResponders(text, members, defaultResponder, undefined, undefined, people)).toEqual([]);
+    expect(roomLineSteers(text, members, "scout", undefined, undefined, people)).toBe(false);
+    expect(roomRespondersForComposer(text, members, { defaultResponder }, undefined, undefined, people)).toEqual([]);
+    expect(roomLineSteers("@Scout lunch?", members, "scout", undefined, undefined, people)).toBe(true);
+  });
+
+  it.each([false, true])("allows a picture for a teammate's bot (picked: %s)", (usePick) => {
+    configureRoomAsks({ store: new Store(() => ({ instanceId: "fake", model: "m" })), hostName: () => "Edward", instance: () => null, dispatch: () => {}, stopTurn: async () => {}, endSession: async () => {} });
+    const local = { id: "scout", name: "Scout", modelSelection: { instanceId: "text" } };
+    const members = [local];
+    const defaultResponder = { kind: "member", botId: local.id } as const;
+    const hosted = { roomId: createRoom("Crew").id };
+    const other = addTeamBot(hosted.roomId, "p-mina", usePick ? local.name : "Pete", "teal", ["Mina"]);
+    const group = {
+      id: "crew", threadId: "crew-thread", name: "Crew", memberIds: [local.id],
+      bulletin: "", defaultResponder, unread: false, createdAt: 1, messages: [],
+      hosted, room: { name: "Crew", people: [], joins: [], teamBots: [other] },
+    };
+    const people = roomPeople(group).map((person) => person.name);
+    const teamBots = roomTeamBots(group);
+    const picked = usePick ? [other.id] : undefined;
+    const text = `@${other.name} check this picture`;
+    const server = groupResponders(group, text, members, defaultResponder, undefined, picked);
+    const client = roomRespondersForComposer(text, members, group, undefined, picked, people, teamBots);
+    const instances = [{ instanceId: "text", capabilities: { images: false } }];
+    expect(server).toEqual([]);
+    expect({
+      steer: roomLineSteers(text, members, local.id, undefined, picked, people, teamBots),
+      responders: client,
+      image: imageSupportForTargets(instances, client),
+    }).toEqual({ steer: false, responders: server, image: "supported" });
+  });
+
+  it("reads the host's full name as a person, in routing and the working indicator alike", () => {
+    configureRoomAsks({ store: new Store(() => ({ instanceId: "fake", model: "m" })), hostName: () => "Scout Lee", instance: () => null, dispatch: () => {}, stopTurn: async () => {}, endSession: async () => {} });
+    const members = [{ id: "scout", name: "Scout" }, { id: "juno", name: "Juno" }];
+    const hosted = { roomId: createRoom("Crew").id };
+    const group = {
+      id: "crew", threadId: "crew-thread", name: "Crew", memberIds: members.map((member) => member.id),
+      bulletin: "", defaultResponder: { kind: "mentions" } as const, unread: false, createdAt: 1, messages: [],
+      hosted, room: { name: "Crew", host: "Scout Lee", people: [], joins: [], teamBots: [] },
+    };
+    const text = "@Scout Lee @Juno check the dates";
+    expect(groupResponders(group, text, members, group.defaultResponder)).toEqual([members[1]]);
+    expect(taggedResponder({ role: "user", text }, group, members)).toEqual(members[1]);
+  });
+});
 
 describe("group chrome phrases", () => {
   const members = [

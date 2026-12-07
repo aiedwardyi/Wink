@@ -2,12 +2,15 @@ import { useStore } from "@/state/store";
 import { EngineConnect } from "@/components/EngineConnect";
 import { OrbitMark } from "@/components/OrbitMark";
 import { useI18n } from "@/lib/i18n";
+import { useEffect } from "react";
 import { isPhone } from "@/lib/phone-swipe";
+import { trackScreen } from "@/lib/usage-stats";
 
 export function NoEngines() {
   const { t } = useI18n();
   const { state, refreshInstances } = useStore();
   const phone = !window.ogb && isPhone();
+  useEffect(() => { trackScreen("no-engines"); }, []);
 
   return (
     <main className="flex h-full min-w-0 flex-1 flex-col overflow-y-auto bg-app">

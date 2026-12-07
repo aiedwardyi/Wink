@@ -23,7 +23,8 @@ export const askUserRequestSchema = z
     fromBotId: z.string().catch(""),
     fromThreadId: z.string().catch(""),
     question: z.string().catch(""),
-    choices: z.array(z.string().catch("")).catch([]),
+    // a choice may carry a one-line detail the card shows under it on a phone
+    choices: z.array(z.union([z.string(), z.object({ label: z.string(), detail: z.string().optional().catch(undefined) })]).catch("")).catch([]),
     close: z.boolean().optional().catch(undefined),
     // with close: the person's words that answered it, as they typed them
     answer: z.string().optional().catch(undefined),
@@ -41,15 +42,24 @@ export const askUserCardPatchSchema = z
   })
   .catch({});
 
+type AskChoice = AskUserRequest["choices"][number];
+
 /** Trimmed, deduped, non-empty choices. */
-export function askUserChoices(raw: readonly string[]): string[] {
-  const choices: string[] = [];
+export function askUserChoices(raw: readonly AskChoice[]): string[] {
+  return askUserOptions(raw).options;
+}
+
+/** The choices' labels, and each one's one-line detail ("" for none) when any has one. */
+export function askUserOptions(raw: readonly AskChoice[]): { options: string[]; details?: string[] } {
+  const options: string[] = [];
+  const details: string[] = [];
   for (const value of raw) {
-    const choice = value.trim().slice(0, CHOICE_MAX);
-    if (!choice || choices.includes(choice)) continue;
-    choices.push(choice);
+    const choice = (typeof value === "string" ? value : value.label).trim().slice(0, CHOICE_MAX);
+    if (!choice || options.includes(choice)) continue;
+    options.push(choice);
+    details.push(typeof value === "string" ? "" : (value.detail ?? "").replace(/\s+/g, " ").trim().slice(0, CHOICE_MAX));
   }
-  return choices;
+  return details.some(Boolean) ? { options, details } : { options };
 }
 
 type Sender = Pick<BotRecord, "id" | "name" | "color">;
@@ -115,7 +125,7 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
     }
     return { status: 200, body: closed || !settled ? { closed } : { closed, settled } };
   }
-  const choices = askUserChoices(request.choices);
+  const { options: choices, details } = askUserOptions(request.choices);
   const notice = request.fact && (() => {
     try {
       return deps.forum?.(from.id, request.fromThreadId, question, choices);
@@ -127,7 +137,7 @@ export function postAskUser<B extends Sender>(deps: AskUserDeps<B>, request: Ask
   const message: Omit<Message, "id" | "at"> = {
     role: "bot",
     kind: "options",
-    card: { title: ASK_USER_TITLE, subtitle: question, options: choices, askUser: true, staysOpen: true },
+    card: { title: ASK_USER_TITLE, subtitle: question, options: choices, ...(details && { details }), askUser: true, staysOpen: true },
   };
   // rooms attribute the question to the member who asked, like show_image
   if (owner.group) message.from = { botId: from.id, name: from.name, color: from.color };

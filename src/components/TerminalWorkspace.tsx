@@ -72,7 +72,7 @@ export function TerminalWorkspace({
   focusBlocked: boolean;
   visible: boolean;
   paneFocus?: { sessionId: string | null } | null;
-  onPaneOrder?: (botId: string, order: string[] | null) => void;
+  onPaneOrder?: (botId: string, order: string[] | null, pane?: string | null) => void;
   /** A desktop browser's live bridge; the app uses its preload. */
   webBridge?: TerminalBridge;
 }) {
@@ -812,9 +812,9 @@ export function TerminalWorkspace({
   const paneOrder = workerPaneOrder(roster, workers);
   useLayoutEffect(() => {
     if (!visible) return;
-    onPaneOrder?.(bot.id, paneOrder);
+    onPaneOrder?.(bot.id, paneOrder, pane);
     return () => onPaneOrder?.(bot.id, null);
-  }, [bot.id, visible, onPaneOrder, paneOrder]);
+  }, [bot.id, visible, onPaneOrder, paneOrder, pane]);
   const watched = pane === null ? null : parseWorkerLabel(panes.find((item) => item.id === pane)?.label).nick ?? pane.slice(0, 8);
   const hotkeyOf = (sessionId: string | null) => {
     if (sessionId === null) return undefined;

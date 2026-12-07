@@ -1,21 +1,27 @@
 // Room details' People: the code and Remove for the host, the list for everyone.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { UserPlus } from "lucide-react";
 
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { inviteErrorKey, inviteToRoom, isTeamRoom, letBackIn, removeFromRoom, roomPeople, roomRemoved, setCanWork, setJoinedCanWork, shareErrorKey, shareGroup, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
+import { hostRoster, joinedRoster } from "@/lib/room-roster";
+import { inviteErrorKey, inviteToRoom, isTeamRoom, letBackIn, removeFromRoom, removeTeamBot, roomPeople, roomRemoved, setCanWork, setJoinedCanWork, shareErrorKey, shareGroup, turnOnPhoneAccess, type JoinedView, type RoomInviteCode } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, type Group } from "@/state/store";
+import type { TeamBot } from "@/state/store-types";
 
-import { InitialsAvatar, profileInitials } from "./Avatar";
+import { InitialsAvatar, profileInitials, type RoomBotLook } from "./Avatar";
 import { DETAILS_BOX, DETAILS_ROW, DetailsSwitch } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomCode } from "./RoomCode";
+import { RoomDetailsBots, type BotsDraft } from "./RoomDetailsBots";
 import { RoomOwnName } from "./RoomOwnName";
+import { BotsToggle, RosterBots, StrayBots, useFolds, useHeldOrder } from "./RoomRoster";
+import { BotRow, JoinedBots } from "./RoomTeamBots";
 
 type Coded = RoomInviteCode | { problem: MessageKey };
 
-export function HostPeople({ group }: { group: Group }) {
+/** `nested`: one roster, each person's bots under them, your Add bot on the panel's draft. */
+export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const teamRoom = isTeamRoom(group);
@@ -26,10 +32,23 @@ export function HostPeople({ group }: { group: Group }) {
   const [codeChanged, setCodeChanged] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const confirm = usePresence(removing);
+  const [askingOn, setAskingOn] = useState(false);
+  const turnOn = usePresence(askingOn);
   const alive = useRef(true);
   const sharedHere = useRef(false);
   const people = roomPeople(group);
   const removed = roomRemoved(group);
+  const online = new Set(group.room && "online" in group.room ? group.room.online : []);
+  const folds = useFolds();
+  const foldId = useId();
+  const roster = nested ? hostRoster(group) : null;
+  const { rows, hold } = useHeldOrder(roster?.rows ?? []);
+  const listed: Array<(typeof people)[number] & { bots: readonly TeamBot[] }> = roster ? rows.flatMap((row) => (row.kind === "person" ? [row] : [])) : people.map((person) => ({ ...person, bots: [] }));
+  const removedRows: ReadonlyArray<{ id: string; name: string }> = roster ? rows.filter((row) => row.kind === "removed") : removed;
+  const yours = rows.find((row) => row.kind === "you")?.bots ?? [];
+  const yourFaces = nested ? [...state.bots.filter((bot) => group.memberIds.includes(bot.id)), ...yours] : [];
+  const yourName = state.config?.profile?.name || t("teamRoom.host");
+  const removeBot = (bot: TeamBot) => void (group.hosted && removeTeamBot(group.hosted.roomId, bot.id).catch(() => setProblem("errors.request")));
 
   const fetchCode = async (): Promise<Coded> => {
     if (teamRoom) {
@@ -43,15 +62,26 @@ export function HostPeople({ group }: { group: Group }) {
     return { code: result.code, short: result.short };
   };
 
-  // Phone Access off says so only after a tap on Invite, never on open.
-  const invite = async (tapped: boolean) => {
+  // Phone Access off asks only after a tap on Invite, never on open.
+  const invite = async (tapped: boolean, turnedOn = false) => {
     setBusy(true);
     setProblem(null);
     const result = await fetchCode();
     if (!alive.current) return;
     setBusy(false);
+    if (tapped && !turnedOn && "problem" in result && result.problem === "teamRoom.phoneOff") return setAskingOn(true);
     if ("problem" in result) return void (tapped && setProblem(result.problem));
     setCode({ code: result.code, short: result.short });
+  };
+
+  const turnOnAndInvite = async () => {
+    setAskingOn(false);
+    setBusy(true);
+    const on = await turnOnPhoneAccess();
+    if (!alive.current) return;
+    if (on) return invite(true, true);
+    setBusy(false);
+    setProblem("teamRoom.phoneOff");
   };
 
   useEffect(() => {
@@ -79,7 +109,7 @@ export function HostPeople({ group }: { group: Group }) {
     if (result.codeChanged) setCodeChanged(true);
     // Only a PC the server barred is listed under Let back in.
     const barred = [...removed.filter((person) => person.id !== gone.id), ...(result.barred ? [gone] : [])];
-    if (group.room && "people" in group.room) dispatch({ type: "groupPatched", group: { id: group.id, room: { ...group.room, people: group.room.people.filter((person) => person.id !== gone.id), removed: barred } } });
+    if (group.room && "people" in group.room) dispatch({ type: "groupPatched", group: { id: group.id, room: { ...group.room, people: group.room.people.filter((person) => person.id !== gone.id), removed: barred, ...(group.room.teamBots && { teamBots: group.room.teamBots.filter((bot) => bot.owner !== gone.id) }) } } });
     setCode(null);
     void invite(false);
   };
@@ -112,22 +142,36 @@ export function HostPeople({ group }: { group: Group }) {
 
   return (
     <>
-      <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")}>
-        <RoomOwnName name={state.config?.profile?.name ?? ""} fallback={t("teamRoom.host")} />
-        {people.map((person) => (
+      <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")} {...hold}>
+        <RoomOwnName
+          name={state.config?.profile?.name ?? ""}
+          fallback={t("teamRoom.host")}
+          toggle={yourFaces.length > 0 && <BotsToggle name={yourName} bots={yourFaces} open={folds.isOpen("you")} controls={`${foldId}-you`} onToggle={() => folds.flip("you")} />}
+          below={nested && <RoomDetailsBots group={group} draft={nested} nested={{ bots: yours, id: `${foldId}-you`, open: folds.isOpen("you") }} />}
+        />
+        {listed.map((person) => (
           <PersonRow
             key={person.id}
             name={person.name}
+            online={online.has(person.id)}
             below={
-              <div className="mt-1 flex items-center justify-between gap-3 pl-[34px]">
-                <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
-                <DetailsSwitch on={Boolean(person.works)} label={t("teamRoom.canWorkNamed", { name: person.name })} onToggle={() => void toggleWorks(person)} />
-              </div>
+              <>
+                <div className="mt-1 flex items-center justify-between gap-3 pl-[34px]">
+                  <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
+                  <DetailsSwitch on={Boolean(person.works)} label={t("teamRoom.canWorkNamed", { name: person.name })} onToggle={() => void toggleWorks(person)} />
+                </div>
+                {person.bots.length > 0 && (
+                  <RosterBots id={`${foldId}-${person.id}`} open={folds.isOpen(person.id)} name={person.name}>
+                    {person.bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub onRemove={() => removeBot(bot)} />)}
+                  </RosterBots>
+                )}
+              </>
             }
           >
+            {person.bots.length > 0 && <BotsToggle name={person.name} bots={person.bots} open={folds.isOpen(person.id)} controls={`${foldId}-${person.id}`} onToggle={() => folds.flip(person.id)} />}
             <button
               type="button"
-              onClick={() => setRemoving(person)}
+              onClick={() => setRemoving({ id: person.id, name: person.name })}
               aria-label={t("teamRoom.removeNamed", { name: person.name })}
               className="shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
             >
@@ -136,7 +180,7 @@ export function HostPeople({ group }: { group: Group }) {
           </PersonRow>
         ))}
         {shared && people.length === 0 && <li className={`${DETAILS_ROW} text-[13px] text-ink-secondary`}>{t("teamRoom.nobody")}</li>}
-        {removed.map((person) => (
+        {removedRows.map((person) => (
           <PersonRow key={person.id} name={person.name} gone>
             <button
               type="button"
@@ -148,6 +192,7 @@ export function HostPeople({ group }: { group: Group }) {
             </button>
           </PersonRow>
         ))}
+        {roster && roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub onRemove={() => removeBot(bot)} />)}</StrayBots>}
         {!code && !(shared && busy) && (
           <li className={DETAILS_ROW}>
             <button
@@ -167,6 +212,17 @@ export function HostPeople({ group }: { group: Group }) {
       {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
       {problem === "teamRoom.phoneOff" && <button type="button" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "companion" })} className="mt-1 px-3 text-[12.5px] font-medium text-accent hover:underline">{t("teamRoom.openPhoneAccess")}</button>}
+      {turnOn.mounted && (
+        <ConfirmDialog
+          closing={turnOn.closing}
+          title={t("teamRoom.turnOnTitle")}
+          body={t("teamRoom.turnOnBody")}
+          confirmLabel={t("teamRoom.turnOnInvite")}
+          danger={false}
+          onCancel={() => setAskingOn(false)}
+          onConfirm={() => void turnOnAndInvite()}
+        />
+      )}
       {confirm.mounted && confirm.value && (
         <ConfirmDialog
           closing={confirm.closing}
@@ -184,8 +240,10 @@ export function HostPeople({ group }: { group: Group }) {
   );
 }
 
-export function JoinedPeople({ room }: { room: JoinedView }) {
+export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: BotsDraft }) {
   const { t } = useI18n();
+  const folds = useFolds();
+  const foldId = useId();
   const people = room.state?.people ?? [];
   const [works, setWorks] = useState(() => new Set(room.works));
   const [problem, setProblem] = useState(false);
@@ -209,29 +267,65 @@ export function JoinedPeople({ room }: { room: JoinedView }) {
       setProblem(true);
     }
   };
+  const roster = nested ? joinedRoster(room) : null;
+  const { rows, hold } = useHeldOrder(roster?.rows ?? []);
+  const foldToggle = (id: string, name: string, bots: ReadonlyArray<RoomBotLook & { id: string }>) => bots.length > 0 && <BotsToggle name={name} bots={bots} open={folds.isOpen(id)} controls={`${foldId}-${id}`} onToggle={() => folds.flip(id)} />;
   const canWork = (id: string, name: string) => mine && (
     <div className="mt-1 flex items-center justify-between gap-3 pl-[34px]">
       <span className="min-w-0 text-[13px] text-ink-secondary">{t("teamRoom.canWork")}</span>
       <DetailsSwitch on={works.has(id)} label={t("teamRoom.canWorkNamed", { name })} onToggle={() => void toggle(id)} />
     </div>
   );
+  if (roster && nested) {
+    return (
+      <>
+        <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")} {...hold}>
+          {rows.map((row) => {
+            if (row.kind === "you") return <RoomOwnName key={row.id} name={row.name} toggle={foldToggle(row.id, row.name, row.bots)} below={<JoinedBots room={room} draft={nested} nested={{ bots: row.bots, id: `${foldId}-${row.id}`, open: folds.isOpen(row.id) }} />} />;
+            const host = row.kind === "host";
+            const id = host ? "host" : row.id;
+            const bots = host ? [...(room.state?.bots ?? []), ...row.bots] : row.bots;
+            // this PC is one of the host's, so the host row is you
+            const yours = host && Boolean(room.me.host);
+            const list = yours ? <JoinedBots room={room} draft={nested} nested={{ bots, id: `${foldId}-${id}`, open: folds.isOpen(id) }} /> : bots.length > 0 && (
+              <RosterBots id={`${foldId}-${id}`} open={folds.isOpen(id)} name={row.name}>
+                {bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}
+              </RosterBots>
+            );
+            return (
+              <PersonRow key={id} name={row.name} online={host ? room.link === "live" : room.online?.includes(row.id)} below={<>{canWork(id, row.name)}{list}</>}>
+                {host && <span className="shrink-0 text-[12px] text-ink-secondary">{t("teamRoom.host")}</span>}
+                {foldToggle(id, row.name, bots)}
+              </PersonRow>
+            );
+          })}
+          {roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}</StrayBots>}
+        </ul>
+        {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
+      </>
+    );
+  }
   return (
     <>
       <ul className={DETAILS_BOX} aria-label={t("teamRoom.people")}>
-        <PersonRow name={room.state?.host ?? ""} below={canWork("host", room.state?.host ?? "")}>
+        <PersonRow name={room.state?.host ?? ""} online={room.link === "live"} below={canWork("host", room.state?.host ?? "")}>
           <span className="shrink-0 text-[12px] text-ink-secondary">{t("teamRoom.host")}</span>
         </PersonRow>
-        {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} below={canWork(person.id, person.name)} />)}
+        {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} online={room.online?.includes(person.id)} below={canWork(person.id, person.name)} />)}
       </ul>
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
     </>
   );
 }
 
-function PersonRow({ name, gone = false, below, children }: { name: string; gone?: boolean; below?: React.ReactNode; children?: React.ReactNode }) {
+function PersonRow({ name, gone = false, online = false, below, children }: { name: string; gone?: boolean; online?: boolean; below?: React.ReactNode; children?: React.ReactNode }) {
+  const { t } = useI18n();
   const row = (
     <>
-      <InitialsAvatar initials={profileInitials({ name })} size={24} tone="bg-control" />
+      <span data-room-online={online || undefined} className="relative shrink-0">
+        <InitialsAvatar initials={profileInitials({ name })} size={24} tone="bg-control" />
+        {online && <span role="img" aria-label={t("team.online")} className="absolute -bottom-px -right-px size-2 rounded-full bg-success shadow-[0_0_0_2px_var(--color-card)]" />}
+      </span>
       <span className={`min-w-0 flex-1 truncate text-[14px] ${gone ? "text-ink-secondary" : "text-ink"}`}>{name}</span>
       {children}
     </>
