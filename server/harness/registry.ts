@@ -361,6 +361,12 @@ export class ProviderRegistry {
     for (const listener of this.probedListeners) listener(id);
   }
   cliMissing(id: string) { return this.probed.get(id)?.snapshot.cliMissing === true; }
+  /** The sign-in a check started now finds, as a row shows it (shownLogin): the check's own answer, never the row's. */
+  async checkedLogin(id: InstanceId) {
+    const live = this.get(id);
+    const now: Pick<ProviderSnapshot, "authenticated" | "account"> = await (live?.afterSignInCheck ? live.afterSignInCheck(async (answer) => answer) : live?.snapshot({ refresh: true }))?.catch(() => undefined) ?? {};
+    return shownLogin({ authenticated: now.authenticated, account: now.account });
+  }
   /** Reads the account's CLI home again, a signed-out base's too, so a refused sign-out shows the login there now. */
   async recheck(id: string) {
     const entry = this.byId.get(id);

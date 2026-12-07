@@ -1475,6 +1475,21 @@ describe("account HTTP routes", () => {
     expect(f.start.mock.calls.some((call) => call[2].includes("logout"))).toBe(true);
   });
 
+  it("saves no removal for a stale Main confirmation while a turn holds the replacement login", async () => {
+    const f = await fixture(vi.fn());
+    const added = await f.add("codex");
+    f.statuses.set("codex", { state: "available", authenticated: true, account: "first@example.test" });
+    await f.registry.describe({ refresh: true });
+    f.statuses.set("codex", { state: "available", authenticated: true, account: "replacement@example.test" });
+    const release = f.holdStarting!("codex", 0);
+    f.start.mockClear();
+    expect(await request(f, "POST", "/api/accounts/codex/sign-out", { destinationId: added.id, login: "first@example.test" })).toMatchObject({ status: 409, body: { code: "login-changed" } });
+    release();
+    // A restart finishes a saved removal without the press's login: none may be saved for another one.
+    expect(f.accounts.drains.codex).toBeUndefined();
+    expect(f.start.mock.calls.some((call) => call[2].includes("logout"))).toBe(false);
+  });
+
   it("refuses a stale single-account Sign Out on the instance route before the provider runs", async () => {
     const f = await fixture(vi.fn());
     f.statuses.set("codex", { state: "available", authenticated: true, account: "replacement@example.test" });

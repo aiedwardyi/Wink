@@ -32,6 +32,8 @@ function signOutRefused(id: string, held: string | true, message: string) {
   return new AccountError(message);
 }
 const loginChanged = () => new AccountError("This account's sign-in changed since it was shown", 409, "login-changed");
+/** A press answered when its sign-out ends, outside the account queue. */
+class Answer { readonly later: Promise<unknown>; constructor(later: Promise<unknown>) { this.later = later; } }
 
 export class AccountLifecycle {
   private queue: Promise<unknown> = Promise.resolve();
@@ -45,6 +47,8 @@ export class AccountLifecycle {
   private stopProbed: () => void;
   // The login a Main row's press showed, for its drain's logout.
   private drainLogins = new Map<string, string | null>();
+  // Sign-outs waiting on the login's check, for presses that join them.
+  private endings = new Map<string, Promise<unknown>>();
   private results = new Map<string, { state: "failed" | "cancelled"; error?: LoginCapture["error"] } | { state: "duplicate"; existingId: string }>();
   readonly accounts: AccountService;
   private readonly registry: ProviderRegistry;
@@ -254,8 +258,18 @@ export class AccountLifecycle {
 
   /** `login`: the sign-in the pressed row showed; the logout runs only when a check after the press finds it. */
   remove(id: string, destinationId?: string, from?: SignInRequest, login?: string | null) {
-    // A press while its sign-out waits on the login's check joins it: the row shows how it ends.
-    if (!destinationId && this.accounts.signingOut.has(id) && !this.accounts.drains[id]) return Promise.resolve({});
+    // A Main row's confirmation saves a removal that a restart finishes without the press: the login it showed is checked first.
+    if (destinationId && login !== undefined) return this.registry.checkedLogin(id).then((now) => {
+      if (now === login) return this.removeNow(id, destinationId, from, login);
+      void this.registry.retryAccount(id).catch(() => { console.error("Account check could not be refreshed"); });
+      throw loginChanged();
+    });
+    return this.removeNow(id, destinationId, from, login).then((out) => out instanceof Answer ? out.later : out);
+  }
+
+  private removeNow(id: string, destinationId?: string, from?: SignInRequest, login?: string | null) {
+    // A press while its sign-out waits on the login's check joins it and gets its answer.
+    if (!destinationId && this.accounts.signingOut.has(id) && !this.accounts.drains[id]) return this.endings.get(id) ?? Promise.resolve({});
     // A press while this engine's sign-out runs joins it and gets its answer.
     if (!destinationId && !this.accounts.get(id) && this.registry.signingOutNow(id)) return this.registry.signOut(id).then((success) => this.signedOutBase(success));
     return this.exclusive(async () => {
@@ -351,15 +365,20 @@ export class AccountLifecycle {
   }
 
   /** The logout, then `tail` with its outcome. Where the login's checks and logout share one line (Claude) the logout may wait as long
-   * as a check runs: the press is answered at once with `pending`, the row shows "Signing out…", and `tail` runs in the account queue when it ends. */
-  private async signOutThen<T>(id: string, login: string | null | undefined, tail: (success: boolean | "changed" | null) => Promise<T>, pending: object = {}): Promise<T | object> {
+   * as a check runs: the row shows "Signing out…", `tail` runs in the account queue when it ends, and the press gets its answer then
+   * (a drain's press is answered at once with `pending`). */
+  private async signOutThen<T>(id: string, login: string | null | undefined, tail: (success: boolean | "changed" | null) => Promise<T>, pending?: object): Promise<T | object> {
     if (!this.registry.queuesSignOut(id)) return tail(await this.registry.signOut(id, login));
     this.accounts.signingOut.add(id);
     const ended = this.registry.signOut(id, login).catch(() => false as const);
-    void ended.then((success) => this.exclusive(() => { this.accounts.signingOut.delete(id); return tail(success); }, false)).catch((error: unknown) => {
+    const outcome = ended.then((success) => this.exclusive(() => { this.accounts.signingOut.delete(id); return tail(success); }, false));
+    void outcome.catch((error: unknown) => {
       console.warn(`accounts: sign-out of ${id} ended without signing out: ${error instanceof Error ? error.message : String(error)}`);
     });
-    return Promise.resolve(pending);
+    if (pending) return pending;
+    this.endings.set(id, outcome);
+    void outcome.catch(() => {}).finally(() => { if (this.endings.get(id) === outcome) this.endings.delete(id); });
+    return new Answer(outcome);
   }
 
   private signedOutBase(success: boolean | "changed" | null) {
