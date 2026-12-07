@@ -653,6 +653,7 @@ export type Action =
   | { type: "routineDeleted"; routineId: string }
   | { type: "routineRunPatched"; run: RoutineRun }
   | { type: "markRoutineRunSeen"; runId: string }
+  | { type: "routineRunSeen"; runId: string; seenAt: number }
   | { type: "groupPatched"; group: Partial<Group> & { id: string } }
   | { type: "groupDeleted"; groupId: string }
   | {
