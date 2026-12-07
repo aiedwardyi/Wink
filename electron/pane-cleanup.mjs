@@ -14,7 +14,9 @@ const KEEP_RE = /^(?:rel-|nm-)|^(?:relay-deploy|release-gate)$/i;
 const BACKUP_RE = /^\.pane-cleanup-/i;
 const MODULES = "node_modules";
 const MARK = ".wink-scratch";
-const RECHECK = new Set(["dirty", "unpushed"]);
+const RECHECK = new Set(["dirty", "unpushed", "ignored"]);
+// Ignored output a build makes again; any other ignored file may be the only copy of user data.
+const REBUILT_RE = /^(?:node_modules|dist(?:-[\w-]+)?|build|coverage|\.next|\.nuxt|\.vite|\.turbo|\.cache|\.parcel-cache|test-results|playwright-report|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|next-env\.d\.ts|.*\.tsbuildinfo)$/;
 const SETTLE_MS = 50;
 // A size older than this is measured again when Settings asks.
 const MEASURE_MS = 10 * 60_000;
@@ -866,11 +868,19 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return false;
     };
     if (await written()) return walk.left < 0 ? keep("walk cap") : hold("written");
+    const listed = (await git(target, ["ls-files", "-z"])).split("\0").filter(Boolean);
+    // A build folder name says nothing about a folder git tracks files in (Wink tracks build/).
+    const sources = new Set();
+    for (const file of listed) for (let at = file.indexOf("/"); at > 0; at = file.indexOf("/", at + 1)) sources.add(file.slice(0, at));
+    const rebuilt = (file) => file.split("/").some((part, i, parts) => REBUILT_RE.test(part) && !sources.has(parts.slice(0, i + 1).join("/")));
+    const ignored = async () => (await git(target, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"])).split("\0").find((file) => file && !rebuilt(file));
+    const stray = await ignored();
+    if (stray) return keep("ignored", { file: stray });
     if (await busy(false)) return hold("busy");
     if (await isPinned(false)) return keep("pinned");
     const linked = await linkedInto(target, context);
     if (linked) return keep(linked.reason, linked);
-    const tracked = new Set((await git(target, ["ls-files", "-z"])).split("\0").filter(Boolean).map((file) => canonical(path.join(base, file))));
+    const tracked = new Set(listed.map((file) => canonical(path.join(base, file))));
     await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned());
     if (await busy() || !await directory(target) || await isPinned() || await git(target, ["status", "--porcelain"])) return;
     // Git can traverse tracked Windows junctions while removing the worktree.
@@ -887,6 +897,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (late) return late;
       if (!await directory(target) || !await directory(worktreeRoot)) return "";
       if (await dirty()) return { reason: "dirty" };
+      const leftover = await ignored();
+      if (leftover) return { reason: "ignored", file: leftover };
       if (await unpushed()) return { reason: "unpushed" };
       if (await isPinned()) return { reason: "pinned" };
       return await busy() || await recent() ? "" : null;
