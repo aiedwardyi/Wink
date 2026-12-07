@@ -29,17 +29,24 @@
 .show-pane > .verify-watch-frame { border-color: var(--tray-edge); border-radius: 10px; box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), transparent), 0 18px 40px -22px light-dark(rgb(16 24 40 / .3), transparent), 0 22px 44px -20px light-dark(transparent, rgb(0 0 0 / .8)); }
 .show-pane > :is(.show-workers, .code-pane) { background: var(--tray-well); }
 .show-pane > .verify-watch-frame > :is(.verify-watch-bar, .code-bar) { z-index: 1; border-bottom-color: var(--tray-groove); background: linear-gradient(180deg, var(--tray-plate-top), var(--tray-plate)); box-shadow: 0 1px 0 var(--tray-hi-soft); }
-/* The drag reads each tab's box, so the tabs' look lives on ::before/::after only; the row paints over the frame's top edge so the open tab joins it, and its edge chevron over the tabs. */
+/* The row paints over the frame's top edge so the open tab joins it, and the chevron sits over the tabs. */
 .show-pane .show-pane-row { z-index: 1; }
 .show-pane .show-pane-tabs { isolation: isolate; border-radius: 0; background: none; }
-.show-pane .show-pane-tab::before { content: ""; position: absolute; z-index: -1; inset: 5px 3px 0; border: 1px solid var(--tray-edge-soft); border-bottom: 0; border-radius: 9px 9px 0 0; background: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 30%, var(--tray-bay-top)), color-mix(in oklab, var(--color-card) 12%, var(--tray-bay-top))) var(--tray-bay-top); box-shadow: inset 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
+.show-pane .show-pane-tab { --tray-tab-left: 3px; }
+.show-pane .show-pane-tab[data-selected]:first-child { --tray-tab-left: 8px; }
+.show-pane .show-pane-tab::before { content: ""; position: absolute; z-index: -1; inset: 5px 3px 0 var(--tray-tab-left); border: 1px solid var(--tray-edge-soft); border-bottom: 0; border-radius: 9px 9px 0 0; background: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 30%, var(--tray-bay-top)), color-mix(in oklab, var(--color-card) 12%, var(--tray-bay-top))) var(--tray-bay-top); box-shadow: inset 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
+/* Center the label against the face, allowing for the inset of the visible x glyph. */
+.show-pane .show-pane-tab > [role="tab"] > * {
+  --label-center: calc((21px + var(--tray-tab-left) - var(--tab-label-inset)) / 2);
+  --label-with-close: calc(5.5px + var(--tray-tab-left) - var(--tab-label-inset));
+  translate: calc(var(--label-center) + var(--tab-close-visible, 0) * (var(--label-with-close) - var(--label-center)));
+}
 .show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
 .show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }
 .show-pane .show-pane-tab[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
-.show-pane .show-pane-tab[data-selected]::before { inset: 0 3px -1px; border-color: var(--tray-edge); border-radius: 10px 10px 0 0; background: var(--tray-face); box-shadow: inset 0 1px 0 var(--tray-hi); }
+.show-pane .show-pane-tab[data-selected]::before { top: 0; bottom: -1px; border-color: var(--tray-edge); border-radius: 10px 10px 0 0; background: var(--tray-face); box-shadow: inset 0 1px 0 var(--tray-hi); }
 .show-pane .show-pane-tab[data-selected]::after { --l: 8px; --r: 8px; content: ""; position: absolute; z-index: -1; right: calc(3px - var(--r)); bottom: -1px; left: calc(3px - var(--l)); height: 9px; background: radial-gradient(circle at .5px .5px, transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--tray-face) calc(var(--l) + .8px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--r) + .5px) .5px, transparent calc(var(--r) - .8px), var(--tray-edge) calc(var(--r) - .3px) calc(var(--r) + .3px), var(--tray-face) calc(var(--r) + .8px)) 100% 100% / calc(var(--r) + 1px) calc(var(--r) + 1px) no-repeat; pointer-events: none; }
-.show-pane .show-pane-tab[data-selected]:first-child::before { left: 8px; }
-.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 10px; left: calc(8px - var(--l)); height: calc(var(--l) + 1px); }
+.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 10px; left: calc(var(--tray-tab-left) - var(--l)); height: calc(var(--l) + 1px); }
 .show-pane:has(.show-pane-tab[data-selected]:first-child) > .verify-watch-frame { border-top-left-radius: 12px; }
 .show-pane .show-pane-tab[data-selected]:last-child::after { --r: 5px; }
 .show-pane-holder [data-worker-badge] { --tw-ring-color: var(--tray-bay-top); }

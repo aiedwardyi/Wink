@@ -12,15 +12,15 @@
 @keyframes show-pane-nudge { from { opacity: 0; } 45% { opacity: 1; translate: var(--nudge) 0; } }
 @media (prefers-reduced-motion: reduce) { .show-pane-more > svg { animation: none; } }
 /* A tab keeps room for its close x, so the x showing on hover never moves the row. */
-.show-pane-tab { position: relative; display: flex; flex-shrink: 0; align-items: center; height: 36px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.show-pane-tab { --tab-label-inset: 10px; position: relative; display: flex; flex-shrink: 0; align-items: center; height: 36px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 @media (hover: hover) { .show-pane-tab:hover { color: var(--color-ink); } }
 .show-pane-tab[data-selected] { background: var(--color-raised); color: var(--color-ink); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .2); }
-.show-pane-tab > [role="tab"] { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 168px; height: 100%; padding: 0 2px 0 10px; outline-offset: -2px; cursor: default; }
+.show-pane-tab > [role="tab"] { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 168px; height: 100%; padding: 0 2px 0 var(--tab-label-inset); outline-offset: -2px; cursor: default; }
 .show-pane-tab > [role="tab"] > span { overflow: hidden; text-overflow: ellipsis; }
-.show-pane-tab-close { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 4px; border-radius: 4px; color: var(--color-ink-secondary); opacity: 0; cursor: default; }
-.show-pane-tab:focus-within .show-pane-tab-close { opacity: 1; }
+.show-pane-tab-close { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 4px; border-radius: 4px; color: var(--color-ink-secondary); opacity: var(--tab-close-visible, 0); cursor: default; }
+.show-pane-tab:focus-within { --tab-close-visible: 1; }
 @media (hover: hover) {
-  .show-pane-tab:hover .show-pane-tab-close { opacity: 1; }
+  .show-pane-tab:hover { --tab-close-visible: 1; }
   .show-pane-tab-close:hover { background: var(--color-control); color: var(--color-ink); }
 }
 .show-pane-tab[data-slot] { visibility: hidden; }
@@ -88,13 +88,13 @@
   .verify-watch.show-pane { position: fixed; inset: 0; z-index: 50; width: 100%; margin: 0; padding-top: env(safe-area-inset-top); border-left-width: 0; box-shadow: none; }
   .show-pane-head { height: auto; padding: 6px 0 0 12px; }
   .show-pane-row { margin: 2px -4px -2px 4px; }
-  .show-pane-tab { height: 40px; }
+  .show-pane-tab { --tab-label-inset: 9px; height: 40px; }
   .show-media-kinds button { height: 32px; }
-  .show-pane-tab > [role="tab"] { position: relative; padding-left: 9px; }
+  .show-pane-tab > [role="tab"] { position: relative; }
   /* The label's tap area runs under its hidden x, so a tap there opens the tab. */
   .show-pane-tab > [role="tab"]::after { content: ""; position: absolute; inset: -6px -22px -6px 0; }
   /* No hover on touch, so the open tab keeps its x. */
-  .show-pane-tab[data-selected] .show-pane-tab-close { opacity: 1; }
+  .show-pane-tab[data-selected] { --tab-close-visible: 1; }
   /* A tap focuses its tab first, and focus-within would show the x under the finger: only the open tab's x takes a tap. */
   .show-pane-tab:not([data-selected]) .show-pane-tab-close { pointer-events: none; }
   .show-pane-tab-close { position: relative; }
