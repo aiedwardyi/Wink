@@ -14,7 +14,7 @@ export type Kind = "file_note" | "file_clause" | "slim_pointer" | "merge" | "tri
 /** Changes that move words out of MEMORY.md into a side file: recall must still find them there. */
 export const filedKind = (kind: Kind) => kind === "file_note" || kind === "file_clause" || kind === "slim_pointer";
 export type Goal = { kind: "ship" } | { kind: "share"; of: number } | { kind: "cut"; pct: number } | { kind: "to"; bytes: number };
-export type Gate = "quiz" | "owner" | "situation" | "recall";
+export type Gate = "quiz" | "owner" | "situation" | "recall" | "rules";
 export type Variant = {
   name: string;
   why: string;
@@ -44,6 +44,8 @@ export type Variant = {
   quizAngles?: number;
   /** the writer keeps adding changes until they add up to the goal, and sees each line's bytes */
   push?: boolean;
+  /** the reader the night's own gates ask with (default the lab's Haiku); Sonnet is closer to the bots' own model */
+  gateReader?: ModelName;
 };
 
 export type Change = { id: string; kind: Kind; lines: number[]; text: string; topic?: string; next?: string; pointer?: string | null; by?: number };

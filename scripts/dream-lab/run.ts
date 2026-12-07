@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { armOf, askAll, askBefore, dropLookup, setNow, useAnswerCache, useStrictGrades, type Question, type Verdict } from "./answer.ts";
 import { buildBank, ownerMessages, splitHalves, targetsFor } from "./bank.ts";
 import { fisherLower, measure, PAIR_ALPHA, scoreAnswers, type Row } from "./checks.ts";
-import { addUsage, ask, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type Usage, zero } from "./cli.ts";
+import { addUsage, ask, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type ModelName, type Usage, zero } from "./cli.ts";
 import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, planFilingWith, reachedFiles, type Change, type Proposal, type Variant } from "./engines.ts";
 import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "../../server/memory-file.ts";
 import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
-import { runGates } from "./gates.ts";
+import { runGates, useRuleQuiz } from "./gates.ts";
 import { guardLive, isPointer, isRule, journalOf, lineMap, parseLines, readTree, sameFiles, sha, size, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
 import { leakCheck, secretGate } from "./secrets.ts";
 import { byName, COLD_BUDGET, QUALIFY, ROUNDS, TRAP_BASE } from "./variants.ts";
@@ -26,6 +26,7 @@ useScratch(join(LAB, "tmp"));
 useLedger(join(LAB, "ledger.jsonl"));
 useAnswerCache(join(LAB, "answers.jsonl"));
 useStrictGrades(join(LAB, "grades-strict.jsonl"));
+useRuleQuiz(join(LAB, "rulequiz"));
 
 type BotMeta = { id: string; name: string; real: boolean; threads: string[]; files: Array<{ path: string; bytes: number; sha256: string }>; memBytes: number; memLines: number; top6: boolean };
 const manifest = (): { at: number; bots: BotMeta[] } => JSON.parse(readFileSync(join(SNAP, "manifest.json"), "utf8"));
@@ -544,6 +545,80 @@ function fragileOf(bot: BotMeta, q: Question): Promise<Fragility> {
   return fragileMemo.get(key)!;
 }
 
+/**
+ * The lab reads notes with Haiku; the bots run a stronger model. Each lost answer is asked again with a stronger reader, 12 runs
+ * on the unchanged notes and 12 on the night's copy (Sonnet grades): lost again only when the copy falls beyond chance. Kept in
+ * its own column; the bar stays on the lab reader.
+ */
+export async function readerCheck(name: string, reader: ModelName = "sonnet") {
+  setNow(manifest().at);
+  const rowsFile = join(RUNS, name, "rows.jsonl");
+  if (!existsSync(rowsFile)) return [];
+  const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
+  const bots = new Map(labBots().map((bot) => [bot.id, bot]));
+  const out = await Promise.all(rows.map(async (row) => {
+    const bot = bots.get(String(row.bot));
+    const lostIds = (row.lostIds ?? []) as string[];
+    if (row.error || row.trapNote || !bot || !lostIds.length) return row;
+    const arm = armOf(bot.id, bot.name, `${bot.id}__${row.variant}__${name}`);
+    if (!existsSync(join(arm.dir, "MEMORY.md"))) return row;
+    const qs = questionsOf(bot.id).filter((q) => lostIds.includes(q.id));
+    const plan = { first: () => 12, max: 12, kind: `reader-${reader}`, strict: () => true, reader };
+    const [was, now] = await Promise.all([askAll(beforeArm(bot), qs, plan), askAll(arm, qs, plan)]);
+    const right = (v?: Verdict) => (v?.runs ?? []).slice(0, 12).filter((run) => run.right).length;
+    const check: Record<string, { copy: number; before: number; p: number; lost: boolean }> = {};
+    for (const q of qs) {
+      const [copy, before] = [right(now.verdicts.get(q.id)), right(was.verdicts.get(q.id))];
+      const p = fisherLower(copy, 12, before, 12);
+      check[q.id] = { copy, before, p, lost: p < PAIR_ALPHA };
+      log(`reader ${reader} ${name} ${row.variant} ${row.name} ${q.id}: copy ${copy}/12, before ${before}/12${p < PAIR_ALPHA ? " LOST" : ""}`);
+    }
+    return { ...row, reader, readerLost: Object.values(check).filter((each) => each.lost).length, readerCheck: check };
+  }));
+  writeFileSync(rowsFile, `${out.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  const table = leaderboard(name);
+  writeFileSync(join(RUNS, name, "leaderboard.md"), table);
+  return table;
+}
+
+/**
+ * Every admitted answer of the named variants' rows scored again, the method-4 way, with a stronger reader on both arms: closes the
+ * gap readerCheck leaves (it only re-asks what Haiku lost). A row whose notes did not change has nothing to lose.
+ */
+export async function fullReader(name: string, variants: readonly string[], reader: ModelName = "sonnet", jobs = 8) {
+  setNow(manifest().at);
+  const rowsFile = join(RUNS, name, "rows.jsonl");
+  const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
+  const bots = new Map(labBots().map((bot) => [bot.id, bot]));
+  const out: Row[] = [...rows];
+  let next = 0;
+  const worker = async () => {
+    while (next < rows.length) {
+      const index = next++;
+      const row = rows[index]!;
+      const bot = bots.get(String(row.bot));
+      if (row.error || row.trapNote || !bot || !variants.includes(String(row.variant))) continue;
+      if (!row.moved) {
+        out[index] = { ...row, reader, readerLost: 0, readerFull: true };
+        continue;
+      }
+      const arm = armOf(bot.id, bot.name, `${bot.id}__${row.variant}__${name}`);
+      if (!existsSync(join(arm.dir, "MEMORY.md"))) continue;
+      const lines = new Set((readTree(arm.dir)["MEMORY.md"] ?? "").split("\n").map((line) => line.replace(/\r$/, "").trimEnd()));
+      const admitted = admittedOf(bot.id);
+      const questions = questionsOf(bot.id).filter((q) => admitted.has(q.id));
+      const s = await scoreAnswers({ questions, touched: (q) => q.evidence.some((e) => e.file === "MEMORY.md" && !lines.has(e.text.trimEnd())), beforeArm: beforeArm(bot), finalArm: arm, sessionAnswers: false, reader });
+      out[index] = { ...row, reader, readerLost: s.lost.length, readerLostIds: s.lost.map((q) => q.id), readerUnstable: s.unstable.length, readerPairs: s.pairs, readerFull: true, readerScore: tokens(s.usage) };
+      log(`fullreader ${reader} ${name} ${row.variant} ${row.name}: lost ${s.lost.length}${s.unstable.length ? `, unstable ${s.unstable.length}` : ""} (Haiku reader: ${row.lost})`);
+    }
+  };
+  await Promise.all(Array.from({ length: jobs }, worker));
+  writeFileSync(rowsFile, `${out.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  const table = leaderboard(name);
+  writeFileSync(join(RUNS, name, "leaderboard.md"), table);
+  return table;
+}
+
 /** A lost answer whose lines the night left in place, and that an ordinary day breaks too, moves from "lost" to "fragile flips". */
 export async function settleFragile(name: string) {
   setNow(manifest().at);
@@ -612,6 +687,9 @@ export function summarize(rows: Row[], proveOk: boolean) {
       lostH: list.reduce((sum, row) => sum + Number(row.lostH), 0),
       unstable: list.reduce((sum, row) => sum + Number(row.unstable ?? 0), 0),
       fragile: list.reduce((sum, row) => sum + Number(row.fragile ?? 0), 0),
+      // the same lost answers asked again with a stronger reader (readerCheck); "-" until every row with a loss was asked
+      readerLost: list.every((row) => !Number(row.lost) || row.readerLost !== undefined) ? list.reduce((sum, row) => sum + Number(row.readerLost ?? 0), 0) : null,
+      meetsReader: list.every((row) => (row.readerLost === undefined ? row.meets : meets({ ...row, lost: Number(row.readerLost) }, Number(row.secretLeaks ?? 0)))) && top.length === 6 && proveOk,
       admitted: list.reduce((sum, row) => sum + Number(row.admitted), 0),
       touched: list.reduce((sum, row) => sum + Number(row.touched), 0),
       rulesMoved: list.reduce((sum, row) => sum + Number(row.rulesMoved), 0),
@@ -633,9 +711,9 @@ export function leaderboard(only?: string): string {
   const rows = rounds.flatMap((r) => (existsSync(join(RUNS, r, "rows.jsonl")) ? readFileSync(join(RUNS, r, "rows.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => ({ ...JSON.parse(line), round: r })) : []));
   const proof = existsSync(join(LAB, "prove.json")) ? (json(join(LAB, "prove.json")) as Array<{ controlsOk?: boolean }>) : [];
   const proveOk = proof.length > 0 && proof.every((p) => p.controlsOk !== false);
-  const head = "| variant | moved bots | top-6 shrink min / avg | top-6 >=10% | bytes out | lines | lost (sealed H) / admitted | unstable | fragile flips | touched | rules moved | secret leaks | session voided | findable | Undo exact | shipped Undo exact | $/bot/night | fresh tok/bot/night | meets bar |";
-  const sep = "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|";
-  const lines = summarize(rows, proveOk).map((s) => `| ${s.variant} | ${s.moved}/${s.bots} | ${s.top6Min}% / ${s.top6Avg}% | ${s.top6Over10}/6 | ${s.bytesOut} | ${s.lines} | ${s.lost} (${s.lostH}) / ${s.admitted} | ${s.unstable} | ${s.fragile} | ${s.touched} | ${s.rulesMoved} | ${s.leaks} | ${s.voided} | ${s.findable} | ${s.undoExact ? "yes" : "no"} | ${s.undoShipped} | ${s.costPerBotNight} | ${s.freshPerBotNight} | ${s.meets ? "YES" : "no"} |`);
+  const head = "| variant | moved bots | top-6 shrink min / avg | top-6 >=10% | bytes out | lines | lost (sealed H) / admitted | lost, stronger reader | unstable | fragile flips | touched | rules moved | secret leaks | session voided | findable | Undo exact | shipped Undo exact | $/bot/night | fresh tok/bot/night | meets bar | meets bar, stronger reader |";
+  const sep = "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|";
+  const lines = summarize(rows, proveOk).map((s) => `| ${s.variant} | ${s.moved}/${s.bots} | ${s.top6Min}% / ${s.top6Avg}% | ${s.top6Over10}/6 | ${s.bytesOut} | ${s.lines} | ${s.lost} (${s.lostH}) / ${s.admitted} | ${s.readerLost ?? "-"} | ${s.unstable} | ${s.fragile} | ${s.touched} | ${s.rulesMoved} | ${s.leaks} | ${s.voided} | ${s.findable} | ${s.undoExact ? "yes" : "no"} | ${s.undoShipped} | ${s.costPerBotNight} | ${s.freshPerBotNight} | ${s.meets ? "YES" : "no"} | ${s.meetsReader ? "YES" : "no"} |`);
   return [`Rounds: ${rounds.join(", ")}. Gate proof: ${proveOk ? "identity 0 lost and every control fired" : "see prove.json"}.`, "", head, sep, ...lines, ""].join("\n");
 }
 

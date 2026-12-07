@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterVerdict } from "../dream-practice.ts";
 import { createMemoryLookup, type MemoryLookup } from "../../server/memory-lookup.ts";
 import { memorySystemPrompt, workspaceDir, WORKSPACES_DIR } from "../../server/workspace.ts";
-import { addUsage, ask, jsonOf, type Usage, zero } from "./cli.ts";
+import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
 import { atoms, sha, treeSha, readTree, type Files } from "./notes.ts";
 
 export type Stratum = "fact" | "rule" | "correction" | "history" | "unknown";
@@ -90,13 +90,13 @@ function readable(arm: Arm, path: string, seen: string): string | null {
 }
 
 /** One fresh session: answer, or READ a named file and then answer. */
-export async function answerOnce(arm: Arm, q: Question, given: { system: string; turn: string }, kind: string): Promise<{ answer: string; from: string; reads: string[]; usage: Usage }> {
+export async function answerOnce(arm: Arm, q: Question, given: { system: string; turn: string }, kind: string, model: ModelName = "haiku"): Promise<{ answer: string; from: string; reads: string[]; usage: Usage }> {
   const usage = zero();
   const system = `${RULES}\n\n${given.system}`;
   let prompt = given.turn;
   const reads: string[] = [];
   for (let step = 0; step < 3; step++) {
-    const reply = await ask({ model: "haiku", system, prompt, kind, tag: `${arm.id}:${q.id}` });
+    const reply = await ask({ model, system, prompt, kind, tag: `${arm.id}:${q.id}` });
     addUsage(usage, reply.usage);
     if (reply.error) return { answer: `[error] ${reply.error.slice(0, 80)}`, from: "error", reads, usage };
     const read = /^\s*READ\s+(\S+)\s*$/m.exec(reply.text);
@@ -210,7 +210,7 @@ const remember = (key: string, runs: Run[]) => {
 };
 
 let thread = 0;
-export type AskPlan = { first: (q: Question) => number; fresh?: boolean; max?: number; kind: string; strict?: (q: Question) => boolean; system?: (arm: Arm) => string; turn?: (arm: Arm, q: Question, given: { system: string; turn: string; rows: string[] }) => string };
+export type AskPlan = { first: (q: Question) => number; fresh?: boolean; max?: number; kind: string; strict?: (q: Question) => boolean; reader?: ModelName; system?: (arm: Arm) => string; turn?: (arm: Arm, q: Question, given: { system: string; turn: string; rows: string[] }) => string };
 
 /**
  * Every question on one arm. A question asked 3 times starts at afterVerdict; asked once, a right answer passes and a wrong one
@@ -224,7 +224,8 @@ export async function askAll(arm: Arm, questions: readonly Question[], plan: Ask
     const given = await delivered(arm, q.question, `lab-${q.id}-${++thread}`, system);
     const turn = plan.turn ? plan.turn(arm, q, given) : given.turn;
     // a fresh check (identity, controls) is its own sample: kept apart from the shared record an unchanged copy reuses
-    const base = sha(JSON.stringify([given.system, turn, files]));
+    // a reader other than the lab's Haiku keeps its own record
+    const base = sha(JSON.stringify(plan.reader && plan.reader !== "haiku" ? [given.system, turn, files, plan.reader] : [given.system, turn, files]));
     return { q, given: { system: given.system, turn }, key: plan.fresh ? sha(`${base}\0fresh\0${plan.kind}`) : base };
   }));
   const state = new Map<string, { runs: Run[]; target: number; cached: boolean }>();
@@ -264,7 +265,7 @@ export async function askAll(arm: Arm, questions: readonly Question[], plan: Ask
     if (!work.length) break;
     if (!warm && work.length > 1) {
       const head = work[0]!;
-      const one = await answerOnce(arm, head.q, head.given, plan.kind);
+      const one = await answerOnce(arm, head.q, head.given, plan.kind, plan.reader);
       addUsage(usage, one.usage);
       const [right] = plan.strict?.(head.q) ? await strictGrade([{ q: head.q, answer: one.answer }], `${plan.kind}-grade`) : await grade([{ q: head.q, answer: one.answer }], `${plan.kind}-grade`);
       const run = checked(head.q, { right: right!, answer: one.answer, from: one.from, reads: one.reads });
@@ -274,7 +275,7 @@ export async function askAll(arm: Arm, questions: readonly Question[], plan: Ask
     }
     warm = true;
     const jobs = work.flatMap((item) => Array.from({ length: Math.max(0, item.n) }, () => item));
-    const answers = await Promise.all(jobs.map((item) => answerOnce(arm, item.q, item.given, plan.kind)));
+    const answers = await Promise.all(jobs.map((item) => answerOnce(arm, item.q, item.given, plan.kind, plan.reader)));
     answers.forEach((one) => addUsage(usage, one.usage));
     const items = jobs.map((item, index) => ({ q: item.q, answer: answers[index]!.answer }));
     const strictAt = items.map((item, index) => (plan.strict?.(item.q) ? index : -1)).filter((index) => index >= 0);

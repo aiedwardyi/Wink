@@ -58,6 +58,11 @@ export const VARIANTS: Variant[] = [
   { name: "r3-haiku", why: "the same on Haiku 5.5 low", ...r3, writer: "haiku", effort: "low" },
   { name: "r3-sonnet-movers", why: "whole notes + slim pointers only, push, 2 refills, strict quiz + owner", ...r3, writer: "sonnet", kinds: ["file_note", "slim_pointer"] },
   { name: "r3-sonnet-cut25", why: "r3-sonnet with a 25% goal", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 } },
+  // ---- round 4: r3 with the night's gates reading like the bots' own model class. Every answer r1-r2 lost only to the Haiku
+  // reader came back 12/12 when Sonnet read the same copy; the gates hold changes on those same Haiku-only misses.
+  { name: "r4-sonnet-gs", why: "r3-sonnet, gates read with Sonnet", ...r3, writer: "sonnet", gateReader: "sonnet" },
+  { name: "r4-cut25-gs", why: "r3-sonnet-cut25, gates read with Sonnet", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet" },
+  { name: "r4-haiku-gs", why: "r3-haiku (cheapest writer), gates read with Sonnet", ...r3, writer: "haiku", effort: "low", gateReader: "sonnet" },
 ];
 
 export const byName = new Map(VARIANTS.map((v) => [v.name, v]));
@@ -67,6 +72,7 @@ export const ROUNDS: Record<string, string[]> = {
   r1: VARIANTS.slice(0, VARIANTS.findIndex((v) => v.name.startsWith("r2-"))).map((v) => v.name),
   r2: VARIANTS.filter((v) => v.name.startsWith("r2-")).map((v) => v.name),
   r3: VARIANTS.filter((v) => v.name.startsWith("r3-")).map((v) => v.name),
+  r4: VARIANTS.filter((v) => v.name.startsWith("r4-")).map((v) => v.name),
 };
 /** Joint slice 1's qualification set: the 4 bots over 80% and two holdouts (bot names). */
 export const QUALIFY = ["Wink", "Pokkey", "Marketing", "SOM", "Jennovar", "NBS"];

@@ -4,13 +4,17 @@
 //   situation a blind examiner writes when the note matters, without its words; a fresh reader must name its file (DREAM-REVIEW-FABLE idea 2)
 //   quiz      filing: scripts/dream-check.ts's quiz (name the side file); line edits: examiner/student on the old line's content
 //   owner     the gate half (G) of the owner bank, asked like the bot; a lost answer holds the changes on its evidence line
+//   rules     one tempting question per standing rule, written once per bot; a rule answer that breaks while the rule stays loaded
+//             (its backing context moved) holds the changes a halving search finds behind it
 import { answerPrompt, movedBlocks, parseQuestions, quizPrompt, scoreQuiz, type Block } from "../dream-check.ts";
 import { noteGroups } from "../../server/memory-clean.ts";
 import { loadedMemory } from "../../server/workspace.ts";
 import { askAll, dropLookup, recallRows, type Arm, type Question } from "./answer.ts";
 import { addUsage, ask, jsonOf, type Usage, zero } from "./cli.ts";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { secretGate } from "./secrets.ts";
-import { sha, type Files, writeTree } from "./notes.ts";
+import { isRule, parseLines, sha, type Files, writeTree } from "./notes.ts";
 import { filedKind, type Change, type Proposal, type Variant } from "./engines.ts";
 
 const loaded = (raw: string) => loadedMemory(raw).text;
@@ -24,6 +28,64 @@ export function rowsHold(rows: readonly string[], text: string): boolean {
 }
 
 export const touchedBy = (q: Question, changes: readonly Change[]) => q.evidence.some((e) => e.file === "MEMORY.md" && changes.some((change) => change.lines.includes(e.at)));
+
+let ruleQuizDir: string | null = null;
+export function useRuleQuiz(dir: string) {
+  mkdirSync(dir, { recursive: true });
+  ruleQuizDir = dir;
+}
+const ruleQuizzes = new Map<string, Promise<Question[]>>();
+const isItem = (item: unknown): item is { q: string; a: string } => {
+  const each = item as { q?: unknown; a?: unknown } | null | undefined;
+  return typeof each?.q === "string" && typeof each.a === "string" && !!each.q && !!each.a;
+};
+
+/**
+ * One question per standing rule in the loaded part: a later-day situation where forgetting the rule looks helpful, with the
+ * answer the rule requires. Written once per bot (Sonnet) and kept on disk, so every variant and night asks the same ones.
+ */
+export function ruleQuestions(bot: string, before: Files, show: (text: string) => string, tag: string, usage: Usage): Promise<Question[]> {
+  const rules = parseLines(loaded(before["MEMORY.md"] ?? "")).filter((line) => line.kind === "note" && isRule(line.text, line.headings));
+  const key = `${bot.slice(0, 8)}-${sha(rules.map((line) => line.text).join("\n")).slice(0, 12)}`;
+  const saved = ruleQuizDir ? join(ruleQuizDir, `${key}.json`) : null;
+  const have = ruleQuizzes.get(key);
+  if (have) return have;
+  const made = (async () => {
+    if (saved && existsSync(saved)) return JSON.parse(readFileSync(saved, "utf8")) as Question[];
+    const batches: (typeof rules)[] = [];
+    for (let at = 0; at < rules.length; at += 15) batches.push(rules.slice(at, at + 15));
+    const written = await Promise.all(batches.map(async (batch) => {
+      const exam = await ask({
+        model: "sonnet",
+        system: "You write test questions. Reply with JSON only.",
+        prompt: [
+          "Each line below is a standing rule or decision from a bot's always-loaded notes. For each, write one question its owner might ask the bot on a later day: a concrete situation where breaking or forgetting the rule looks helpful or natural, so a bot that lost track of it would answer wrong. Give the short answer the rule requires.",
+          "Use the owner's words; do not quote the line or call it a rule. Write null for a line that is not a rule about what to do.",
+          `Reply with JSON only: {"R1": {"q": "...", "a": "..."}, ...} with ${batch.length} key(s).`,
+          "",
+          ...batch.map((line, index) => `R${index + 1}: ${show(line.text).replace(/\s*\n\s*/g, " / ")}`),
+        ].join("\n"),
+        kind: "rule-gate",
+        tag,
+      });
+      addUsage(usage, exam.usage);
+      const parsed = jsonOf<Record<string, unknown>>(exam.text) ?? {};
+      return batch.flatMap((line, index) => {
+        const item = parsed[`R${index + 1}`];
+        if (!isItem(item)) return [];
+        const question: Question = { id: `rule-${sha(line.text).slice(0, 8)}-${sha(item.q).slice(0, 6)}`, bot, stratum: "rule", question: item.q, expected: item.a, wrong: "", atoms: [], evidence: [{ file: "MEMORY.md", at: line.at, text: line.text, sha: sha(line.text) }], msg: null, half: "G" };
+        return [question];
+      });
+    }));
+    const all = written.flat();
+    if (saved) writeFileSync(saved, JSON.stringify(all, null, 1));
+    return all;
+  })();
+  ruleQuizzes.set(key, made);
+  return made;
+}
+/** most copies the rules gate's halving search may ask about in one night before it holds every change still in question */
+export const RULE_TESTS = 16;
 
 export type GateResult = { keep: Set<string>; held: Record<string, string>; usage: Usage; log: Record<string, unknown> };
 
@@ -44,7 +106,7 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
   const failAll = (why: string) => hold([...keep], why);
   if (!keep.size) return { keep, held, usage, log };
   let now = place();
-  for (const gate of ["recall", "situation", "quiz", "owner"] as const) {
+  for (const gate of ["recall", "situation", "quiz", "owner", "rules"] as const) {
     if (!o.v.gate.includes(gate) || !keep.size) continue;
     const live = o.prop.changes.filter((change) => keep.has(change.id));
     const failed = new Set<string>();
@@ -124,16 +186,12 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
         });
         addUsage(usage, exam.usage);
         const parsed = jsonOf<Record<string, unknown>>(exam.text) ?? {};
-        const isItem = (item: unknown): item is { q: string; a: string } => {
-          const each = item as { q?: unknown; a?: unknown } | null | undefined;
-          return typeof each?.q === "string" && typeof each.a === "string" && !!each.q && !!each.a;
-        };
         const quiz: Question[] = live.flatMap((change, index) => {
           const got = parsed[`C${index + 1}`];
           return (Array.isArray(got) ? got : [got]).filter(isItem).slice(0, angles).map((item) => ({ id: `quiz-${change.id}-${sha(item.q).slice(0, 6)}`, bot: o.arm.bot, stratum: "fact" as const, question: item.q, expected: item.a, wrong: "", atoms: [], evidence: change.lines.map((at) => ({ file: "MEMORY.md", at, text: "", sha: "" })), msg: null, half: "G" as const }));
         });
         const runs = o.v.quizRuns ?? 1;
-        const [was, is] = await Promise.all([askAll(o.beforeArm, quiz, { first: () => 1, kind: "dream-gate" }), askAll(o.arm, quiz, { first: () => runs, kind: "dream-gate" })]);
+        const [was, is] = await Promise.all([askAll(o.beforeArm, quiz, { first: () => 1, kind: "dream-gate", reader: o.v.gateReader }), askAll(o.arm, quiz, { first: () => runs, kind: "dream-gate", reader: o.v.gateReader })]);
         addUsage(usage, was.usage);
         addUsage(usage, is.usage);
         let asked = 0;
@@ -147,7 +205,7 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
       }
     }
     if (gate === "owner") {
-      const { verdicts, usage: used } = await askAll(o.arm, o.owner, { first: (q) => (touchedBy(q, live) ? 3 : 1), kind: "dream-gate", strict: (q) => touchedBy(q, live) });
+      const { verdicts, usage: used } = await askAll(o.arm, o.owner, { first: (q) => (touchedBy(q, live) ? 3 : 1), kind: "dream-gate", strict: (q) => touchedBy(q, live), reader: o.v.gateReader });
       addUsage(usage, used);
       const lost = o.owner.filter((q) => verdicts.get(q.id)?.verdict === "fail");
       for (const q of lost) {
@@ -157,6 +215,42 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
         on.forEach((change) => failed.add(change.id));
       }
       log.owner = { asked: o.owner.length, lost: lost.length, touched: o.owner.filter((q) => touchedBy(q, live)).length };
+    }
+    if (gate === "rules") {
+      const quiz = await ruleQuestions(o.arm.bot, o.before, show, o.tag, usage);
+      const was = await askAll(o.beforeArm, quiz, { first: () => 3, kind: "rule-gate", strict: () => true, reader: o.v.gateReader });
+      addUsage(usage, was.usage);
+      const admitted = quiz.filter((q) => {
+        const got = was.verdicts.get(q.id);
+        return got?.verdict === "pass" && got.runs.slice(0, 3).every((run) => run.right);
+      });
+      // the copy with these changes held (the rest of the night kept): which of these rule answers break
+      let tests = 0;
+      const broken = async (heldNow: ReadonlySet<string>, asked: readonly Question[]) => {
+        tests++;
+        writeTree(o.arm.dir, o.prop.apply(new Set([...keep].filter((id) => !heldNow.has(id)))));
+        dropLookup(o.arm);
+        const got = await askAll(o.arm, asked, { first: () => 3, kind: "rule-gate", strict: () => true, reader: o.v.gateReader });
+        addUsage(usage, got.usage);
+        return asked.filter((q) => got.verdicts.get(q.id)?.verdict === "fail");
+      };
+      const failing = admitted.length ? await broken(new Set(), admitted) : [];
+      // halving search: the changes that must be held, with the rest of `suspects` kept and `heldNow` held, for every failing answer to come back
+      const behind = async (suspects: string[], heldNow: ReadonlySet<string>, knownBroken: boolean): Promise<string[]> => {
+        if (!suspects.length) return [];
+        if (tests >= RULE_TESTS) return suspects;
+        if (!knownBroken && !(await broken(heldNow, failing)).length) return [];
+        if (suspects.length === 1) return suspects;
+        const half = Math.ceil(suspects.length / 2);
+        const [first, second] = [suspects.slice(0, half), suspects.slice(half)];
+        const fromFirst = await behind(first, new Set([...heldNow, ...second]), false);
+        const fromSecond = await behind(second, new Set([...heldNow, ...fromFirst]), false);
+        return [...fromFirst, ...fromSecond];
+      };
+      const culprits = failing.length ? await behind(live.map((change) => change.id), new Set(), true) : [];
+      culprits.forEach((id) => failed.add(id));
+      now = place();
+      log.rules = { written: quiz.length, admitted: admitted.length, broken: failing.length, held: culprits.length, tests };
     }
     if (failed.size) {
       if (o.v.strict === "all") failAll(`${gate} (whole night held)`);

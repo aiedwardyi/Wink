@@ -3,7 +3,9 @@
 //
 //   node --experimental-strip-types scripts/dream-lab/lab.ts all [--fresh] [--round <name>] [--variants a,b] [--bots a,b] [--jobs n]
 //
-// Steps one by one: snapshot | bank | before | prove | round <name> | rescore <round> | fragile <round> | board [round] | perbot <round> <variant> | leaks | selftest
+// Steps one by one: snapshot | bank | before | prove | round <name> | rescore <round> | fragile <round> | readers <round> [--reader sonnet|opus]
+//   | fullreader <round> --variants a,b [--reader sonnet|opus]
+//   | board [round] | perbot <round> <variant> | leaks | selftest
 // Data stays in $ORBIT_SCRATCH/lab (LAB_DIR overrides). The live ~/.orbit is only read: bots.json, the notes, messages.db (mode=ro).
 import { mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -46,6 +48,8 @@ else if (step === "prove") show(await run.prove(bots));
 else if (step === "round") show(await run.round(args[1]!, variants ?? ROUNDS[args[1]!], bots, jobs));
 else if (step === "rescore") show(await run.rescore(args[1]!, jobs));
 else if (step === "fragile") show(await run.settleFragile(args[1]!));
+else if (step === "readers") show(await run.readerCheck(args[1]!, (flag("reader") ?? "sonnet") as "haiku" | "sonnet" | "opus"));
+else if (step === "fullreader") show(await run.fullReader(args[1]!, variants ?? [], (flag("reader") ?? "sonnet") as "haiku" | "sonnet" | "opus", jobs));
 else if (step === "board") show(run.leaderboard(args[1] && !args[1].startsWith("--") ? args[1] : undefined));
 else if (step === "perbot") show(run.perBot(args[1]!, args[2]!));
 else if (step === "leaks") show(run.leaks());

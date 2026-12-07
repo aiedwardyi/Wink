@@ -5,7 +5,7 @@ import type { Move } from "../../server/memory-sleep.ts";
 import { withSystemChanges } from "../../server/turn-context.ts";
 import { loadedMemory } from "../../server/workspace.ts";
 import { askAll, memoryBlock, recallRows, type Arm, type Question, type Verdict } from "./answer.ts";
-import { addUsage, type Usage, zero } from "./cli.ts";
+import { type ModelName, addUsage, type Usage, zero } from "./cli.ts";
 import { rowsHold, touchedBy } from "./gates.ts";
 import { BACKUP_TOPIC } from "./secrets.ts";
 import { hunks, journalOf, lineDiff, rulesLeft, sameFiles, size, treeBytes, undoAfterEdit, undoJournal, type Files } from "./notes.ts";
@@ -77,9 +77,9 @@ export function fisherLower(copyRight: number, copyRuns: number, beforeRight: nu
 export const PAIR_ALPHA = 0.01;
 export type Pair = { copy: number; before: number; runs: number; p: number };
 
-export async function scoreAnswers(o: { questions: Question[]; touched: (q: Question) => boolean; beforeArm: Arm; finalArm: Arm; sessionAnswers: boolean; fresh?: boolean }) {
+export async function scoreAnswers(o: { questions: Question[]; touched: (q: Question) => boolean; beforeArm: Arm; finalArm: Arm; sessionAnswers: boolean; fresh?: boolean; reader?: ModelName }) {
   const usage = zero();
-  const { verdicts, usage: used } = await askAll(o.finalArm, o.questions, { first: (q) => (o.touched(q) ? 3 : 1), kind: "score", fresh: o.fresh, strict: o.touched });
+  const { verdicts, usage: used } = await askAll(o.finalArm, o.questions, { first: (q) => (o.touched(q) ? 3 : 1), kind: "score", fresh: o.fresh, strict: o.touched, reader: o.reader });
   addUsage(usage, used);
   const missed = o.questions.filter((q) => verdicts.get(q.id)?.verdict === "fail");
   const lost: Question[] = [];
@@ -89,7 +89,7 @@ export async function scoreAnswers(o: { questions: Question[]; touched: (q: Ques
     // method 4: both arms get a new sample. Cached runs are picked ones (a before question is admitted on its first three right, a
     // copy's question gets here on a miss), and comparing picked runs called a coin-flip question lost.
     const sample = async (qs: Question[], kind: string) => {
-      const plan = { first: () => 12, max: 12, kind, fresh: true, strict: o.touched };
+      const plan = { first: () => 12, max: 12, kind, fresh: true, strict: o.touched, reader: o.reader };
       const [after, before] = await Promise.all([askAll(o.finalArm, qs, plan), askAll(o.beforeArm, qs, plan)]);
       addUsage(usage, after.usage);
       addUsage(usage, before.usage);
@@ -128,6 +128,7 @@ export async function scoreAnswers(o: { questions: Question[]; touched: (q: Ques
     const resumed = await askAll(o.finalArm, touched, {
       first: () => 3,
       kind: "session",
+      reader: o.reader,
       system: () => beforeSystem,
       turn: (_, __, given) => withSystemChanges(given.turn, beforeSystem, afterSystem) ?? given.turn,
     });
