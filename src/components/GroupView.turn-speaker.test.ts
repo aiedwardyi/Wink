@@ -139,21 +139,15 @@ describe("GroupView working indicator before the room names who answers", () => 
     expect(faces).toEqual(["Juno avatar"]);
   });
 
-  it("keeps a teammate's tagged bot from the host's idle until its PC reports it working", async () => {
+  it("ends a teammate's tagged bot that never answers at the host's idle while its PC is on", async () => {
     const teamBots = [{ id: "tb1", name: "Scout", color: "purple", owner: "p1" }];
-    const shared = { name: "Room", people: [{ id: "p1", name: "Sam" }], joins: [], teamBots, online: ["p1"] };
-    await mount({ ...room, hosted: { roomId: "r1" }, room: shared });
+    await mount({ ...room, hosted: { roomId: "r1" }, room: { name: "Room", people: [{ id: "p1", name: "Sam" }], joins: [], teamBots, online: ["p1"] } });
     await send("@Scout hello");
+    expect(faces).toEqual(["Scout avatar"]);
     await frame({ kind: "message", threadId: "gt", message: line("m1", "@Scout hello", `s${sends}`) });
     await frame({ kind: "group.send.idle", threadId: "gt", sendId: `s${sends}` });
-    await act(async () => vi.advanceTimersByTime(1_000));
-    record();
-    expect(host.querySelectorAll("[data-turn-mascot] img")).toHaveLength(1);
-    await frame({ kind: "group", group: { id: "g1", threadId: "gt", room: { ...shared, working: [{ id: "tb1", since: 100_000 }] } } });
-    await act(async () => vi.advanceTimersByTime(1_000));
-    record();
-    expect(faces).toEqual(["Scout avatar"]);
-    expect(host.querySelectorAll("[data-turn-mascot] img")).toHaveLength(1);
+    await act(async () => vi.advanceTimersByTime(600_000));
+    expect(host.querySelectorAll("[data-turn-mascot]")).toHaveLength(0);
   });
 
   it("drops a teammate's tagged bot at the host's idle while its PC is off", async () => {
