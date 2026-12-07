@@ -114,9 +114,6 @@ jobs:
             echo "$info" | grep -q "flags=.*runtime" \
               || { echo "::error::$app lacks the hardened runtime"; exit 1; }
           done
-          for dmg in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
-            codesign --verify --strict --verbose=2 "$dmg"
-          done
 
       - name: "Gate: the packaged server starts"
         run: |
@@ -135,6 +132,54 @@ jobs:
           echo "::error::the packaged server never served /api/health"
           cat "$RUNNER_TEMP/server.log" || true
           exit 1
+
+      - name: Notarize and staple both apps
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          key="$RUNNER_TEMP/notary.p8"
+          if printf '%s' "$APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          else
+            printf '%s' "$APPLE_API_KEY_P8" | tr -d '\r\n ' | base64 --decode > "$key"
+          fi
+          key_id="$(printf '%s' "$APPLE_API_KEY_ID" | tr -d '\r\n ')"
+          issuer="$(printf '%s' "$APPLE_API_ISSUER" | tr -d '\r\n ')"
+          auth=(--key "$key" --key-id "$key_id" --issuer "$issuer")
+          fail=0
+          for app in release/mac-arm64/Wink.app release/mac/Wink.app; do
+            zip="$RUNNER_TEMP/notarize-$(basename "$(dirname "$app")").zip"
+            ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+            out=$(xcrun notarytool submit "$zip" "${auth[@]}" --wait 2>&1) || true
+            echo "$out" | grep -E "^[[:space:]]*(id|status):" || echo "$out"
+            if ! echo "$out" | grep -q "status: Accepted"; then
+              echo "::error::notarization not Accepted for $app"
+              id=$(echo "$out" | awk '/^ *id:/ {print $2; exit}')
+              [ -n "$id" ] && xcrun notarytool log "$id" "${auth[@]}" || true
+              fail=1
+            fi
+          done
+          rm -f "$key"
+          [ $fail = 0 ] || exit 1
+          for app in release/mac-arm64/Wink.app release/mac/Wink.app; do
+            xcrun stapler staple "$app"
+          done
+
+      - name: Rebuild the dmgs around the stapled apps
+        env:
+          CSC_FOR_PULL_REQUEST: "true"
+        run: |
+          # a dmg-only build rewrites latest-mac.yml with just its own dmg
+          cp release/latest-mac.yml "$RUNNER_TEMP/latest-mac.yml"
+          rm release/Wink-*-arm64.dmg release/Wink-*-x64.dmg
+          pnpm exec electron-builder --mac dmg --arm64 --prepackaged release/mac-arm64/Wink.app --publish never
+          pnpm exec electron-builder --mac dmg --x64 --prepackaged release/mac/Wink.app --publish never
+          cp "$RUNNER_TEMP/latest-mac.yml" release/latest-mac.yml
+          for dmg in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
+            codesign --verify --strict --verbose=2 "$dmg"
+          done
 
       - name: Notarize both dmgs
         env:
@@ -231,3 +276,15 @@ jobs:
             check xcrun stapler validate "$out/Wink.app"
           done
           [ $fail = 0 ] || { echo "::error::a Gatekeeper check failed (see above)"; exit 1; }
+
+      - name: "Gate: the app inside each dmg carries its own ticket"
+        run: |
+          for dmg in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
+            mnt="$RUNNER_TEMP/mnt/$(basename "$dmg" .dmg)"
+            mkdir -p "$mnt"
+            hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$dmg" > /dev/null
+            ok=0
+            xcrun stapler validate "$mnt/Wink.app" && ok=1
+            hdiutil detach "$mnt" > /dev/null
+            [ $ok = 1 ] || { echo "::error::the Wink.app inside $dmg has no stapled ticket, so a first open offline is blocked"; exit 1; }
+          done
