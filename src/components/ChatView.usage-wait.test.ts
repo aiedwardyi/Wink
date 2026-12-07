@@ -197,3 +197,25 @@ it("a Korean per-model card still names the model and its reset time", async () 
     expect(view.host.textContent).toContain("7:12");
   } finally { await view.close(); }
 });
+
+const whenKo = (at: number) => new Intl.DateTimeFormat("ko", { month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
+
+it("a Korean card cancelled after a failed usage read never offers the next check as the time Codex is back", async () => {
+  const check = Date.now() + 30_000;
+  const view = await mountLimit("ko", { instances: [codex(null)], usageLimit: { resetsAt: Date.now() - 60 * 60_000 }, usageWait: { ...base, state: "finished", resumesAt: check } });
+  try {
+    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLead", { engine: "Codex" }));
+    expect(view.host.textContent).not.toContain(whenKo(check));
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
+  } finally { await view.close(); }
+});
+
+it("a Korean card cancelled on a five-hour wait leads with the engine's weekly reset", async () => {
+  const fiveHour = Date.now() + 60 * 60_000, weekly = Date.now() + 3 * 24 * 60 * 60_000;
+  const view = await mountLimit("ko", { instances: [codex(weekly)], usageLimit: { resetsAt: weekly }, usageWait: { ...base, state: "finished", resumesAt: fiveHour } });
+  try {
+    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "Codex", time: whenKo(weekly) }));
+    expect(view.host.textContent).not.toContain(whenKo(fiveHour));
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
+  } finally { await view.close(); }
+});

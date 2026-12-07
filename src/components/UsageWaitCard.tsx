@@ -32,7 +32,7 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   const details = safeProviderText(message, identities).replace(/\s*(?:\((?:https?:\/\/|www\.)[^\s)]*\)|(?:https?:\/\/|www\.)[^\s)]*[^\s).,;:!?])/gi, "");
   const engine = engineName(usageAccount(instances, engineId ?? "")?.driverKind);
   // Only times saved on this row: the account's live windows would rewrite a finished card.
-  const back = [usageWait?.resumesAt, usageLimit.resetsAt].find((at): at is number => at != null && at > now) ?? null;
+  const back = usageLimit.resetsAt != null && usageLimit.resetsAt > now ? usageLimit.resetsAt : null;
   const when = (at: number) => new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
   // The engine's words are English: Korean leads with Wink's own line and keeps them below it. A waiting card keeps its own waiting line.
   // A row saved before rows named their engine gets the generic line only where the card would otherwise say nothing of its own.
