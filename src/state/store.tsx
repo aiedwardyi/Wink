@@ -2986,7 +2986,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [state.hydrated, state.selectedId]);
 
   // A phone keeps these for its next open; the desktop app loads them from its own PC.
-  const faces = window.ogb ? "" : [...state.bots.map(botFace), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
+  const faces = [...state.bots.map(botFace), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
   useEffect(() => {
     if (!window.ogb && state.hydrated) keepFaces(faces.split("\n"));
   }, [state.hydrated, faces]);
