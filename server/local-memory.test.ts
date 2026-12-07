@@ -4,7 +4,7 @@ import * as os from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addToAboutYou, removeAboutYouSource } from "./about-you.ts";
+import { addToAboutYou, declineImport, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { decodeNote, LOCAL_NOTES_MAX_FACTS, localNotes, localNotesFound, markLocalNotesSeen, readLocalNotes } from "./local-memory.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -93,6 +93,16 @@ describe("notes already on this PC", () => {
   it("offers nothing when every fact of the notes is already in Import Memory", () => {
     for (const group of tap().groups) addToAboutYou(pasteOf(group), "2026-12-06");
     expect(onThisPc(() => localNotesFound())).toEqual({ sources: [], notes: 0 });
+  });
+
+  it("is not offered once the import offer was dismissed, even with new facts, and finding opens nothing", () => {
+    const found = () => onThisPc(() => localNotesFound());
+    expect(found()).toEqual({ sources: ["Claude Code"], notes: 2 });
+    declineImport();
+    opened = [];
+    put(".claude/projects/C--new/memory/MEMORY.md", "- The user moved to Busan.", 9_000);
+    expect(found()).toEqual({ sources: [], notes: 0 });
+    expect(opened).toEqual([]);
   });
 
   it("keeps a note rewritten without a new fact imported, and offers it once an edit adds one", () => {
