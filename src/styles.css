@@ -2270,6 +2270,11 @@ html:lang(ko) {
     color: var(--color-ink-secondary);
   }
 
+  /* the counter above numbers the question's rows, so their own number box steps aside */
+  [data-term-choices] [data-choice-number] {
+    display: none;
+  }
+
   .term-status {
     position: relative;
     z-index: 1;

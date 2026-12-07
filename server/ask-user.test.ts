@@ -142,6 +142,15 @@ describe("ask-user endpoint", () => {
     expect(askUserRequestSchema.parse("not an object")).toEqual({ fromBotId: "", fromThreadId: "", question: "", choices: [] });
   });
 
+  it("keeps a choice's label in the card's options and its one-line detail beside them, only when one was sent", () => {
+    const h = harness();
+    ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Ship?", choices: [{ label: " Now ", detail: " Everyone gets\n it today. " }, "Wait", { label: "Beta" }, { label: "Now", detail: "dupe" }] });
+    expect(h.appended[0].message.card).toMatchObject({ options: ["Now", "Wait", "Beta"], details: ["Everyone gets it today.", "", ""] });
+    ask(h.deps, { fromBotId: "bot-a", fromThreadId: "thread-a", question: "Plain?", choices: [{ label: "Yes", detail: " " }, "No"] });
+    expect(h.appended[1].message.card?.options).toEqual(["Yes", "No"]);
+    expect(h.appended[1].message.card).not.toHaveProperty("details");
+  });
+
   it("is routed in the harness with the question alert and never sets waiting-on-you", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const routes = readFileSync(new URL("./internal-routes.ts", import.meta.url), "utf8");

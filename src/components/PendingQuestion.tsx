@@ -11,6 +11,7 @@ import { flushSync } from "react-dom";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { ARRIVAL_GLOW_ANIMATION } from "@/lib/arrival-glow";
+import { DEMO_CHIP } from "@/lib/chip-style";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { EASE_SOFT, EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
@@ -57,6 +58,15 @@ const FILL = "rounded-[15px] bg-control/40 px-4";
 const CONTROL = "relative -mt-0.5 shrink-0 rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink pointer-coarse:after:absolute pointer-coarse:after:-inset-y-[11px]";
 const CHIP = "rounded-full border border-ink-secondary bg-control text-[13px] text-ink hover:bg-raised-hover";
 const ROW_CHIP = cn(CHIP, "relative shrink-0 whitespace-nowrap px-2.5 py-0.5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5");
+// a phone's choice spans the card, its number drawn so it reads and answers as the bot wrote it
+const CHOICE_ROW = cn(CHIP, "relative block w-full min-w-0 px-9 py-[7px] text-center pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]");
+const CHOICE_NUMBER = "absolute left-[7px] top-[8px] flex size-[18px] items-center justify-center rounded-full border border-hairline bg-card text-[11px] font-semibold leading-none tabular-nums text-ink-secondary before:content-[attr(data-choice-number)]";
+const RECOMMENDED_CHIP = cn(DEMO_CHIP, "inline-flex h-[18px] shrink-0 bg-success/15 px-2 align-[1px] text-[11px] text-success");
+// a bot marks its own pick "(my pick)"; the card shows a Recommended chip and still answers with the bot's own words
+const PICK = /\s*\((?:my pick|recommended)\)\s*/i;
+function choiceLabel(choice: string): { text: string; recommended: boolean } {
+  return PICK.test(choice) ? { text: choice.replace(PICK, " ").trim(), recommended: true } : { text: choice, recommended: false };
+}
 // a click's detail counts the presses; Enter and Space give 0
 const byKeyboard = (event: MouseEvent) => event.detail === 0;
 
@@ -415,8 +425,10 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
                 const body = event.currentTarget;
                 const key = event.key === "Enter" || (event.key === " " && body.scrollHeight <= body.clientHeight);
                 if (event.target === body && key && !window.getSelection()?.toString()) { event.preventDefault(); onJump(); }
-              })} className={cn(onJump && "cursor-pointer", "mt-1.5 min-h-[1lh] overflow-y-auto whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-ink data-[cut]:[mask-image:linear-gradient(to_bottom,black_60%,transparent)]")}>{card.subtitle}</div>
-              <AskChoices options={card.options} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />
+              })} className={cn(onJump && "cursor-pointer", "mt-1.5 min-h-[1lh] overflow-y-auto whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-ink data-[cut]:[mask-image:linear-gradient(to_bottom,black_60%,transparent)]", phone && "data-[cut]:[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1lh),transparent)]")}>{card.subtitle}</div>
+              {phone
+                ? <ChoiceRows options={card.options} details={card.details} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />
+                : <AskChoices options={card.options} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />}
             </div>
           </div>
         </div>
@@ -437,6 +449,9 @@ function clipFold(fold: HTMLElement, clip: boolean) {
 const CARD_REST = 62;
 const LINE = 22;
 const KEPT_LINES = 3;
+// a phone's narrow card wraps a question over twice the lines, so it opens to twice the lines
+const PHONE_LINES = 6;
+const PHONE_KEPT_LINES = 5;
 
 /** A cut question fades out at its foot, as a long user message does (USER_FOLD_CLASS), until it is scrolled to its end. */
 /** The card's cap gives way so its choices always show under three lines of the question; when the composer has no more room to give, the question goes down to one line, and past that the choices scroll. */
@@ -461,17 +476,29 @@ function fitChoices(card: HTMLDivElement | null) {
       body.style.minHeight = `${kept}px`;
       choices.style.maxHeight = choices.style.overflowY = "";
       const tall = choices.offsetHeight;
-      card.style.maxHeight = `max(30dvh, ${tall + CARD_REST + kept}px)`;
+      // the squeeze below takes a phone's extra lines back first, down to the three kept
+      const opened = phone ? Math.max(kept, Math.min(body.scrollHeight, PHONE_LINES * line)) : kept;
+      card.style.maxHeight = `max(30dvh, ${tall + CARD_REST + opened}px)`;
       const over = pane ? overflowAtRest(card, pane) : 0;
       if (over > 0) {
         // other content in the pane can overflow it too: the card keeps its heading, a line of the question and a line of choices
         const room = Math.max(CARD_REST + 2 * line, card.offsetHeight - over);
         card.style.maxHeight = `${room}px`;
-        // the question gives lines back, down to one, while that keeps every choice in sight
-        if (tall + CARD_REST + line <= room || room - CARD_REST - kept < line) body.style.minHeight = "";
-        if (tall + CARD_REST + line > room) {
-          choices.style.maxHeight = `${Math.max(line, room - CARD_REST - kept)}px`;
-          choices.style.overflowY = "auto";
+        if (phone) {
+          // a phone's question keeps five whole lines, at most half the card, and its choices scroll under them
+          const lines = Math.max(line, Math.floor(Math.min(opened, PHONE_KEPT_LINES * line, (room - CARD_REST) / 2) / line) * line);
+          body.style.minHeight = `${lines}px`;
+          if (tall + CARD_REST + lines > room) {
+            choices.style.maxHeight = `${room - CARD_REST - lines}px`;
+            choices.style.overflowY = "auto";
+          }
+        } else {
+          // the question gives lines back, down to one, while that keeps every choice in sight
+          if (tall + CARD_REST + line <= room || room - CARD_REST - kept < line) body.style.minHeight = "";
+          if (tall + CARD_REST + line > room) {
+            choices.style.maxHeight = `${Math.max(line, room - CARD_REST - kept)}px`;
+            choices.style.overflowY = "auto";
+          }
         }
       }
     }
@@ -480,6 +507,7 @@ function fitChoices(card: HTMLDivElement | null) {
     const whole = Math.floor(shown / line + 0.02) * line;
     if (phone && body.scrollHeight > shown + 1 && whole >= line && whole < shown) body.style.maxHeight = `${whole}px`;
     markCut(body);
+    if (choices) markCut(choices);
   };
   fit();
   const watch = new ResizeObserver(fit);
@@ -601,21 +629,51 @@ export function HiddenQuestionDot({ id, count }: { id: string; count: number }) 
   );
 }
 
+/** A phone card's choices as numbered rows across the card, each with the one-line detail the bot sent for it. */
+function ChoiceRows({ options, details, onPick, className }: { options: string[]; details?: string[]; onPick: (choice: string) => void; className?: string }) {
+  const { t } = useI18n();
+  if (!options.length) return null;
+  // on touch the list's foot holds the last row's 5px target, which would otherwise read as a cut list and fade it
+  return (
+    <div data-term-choices data-ask-choices data-choice-rows="" onScroll={(event) => markCut(event.currentTarget)} className={cn("mt-2 grid shrink-0 grid-cols-1 gap-1.5 border-t border-hairline/60 pt-2 pointer-coarse:gap-y-2.5 pointer-coarse:pb-[5px] data-[cut]:[mask-image:linear-gradient(to_bottom,black_75%,transparent)]", className)}>
+      {options.map((choice, index) => {
+        const { text, recommended } = choiceLabel(choice);
+        const detail = details?.[index]?.trim();
+        return (
+          <button key={choice} type="button" onClick={() => onPick(choice)} className={CHOICE_ROW}>
+            <span aria-hidden="true" data-choice-number={index + 1} className={CHOICE_NUMBER} />
+            <span className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
+              <span className="min-w-0 break-words font-medium leading-5">{text}</span>
+              {recommended && <span className={RECOMMENDED_CHIP}>{t("ask.recommended")}</span>}
+            </span>
+            {detail && <span title={detail} className="block truncate text-[12px] leading-4 text-ink-secondary">{detail}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function AskChoices({ options, onPick, className }: { options: string[]; onPick: (choice: string) => void; className?: string }) {
+  const { t } = useI18n();
   if (!options.length) return null;
   // 34px pills on phone too, their 44px touch targets splitting the gap between rows
   return (
     <div data-term-choices data-ask-choices className={cn("mt-2.5 flex shrink-0 flex-wrap gap-2 pointer-coarse:gap-y-2.5", className)}>
-      {options.map((choice) => (
-        <button
-          key={choice}
-          type="button"
-          onClick={() => onPick(choice)}
-          className={cn(CHIP, "relative min-w-12 max-w-full break-words px-3.5 py-1.5 text-center leading-5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]")}
-        >
-          {choice}
-        </button>
-      ))}
+      {options.map((choice) => {
+        const { text, recommended } = choiceLabel(choice);
+        return (
+          <button
+            key={choice}
+            type="button"
+            onClick={() => onPick(choice)}
+            className={cn(CHIP, "relative min-w-12 max-w-full break-words px-3.5 py-1.5 text-center leading-5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]")}
+          >
+            {text}
+            {recommended && <span className={cn(RECOMMENDED_CHIP, "ml-2")}>{t("ask.recommended")}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 }

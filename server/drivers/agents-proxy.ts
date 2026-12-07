@@ -479,8 +479,16 @@ const TOOLS = [
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
           type: "array",
-          items: { type: "string" },
-          description: "Optional 2-5 answers of a few words each, shown as one-tap buttons.",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              label: { type: "string", description: "The answer, a few words." },
+              detail: { type: "string", description: "Optional one short line on what this choice means, only when the label alone is not enough to pick." },
+            },
+            required: ["label"],
+          },
+          description: "Optional 2-5 answers, shown as one-tap buttons.",
         },
       },
       required: ["question"],

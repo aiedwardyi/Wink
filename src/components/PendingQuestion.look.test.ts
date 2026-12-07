@@ -1,0 +1,112 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Message } from "@/state/store";
+import { PendingQuestionPanel } from "./PendingQuestion";
+
+const onPick = vi.fn();
+let root: ReturnType<typeof createRoot> | undefined;
+let host: HTMLDivElement | undefined;
+
+const asked = (options: string[], details?: string[]): Message => ({
+  id: "look", at: 1, role: "bot", kind: "options",
+  card: { title: "Question", subtitle: "Which design should we review first?", options, ...(details && { details }), askUser: true, staysOpen: true },
+});
+const screen = (phone: boolean) => vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ matches: phone && query.includes("max-width"), media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList);
+async function render(message: Message) {
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(PendingQuestionPanel, { message, askerName: "Wink", count: 1, onPick, onDismiss: vi.fn() })));
+}
+const choices = () => [...host!.querySelectorAll<HTMLButtonElement>("[data-term-choices] > button")];
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  host?.remove();
+  root = host = undefined;
+  onPick.mockClear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("question card look", () => {
+  it("keeps a desktop card's pills, showing the bot's pick as a Recommended chip inside its pill", async () => {
+    screen(false);
+    await render(asked(["A", "Neither (my pick)"], ["Detail a phone shows", "Another"]));
+    expect(host!.querySelector("[data-choice-rows]")).toBeNull();
+    expect(choices().map((choice) => choice.textContent)).toEqual(["A", "NeitherRecommended"]);
+    expect(choices().every((choice) => choice.classList.contains("rounded-full") && !choice.classList.contains("w-full"))).toBe(true);
+    const chip = choices()[1].lastElementChild!;
+    expect(chip.className).toContain("bg-success/15");
+    expect(chip.className).toContain("text-success");
+    await act(async () => choices()[1].click());
+    expect(onPick).toHaveBeenCalledWith("Neither (my pick)");
+  });
+
+  it("draws a phone card's choices as numbered rows across the card", async () => {
+    screen(true);
+    await render(asked(["A", "Neither (my pick)", "Keep both for now"]));
+    expect(choices().map((row) => row.querySelector("[data-choice-number]")?.getAttribute("data-choice-number"))).toEqual(["1", "2", "3"]);
+    expect(choices().every((row) => row.classList.contains("w-full"))).toBe(true);
+    expect(choices().map((row) => row.textContent)).toEqual(["A", "NeitherRecommended", "Keep both for now"]);
+    await act(async () => choices()[1].click());
+    expect(onPick).toHaveBeenCalledWith("Neither (my pick)");
+  });
+
+  it("shows a phone row's detail line only when the bot sent one", async () => {
+    screen(true);
+    await render(asked(["Ship it as is", "Wait (my pick)", "Beta first"], ["Everyone gets the bigger installer today.", "", "  "]));
+    expect(choices().map((row) => row.textContent)).toEqual(["Ship it as isEveryone gets the bigger installer today.", "WaitRecommended", "Beta first"]);
+    expect(choices().map((row) => row.children.length)).toEqual([3, 2, 2]);
+  });
+
+  it("opens a phone card to six lines of a long question, keeping three when the composer has no more room", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-term-choices]") ? 100 : 0; });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? 400 : 0; });
+    const fit = async (phone: boolean) => {
+      screen(phone);
+      await render(asked(["A", "B"]));
+      const card = host!.querySelector<HTMLElement>('[role="region"]')!;
+      const body = card.querySelector<HTMLElement>("[data-question-body]")!;
+      const fit = { cap: card.style.maxHeight, kept: body.style.minHeight, fade: body.className };
+      await act(async () => root!.unmount());
+      root = undefined;
+      return fit;
+    };
+    // 22px lines: choices 100 + the card's own 62 + the question's lines
+    const desktop = await fit(false);
+    expect(desktop).toMatchObject({ cap: "max(30dvh, 228px)", kept: "66px" });
+    expect(desktop.fade).toContain("black_60%");
+    const phone = await fit(true);
+    expect(phone).toMatchObject({ cap: "max(30dvh, 294px)", kept: "66px" });
+    // the fade takes only the last line shown
+    expect(phone.fade).toContain("black_calc(100%_-_1lh)");
+    expect(phone.fade).not.toContain("black_60%");
+  });
+
+  it("keeps five lines of a phone card's question when the composer runs out of room, and scrolls the rows under them", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    screen(true);
+    const isPane = (el: Element) => el.matches("[data-composer-tray]");
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-term-choices]") ? 300 : this.matches('[role="region"]') ? 606 : 0; });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? 400 : isPane(this) ? 600 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return isPane(this) ? 400 : 0; });
+    const tray = document.body.appendChild(document.createElement("div"));
+    tray.setAttribute("data-composer-tray", "");
+    host = tray.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(PendingQuestionPanel, { message: asked(["A", "B", "C", "D", "E"]), askerName: "Wink", count: 1, onPick, onDismiss: vi.fn() })));
+    const card = host.querySelector<HTMLElement>('[role="region"]')!;
+    // 606 tall, 200 over: 406 = the card's own 62, five 22px lines, and 234 of scrolling rows
+    expect(card.style.maxHeight).toBe("406px");
+    expect(card.querySelector<HTMLElement>("[data-question-body]")!.style.minHeight).toBe("110px");
+    const rows = card.querySelector<HTMLElement>("[data-choice-rows]")!;
+    expect([rows.style.maxHeight, rows.style.overflowY]).toEqual(["234px", "auto"]);
+    await act(async () => root!.unmount());
+    root = undefined;
+    tray.remove();
+  });
+});
