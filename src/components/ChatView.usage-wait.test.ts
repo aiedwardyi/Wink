@@ -156,3 +156,24 @@ it("a Korean card with no engine to name keeps the engine's words", async () => 
     expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe("Provider detail");
   } finally { await view.close(); }
 });
+
+it("a Korean card with no known reset keeps the engine's dated sentence", async () => {
+  const view = await mountLimit("ko", { instances: [{ ...codex(null), rateLimits: undefined }], usageWait: { ...base, resumesAt: null } });
+  try {
+    expect(view.host.textContent).toContain("Dec 10th, 2026 7:12 PM");
+    expect(view.host.textContent).not.toMatch(/https?:\/\/|www\./);
+  } finally { await view.close(); }
+});
+
+it("a Korean per-model card still names the model and its reset time", async () => {
+  const at = new Date(new Date().getFullYear() + 1, 11, 10, 19, 12).getTime();
+  const claude: InstanceInfo = { ...codex(null), instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", accountOf: "claude" };
+  const view = await mountLimit("ko", {
+    message: "You've reached your Fable limit. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+    engineId: "claude", instances: [claude], usageLimit: { resetsAt: at, model: true }, usageWait: { ...base, resumesAt: at, weekly: true },
+  });
+  try {
+    expect(view.host.textContent).toContain("Fable");
+    expect(view.host.textContent).toContain("7:12");
+  } finally { await view.close(); }
+});

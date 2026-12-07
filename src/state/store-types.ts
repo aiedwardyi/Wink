@@ -103,6 +103,8 @@ export interface Message {
     accountId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
+    /** the engine instance a usage limit row was made on */
+    engineId?: string;
     usageWait?: import("../../server/limit-wait-store").UsageWaitView;
   };
   /** user messages sent into a running turn - the model saw it mid-turn */

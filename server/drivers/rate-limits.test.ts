@@ -539,17 +539,30 @@ describe("chatUsageLimit", () => {
       expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: `You've hit your usage limit. ${tail}` }, [], true, evening)?.usageLimit).toEqual({ resetsAt: null });
     }
   });
-  it("rolls a time-only Codex reset already past today to tomorrow", () => {
+  it("keeps a time-only Codex reset already past today unknown, not tomorrow", () => {
     const late = new Date(2026, 11, 31, 23, 0).getTime();
     expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 1:00 AM." }, [], true, late)?.usageLimit)
-      .toEqual({ resetsAt: new Date(2027, 0, 1, 1, 0).getTime() });
+      .toEqual({ resetsAt: null });
+  });
+  it("checks soon after a time-only Codex reset a minute past, and at the repeated hour's next one", () => {
+    const zone = process.env.TZ;
+    const limit = (at: string, now: number) => chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: `You've hit your usage limit. Try again at ${at}.` }, [], true, now)?.usageLimit;
+    try {
+      process.env.TZ = "Asia/Seoul";
+      const seoul = limit("8:31 PM", new Date(2026, 11, 7, 20, 32).getTime());
+      process.env.TZ = "America/New_York";
+      expect([seoul, limit("1:31 AM", Date.parse("2026-11-01T01:50:00-04:00"))]).toEqual([{ resetsAt: null }, { resetsAt: Date.parse("2026-11-01T01:31:00-05:00") }]);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
   it("keeps a time-only Codex reset in the current minute today, not tomorrow", () => {
     const limit = (now: number) => chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 8:31 PM." }, [], true, now)?.usageLimit;
     for (const now of [new Date(2026, 11, 7, 20, 31).getTime(), new Date(2026, 11, 7, 20, 31, 10).getTime(), new Date(2026, 11, 7, 20, 31, 59, 999).getTime()]) {
       expect(limit(now)).toEqual({ resetsAt: null });
     }
-    expect(limit(new Date(2026, 11, 7, 20, 32).getTime())).toEqual({ resetsAt: new Date(2026, 11, 8, 20, 31).getTime() });
+    expect(limit(new Date(2026, 11, 7, 20, 32).getTime())).toEqual({ resetsAt: null });
   });
   it("keeps a time-only Codex reset in the current minute today during the repeated clock hour", () => {
     const zone = process.env.TZ;

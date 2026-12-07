@@ -879,7 +879,7 @@ const MessagesList = memo(function MessagesList({
                     accountRefused={m.tool.accountRefused}
                     identities={state.instances.map((instance) => instance.snapshot.account)}
                     instances={state.instances}
-                    engineId={bot.modelSelection.instanceId}
+                    engineId={m.tool.engineId}
                   />
                 );
               }

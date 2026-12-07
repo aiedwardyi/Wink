@@ -784,6 +784,17 @@ describe("chat usage meter, quick view and wait card", () => {
     expect(text(q("[data-orbit-transcript]"))).toContain("Claude is not signed in.");
   });
 
+  it("names the engine a stored limit row was made on after the bot switches engines", async () => {
+    const tool = runtimeErrorTool({
+      eventId: "e1", provider: "codex", providerInstanceId: "codex", threadId: "t1", createdAt: new Date(usageBoardNow).toISOString(),
+      type: "runtime.error", message: "You've hit your usage limit. Try again later.", usageLimit: { resetsAt: null },
+    }, () => false);
+    const limited: Message = { id: "limit", at: usageBoardNow - MIN, role: "bot", kind: "activity", tool: JSON.parse(JSON.stringify(tool)) };
+    await mount(makeBot("bot-kai", "Kai", "claude", [limited]), { locale: "ko" });
+    expect(text(q("[data-usage-lead]"))).toContain("Codex");
+    expect(text(q("[data-usage-lead]"))).not.toContain("Claude");
+  });
+
   it("keeps the board quiet through an equal pane poll", async () => {
     await mount(makeBot("bot-atlas", "Atlas", "claude"));
     await act(async () => store.dispatch({ type: "setTerminalPanes", panes: { "bot-atlas": ["ATLAS-1"] } }));
