@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 
 import { paneNotesSinceLastUserTurn } from "./context-compaction.ts";
-import { activeOwnerTopics, notesHomeBot, notesHomeRoute, ownerChats, searchOwnerChats, takeNoteHome, type RoomReads } from "./one-mind.ts";
+import { activeOwnerTopics, notesHomeBot, notesHomeRoute, ownerChats, searchOwnerChatsFromRoom, takeNoteHome, type RoomReads } from "./one-mind.ts";
 import { Store } from "./store.ts";
 
 const selection = () => ({ instanceId: "claude", model: "opus" });
@@ -80,13 +80,13 @@ describe("take notes home", () => {
     expect(other.threadId).not.toBe(first.threadId);
   });
 
-  it("group turns never read the notes chat", () => {
+  it("group turns never read the notes chat", async () => {
     const { store, pixel, design } = world();
     store.appendMessage(pixel.threadId, { role: "user", kind: "text", text: "my own plan" });
     const saved = takeNoteHome(store, pixel.id, { id: design.id, name: "Design" }, "Mina", "tamarind pricing on Friday")!;
     const chats = ownerChats(store.bot(pixel.id)!, new Set());
     expect(chats).not.toContain(saved.threadId);
-    expect(searchOwnerChats(store, chats, "tamarind", "Edward")).toContain("No match");
+    expect(await searchOwnerChatsFromRoom(store, chats, "tamarind", "Edward")).toContain("No match");
     store.switchTask(pixel.id, saved.threadId);
     expect(activeOwnerTopics(store, store.bot(pixel.id)!, "Edward")).toBe("");
   });

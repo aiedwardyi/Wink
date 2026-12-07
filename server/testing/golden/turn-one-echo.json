@@ -25,6 +25,7 @@
             "OMB_COMMS_TOKEN": "<token>",
             "OMB_TURN_DEPTH": "0",
             "OMB_TEAM_REPORTS": "0",
+            "OMB_OWNER_CHATS": "1",
             "OMB_IMPORT_MEMORY": "1"
           }
         }

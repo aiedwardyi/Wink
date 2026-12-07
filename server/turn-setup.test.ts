@@ -34,8 +34,8 @@ describe("turn setup", () => {
       { token: () => "fixture-token" }, { prompt: () => "" },
     );
     const integrations: Record<string, { env: Record<string, string> }> = {};
-    const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", mounts[index]!.getText(source));
-    run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 1, agentsIntegration, false, true, false, null, { tool: false }, {}, false);
+    const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", mounts[index]!.getText(source));
+    run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 1, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set());
     if (capable) expect(integrations.agents?.env).toMatchObject({
       OMB_BOT_ID: "peer", OMB_THREAD_ID: "peer-thread", OMB_COMMS_TOKEN: "fixture-token", OMB_TURN_DEPTH: String(depth),
     });
@@ -56,6 +56,17 @@ describe("turn setup", () => {
       `const guestReadOnly = ${guest.initializer!.getText(source)}; ${room.getText(source)}`)(
       integrations, { adapter: { capabilities: { agentsMcp: true } } }, { id: "b", autoApprove }, "t", 0, agentsIntegration, false, works, null, guestAsked);
     expect(integrations.agents?.env.OMB_READ_ONLY_TURN === "1").toBe(readOnly);
+  });
+
+  it("stops a typed turn's search short of its own ask when a second send folds in first", () => {
+    const grant = nodes(ts.isExpressionStatement).find((node) => node.getText(source).startsWith("grantSearch(bot.id, threadId, integrations.agents"))!;
+    const ask = { id: "ask", role: "user" };
+    const grantSearch = vi.fn();
+    new Function("grantSearch", "bot", "threadId", "integrations", "ownerSearchOpen", "notOwnerChats", "turnStartedByUser", "opts", "readOnly", "store", "userMessage", grant.getText(source))(
+      grantSearch, { id: "b" }, "t", { agents: { env: { OMB_OWNER_CHATS: "1" } } }, () => true, () => new Set(), () => true, {}, false,
+      { activePath: () => [ask, { id: "folded", role: "user" }] }, ask,
+    );
+    expect(grantSearch).toHaveBeenCalledWith("b", "t", true, "ask");
   });
 
   it("mounts no agents for web_read's borrowed reader", () => {
