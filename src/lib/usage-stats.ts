@@ -250,7 +250,8 @@ export function usageStatsSwitched(capture: boolean, id?: unknown, answered = tr
   } else if (on && answered) flush();
 }
 
-async function learn(): Promise<void> {
+/** `answered`: the read itself answers first run, as a reply to this screen's own request would. */
+async function learn(answered = false): Promise<void> {
   const started = switches;
   try {
     const response = await fetch(SWITCH_PATH);
@@ -258,7 +259,7 @@ async function learn(): Promise<void> {
     const body = await response.json() as { enabled?: unknown; chosen?: unknown; capture?: unknown; period?: unknown };
     // A switch made here while the PC was answering wins. An answer without enabled goes by capture alone.
     if (started !== switches) return;
-    usageStatsSwitched(body.enabled !== false && body.capture === true, body.period, false);
+    usageStatsSwitched(body.enabled !== false && body.capture === true, body.period, answered);
     chosen = body.chosen !== false;
     askOn();
   } catch { /* Events wait until the PC answers. */ }
@@ -275,9 +276,9 @@ function askOn(closed = false): void {
   // Setup closed here asks without waiting for a read, as before: the PC keeps a saved Off.
   if (!put || chosen === undefined && !closed) return;
   turnOn = undefined;
-  // The saved choice, as last read, answers first run.
+  // A saved choice answers first run as the PC holds it now: another screen may have changed it since the last read.
   if (chosen) {
-    if (firstRun) usageStatsSwitched(on === true, period);
+    if (firstRun) void learn(true);
     return;
   }
   const started = switches;
