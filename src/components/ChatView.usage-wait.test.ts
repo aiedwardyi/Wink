@@ -140,7 +140,7 @@ it.each(["manual", "finished"] as const)("an English card drops only the links a
 
 it.each([undefined, "waiting", "manual", "finished", "dispatching"] as const)("Korean leads with Wink's own line and drops the engine's English (wait %s)", async (state) => {
   const back = Date.now() + WEEK;
-  const view = await mountLimit("ko", { instances: [codex(back)], usageWait: state && { ...base, state, resumesAt: null, weekly: true } });
+  const view = await mountLimit("ko", { instances: [codex(null)], usageLimit: { resetsAt: back }, usageWait: state && { ...base, state, resumesAt: back, weekly: true } });
   try {
     const time = new Intl.DateTimeFormat("ko", { month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(back);
     expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "Codex", time }));
@@ -149,11 +149,21 @@ it.each([undefined, "waiting", "manual", "finished", "dispatching"] as const)("K
   } finally { await view.close(); }
 });
 
-it("a Korean card with no engine to name keeps the engine's words", async () => {
-  const view = await mountLimit("ko", { engineId: undefined, message: "Provider detail", usageWait: { ...base, state: "finished" } });
+it("a Korean card saved before rows named their engine leads in Korean and keeps the engine's reset sentence", async () => {
+  const view = await mountLimit("ko", { engineId: undefined, instances: [codex(null)], usageWait: { ...base, state: "finished", resumesAt: null } });
   try {
-    expect(view.host.querySelector("[data-usage-lead]")).toBeNull();
-    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe("Provider detail");
+    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAny"));
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
+    expect(view.host.textContent).not.toMatch(/https?:\/\/|www\./);
+  } finally { await view.close(); }
+});
+
+it.each(["en", "ko"] as const)("a finished %s card keeps its own words when the account is spent again later", async (locale) => {
+  const view = await mountLimit(locale, { instances: [codex(Date.now() + WEEK)], usageWait: { ...base, state: "finished", resumesAt: null } });
+  try {
+    const later = new Intl.DateTimeFormat(locale, { month: "long", day: "numeric" }).format(Date.now() + WEEK);
+    expect(view.host.textContent).not.toContain(later);
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
   } finally { await view.close(); }
 });
 

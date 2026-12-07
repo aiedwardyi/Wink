@@ -9,12 +9,6 @@ import { safeProviderText } from "@/lib/safe-provider-text";
 import { usageLimitReset } from "@/lib/usage";
 import { useNow } from "./PlanUsageBar";
 
-/** When a spent window on this account lifts; null while none is spent or none says. */
-function spentUntil(account: InstanceInfo | undefined, now: number): number | null {
-  const ends = (account?.rateLimits?.windows ?? []).filter((window) => window.usedPercent >= 100 && window.resetsAt !== null && window.resetsAt > now).map((window) => window.resetsAt!);
-  return ends.length ? Math.max(...ends) : null;
-}
-
 export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, retryDisabled, identities = [], instances = [], engineId }: {
   message: string;
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
@@ -36,14 +30,16 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
   // A wrapped link drops its parentheses; a bare one leaves the sentence's own trailing punctuation.
   const details = safeProviderText(message, identities).replace(/\s*(?:\((?:https?:\/\/|www\.)[^\s)]*\)|(?:https?:\/\/|www\.)[^\s)]*[^\s).,;:!?])/gi, "");
-  const limited = usageAccount(instances, engineId ?? "");
-  const engine = engineName(limited?.driverKind);
-  const back = [usageWait?.resumesAt, usageLimit.resetsAt, spentUntil(limited, now)].find((at): at is number => at != null && at > now) ?? null;
+  const engine = engineName(usageAccount(instances, engineId ?? "")?.driverKind);
+  // Only times saved on this row: the account's live windows would rewrite a finished card.
+  const back = [usageWait?.resumesAt, usageLimit.resetsAt].find((at): at is number => at != null && at > now) ?? null;
   const when = (at: number) => new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
   // The engine's words are English: Korean leads with Wink's own line instead, keeping them only for a model name or a reset Wink does not know.
-  const lead = locale === "ko" && engine && !usageLimit.model
-    ? back ? t("chat.usageLimitLeadAt", { engine, time: when(back) }) : t("chat.usageLimitLead", { engine })
-    : null;
+  // A row saved before rows named their engine gets the generic line only where the card would otherwise say nothing of its own.
+  const lead = locale !== "ko" || usageLimit.model ? null
+    : engine ? back ? t("chat.usageLimitLeadAt", { engine, time: when(back) }) : t("chat.usageLimitLead", { engine })
+      : usageWait && !waiting && usageWait.state !== "manual" ? back ? t("chat.usageLimitLeadAnyAt", { time: when(back) }) : t("chat.usageLimitLeadAny")
+        : null;
   const cancel = waiting && usageWait.cancelable && <> · <button className="underline" onClick={() => void api(`/api/bots/${botId}/usage-wait/${usageWait.id}/cancel`, { method: "POST" }).catch(() => {})}>{t("chat.cancelQueuedAction")}</button></>;
   return (
     <div className="animate-fade-in flex justify-start">

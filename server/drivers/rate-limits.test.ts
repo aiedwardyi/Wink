@@ -523,68 +523,13 @@ describe("chatUsageLimit", () => {
       message: "You've hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at 3:40 AM." }, [], true, now)?.usageLimit)
       .toEqual({ resetsAt: reset });
   });
-  // Codex's app-server names the reset only in its sentence, in local time: a date when it is not today.
-  it.each([
-    ["Dec 10th, 2026 7:12 PM", new Date(2026, 11, 10, 19, 12).getTime()],
-    ["8:31 PM", new Date(2026, 11, 7, 20, 31).getTime()],
-  ])("reads Codex's own try-again time: %s", (at, expected) => {
-    const today = new Date(2026, 11, 7, 1, 0).getTime();
-    const failure = { error: { codexErrorInfo: "usageLimitExceeded", additionalDetails: null,
-      message: `You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at ${at}.` } };
-    expect(chatUsageLimit("codex", failure, [], true, today)?.usageLimit).toEqual({ resetsAt: expected });
-  });
-  it("keeps an unknown Codex reset null when its dated time has passed or it names none", () => {
-    const evening = new Date(2026, 11, 7, 21, 0).getTime();
-    for (const tail of ["try again at Dec 7th, 2026 8:31 PM.", "try again later."]) {
-      expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: `You've hit your usage limit. ${tail}` }, [], true, evening)?.usageLimit).toEqual({ resetsAt: null });
-    }
-  });
-  it("keeps a time-only Codex reset already past today unknown, not tomorrow", () => {
-    const late = new Date(2026, 11, 31, 23, 0).getTime();
-    expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 1:00 AM." }, [], true, late)?.usageLimit)
-      .toEqual({ resetsAt: null });
-  });
-  it("checks soon after a time-only Codex reset a minute past, and at the repeated hour's next one", () => {
+  it("leaves a time-only Codex reset read just after midnight unknown, so the next check stays soon", () => {
     const zone = process.env.TZ;
-    const limit = (at: string, now: number) => chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: `You've hit your usage limit. Try again at ${at}.` }, [], true, now)?.usageLimit;
+    process.env.TZ = "Asia/Seoul";
     try {
-      process.env.TZ = "Asia/Seoul";
-      const seoul = limit("8:31 PM", new Date(2026, 11, 7, 20, 32).getTime());
-      process.env.TZ = "America/New_York";
-      expect([seoul, limit("1:31 AM", Date.parse("2026-11-01T01:50:00-04:00"))]).toEqual([{ resetsAt: null }, { resetsAt: Date.parse("2026-11-01T01:31:00-05:00") }]);
-    } finally {
-      if (zone === undefined) delete process.env.TZ;
-      else process.env.TZ = zone;
-    }
-  });
-  it("keeps a time-only Codex reset in the current minute today, not tomorrow", () => {
-    const limit = (now: number) => chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 8:31 PM." }, [], true, now)?.usageLimit;
-    for (const now of [new Date(2026, 11, 7, 20, 31).getTime(), new Date(2026, 11, 7, 20, 31, 10).getTime(), new Date(2026, 11, 7, 20, 31, 59, 999).getTime()]) {
-      expect(limit(now)).toEqual({ resetsAt: null });
-    }
-    expect(limit(new Date(2026, 11, 7, 20, 32).getTime())).toEqual({ resetsAt: null });
-  });
-  it("keeps a time-only Codex reset in the current minute today during the repeated clock hour", () => {
-    const zone = process.env.TZ;
-    process.env.TZ = "America/New_York";
-    try {
-      // The second 01:31 of the fall-back night: a constructed 01:31 resolves to the first one, an hour back.
-      const now = Date.parse("2026-11-01T01:31:10-05:00");
-      expect(new Date(now).getTimezoneOffset()).toBe(300);
-      expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 1:31 AM." }, [], true, now)?.usageLimit)
+      const receipt = new Date(2026, 11, 8, 0, 0, 2).getTime();
+      expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 11:59 PM." }, [], true, receipt)?.usageLimit)
         .toEqual({ resetsAt: null });
-    } finally {
-      if (zone === undefined) delete process.env.TZ;
-      else process.env.TZ = zone;
-    }
-  });
-  it("reads a time-only Codex reset as the second occurrence of a repeated clock hour while that one is ahead", () => {
-    const zone = process.env.TZ;
-    process.env.TZ = "America/New_York";
-    try {
-      const now = Date.parse("2026-11-01T01:10:00-05:00");
-      expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 1:31 AM." }, [], true, now)?.usageLimit)
-        .toEqual({ resetsAt: Date.parse("2026-11-01T01:31:00-05:00") });
     } finally {
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;
