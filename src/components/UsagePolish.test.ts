@@ -9,13 +9,13 @@ import { usageBoardFixture, usageBoardNow } from "@/lib/usage-board.fixture";
 import type { UsageBoard } from "@/lib/usage-board";
 import { setUsageMode } from "@/lib/usage-preferences";
 
-const h = vi.hoisted(() => ({ board: null as UsageBoard | null, instances: [] as any[], api: vi.fn(), dispatch: vi.fn(), pending: {} as Record<string, {target: string; from: string; after: number | null}>, requestMain: vi.fn() }));
+const h = vi.hoisted(() => ({ board: null as UsageBoard | null, status: "ready" as "ready" | "error", instances: [] as any[], api: vi.fn(), dispatch: vi.fn(), pending: {} as Record<string, {target: string; from: string; after: number | null}>, requestMain: vi.fn() }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   api: h.api,
   useStore: () => ({ state: { instances: h.instances, bots: [], terminalPanes: {} }, dispatch: h.dispatch, refreshInstances: async () => {} }),
 }));
-vi.mock("@/lib/use-usage-board", () => ({ useUsageBoard: () => ({ board: h.board, status: "ready", pending: h.pending, failed: new Set() }) }));
+vi.mock("@/lib/use-usage-board", () => ({ useUsageBoard: () => ({ board: h.board, status: h.status, pending: h.pending, failed: new Set() }) }));
 vi.mock("@/lib/usage-auto-refresh", async (original) => ({ ...await original<typeof import("@/lib/usage-auto-refresh")>(), useAutoRefresh: () => {} }));
 vi.mock("@/lib/usage-board-client", async (original) => ({ ...await original<typeof import("@/lib/usage-board-client")>(), requestMain: h.requestMain }));
 import { I18nProvider, persistPreference } from "@/lib/i18n";
@@ -49,6 +49,7 @@ beforeEach(() => {
     canRefreshUsage: true, models: { default: "default", options: [] },
   })));
   h.pending = {};
+  h.status = "ready";
   h.requestMain.mockReset();
   h.api.mockReset().mockResolvedValue({});
   h.dispatch.mockReset();
@@ -140,6 +141,20 @@ it.each(["unknown", "signed-out", "ready"] as const)("keeps %s status text out o
   expect(summary.firstElementChild!.tagName).toBe("SPAN");
   expect(summary.firstElementChild!.textContent).not.toBe("");
   expect(rule(".usage-summary > span")).toContain("grid-column: 1 / -1");
+});
+
+it.each(["ready", "error"] as const)("keeps every phone row across the whole grid while the board reads %s", async (status) => {
+  // A read past the time limit adds the stale line to the list; in the name column it pushed the folded bars right and scrolled the sheet sideways.
+  vi.stubGlobal("innerWidth", 390);
+  h.status = status;
+  localStorage.setItem("openmausbot.usageFolds.v1", JSON.stringify({ grok: true, gemini: true }));
+  await mount();
+  const list = q("[data-phone-columns]")!;
+  expect(list).not.toBeNull();
+  expect(q("[data-board-status]") !== null).toBe(status === "error");
+  const phone = css.slice(css.indexOf("@media (width < 768px)"), css.indexOf("@media (width >= 768px)")).replace(/\/\*[\s\S]*?\*\//g, "");
+  const spanning = [...phone.matchAll(/([^{}]+)\{[^}]*grid-column: 1 \/ -1;/g)].flatMap((match) => match[1]!.split(",").map((each) => each.trim()));
+  for (const row of list.children) expect(spanning.some((selector) => row.matches(selector)), row.outerHTML.slice(0, 60)).toBe(true);
 });
 
 it("shares desktop window widths and drops them when expanded or too narrow", async () => {
