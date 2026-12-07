@@ -484,7 +484,7 @@ export async function rescore(name: string, jobs = 12) {
     out[index] = { ...row, admitted: base.admitted, lost: base.lost, lostG: base.lostG, lostH: base.lostH, lostIds: base.lostIds, unstable: base.unstable, unstableIds: base.unstableIds };
     out[index]!.meets = meets(out[index]!, Number(row.secretLeaks ?? 0));
   }
-  writeFileSync(rowsFile, `${out.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  rewriteRows(rowsFile, rows.length, out);
   const table = leaderboard(name);
   writeFileSync(join(RUNS, name, "leaderboard.md"), table);
   return table;
@@ -575,7 +575,7 @@ export async function readerCheck(name: string, reader: ModelName = "sonnet") {
     }
     return { ...row, reader, readerLost: Object.values(check).filter((each) => each.lost).length, readerCheck: check };
   }));
-  writeFileSync(rowsFile, `${out.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  rewriteRows(rowsFile, rows.length, out);
   const table = leaderboard(name);
   writeFileSync(join(RUNS, name, "leaderboard.md"), table);
   return table;
@@ -613,7 +613,7 @@ export async function fullReader(name: string, variants: readonly string[], read
     }
   };
   await Promise.all(Array.from({ length: jobs }, worker));
-  writeFileSync(rowsFile, `${out.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  rewriteRows(rowsFile, rows.length, out);
   const table = leaderboard(name);
   writeFileSync(join(RUNS, name, "leaderboard.md"), table);
   return table;
@@ -656,10 +656,16 @@ export async function settleFragile(name: string) {
     out[index] = { ...row, lost: base.lost, lostG: base.lostG, lostH: base.lostH, lostIds: base.lostIds, fragile: base.fragile, fragileIds: base.fragileIds };
     out[index]!.meets = meets(out[index]!, Number(row.secretLeaks ?? 0));
   }
-  writeFileSync(rowsFile, `${out.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  rewriteRows(rowsFile, rows.length, out);
   const table = leaderboard(name);
   writeFileSync(join(RUNS, name, "leaderboard.md"), table);
   return table;
+}
+
+/** Writes a round's rows back with their updates; rows a running round appended after they were read stay, in order. */
+function rewriteRows(rowsFile: string, read: number, out: readonly Row[]) {
+  const later = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).slice(read);
+  writeFileSync(rowsFile, `${[...out.map((row) => JSON.stringify(row)), ...later].join("\n")}\n`);
 }
 
 // ---- 6. leaderboard -------------------------------------------------------------------------------------

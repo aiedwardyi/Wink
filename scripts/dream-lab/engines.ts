@@ -44,6 +44,10 @@ export type Variant = {
   quizAngles?: number;
   /** the writer keeps adding changes until they add up to the goal, and sees each line's bytes */
   push?: boolean;
+  /** the writer slims every pointer line that is not a rule first (each one marked in the prompt), then makes the other changes */
+  slimAll?: boolean;
+  /** slimAll only for a bot whose MEMORY.md is at least this share standing rules (little else is left to move there) */
+  slimAllAt?: number;
   /** the reader the night's own gates ask with (default the lab's Haiku); Sonnet is closer to the bots' own model */
   gateReader?: ModelName;
 };
@@ -266,11 +270,18 @@ export async function fileProposal(files: Files, v: Variant, tag: string): Promi
 // ---- one-line edits ---------------------------------------------------------------------------------------
 type Raw = { kind?: string; lines?: number[]; line?: number; new?: string; keep?: string; topic?: string; pointer?: string; by?: number };
 
+/** The share of MEMORY.md bytes on lines that read like standing rules. */
+export function ruleShare(raw: string, ruleAt: (index: number) => boolean): number {
+  return raw.split("\n").reduce((sum, line, index) => sum + (ruleAt(index) ? size(line) + 1 : 0), 0) / Math.max(1, size(raw));
+}
+/** slimAll marks pointer lines longer than this; slim_pointer must save 30 bytes, so shorter ones have little to give */
+const SLIM_MIN_BYTES = 90;
 export function editPrompt(files: Files, v: Variant, shown: (index: number) => string | null, ruleAt: (index: number) => boolean): string {
   const raw = files["MEMORY.md"] ?? "";
   const kinds = v.kinds ?? ["file_note", "file_clause", "merge", "trim", "fix"];
   const target = Math.max(0, size(raw) - goalBytes(raw, v));
   const side = reachedFiles(files);
+  const slim = Boolean(v.slimAll || (v.slimAllAt !== undefined && ruleShare(raw, ruleAt) >= v.slimAllAt));
   const help: Record<Kind, string> = {
     file_note: 'file_note: move whole notes (a line and its indented lines) word for word into a side file. Give "lines" (each note\'s first line number) and "topic" (memory/<name>.md, lowercase letters, digits, dashes). For a topic no line points to yet also give "pointer": one line "- <what it holds>: read memory/<name>.md when <the situation>."',
     file_clause: 'file_clause: keep a line\'s core loaded and move its detail out. Give "line", "keep" (the shorter line, only words of the original, same order) and "topic". The whole original line is copied word for word into the side file, and the kept line names it.',
@@ -286,6 +297,7 @@ export function editPrompt(files: Files, v: Variant, shown: (index: number) => s
       : `It is ${size(raw)} bytes. Take out about ${target} bytes tonight, in at most ${v.maxChanges ?? 20} changes. Prefer old, situational detail; leave how the bot talks to its owner and who the owner is.`,
     "Changes you may make:",
     ...kinds.map((kind) => `- ${help[kind]}`),
+    ...(slim && kinds.includes("slim_pointer") ? [`Start with slim_pointer: every line marked [pointer] gets one, keeping what the file holds and when to read it; then use the other changes.`] : []),
     `Never change headings, pointer lines (lines that name a memory/ file)${kinds.includes("slim_pointer") ? " other than by slim_pointer" : ""}, lines shown as [locked]${v.ruleBrake ? ", or lines marked [rule]" : ""}. Each line in at most one change. Line numbers are the L numbers below.`,
     'Reply with JSON only: {"changes": [{"kind": "merge", "lines": [12, 40], "new": "- ..."}, {"kind": "file_note", "lines": [55], "topic": "memory/video.md", "pointer": "- Video work: read memory/video.md before making or judging a clip."}]}',
     "",
@@ -293,7 +305,7 @@ export function editPrompt(files: Files, v: Variant, shown: (index: number) => s
     "<memory>",
     ...raw.split("\n").map((_, index) => {
       const text = shown(index);
-      return text === null ? `L${index + 1} [locked]` : `L${index + 1}${v.push ? ` (${size(text.replace(/\r$/, ""))} B)` : ""}${v.ruleBrake && ruleAt(index) ? " [rule]" : ""}: ${text.replace(/\r$/, "")}`;
+      return text === null ? `L${index + 1} [locked]` : `L${index + 1}${v.push ? ` (${size(text.replace(/\r$/, ""))} B)` : ""}${v.ruleBrake && ruleAt(index) ? " [rule]" : slim && isPointer(text) && size(text) > SLIM_MIN_BYTES ? " [pointer]" : ""}: ${text.replace(/\r$/, "")}`;
     }),
     "</memory>",
   ].join("\n");

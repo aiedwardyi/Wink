@@ -61,6 +61,8 @@ else if (step === "all") {
   show((await run.prove(bots)).map((each) => ({ bot: each.bot, controlsOk: each.controlsOk })));
   const name = flag("round") ?? `rerun-${new Date().toISOString().slice(0, 10)}`;
   show(await run.round(name, variants ?? ROUNDS.final ?? ROUNDS.r1, bots, jobs));
+  // every lost answer asked again with Sonnet, nearer the bots' own model: the board's "stronger reader" columns
+  show(await run.readerCheck(name, "sonnet"));
 } else {
   console.error(`unknown step ${step}`);
   process.exitCode = 2;

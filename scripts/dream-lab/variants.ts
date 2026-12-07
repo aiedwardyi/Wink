@@ -63,6 +63,22 @@ export const VARIANTS: Variant[] = [
   { name: "r4-sonnet-gs", why: "r3-sonnet, gates read with Sonnet", ...r3, writer: "sonnet", gateReader: "sonnet" },
   { name: "r4-cut25-gs", why: "r3-sonnet-cut25, gates read with Sonnet", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet" },
   { name: "r4-haiku-gs", why: "r3-haiku (cheapest writer), gates read with Sonnet", ...r3, writer: "haiku", effort: "low", gateReader: "sonnet" },
+  // ---- round 5: Wink caps near 7%: 69% of its loaded bytes are standing rules, and the writer slims only 3-5 of its 20 plain pointer
+  // lines a night. slimAll marks each one and asks for them first; the detail moves word for word into the file the pointer names.
+  { name: "r5-slim-gs", why: "r4-sonnet-gs, every plain pointer line slimmed first", ...r3, writer: "sonnet", gateReader: "sonnet", slimAll: true },
+  { name: "r5-slim-cut25-gs", why: "r4-cut25-gs, every plain pointer line slimmed first", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAll: true },
+  // ---- round 6: the same nights at a fraction of the gate cost. Sonnet answers the same question the same way far more often than
+  // Haiku, so one quiz question per change, asked once, may hold what three runs of two questions held.
+  { name: "r6-lite-gs", why: "r5-slim-cut25-gs with 1 quiz question per change, asked once", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAll: true, quizRuns: 1, quizAngles: 1 },
+  { name: "r6-lite-haiku-gs", why: "r6-lite-gs written by Haiku 5.5 low (the note helper's model)", ...r3, writer: "haiku", effort: "low", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAll: true, quizRuns: 1, quizAngles: 1 },
+  // ---- round 7: one question asked once let 4 real losses through (all on the sealed half, which only the quiz guards). Between
+  // that and r5's 2 questions x 3 runs: more questions (angles) cover more of a note; more runs catch an answer that comes and goes.
+  { name: "r7-a2r1-gs", why: "r5-slim-cut25-gs with 2 quiz questions per change, each asked once", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAll: true, quizRuns: 1, quizAngles: 2 },
+  { name: "r7-a1r3-gs", why: "r5-slim-cut25-gs with 1 quiz question per change, asked 3 times", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAll: true, quizRuns: 3, quizAngles: 1 },
+  // ---- round 8: every r5-r6 real loss was a plain note filed out of a bot that never needed slimming (Career, Evals, SOM, Pokkey);
+  // r4's same gates without slimAll lost none. Slim first only where standing rules fill most of MEMORY.md: Wink 69%, the next 53%.
+  { name: "r8-rules60-cut25-gs", why: "r4-cut25-gs; a bot whose MEMORY.md is 60%+ standing rules slims every plain pointer first", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAllAt: 0.6 },
+  { name: "r8-rules60-cut30-gs", why: "the same with a 30% goal, for more margin over 10%", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6 },
 ];
 
 export const byName = new Map(VARIANTS.map((v) => [v.name, v]));
@@ -73,6 +89,10 @@ export const ROUNDS: Record<string, string[]> = {
   r2: VARIANTS.filter((v) => v.name.startsWith("r2-")).map((v) => v.name),
   r3: VARIANTS.filter((v) => v.name.startsWith("r3-")).map((v) => v.name),
   r4: VARIANTS.filter((v) => v.name.startsWith("r4-")).map((v) => v.name),
+  r5: VARIANTS.filter((v) => v.name.startsWith("r5-")).map((v) => v.name),
+  r6: VARIANTS.filter((v) => v.name.startsWith("r6-")).map((v) => v.name),
+  r7: VARIANTS.filter((v) => v.name.startsWith("r7-")).map((v) => v.name),
+  r8: VARIANTS.filter((v) => v.name.startsWith("r8-")).map((v) => v.name),
 };
 /** Joint slice 1's qualification set: the 4 bots over 80% and two holdouts (bot names). */
 export const QUALIFY = ["Wink", "Pokkey", "Marketing", "SOM", "Jennovar", "NBS"];
