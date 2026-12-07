@@ -16,6 +16,12 @@ const fatal = new Set(["resource-limit", "isolation-failed", "cancelled", "timeo
 const SHOT_MS = 2000;
 const plain = (value, cap) => String(value ?? "").replace(/[\x00-\x1f\x7f]/g, " ").slice(0, cap);
 const fault = code => Object.assign(new Error(code), { code });
+// Finds a row's node the same way when measuring and when re-measuring after the retake.
+const locate = `where => {
+  let node; try { node = where === "page" ? document.documentElement : document.querySelector(where); } catch {}
+  if (!node?.getClientRects().length && where === "header nav") node = document.querySelector("header,[role=banner]");
+  return node;
+}`;
 
 export function runHiddenVerify(input) {
   const started = Date.now(), adapters = {}, disposers = [], problems = [], notChecked = new Set(), details = [];
@@ -68,12 +74,12 @@ export function runHiddenVerify(input) {
       return await race(cdp.ev(`(() => {
         const tools = (${pageTools.toString()})();
         const data = (${rule.observe.toString()})(tools);
+        const locate = ${locate};
         const measure = row => {
-          if (!row.where || row.box) return;
-          let node; try { node = row.where === "page" ? document.documentElement : document.querySelector(row.where); } catch {}
-          if (!node?.getClientRects().length && row.where === "header nav") node = document.querySelector("header,[role=banner]");
+          const node = row.where && locate(row.where);
           if (!node) return;
-          const r = node.getBoundingClientRect(); row.box = [r.x, r.y, r.width, r.height]; row.scrollY = scrollY;
+          const r = node.getBoundingClientRect(); row.at = [r.x, r.y + scrollY];
+          if (!row.box) { row.box = [r.x, r.y, r.width, r.height]; row.scrollY = scrollY; }
         };
         for (const value of Object.values(data)) if (Array.isArray(value)) for (const row of value) measure(row);
         measure(data);
@@ -250,6 +256,21 @@ export function runHiddenVerify(input) {
       let y = viewport?.y ?? 0, lastTarget = y;
       // Pages often fill in after the opening shot; picture what the rules just measured.
       if (stops.length) { shots.delete(`${tile}:${y}`); await shot(tile, y); }
+      // Content can move between measuring and that picture (a banner loads and pushes an image down), so measure again from the layout it shows.
+      const wheres = [...new Set(stops.filter(stop => stop.element.at && stop.element.box).map(stop => stop.element.where))];
+      const now = wheres.length && await race(cdp.ev(`((wheres, locate) => ({ at: wheres.map(where => { const node = locate(where); if (!node) return null; const r = node.getBoundingClientRect(); return [r.x, r.y + scrollY]; }), maxScroll: Math.max(0, document.documentElement.scrollHeight - innerHeight) }))(${JSON.stringify(wheres)}, ${locate})`)).catch(error => {
+        if (runFailure || fatal.has(error.code)) throw fault(runFailure ?? error.code);
+        return null;
+      });
+      if (Array.isArray(now?.at)) {
+        const moved = new Map(wheres.map((where, index) => [where, now.at[index]]));
+        for (const { element } of stops) {
+          const at = element.at && element.box && moved.get(element.where);
+          if (at) element.box = [element.box[0] + at[0] - element.at[0], element.box[1] + at[1] - element.at[1], element.box[2], element.box[3]];
+        }
+        if (viewport && Number.isFinite(now.maxScroll)) viewport.maxScroll = now.maxScroll;
+        stops.sort((a, b) => docY(a.element) - docY(b.element));
+      }
       const failed = new Set();
       for (const { look, element } of stops) {
         if (failed.has(look)) continue;
