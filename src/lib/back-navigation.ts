@@ -20,6 +20,7 @@ export class BackNavigation {
   private layers: BackLayer[] = [];
   private pending: BackLayer[] | null = null;
   private retreat = 0;
+  private landing = 0;
   private leaving: (() => void) | null = null;
 
   constructor(private history: Pick<History, "go" | "pushState"> & { state?: unknown }, private note: (back?: string[]) => void = () => {}) {
@@ -27,6 +28,7 @@ export class BackNavigation {
     const depth = backDepth(history.state);
     if (depth > 0) {
       this.pending = [];
+      this.retreat = depth;
       history.go(-depth);
     }
   }
@@ -42,6 +44,7 @@ export class BackNavigation {
     this.layers.splice(0, common, ...next.slice(0, common));
     if (common < this.layers.length) {
       this.retreat = this.layers.length - common;
+      this.landing = common;
       this.pending = next;
       this.note();
       this.history.go(-this.retreat);
@@ -63,17 +66,29 @@ export class BackNavigation {
       return;
     }
     if (this.pending) {
-      this.layers.splice(this.layers.length - this.retreat);
+      if (depth !== this.landing) {
+        // a Back press can cancel our rewind or come before it lands, so close what it pressed
+        // and keep waiting: a second rewind now could land after the first and leave the app
+        const pressed = this.pending.splice(Math.max(this.pending.length - (this.layers.length - depth), 0));
+        this.layers.splice(depth);
+        this.landing = depth - this.retreat;
+        if (pressed.length) this.note(pressed.map((layer) => layer.key));
+        while (pressed.length) pressed.pop()?.close();
+        // below our first entry it can never land, so stop waiting as if it had
+        if (this.landing >= 0) return;
+      }
       const next = this.pending;
       this.pending = null;
-      this.retreat = 0;
+      this.layers.splice(depth);
       this.sync(next);
       return;
     }
     if (depth > this.layers.length) {
       // Forward into an entry whose layer already closed
       this.pending = this.layers.slice();
-      this.history.go(this.layers.length - depth);
+      this.retreat = depth - this.layers.length;
+      this.landing = this.layers.length;
+      this.history.go(-this.retreat);
       return;
     }
     // only a Back press lands here: the app's own rewinds are pending or leaving

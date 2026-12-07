@@ -94,7 +94,7 @@ it.each(["en", "ko"] as const)("tells a %s teammate without Can make bots work w
   const hint = () => host.querySelector("[data-room-read-only]")?.textContent ?? null;
   expect(hint()).toBeNull();
   await type("@Wink fix the login page");
-  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Hana has to turn on "Can make bots work" for more.' : "Wink은(는) 읽고 답하기만 해요. 더 맡기려면 Hana 님이 '봇에게 일 시키기'를 켜야 해요.");
+  expect(hint()).toBe(locale === "en" ? 'Wink can only read and answer you. Hana has to turn on "Can make bots work" for more.' : "Wink 봇은 읽고 답하기만 해요. 더 맡기려면 Hana 님이 '봇에게 일 시키기'를 켜야 해요.");
   await type("what's left?");
   expect(hint()).toContain("Pip");
   await type("@Sora lunch?");
@@ -485,6 +485,20 @@ describe("room mentions", () => {
     expect(JSON.parse(String(sent?.[1]?.body)).text).toBe("@Sora Coder");
   });
 
+  it("sends the picked owner's id when a bot has the owner's name", async () => {
+    joined.view!.state = { roomName: "Design team", host: "Edward", people: [], bots: [{ id: "b1", name: "Edward", color: "blue" }] } as NonNullable<JoinedView["state"]>;
+    await render("joined");
+    const sent = () => JSON.parse(String(vi.mocked(fetch).mock.calls.filter(([path]) => String(path).endsWith("/send")).at(-1)?.[1]?.body));
+    for (const [row, mentionIds] of [["EdwardPerson", ["host"]], ["EdwardAgent", ["b1"]]] as const) {
+      const options = await openMentions("@Ed");
+      await act(async () => options.find((option) => option.textContent === row)!.click());
+      await type(`${box().value}meeting today?`);
+      await send();
+      expect(sent()).toMatchObject({ text: "@Edward meeting today?" });
+      expect(sent().mentionIds).toEqual(mentionIds);
+    }
+  });
+
   it("offers a teammate the room's bots and people", async () => {
     joined.view!.state = { roomName: "Design team", host: "Edward", people: [{ id: "p2", name: "Sora" }], bots: [{ id: "b1", name: "Wink", color: "blue" }] } as NonNullable<JoinedView["state"]>;
     await render("joined");
@@ -721,9 +735,9 @@ describe("room header", () => {
     expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Show and media"]);
   });
 
-  it("gives a joined room only its name and bell", async () => {
+  it("gives a joined room its name, bell and side pane", async () => {
     await render("joined");
-    expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group"]);
+    expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Show and media"]);
   });
 
   it("opens Room details from the name", async () => {

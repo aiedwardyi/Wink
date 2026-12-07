@@ -311,6 +311,34 @@ describe("whats new card", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
+  it("shows the worker list tile alone in 1.0.320, with a light clip, in English and Korean", () => {
+    const entry = WHATS_NEW["1.0.320"];
+    expect(entry.tiles.map((tile) => "show" in tile && tile.show)).toEqual(["workers"]);
+    expect(entry.tiles[0].lightClip).toBeTruthy();
+    for (const locale of ["en", "ko"] as const) {
+      applyLocale(locale);
+      act(() => root.unmount());
+      root = createRoot(host);
+      render("1.0.320");
+      const tiles = [...host.querySelectorAll(".whats-new-tile")];
+      expect(tiles).toHaveLength(1);
+      expect(tiles[0].querySelector(".whats-new-tile-title")?.textContent).toBe(entry.tiles[0].title[locale]);
+      expect(tiles[0].textContent).toContain(entry.tiles[0].line[locale]);
+    }
+  });
+
+  it("opens this chat's side pane on the workers list from the worker list tile's Show me in 1.0.320", () => {
+    const { tile, text } = showMe("1.0.320", "See every worker at a glance");
+    let listed: string | null = null;
+    const probe = createRoot(document.createElement("div"));
+    act(() => probe.render(createElement(() => ((listed = useWorkersThread()), null))));
+    act(() => probe.unmount());
+    closeShow();
+    expect(listed).toBe("t-atlas");
+    expect(tile.textContent).toBe(text);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it("opens Settings > Themes at the four new themes from its Show me", () => {
     const { tile, text } = showMe("1.0.273", "Four new themes that move");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["samurai-ink", "night-rain", "warp", "circuit"] });
@@ -636,10 +664,10 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps the previews under 8 MiB, room for two 60 fps 2x tiles with light clips from 1.0.313 on", () => {
+  it("keeps the previews under 9 MiB, room for the 1.0.320 worker list clips in dark and light", () => {
     const dir = "src/assets/whats-new";
     const bytes = readdirSync(dir).reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
-    expect(bytes).toBeLessThan(8 * 1024 * 1024);
+    expect(bytes).toBeLessThan(9 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

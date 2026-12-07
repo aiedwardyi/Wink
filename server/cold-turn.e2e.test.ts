@@ -89,6 +89,9 @@ afterAll(async () => {
 
 it("runs a turn on a chat Map is still loading without reading it whole, and the load lands with the turn's rows", async () => {
   const bot = await turnWhileLoading();
+  // the app's first paint warms its chats while the load still waits
+  writeFileSync(join(gates, "paint"), "");
+  await waitFor(() => entries().some((entry) => entry.painted), "the warm after paint");
   expect(wholeReads(bot.threadId)).toEqual([]);
   writeFileSync(join(gates, bot.threadId), "");
   await waitFor(() => entries().some((entry) => entry.landed === bot.threadId), "the load to land");

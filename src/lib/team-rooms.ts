@@ -2,9 +2,12 @@
 import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
 import type { RoomRule } from "../../shared/room-routing";
 
+import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
+
 import { fetchResponse, request, responseBody } from "./api-request";
 import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
 import { t, type MessageKey } from "./i18n";
+import { phoneAccessSignInAccount } from "./phone-access-sign-in";
 
 export type RoomFile = NonNullable<Message["roomFiles"]>[number];
 export type RoomAuthor = NonNullable<Message["author"]>;
@@ -31,6 +34,7 @@ export type TeamRoom = Group & { hosted: { roomId: string } };
 export const isTeamRoom = (group: Group | undefined): group is TeamRoom => Boolean(group?.hosted && group.memberIds.length === 0);
 
 export const roomPeople = (group: Group) => (group.room && "people" in group.room ? group.room.people : []);
+export const roomHost = (group: Group) => (group.room && "people" in group.room ? group.room.host : undefined);
 export const roomHostSeats = (group: Group) => (group.room && "people" in group.room ? group.room.hostSeats : undefined);
 
 export const roomMentionPeople = (people: JoinedPerson[], host?: string): JoinedPerson[] => host ? [{ id: "host", name: host }, ...people] : people;
@@ -89,6 +93,8 @@ export interface JoinedView {
   working?: Array<{ id: string; since: number }>;
   /** People with the room open now. */
   online?: string[];
+  /** Host bots waiting on a person's answer or approval. */
+  waiting?: string[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
 }
@@ -108,6 +114,10 @@ export interface JoinedEntry {
   text: string;
   files?: RoomFile[];
   replyToId?: string;
+  /** A host bot's answer: the line its turn started from. */
+  turnRootId?: string;
+  /** An ask's line that ended it without an answer. */
+  askEnd?: "failed" | "cancelled";
   reactions?: ReactionMark[];
 }
 
@@ -205,7 +215,12 @@ export async function inviteToRoom(roomId: string): Promise<RoomInviteCode | Ref
 /** Invite's one tap: Phone Access on, as its Settings switch does. False when this PC has to be set up there first. */
 export async function turnOnPhoneAccess(): Promise<boolean> {
   try {
-    return (await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) })).ok;
+    const res = await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) });
+    if (res.status !== 409) return res.ok;
+    const status = await request("/api/phone-relay/status");
+    if (status?.joinable !== true) return false;
+    if (await phoneAccessSignInAccount(null, () => request("/api/google-account"))) return false;
+    return (await fetchResponse("/api/phone-relay/google-enroll", { method: "POST" })).ok;
   } catch {
     return false;
   }
@@ -287,6 +302,8 @@ export function filesProblem(files: readonly Pick<File, "name" | "size" | "type"
   return big ? { key: "teamRoom.tooBig", vars: { name: big.name } } : null;
 }
 
+export const roomTextProblem = (text: string): RoomProblem | null => (roomTextTooLong(text) ? { key: "teamRoom.tooLong" } : null);
+
 function uploadProblem(status: number, name: string, error?: string): RoomProblem {
   if (status === 413) return { key: "teamRoom.tooBig", vars: { name } };
   if (status === 415) return { key: "teamRoom.fileKinds" };
@@ -296,9 +313,10 @@ function uploadProblem(status: number, name: string, error?: string): RoomProble
   return { key: "teamRoom.sendFailed" };
 }
 
-/** A group send the room refused over the host's files, in a teammate upload's words; null for any other failure. */
+/** A group send the room refused over its length or the host's files, in a teammate send's words; null for any other failure. */
 export function roomFileRefusal(error: unknown): string | null {
   const { code, status, file, message } = error as { code?: string; status?: number; file?: string; message?: string };
+  if (code === "ROOM_TEXT") return t("teamRoom.tooLong");
   if (code !== "ROOM_FILE") return null;
   const problem = file === undefined ? { key: "teamRoom.tooMany" as const } : uploadProblem(status ?? 500, file, message);
   return t(problem.key, problem.vars);
@@ -308,8 +326,8 @@ export function roomFileRefusal(error: unknown): string | null {
 const uploaded = new WeakMap<File, { base: string; uploadId: string; id?: string }>();
 
 /** Uploads each file, then sends one message. A retry reuses `sendId`, so it never posts twice. */
-export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string): Promise<RoomProblem | null> {
-  const ahead = filesProblem(files);
+export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[]): Promise<RoomProblem | null> {
+  const ahead = roomTextProblem(text) ?? filesProblem(files);
   if (ahead) return ahead;
   try {
     const fileIds: string[] = [];
@@ -325,8 +343,12 @@ export async function sendToRoom(base: string, text: string, files: readonly Fil
       }
       fileIds.push(held.id!);
     }
-    const res = await fetchResponse(`${base}/send`, { method: "POST", body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}) }) });
-    if (res.ok) return null;
+    const res = await fetchResponse(`${base}/send`, { method: "POST", body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}) }) });
+    if (res.ok) {
+      // an older host PC cuts a line and still answers 200
+      const kept = (await responseBody(res))?.entry?.text;
+      return typeof kept === "string" && kept.length < cleanRoomText(text).length ? { key: "teamRoom.cut" } : null;
+    }
     if (res.status === 404) for (const file of files) uploaded.delete(file);
     return { key: res.status === 429 ? "teamRoom.askLimit" : "teamRoom.sendFailed" };
   } catch {

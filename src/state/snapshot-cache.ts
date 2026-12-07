@@ -107,16 +107,29 @@ export function dropSnapshotCache(explicit?: Storage): void {
   }
 }
 
+/** Chat tails kept per save try, least needed first; -1 also gives up task lists and engine icons. The bot list and profile stay. */
+const TRIMS = [Infinity, 10, 1, 0, -1];
+
+function trimmed(snapshot: CachedSnapshot, keep: number): CachedSnapshot {
+  if (keep === Infinity) return snapshot;
+  const tail = <T extends { messages: Message[] }>(chat: T): T => ({ ...chat, messages: keep > 0 ? chat.messages.slice(-keep) : [], ...(keep < 0 && { tasks: undefined }) });
+  return { ...snapshot, bots: snapshot.bots.map(tail), groups: snapshot.groups.map(tail), ...(keep < 0 && { instances: undefined }) };
+}
+
 export function writeSnapshotCache(snapshot: CachedSnapshot, explicit?: Storage): void {
   if (dropped) return;
-  try {
-    const redacted: CachedSnapshot = {
-      ...snapshot,
-      bots: snapshot.bots.map((b) => ({ ...b, messages: redactMessages(b.messages) })),
-      groups: snapshot.groups.map((g) => ({ ...g, messages: redactMessages(g.messages) })),
-    };
-    store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(redacted));
-  } catch {
-    /* over quota or blocked: a reload just shows the connecting screen */
+  const redacted: CachedSnapshot = {
+    ...snapshot,
+    bots: snapshot.bots.map((b) => ({ ...b, messages: redactMessages(b.messages) })),
+    groups: snapshot.groups.map((g) => ({ ...g, messages: redactMessages(g.messages) })),
+  };
+  for (const keep of TRIMS) {
+    try {
+      store(explicit)?.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(trimmed(redacted, keep)));
+      return;
+    } catch (error) {
+      // over quota: shorter tails next; blocked: a reload just shows the connecting screen
+      if (!(error instanceof DOMException && error.name === "QuotaExceededError")) return;
+    }
   }
 }

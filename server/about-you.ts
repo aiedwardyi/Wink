@@ -18,8 +18,8 @@ import { ensureWorkspace, IMPORT_FILE, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, 
 /** A bigger paste is refused whole, never trimmed. */
 export const ABOUT_YOU_MAX_PASTE = 4 * 1024 * 1024;
 const TAG = / \(from ([^(),\n]+), (\d{4}-\d{2}-\d{2})\)$/;
-const SKIP = /^(?:#|```|wink memory export\b|source\s*:)/i;
-const SOURCE = /^[ \t]*Source:[ \t]*(.*?)\s*$/im;
+const SKIP = /^(?:#|```|wink memory export\b)/i;
+const SOURCE = /^(?:source|출처)\s*:\s*(.*)$/i;
 const SENTENCE = /(?<=[.!?。])\s+/;
 
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -28,6 +28,21 @@ export const aboutYouFile = () => join(DATA_DIR, "about-you", "MEMORY.md");
 export const botImportFile = (botId: string) => join(workspaceDir(botId), "memory", IMPORT_FILE);
 // beside Import Memory, so the decline travels wherever that folder does
 const declinedFile = () => join(DATA_DIR, "about-you", "declined");
+const localNotesSeenFile = () => join(DATA_DIR, "about-you", "local-notes-seen.json");
+const seenSchema = z.record(z.string(), z.array(z.string()));
+
+export function localNotesSeen(): Record<string, string[]> {
+  try {
+    return seenSchema.parse(JSON.parse(readFileSync(localNotesSeenFile(), "utf8")));
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalNotesSeen(seen: Record<string, string[]>): void {
+  mkdirSync(join(DATA_DIR, "about-you"), { recursive: true, mode: 0o700 });
+  writeFileAtomic(localNotesSeenFile(), JSON.stringify(seen), { mode: 0o600 });
+}
 
 // a saved line comes from text another AI wrote, so nothing in it may read as markup or as Wink's own framing
 function clean(text: string): string {
@@ -45,7 +60,7 @@ function clean(text: string): string {
 }
 
 // trims only the punctuation around words, so "C++" and "C#" stay two facts
-const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
+export const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
   .map((word) => word.replace(/^[.,;:!?…"'“”‘’()[\]{}。、，！？]+|[.,;:!?…"'“”‘’()[\]{}。、，！？]+$/gu, "")).filter(Boolean).join(" ");
 
 const sourceKey = (source: string, fact: string) => `${source}\n${keyOf(fact)}`;
@@ -80,7 +95,8 @@ function chunks(part: string): string[] {
 }
 
 export function sourceOf(paste: string): string {
-  const named = clean(SOURCE.exec(paste.split("\n").filter((line) => SOURCE.test(line)).at(-1) ?? "")?.[1] ?? "").replace(/[(),]/g, " ").replace(/\s+/g, " ").trim();
+  const raw = paste.split("\n").findLast((line) => !SKIP.test(line.trimStart()) && SOURCE.test(clean(line)));
+  const named = clean(SOURCE.exec(clean(raw ?? ""))?.[1] ?? "").replace(/[(),]/g, " ").replace(/\s+/g, " ").trim();
   // the label is saved on every line, so a secret-looking one is never kept
   const safe = redactRoomMemory(named) === named && !secretLike(named) ? named : "";
   return [...safe].slice(0, 40).join("").trim() || UNNAMED_SOURCE;
@@ -115,7 +131,7 @@ export function factsOf(paste: string): { facts: string[]; hidden: number; flagg
       continue;
     }
     const line = clean(raw);
-    if (!line || SKIP.test(raw.trim()) || /[:：]$/.test(line)) continue;
+    if (!line || SKIP.test(raw.trim()) || SOURCE.test(line) || /[:：]$/.test(line)) continue;
     // a split could part a label from its value, so the whole line is checked; every machine key is caught here too
     if (secretLike(line) || redactRoomMemory(line) !== line) {
       if (hasMachineKey(line)) hidden++;
@@ -252,6 +268,12 @@ export function removeAboutYouSource(source: string): void {
   const kept = savedLines(readSaved()).filter((line) => (TAG.exec(line)?.[1] ?? "") !== source);
   if (kept.length) writeFileAtomic(aboutYouFile(), `${kept.join("\n")}\n`, { mode: 0o600 });
   else rmSync(aboutYouFile(), { force: true });
+  // its notes on this PC are no longer imported, so Import Memory offers them again
+  const seen = localNotesSeen();
+  if (Object.hasOwn(seen, source)) {
+    delete seen[source];
+    saveLocalNotesSeen(seen);
+  }
 }
 
 // what rides in every prompt (the first lines under the memory budget) and the saved lines past it

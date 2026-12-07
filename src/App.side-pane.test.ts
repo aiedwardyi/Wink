@@ -333,9 +333,11 @@ describe("side pane", () => {
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, selectedId: "g1" }));
     await act(async () => root.render(createElement(App)));
     await toggle();
+    expect(await onTab("workers")).toBeTruthy();
+    await act(async () => watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-tab] [data-tab-close]")!.click());
     expect(await onTab("tools")).toBeTruthy();
     expect(toolRows().map(row => [row.dataset.paneTool, row.getAttribute("aria-disabled"), row.title])).toEqual([
-      ["workers", "true", "Shows once a helper works in this chat"],
+      ["workers", null, ""],
       ["media", null, ""],
       ["check", "true", "Shows once this chat has a check"],
     ]);

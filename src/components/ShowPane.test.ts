@@ -2,12 +2,12 @@
 import { act, createElement } from "react";
 import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { VerifyCardData } from "../../shared/live-verify";
 import { applyLocale } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { closeShow, closeTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
+import { closeShow, closeTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useMapThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
 import { closeVerifyWatch, openVerifyWatch, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
 import { ShowPane } from "./ShowPane";
@@ -516,7 +516,7 @@ it("keeps Check behind the other tabs like any kept tab, never display: none, wh
   await act(async () => tab("a.png").click());
   await render({ item: shown, watch: { card, threadId: "t1", live: false }, source, botId: "b1", hidden: false });
   expect(open()).toEqual(["a.png"]);
-  expect(readFileSync("src/components/ShowPane.css", "utf8")).not.toMatch(/\.show-pane[^{}]*>[^{}]*\{[^}]*display:\s*none/);
+  for (const css of ["ShowPane", "PaneTray"]) expect(readFileSync(`src/components/${css}.css`, "utf8")).not.toMatch(/\.show-pane[^{}]*>[^{}]*\{[^}]*display:\s*none/);
 });
 
 it("a kept site check stops drawing until its tab is open again", async () => {
@@ -1485,4 +1485,131 @@ it("shows the native error under the filename when Open, Save original HTML, or 
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
+});
+
+// The tab row laid out as Chromium does: 100 px tabs from 2 px in, each a 78 px name, an 18 px x and a 4 px margin, and the edge strips over its ends.
+const layTabs = (width: number, scrollWidth = 404) => {
+  const style = Object.assign(document.createElement("style"), { textContent: readFileSync("src/components/ShowPane.css", "utf8") });
+  document.head.append(style);
+  onTestFinished(() => style.remove());
+  const row = host.querySelector<HTMLElement>(".show-pane-tabs")!;
+  Object.defineProperties(row, { scrollWidth: { value: scrollWidth, configurable: true }, clientWidth: { value: width, configurable: true } });
+  const left = (el: Element) => 2 + 100 * [...row.querySelectorAll("[data-pane-tab]")].indexOf(el.closest("[data-pane-tab]")!) - row.scrollLeft;
+  const box = (el: Element) => el === row ? new DOMRect(0, 0, width, 30)
+    : el.matches("[data-tab-edge]") ? new DOMRect(el.getAttribute("data-tab-edge") === "left" ? 0 : width - 24, 0, 24, 30)
+    : el.matches("[data-tab-close]") ? new DOMRect(left(el) + 78, 6, 18, 18)
+    : el.matches('[role="tab"]') ? new DOMRect(left(el), 2, 78, 26)
+    : el.matches("[data-pane-tab]") ? new DOMRect(left(el), 2, 100, 26) : new DOMRect();
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return box(this); });
+  // What a pointer at x lands on: the topmost box there that takes pointer events.
+  const under = (x: number) => [...host.querySelectorAll("[data-tab-edge]"), ...row.querySelectorAll("[data-tab-close]"), ...row.querySelectorAll('[role="tab"]'), ...row.querySelectorAll("[data-pane-tab]"), row]
+    .find((el) => { const b = box(el); return x >= b.left && x < b.right && getComputedStyle(el).pointerEvents !== "none"; }) ?? null;
+  vi.spyOn(document, "elementFromPoint").mockImplementation((x) => under(x));
+  const fire = (x: number, ...types: string[]) => act(async () => { for (const type of types) under(x)!.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 15, pointerType: types.includes("pointerover") ? "mouse" : "touch", button: 0, buttons: type === "pointerdown" ? 1 : 0, detail: type === "click" ? 1 : 0 })); });
+  const scrolled = (to: number) => act(async () => { row.scrollLeft = to; row.dispatchEvent(new Event("scroll")); });
+  return { row, under, scrolled, move: (x: number) => fire(x, "pointerover", "pointermove"), click: (x: number) => fire(x, "pointerover", "pointermove", "pointerdown", "pointerup", "click"), tap: (x: number) => fire(x, "pointerdown", "pointerup", "click") };
+};
+const arrow = (side: string) => Boolean(host.querySelector(`[data-tab-edge="${side}"] svg`));
+
+it("hints at more tabs only on the hovered edge that has them, and a click there goes to the tab under the hint", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(250);
+  const scrollTo = vi.spyOn(lay.row, "scrollTo");
+  await lay.scrolled(0);
+  const edge = (side: string) => host.querySelector<HTMLElement>(`[data-tab-edge="${side}"]`);
+  expect(edge("left")).toBeNull();
+  expect(edge("right")).not.toBeNull();
+  expect(arrow("right")).toBe(false);
+  await act(async () => { lay.under(240)!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 240, pointerType: "touch" })); });
+  expect(arrow("right")).toBe(false);
+  await lay.move(240);
+  expect(arrow("right")).toBe(true);
+  await lay.move(120);
+  expect(arrow("right")).toBe(false);
+  await lay.click(240);
+  let map: string | null = null;
+  await probe(() => { map = useMapThread(); });
+  expect(map).toBe("t1");
+  expect(scrollTo).not.toHaveBeenCalled();
+  await lay.scrolled(154);
+  expect(edge("left")).not.toBeNull();
+  await lay.move(10);
+  expect(arrow("left")).toBe(true);
+  expect(arrow("right")).toBe(false);
+  await act(async () => { lay.row.parentElement!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: document.body })); });
+  expect(arrow("left")).toBe(false);
+  const css = readFileSync("src/components/ShowPane.css", "utf8");
+  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.show-pane-more > svg \{ animation: none; \} \}/);
+});
+
+it("x under the strip closes on the first click: a row a few px too long gets no strip over the tab in view", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(401);
+  const scrollTo = vi.spyOn(lay.row, "scrollTo");
+  await lay.scrolled(0);
+  expect(lay.row.style.maskImage).not.toBe("");
+  expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
+  await lay.move(389);
+  expect(arrow("right")).toBe(false);
+  await lay.click(389);
+  expect(tabs()).toEqual(["a.png", "Media", "Code"]);
+  expect(scrollTo).not.toHaveBeenCalled();
+});
+
+it("x under the strip closes on the first click: at the left edge and under the resting pointer", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(220, 504);
+  const scrollTo = vi.spyOn(lay.row, "scrollTo");
+  await lay.scrolled(172);
+  expect(arrow("right")).toBe(false);
+  await lay.move(17);
+  expect(arrow("left")).toBe(false);
+  await lay.click(17);
+  expect(tabs()).toEqual(["a.png", "Code", "Timeline"]);
+  expect(scrollTo).not.toHaveBeenCalled();
+});
+
+it("the end keeps its hint while the last tab's x is cut off", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(220);
+  await lay.scrolled(172);
+  await lay.move(205);
+  expect(arrow("right")).toBe(true);
+  await lay.scrolled(184);
+  expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
+});
+
+it("a phone gets no edge hint: its row only swipes", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const row = document.querySelector<HTMLElement>(".show-pane-tabs")!;
+  Object.defineProperties(row, { scrollWidth: { value: 600, configurable: true }, clientWidth: { value: 200, configurable: true } });
+  await act(async () => { row.dispatchEvent(new Event("scroll")); });
+  expect(row.style.maskImage).not.toBe("");
+  expect(document.querySelector("[data-tab-edge]")).toBeNull();
+});
+
+it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const add = () => act(async () => host.querySelector<HTMLButtonElement>("[data-pane-add]")!.click());
+  const row = (tool: string) => document.querySelector<HTMLButtonElement>(`[data-pane-tools-menu] [data-pane-tool="${tool}"]`)!;
+  await add();
+  expect(row("media").getAttribute("aria-disabled")).toBe("true");
+  expect(row("media").className).toContain("opacity-45");
+  await act(async () => row("media").click());
+  expect(document.querySelector("[data-pane-tools-menu]")).not.toBeNull();
+  await add();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-pane-tab="media"] [data-tab-close]')!.click());
+  expect(tabs()).not.toContain("Media");
+  await add();
+  expect(row("media").hasAttribute("aria-disabled")).toBe(false);
+  expect(row("media").className).not.toContain("opacity-45");
+  await act(async () => row("media").click());
+  expect(tabs()).toContain("Media");
 });

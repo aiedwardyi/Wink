@@ -61,14 +61,14 @@ export function routineWorkingElsewhere(
 export function routineThreadReturn(input: {
   botId: string;
   viewedThreadId: string;
-  tasks: readonly { threadId: string }[] | undefined;
+  tasks: readonly { threadId: string; notesFrom?: unknown }[] | undefined;
   runs: readonly { routineName: string; status: string; threadId?: string; sourceThreadId?: string }[];
   groups: readonly { id: string; threadId: string; memberIds: readonly string[]; tasks?: readonly { threadId: string }[] }[];
 }): { name: string; live: boolean; botThreadId: string | null; group: { id: string; threadId: string } | null } | null {
   const run = input.runs.find((candidate) => candidate.threadId === input.viewedThreadId);
   if (!run) return null;
   const routineThreads = new Set(input.runs.map((candidate) => candidate.threadId));
-  const tasks = (input.tasks ?? []).filter((task) => !routineThreads.has(task.threadId));
+  const tasks = (input.tasks ?? []).filter((task) => !routineThreads.has(task.threadId) && !task.notesFrom);
   const source = run.sourceThreadId;
   const base = { name: run.routineName, live: LIVE.has(run.status) };
   if (source && tasks.some((task) => task.threadId === source)) return { ...base, botThreadId: source, group: null };
@@ -81,4 +81,18 @@ export function routineThreadReturn(input: {
     )
     : undefined;
   return { ...base, botThreadId: fallback, group: group && source ? { id: group.id, threadId: source } : null };
+}
+
+/** A group's notes chat on screen: its group, and the bot's first chat to go back to. */
+export function notesThreadReturn(input: {
+  viewedThreadId: string;
+  tasks: readonly { threadId: string; notesFrom?: { name: string } }[] | undefined;
+  runs: readonly { threadId?: string }[];
+}): { name: string; live: false; botThreadId: string | null; group: null; notes: true } | null {
+  const notes = input.tasks?.find((task) => task.threadId === input.viewedThreadId)?.notesFrom;
+  if (!notes) return null;
+  const routineThreads = new Set(input.runs.map((run) => run.threadId));
+  // newest first, and room and routine tasks come later, so the oldest left is the chat itself
+  const chat = input.tasks?.findLast((task) => !task.notesFrom && !routineThreads.has(task.threadId));
+  return { name: notes.name, live: false, botThreadId: chat?.threadId ?? null, group: null, notes: true };
 }

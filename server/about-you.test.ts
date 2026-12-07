@@ -53,6 +53,17 @@ describe("About You save", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["- Source: ChatGPT", "ChatGPT"],
+    ["**Source:** Gemini", "Gemini"],
+    ["출처: ChatGPT", "ChatGPT"],
+    ["Source: Claude", "Claude"],
+  ])("uses %s as the import source", (line, source) => {
+    const result = addToAboutYou(`- Likes short answers.\n${line}`, "2026-11-16");
+    expect(result).toMatchObject({ source, found: 1, added: 1 });
+    expect(readFileSync(file, "utf8")).toBe(`- Likes short answers. (from ${source}, 2026-11-16)\n`);
+  });
+
   it("tells facts apart by the symbols in them, not by case, spacing or end punctuation", () => {
     expect(addToAboutYou("- Prefers C++.\n- Prefers C#.\n- prefers  c#\n- Prefers \"C++\"!", "2026-11-16")).toMatchObject({ found: 4, added: 2, duplicates: 2 });
     expect(aboutYouSources()[0]?.facts).toEqual(["Prefers C++.", "Prefers C#."]);

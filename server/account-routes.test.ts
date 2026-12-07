@@ -28,7 +28,7 @@ function fixture(withNames = true, store?: AccountNames) {
     row.name = row.nickname ?? `Claude ${row.number}`;
     return { ...row };
   }), nameOf: () => "", selectorOf: () => null, resolve: () => ({ kind: "unknown" as const }) };
-  const lifecycle = { accounts: { list: () => rows, isDefault: () => false, drains: {}, snapshot: [], get: () => undefined } } as unknown as AccountLifecycle;
+  const lifecycle = { accounts: { list: () => rows, isDefault: () => false, drains: {}, shownDrain: () => undefined, snapshot: [], get: () => undefined } } as unknown as AccountLifecycle;
   const registry = { describeCached: async () => [], accountBlocked: () => false, accountStopped: () => false } as unknown as ProviderRegistry;
   const onNamesChanged = vi.fn();
   const routes = createAccountRoutes(lifecycle, registry, withNames ? { names: store ?? names, onNamesChanged } : undefined);

@@ -92,7 +92,7 @@ type HeldNote = Note & { quote?: string };
 export type DroppedNotes = DroppedCount & { lost?: DroppedCount };
 
 export interface MemoryPassDeps {
-  store: Pick<Store, "onChange" | "messagesFor" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync">>;
+  store: Pick<Store, "onChange" | "messagesFor" | "onActivePath" | "groupByThread" | "botByThread" | "appendMessage"> & Partial<Pick<Store, "bot" | "importingSync">>;
   /** The selected account's one-shot call, if it can run. */
   generate(botId: string): NoteGenerator | null;
   /** The bot's Auto notes switch, read live. */
@@ -236,6 +236,7 @@ export function notePrompt(notes: string, lines: UserLine[], picks = ""): string
     "Rules:",
     "- Use only USER LINES. Never guess, infer or add anything they did not say.",
     "- Keep facts that stay true: who they are, their age, languages, tools they use, likes and dislikes, how they want things done.",
+    "- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.",
     "- Skip one-off requests that are not tweaks, questions, task details, and anything CURRENT NOTES already says.",
     "- A decision is a choice the user made between options, or a direction they set for how something should look or work. Keep it only if it will still matter next time that thing comes up.",
     "- goal: something the user wants built or reached, with its spec, like \"Glasses v1: person brief, top 3 competitors, 1 news line\". Never task details.",
@@ -783,7 +784,7 @@ interface Batch {
   // owed cards it files
   owes?: string[];
   facts: Fact[];
-  source: UserLine[];
+  source: Array<UserLine & { id: string }>;
   // accepted before a restart, since asking the note-taker again can word them another way
   notes?: HeldNote[];
   // its picks are in the timeline, held only for MEMORY.md
@@ -956,9 +957,12 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       return arm(botId, threadId);
     }
     const dropped: string[] = [];
+    // an edit since the batch was read takes its old rows off the branch, and they no longer back a note
+    const live = deps.store.onActivePath(sourceThread(threadId), batch.source.map(({ id }) => id));
+    const source = batch.source.filter(({ id }) => live.has(id));
     const checked = batch.notes?.map((note) => note.kind || note.quote === undefined ? [note] :
       acceptQuoted([{ fact: note.line, quote: note.quote, replaces: note.replaces }], note.quote, memory.text, timeline, dropped));
-    const accepted = checked?.flat() ?? acceptQuoted(batch.facts, batch.source, memory.text, timeline, dropped);
+    const accepted = checked?.flat() ?? acceptQuoted(batch.facts, source, memory.text, timeline, dropped);
     if (!batch.logged) for (const reason of dropped) console.info(`[memory-pass] ${JSON.stringify({ result: "dropped", reason })}`);
     batch.logged = true;
     // MEMORY.md may have taken a note in before the restart; the overflow row this batch wrote for it still earns its receipt
@@ -1138,7 +1142,8 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     if (kept) {
       const restored = kept.source.length === 0;
       const rows = restored && pendingRows(deps.store.messagesFor(sourceThread(threadId)), kept.ids);
-      if (!rows || kept.ids.every((id) => eligibleRow(rows.get(id), { roomTask }))) {
+      const live = rows && deps.store.onActivePath(sourceThread(threadId), kept.ids);
+      if (!rows || kept.ids.every((id) => live && live.has(id) && eligibleRow(rows.get(id), { roomTask }))) {
         land(botId, threadId, kept, readMemoryFile(botId), memoryFileRaw(botId), 0);
         if ((pending.has(threadId) || owedCards.has(threadId)) && !held.has(threadId)) arm(botId, threadId);
         return;
@@ -1154,7 +1159,8 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     // a reply whose pass ran before the bot closed its card: filed under the card now, its notes already taken
     const closed = new Set([...pendingRows(messages, owes).values()].flatMap(({ card }) => card?.answeredBy && !ids.includes(card.answeredBy) ? [card.answeredBy] : []));
     for (const [id, row] of pendingRows(messages, [...closed])) rows.set(id, row);
-    const eligible = [...ids, ...closed].filter((id) => eligibleRow(rows.get(id), { roomTask }));
+    const live = deps.store.onActivePath(sourceThread(threadId), [...ids, ...closed]);
+    const eligible = [...ids, ...closed].filter((id) => live.has(id) && eligibleRow(rows.get(id), { roomTask }));
     const replies = replyTurns(messages, eligible, join(deps.dataDir, "attachments"));
     // a group or joined-room Reply names whose message it answers; the bot words around it reach the helper labelled with who wrote them
     const group = deps.store.groupByThread(sourceThread(threadId));
@@ -1177,7 +1183,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       });
     });
     const lines = typed.sort((a, b) => a.at - b.at).map(({ id, reply, text, at, tap, pressed, cardOnly, files }) => {
-      const line: UserLine = { id, text, at, thread: sourceThread(threadId) };
+      const line: UserLine & { id: string } = { id, text, at, thread: sourceThread(threadId) };
       if (tap) line.tap = true;
       if (tap && !pressed) line.typedAnswer = true;
       if (cardOnly) line.cardOnly = true;

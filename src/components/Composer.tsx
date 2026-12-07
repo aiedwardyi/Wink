@@ -88,12 +88,12 @@ import {
   roomLineSteers,
 } from "@/lib/composer-busy";
 import { composerIsBusy } from "@/lib/send-accept";
-import { composerEnterIntent, isComposerEnterKey } from "@/lib/composer-enter";
+import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
-import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
+import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
 import { holdReload } from "@/lib/reload-hold";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -112,6 +112,8 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { Bubble, versionProps } from "./ChatBubble";
 import { MessageMenu, type MessageMenuRequest } from "./MessageMenu";
 import { trackFeature } from "@/lib/usage-stats";
+
+import { LOCAL_TAG, unwrapPastes } from "../../shared/room-routing";
 
 /** The active @mention query at the caret: the text between an `@` that
  * starts a word and the caret. null = no mention being typed. */
@@ -133,6 +135,8 @@ export type RoomBotStatus = { id: string; text: string; failed?: boolean };
 
 /** A people room: same box, but its sends upload through the room route. `offline` keeps the box but holds Send and files. `onStop` backs the box's Stop. `chain` counts a live bot handoff. `readOnly`: the host's bots only answer this sender, by `rule`. */
 export type ComposerRoom = { name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; offline?: boolean; status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; readOnly?: { host: string; rule: RoomRule } };
+/** One empty list, so a bot chat's editText keeps its identity and a running dictation stays on. */
+const NO_PEOPLE: readonly RoomPerson[] = [];
 
 
 const roomPicture = (id: string) => {
@@ -334,13 +338,18 @@ export function Composer({
     draftId,
     !group && bot ? `bot:${bot.id}` : undefined,
   );
-  const failedSends = useFailedComposerSends(draftId);
+  const failedSends = useFailedComposerSends(draftId, group?.messages ?? bot?.messages);
   const textRef = useRef(text);
   textRef.current = text;
+  const hostName = state.config?.profile?.name;
+  const people = useMemo(
+    () => room?.people ?? (group?.hosted ? roomMentionPeople(roomPeople(group), roomHostSeats(group)?.length ? hostName || t("teamRoom.host") : undefined) : NO_PEOPLE),
+    [room?.people, group, hostName, t],
+  );
   const editText = useCallback(
     (next: string) => {
       markDraftEdited(draftId);
-      if (group) keepMentionPicks(draftId, next, members ?? []);
+      if (group || room) keepMentionPicks(draftId, next, [...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
       const before = textRef.current;
       textRef.current = next;
       setText(next);
@@ -350,7 +359,7 @@ export function Composer({
       attachmentsRef.current = moved;
       setAttachments(moved);
     },
-    [draftId, setText, setAttachments, group, members],
+    [draftId, setText, setAttachments, group, room, members, teammateBots, people],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -572,6 +581,7 @@ export function Composer({
   }, [requestBotPrewarm]);
 
   const compositionEndedAtRef = useRef(0);
+  const compositionHangulRef = useRef(false);
   // what was typed before the mic went on — partials append after it
   const baseText = useRef("");
 
@@ -643,10 +653,8 @@ export function Composer({
 
   // ── @mention picker (tag another bot; the agent reaches it via ask_bot) ──
   const mention = mentionQueryAt(text, caret);
-  const hostName = state.config?.profile?.name;
   const candidates = useMemo(() => {
     if (!mention || mention.start === dismissedAt) return [];
-    const people = room?.people ?? (group?.hosted ? roomMentionPeople(roomPeople(group), roomHostSeats(group)?.length ? hostName || t("teamRoom.host") : undefined) : []);
     const pool: MentionChoice[] = room
       ? [
           ...(room.bots ?? []).map((roomBot) => ({ id: roomBot.id, name: roomBot.name, owner: roomBot.owner, agent: true })),
@@ -670,7 +678,7 @@ export function Composer({
       const owner = peer.owner && people.find((person) => person.id === peer.owner);
       return owner ? { ...peer, label: t("teamRoom.botOwner", { name: peer.name, owner: owner.name }) } : peer;
     });
-  }, [mention, dismissedAt, state.bots, bot?.id, group, members, teammateBots, room?.people, room?.bots, hostName, t]);
+  }, [mention, dismissedAt, state.bots, bot?.id, group, members, teammateBots, people, room?.people, room?.bots, t]);
   const pickerOpen = candidates.length > 0;
   useBackLayer(!preview && pickerOpen, () => setDismissedAt(mention?.start ?? null));
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -698,7 +706,7 @@ export function Composer({
     const after = text.slice(caret);
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
     editText(next);
-    if (peer.bot && group) noteMentionPick(draftId, peer.id, mention.start, next);
+    if ((group || room) && (peer.bot || peer.person || peer.agent)) noteMentionPick(draftId, peer.id, mention.start, next);
     const newCaret = mention.start + peer.name.length + 2;
     setCaret(newCaret);
     // picking completes this tag — close the popup so the next Enter sends
@@ -822,8 +830,10 @@ export function Composer({
     const files = sent.flatMap((attachment) => roomFile(attachment.id) ?? []);
     if (!liveText && !files.length) return;
     const sentReply = replyTo ?? null;
-    const request = startRoomSend(draftId, (sendId) => sendToRoom(target.base, liveText, files, sendId, sentReply?.roomEntryId ?? sentReply?.id));
+    const picks = mentionPicks(draftId);
+    const request = startRoomSend(draftId, (sendId) => sendToRoom(target.base, liveText, files, sendId, sentReply?.roomEntryId ?? sentReply?.id, picks));
     if (!request) return;
+    setMentionPicks(draftId, undefined);
     if (mentionsAnyone(liveText, target.bots ?? [])) trackFeature("mention.use");
     hapticTick();
     onSend?.();
@@ -831,7 +841,7 @@ export function Composer({
     restoreComposerDraft(draftId, { text: "", attachments: held });
     const failed = await request;
     showRoomProblem(failed);
-    settleRoomSend(draftId, liveText, new Set(held.map((attachment) => attachment.id)), Boolean(failed));
+    settleRoomSend(draftId, liveText, new Set(held.map((attachment) => attachment.id)), Boolean(failed), picks);
     if (failed) {
       if (sentReply) onRestoreReply?.(sentReply, target.base);
       return;
@@ -905,6 +915,11 @@ export function Composer({
     if (!t) return;
     if (!fitsOneSend(t)) {
       showNotice(tooLongNotice);
+      return;
+    }
+    const roomTooLong = group?.hosted ? roomTextProblem(unwrapPastes(t.replace(LOCAL_TAG, ""))) : null;
+    if (roomTooLong) {
+      showRoomProblem(roomTooLong);
       return;
     }
     hapticTick();
@@ -1501,9 +1516,10 @@ export function Composer({
             composingRef.current = true;
             compositionEndedAtRef.current = 0;
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(e) => {
             composingRef.current = false;
             compositionEndedAtRef.current = Date.now();
+            compositionHangulRef.current = isHangul(e.data);
           }}
           onBlur={() => {
             prepared.current = null;
@@ -1523,7 +1539,7 @@ export function Composer({
                 setHighlight((h) => (h + delta + candidates.length) % candidates.length);
                 return;
               }
-              const ime = { composing: composingRef.current, justEnded: Date.now() - compositionEndedAtRef.current < 50 };
+              const ime = { composing: composingRef.current, justEnded: Date.now() - compositionEndedAtRef.current < 50, hangul: compositionHangulRef.current };
               if ((isComposerEnterKey(e) && !e.ctrlKey && !e.metaKey && composerEnterIntent(e, ime) !== "none") || e.key === "Tab") {
                 e.preventDefault();
                 pickMention(candidates[highlight]);
@@ -1545,6 +1561,7 @@ export function Composer({
             const enter = composerEnterIntent(e, {
               composing: composingRef.current,
               justEnded: Date.now() - compositionEndedAtRef.current < 50,
+              hangul: compositionHangulRef.current,
               touch: window.matchMedia?.("(pointer: coarse)").matches,
             });
             if (enter === "send" || enter === "send-after") {
@@ -1552,6 +1569,12 @@ export function Composer({
               send(enter === "send-after");
             }
             if (e.key === "Escape" && recording) setRecording(false);
+            else if (e.key === "Escape" && replyTo && onClearReply && !composingRef.current && !e.nativeEvent.isComposing && !e.defaultPrevented) {
+              // stopPropagation keeps one press from also closing a window or document listener's panel
+              e.preventDefault();
+              e.stopPropagation();
+              onClearReply();
+            }
           }}
           disabled={locked}
           placeholder={

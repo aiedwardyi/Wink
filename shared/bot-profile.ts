@@ -3,4 +3,5 @@ export const BOT_PROFILE_LIMITS = {
   name: 100,
   title: 200,
   voice: 200,
+  description: 4_000,
 } as const;

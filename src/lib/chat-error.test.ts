@@ -49,8 +49,8 @@ describe("chat errors", () => {
     const { chatBannerError } = await import("./error-text");
     try {
       applyLocale("ko");
-      expect(chatBannerError(new Error("Claude isn't installed or isn't answering on this PC."))).toBe("Claude이(가) 이 PC에 설치되어 있지 않거나 응답하지 않아요.");
-      expect(chatBannerError(new Error("Grok isn't installed or isn't answering on this PC."))).toBe("Grok이(가) 이 PC에 설치되어 있지 않거나 응답하지 않아요.");
+      expect(chatBannerError(new Error("Claude isn't installed or isn't answering on this PC."))).toBe("이 PC에 Claude 설치가 없거나 응답이 없어요.");
+      expect(chatBannerError(new Error("Grok isn't installed or isn't answering on this PC."))).toBe("이 PC에 Grok 설치가 없거나 응답이 없어요.");
       expect(chatBannerError(new Error("This account's sign-in isn't confirmed yet."))).toBe("이 계정의 로그인이 아직 확인되지 않았어요.");
     } finally {
       applyLocale("en");
@@ -63,7 +63,7 @@ describe("chat errors", () => {
       expect(chatBannerError(new Error("Grok stopped this reply on its own"))).toBe("Grok stopped this reply on its own. Send your message again.");
       expect(chatBannerError(new Error("the sign-in changed while the reply was starting"))).toBe("The sign-in changed while the reply was starting. Send your message again.");
       applyLocale("ko");
-      expect(chatBannerError(new Error("Grok stopped this reply on its own"))).toBe("Grok이(가) 답변을 스스로 멈췄어요. 메시지를 다시 보내 주세요.");
+      expect(chatBannerError(new Error("Grok stopped this reply on its own"))).toBe("Grok에서 답변을 스스로 멈췄어요. 메시지를 다시 보내 주세요.");
       expect(chatBannerError(new Error("the sign-in changed while the reply was starting"))).toBe("답변을 시작하는 동안 로그인이 바뀌었어요. 메시지를 다시 보내 주세요.");
     } finally {
       applyLocale("en");
@@ -74,7 +74,7 @@ describe("chat errors", () => {
     const line = "Grok hook failed (재판기록_대화기록): ~/scoop/python.exe: can't open file 'G:/대화기록_게이트.py'";
     for (const [locale, expected] of [
       ["en", "Grok blocked this message: a hook on this PC failed (재판기록_대화기록). Fix or remove the hook, then resend."],
-      ["ko", "Grok이(가) 이 메시지를 막았어요. 이 PC의 훅이 실패했어요 (재판기록_대화기록). 훅을 고치거나 제거한 뒤 다시 보내세요."],
+      ["ko", "Grok에서 이 메시지를 막았어요. 이 PC의 훅이 실패했어요 (재판기록_대화기록). 훅을 고치거나 제거한 뒤 다시 보내세요."],
     ] as const) {
       applyLocale(locale);
       try {

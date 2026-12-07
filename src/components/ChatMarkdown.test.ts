@@ -74,6 +74,60 @@ describe("web links", () => {
   });
 });
 
+describe("embedded pictures", () => {
+  const img = (props: Record<string, unknown>) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { threadId: "t1", ...props } as Parameters<typeof ChatMarkdown>[0]));
+    return host;
+  };
+
+  it.each([
+    ["![x](<C:\\Users\\me\\pic.png>)", undefined, "C:\\Users\\me\\pic.png"],
+    ["![x](file:///C:/Users/me/pic.png)", undefined, "C:/Users/me/pic.png"],
+    ["![x](/home/me/pic.png)", undefined, "/home/me/pic.png"],
+  ])("draws %s through the linked-file route", (text, baseDir, path) => {
+    expect(img({ text, baseDir }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
+  });
+
+  it("draws only the alt text of a file-path picture where local links are off", () => {
+    const text = "![x](<C:\\Users\\me\\pic.png>)";
+    const host = img({ text, baseDir: "C:\\bot", localLinks: false });
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.textContent).toBe("x");
+  });
+
+  it.each(["./api/attachments/a.png", "assets/icon.svg", "shots/pic.png"])("keeps the relative picture %s as a web one", (src) => {
+    expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
+  });
+
+  it.each(["![x](C:\\Users\\me\\.orbit\\_a\\-b\\pic.png)", "![x](<C:\\Users\\me\\.orbit\\_a\\-b\\pic.png>)"])("keeps every backslash of %s", (text) => {
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent("C:\\Users\\me\\.orbit\\_a\\-b\\pic.png")}`);
+  });
+
+  it.each([
+    ["![x](C:/bot/Export(final)/chart.png)", "C:/bot/Export(final)/chart.png"],
+    ["![x](C:/bot/R&D/chart.png)", "C:/bot/R&D/chart.png"],
+  ])("keeps %s's forward-slash path as written", (text, path) => {
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
+  });
+
+  it("draws the alt text of a local picture while the reply streams and the picture once it settles", () => {
+    const text = "![x](C:\\Users\\me\\pic.png) and more";
+    const live = img({ text, streaming: true });
+    expect(live.querySelector("img")).toBeNull();
+    expect(live.textContent).toBe("x and more");
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent("C:\\Users\\me\\pic.png")}`);
+  });
+
+  it("draws a web picture while the reply streams", () => {
+    expect(img({ text: "![x](https://example.com/a.png)", streaming: true }).querySelector("img")?.getAttribute("src")).toBe("https://example.com/a.png");
+  });
+
+  it.each(["https://example.com/a.png", "//cdn.example.com/a.png", "/api/attachments/a.png", "/app-icon-192.png?v=2", "/avatars/icon-31-wink.png"])("keeps %s as the picture's own address", (src) => {
+    expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
+  });
+});
+
 // warm-views swallows a throw, so a hook in react-markdown would silently undo the warm.
 it("warms the parser outside a render", () => {
   expect(() => warmMarkdown()).not.toThrow();

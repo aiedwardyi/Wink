@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -135,13 +136,13 @@ async function offlinePage({ status, pcAnswers, retriedAt = null, statuses = [st
 describe("service worker", () => {
   it("registers the app shell and push handlers on tailnet and local origins", () => {
     for (const host of ["home.tail1234.ts.net", "abcdefghijklmnop.tail1234.ts.net", "127.0.0.1", "localhost"]) {
-      expect(Object.keys(worker(host).listeners).sort(), host).toEqual(["activate", "fetch", "install", "notificationclick", "push"]);
+      expect(Object.keys(worker(host).listeners).sort(), host).toEqual(["activate", "fetch", "install", "message", "notificationclick", "push"]);
     }
   });
 
   it("keeps an offline fallback on a relay origin without a reachable app shell", async () => {
     const { listeners, cache } = worker(RELAY);
-    expect(Object.keys(listeners).sort()).toEqual(["activate", "fetch", "install", "notificationclick", "push"]);
+    expect(Object.keys(listeners).sort()).toEqual(["activate", "fetch", "install", "message", "notificationclick", "push"]);
     await install(listeners);
     expect([...cache.keys()]).toEqual(["/offline.html"]);
   });
@@ -338,13 +339,22 @@ describe("service worker", () => {
     expect(shown.asked).not.toContain("/manifest.json");
   });
 
+  it("renames the offline cache whenever the offline page changes", () => {
+    // Installed workers keep their saved offline page until the cache name changes.
+    const pinned = { "wink-offline-v4": "85a6874494dfe76175a6f0eb5f3f1c32fcaabef9a6a6353d5b8c7ab3b666046a" };
+    const name = /const OFFLINE_CACHE = "([^"]+)"/.exec(SOURCE)[1];
+    const page = readFileSync(join(ROOT, "public/offline.html"), "utf8").replace(/\r\n/g, "\n");
+    const hash = createHash("sha256").update(page).digest("hex");
+    expect(pinned[name], "offline.html changed: rename OFFLINE_CACHE in public/sw.js and pin the new hash here").toBe(hash);
+  });
+
   it("drops an older offline page when a new worker takes over", async () => {
     const { listeners, names } = worker(RELAY);
     await install(listeners);
     let done;
     listeners.activate({ waitUntil: (promise) => (done = promise) });
     await done;
-    expect([...names]).toEqual(["wink-offline-v3"]);
+    expect([...names]).toEqual(["wink-offline-v4"]);
   });
 
   it("lets a reachable PC answer the page load itself", async () => {
@@ -365,14 +375,14 @@ describe("service worker", () => {
       URL,
       location: { hostname: RELAY, href: `https://${RELAY}/` },
       history: {},
-      navigator: { onLine: false, language: lang },
+      navigator: { onLine: false, language: lang === "ko" ? "en-US" : "ko-KR" },
       localStorage: { getItem: () => lang },
       document: { documentElement: {}, getElementById: element },
       window: { addEventListener() {} },
       setInterval() {},
       setTimeout() {},
     });
-    expect(element("pick").href).toBe("https://wink.test/?pick=1");
+    expect(element("pick").href).toBe(`https://wink.test/?pick=1&lang=${lang}`);
     expect(element("pick").textContent).toBe(text);
     expect(element("pick").hidden).toBe(false);
   });

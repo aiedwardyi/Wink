@@ -216,13 +216,43 @@ describe("account removal references", () => {
     if (reference === "turn") f.providers.settled("detached-thread");
   });
 
+  it.each(["starting", "turn", "check", "models", "helpers", "sign-in", "engine", "usage", "session", "background", "pane"] as const)("names a %s holder in the log when it refuses sign-out", async (holder) => {
+    const f = await fixture();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const live = f.registry.get(f.account.id)!;
+    const work = f.registry as unknown as { modelRefreshInFlight: Map<string, Promise<void>>; helperWork: Map<string, number> };
+    const thread = f.store.bot(f.bot.id)!.tasks![0]!.threadId;
+    if (holder === "starting") f.controller.holdStarting?.(f.account.id, f.account.generation);
+    if (holder === "turn") f.providers.started("detached-thread", f.account.id);
+    if (holder === "check") {
+      live.snapshot = () => new Promise(() => {});
+      void f.registry.retryAccount(f.account.id);
+    }
+    if (holder === "models") work.modelRefreshInFlight.set(f.account.id, new Promise(() => {}));
+    if (holder === "helpers") work.helperWork.set(f.account.id, 2);
+    if (holder === "sign-in") vi.spyOn(f.registry.logins, "state").mockReturnValue("pending");
+    if (holder === "engine") live.accountBusy = () => true;
+    if (holder === "usage") vi.spyOn(f.usage, "busy").mockReturnValue(true);
+    if (holder === "session") live.adapter.hasSession = (threadId) => threadId === thread;
+    if (holder === "background") live.adapter.hasBackgroundWork = (threadId) => threadId === thread;
+    if (holder === "pane") f.request.mockResolvedValue(Response.json({ count: 2, unknown: 0, generations: { [f.account.generation]: 2 } }));
+    await expect(f.controller.remove(f.account.id)).rejects.toThrow("This account is still used by a bot, pending choice, turn or pane");
+    const named = { starting: "starting turn", turn: "provider reload hold", check: "sign-in check", models: "model refresh", helpers: "2 helper calls", "sign-in": "pending sign-in",
+      engine: "engine turn or helper", usage: "usage read", session: `task ${thread} session`, background: `task ${thread} background work`, pane: "2 live panes" }[holder];
+    expect(warn).toHaveBeenCalledWith(`accounts: sign-out of ${f.account.id} refused, held by ${named}`);
+    expect(f.logout).not.toHaveBeenCalled();
+    if (holder === "turn") f.providers.settled("detached-thread");
+    work.modelRefreshInFlight.delete(f.account.id);
+    work.helperWork.delete(f.account.id);
+  });
+
   it.each(["shell", "other account"])("allows sign-out with an unrelated %s pane", async () => {
     const f = await fixture();
     f.request.mockImplementation(async (url) => String(url).includes("/account-panes?")
       ? Response.json({ count: 0, unknown: 0, generations: {} })
       : Response.json({ counts: { [f.bot.id]: 1 } }));
     await f.controller.remove(f.account.id);
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id, undefined);
     expect(String(f.request.mock.calls[0][0])).toContain(`accountId=${f.account.id}`);
   });
 
@@ -238,7 +268,7 @@ describe("account removal references", () => {
     const f = await fixture();
     await f.controller.remove(f.account.id);
     expect(f.accounts.get(f.account.id)).toBeUndefined();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id, undefined);
     expect([...f.rateLimits.keys()]).toEqual(["codex"]);
     expect([...f.availability.keys()]).toEqual(["codex"]);
     expect(f.invalidate).toHaveBeenCalledExactlyOnceWith(f.account.id);
@@ -255,7 +285,7 @@ describe("account removal references", () => {
     accepted?.();
     await f.controller.remove(f.account.id);
     expect(f.accounts.get(f.account.id)).toBeUndefined();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id, undefined);
   });
 
   it("releases the starting hold on failure and cancel", async () => {
@@ -268,6 +298,6 @@ describe("account removal references", () => {
     cancelled?.();
     await f.controller.remove(f.account.id);
     expect(f.accounts.get(f.account.id)).toBeUndefined();
-    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id);
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id, undefined);
   });
 });

@@ -28,7 +28,7 @@
 //   wake_me(at, note) / wake_me(cancel)   → one-off wake of this bot in this chat, no card
 //   update_task_state(...)                → save goal, progress, blockers, and next action
 //   set_keep_going(on, start_after?)      → approve this task or delay an already-on switch
-//   search_my_chats(query)                → room turns only: search the owner's own chats with this bot
+//   search_my_chats(query)                → search the owner's own chats with this bot
 //   board_search(query, project_id?)      → the Board's posts: past blockers and their fixes
 //   board_post(kind, title, body, …)      → leave a stuck, fix, tip or handoff post on the Board
 //   hand_off()                            → a busy bot's room reply: run the asked work once it is free
@@ -227,10 +227,10 @@ const ROUTINE_FIELDS_SCHEMA = {
 
 const SEARCH_MY_CHATS_TOOL = {
   name: "search_my_chats",
-  description: "Search your own 1:1 chats with the person who runs you, for something they told you there: a plan, a name, a decision. Results are private: share only what this room's task needs. Search with a distinctive word, like a project or product name.",
+  description: "Search your own 1:1 chats with the person who runs you when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. Use a distinctive word, like a project name. No match means only that those words weren't found: say you searched, never that it didn't happen. Results are private: in a room, share only what the task needs.",
   inputSchema: {
     type: "object",
-    properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find, like a project name." } },
+    properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find." } },
     required: ["query"],
     additionalProperties: false,
   },
@@ -289,7 +289,7 @@ const TOOLS = [
   {
     name: "update_task_state",
     description:
-        "Keep Wink's durable record for this task current. Call after a meaningful plan change, completed milestone, new blocker, or created artifact, and before a long operation. Do not call after every tool. This record survives restarts and model switches, but it does not replace your final answer. When the user asks you to stop or wait so they can switch models, set pause_automatic_wakes to true, then end your turn.",
+        "Save task state across restarts and model switches. Call after meaningful plan changes, completed milestones, new blockers or artifacts, and before long work. Avoid per-tool updates. Still give a final answer. If the user asks you to stop or wait so they can switch models, set pause_automatic_wakes to true and end the turn.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -365,7 +365,7 @@ const TOOLS = [
   {
     name: "ask_bot",
     description:
-      "Send a message to another bot in your Wink workspace and wait for its reply. Use it to delegate a subtask to a specialist bot or ask a peer a question. The other bot runs a full turn under its own model and permissions; the reply is returned to you as text. Returns promptly with a note if that bot is busy. Waits up to 4 minutes; if the bot is still working then, you get a task id instead: collect the reply with wait_delegation and do not ask again.",
+      "Ask a bot in your workspace a question or hand it a subtask, then wait up to 4 minutes for its text reply. The peer runs a full turn with its own model and permissions. If the peer is busy, you get a note promptly. If still working after 4 minutes, use the returned task id with wait_delegation and do not ask again.",
     inputSchema: {
       type: "object",
       properties: {
@@ -378,7 +378,7 @@ const TOOLS = [
   {
     name: "delegate_bot",
     description:
-      "Hand a task to another bot ASYNCHRONOUSLY: returns immediately and the message is only QUEUED: it is sent when your current turn ends, so do not tell the user it was sent yet. Use this when you want to keep working or hand off a long-running subtask without waiting. The user sees the peer's reply as its own turn; you do NOT receive the reply inline.",
+      "Queue work for a peer and keep working. This returns immediately and sends the task when your turn ends. Until then, say it was queued. Use for long work or whenever you can continue without waiting. The user sees the peer's reply in its own turn. You get no inline reply.",
     inputSchema: {
       type: "object",
       properties: {
@@ -392,7 +392,7 @@ const TOOLS = [
   {
     name: "check_delegation",
     description:
-      "Check what happened to a delegation you queued with delegate_bot, or an ask_bot that returned a task id, without waiting: still queued, running, or finished - and the peer's reply once it is done. task_id may be a unique prefix of 8+ characters; omit it to list your 5 newest delegations.",
+      "Check a delegate_bot or ask_bot task without waiting. Returns queued, running or finished, with the peer's reply when done. Omit task_id for your 5 newest delegations.",
     inputSchema: {
       type: "object",
       properties: {
@@ -404,7 +404,7 @@ const TOOLS = [
   {
     name: "wait_delegation",
     description:
-      "Wait until a delegation you queued, or an ask_bot that returned a task id, finishes and return the peer's reply - ONE call instead of repeated checks. It returns immediately if the task already finished. A delegation queued in this turn is only sent when this turn ends, so collect it in a later turn; an ask_bot task id can be waited on right away.",
+      "Wait once for a delegate_bot or ask_bot task and return the peer's reply. Finished tasks return immediately. Tasks queued now are only sent when this turn ends, so collect them in a later turn. You can wait for an ask_bot task immediately.",
     inputSchema: {
       type: "object",
       properties: {
@@ -455,7 +455,7 @@ const TOOLS = [
   {
     name: "react",
     description:
-      "Leave an emoji reaction on the user's message, the way they can already react to yours. Reacts to the latest user message. React when it genuinely fits the moment (wins, approvals, thanks, jokes), roughly 1 in 3 user messages, never every message, and never just because a message contains a particular word.",
+      "React to the latest user message with an emoji when it genuinely fits (wins, approvals, thanks, jokes). Aim for roughly 1 in 3 messages. Never react to every message or on keywords alone.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -479,8 +479,10 @@ const TOOLS = [
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
           type: "array",
-          items: { type: "string" },
-          description: "Optional 2-5 answers of a few words each, shown as one-tap buttons.",
+          // a plain string or {label, detail}: a type list, not oneOf (see the note on ROUTINE_SCHEDULE_SCHEMA);
+          // the object's keys live in the description, inside the schema budget every turn pays
+          items: { type: ["string", "object"] },
+          description: "2-5 one-tap answers of a few words, or {label, detail}.",
         },
       },
       required: ["question"],
