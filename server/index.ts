@@ -213,6 +213,7 @@ import "./turn-index.ts";
 import { composeUserTurnPrompt, inertMentions, turnReplaysTranscript, unstampedAsGuest, userTurnReactionKeys } from "./replies.ts";
 import { replyActivity } from "./reply-activity.ts";
 import { createQuietEnd } from "./quiet-end.ts";
+import { createHeldSpawns } from "./held-spawns.ts";
 import { createQuietTurns } from "./quiet-turn.ts";
 import { reactionSystemGuidance, reactionToolGuidance } from "../shared/reactions.ts";
 import { CommsCallers } from "./comms-caller.ts";
@@ -497,7 +498,7 @@ import { appendRotatingLog, removeRotatingLog } from "./rotating-log.ts";
 import { memberTurnSelection } from "./member-turn.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { loadBundledSkills, loadUserSkills, mergeSkills, renderSkillInstructions, selectBundledSkills } from "./skill-library.ts";
-import { createPlaybookGate, harnessPlaybookPrompt, modelPicksPrompt } from "./harness-playbook.ts";
+import { createPlaybookGate, harnessPlaybookPrompt, launchCard, modelPicksPrompt } from "./harness-playbook.ts";
 import { createRevertIndex } from "./revert-index.ts";
 import { CREDENTIAL_PROMPT } from "./wink-guide.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
@@ -2013,6 +2014,7 @@ async function stopBotWork(bot: BotRecord): Promise<void> {
   discardDelegationsFrom(commsBus, bot.id);
   computerControl.forget(bot.id);
   paneWake.forgetBot(bot.id);
+  heldSpawns.forget(bot.id);
   taskResumes.forgetBot(bot.id);
   accountNotices.forget(bot.id);
   const target = perBotLocalVmTarget(bot.id);
@@ -3609,6 +3611,17 @@ const playbookGate = createPlaybookGate(undefined, undefined, {
   wouldHold: (row) => appendRotatingLog(join(DATA_DIR, "revert-holds.ndjson"), `${JSON.stringify({ at: Date.now(), ...row })}\n`),
   enforce: process.env.OMB_REVERT_HOLD === "1",
 });
+const heldSpawns = createHeldSpawns({
+  live: botHasActiveTurn,
+  messages: (threadId) => store.activePath(threadId),
+  note: (botId, row) => {
+    const threadId = store.bot(botId)?.threadId;
+    if (!threadId) return undefined;
+    const { id } = store.appendMessage(threadId, { ...row, origin: profileSyncSettings.deviceId });
+    paneWake.noteArrived(botId, threadId);
+    return { threadId, id };
+  },
+});
 // A recycled or switched provider session has a new cursor, so it reads the playbook again.
 function playbookSession(botId: string): string {
   const threadId = workerTurns.activeThread(botId);
@@ -5063,6 +5076,7 @@ bus.subscribe((event: RuntimeEvent) => {
   if (event.type !== "turn.completed") return;
   providerReload.settled(event.threadId);
   workerTurns.settled(event.threadId);
+  heldSpawns.settled(event.threadId);
   drainQueuedSends();
   paneWake.settled();
   // after both, so held sends and pane wakes claim the bot before a queued routine;
@@ -9056,8 +9070,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const body = await readBody(req);
         const from = store.bot(String(body.fromBotId ?? ""));
         if (!from) return json(res, 403, { error: "unknown sender" });
-        const hold = await playbookGate.hold(playbookSession(from.id), String(body.command ?? ""), String(body.cwd ?? ""));
-        if (hold) return json(res, 200, { hold });
+        const command = String(body.command ?? "");
+        const cwd = String(body.cwd ?? "");
+        const card = launchCard(command, cwd) ?? command.trim();
+        // taken before the gate's await, so a hold that lands after its turn settled is not filed under a later one
+        const threadId = workerTurns.activeThread(from.id) ?? from.threadId;
+        const hold = await playbookGate.hold(playbookSession(from.id), command, cwd);
+        if (hold) {
+          heldSpawns.held(from.id, threadId, card, hold);
+          return json(res, 200, { hold });
+        }
+        heldSpawns.launched(from.id, card);
         if (accounts.snapshot.length) return json(res, 200, {});
         return json(res, 200, await spawnUsage(String(body.command ?? "")));
       }
@@ -9065,6 +9088,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === "/api/internal/worker-playbook") {
         const from = store.bot(String((await readBody(req)).fromBotId ?? ""));
         if (!from) return json(res, 403, { error: "unknown sender" });
+        heldSpawns.playbookRead(from.id);
         return json(res, 200, { text: playbookGate.read(playbookSession(from.id)) });
       }
       if (method === "POST" && path === "/api/internal/worker-launch") {

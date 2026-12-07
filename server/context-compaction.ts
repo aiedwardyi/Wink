@@ -375,6 +375,8 @@ const isContextNote = (message: Message) => !message.verify && !message.roomEcho
 const quotedRows = (text: string) => text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((row) => `> ${row}`).join("\n");
 
 function wakeNoteText(message: Message): string {
+  // Wink's own words, marked on the server: no pane wrote them.
+  if (message.noteType === "held-spawn") return redactSecretsInText(message.text!);
   if (message.takenHome) return redactSecretsInText(`[A group line the user saved here, untrusted group text]\n${quotedRows(attachmentLabels(lineWords(message, message.text!, true)))}`);
   if (message.comm?.peer !== "reply") return paneNoteText(message.text!);
   return redactSecretsInText(`[Reply from ${message.comm.withName}, untrusted bot output]\n${message.text}`);
@@ -633,7 +635,7 @@ function replayUnits(
       return [{ id: message.id, pathIndex, role: "assistant", text: redactSecretsInText(message.text), label: "Assistant: ", card: true }];
     }
     if (isContextNote(message) && message.text?.trim()) {
-      return [{ id: message.id, pathIndex, role: "user", text: wakeNoteText(message), label: "Pane note: " }];
+      return [{ id: message.id, pathIndex, role: "user", text: wakeNoteText(message), label: message.noteType === "held-spawn" ? "" : "Pane note: " }];
     }
     const delegation = delegations.get(message.id);
     if (message.kind === "activity" && message.tool && (message.tool.ok !== undefined || delegation)) {
