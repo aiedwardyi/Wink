@@ -82,6 +82,18 @@ export function brandWindowOptions(brand, appIcon) {
   return brand ? { icon: brand.iconPath, title: brand.name } : { icon: appIcon };
 }
 
+/** A combined Windows taskbar button draws Wink's Start menu shortcut icon, not the
+ * window icon; the window's own relaunch icon and name are what replace it. */
+export function brandTaskbar(win, brand, { appId, packaged, platform = process.platform, execPath = process.execPath }) {
+  if (!brand || platform !== "win32") return;
+  win.setAppDetails({
+    appId,
+    appIconPath: brand.iconPath,
+    appIconIndex: 0,
+    ...(packaged ? { relaunchCommand: `"${execPath}"`, relaunchDisplayName: brand.name } : {}),
+  });
+}
+
 /** The page's own <title> would otherwise rename the window back to Wink. */
 export function holdBrandTitle(win, brand) {
   if (brand) win.on("page-title-updated", (event) => event.preventDefault());
