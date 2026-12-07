@@ -536,7 +536,21 @@ it("a kept site check stops drawing until its tab is open again", async () => {
 it("a phone tap near an unselected tab's x opens the tab: its x takes no tap and the label reaches under it", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
   expect(phone).toMatch(/\.show-pane-tab:not\(\[data-selected\]\) \.show-pane-tab-close \{ pointer-events: none; \}/);
-  expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\]::after \{[^}]*inset: -6px -22px -6px 0/);
+  expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\]::after \{[^}]*inset: -6px -24px -6px 0/);
+});
+
+it("phone tabs keep even room around the open tab's icon, word and x", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const tray = readFileSync("src/components/PaneTray.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const inset = Number(phone.match(/\.show-pane-tab \{ --tab-label-inset: (\d+)px;/)![1]);
+  const margin = Number(phone.match(/\.show-pane-tab-close \{[^}]*margin-right: (\d+)px/)![1]);
+  expect([inset, margin]).toEqual([11, 6]);
+  // Behind a 3px face inset, the icon's ink starts half a px into its box and the x's ink ends 5.5px before its button's edge.
+  expect(inset - 3 + 0.5).toBe(margin + 5.5 - 3);
+  // The label's tap area reaches the tab's right edge, past the 18px x and its margin.
+  expect(phone).toMatch(new RegExp(`::after \\{[^}]*inset: -6px -${18 + margin}px -6px 0`));
+  expect(tray).toMatch(new RegExp(`--tab-shift: calc\\(\\(var\\(--tray-tab-left\\) \\+ ${margin + 2}px - var\\(--tab-label-inset\\)\\) / 2\\)`));
+  expect(tray).toMatch(new RegExp(`--label-center: calc\\(\\(${17 + margin}px \\+ var\\(--tray-tab-left\\) - var\\(--tab-label-inset\\)\\) / 2\\)`));
 });
 
 it("the pane head's buttons point and take focus like the chat header's", () => {

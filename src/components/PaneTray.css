@@ -41,9 +41,11 @@
   --label-with-close: calc(5.5px + var(--tray-tab-left) - var(--tab-label-inset));
   translate: calc(var(--label-center) + var(--tab-close-visible, 0) * (var(--label-with-close) - var(--label-center)));
 }
-@media (max-width: 767px) and (hover: none) {
-  /* Keep the original gap to the x when centering the label inside the remaining face. */
-  .show-pane .show-pane-tab[data-selected] > [role="tab"] > * { --label-with-close: calc((var(--tray-tab-left) - var(--tab-label-inset)) / 2); }
+@media (max-width: 767px) {
+  /* Phone tabs leave room for the x on both sides, so a shown x keeps the label in place; a face cut short on the left moves the label and the x by half the cut. */
+  .show-pane .show-pane-tab { --tab-shift: calc((var(--tray-tab-left) + 8px - var(--tab-label-inset)) / 2); }
+  .show-pane .show-pane-tab > [role="tab"] > * { --label-center: calc((23px + var(--tray-tab-left) - var(--tab-label-inset)) / 2); --label-with-close: var(--tab-shift); }
+  .show-pane .show-pane-tab-close { translate: var(--tab-shift); }
 }
 .show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
 .show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }
@@ -101,6 +103,9 @@
 
 @media (max-width: 767px) {
   .show-pane > .verify-watch-frame { border-radius: 10px 10px 0 0; }
+  /* The open first tab rises from the frame corner through a small flare, so its left edge stays upright. */
+  .show-pane .show-pane-tab[data-selected]:first-child { --tray-tab-left: 6px; }
+  .show-pane .show-pane-tab[data-selected]:first-child::after { --l: 8px; }
   .show-pane-holder { display: contents; }
   .show-workers > .verify-watch-bar { height: 60px; padding: 0 14px; }
   .show-workers-crest { width: 36px; height: 36px; }
