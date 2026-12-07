@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
+import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { createCloseGuard } from "./close-guard.mjs";
 import { signInPage } from "./google-signin-page.mjs";
 import { createGoogleAccountController, createGoogleSessionPush, googleClient, googleServerEnv, pkcePair, runGoogleSignIn, watchDevServer } from "./google-signin.mjs";
 
@@ -569,7 +572,22 @@ describe("Google session delivery", () => {
 
   it("lets a held tab go when the app quits", () => {
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-    expect(main).toContain('app.on("before-quit", () => googleAccount.cancel());');
+    // Nothing unsaved: the quit goes on with no prompt and cancels the sign-in once.
+    const app = new EventEmitter();
+    app.quit = () => {};
+    const confirm = vi.fn();
+    const cancel = vi.fn();
+    runInNewContext(main.slice(main.indexOf("const CUA_STOP_TIMEOUT_MS =")), {
+      app, process: { once() {} }, quitting: false, keepDownloadedUpdate() {}, googleAccount: { cancel }, errorReports: { stop() {} }, keepAwake: { stop() {} }, nativeActions: {},
+      closeGuard: createCloseGuard({ platform: "win32", workerCount: () => 0, botBusy: () => false, unsaved: () => false, confirm }),
+      stopUtilityChild: async () => {},
+      BrowserWindow: { getAllWindows: () => [] }, mainWindow: null, hideWindowsForQuit() {}, isUpdateInstallPending: () => false, terminalHost: { dispose: async () => {} },
+      serverProc: null, stopCua: async () => {}, terminalBridge: { close: async () => {} }, stopDesktopCompanion: async () => {},
+      consumePendingUpdateInstall: () => false, completeQuitAfterCleanup() {}, setTimeout: () => ({ unref() {} }),
+    });
+    app.emit("before-quit", { preventDefault() {} });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });
 
