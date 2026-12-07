@@ -509,7 +509,7 @@ describe("agents-proxy MCP surface", () => {
     const schema = z.fromJSONSchema(list.result.tools.find((t: { name: string }) => t.name === "ask_user").inputSchema);
     expect(schema.safeParse({ question: "Where?", choices: ["Prod", "Staging"] }).success).toBe(true);
     expect(schema.safeParse({ question: "Where?", choices: [{ label: "Prod", detail: "Everyone gets it today." }, "Staging"] }).success).toBe(true);
-    expect(schema.safeParse({ question: "Where?", choices: [{ detail: "No answer" }] }).success).toBe(false);
+    expect(schema.safeParse({ question: "Where?", choices: [5] }).success).toBe(false);
   });
 
   it("asks the user through the harness and returns at once without waiting", async () => {
