@@ -231,3 +231,15 @@ jobs:
             check xcrun stapler validate "$out/Wink.app"
           done
           [ $fail = 0 ] || { echo "::error::a Gatekeeper check failed (see above)"; exit 1; }
+
+      - name: "Gate: the app inside each dmg carries its own ticket"
+        run: |
+          for dmg in release/Wink-*-arm64.dmg release/Wink-*-x64.dmg; do
+            mnt="$RUNNER_TEMP/mnt/$(basename "$dmg" .dmg)"
+            mkdir -p "$mnt"
+            hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$dmg" > /dev/null
+            ok=0
+            xcrun stapler validate "$mnt/Wink.app" && ok=1
+            hdiutil detach "$mnt" > /dev/null
+            [ $ok = 1 ] || { echo "::error::the Wink.app inside $dmg has no stapled ticket, so a first open offline is blocked"; exit 1; }
+          done
