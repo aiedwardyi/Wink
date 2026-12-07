@@ -16,16 +16,27 @@ let beforePut: () => void;
 let held: Promise<void> | undefined;
 let stats: typeof import("@/lib/usage-stats");
 let hide: () => void;
+// Every /api/analytics reply the PC owes, so a test can check what follows once they have all landed.
+let replies: Promise<Response>[];
 
 const engine = (state: string, authenticated?: boolean) => ({
   instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
   snapshot: { state, ...(authenticated === undefined ? {} : { authenticated }) }, models: { default: "", options: [] }, install: { docsUrl: "https://example.invalid", login: { args: ["auth", "login"] } },
 });
-const wait = (ms: number) => act(() => new Promise<void>((done) => setTimeout(done, ms)));
-async function until<T>(found: () => T | null | undefined) {
-  for (let tries = 0; tries < 150 && !found(); tries++) await wait(20);
-  return found();
-}
+const until = <T>(found: () => T | null | undefined) => vi.waitFor(async () => {
+  await act(async () => {});
+  const value = found();
+  if (!value) throw new Error("not yet");
+  return value;
+}, { timeout: 3000, interval: 20 });
+// Waits until every analytics reply asked for so far, and any asked for as they land, has landed and rendered.
+const settle = () => act(async () => {
+  for (let seen = -1; seen !== replies.length;) {
+    seen = replies.length;
+    await Promise.allSettled(replies);
+    await new Promise<void>((done) => setTimeout(done, 0));
+  }
+});
 const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')];
 const button = (text: string) => buttons().find((node) => node.textContent === text && !node.disabled);
 const puts = () => fetchMock.mock.calls.filter(([url, init]) => url === "/api/analytics" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init.body)));
@@ -38,7 +49,6 @@ async function counted() {
   const before = posts();
   stats.trackFeature("attach.add");
   hide();
-  await wait(20);
   return posts() > before;
 }
 
@@ -60,8 +70,9 @@ beforeEach(() => {
   capturing = () => saved === true;
   beforePut = () => {};
   held = undefined;
+  replies = [];
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+  const serve = async (url: string, init?: RequestInit) => {
     if (url.startsWith("/api/instances")) return new Response(JSON.stringify({ instances }));
     if (url === "/api/bots?messages=0") return new Response(JSON.stringify({ bots: [] }));
     if (url === "/api/analytics" && init?.method === "PUT") {
@@ -74,6 +85,11 @@ beforeEach(() => {
     }
     if (url === "/api/analytics") return new Response(JSON.stringify({ enabled: saved ?? false, chosen: saved !== null, capture: capturing(), period: 7 }));
     return new Promise<Response>(() => {});
+  };
+  fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    const reply = serve(url, init);
+    if (url === "/api/analytics") replies.push(reply);
+    return reply;
   });
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
@@ -129,7 +145,7 @@ it("still turns stats on once at the finish screen", async () => {
   expect(puts()).toEqual([]);
   await act(async () => open!.click());
   expect(await until(() => puts().length)).toBe(1);
-  await wait(100);
+  await settle();
   expect(puts()).toEqual([ON]);
   expect(saved).toBe(true);
 });
@@ -174,7 +190,7 @@ it.each([true, false])("keeps a saved Off at start with no request to change it 
   capturing = () => !started;
   instances = [];
   await mount();
-  await wait(100);
+  await settle();
   expect(puts()).toEqual([]);
   expect(saved).toBe(false);
   expect(await counted()).toBe(false);
@@ -188,7 +204,7 @@ it("keeps capture off when an Off is saved between the read and the setup reques
   instances = [];
   await mount();
   expect(await until(() => puts().length)).toBe(1);
-  await wait(50);
+  await settle();
   expect(saved).toBe(false);
   expect(await counted()).toBe(false);
 });
@@ -210,7 +226,7 @@ it("keeps Off from Settings when the setup request's On reply lands later", asyn
     await act(async () => toggle!.click());
     expect(await until(() => toggle!.getAttribute("aria-checked") === "false")).toBe(true);
     await act(async () => release());
-    await wait(20);
+    await settle();
     expect(saved).toBe(false);
     expect(await counted()).toBe(false);
   } finally {
