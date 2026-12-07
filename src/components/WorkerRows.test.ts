@@ -370,6 +370,15 @@ describe("WorkerPage", () => {
     await unmount();
   });
 
+  it("boxes rows only in a list marked for slots, so dropping the mark leaves the flat rows", async () => {
+    const { host, unmount } = await page([shown("MOCHI", "waiting", "s-1", 1)]);
+    expect(host.querySelector("[data-worker-list]")!.getAttribute("data-rows")).toBe("slots");
+    await unmount();
+    const rows = readFileSync("src/components/PaneTray.css", "utf8").split("\n").filter((rule) => / > li > /.test(rule));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const rule of rows) expect(rule).toContain('.show-workers[data-rows="slots"] > ul');
+  });
+
   it("counts the workers under the title and fades empty slots only when there are none", async () => {
     const two = await page([shown("MOCHI", "waiting", "s-1", 1), shown("NOVA", "failed", "s-2", 2)]);
     expect(two.host.querySelector(".show-workers-title")!.textContent).toBe("Scout's workers2 workers");

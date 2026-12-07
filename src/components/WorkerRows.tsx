@@ -389,7 +389,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   const jobs = useMemo(() => read ? groupJobs(read()) : [], [read]);
   const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
-    <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
+    <div data-worker-list className="verify-watch-frame show-workers" data-rows="slots" data-maximized={maximized || undefined} data-kept={kept}>
       <div className="verify-watch-bar show-frame-bar">
         <WorkerCrest face={source?.face} size={phone ? 36 : 38} />
         <div className="show-workers-title">
