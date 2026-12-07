@@ -2,11 +2,6 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { usageStatsSwitched } from "@/lib/usage-stats";
-
-import App from "./App";
-
-vi.mock("@/lib/usage-stats", async (original) => ({ ...(await original<typeof import("@/lib/usage-stats")>()), usageStatsSwitched: vi.fn() }));
 
 let host: HTMLDivElement;
 let root: Root;
@@ -14,6 +9,13 @@ let fetchMock: ReturnType<typeof vi.fn>;
 let instances: object[];
 // The PC's saved stats choice: null until someone answers.
 let saved: boolean | null;
+// The PC's collector before its after-paint start captures even under a saved Off.
+let capturing: () => boolean;
+// Runs as the setup PUT reaches the PC; its reply waits on `held`.
+let beforePut: () => void;
+let held: Promise<void> | undefined;
+let stats: typeof import("@/lib/usage-stats");
+let hide: () => void;
 
 const engine = (state: string, authenticated?: boolean) => ({
   instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
@@ -27,23 +29,50 @@ async function until<T>(found: () => T | null | undefined) {
 const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')];
 const button = (text: string) => buttons().find((node) => node.textContent === text && !node.disabled);
 const puts = () => fetchMock.mock.calls.filter(([url, init]) => url === "/api/analytics" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init.body)));
+const posts = () => fetchMock.mock.calls.filter(([url]) => url === "/api/stats").length;
 const setupOpen = () => document.querySelector('[aria-labelledby="onboarding-title"]') !== null;
 const ON = { enabled: true, ifUnchosen: true };
 
+// A feature used, then the page hidden: true when this screen sent it to the PC.
+async function counted() {
+  const before = posts();
+  stats.trackFeature("attach.add");
+  hide();
+  await wait(20);
+  return posts() > before;
+}
+
+// A fresh App whose stats read the PC's switch at once, as they do after the first paint.
+async function mount() {
+  vi.resetModules();
+  const [{ default: App }, lib] = await Promise.all([import("./App"), import("@/lib/usage-stats")]);
+  stats = lib;
+  lib.startUsageStats(() => ({}), () => false, {
+    requestIdleCallback(run: () => void) { run(); return 1; }, setInterval() { return 1; },
+    addEventListener(name: string, run: () => void) { if (name === "pagehide") hide = run; }, document: { addEventListener() {} },
+  } as unknown as Window);
+  await act(async () => root.render(createElement(App)));
+}
+
 beforeEach(() => {
   localStorage.clear();
-  vi.mocked(usageStatsSwitched).mockClear();
   saved = null;
+  capturing = () => saved === true;
+  beforePut = () => {};
+  held = undefined;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  fetchMock = vi.fn((url: string, init?: RequestInit) => {
-    if (url.startsWith("/api/instances")) return Promise.resolve(new Response(JSON.stringify({ instances })));
-    if (url === "/api/bots?messages=0") return Promise.resolve(new Response(JSON.stringify({ bots: [] })));
+  fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/instances")) return new Response(JSON.stringify({ instances }));
+    if (url === "/api/bots?messages=0") return new Response(JSON.stringify({ bots: [] }));
     if (url === "/api/analytics" && init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as { enabled: boolean; ifUnchosen?: boolean };
+      if (body.ifUnchosen) beforePut();
       if (!body.ifUnchosen || saved === null) saved = body.enabled;
-      return Promise.resolve(new Response(JSON.stringify({ enabled: saved, capture: saved, period: 7 })));
+      const reply = JSON.stringify({ enabled: saved, capture: capturing(), period: 7 });
+      if (body.ifUnchosen) await held;
+      return new Response(reply);
     }
-    if (url === "/api/analytics") return Promise.resolve(new Response(JSON.stringify({ enabled: saved ?? false, chosen: saved !== null, capture: saved === true, period: 7 })));
+    if (url === "/api/analytics") return new Response(JSON.stringify({ enabled: saved ?? false, chosen: saved !== null, capture: capturing(), period: 7 }));
     return new Promise<Response>(() => {});
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -61,7 +90,7 @@ afterEach(async () => {
 
 async function toConnectAnAi() {
   instances = [engine("unavailable")];
-  await act(async () => root.render(createElement(App)));
+  await mount();
   const connect = await until(() => button("Connect an AI"));
   await act(async () => connect!.click());
   expect(await until(() => button("Skip for now"))).toBeDefined();
@@ -75,7 +104,7 @@ it("turns stats on when a new user leaves setup through Skip for now", async () 
   expect(setupOpen()).toBe(false);
   expect(puts()).toEqual([ON]);
   expect(saved).toBe(true);
-  expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[true, 7]]);
+  expect(await counted()).toBe(true);
 });
 
 it("turns stats on when setup finishes with no ready engine", async () => {
@@ -93,7 +122,7 @@ it("turns stats on when setup finishes with no ready engine", async () => {
 
 it("still turns stats on once at the finish screen", async () => {
   instances = [engine("available", true)];
-  await act(async () => root.render(createElement(App)));
+  await mount();
   const next = await until(() => button("Continue"));
   await act(async () => next!.click());
   const open = await until(() => button("Open Wink"));
@@ -108,22 +137,61 @@ it("still turns stats on once at the finish screen", async () => {
 it("turns stats on at start for an install that left setup with no saved choice", async () => {
   localStorage.setItem("omb-onboarding-done", "true");
   instances = [];
-  await act(async () => root.render(createElement(App)));
+  await mount();
   expect(await until(() => puts().length)).toBe(1);
   expect(setupOpen()).toBe(false);
   expect(puts()).toEqual([ON]);
   expect(saved).toBe(true);
-  expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[true, 7]]);
+  expect(await counted()).toBe(true);
 });
 
-it("keeps a saved Off at start", async () => {
+it.each([true, false])("keeps a saved Off at start with no request to change it (PC collector started: %s)", async (started) => {
   localStorage.setItem("omb-onboarding-done", "true");
   saved = false;
+  capturing = () => !started;
   instances = [];
-  await act(async () => root.render(createElement(App)));
-  expect(await until(() => vi.mocked(usageStatsSwitched).mock.calls.length)).toBe(1);
+  await mount();
   await wait(100);
-  expect(puts()).toEqual([ON]);
+  expect(puts()).toEqual([]);
   expect(saved).toBe(false);
-  expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[false, 7]]);
+  expect(await counted()).toBe(false);
+});
+
+it("keeps capture off when an Off is saved between the read and the setup request", async () => {
+  localStorage.setItem("omb-onboarding-done", "true");
+  // Saved on another screen; the PC's collector has not started, so it still reports capture.
+  beforePut = () => { saved = false; };
+  capturing = () => true;
+  instances = [];
+  await mount();
+  expect(await until(() => puts().length)).toBe(1);
+  await wait(50);
+  expect(saved).toBe(false);
+  expect(await counted()).toBe(false);
+});
+
+it("keeps Off from Settings when the setup request's On reply lands later", async () => {
+  localStorage.setItem("omb-onboarding-done", "true");
+  let release!: () => void;
+  held = new Promise<void>((done) => { release = done; });
+  instances = [];
+  await mount();
+  expect(await until(() => puts().length)).toBe(1);
+  const [{ AnalyticsRow }, { I18nProvider }] = await Promise.all([import("@/components/AnalyticsRow"), import("@/lib/i18n")]);
+  const rowHost = document.body.appendChild(document.createElement("div"));
+  const row = createRoot(rowHost);
+  try {
+    await act(async () => row.render(createElement(I18nProvider, null, createElement(AnalyticsRow))));
+    const toggle = await until(() => rowHost.querySelector<HTMLButtonElement>('[role="switch"]'));
+    expect(toggle!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle!.click());
+    expect(await until(() => toggle!.getAttribute("aria-checked") === "false")).toBe(true);
+    await act(async () => release());
+    await wait(20);
+    expect(saved).toBe(false);
+    expect(await counted()).toBe(false);
+  } finally {
+    await act(async () => row.unmount());
+    rowHost.remove();
+  }
 });

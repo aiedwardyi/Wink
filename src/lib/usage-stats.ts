@@ -27,6 +27,10 @@ let period: unknown;
 // Read at load, not when the PC answers: a period another screen stores meanwhile must not vouch for what waited here.
 let heard = savedPeriod();
 let switches = 0;
+// Whether the PC has a saved choice, as last read; undefined until a read answers.
+let chosen: boolean | undefined;
+// Set once setup has closed on this screen: asks the PC for On unless a choice is saved.
+let turnOn: (() => Promise<{ enabled?: unknown; capture?: unknown; period?: unknown }>) | undefined;
 let buffer: Tracked[] = [];
 const screens = new Map<Screen, number>();
 let screenHour = 0;
@@ -251,10 +255,33 @@ async function learn(): Promise<void> {
   try {
     const response = await fetch(SWITCH_PATH);
     if (!response.ok) return;
-    const body = await response.json() as { enabled?: unknown; capture?: unknown; period?: unknown };
+    const body = await response.json() as { enabled?: unknown; chosen?: unknown; capture?: unknown; period?: unknown };
     // A switch made here while the PC was answering wins. An answer without enabled goes by capture alone.
-    if (started === switches) usageStatsSwitched(body.enabled !== false && body.capture === true, body.period, false);
+    if (started !== switches) return;
+    usageStatsSwitched(body.enabled !== false && body.capture === true, body.period, false);
+    chosen = body.chosen !== false;
+    askOn();
   } catch { /* Events wait until the PC answers. */ }
+}
+
+/** Setup has closed on this screen. `put` asks the PC for On unless a choice is saved; it is sent only when the last read found none. */
+export function statsOnUnlessChosen(put: NonNullable<typeof turnOn>): void {
+  turnOn = put;
+  askOn();
+}
+
+function askOn(): void {
+  const put = turnOn;
+  if (!put || chosen === undefined) return;
+  turnOn = undefined;
+  // The saved choice, as last read, answers first run.
+  if (chosen) {
+    if (firstRun) usageStatsSwitched(on === true, period);
+    return;
+  }
+  const started = switches;
+  // A saved Off can come back with capture still true; a switch made here meanwhile wins.
+  void put().then((body) => { if (started === switches) usageStatsSwitched(body.enabled === true && body.capture === true, body.period); }).catch(() => {});
 }
 
 function flush(last = false): void {

@@ -27,11 +27,21 @@ const sent = () => analyticsPuts().map(([, init]) => JSON.parse(String(init.body
 const cover = () => document.querySelector(".orbit-inset-aware.fixed.inset-0.z-50.bg-app");
 const checkbox = () => document.querySelector('[role="dialog"] input[type="checkbox"]');
 
-async function toFinalStep() {
-  await act(async () => root.render(createElement(App)));
+async function toFinalStep(app = App) {
+  await act(async () => root.render(createElement(app)));
   const next = await until(() => { const found = button("Continue"); return found && !found.disabled ? found : null; });
   await act(async () => next!.click());
   expect(await until(star)).toBeDefined();
+}
+
+// A fresh App whose stats read the PC's switch at once, as they do after the first paint.
+async function withStats() {
+  vi.resetModules();
+  const [{ default: app }, stats] = await Promise.all([import("./App"), import("@/lib/usage-stats")]);
+  stats.startUsageStats(() => ({}), () => false, {
+    requestIdleCallback(run: () => void) { run(); }, setInterval() {}, addEventListener() {}, document: { addEventListener() {} },
+  } as unknown as Window);
+  return app;
 }
 
 beforeEach(() => {
@@ -117,7 +127,8 @@ describe("first run end", () => {
   });
 
   it("turns usage stats on at Open Wink with no box to untick", async () => {
-    await toFinalStep();
+    analytics = { enabled: false, chosen: false };
+    await toFinalStep(await withStats());
     expect(checkbox()).toBeNull();
     expect(document.activeElement?.getAttribute("role")).toBe("dialog");
     expect(analyticsPuts()).toHaveLength(0);
@@ -128,9 +139,9 @@ describe("first run end", () => {
 
   it("keeps an Off saved on this PC when setup runs again", async () => {
     analytics = { enabled: false, chosen: true };
-    await toFinalStep();
+    await toFinalStep(await withStats());
     await act(async () => button("Open Wink")!.click());
     await wait(100);
-    expect(sent()).toEqual([{ enabled: true, ifUnchosen: true }]);
+    expect(sent()).toEqual([]);
   });
 });
