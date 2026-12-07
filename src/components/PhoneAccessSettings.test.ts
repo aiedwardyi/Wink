@@ -612,8 +612,8 @@ describe("This PC", () => {
   });
 
   it.each([
-    ["en", "Sign in with Google to turn this on.", "Then you get a code to connect a device without your Google account.", "sign in with this Google account"],
-    ["ko", "Google로 로그인하면 켤 수 있어요.", "켠 뒤 코드를 받아 내 Google 계정 없이 기기를 연결하세요.", "같은 Google 계정으로 로그인하세요"],
+    ["en", "Sign in with Google to turn this on.", "Sign in with Google on this computer, then select Get Code again. The other device can connect with the code.", "sign in with this Google account"],
+    ["ko", "Google로 로그인하면 켤 수 있어요.", "이 컴퓨터에서 Google로 로그인한 뒤 코드 받기를 다시 선택하세요. 다른 기기는 받은 코드로 연결할 수 있어요.", "같은 Google 계정으로 로그인하세요"],
   ])("Get Code asks to turn on in code words, not Google ones, in %s", async (locale, row, body, google) => {
     localStorage.setItem("omb-locale", locale);
     vi.stubGlobal("ogb", { googleAccount: { signIn: vi.fn(), finish: vi.fn(async () => {}), cancel: vi.fn(), signOut: vi.fn() } });
