@@ -133,11 +133,11 @@ export const resolveRelativePath = (href: string, base?: string | null): string 
 
 // The one rule for a link or picture naming a file on this machine: "web" for any
 // other target, else the file's path, null where there is nothing to open.
-// A picture at "/api/…" (the app's own, such as a saved attachment) or "//host/…" is a web one; the file route serves neither.
+// A picture at "/api/…" (the app's own, such as a saved attachment), "//host/…" or any relative address is a web one; the file route serves none.
 const fileTarget = (target: string, baseDir: string | null | undefined, localLinks: boolean, picture = false): "web" | { path: string | null; base?: string } => {
   if (picture && /^\/(?:\/|api\/)/.test(target)) return "web";
   const path = localFilePath(target);
-  if (!path && !isRelativeHref(target)) return "web";
+  if (!path && (picture || !isRelativeHref(target))) return "web";
   if (!localLinks) return { path: null };
   return path ? { path } : { path: resolveRelativePath(target, baseDir), base: baseDir ?? undefined };
 };

@@ -85,21 +85,19 @@ describe("embedded pictures", () => {
     ["![x](<C:\\Users\\me\\pic.png>)", undefined, "C:\\Users\\me\\pic.png"],
     ["![x](file:///C:/Users/me/pic.png)", undefined, "C:/Users/me/pic.png"],
     ["![x](/home/me/pic.png)", undefined, "/home/me/pic.png"],
-    ["![x](shots/pic.png)", "C:\\bot", "C:\\bot\\shots\\pic.png"],
   ])("draws %s through the linked-file route", (text, baseDir, path) => {
     expect(img({ text, baseDir }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
   });
 
-  it.each(["![x](<C:\\Users\\me\\pic.png>)", "![x](shots/pic.png)"])("draws only the alt text of %s where local links are off", (text) => {
+  it("draws only the alt text of a file-path picture where local links are off", () => {
+    const text = "![x](<C:\\Users\\me\\pic.png>)";
     const host = img({ text, baseDir: "C:\\bot", localLinks: false });
     expect(host.querySelector("img")).toBeNull();
     expect(host.textContent).toBe("x");
   });
 
-  it("draws only the alt text of a relative picture with no folder", () => {
-    const host = img({ text: "![x](shots/pic.png)" });
-    expect(host.querySelector("img")).toBeNull();
-    expect(host.textContent).toBe("x");
+  it.each(["./api/attachments/a.png", "assets/icon.svg", "shots/pic.png"])("keeps the relative picture %s as a web one", (src) => {
+    expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
   });
 
   it.each(["![x](C:\\Users\\me\\.orbit\\_a\\-b\\pic.png)", "![x](<C:\\Users\\me\\.orbit\\_a\\-b\\pic.png>)"])("keeps every backslash of %s", (text) => {
