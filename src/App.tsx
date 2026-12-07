@@ -1076,12 +1076,13 @@ const turnOnStats = () => api("/api/analytics", { method: "PUT", body: JSON.stri
 
 export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !onboardingDone());
+  const [setupShown] = useState(onboardingOpen);
   useEffect(() => markColdOpen("mount"), []);
   useEffect(() => startIdleMotion(), []);
   // Every way out of setup, and a start with setup already done, so a Skip for now still counts.
   useEffect(() => {
-    if (!onboardingOpen) statsOnUnlessChosen(turnOnStats);
-  }, [onboardingOpen]);
+    if (!onboardingOpen) statsOnUnlessChosen(turnOnStats, setupShown);
+  }, [onboardingOpen, setupShown]);
   return (
     <I18nProvider>
       <DesktopCapabilitiesProvider>

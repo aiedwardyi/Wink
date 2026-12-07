@@ -134,6 +134,29 @@ it("still turns stats on once at the finish screen", async () => {
   expect(saved).toBe(true);
 });
 
+it("turns stats on at the finish screen when the first read of the switch failed", async () => {
+  const serve = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+  let failed = false;
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === "/api/analytics" && !init?.method && !failed) {
+      failed = true;
+      return new Response("{}", { status: 503 });
+    }
+    return serve(url, init);
+  });
+  instances = [engine("available", true)];
+  await mount();
+  const next = await until(() => button("Continue"));
+  await act(async () => next!.click());
+  const open = await until(() => button("Open Wink"));
+  expect(failed).toBe(true);
+  await act(async () => open!.click());
+  expect(await until(() => puts().length)).toBe(1);
+  expect(puts()).toEqual([ON]);
+  expect(saved).toBe(true);
+  expect(await counted()).toBe(true);
+});
+
 it("turns stats on at start for an install that left setup with no saved choice", async () => {
   localStorage.setItem("omb-onboarding-done", "true");
   instances = [];

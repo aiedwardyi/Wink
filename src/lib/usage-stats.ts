@@ -264,15 +264,16 @@ async function learn(): Promise<void> {
   } catch { /* Events wait until the PC answers. */ }
 }
 
-/** Setup has closed on this screen. `put` asks the PC for On unless a choice is saved; it is sent only when the last read found none. */
-export function statsOnUnlessChosen(put: NonNullable<typeof turnOn>): void {
+/** Setup has closed on this screen (`closed`), or was done before it. `put` asks the PC for On unless a choice is saved; at start it is sent only when the last read found none. */
+export function statsOnUnlessChosen(put: NonNullable<typeof turnOn>, closed = false): void {
   turnOn = put;
-  askOn();
+  askOn(closed);
 }
 
-function askOn(): void {
+function askOn(closed = false): void {
   const put = turnOn;
-  if (!put || chosen === undefined) return;
+  // Setup closed here asks without waiting for a read, as before: the PC keeps a saved Off.
+  if (!put || chosen === undefined && !closed) return;
   turnOn = undefined;
   // The saved choice, as last read, answers first run.
   if (chosen) {

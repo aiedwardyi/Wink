@@ -516,6 +516,51 @@ describe("timing", () => {
     expect(sent).toHaveBeenCalledTimes(1);
     expect(posts[0]!.batch.events.map((event) => event.e)).toEqual(expect.arrayContaining(["state", "launch"]));
   });
+
+  it("still sends at minute 5 what comes after a saved On's first attempt", async () => {
+    vi.useFakeTimers();
+    consent(true);
+    const on = stats();
+    on.start();
+    await vi.advanceTimersByTimeAsync(90_000);
+    on.capture(SAMPLES[8]!);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 90_000);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state", "screen"]]);
+  });
+
+  it("still sends at minute 5 a launch that comes after the send at switch-on", async () => {
+    vi.useFakeTimers();
+    const on = stats();
+    on.start();
+    on.setEnabled(true);
+    on.capture(SAMPLES[8]!);
+    await vi.advanceTimersByTimeAsync(0);
+    await on.flush();
+    expect(posts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(90_000);
+    on.launched({ mainFork: 800, mainWindow: 300, serverReady: 450, checksReady: 2000 });
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 90_000);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state", "screen"], ["launch"]]);
+  });
+
+  it("still sends at minute 5 when the install id failed to save at switch-on", async () => {
+    vi.useFakeTimers();
+    const on = stats();
+    on.start();
+    on.launched({ mainFork: 800, mainWindow: 300, serverReady: 450, checksReady: 2000 });
+    mkdirSync(file("stats-id"));
+    on.setEnabled(true);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await on.flush();
+    expect(posts).toEqual([]);
+    rmSync(file("stats-id"), { recursive: true });
+    on.capture(SAMPLES[8]!);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 10_000);
+    await on.flush();
+    expect(posts.map((post) => post.batch.events.map((event) => event.e))).toEqual([["state", "launch", "screen"]]);
+  });
 });
 
 describe("sessions", () => {

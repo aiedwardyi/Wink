@@ -74,7 +74,8 @@ const QUEUE_MAX = 1024 * 1024;
 const KEEP_HOURS = 14 * 24;
 const BUFFER_MAX = 2000;
 const QUIT_MAX = 64 * 1024;
-const FIRST_UPLOAD_MS = MIN;
+const FIRST_UPLOAD_MS = 5 * MIN;
+const EARLY_UPLOAD_MS = MIN;
 const UPLOAD_MS = 30 * MIN;
 const IDLE_WAIT_MS = 2 * MIN;
 const LEN_CUTS = [50, 200, 1000, 5000];
@@ -288,11 +289,15 @@ export function createUsageStats(options: UsageStatsOptions) {
     }
     const retry = pending && rows[0] === pending.head && rows.length >= pending.count ? pending : undefined;
     let count = retry?.count ?? Math.min(rows.length, lists.STATS_MAX_EVENTS - 1);
-    let next = UPLOAD_MS - 5 * MIN + Math.random() * 10 * MIN;
-    if (count) {
+    // An early send never moves the upload at minute 5: what comes after it still goes then.
+    const first = session.start + FIRST_UPLOAD_MS - Date.now();
+    let next = first > 0 ? first : UPLOAD_MS - 5 * MIN + Math.random() * 10 * MIN;
+    // An install id that failed to save sends nothing yet: the rows wait for the next attempt.
+    const id = count ? await installId().catch(() => "") : "";
+    if (id) {
       const state = session.day === today ? null : stateEvent(lists);
       const envelope = {
-        v: 1 as const, id: await installId(), batch: retry?.batch ?? randomBytes(16).toString("hex"), app: options.app,
+        v: 1 as const, id, batch: retry?.batch ?? randomBytes(16).toString("hex"), app: options.app,
         channel: options.app.includes("-") ? "dev" as const : "stable" as const, internal: options.internal === true,
         os: process.platform, osBuild: /^\d{1,5}(?:\.\d{1,5}){0,2}/.exec(release())?.[0] ?? "0", arch: process.arch, lang,
         osLang: /^[a-z]{2}/.exec(Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase())?.[0] ?? "other", dropped: Math.min(dropped, 1_000_000),
@@ -374,7 +379,7 @@ export function createUsageStats(options: UsageStatsOptions) {
     flushTimer.unref();
     stopStalls?.();
     stopStalls = onLoopStall((stall) => capture({ e: "stall", where: "server", ms: stall.ms }));
-    plan(now ? 0 : FIRST_UPLOAD_MS);
+    plan(now ? 0 : EARLY_UPLOAD_MS);
   };
 
   const halt = () => {
