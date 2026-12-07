@@ -1844,3 +1844,31 @@ describe("one login, one row beside the engine's own account", () => {
     expect((await listed(f, "claude")).usage).toEqual(["claude", other.id, expired.id]);
   });
 });
+
+describe("sign-out review threads", () => {
+  it("marks a Main removal failed when its sign-out rejects, so the same press can retry", async () => {
+    const { LoginBusyError } = await import("./engine-login.ts");
+    const f = await fixture(vi.fn());
+    const first = await f.add("codex");
+    const second = await f.add("codex");
+    await f.controller.useForBots(first.id);
+    vi.spyOn(f.registry, "signOut").mockRejectedValueOnce(new LoginBusyError());
+    await expect(f.controller.remove(first.id, second.id)).rejects.toThrow();
+    expect(f.accounts.drains[first.id]?.phase).toBe("failed");
+    await expect(f.controller.remove(first.id, second.id)).resolves.toEqual({ state: "removed", destinationId: second.id });
+  });
+
+  it("counts a sign-out that waits on its login's check as busy for provider settings", async () => {
+    const f = await fixture();
+    const account = await f.add();
+    let end!: (success: boolean) => void;
+    const signOut = vi.spyOn(f.registry, "signOut").mockReturnValue(new Promise((resolve) => { end = resolve; }));
+    vi.spyOn(f.registry, "queuesSignOut").mockReturnValue(true);
+    const press = f.controller.remove(account.id);
+    await vi.waitFor(() => expect(signOut).toHaveBeenCalled());
+    expect(f.controller.busy).toBe(true);
+    end(true);
+    await press;
+    expect(f.controller.busy).toBe(false);
+  });
+});

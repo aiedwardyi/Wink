@@ -72,7 +72,7 @@ export class AccountLifecycle {
     for (const id of Object.keys(accounts.drains)) registry.blockAccount(id, true);
   }
 
-  get busy() { return this.mutations > 0 || this.jobs.size > 0 || Object.values(this.accounts.drains).some((row) => row.phase !== "failed"); }
+  get busy() { return this.mutations > 0 || this.jobs.size > 0 || this.accounts.signingOut.size > 0 || Object.values(this.accounts.drains).some((row) => row.phase !== "failed"); }
   settled(id: string) { return this.pending.get(id) ?? Promise.resolve(); }
   signInResult(id: string, owner: string) {
     return this.results.get(id) ?? (this.pending.has(id) ? { ...this.registry.signInCapture(id, owner), state: "pending" as const }
@@ -453,7 +453,12 @@ export class AccountLifecycle {
         }
         await this.accounts.drain(id, drain.destinationId, "signed-out");
         return this.finishDrain(id, drain.destinationId, destination);
-      }, { state: "draining", destinationId: drain.destinationId });
+      }, { state: "draining", destinationId: drain.destinationId }).catch(async (error: unknown) => {
+        // A logout that rejects (another sign-in of this engine still running) fails the removal, as before.
+        if (this.accounts.drains[id]?.phase !== "logout") throw error;
+        await this.accounts.drain(id, drain.destinationId, "failed");
+        throw new AccountError("Sign-out did not finish; the account is stopped", 502);
+      });
     }
     return this.finishDrain(id, drain.destinationId, destination);
   }
