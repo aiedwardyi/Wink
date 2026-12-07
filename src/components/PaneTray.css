@@ -16,31 +16,83 @@
   --tray-shade-deep: light-dark(rgb(16 24 40 / .18), rgb(0 0 0 / .7));
   --tray-socket: light-dark(rgb(16 24 40 / .13), rgb(0 0 0 / .6));
   --tray-recess: linear-gradient(180deg, light-dark(rgb(16 24 40 / .05), rgb(0 0 0 / .32)), transparent 22px);
+  --tray-face: var(--color-panel);
 }
+.show-pane[data-tab="map"] { --tray-face: var(--tray-well); }
+.show-pane:has(> .verify-watch-frame:not([data-kept]) > :is(.verify-watch-bar, .code-bar)) { --tray-face: var(--tray-plate-top); }
 .verify-watch.show-pane { border-left-color: var(--tray-edge); background: linear-gradient(180deg, var(--tray-bay-top), var(--tray-bay) 75%); }
 /* The narrow overlay keeps its own shadow. The shadow ends above the composer's mask, which would cut it. */
 @container verify-watch (min-width: 660px) {
   .verify-watch.show-pane { box-shadow: inset 1px 0 0 var(--tray-hi-soft), -22px -48px 40px -24px light-dark(rgb(16 24 40 / .12), rgb(0 0 0 / .55)); }
 }
 
-.show-pane > .verify-watch-frame { border-color: var(--tray-edge); border-radius: 14px; box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), transparent), 0 18px 40px -22px light-dark(rgb(16 24 40 / .3), transparent), 0 22px 44px -20px light-dark(transparent, rgb(0 0 0 / .8)); }
+.show-pane > .verify-watch-frame { border-color: var(--tray-edge); border-radius: 10px; box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), transparent), 0 18px 40px -22px light-dark(rgb(16 24 40 / .3), transparent), 0 22px 44px -20px light-dark(transparent, rgb(0 0 0 / .8)); }
 .show-pane > :is(.show-workers, .code-pane) { background: var(--tray-well); }
 .show-pane > .verify-watch-frame > :is(.verify-watch-bar, .code-bar) { z-index: 1; border-bottom-color: var(--tray-groove); background: linear-gradient(180deg, var(--tray-plate-top), var(--tray-plate)); box-shadow: 0 1px 0 var(--tray-hi-soft); }
+/* The row paints over the frame's top edge so the open tab joins it, and the chevron sits over the tabs. */
+.show-pane .show-pane-row { z-index: 1; }
+.show-pane .show-pane-tabs { isolation: isolate; border-radius: 0; background: none; }
+.show-pane .show-pane-tab { --tray-tab-left: 3px; }
+.show-pane .show-pane-tab[data-selected]:first-child { --tray-tab-left: 8px; }
+.show-pane .show-pane-tab::before { content: ""; position: absolute; z-index: -1; inset: 5px 3px 0 var(--tray-tab-left); border: 1px solid var(--tray-edge-soft); border-bottom: 0; border-radius: 9px 9px 0 0; background: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 30%, var(--tray-bay-top)), color-mix(in oklab, var(--color-card) 12%, var(--tray-bay-top))) var(--tray-bay-top); box-shadow: inset 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
+/* Center the label against the face, allowing for the inset of the visible x glyph. */
+.show-pane .show-pane-tab > [role="tab"] > * {
+  --label-center: calc((21px + var(--tray-tab-left) - var(--tab-label-inset)) / 2);
+  --label-with-close: calc(5.5px + var(--tray-tab-left) - var(--tab-label-inset));
+  translate: calc(var(--label-center) + var(--tab-close-visible, 0) * (var(--label-with-close) - var(--label-center)));
+}
+@media (max-width: 767px) {
+  /* Phone tabs leave room for the x on both sides, so a shown x keeps the label in place; a face cut short on the left moves the label and the x by half the cut. */
+  .show-pane .show-pane-tab { --tab-shift: calc((var(--tray-tab-left) + 8px - var(--tab-label-inset)) / 2); }
+  .show-pane .show-pane-tab > [role="tab"] > * { --label-center: calc((23px + var(--tray-tab-left) - var(--tab-label-inset)) / 2); --label-with-close: var(--tab-shift); }
+  .show-pane .show-pane-tab-close { translate: var(--tab-shift); }
+}
+.show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
+.show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }
+.show-pane .show-pane-tab[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
+.show-pane .show-pane-tab[data-selected]::before { top: 0; bottom: -1px; border-color: var(--tray-edge); border-radius: 10px 10px 0 0; background: var(--tray-face); box-shadow: inset 0 1px 0 var(--tray-hi); }
+.show-pane .show-pane-tab[data-selected]::after { --l: 8px; --r: 8px; content: ""; position: absolute; z-index: -1; right: calc(3px - var(--r)); bottom: -1px; left: calc(3px - var(--l)); height: 9px; background: radial-gradient(circle at .5px .5px, transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--tray-face) calc(var(--l) + .8px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--r) + .5px) .5px, transparent calc(var(--r) - .8px), var(--tray-edge) calc(var(--r) - .3px) calc(var(--r) + .3px), var(--tray-face) calc(var(--r) + .8px)) 100% 100% / calc(var(--r) + 1px) calc(var(--r) + 1px) no-repeat; pointer-events: none; }
+.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 10px; left: calc(var(--tray-tab-left) - var(--l)); height: calc(var(--l) + 1px); }
+.show-pane:has(.show-pane-tab[data-selected]:first-child) > .verify-watch-frame { border-top-left-radius: 12px; }
+.show-pane .show-pane-tab[data-selected]:last-child::after { --r: 5px; }
+.show-pane-holder [data-worker-badge] { --tw-ring-color: var(--tray-bay-top); }
+@media (min-width: 768px) {
+  .show-pane-holder { position: relative; isolation: isolate; display: flex; flex-shrink: 0; gap: 4px; }
+  .show-pane-holder::before { content: ""; position: absolute; z-index: -1; inset: -2px; border-radius: 10px; background: color-mix(in oklab, var(--color-inset) 75%, transparent); box-shadow: inset 0 1px 2px var(--tray-socket), 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
+}
+
 .show-workers > .verify-watch-bar { gap: 12px; height: 64px; padding: 0 16px; }
 .show-workers-crest { display: grid; flex-shrink: 0; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(180deg, color-mix(in oklab, var(--color-accent) 22%, var(--tray-plate-top)), color-mix(in oklab, var(--color-accent) 9%, var(--tray-plate))); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-accent) 32%, transparent), inset 0 1px 0 rgb(255 255 255 / .12), 0 2px 6px -2px var(--tray-shade-deep); color: var(--color-accent-text); }
 .show-workers-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .show-workers-title > h2 { flex: none; font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
 .show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
+/* Each worker sits in a raised slot in the well, its engine in a socket ringed in its state's color. Waiting and Failed tint the slot's edge; Ended sinks back. */
+.show-workers-slot { --st: var(--color-ink-secondary); --ring: color-mix(in oklab, var(--st) 40%, transparent); gap: 12px; min-height: 64px; padding: 0 12px; border: 1px solid var(--tray-slot-edge); border-radius: 12px; background: var(--tray-slot); box-shadow: var(--tray-slot-shadow), 0 10px 18px -12px var(--tray-shade-deep); font-size: 12.5px; line-height: 1.3; }
+.show-workers-slot:has([data-worker-state="working"]) { --st: var(--color-accent); }
+.show-workers-slot:has([data-worker-state="waiting"]) { --st: var(--color-warning); }
+.show-workers-slot:has([data-worker-state="failed"]) { --st: var(--color-danger); }
+.show-workers-slot:has([data-worker-state="done"]) { --st: var(--color-success); --ring: color-mix(in oklab, var(--st) 24%, transparent); }
+.show-workers-slot:has(:is([data-worker-state="waiting"], [data-worker-state="failed"])) { border-color: color-mix(in oklab, var(--st) 32%, var(--tray-slot-edge)); background: linear-gradient(90deg, color-mix(in oklab, var(--st) 8%, transparent), transparent 46%), var(--tray-slot); }
+.show-workers-slot:has([data-worker-state="ended"]) { --ring: var(--tray-edge-soft); border-color: var(--tray-edge-soft); background: color-mix(in oklab, var(--color-card) 50%, var(--tray-well)); box-shadow: inset 0 1px 0 var(--tray-hi-soft); }
+.show-workers-slot:has([data-worker-state="ended"]) > :nth-child(2) > :first-child { color: color-mix(in oklab, var(--color-ink) 80%, var(--color-ink-secondary)); }
+@media (hover: hover) { button.show-workers-slot:hover { border-color: color-mix(in oklab, var(--color-hairline), var(--color-ink) 22%); } }
+.show-workers-slot > :first-child { width: 40px; height: 40px; border: 0; border-radius: 10px; background: var(--color-inset); box-shadow: inset 0 1px 3px var(--tray-socket), inset 0 0 0 1px var(--ring), 0 1px 0 var(--tray-hi-soft); }
+.show-workers-slot > :first-child svg { width: 20px; height: 20px; }
+
+/* The label background keeps contrast independent of the raised fill and state wash. */
+.show-workers-slot :is(.show-workers-model, [data-tag-fit]) { --tray-label-surface: light-dark(color-mix(in oklab, var(--color-card) 90%, white), color-mix(in oklab, var(--tray-well) 85%, black)); background: var(--tray-label-surface); }
+.show-workers-model { align-self: flex-start; max-width: 100%; border-radius: 3px; box-shadow: 0 0 0 2px var(--tray-label-surface); }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
-.show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 22px; padding: 0 9px; border-radius: 7px; background: color-mix(in oklab, currentColor 13%, light-dark(var(--color-card), transparent)); box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
+.show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 26px; padding: 0 9px; border-radius: 8px; box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
 .show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 18px; overflow: hidden; white-space: pre; visibility: hidden; }
-.show-workers [data-tag-fit][data-worker-state="ended"] { background: color-mix(in oklab, currentColor 8%, transparent); box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
+.show-workers [data-tag-fit][data-worker-state="ended"] { box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
 .show-workers [data-tag-fit] > [data-worker-mark] { grid-column: 2; margin-right: 6px; }
 .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] { position: relative; isolation: isolate; }
 .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark]::before { content: ""; position: absolute; z-index: -1; inset: -1px; border-radius: 50%; background: currentColor; opacity: .24; animation: worker-breathe 2.4s ease-in-out infinite; }
 @keyframes worker-breathe { 50% { opacity: .09; scale: 1.21; } }
+@media (prefers-reduced-motion: reduce) { .show-workers [data-worker-mark]::before { animation: none; } }
 
 .show-workers-empty { display: grid; gap: 8px; padding: 12px; }
 .show-workers-empty > * { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 4px 9px; border-radius: 10px; background: color-mix(in oklab, var(--color-inset) 45%, var(--tray-well)); box-shadow: inset 0 1px 3px var(--tray-socket), 0 1px 0 var(--tray-hi-soft); color: var(--color-ink-secondary); font-size: 13px; }
@@ -50,7 +102,11 @@
 .show-workers-empty > :nth-child(4) { opacity: .13; }
 
 @media (max-width: 767px) {
-  .show-pane > .verify-watch-frame { border-radius: 16px 16px 0 0; }
+  .show-pane > .verify-watch-frame { border-radius: 10px 10px 0 0; }
+  /* The open first tab rises from the frame corner through a small flare, so its left edge stays upright. */
+  .show-pane .show-pane-tab[data-selected]:first-child { --tray-tab-left: 6px; }
+  .show-pane .show-pane-tab[data-selected]:first-child::after { --l: 8px; }
+  .show-pane-holder { display: contents; }
   .show-workers > .verify-watch-bar { height: 60px; padding: 0 14px; }
   .show-workers-crest { width: 36px; height: 36px; }
   .show-workers-empty { padding: 10px; }

@@ -347,17 +347,18 @@ describe("WorkerPage", () => {
     expect(boxed).toEqual([]);
   });
 
-  it("keeps one short line per worker: a smaller mark, and the name cuts before the model", async () => {
+  it("sets each worker in a slot with its model under the name, so the name gets the slot's width", async () => {
     const { host, unmount } = await page([shown("ARGON-TEST-LANE1", "working", "s-1", 1)]);
     const row = host.querySelector("li > *")!;
-    const [nick, model] = row.querySelectorAll("span.min-w-0 > span");
-    expect(row.className.split(" ")).toEqual(expect.arrayContaining(["py-2", "items-center"]));
-    expect(row.className).not.toMatch(/(^|\s)py-2\.5(\s|$)/);
-    expect(row.firstElementChild!.className.split(" ")).toContain("size-5");
-    expect(nick!.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "flex-1"]));
-    expect(nick!.className.split(" ")).not.toContain("max-w-max");
-    expect(model!.className.split(" ")).toContain("whitespace-nowrap");
-    expect(model!.className).not.toMatch(/(^|\s)flex-1(\s|$)/);
+    const text = row.children[1]!;
+    const model = [...row.querySelectorAll("span")].find((span) => span.textContent === "Opus 5.5")!;
+    expect(row.className.split(" ")).toEqual(expect.arrayContaining(["show-workers-slot", "items-center"]));
+    expect(text.className.split(" ")).toContain("flex-col");
+    expect(text.firstElementChild!.textContent).toBe("ARGON-TEST-LANE1");
+    expect(text.firstElementChild!.className.split(" ")).toContain("truncate");
+    expect(model.parentElement!.parentElement).toBe(text);
+    expect(model.parentElement!.textContent).toBe("Opus 5.5 · High");
+    expect(model.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "max-w-max", "flex-1"]));
     await unmount();
   });
 

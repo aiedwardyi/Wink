@@ -289,9 +289,9 @@ it.each([false, true])("closes from the far right of the header, phone %s", asyn
   await act(async () => showItem(item("C:\\w\\a.png", "image")));
   await render({ item: item("C:\\w\\a.png", "image"), hidden: false });
   const head = document.querySelector(".show-pane-head")!;
-  const buttons = [...head.querySelectorAll<HTMLButtonElement>(":scope > button")];
+  const buttons = [...head.querySelectorAll<HTMLButtonElement>(":scope > button, :scope > .show-pane-holder > button")];
   expect(buttons.map((each) => each.getAttribute("aria-label"))).toEqual(phone ? ["Open a tool", "Close"] : ["Open a tool", "Maximize", "Show and media"]);
-  expect(head.lastElementChild).toBe(buttons.at(-1));
+  expect(head.lastElementChild!.lastElementChild).toBe(buttons.at(-1));
   expect(head.querySelector(".lucide-chevron-right")).toBeNull();
   await act(async () => buttons.at(-1)!.click());
   let shown: ShowItem | null = item("x", "image");
@@ -369,7 +369,7 @@ it("speaks Korean", async () => {
   expect(button("도구 열기")).not.toBeNull();
   expect(button("새로고침")).not.toBeNull();
   expect(button("보기와 미디어")).not.toBeNull();
-  expect(host.querySelectorAll(".show-pane-head > button")).toHaveLength(3);
+  expect(host.querySelectorAll(".show-pane-head > button, .show-pane-holder > button")).toHaveLength(3);
 });
 
 it("shares one pane with the checker, and Bot Details still takes the spot", async () => {
@@ -536,7 +536,21 @@ it("a kept site check stops drawing until its tab is open again", async () => {
 it("a phone tap near an unselected tab's x opens the tab: its x takes no tap and the label reaches under it", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
   expect(phone).toMatch(/\.show-pane-tab:not\(\[data-selected\]\) \.show-pane-tab-close \{ pointer-events: none; \}/);
-  expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\]::after \{[^}]*inset: -6px -22px -6px 0/);
+  expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\]::after \{[^}]*inset: -6px -24px -6px 0/);
+});
+
+it("phone tabs keep even room around the open tab's icon, word and x", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const tray = readFileSync("src/components/PaneTray.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const inset = Number(phone.match(/\.show-pane-tab \{ --tab-label-inset: (\d+)px;/)![1]);
+  const margin = Number(phone.match(/\.show-pane-tab-close \{[^}]*margin-right: (\d+)px/)![1]);
+  expect([inset, margin]).toEqual([11, 6]);
+  // Behind a 3px face inset, the icon's ink starts half a px into its box and the x's ink ends 5.5px before its button's edge.
+  expect(inset - 3 + 0.5).toBe(margin + 5.5 - 3);
+  // The label's tap area reaches the tab's right edge, past the 18px x and its margin.
+  expect(phone).toMatch(new RegExp(`::after \\{[^}]*inset: -6px -${18 + margin}px -6px 0`));
+  expect(tray).toMatch(new RegExp(`--tab-shift: calc\\(\\(var\\(--tray-tab-left\\) \\+ ${margin + 2}px - var\\(--tab-label-inset\\)\\) / 2\\)`));
+  expect(tray).toMatch(new RegExp(`--label-center: calc\\(\\(${17 + margin}px \\+ var\\(--tray-tab-left\\) - var\\(--tab-label-inset\\)\\) / 2\\)`));
 });
 
 it("the pane head's buttons point and take focus like the chat header's", () => {
