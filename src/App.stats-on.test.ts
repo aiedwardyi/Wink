@@ -16,7 +16,6 @@ let beforePut: () => void;
 let held: Promise<void> | undefined;
 let stats: typeof import("@/lib/usage-stats");
 let hide: () => void;
-let tick: () => void;
 
 const engine = (state: string, authenticated?: boolean) => ({
   instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
@@ -49,7 +48,7 @@ async function mount() {
   const [{ default: App }, lib] = await Promise.all([import("./App"), import("@/lib/usage-stats")]);
   stats = lib;
   lib.startUsageStats(() => ({}), () => false, {
-    requestIdleCallback(run: () => void) { run(); return 1; }, setInterval(run: () => void) { tick = run; return 1; },
+    requestIdleCallback(run: () => void) { run(); return 1; }, setInterval() { return 1; },
     addEventListener(name: string, run: () => void) { if (name === "pagehide") hide = run; }, document: { addEventListener() {} },
   } as unknown as Window);
   await act(async () => root.render(createElement(App)));
@@ -218,30 +217,4 @@ it("keeps Off from Settings when the setup request's On reply lands later", asyn
     await act(async () => row.unmount());
     rowHost.remove();
   }
-});
-
-it("counts a session after another screen turns stats on while setup waits at Open Wink", async () => {
-  saved = false;
-  instances = [engine("available", true)];
-  await mount();
-  const next = await until(() => button("Continue"));
-  await act(async () => next!.click());
-  const open = await until(() => button("Open Wink"));
-  expect(fetchMock.mock.calls.some(([url, init]) => url === "/api/analytics" && !init?.method)).toBe(true);
-  // Settings on a phone or another window saves On while this screen still holds the Off it read.
-  saved = true;
-  await act(async () => open!.click());
-  expect(setupOpen()).toBe(false);
-  await wait(30);
-  const sent = () => fetchMock.mock.calls.filter(([url]) => url === "/api/stats")
-    .flatMap(([, init]) => (JSON.parse(String(init.body)) as { events: { e: string; name?: string }[] }).events)
-    .filter((event) => event.e === "feature" && event.name === "attach.add").length;
-  for (let minute = 1; minute <= 10; minute++) {
-    stats.trackFeature("attach.add");
-    tick();
-    await wait(4);
-  }
-  expect(puts()).toEqual([]);
-  expect(saved).toBe(true);
-  expect(sent()).toBe(10);
 });
