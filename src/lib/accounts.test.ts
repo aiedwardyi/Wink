@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { InstanceInfo } from "@/state/store";
-import { usageAccount } from "./accounts";
+import { translate } from "./i18n";
+import { accountName, usageAccount } from "./accounts";
 
 const base: InstanceInfo = {
   instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
@@ -48,5 +49,14 @@ describe("usageAccount", () => {
     const draining = { ...main, drain: { destinationId: "missing", phase: "draining" as const } };
     expect(usageAccount([base, draining], "claude")).toBeUndefined();
     expect(usageAccount([base, main], "missing")).toBeUndefined();
+  });
+});
+
+describe("accountName", () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Record<string, string | number>) => translate("en", key, vars);
+  it("names the sign-in account, the engine, or the raw kind when Wink has no name for it", () => {
+    expect(accountName("codex", t)).toBe(translate("en", "engineConnect.chatgpt"));
+    expect(accountName("claudeAgent", t)).toBe(translate("en", "chat.usageEngineAccount", { engine: "Claude" }));
+    expect(accountName("newAgent", t)).toBe(translate("en", "chat.usageEngineAccount", { engine: "newAgent" }));
   });
 });

@@ -1,9 +1,18 @@
 import type { InstanceInfo } from "@/state/store";
+import type { Translate } from "./i18n";
+import { engineName } from "./no-reply";
 
 export type UsageAccount = InstanceInfo;
 
 /** The account each engine signs in with, as the sign-in screen names it. */
 export const SIGN_IN_ACCOUNTS = { codex: "engineConnect.chatgpt", antigravityAgent: "engineConnect.google", grokAgent: "engineConnect.grok", museAgent: "engineConnect.meta" } as const;
+
+/** The account the user signed in with (ChatGPT, not Codex); an unknown kind keeps its own name. */
+export function accountName(driverKind: string, t: Translate): string {
+  // SAFETY: a kind with no sign-in account reads undefined and falls through to the engine name.
+  const key = SIGN_IN_ACCOUNTS[driverKind as keyof typeof SIGN_IN_ACCOUNTS];
+  return key ? t(key) : t("chat.usageEngineAccount", { engine: engineName(driverKind) ?? driverKind });
+}
 
 export function usageAccount(instances: InstanceInfo[], instanceId: string): UsageAccount | undefined {
   const selected = instances.find((instance) => instance.instanceId === instanceId);

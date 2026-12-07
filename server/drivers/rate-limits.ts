@@ -114,14 +114,15 @@ export function chatUsageLimit(
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /** Codex's app-server names its reset only in its sentence, in this machine's local time:
- * "try again at 8:31 PM" today, "try again at Dec 10th, 2026 7:12 PM" on another day. A time already past is no reset. */
+ * "try again at 8:31 PM" next at that time, "try again at Dec 10th, 2026 7:12 PM" on another day. A dated time already past is no reset. */
 function codexTryAgainAt(message: string, now: number): number | null {
   const said = /try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?(\d{1,2}):(\d{2}) ([ap]m)\b/i.exec(message);
   if (!said) return null;
   const today = new Date(now);
   const month = said[1] ? MONTHS.indexOf(said[1].toLowerCase()) : today.getMonth();
   const hour = Number(said[4]) % 12 + (said[6]!.toLowerCase() === "pm" ? 12 : 0);
-  const at = new Date(said[3] ? Number(said[3]) : today.getFullYear(), month, said[2] ? Number(said[2]) : today.getDate(), hour, Number(said[5])).getTime();
+  const day = (later: number) => new Date(said[3] ? Number(said[3]) : today.getFullYear(), month, said[2] ? Number(said[2]) : today.getDate() + later, hour, Number(said[5])).getTime();
+  const at = said[2] || day(0) > now ? day(0) : day(1);
   return month >= 0 && at > now ? at : null;
 }
 

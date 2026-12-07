@@ -1,13 +1,15 @@
 // The quota subview of a chat error row: today's wait states and the engine's own words, cleaned, then a link to Usage.
 import { ArrowLeftRight, ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import type { UsageWaitView } from "../../server/limit-wait-store";
-import { accountReady, SIGN_IN_ACCOUNTS, usageAccount } from "@/lib/accounts";
+import { accountName, accountReady, usageAccount } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
+import { baseInstances } from "@/lib/cross-model-picker";
 import { api, useOptionalStoreDispatch, type InstanceInfo } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { engineName } from "@/lib/no-reply";
 import { safeProviderText } from "@/lib/safe-provider-text";
 import { usageLimitReset } from "@/lib/usage";
+import { exhaustedWindow } from "../../server/drivers/rate-limits.ts";
 import { useNow } from "./PlanUsageBar";
 
 const LONG_WAIT_MS = 5 * 60 * 60_000;
@@ -45,11 +47,7 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   const details = safeProviderText(message, identities).split(/(?<=[.!?])\s+/).filter((sentence) => !/https?:\/\/|\bwww\./i.test(sentence)).join(" ");
   const limited = usageAccount(instances, usageLimit.instanceId ?? engineId ?? "");
   const engine = engineName(limited?.driverKind);
-  // The card names the account the user signed in with (ChatGPT, not Codex).
-  const account = (driverKind: string) => {
-    const key = SIGN_IN_ACCOUNTS[driverKind as keyof typeof SIGN_IN_ACCOUNTS];
-    return key ? t(key) : t("chat.usageEngineAccount", { engine: engineName(driverKind)! });
-  };
+  const account = (driverKind: string) => accountName(driverKind, t);
   const back = [usageWait?.resumesAt, usageLimit.resetsAt, spentUntil(limited, now)].find((at): at is number => at != null && at > now) ?? null;
   const when = (at: number) => new Intl.DateTimeFormat(locale, { month: locale === "en" ? "short" : "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
   // The engine's words are English: other locales lead with Wink's own line instead.
@@ -57,10 +55,12 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
     ? usageLimit.model ? t("chat.usageLimitModelBody") : back ? t("chat.usageLimitLeadAt", { engine: account(limited!.driverKind), time: when(back) }) : t("chat.usageLimitLead", { engine: account(limited!.driverKind) })
     : null;
   const group = limited?.accountOf ?? limited?.instanceId;
+  // Another engine counts only the Main its picker row runs on.
+  const routed = new Set(baseInstances(instances).map((base) => usageAccount(instances, base.instanceId)?.instanceId));
   // Same engine counts only this engine's own accounts, the ones Main can move to.
   const others = instances.filter((instance) => instance.instanceId !== limited?.instanceId && engineName(instance.driverKind) && accountReady(instance)
-    && (instance.driverKind !== limited?.driverKind || instance.accountOf === group));
-  const open = others.filter((instance) => spentUntil(instance, now) === null);
+    && (instance.driverKind === limited?.driverKind ? instance.accountOf === group : routed.has(instance.instanceId)));
+  const open = others.filter((instance) => !exhaustedWindow(instance.rateLimits?.windows, now));
   const spare = open.filter((instance) => instance.driverKind === limited?.driverKind).sort((a, b) => peak(a) - peak(b))[0];
   const room = [...new Set(open.map((instance) => instance.driverKind === limited?.driverKind ? t("chat.usageOtherAccount", { account: account(instance.driverKind) }) : account(instance.driverKind)))];
   const soonest = [back, ...others.map((instance) => spentUntil(instance, now))].filter((at): at is number => at !== null);

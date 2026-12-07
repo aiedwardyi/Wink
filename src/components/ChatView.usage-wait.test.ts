@@ -250,3 +250,23 @@ it.each((["en", "ko"] as const).flatMap((locale) => Object.keys(KINDS).map((kind
     expect(view.host.textContent).not.toContain("Codex");
   } finally { await view.close(); }
 });
+
+it("an exhausted account with no reset time is not offered as the spare", async () => {
+  const unknown = { ...other("codex-b", 100), rateLimits: { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent: 100, resetsAt: null }] } };
+  const view = await mountLimit("en", { instances: [codex(Date.now() + WEEK), unknown], onSwitch: vi.fn(), usageWait: { ...base, weekly: true } });
+  try {
+    expect(view.host.querySelector("[data-usage-switch]")).toBeNull();
+    expect(roomLine(view.host)).not.toContain("other ChatGPT account");
+  } finally { await view.close(); }
+});
+
+it("another engine counts only the Main its model picker would run on", async () => {
+  const back = Date.now() + WEEK;
+  const spent = claude(100);
+  const added: InstanceInfo = { ...claude(20), instanceId: "claude-b", accountMain: false };
+  const view = await mountLimit("en", { instances: [codex(back), spent, added], onSwitch: vi.fn(), usageWait: { ...base, weekly: true, resumesAt: null } });
+  try {
+    expect(view.host.querySelector("[data-usage-switch]")).toBeNull();
+    expect(roomLine(view.host)).toBe(translate("en", "chat.usageRoomNoneAt", { time: when("en", back) }));
+  } finally { await view.close(); }
+});

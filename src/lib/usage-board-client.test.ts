@@ -465,6 +465,22 @@ describe("createUsageBoardClient", () => {
     expect(saves.map((save) => save.id)).toEqual(["acct-b", "acct-x"]);
   });
 
+  it("hands a request made while the engine's save is pending back to its caller and sends nothing", async () => {
+    const client = make();
+    client.subscribe(() => {});
+    reads[0]!.resolve(fresh());
+    await flush();
+    const afterSave = vi.fn(); const onFailed = vi.fn();
+    client.requestMain("claude", "acct-b");
+    client.requestMain("claude", "acct-c", afterSave, onFailed);
+    expect(saves.map((save) => save.id)).toEqual(["acct-b"]);
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    saves[0]!.resolve();
+    await flush();
+    expect(afterSave).not.toHaveBeenCalled();
+    expect(client.snapshot().pending.claude).toMatchObject({ target: "acct-b" });
+  });
+
   it("marks a failed save, keeps Main and never confirms by time", async () => {
     vi.useFakeTimers();
     try {
