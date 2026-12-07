@@ -379,13 +379,8 @@ const TOKEN_TALK = [
 export const LABEL_WORDS = /\b(?:pw|pwd|pass|passphrase|passkey|p\/w|log[- ]?in|sign[- ]?in|user ?name|admin|wi-?fi|router|modem|nas|door|gate|lock|unlock|safe|vault|alarm|garage|locker|combo|ssh|ftp|sftp)\b|\b(?:license|product|encryption|recovery|backup|secret|access|security|auth)\s+(?:keys?|codes?|phrase|answer|word)\b|\b[A-Z][A-Z0-9]*_(?:PASS|PWD|KEY|SECRET|TOKEN)\w*|로그인|아이디|와이파이|공유기|도어락|현관|금고|비밀/i;
 /** A secret, login word or value-like word: such text is never written down in the user's words. */
 const holdsLogin = (text: string) => secretLike(text) || LABEL_WORDS.test(text) || holdsValue(text);
-// a value after a login, lock or key word in the same clause: "the door code is 4821", "the wifi is Blue-Horse-Staple", "login is edward / Hunter22x"
-const LOGIN_VALUE = new RegExp(`(?:${LABEL_WORDS.source})[^.!?;\\n]*?(?:\\d(?:[ #*/.-]?\\d){2,}|(?<!\\S)(?!\\d+(?:st|nd|rd|th|am|pm|k|m|gb|mb|s|h|x)\\b)(?=\\S*[a-z가-힣])(?=\\S*\\d)\\S{4,}|\\b(?:codes?|pins?|combos?|keys?|phrases?|words?|numbers?)\\s*(?:is|was|are|=|:)\\s*\\S|번호|(?:\\s(?:is|was|are)|[:=])\\s*\\S+[\\s.!]*$)|\\b(?:pw|pwd|pass|passphrase|passkey|p/w|combo|(?:license|product|encryption|recovery|backup|secret|access|security|auth)\\s+(?:keys?|codes?|phrase|answer|word))\\s*(?:is|was|are|=|:)\\s*\\S`, "i");
-// a password shape with no label: mixed case and digits, letters around a symbol, Blue-Horse-Staple, card digits, letters spelled out
-const passwordShape = (text: string) => text.split(/\s+/).some((word) => word.length >= 6 && ((/\p{Lu}/u.test(word) && /\p{Ll}/u.test(word) && /\d/.test(word)) || (valueWord(word) && !/\d/.test(word)))) ||
-  /\d(?:[ -]?\d){9,}/.test(text) || /(?<!\S)(?:\S[ \t]+){5,}\S(?!\S)/u.test(text);
-/** What an ask to remember may not write: a secret, or a value given with its login word or in a password's shape; the login word alone is fine ("the gate review has to pass"). */
-const secretAsk = (text: string) => secretLike(text) || LOGIN_VALUE.test(text) || passwordShape(text);
+// an ask to remember is written word for word, so it also holds no code-like number and no password or phrase: "the lockbox has 3319 in it", "the keypad is 5 5 2 1"
+const ASK_VALUE = /\d{3,}|\b\d(?:\s\d){3,}\b|\b(?:passwords?|passcodes?|phrases?)\b/i;
 // token talk clears a message base drops only when no login word, value handed over on its line or bare code sits in it
 const VALUE_HINT = new RegExp(`${LABEL_WORDS.source}|\\b(?:below|next line|last line|coming|incoming|here(?:'s| is| are))\\b|:[ \\t]*\\S|(?<![\\w#$.,:/-])(?<!\\bPR )\\d{4,9}(?![\\w%.,:/-])`, "i");
 
@@ -602,8 +597,22 @@ function confirmed(sources: UserLine[], said: string, picked: string, before: Pi
 
 /** The message with every pasted part, and each paragraph of one, blanked in place: same length and line breaks, typed words only. */
 function ownTyping(text: string, pasted: readonly string[]): string {
-  const parts = pasted.flatMap((part) => [part, ...part.split(/\n\s*\n/)]).map((part) => part.trim()).filter(Boolean);
-  return parts.reduce((rest, part) => rest.replace(new RegExp(part.split(/\s+/).map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"), "g"), (hit) => hit.replace(/\S/g, " ")), text);
+  const parts = pasted.flatMap((part) => [part, ...part.split(/\n\s*\n/)]).map((part) => part.trim().split(/\s+/).join(" ")).filter(Boolean);
+  // a run of spaces reads as one, found by plain search: a pattern built from a long paste is more than the regex engine takes
+  let flat = "";
+  const from: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (/\s/.test(text[i]!) && /\s/.test(text[i - 1] ?? "")) continue;
+    flat += /\s/.test(text[i]!) ? " " : text[i];
+    from.push(i);
+  }
+  const out = text.split("");
+  for (const part of parts) {
+    for (let hit = flat.indexOf(part); hit >= 0; hit = flat.indexOf(part, hit + part.length)) {
+      for (let i = from[hit]!; i <= from[hit + part.length - 1]!; i++) if (/\S/.test(out[i]!)) out[i] = " ";
+    }
+  }
+  return out.join("");
 }
 
 const pointerOnly = (paragraph: string) => !/[\p{L}\p{N}]/u.test(paragraph.replace(POINTER, " "));
@@ -776,7 +785,7 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
       if (!kept || secretValue(kept) || said.some((quote) => quotes(kept, quote))) return;
       const asked = askedWords(kept);
       const needed = contentWords(asked);
-      if (pointerOnly(asked) || secretAsk(asked) || (needed.length && written.some((note) => needed.every((word) => note.includes(word))))) return;
+      if (pointerOnly(asked) || holdsLogin(asked) || ASK_VALUE.test(asked) || (needed.length && written.some((note) => needed.every((word) => note.includes(word))))) return;
       accepted.push({ line: `${ASKED_LINE}"${asked}"` });
       written.push(words(asked));
     });

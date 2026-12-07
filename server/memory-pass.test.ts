@@ -2503,6 +2503,22 @@ describe("memory pass filters", () => {
       "remember my recovery phrase is apple river stone cloud",
       "도어락 번호 4821 기억해줘",
       "와이파이는 BlueHorse77 이야 기억해둬",
+      "remember 4821 is the door code",
+      "4821 is the door code remember that",
+      "The alarm at home changed. It is 5510 now, please remember it.",
+      "remember the wifi is blue horse staple",
+      "the wifi at the office is bluegiraffe dont forget",
+      "sunflower-tractor-nine is what gets u on the home wifi, remember it",
+      "remember my netflix login is sam@example.com / sunshine",
+      "remember the router login is admin admin",
+      "remember my netflix is hunter22",
+      "와이파이는 bluehorse 야 기억해둬",
+      "주차장 차단기는 3 3 7 7 이야 remember",
+      "remember the building code is 2580#",
+      "remember my social is 123-45-6789",
+      "remember my seed phrase is wolf candle orbit maple frost lemon",
+      "the lockbox has 3319 in it, remember",
+      "remember the keypad at the office is 5 5 2 1",
     ]) expect(asked(said), said).toEqual([]);
   });
 
@@ -2557,7 +2573,12 @@ describe("memory pass filters", () => {
     expect(asked([{ id: "m1", text: `${text}\n\nalso remember I only deploy on Tuesdays`, pasted: [letter] }])).toEqual(['Asked to remember: "also remember I only deploy on Tuesdays"']);
   });
 
-  it("saves the owner's ask to remember however it is put, and a login word with no value after it", () => {
+  it("still saves an ask beside a pasted log of thousands of words", () => {
+    const log = Array.from({ length: 400 }, (_, at) => `[12:00:${at}] worker ${at} finished job build-${at} in 120ms ok`).join("\n");
+    expect(asked([{ id: "m1", text: "remember I only deploy on Tuesdays", pasted: [log] }])).toEqual(['Asked to remember: "remember I only deploy on Tuesdays"']);
+  });
+
+  it("saves the owner's ask to remember however it is put, never one with a login word or a value in it", () => {
     for (const said of [
       "btw if u dont know, ask me. update memory so u follow this rule",
       "codex dies tomorrow, we need to burn that account first. Update memory on this",
@@ -2568,12 +2589,6 @@ describe("memory pass filters", () => {
       "i want all commits squashed before merge remember that",
       "okay great thank u so much save in memory so we know what to do if this issue arises",
       "remember when i say frontier models i mean opus sol astra and fable",
-      "use fable5.2 for audits too dont forget",
-      "remember the gate review has to pass before we merge",
-      "remember the admin dashboard is the first thing clients see",
-      "remember the wifi at the office is slow so I upload from home",
-      "remember the release is v1.0.317 and the model id is claude-opus-5-5",
-      "remember to never pass null into that helper",
       "난 채식주의자야 기억해",
     ]) expect(asked(said), said).toEqual([`Asked to remember: "${said}"`]);
     for (const said of [
@@ -2586,6 +2601,13 @@ describe("memory pass filters", () => {
       "please remember the alarm code 9912",
       "remember the wifi is HomeNet",
       "remember the safe code is 4821 and the gate one is the same",
+      // the note-taker can still keep these; the fallback never writes a login word or a value as said
+      "use fable5.2 for audits too dont forget",
+      "remember the gate review has to pass before we merge",
+      "remember the admin dashboard is the first thing clients see",
+      "remember the wifi at the office is slow so I upload from home",
+      "remember the release is v1.0.317 and the model id is claude-opus-5-5",
+      "remember to never pass null into that helper",
     ]) expect(asked(said), said).toEqual([]);
     const runOn = "make sure you check against work we already did so it doesnt conflict and we are not redoing work and always check this every time we do these huge list checks and you launch a bunch of workers, do u get what im saying? update memory and docs";
     expect(asked(runOn)).toEqual([expect.stringMatching(/^Asked to remember: "….*launch a bunch of workers, do u get what im saying\? update memory and docs"$/)]);
