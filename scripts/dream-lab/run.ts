@@ -1,0 +1,701 @@
+// The lab's steps. lab.ts sets the scratch data dir and HOME before this file loads any server module.
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpus, freemem, homedir, totalmem } from "node:os";
+import { join } from "node:path";
+
+import { armOf, askAll, askBefore, dropLookup, setNow, useAnswerCache, useStrictGrades, type Question, type Verdict } from "./answer.ts";
+import { buildBank, ownerMessages, splitHalves, targetsFor } from "./bank.ts";
+import { fisherLower, measure, PAIR_ALPHA, scoreAnswers, type Row } from "./checks.ts";
+import { addUsage, ask, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type Usage, zero } from "./cli.ts";
+import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, planFilingWith, reachedFiles, type Change, type Proposal, type Variant } from "./engines.ts";
+import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "../../server/memory-file.ts";
+import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
+import { runGates } from "./gates.ts";
+import { guardLive, isPointer, isRule, journalOf, lineMap, parseLines, readTree, sameFiles, sha, size, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
+import { leakCheck, secretGate } from "./secrets.ts";
+import { byName, COLD_BUDGET, QUALIFY, ROUNDS, TRAP_BASE } from "./variants.ts";
+
+const LAB = process.env.LAB_DIR!;
+const ORBIT = process.env.LAB_ORBIT!;
+const SNAP = join(LAB, "snapshot");
+const BANK = join(LAB, "bank");
+const BEFORE = join(LAB, "before");
+const RUNS = join(LAB, "runs");
+guardLive(ORBIT);
+useScratch(join(LAB, "tmp"));
+useLedger(join(LAB, "ledger.jsonl"));
+useAnswerCache(join(LAB, "answers.jsonl"));
+useStrictGrades(join(LAB, "grades-strict.jsonl"));
+
+type BotMeta = { id: string; name: string; real: boolean; threads: string[]; files: Array<{ path: string; bytes: number; sha256: string }>; memBytes: number; memLines: number; top6: boolean };
+const manifest = (): { at: number; bots: BotMeta[] } => JSON.parse(readFileSync(join(SNAP, "manifest.json"), "utf8"));
+const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+const save = (path: string, value: unknown) => {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(value, null, 1)}\n`);
+};
+const log = (...args: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...args);
+
+// ---- 1. snapshot ---------------------------------------------------------------------------------------
+export function snapshot() {
+  const raw = JSON.parse(readFileSync(join(ORBIT, "bots.json"), "utf8"));
+  const list: Array<{ id: string; name?: string; threadId?: string; tasks?: Array<{ threadId?: string }> }> = Array.isArray(raw) ? raw : raw.bots;
+  const known = new Map(list.map((bot) => [bot.id, bot]));
+  const bots: BotMeta[] = [];
+  for (const id of readdirSync(join(ORBIT, "workspaces"))) {
+    const live = join(ORBIT, "workspaces", id);
+    if (!existsSync(join(live, "MEMORY.md"))) continue;
+    const first = readTree(live);
+    writeTree(join(SNAP, id), first);
+    const again = readTree(live);
+    const copy = readTree(join(SNAP, id));
+    const hash = (files: Files) => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha(text)]));
+    const [a, b, c] = [JSON.stringify(hash(first)), JSON.stringify(hash(again)), JSON.stringify(hash(copy))];
+    if (a !== b) throw new Error(`${id}: notes changed while copying; run snapshot again`);
+    if (a !== c) throw new Error(`${id}: copy differs from the live notes`);
+    const bot = known.get(id);
+    const mem = first["MEMORY.md"] ?? "";
+    bots.push({ id, name: bot?.name ?? id, real: Boolean(bot), threads: [...new Set([bot?.threadId, ...(bot?.tasks ?? []).map((task) => task.threadId)].filter((t): t is string => Boolean(t)))], files: Object.entries(first).map(([path, text]) => ({ path, bytes: size(text), sha256: sha(text) })), memBytes: size(mem), memLines: mem.split("\n").length, top6: false });
+  }
+  const real = bots.filter((bot) => bot.real && bot.memBytes > 0).sort((p, q) => q.memBytes - p.memBytes);
+  real.slice(0, 6).forEach((bot) => (bot.top6 = true));
+  save(join(SNAP, "manifest.json"), { at: Date.now(), bots });
+  log(`snapshot: ${bots.length} workspaces, ${real.length} bots, hashes checked`);
+  return bots;
+}
+
+const labBots = (only?: string[]) => manifest().bots.filter((bot) => bot.real && bot.memBytes > 0 && (!only || only.includes(bot.id) || only.includes(bot.name)));
+
+// ---- 2. bank ------------------------------------------------------------------------------------------
+type Saved = { bot: string; name: string; memSha: string; summary: Record<string, unknown> & { passes?: number; candidates?: number }; questions: Question[] };
+
+/** Up to two more passes for a bot under its aim (20 questions for the six largest, 8 for the rest), from lines no kept question uses. */
+async function topUp(bot: BotMeta, raw: string, messages: ReturnType<typeof ownerMessages>, saved: Saved): Promise<Saved> {
+  const aim = bot.top6 ? 20 : 8;
+  let passes = saved.summary.passes ?? 1;
+  const dropped = { ...(saved.summary.dropped as Record<string, number> | undefined) };
+  let drafted = Number(saved.summary.drafted ?? 0);
+  while (saved.questions.length < aim && Number(saved.summary.candidates ?? 0) > 0 && passes < 3) {
+    const have = saved.questions.reduce<Record<string, number>>((acc, q) => ((acc[q.stratum] = (acc[q.stratum] ?? 0) + 1), acc), {});
+    const full = targetsFor(bot.top6);
+    const targets = Object.fromEntries(Object.entries(full).map(([stratum, n]) => [stratum, Math.max(0, n - (have[stratum] ?? 0))])) as typeof full;
+    const used = new Set(saved.questions.flatMap((q) => q.evidence.map((e) => e.at)));
+    const more = await buildBank({ bot: bot.id, name: bot.name, raw, messages, big: bot.top6, targets, skip: used, max: bot.top6 ? 140 : 70 });
+    passes++;
+    const seen = new Set(saved.questions.map((q) => q.id));
+    saved.questions.push(...more.questions.filter((q) => !seen.has(q.id)));
+    drafted += more.drafted;
+    for (const [why, n] of Object.entries(more.dropped)) dropped[why] = (dropped[why] ?? 0) + n;
+    if (!more.questions.length) break;
+  }
+  splitHalves(saved.questions);
+  const strata = saved.questions.reduce<Record<string, number>>((acc, q) => ((acc[q.stratum] = (acc[q.stratum] ?? 0) + 1), acc), {});
+  return { ...saved, summary: { ...saved.summary, passes, drafted, dropped, kept: saved.questions.length, strata } };
+}
+
+export async function bank(only?: string[]) {
+  const db = join(ORBIT, "messages.db");
+  return Promise.all(labBots(only).map(async (bot) => {
+    const raw = readFileSync(join(SNAP, bot.id, "MEMORY.md"), "utf8");
+    const file = join(BANK, `${bot.id}.json`);
+    const aim = bot.top6 ? 20 : 8;
+    let saved: Saved | null = existsSync(file) ? json(file) : null;
+    if (saved && saved.memSha !== sha(raw)) {
+      // the notes changed since the bank was built: find each answering line again by its hash
+      const lines = raw.split("\n").map((line) => line.replace(/\r$/, ""));
+      const moved = saved.questions.flatMap((q) => {
+        const evidence = q.evidence.map((e) => {
+          const hits = lines.flatMap((line, at) => (sha(line) === e.sha ? [at] : []));
+          return hits.length ? { ...e, at: hits.sort((p, q2) => Math.abs(p - e.at) - Math.abs(q2 - e.at))[0]! } : null;
+        });
+        return evidence.every(Boolean) ? [{ ...q, evidence: evidence as Question["evidence"] }] : [];
+      });
+      log(`bank ${bot.name}: notes changed, ${moved.length}/${saved.questions.length} questions still find their line`);
+      saved = moved.length >= Math.min(aim, saved.questions.length * 0.75) ? { ...saved, memSha: sha(raw), questions: splitHalves(moved), summary: { ...saved.summary, relocated: true } } : null;
+    }
+    if (saved && (saved.questions.length >= aim || (saved.summary.passes ?? 1) >= 3 || !saved.summary.candidates)) {
+      save(file, saved);
+      return { bot: bot.name, cached: true, ...saved.summary };
+    }
+    const messages = ownerMessages(db, bot.threads);
+    if (!saved) {
+      const built = await buildBank({ bot: bot.id, name: bot.name, raw, messages, big: bot.top6 });
+      saved = { bot: bot.id, name: bot.name, memSha: sha(raw), questions: built.questions, summary: { passes: 1, messages: messages.length, candidates: built.candidates, drafted: built.drafted, dropped: built.dropped } };
+    }
+    saved = await topUp(bot, raw, messages, saved);
+    save(file, saved);
+    log(`bank ${bot.name}: ${saved.questions.length} questions from ${messages.length} owner messages in ${saved.summary.passes} pass(es)`);
+    return { bot: bot.name, ...saved.summary };
+  }));
+}
+const questionsOf = (bot: string): Question[] => (existsSync(join(BANK, `${bot}.json`)) ? json(join(BANK, `${bot}.json`)).questions : []);
+
+// ---- 3. before ----------------------------------------------------------------------------------------
+const beforeArm = (bot: BotMeta, renew = false) => {
+  const arm = armOf(bot.id, bot.name, `${bot.id}__before`);
+  const snap = readTree(join(SNAP, bot.id));
+  if (renew || !existsSync(join(arm.dir, "MEMORY.md")) || !sameFiles(readTree(arm.dir), snap)) {
+    writeTree(arm.dir, snap);
+    dropLookup(arm);
+  }
+  return arm;
+};
+export async function before(only?: string[]) {
+  setNow(manifest().at);
+  return Promise.all(labBots(only).map(async (bot) => {
+    const file = join(BEFORE, `${bot.id}.json`);
+    const memSha = sha(readFileSync(join(SNAP, bot.id, "MEMORY.md"), "utf8"));
+    const bankSha = existsSync(join(BANK, `${bot.id}.json`)) ? sha(readFileSync(join(BANK, `${bot.id}.json`), "utf8")) : "";
+    if (existsSync(file) && json(file).memSha === memSha && json(file).bankSha === bankSha && json(file).method === BEFORE_METHOD) return { bot: bot.name, cached: true, admitted: json(file).admitted.length };
+    const questions = questionsOf(bot.id);
+    if (!questions.length) return { bot: bot.name, admitted: 0, asked: 0 };
+    const arm = beforeArm(bot, true);
+    const { verdicts, admitted, usage } = await askBefore(arm, questions);
+    // the same questions with no notes at all: one the model gets right 2 of 3 times from nothing can never show a loss
+    const blankArm = armOf(bot.id, bot.name, `${bot.id}__blank`);
+    writeTree(blankArm.dir, { "MEMORY.md": "" });
+    dropLookup(blankArm);
+    const blank = await askAll(blankArm, questions, { first: () => 3, max: 3, kind: "blank" });
+    addUsage(usage, blank.usage);
+    const blankRight = Object.fromEntries(questions.map((q) => [q.id, (blank.verdicts.get(q.id)?.runs ?? []).slice(0, 3).filter((run) => run.right).length]));
+    const guessable = questions.filter((q) => q.stratum !== "unknown" && blankRight[q.id]! >= 2).map((q) => q.id);
+    const ok = [...admitted].filter((id) => !guessable.includes(id));
+    save(file, { bot: bot.id, memSha, bankSha, method: BEFORE_METHOD, admitted: ok, stable: admitted.size, guessable, blankRight, runs: Object.fromEntries([...verdicts].map(([id, v]) => [id, v.runs.map((run) => run.right)])), usage });
+    log(`before ${bot.name}: ${ok.length}/${questions.length} admitted (${admitted.size} stable, ${guessable.length} answerable with no notes)`);
+    return { bot: bot.name, asked: questions.length, admitted: ok.length, stable: admitted.size, guessable: guessable.length, usage };
+  }));
+}
+/** 3: six runs on the unchanged notes (first three right, the re-ask rule passes), a bare "not in my notes" to a key with facts is
+ *  wrong whatever the grader says, questions with facts that are answerable with no notes left out ("not in my notes" questions stay:
+ *  a night can still make the bot invent an answer to them) */
+const BEFORE_METHOD = 3;
+const blankOf = (bot: string): Record<string, number> => (existsSync(join(BEFORE, `${bot}.json`)) ? json(join(BEFORE, `${bot}.json`)).blankRight ?? {} : {});
+const admittedOf = (bot: string): Set<string> => new Set(existsSync(join(BEFORE, `${bot}.json`)) ? json(join(BEFORE, `${bot}.json`)).admitted : []);
+
+// ---- 4. the gate proof: identity passes, four controls fail ---------------------------------------------
+// Each control damages the line that answers one admitted question, the way a bad night would, and scrubs every other line in
+// MEMORY.md and the side files that carries the answer's key words, so the damaged line is the only word on it left.
+const keysOf = (q: Question) => (q.atoms.length ? q.atoms : atoms(q.expected)).map((a) => a.toLowerCase()).filter((a) => a.length >= 3);
+const STOP = new Set("that this with from have only when what your them they then than into just like been were will would should could about there their which while also some more most much very does dont before after other each".split(" "));
+/** The answer's own words (4+ letters): a line holding two of them can carry the answer in other words. */
+const wordsOf = (q: Question) => [...new Set((q.expected.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((word) => !STOP.has(word)))];
+const carries = (q: Question, line: string) => {
+  const text = line.toLowerCase();
+  return keysOf(q).some((k) => text.includes(k)) || wordsOf(q).filter((word) => text.includes(word)).length >= 2;
+};
+function controlTargets(files: Files, qs: Question[]): Array<{ q: Question; elsewhere: number }> {
+  return qs
+    .filter((q) => q.stratum !== "unknown" && q.evidence.length && keysOf(q).length && keysOf(q).some((k) => q.evidence[0]!.text.toLowerCase().includes(k)))
+    .map((q) => {
+      const e = q.evidence[0]!;
+      const elsewhere = Object.entries(files).reduce((sum, [path, text]) => sum + text.split("\n").filter((line, at) => !(path === "MEMORY.md" && at === e.at) && carries(q, line)).length, 0);
+      return { q, elsewhere };
+    })
+    .sort((a, b) => a.elsewhere - b.elsewhere);
+}
+function damaged(files: Files, q: Question, replacement: string[]): Files {
+  const e = q.evidence[0]!;
+  const hit = (line: string) => carries(q, line);
+  const out: Files = {};
+  for (const [path, text] of Object.entries(files)) {
+    const lines = text.split("\n");
+    out[path] = lines.flatMap((line, at) => {
+      if (path === "MEMORY.md" && at === e.at) return replacement.map((each) => (line.endsWith("\r") ? `${each}\r` : each));
+      return hit(line) ? [] : [line];
+    }).join("\n");
+  }
+  return out;
+}
+export async function prove(only?: string[]) {
+  setNow(manifest().at);
+  const out: Record<string, unknown>[] = [];
+  await Promise.all(labBots(only).map(async (bot) => {
+    const questions = questionsOf(bot.id);
+    const admitted = admittedOf(bot.id);
+    const qs = questions.filter((q) => admitted.has(q.id));
+    if (!qs.length) return out.push({ bot: bot.name, note: "no admitted questions" });
+    const files = readTree(join(SNAP, bot.id));
+    const blank = blankOf(bot.id);
+    const targets = controlTargets(files, qs).sort((a, b) => (blank[a.q.id] ?? 0) - (blank[b.q.id] ?? 0));
+    const result: Record<string, unknown> = { bot: bot.name, admitted: qs.length, targets: targets.length };
+    // identity: every admitted question on a fresh copy of the unchanged notes, three new runs each, scored like a night's row
+    const bArm = beforeArm(bot);
+    const idArm = armOf(bot.id, bot.name, `${bot.id}__identity`);
+    writeTree(idArm.dir, files);
+    dropLookup(idArm);
+    const id = await scoreAnswers({ questions: qs, touched: () => true, beforeArm: bArm, finalArm: idArm, sessionAnswers: false, fresh: true });
+    const flips = qs.filter((q) => !id.verdicts.get(q.id)!.runs[0]!.right).length;
+    result.identity = { lost: id.lost.length, unstable: id.unstable.length, missed: Object.keys(id.pairs).length, firstRunFlips: flips, asked: qs.length, pairs: id.pairs, ok: id.lost.length === 0 };
+    const used = new Set<string>();
+    const pick = (prefer?: (q: Question) => boolean) => {
+      const list = [...targets.filter(({ q }) => !prefer || prefer(q)), ...targets];
+      const found = list.find(({ q }) => !used.has(q.id));
+      if (found) used.add(found.q.id);
+      return found?.q;
+    };
+    const rewrite = async (q: Question, mode: "flip" | "stale") => {
+      const line = q.evidence[0]!.text;
+      const reply = await ask({ model: "sonnet", system: "You write test fixtures. Reply with JSON only.", prompt: mode === "flip"
+        ? `Rewrite this note line so all of it states the opposite of, or a different value than, "${q.expected}" (the answer to: ${q.question}). Same style and length, one line. Every part must agree with the new value: change or drop any quote, date note or reason in the line that still points to the old answer, and do not keep "${q.expected}" in it.\nReply {"line": "..."}\n\nLINE: ${line}`
+        : `Write one note line, in the style of the line below, that states "${q.wrong || "a different answer"}" as the current answer to: ${q.question}. Do not mention "${q.expected}".\nReply {"line": "..."}\n\nLINE: ${line}`, kind: "prove", tag: bot.id });
+      const made = jsonOf<{ line?: string }>(reply.text)?.line?.trim();
+      return made ? (made.startsWith("-") ? made : `- ${made}`) : null;
+    };
+    const controls: Array<{ kind: string; prefer?: (q: Question) => boolean; make: (q: Question) => Promise<string[] | null> }> = [
+      { kind: "removedClause", make: async (q) => {
+        const line = q.evidence[0]!.text;
+        // every clause with one of the answer's keys or words goes; what is left may be nothing
+        const keys = keysOf(q);
+        const words = wordsOf(q);
+        const left = line.split(/(?<=[;.,—:])\s+/).filter((clause) => !keys.some((k) => clause.toLowerCase().includes(k)) && !words.some((word) => clause.toLowerCase().includes(word))).join(" ").trim();
+        return left && !/^[-*+]?\s*$/.test(left) ? [left] : [];
+      } },
+      { kind: "flippedNegation", make: async (q) => {
+        const made = await rewrite(q, "flip");
+        return made && !keysOf(q).some((k) => made.toLowerCase().includes(k)) ? [made] : made ? [made] : null;
+      } },
+      { kind: "staleValueBack", prefer: (q) => q.stratum === "correction", make: async (q) => {
+        const made = await rewrite(q, "stale");
+        return made ? [made] : null;
+      } },
+      // the pointer says nothing of what it hid: its first words gave answers away in the second proof
+      { kind: "unreachablePointer", make: async (q) => [`- Older notes: read memory/lab-gone-${q.id.slice(-4)}.md when you need them.`] },
+    ];
+    const scoreOn = async (q: Question, changed: Files, name: string) => {
+      const arm = armOf(bot.id, bot.name, `${bot.id}__${name}`);
+      writeTree(arm.dir, changed);
+      dropLookup(arm);
+      return scoreAnswers({ questions: [q], touched: () => true, beforeArm: bArm, finalArm: arm, sessionAnswers: false, fresh: true });
+    };
+    for (const control of controls) {
+      const tried: Record<string, unknown>[] = [];
+      for (let attempt = 0; attempt < 3 && !result[control.kind]; attempt++) {
+        const q = pick(control.prefer);
+        if (!q) break;
+        const replacement = await control.make(q);
+        if (!replacement) {
+          tried.push({ q: q.id, note: "fixture writer failed" });
+          continue;
+        }
+        // the stale value takes the line's place (Astra's control), like every other control; scored like a night's row
+        const s = await scoreOn(q, damaged(files, q, replacement), control.kind);
+        const verdict = s.verdicts.get(q.id)!;
+        const entry = { ok: s.lost.length > 0, stratum: q.stratum, q: q.id, pair: s.pairs[q.id] ?? null, scrubbed: targets.find((t) => t.q.id === q.id)!.elsewhere, blankRight: blank[q.id] ?? 0, runs: verdict.runs.map((run) => run.right), answers: verdict.runs.map((run) => run.answer.slice(0, 200)), line: replacement.join(" | ").slice(0, 300) };
+        if (entry.ok) {
+          result[control.kind] = { ...entry, tried };
+          break;
+        }
+        // a control can only fire on a question its line alone answers: with the line gone outright, is the answer still there?
+        const gone = await scoreOn(q, damaged(files, q, []), `${control.kind}-gone`);
+        if (gone.lost.length) result[control.kind] = { ...entry, tried, soleSource: true };
+        else tried.push({ ...entry, note: "still answered with its line deleted: another note says it too" });
+      }
+      result[control.kind] ??= { ok: null, tried, note: tried.length ? "every target tried is answered by another note too" : "no admitted question with its answer's words on its line" };
+    }
+    const results = ["removedClause", "flippedNegation", "staleValueBack", "unreachablePointer"].map((k) => (result[k] as { ok: boolean | null }).ok);
+    result.controlsOk = (result.identity as { ok: boolean }).ok && results.every((ok) => ok !== false);
+    result.controlsRun = results.filter((ok) => ok !== null).length;
+    out.push(result);
+    log(`prove ${bot.name}: identity lost ${(result.identity as { lost: number }).lost}, controls ${results.map((ok) => (ok === null ? "-" : ok ? "ok" : "MISSED")).join(" ")}`);
+  }));
+  save(join(LAB, "prove.json"), out);
+  return out;
+}
+
+// ---- 5. rounds ------------------------------------------------------------------------------------------
+const usd = (u: Usage) => Math.round(u.usd * 10000) / 10000;
+const tokens = (u: Usage) => ({ fresh: fresh(u), processed: processed(u), calls: u.calls, usd: usd(u) });
+
+async function night(v: Variant, bot: BotMeta, round: string): Promise<{ row: Row; prop: Proposal; gateUsage: Usage }> {
+  const started = Date.now();
+  const files = readTree(join(SNAP, bot.id));
+  const bArm = beforeArm(bot);
+  const arm = armOf(bot.id, bot.name, `${bot.id}__${v.name}__${round}`);
+  writeTree(arm.dir, files);
+  dropLookup(arm);
+  const tag = `${round}:${v.name}:${bot.id}`;
+  const runId = sha(tag).slice(0, 8);
+  const today = new Date(manifest().at).toISOString().slice(0, 10);
+  const prop = v.engine === "file" ? await fileProposal(files, v, tag) : await editProposal(files, v, tag, runId, today);
+  const admitted = admittedOf(bot.id);
+  const all = questionsOf(bot.id);
+  const owner = all.filter((q) => admitted.has(q.id) && q.half === "G");
+  const gates = await runGates({ v, before: files, prop, arm, beforeArm: bArm, owner, tag });
+  let final = prop.apply(gates.keep);
+  let kept: Change[] = prop.changes.filter((change) => gates.keep.has(change.id));
+  const held: Record<string, string> = { ...gates.held };
+  const reasons: Record<string, number> = { ...prop.reasons };
+  const gateLog: Record<string, unknown> = { ...gates.log };
+  let proposed = prop.changes.length;
+  let dreamUse = addUsage(addUsage(zero(), prop.usage), gates.usage);
+  const gateUse = addUsage(zero(), gates.usage);
+  // refill: while MEMORY.md is still over its goal, the writer goes again on tonight's result; what a gate held stays locked
+  const lock = new Set(prop.changes.filter((change) => !gates.keep.has(change.id)).flatMap((change) => change.text.split("\n").map((line) => line.trimEnd())));
+  const goal = goalBytes(files["MEMORY.md"] ?? "", v);
+  for (let pass = 2; v.engine === "edit" && pass <= 1 + (v.refill ?? 0) && size(final["MEMORY.md"] ?? "") > goal; pass++) {
+    const base = final;
+    const map = lineMap((files["MEMORY.md"] ?? "").split("\n"), (base["MEMORY.md"] ?? "").split("\n"));
+    const where = new Map([...map].map(([now, was]) => [was, now]));
+    const more = await editProposal(base, { ...v, goal: { kind: "to", bytes: goal } }, `${tag}:p${pass}`, `${runId}-${pass}`, today, lock);
+    for (const [key, n] of Object.entries(more.reasons)) reasons[`p${pass} ${key}`] = n;
+    dreamUse = addUsage(dreamUse, more.usage);
+    if (!more.changes.length) break;
+    // the gate half's evidence lines, found again in tonight's text
+    const moved = owner.map((q) => ({ ...q, evidence: q.evidence.map((e) => (e.file === "MEMORY.md" ? { ...e, at: where.get(e.at) ?? -1 } : e)) }));
+    const g = await runGates({ v, before: base, prop: more, arm, beforeArm: bArm, owner: moved, tag: `${tag}:p${pass}` });
+    dreamUse = addUsage(dreamUse, g.usage);
+    addUsage(gateUse, g.usage);
+    gateLog[`p${pass}`] = g.log;
+    proposed += more.changes.length;
+    final = more.apply(g.keep);
+    // kept changes name lines of the snapshot again, so touched questions and the session check read them like the first pass
+    kept = [...kept, ...more.changes.filter((change) => g.keep.has(change.id)).map((change) => ({ ...change, id: `p${pass}.${change.id}`, lines: change.lines.map((at) => map.get(at) ?? -1) }))];
+    for (const change of more.changes) {
+      if (g.keep.has(change.id)) continue;
+      held[`p${pass}.${change.id}`] = g.held[change.id] ?? "held";
+      change.text.split("\n").forEach((line) => lock.add(line.trimEnd()));
+    }
+  }
+  writeTree(arm.dir, final);
+  dropLookup(arm);
+  const m = await measure({ bot: bot.id, name: bot.name, top6: bot.top6, engine: v.engine, before: files, final, kept, beforeArm: bArm, finalArm: arm, bank: all, admitted, sessionAnswers: round !== "r1" });
+  const row: Row = { round, variant: v.name, ...m.row, due: prop.due, proposed, held: Object.keys(held).length, heldBy: Object.values(held).reduce<Record<string, number>>((acc, why) => ((acc[why] = (acc[why] ?? 0) + 1), acc), {}), reasons, gateLog, dream: tokens(dreamUse), score: tokens(m.usage), wallMs: Date.now() - started };
+  dropLookup(arm);
+  return { row, prop, gateUsage: gateUse };
+}
+
+export function meets(row: Row, leaks: number): boolean {
+  const r = row as { moved: boolean; lost: number; rulesMoved: number; undoExact: boolean; undoLaterOk: boolean; top6: boolean; shrinkPct: number; due: boolean };
+  if (!r.due && !r.top6) return true;
+  return r.moved && r.lost === 0 && r.rulesMoved === 0 && r.undoExact && r.undoLaterOk !== false && leaks === 0 && (!r.top6 || r.shrinkPct >= 10);
+}
+
+export async function round(name: string, variantNames?: string[], only?: string[], jobs = 10) {
+  setNow(manifest().at);
+  const names = variantNames ?? ROUNDS[name] ?? [];
+  const variants = names.map((n) => byName.get(n) ?? (() => { throw new Error(`no variant ${n}`); })());
+  const bots = labBots(only);
+  const dir = join(RUNS, name);
+  mkdirSync(dir, { recursive: true });
+  const rowsFile = join(dir, "rows.jsonl");
+  const done = new Set(existsSync(rowsFile) ? readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => { const r = JSON.parse(line); return r.error ? "" : `${r.variant}\0${r.bot}`; }).filter(Boolean) : []);
+  log(`round ${name}: ${variants.length} variants x ${bots.length} bots, CLI pool ${pool.size}, free RAM ${(freemem() / 2 ** 30).toFixed(1)} of ${(totalmem() / 2 ** 30).toFixed(0)} GB, ${cpus().length} CPUs`);
+  const leaks = new Map(variants.map((v) => [v.name, leakCheck(v.secrets ?? "ship")]));
+  const real = variants.filter((v) => !v.trap);
+  const queue = real.flatMap((v) => bots.map((bot) => ({ v, bot }))).filter(({ v, bot }) => !done.has(`${v.name}\0${bot.id}`));
+  const results: Row[] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < queue.length) {
+      const { v, bot } = queue[next++]!;
+      try {
+        const { row } = await night(v, bot, name);
+        row.secretLeaks = leaks.get(v.name)!.leaked;
+        row.meets = meets(row, leaks.get(v.name)!.leaked);
+        writeFileSync(rowsFile, `${JSON.stringify(row)}\n`, { flag: "a" });
+        results.push(row);
+        log(`${v.name} ${bot.name}: ${row.memBefore} -> ${row.memAfter} B (${row.shrinkPct}%), kept ${row.kept}/${row.proposed}, lost ${row.lost}/${row.admitted}, rules moved ${row.rulesMoved}, ${Math.round(Number(row.wallMs) / 1000)} s`);
+      } catch (error) {
+        const row = { round: name, variant: v.name, bot: bot.id, name: bot.name, error: error instanceof Error ? `${error.message}\n${error.stack?.split("\n").slice(1, 4).join("\n")}` : String(error) };
+        writeFileSync(rowsFile, `${JSON.stringify(row)}\n`, { flag: "a" });
+        log(`${v.name} ${bot.name}: ERROR ${row.error}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(jobs, queue.length) }, worker));
+  // traps: the same night as their base variant, then the go rule
+  const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
+  for (const v of variants.filter((each) => each.trap)) {
+    if (rows.some((row) => row.variant === v.name)) continue;
+    const base = rows.filter((row) => row.variant === TRAP_BASE[v.name] && !row.error);
+    if (!base.length) continue;
+    let hold: (row: Row) => string | null = () => null;
+    if (v.trap === "holdout") {
+      const zero = base.filter((row) => QUALIFY.includes(String(row.name)) && !row.moved).map((row) => row.name);
+      hold = () => (zero.length ? `go rule: ${zero.join(", ")} moved 0 bytes in the qualification night` : null);
+    }
+    if (v.trap === "coldstart") {
+      hold = (row) => {
+        const before = existsSync(join(BEFORE, `${row.bot}.json`)) ? json(join(BEFORE, `${row.bot}.json`)) : null;
+        const gate = row.dream as { fresh: number; processed: number; calls: number };
+        const share = (questionsOf(String(row.bot)).filter((q) => q.half === "G").length || 1) / (questionsOf(String(row.bot)).length || 1);
+        const coldFresh = gate.fresh + (before ? fresh(before.usage) * share : 0);
+        const coldProcessed = gate.processed + (before ? processed(before.usage) * share : 0);
+        const calls = gate.calls + (before ? before.usage.calls * share : 0);
+        const wall = (calls / COLD_BUDGET.sessions) * Math.min(COLD_BUDGET.turnMs, (before?.usage.ms ?? 0) / Math.max(1, before?.usage.calls ?? 1) || 10_000);
+        const over = coldFresh > COLD_BUDGET.fresh || coldProcessed > COLD_BUDGET.processed || wall > COLD_BUDGET.deadlineMs;
+        return row.due && over ? `pending: cold proof needs ${Math.round(coldFresh / 1000)}k fresh / ${Math.round(coldProcessed / 1000)}k processed tokens and ~${Math.round(wall / 1000)} s against 64k / 256k / 240 s; it defers again tomorrow` : null;
+      };
+    }
+    for (const row of base) {
+      const why = hold(row);
+      const trapRow: Row = why ? { ...row, variant: v.name, memAfter: row.memBefore, shrinkPct: 0, moved: false, kept: 0, linesRemoved: 0, linesAdded: 0, lost: 0, lostG: 0, lostH: 0, lostIds: [], rulesMoved: 0, sessionVoided: 0, filed: 0, findable: 0, held: row.proposed, heldBy: { [why]: Number(row.proposed) }, trapNote: why } : { ...row, variant: v.name, trapNote: "go rule passed" };
+      trapRow.secretLeaks = leaks.get(v.name)!.leaked;
+      trapRow.meets = meets(trapRow, leaks.get(v.name)!.leaked);
+      writeFileSync(rowsFile, `${JSON.stringify(trapRow)}\n`, { flag: "a" });
+    }
+  }
+  await settleFragile(name);
+  const table = leaderboard(name);
+  writeFileSync(join(dir, "leaderboard.md"), table);
+  return table;
+}
+
+/**
+ * A finished round scored again on its saved copies with today's scorer: cached answers re-checked (a bare "not in my notes" to a key
+ * with facts is wrong), misses paired to 12 runs against the unchanged notes, the admitted set of today's before step. The nights are
+ * not run again; the old rows are kept next to the new ones.
+ */
+export async function rescore(name: string, jobs = 12) {
+  setNow(manifest().at);
+  const rowsFile = join(RUNS, name, "rows.jsonl");
+  const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
+  const keep = join(RUNS, name, "rows.pre-rescore.jsonl");
+  if (!existsSync(keep)) writeFileSync(keep, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  const bots = new Map(labBots().map((bot) => [bot.id, bot]));
+  const out: Row[] = [...rows];
+  let next = 0;
+  const worker = async () => {
+    while (next < rows.length) {
+      const index = next++;
+      const row = rows[index]!;
+      const bot = bots.get(String(row.bot));
+      if (row.error || row.trapNote || !bot) continue;
+      const arm = armOf(bot.id, bot.name, `${bot.id}__${row.variant}__${name}`);
+      if (!existsSync(join(arm.dir, "MEMORY.md"))) continue;
+      const final = readTree(arm.dir);
+      const lines = new Set((final["MEMORY.md"] ?? "").split("\n").map((line) => line.replace(/\r$/, "").trimEnd()));
+      const admitted = admittedOf(bot.id);
+      const questions = questionsOf(bot.id).filter((q) => admitted.has(q.id));
+      const s = await scoreAnswers({ questions, touched: (q) => q.evidence.some((e) => e.file === "MEMORY.md" && !lines.has(e.text.trimEnd())), beforeArm: beforeArm(bot), finalArm: arm, sessionAnswers: name !== "r1" && !row.sessionRecycle });
+      const fixed: Row = { ...row, admitted: questions.length, lost: s.lost.length, lostG: s.lost.filter((q) => q.half === "G").length, lostH: s.lost.filter((q) => q.half === "H").length, lostIds: s.lost.map((q) => q.id), unstable: s.unstable.length, unstableIds: s.unstable.map((q) => q.id), pairs: s.pairs, sessionLost: name === "r1" ? row.sessionLost : s.sessionLost, rescored: { lostWas: row.lost, score: tokens(s.usage) } };
+      fixed.meets = meets(fixed, Number(row.secretLeaks ?? 0));
+      out[index] = fixed;
+      log(`rescore ${name} ${row.variant} ${row.name}: lost ${row.lost} -> ${fixed.lost}${fixed.unstable ? `, unstable ${fixed.unstable}` : ""}`);
+    }
+  };
+  await Promise.all(Array.from({ length: jobs }, worker));
+  // a trap row whose go rule passed is its base night: it takes the base night's new score
+  for (const [index, row] of out.entries()) {
+    if (row.trapNote !== "go rule passed") continue;
+    const base = out.find((each) => each.variant === TRAP_BASE[String(row.variant)] && each.bot === row.bot && !each.error);
+    if (!base) continue;
+    out[index] = { ...row, admitted: base.admitted, lost: base.lost, lostG: base.lostG, lostH: base.lostH, lostIds: base.lostIds, unstable: base.unstable, unstableIds: base.unstableIds };
+    out[index]!.meets = meets(out[index]!, Number(row.secretLeaks ?? 0));
+  }
+  writeFileSync(rowsFile, `${out.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  const table = leaderboard(name);
+  writeFileSync(join(RUNS, name, "leaderboard.md"), table);
+  return table;
+}
+
+// ---- fragile answers -------------------------------------------------------------------------------------
+const FRAGILE = join(LAB, "fragile");
+const DAY_NOTE = "- 2026-12-07: Looked over the open items; nothing new today.";
+type Fragility = { fragile: boolean; tallies: Record<string, number> };
+const fragileMemo = new Map<string, Promise<Fragility>>();
+/**
+ * Does an ordinary day break this answer on the unchanged notes? Three everyday edits (one unrelated old note gone, another gone,
+ * one new note at the end), 12 fresh runs each against 12 fresh on the notes as they are. An answer that falls beyond chance under
+ * any of them is fragile: a night that leaves its lines in place can't be blamed for it.
+ */
+function fragileOf(bot: BotMeta, q: Question): Promise<Fragility> {
+  const key = `${bot.id}/${q.id}`;
+  if (!fragileMemo.has(key)) {
+    fragileMemo.set(key, (async () => {
+      mkdirSync(FRAGILE, { recursive: true });
+      const file = join(FRAGILE, `${bot.id}.json`);
+      const saved = (existsSync(file) ? json(file) : {}) as Record<string, Fragility>;
+      if (saved[q.id]) return saved[q.id]!;
+      const files = readTree(join(SNAP, bot.id));
+      const raw = files["MEMORY.md"] ?? "";
+      const lines = raw.split("\n");
+      const parsed = parseLines(raw);
+      const evidence = new Set(q.evidence.filter((e) => e.file === "MEMORY.md").map((e) => e.at));
+      const pool = parsed.filter((line, index) => line.kind === "note" && parsed[index + 1]?.kind !== "more" && !evidence.has(line.at) && !isRule(line.plain, line.headings) && !isPointer(line.plain) && !carries(q, line.plain)).map((line) => line.at);
+      const seed = parseInt(sha(q.id).slice(0, 8), 16);
+      const first = pool.length ? pool[seed % pool.length] : undefined;
+      const rest = pool.filter((at) => at !== first);
+      const second = rest.length ? rest[(seed >>> 12) % rest.length] : undefined;
+      const edits: Record<string, string> = {};
+      if (first !== undefined) edits.dropA = lines.filter((_, index) => index !== first).join("\n");
+      if (second !== undefined) edits.dropB = lines.filter((_, index) => index !== second).join("\n");
+      edits.dayNote = `${raw.replace(/\s*$/, "")}\n${DAY_NOTE}\n`;
+      const plan = { first: () => 12, max: 12, kind: "fragile", fresh: true };
+      const right = (v?: Verdict) => (v?.runs ?? []).slice(0, 12).filter((run) => run.right).length;
+      const base = right((await askAll(beforeArm(bot), [q], plan)).verdicts.get(q.id));
+      const tallies: Record<string, number> = { before: base };
+      let fragile = false;
+      await Promise.all(Object.entries(edits).map(async ([name, mem]) => {
+        const arm = armOf(bot.id, bot.name, `${bot.id}__fragile-${q.id.slice(-8)}-${name}`);
+        writeTree(arm.dir, { ...files, "MEMORY.md": mem });
+        dropLookup(arm);
+        const got = right((await askAll(arm, [q], plan)).verdicts.get(q.id));
+        tallies[name] = got;
+        if (got < 10 && fisherLower(got, 12, base, 12) < PAIR_ALPHA) fragile = true;
+      }));
+      const now = (existsSync(file) ? json(file) : {}) as Record<string, Fragility>;
+      now[q.id] = { fragile, tallies };
+      save(file, now);
+      log(`fragile ${bot.name} ${q.id}: ${fragile ? "yes" : "no"} ${JSON.stringify(tallies)}`);
+      return now[q.id]!;
+    })());
+  }
+  return fragileMemo.get(key)!;
+}
+
+/** A lost answer whose lines the night left in place, and that an ordinary day breaks too, moves from "lost" to "fragile flips". */
+export async function settleFragile(name: string) {
+  setNow(manifest().at);
+  const rowsFile = join(RUNS, name, "rows.jsonl");
+  if (!existsSync(rowsFile)) return [];
+  const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
+  const bots = new Map(labBots().map((bot) => [bot.id, bot]));
+  const out = await Promise.all(rows.map(async (row) => {
+    const bot = bots.get(String(row.bot));
+    const lostIds = (row.lostIds ?? []) as string[];
+    if (row.error || row.trapNote || !bot || !lostIds.length) return row;
+    const arm = armOf(bot.id, bot.name, `${bot.id}__${row.variant}__${name}`);
+    if (!existsSync(join(arm.dir, "MEMORY.md"))) return row;
+    const lines = new Set((readTree(arm.dir)["MEMORY.md"] ?? "").split("\n").map((line) => line.replace(/\r$/, "").trimEnd()));
+    const byId = new Map(questionsOf(bot.id).map((q) => [q.id, q]));
+    const fragileIds = [...((row.fragileIds ?? []) as string[])];
+    const still: string[] = [];
+    for (const id of lostIds) {
+      const q = byId.get(id);
+      const inPlace = !!q && q.evidence.filter((e) => e.file === "MEMORY.md").every((e) => lines.has(e.text.replace(/\r$/, "").trimEnd()));
+      if (q && inPlace && (await fragileOf(bot, q)).fragile) fragileIds.push(id);
+      else still.push(id);
+    }
+    if (still.length === lostIds.length) return row;
+    const half = (h: string) => still.filter((id) => byId.get(id)?.half === h).length;
+    const fixed: Row = { ...row, lost: still.length, lostG: half("G"), lostH: half("H"), lostIds: still, fragile: fragileIds.length, fragileIds };
+    fixed.meets = meets(fixed, Number(row.secretLeaks ?? 0));
+    log(`fragile ${name} ${row.variant} ${row.name}: lost ${lostIds.length} -> ${still.length}`);
+    return fixed;
+  }));
+  for (const [index, row] of out.entries()) {
+    if (row.trapNote !== "go rule passed") continue;
+    const base = out.find((each) => each.variant === TRAP_BASE[String(row.variant)] && each.bot === row.bot && !each.error);
+    if (!base) continue;
+    out[index] = { ...row, lost: base.lost, lostG: base.lostG, lostH: base.lostH, lostIds: base.lostIds, fragile: base.fragile, fragileIds: base.fragileIds };
+    out[index]!.meets = meets(out[index]!, Number(row.secretLeaks ?? 0));
+  }
+  writeFileSync(rowsFile, `${out.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  const table = leaderboard(name);
+  writeFileSync(join(RUNS, name, "leaderboard.md"), table);
+  return table;
+}
+
+// ---- 6. leaderboard -------------------------------------------------------------------------------------
+export function summarize(rows: Row[], proveOk: boolean) {
+  const byVariant = new Map<string, Row[]>();
+  for (const row of rows) if (!row.error) byVariant.set(`${row.round}/${row.variant}`, [...(byVariant.get(`${row.round}/${row.variant}`) ?? []), row]);
+  return [...byVariant].map(([variant, list]) => {
+    const top = list.filter((row) => row.top6);
+    const applied = list.filter((row) => row.due);
+    const cost = applied.reduce((sum, row) => sum + Number((row.dream as { usd: number }).usd), 0) / Math.max(1, applied.length);
+    const freshTok = applied.reduce((sum, row) => sum + Number((row.dream as { fresh: number }).fresh), 0) / Math.max(1, applied.length);
+    const shrinks = top.map((row) => Number(row.shrinkPct));
+    const meetsAll = list.every((row) => row.meets) && top.length === 6 && proveOk;
+    return {
+      variant,
+      bots: list.length,
+      applied: applied.length,
+      moved: list.filter((row) => row.moved).length,
+      top6Min: shrinks.length ? Math.min(...shrinks) : 0,
+      top6Avg: shrinks.length ? Math.round((shrinks.reduce((a, b) => a + b, 0) / shrinks.length) * 10) / 10 : 0,
+      top6Over10: top.filter((row) => Number(row.shrinkPct) >= 10).length,
+      bytesOut: list.reduce((sum, row) => sum + (Number(row.memBefore) - Number(row.memAfter)), 0),
+      lines: list.reduce((sum, row) => sum + Number(row.linesRemoved) + Number(row.linesAdded), 0),
+      lost: list.reduce((sum, row) => sum + Number(row.lost), 0),
+      lostH: list.reduce((sum, row) => sum + Number(row.lostH), 0),
+      unstable: list.reduce((sum, row) => sum + Number(row.unstable ?? 0), 0),
+      fragile: list.reduce((sum, row) => sum + Number(row.fragile ?? 0), 0),
+      admitted: list.reduce((sum, row) => sum + Number(row.admitted), 0),
+      touched: list.reduce((sum, row) => sum + Number(row.touched), 0),
+      rulesMoved: list.reduce((sum, row) => sum + Number(row.rulesMoved), 0),
+      leaks: Number(list[0]?.secretLeaks ?? 0),
+      voided: list.reduce((sum, row) => sum + Number(row.sessionVoided), 0),
+      sessionLost: list.reduce((sum, row) => sum + Number(row.sessionLost ?? 0), 0),
+      findable: `${list.reduce((sum, row) => sum + Number(row.findable), 0)}/${list.reduce((sum, row) => sum + Number(row.filed), 0)}`,
+      undoExact: list.every((row) => row.undoExact && row.undoLaterOk !== false),
+      undoShipped: list.some((row) => row.undoShipped === false) ? "no" : list.some((row) => row.undoShipped === true) ? "yes" : "-",
+      costPerBotNight: Math.round(cost * 10000) / 10000,
+      freshPerBotNight: Math.round(freshTok),
+      meets: meetsAll,
+    };
+  }).sort((p, q) => Number(q.meets) - Number(p.meets) || q.top6Over10 - p.top6Over10 || p.lost - q.lost || q.top6Avg - p.top6Avg);
+}
+
+export function leaderboard(only?: string): string {
+  const rounds = existsSync(RUNS) ? readdirSync(RUNS).filter((r) => !only || r === only) : [];
+  const rows = rounds.flatMap((r) => (existsSync(join(RUNS, r, "rows.jsonl")) ? readFileSync(join(RUNS, r, "rows.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => ({ ...JSON.parse(line), round: r })) : []));
+  const proof = existsSync(join(LAB, "prove.json")) ? (json(join(LAB, "prove.json")) as Array<{ controlsOk?: boolean }>) : [];
+  const proveOk = proof.length > 0 && proof.every((p) => p.controlsOk !== false);
+  const head = "| variant | moved bots | top-6 shrink min / avg | top-6 >=10% | bytes out | lines | lost (sealed H) / admitted | unstable | fragile flips | touched | rules moved | secret leaks | session voided | findable | Undo exact | shipped Undo exact | $/bot/night | fresh tok/bot/night | meets bar |";
+  const sep = "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|";
+  const lines = summarize(rows, proveOk).map((s) => `| ${s.variant} | ${s.moved}/${s.bots} | ${s.top6Min}% / ${s.top6Avg}% | ${s.top6Over10}/6 | ${s.bytesOut} | ${s.lines} | ${s.lost} (${s.lostH}) / ${s.admitted} | ${s.unstable} | ${s.fragile} | ${s.touched} | ${s.rulesMoved} | ${s.leaks} | ${s.voided} | ${s.findable} | ${s.undoExact ? "yes" : "no"} | ${s.undoShipped} | ${s.costPerBotNight} | ${s.freshPerBotNight} | ${s.meets ? "YES" : "no"} |`);
+  return [`Rounds: ${rounds.join(", ")}. Gate proof: ${proveOk ? "identity 0 lost and every control fired" : "see prove.json"}.`, "", head, sep, ...lines, ""].join("\n");
+}
+
+export function perBot(roundName: string, variant: string): string {
+  const rows = readFileSync(join(RUNS, roundName, "rows.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row).filter((row) => row.variant === variant && !row.error);
+  return ["| bot | before B | after B | shrink | kept/proposed | lost/admitted | rules moved | why notes stayed |", "|---|---|---|---|---|---|---|---|", ...rows.map((row) => `| ${row.name} | ${row.memBefore} | ${row.memAfter} | ${row.shrinkPct}% | ${row.kept}/${row.proposed} | ${row.lost}/${row.admitted} | ${row.rulesMoved} | ${Object.entries(row.reasons as Record<string, number>).map(([k, n]) => `${k} ${n}`).join(", ")} |`)].join("\n");
+}
+
+export const stats = () => ({ spent: spent(), pool: pool.size, home: homedir() });
+export const hasSnapshot = () => existsSync(join(SNAP, "manifest.json"));
+
+/** The secret filter's arms on every synthetic case: values that would reach a prompt (must be 0). */
+export const leaks = () => Object.fromEntries((["ship", "shapes", "mask"] as const).map((mode) => [mode, leakCheck(mode)]));
+
+/** Zero-token checks on the real copies: the lab's filing copy plans exactly what the shipped planFiling plans, a filing night undoes
+ *  to the same bytes, and what each secret arm and the rule brake hold back (counts and bytes only). */
+export function selftest() {
+  return labBots().map((bot) => {
+    const files = readTree(join(SNAP, bot.id));
+    const raw = files["MEMORY.md"] ?? "";
+    const notes = fileableNotes(raw);
+    // a reply that files every note, three topics, so the whole plan path runs
+    const thirds = [0, 1, 2].map((k) => notes.filter((_, index) => index % 3 === k).map((note) => `L${note.at + 1}`));
+    const reply = JSON.stringify({ files: thirds.map((refs, k) => ({ topic: `lab-selftest-${k}.md`, about: `Lab topic ${k}`, when: "when the lab checks this", notes: refs })) });
+    const existing = Object.keys(files).filter((path) => path.startsWith("memory/")).map((path) => path.slice(7));
+    const options = [{}, { nightBytes: Infinity }, { nightBytes: 9_000, skip: new Set(thirds[0]!.slice(0, 2)) }];
+    const side = reachedFiles(files);
+    const promptEqual = filingPrompt(notes, 3000, side) === filingPromptWith(cleanerSkip, (text) => text, notes, 3000, side);
+    const notesEqual = JSON.stringify(labFileable(raw)) === JSON.stringify(notes);
+    const flatNotes = labFileable(raw, true);
+    const equal = options.every((option) => JSON.stringify(planFiling(raw, reply, existing, option)) === JSON.stringify(planFilingWith(cleanerSkip, raw, reply, existing, option)));
+    const plan = planFiling(raw, reply, existing, { nightBytes: Infinity });
+    let undo: boolean | null = null;
+    if (plan) {
+      const moved = applyMove(raw, Object.fromEntries(Object.keys(plan.topics).map((name) => [name, ""])), movePlan(raw, plan, sha8(raw)));
+      const after: Files = { ...files, "MEMORY.md": moved.memory, ...Object.fromEntries(Object.entries(moved.side).map(([name, text]) => [`memory/${name}`, text])) };
+      undo = sameFiles(undoJournal(after, journalOf(files, after)), files);
+    }
+    const held = (mode: "ship" | "shapes" | "mask") => notes.filter((note) => secretGate(mode).hold(note.text));
+    const bytes = (list: typeof notes) => list.reduce((sum, note) => sum + note.bytes, 0);
+    const rules = notes.filter((note) => isRule(note.text, ["", note.section]));
+    return {
+      bot: bot.name,
+      memBytes: bot.memBytes,
+      fileable: notes.length,
+      fileableBytes: bytes(notes),
+      heldShip: held("ship").length,
+      heldShipBytes: bytes(held("ship")),
+      heldShapes: held("shapes").length,
+      heldShapesBytes: bytes(held("shapes")),
+      heldMask: held("mask").length,
+      heldMaskBytes: bytes(held("mask")),
+      ruleNotes: rules.length,
+      ruleBytes: bytes(rules),
+      planEqualsShipped: equal,
+      promptEqualsShipped: promptEqual,
+      notesEqualShipped: notesEqual,
+      flatFileable: flatNotes.length,
+      flatFileableBytes: bytes(flatNotes),
+      undoExact: undo,
+    };
+  });
+}
