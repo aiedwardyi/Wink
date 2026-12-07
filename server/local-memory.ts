@@ -1,6 +1,6 @@
 // Import Memory's offer of the notes other AI tools already keep on this PC.
-// Finding them only lists folders and stats files; a note is read only after the user
-// taps Import, and saved only when they then tap Add to Memory, the way a paste is.
+// Finding them reads, on this PC only, the notes not yet imported or changed since, to offer only what is new;
+// a note is saved only when the user taps Import and then Add to Memory, the way a paste is.
 // Only Claude Code's auto memory is offered: Wink's Claude bots run with it off, so it is new to them.
 // Left out on purpose, because the bots of that engine already read them: ~/.claude/CLAUDE.md
 // (natively, or through account-shared-setup.ts), Codex's AGENTS.md, and ~/.gemini/GEMINI.md, which
@@ -12,7 +12,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, type 
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
-import { aboutYouSources, factsOf, keyOf, localNotesSeen, saveLocalNotesSeen } from "./about-you.ts";
+import { aboutYouSources, factsOf, keyOf, localNotesSeen, saveLocalNotesSeen, type AboutYouSource } from "./about-you.ts";
 import { MEMORY_MAX_LINES } from "./workspace.ts";
 
 /** What the notes bring at most, over every import from one tool: the lines every prompt carries. */
@@ -120,28 +120,19 @@ const noteText = (raw: string) => raw
  * LOCAL_NOTES_MAX_FACTS over every import, counting what it already saved, so tapping again never adds
  * past that; what is left over is counted in left. */
 export function readLocalNotes(home = homedir()): LocalNotesRead {
-  const saved = new Map(aboutYouSources().map(({ source, facts }) => [source, facts]));
-  const seen = new Map<string, Set<string>>();
+  const saved = aboutYouSources();
   const room = new Map<string, number>();
   const groups = new Map<string, string[]>();
   let found = 0;
   let hidden = 0;
   let left = 0;
   const notes = localNotes(home);
-  for (const note of notes) {
-    const text = readNote(note);
-    if (text === null) continue;
-    const facts = factsOf(noteText(text));
-    found += facts.facts.length;
-    hidden += facts.hidden + facts.flagged.length;
-    const keys = seen.get(note.source) ?? new Set((saved.get(note.source) ?? []).map(keyOf));
-    seen.set(note.source, keys);
-    let space = room.get(note.source) ?? LOCAL_NOTES_MAX_FACTS - (saved.get(note.source)?.length ?? 0);
+  for (const { note, facts } of newFacts(notes, saved)) {
+    found += facts.found;
+    hidden += facts.hidden;
+    let space = room.get(note.source) ?? LOCAL_NOTES_MAX_FACTS - (saved.find(({ source }) => source === note.source)?.facts.length ?? 0);
     const group = groups.get(note.source) ?? [];
-    for (const fact of facts.facts) {
-      const key = keyOf(fact);
-      if (!key || keys.has(key)) continue;
-      keys.add(key);
+    for (const fact of facts.fresh) {
       if (space > 0) {
         group.push(fact);
         space--;
@@ -153,6 +144,25 @@ export function readLocalNotes(home = homedir()): LocalNotesRead {
   const stamps = notes.map(({ stamp }) => stamp);
   if (!groups.size) recordSeen(notes, new Set(stamps));
   return { groups: [...groups].map(([source, facts]) => ({ source, facts })), found, hidden, left, seen: stamps };
+}
+
+// each readable note's facts through the password filter, and in fresh those its tool has not saved nor an earlier note brought
+function newFacts(notes: Note[], saved: AboutYouSource[]) {
+  const seen = new Map(saved.map(({ source, facts }) => [source, new Set(facts.map(keyOf))]));
+  return notes.flatMap((note) => {
+    const text = readNote(note);
+    if (text === null) return [];
+    const facts = factsOf(noteText(text));
+    const keys = seen.get(note.source) ?? new Set<string>();
+    seen.set(note.source, keys);
+    const fresh = facts.facts.filter((fact) => {
+      const key = keyOf(fact);
+      if (!key || keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    });
+    return [{ note, facts: { found: facts.facts.length, hidden: facts.hidden + facts.flagged.length, fresh } }];
+  });
 }
 
 // each tool's record is replaced by its notes as they are now, so one changed since the tap stays new
@@ -170,11 +180,14 @@ export function markLocalNotesSeen(seen: string[], home = homedir()): LocalNotes
   return localNotesFound(home);
 }
 
-/** Finding them opens nothing before the tap; a note already imported, and not changed since, is not offered,
- * nor any note of a tool whose saved lines already fill what it may bring, since the tap could add none. */
+/** The notes the tap would bring something from: a note already imported, and not changed since, is not opened,
+ * nor any note of a tool whose saved lines already fill what it may bring; of the rest, only a note holding a fact
+ * not yet in Import Memory is offered, so one Claude Code rewrote without adding a fact stays imported. */
 export function localNotesFound(home = homedir()): LocalNotesFound {
   const seen = localNotesSeen();
-  const full = new Set(aboutYouSources().filter(({ facts }) => facts.length >= LOCAL_NOTES_MAX_FACTS).map(({ source }) => source));
-  const notes = localNotes(home).filter(({ source, stamp }) => !full.has(source) && !seen[source]?.includes(stamp));
+  const saved = aboutYouSources();
+  const full = new Set(saved.filter(({ facts }) => facts.length >= LOCAL_NOTES_MAX_FACTS).map(({ source }) => source));
+  const unseen = localNotes(home).filter(({ source, stamp }) => !full.has(source) && !seen[source]?.includes(stamp));
+  const notes = newFacts(unseen, saved).filter(({ facts }) => facts.fresh.length).map(({ note }) => note);
   return { sources: [...new Set(notes.map((note) => note.source))], notes: notes.length };
 }
