@@ -479,8 +479,10 @@ const TOOLS = [
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
           type: "array",
-          items: { type: "string" },
-          description: "Optional 2-5 answers of a few words each, shown as one-tap buttons.",
+          // a plain string or {label, detail}: a type list, not oneOf (see the note on ROUTINE_SCHEDULE_SCHEMA);
+          // the object's keys live in the description, inside the schema budget every turn pays
+          items: { type: ["string", "object"] },
+          description: "2-5 one-tap answers of a few words, or {label, detail}.",
         },
       },
       required: ["question"],

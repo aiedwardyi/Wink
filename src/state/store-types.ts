@@ -17,6 +17,8 @@ export interface OptionCardData {
   title: string;
   subtitle: string;
   options: string[];
+  /** an ask_user card: each option's one-line detail, "" for none */
+  details?: string[];
   answered?: string;
   dismissed?: boolean;
   /** Present when this card is a live provider ask (approval/question). */
