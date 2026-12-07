@@ -201,28 +201,44 @@ describe("BackNavigation", () => {
     expect(second).toHaveBeenCalledOnce();
   });
 
-  // a phone can drop a rewind (a Back press cancels it) or deliver it after a later Back
+  // a phone can drop a rewind (a Back press cancels it) or deliver it after a later Back;
+  // pushes wait behind rewinds still in flight, as a browser orders them
   function droppingHistory() {
     const entries: unknown[] = [null];
-    const queued: number[] = [];
+    const queued: (number | { state: unknown })[] = [];
+    const push = (state: unknown) => {
+      entries.splice(history.index + 1);
+      entries.push(state);
+      history.index++;
+    };
     const history = {
       index: 0,
       drop: false,
+      left: false,
       get state() {
         return entries[history.index];
       },
       pushState: (state: unknown) => {
-        entries.splice(history.index + 1);
-        entries.push(state);
-        history.index++;
+        if (queued.length) queued.push({ state });
+        else push(state);
       },
       go: (delta: number) => {
         if (!history.drop) queued.push(delta);
       },
       land: (navigation: BackNavigation) => {
         while (queued.length) {
-          const target = history.index + queued.shift()!;
-          if (target < 0 || target >= entries.length) continue;
+          const step = queued.shift()!;
+          if (typeof step !== "number") {
+            push(step.state);
+            continue;
+          }
+          const target = history.index + step;
+          // below our first entry is the site visited before the app
+          if (target < 0) {
+            history.left = true;
+            return;
+          }
+          if (target >= entries.length) continue;
           history.index = target;
           navigation.pop(backDepth(entries[target]));
         }
@@ -271,6 +287,25 @@ describe("BackNavigation", () => {
 
     history.back(navigation);
     expect(trash.close).toHaveBeenCalledOnce();
+  });
+
+  it("stays in the app when Back comes before the rewind lands", () => {
+    const history = droppingHistory();
+    const { navigation, chat, drawer, restored, trash } = restoreThenOpenTrash(history);
+
+    history.back(navigation);
+    navigation.sync([chat, restored, drawer]);
+    history.land(navigation);
+    expect(history.left).toBe(false);
+    expect(history.index).toBe(3);
+    expect(trash.close).toHaveBeenCalledOnce();
+    expect(drawer.close).not.toHaveBeenCalled();
+    expect(restored.close).not.toHaveBeenCalled();
+    expect(chat.close).not.toHaveBeenCalled();
+
+    history.back(navigation);
+    expect(drawer.close).toHaveBeenCalledOnce();
+    expect(restored.close).not.toHaveBeenCalled();
   });
 
   it("drops deleted chats from the selection trail", () => {
