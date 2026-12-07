@@ -118,6 +118,8 @@ mac:
       to: cua-sdk
     - from: dist-native/cloudflared/darwin-${arch}/cloudflared
       to: cloudflared/cloudflared
+    - from: build/mac/ko.lproj
+      to: ko.lproj
   extendInfo:
     NSMicrophoneUsageDescription: Wink uses the microphone for voice dictation into the composer.
     NSSpeechRecognitionUsageDescription: Wink transcribes your voice on-device to type messages for you.

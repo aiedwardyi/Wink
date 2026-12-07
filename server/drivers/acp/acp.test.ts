@@ -175,6 +175,7 @@ describe("Grok warm leases (recorded transport)", () => {
     await pool.closeAll("test complete", { final: true });
     for (const peer of peers) peer.end(0);
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
   });
 
@@ -629,6 +630,32 @@ describe("Grok warm leases (recorded transport)", () => {
       { type: "runtime.error", message: "the sign-in changed while the reply was starting" },
       { type: "turn.completed", ok: false, stopReason: "sign_in_changed" },
     ]);
+  });
+
+  it.each([
+    { change: "a token refresh", user: "one", moved: false },
+    { change: "another account", user: "two", moved: true },
+  ])("$change while the first Send after launch signs in", async ({ user, moved }) => {
+    const home = temps.make(join(tmpdir(), "omb-grok-refresh-"));
+    const signIn = (id: string, token: string) => writeFileSync(join(home, "auth.json"), JSON.stringify({
+      [`https://auth.x.ai::${id}`]: { key: `access-${token}`, refresh_token: `refresh-${token}`, expires_at: token, user_id: id, email: `${id}@example.test` },
+    }));
+    signIn("one", "launch");
+    vi.stubEnv("GROK_HOME", home);
+    held.add("0:authenticate");
+    await start({ warmSessionIdentity: grokSupport.warmSessionIdentity });
+    const sending = instance.adapter.sendTurn({ ...shape(), text: "OK" });
+    await drain();
+    signIn(user, "refreshed");
+    peers[0].pending.get("authenticate")!();
+    await drain();
+    await sending;
+    await drain();
+    const errors = recorder.events.filter((event) => event.type === "runtime.error");
+    expect(errors.map((event) => event.message)).toEqual(moved ? ["the sign-in changed while the reply was starting"] : []);
+    expect(recorder.events.at(-1)).toMatchObject(moved
+      ? { type: "turn.completed", ok: false, stopReason: "sign_in_changed" }
+      : { type: "turn.completed", ok: true });
   });
 
   it.each(["auth hash", "generation"])("a returned old-account turn is closed, not offered (%s)", async (change) => {

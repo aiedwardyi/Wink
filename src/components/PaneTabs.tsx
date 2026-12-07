@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { EASE_STANDARD, MOTION_MODERATE_MS } from "@/lib/motion";
 import { hapticTick, reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
-import { moveTab, PANE_KEY, type PaneEntry, type PaneTool } from "@/lib/show-pane";
+import { moveTab, type PaneEntry, type PaneTool } from "@/lib/show-pane";
 import { LIFT_SCALE, LONG_PRESS_MS, LONG_PRESS_SLOP, soften } from "@/lib/use-touch-drag";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import { shortcutLabel } from "@/lib/shortcuts";
@@ -33,7 +33,7 @@ function ToolRows({ rows, onPick }: { rows: readonly ToolRow[]; onPick: (tool: P
           <button key={tool} type="button" role="menuitem" data-pane-tool={tool} aria-disabled={dim || undefined} title={off} onClick={() => { if (!dim) onPick(tool); }} className={cn(ROW, dim ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
             <Icon size={16} aria-hidden className="shrink-0 text-ink-secondary" />
             <span className="flex-1">{t(TOOL_LABEL[tool])}</span>
-            <kbd className="pl-6 font-sans text-[12px] text-ink-secondary pointer-coarse:hidden">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : `Alt+${PANE_KEY[tool]}`}</kbd>
+            <kbd className="pl-6 font-sans text-[12px] text-ink-secondary pointer-coarse:hidden">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : shortcutLabel(tool)}</kbd>
           </button>
         );
       })}

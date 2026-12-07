@@ -29,11 +29,13 @@ import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { isAskUserCard, pinnedQuestion, shownAnswer } from "@/lib/open-question";
+import { isAskUserCard, needsYou, pinnedQuestion, shownAnswer } from "@/lib/open-question";
+import { isOpenRequest } from "../../shared/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
 import { groupResponseHint, taggedResponder } from "@/lib/group-routing";
+import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { ChatOptionChips } from "./ChatOptionChips";
@@ -80,6 +82,7 @@ import { useTranslationAvailable } from "@/lib/room-translate";
 import { ActivityRun } from "./ActivityRun";
 import { FolderFix } from "./FolderFix";
 import { CHAT_IMAGE } from "@/lib/chat-image";
+import { takeNoteHome } from "@/lib/notes-home";
 import { cn } from "@/lib/cn";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { useFindCurrentId } from "@/lib/chat-find";
@@ -1092,6 +1095,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
   const workers = useMemo(() => workerRuns(group.messages).map((run) => ({ run, state: shownState(run, null) })), [group.messages]);
+  const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
+  const face = useMemo(() => picture ? { picture } : undefined, [picture]);
   const rowWorkers = useMemo(() => jump.messages ? workerRuns(group.messages, jump.messages).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers]);
   const renders = useCallback(
     (index: number) => messageVisible(messages[index], showToolCalls, showActivities),
@@ -1182,6 +1187,22 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
     return bot ? [{ ...work, bot }] : [];
   });
+  const hostName = state.config?.profile?.name ?? "";
+  const readJobs = useCallback((): GroupJobsInput => {
+    const open = needsYou(group.messages);
+    return {
+      lines: hostJobLines(group.messages, hostName),
+      bots: [...members, ...(room?.teamBots ?? [])],
+      people: room?.people ?? [],
+      host: hostName,
+      me: { id: "host", host: true },
+      working: [...(group.busyBotId ? [{ id: group.busyBotId, since }] : []), ...(room?.working ?? [])],
+      queued: group.waitingBotIds,
+      online: room ? room.online ?? [] : undefined,
+      needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
+    };
+  }, [group, members, room, hostName, since]);
+  const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
@@ -1396,12 +1417,12 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         )}
       >
         <div className="flex min-w-[4.5rem] flex-1 items-center gap-2">
-          <RoomTitle name={group.name} picture={<RoomPicture key={group.id} src={group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture)} />} />
+          <RoomTitle name={group.name} picture={<RoomPicture key={group.id} src={picture} />} />
         </div>
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face }} />
         </div>
       </div>
 
@@ -1607,7 +1628,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       </div>
 
       {shownMenu?.kind === "message" ? (
-        <MessageMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} target={shownMenu.target} closing={menuClosing} onReply={selectReply} onPin={togglePin} onReact={(emoji) => dispatch({ type: "toggleReaction", threadId: shownMenu.target.threadId, messageId: shownMenu.target.message.id, emoji, message: shownMenu.target.message })} onClose={() => setMenu(null)} />
+        <MessageMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} target={shownMenu.target} closing={menuClosing} onReply={selectReply} onTakeHome={group.dm ? undefined : (message) => void takeNoteHome(dispatch, group.id, message.id)} onPin={togglePin} onReact={(emoji) => dispatch({ type: "toggleReaction", threadId: shownMenu.target.threadId, messageId: shownMenu.target.message.id, emoji, message: shownMenu.target.message })} onClose={() => setMenu(null)} />
       ) : shownMenu ? (
         <SelectionMenu key={`${shownMenu.x},${shownMenu.y}`} x={shownMenu.x} y={shownMenu.y} opener={shownMenu.opener} text={shownMenu.text} closing={menuClosing} onClose={() => setMenu(null)} />
       ) : null}

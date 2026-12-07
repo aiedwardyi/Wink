@@ -516,7 +516,7 @@ it("keeps Check behind the other tabs like any kept tab, never display: none, wh
   await act(async () => tab("a.png").click());
   await render({ item: shown, watch: { card, threadId: "t1", live: false }, source, botId: "b1", hidden: false });
   expect(open()).toEqual(["a.png"]);
-  expect(readFileSync("src/components/ShowPane.css", "utf8")).not.toMatch(/\.show-pane[^{}]*>[^{}]*\{[^}]*display:\s*none/);
+  for (const css of ["ShowPane", "PaneTray"]) expect(readFileSync(`src/components/${css}.css`, "utf8")).not.toMatch(/\.show-pane[^{}]*>[^{}]*\{[^}]*display:\s*none/);
 });
 
 it("a kept site check stops drawing until its tab is open again", async () => {

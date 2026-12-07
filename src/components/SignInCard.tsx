@@ -4,6 +4,7 @@ import { Check, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import type { InstanceInfo } from "@/state/store";
 import { accountReady } from "@/lib/accounts";
+import { useInstallSignIns } from "@/lib/use-engine-install";
 import { useI18n } from "@/lib/i18n";
 import { EngineSignIn } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
@@ -29,6 +30,13 @@ function Row({ instance, title, help, children }: { instance: InstanceInfo; titl
 
 export function SignInCard({ instance, help, onRetry, title, buttonLabel }: { instance: InstanceInfo; help: string; onRetry?: () => void; title?: string; buttonLabel?: string }) {
   const { t } = useI18n();
+  // a second sign-in would race the one Wink's install window already opened
+  const installWindow = useInstallSignIns([instance]).length > 0;
+  if (installWindow) return (
+    <Row instance={instance} title={title ?? t("engine.signInTo", { name: instance.displayName })} help={help}>
+      <span data-install-sign-in="" className="break-keep text-[12px] text-ink-secondary">{t("engineConnect.finish")}</span>
+    </Row>
+  );
   return (
     <Row instance={instance} title={title ?? t("engine.signInTo", { name: instance.displayName })} help={help}>
       <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5">

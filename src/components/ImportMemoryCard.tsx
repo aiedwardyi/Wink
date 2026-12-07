@@ -5,6 +5,7 @@ import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { isImportPrompt } from "@/lib/import-links";
 import { useI18n } from "@/lib/i18n";
+import { trackFeature } from "@/lib/usage-stats";
 import { api, useStore } from "@/state/store";
 import { ImportPromptBox, SkippedLines } from "./AboutYouCard";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
@@ -105,6 +106,7 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
     setNote("");
     try {
       const body: Added = await api(route(scope), { method: "POST", body: JSON.stringify({ text }) });
+      trackFeature("memory.import");
       // lines held back for Keep still open the saved box, where the user can bring them in
       if (!body.added && !body.flagged?.length) setNote(aboutYouNote(body, t));
       else {

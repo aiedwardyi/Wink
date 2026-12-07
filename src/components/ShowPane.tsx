@@ -25,6 +25,7 @@ import { ShowPaneButton } from "./ShowPaneButton";
 import { listedFor, useSharedWorkers, WorkerPage } from "./WorkerRows";
 import "./VerifyWatch.css";
 import "./ShowPane.css";
+import "./PaneTray.css";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
 const CodePane = lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
@@ -68,7 +69,9 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const pulses = usePanePulse();
   const [pulsed, setPulsed] = useState(pulses);
   const crew = useSharedWorkers(source?.threadId);
-  const hasWorkers = Boolean(crew && (crew.onOpenTerminal || listedFor(crew).length > 0));
+  const hasWorkers = Boolean(crew && (crew.onOpenTerminal || crew.jobs || listedFor(crew).length > 0));
+  // A group joined on another PC has only its Workers here; its files and media stay on the host.
+  const joined = Boolean(source?.joined);
   const tab = tools ? "tools" : terminal ? "terminal" : workers && source ? "workers" : map ? "map" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
   const checkable = Boolean(watch) || canWatch(card, phone);
   const threadId = source?.threadId ?? item?.threadId ?? watch?.threadId;
@@ -76,7 +79,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const activeEntry: PaneEntry | null = tab === "show" ? item! : tab === "tools" ? null : tab;
   const active = activeEntry && tabKey(activeEntry);
   // Today's rules for when a tool is there: Workers with helpers, Check with a check, Map and Timeline in a bot chat.
-  const there = (entry: PaneEntry) => entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
+  const there = (entry: PaneEntry) => joined ? entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
   if (activeEntry && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
   const parts = (entry: ShowItem) => entry.path.replace(/[\\/]+$/, "").split(/[\\/]/);
@@ -95,7 +98,8 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     : { key: tabKey(entry), entry, name: fileLabel(entry), icon: FILE_ICON[entry.kind] });
   // A tool this chat kind never has is left out; one it can have but has nothing for yet is dim, so the list keeps one shape.
   const rows: ToolRow[] = PANE_TOOLS.flatMap((tool): ToolRow[] =>
-    tool === "workers" ? (source && !source.roomId ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
+    tool === "workers" ? (source && (!source.roomId || crew?.jobs) ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
+    : joined ? []
     : tool === "check" ? [{ tool, off: checkable ? undefined : t("show.toolOff.check") }]
     : tool === "media" ? (source ? [{ tool }] : [])
     : tool === "terminal" ? (source && botId && (!phone || crew?.onOpenTerminal) ? [{ tool }] : [])
