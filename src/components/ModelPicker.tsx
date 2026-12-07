@@ -472,8 +472,11 @@ export function ModelPickerControl({
             toggleStrip();
             return;
           }
+          const modelKey = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("model");
+          // The view sits inert under the style menu: only the focus trap's Tab and Alt+M reach past it.
+          if (styleOpen && event.key !== "Tab" && !modelKey) return;
           if ((dialView || chartView) && dialRef.current?.key(event)) return;
-          if (event.key === "Escape" || (event.altKey && !event.ctrlKey && !event.shiftKey && event.code === shortcutCode("model"))) {
+          if (event.key === "Escape" || modelKey) {
             event.preventDefault();
             close();
           } else if (event.key === "Enter") {
@@ -492,7 +495,7 @@ export function ModelPickerControl({
             if (event.target !== event.currentTarget && !(focused && focused.closest("[data-model-cell], [data-picker-effort]"))) return;
             event.preventDefault();
             save(draft, true);
-          } else if (event.key === "Tab") {
+          } else if (event.key === "Tab" && !styleOpen) {
             const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]') ?? []);
             const first = buttons[0];
             const last = buttons[buttons.length - 1];
@@ -503,6 +506,18 @@ export function ModelPickerControl({
               event.preventDefault();
               first?.focus();
             }
+          } else if (event.key === "Tab") {
+            // Tab stops only: the view goes inert under the style menu, and its unchecked tiles sit at tabindex -1.
+            const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]') ?? [])
+              .filter((el) => el.tabIndex >= 0 && !el.closest("[inert]"));
+            // The trap always moves focus itself: arrows can leave it on a tile that is no stop, where the browser's Tab would leave the picker.
+            event.preventDefault();
+            const active = document.activeElement;
+            const at = buttons.indexOf(active as HTMLElement);
+            // Off the list (the dialog itself, or a tile the arrows reached), it sits after the stops that come before it in the DOM.
+            const next = at >= 0 ? at + (event.shiftKey ? -1 : 1)
+              : buttons.filter((el) => active && el.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING).length - (event.shiftKey ? 1 : 0);
+            buttons[(next + buttons.length) % buttons.length]?.focus();
           } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key) && !(event.target instanceof HTMLInputElement)) {
             event.preventDefault();
             pick(movePicker(rows, draft, event.key));
