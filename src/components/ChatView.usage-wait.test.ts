@@ -138,14 +138,24 @@ it.each(["manual", "finished"] as const)("an English card drops only the links a
   } finally { await view.close(); }
 });
 
-it.each([undefined, "waiting", "manual", "finished", "dispatching"] as const)("Korean leads with Wink's own line and drops the engine's English (wait %s)", async (state) => {
-  const back = Date.now() + WEEK;
-  const view = await mountLimit("ko", { instances: [codex(null)], usageLimit: { resetsAt: back }, usageWait: state && { ...base, state, resumesAt: back, weekly: true } });
+it.each([undefined, "manual", "finished", "dispatching"] as const)("Korean leads with Wink's own line and keeps the engine's sentence under it (wait %s)", async (state) => {
+  const back = Date.now() + 60 * 60_000;
+  const view = await mountLimit("ko", { instances: [codex(null)], usageLimit: { resetsAt: back }, usageWait: state && { ...base, state, resumesAt: back } });
   try {
     const time = new Intl.DateTimeFormat("ko", { month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(back);
     expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "Codex", time }));
-    expect(view.host.textContent).not.toContain("usage limit");
-    expect(view.host.querySelector("[data-engine-details-body]")).toBeNull();
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
+  } finally { await view.close(); }
+});
+
+it("a Korean card waiting on a known engine keeps the weekly waiting line", async () => {
+  const back = Date.now() + WEEK;
+  const view = await mountLimit("ko", { instances: [codex(back)], usageLimit: { resetsAt: back }, usageWait: { ...base, resumesAt: back, weekly: true } });
+  try {
+    const time = new Intl.DateTimeFormat("ko", { hour: "numeric", minute: "2-digit", weekday: "short" }).format(back);
+    expect(view.host.querySelector("[data-usage-lead]")).toBeNull();
+    expect(view.host.textContent).toContain(translate("ko", "chat.usageWaitWeekly", { time }));
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
   } finally { await view.close(); }
 });
 

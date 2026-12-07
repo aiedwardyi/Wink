@@ -34,9 +34,9 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   // Only times saved on this row: the account's live windows would rewrite a finished card.
   const back = [usageWait?.resumesAt, usageLimit.resetsAt].find((at): at is number => at != null && at > now) ?? null;
   const when = (at: number) => new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(at);
-  // The engine's words are English: Korean leads with Wink's own line instead, keeping them only for a model name or a reset Wink does not know.
+  // The engine's words are English: Korean leads with Wink's own line and keeps them below it. A waiting card keeps its own waiting line.
   // A row saved before rows named their engine gets the generic line only where the card would otherwise say nothing of its own.
-  const lead = locale !== "ko" || usageLimit.model ? null
+  const lead = locale !== "ko" || usageLimit.model || waiting ? null
     : engine ? back ? t("chat.usageLimitLeadAt", { engine, time: when(back) }) : t("chat.usageLimitLead", { engine })
       : usageWait && !waiting && usageWait.state !== "manual" ? back ? t("chat.usageLimitLeadAnyAt", { time: when(back) }) : t("chat.usageLimitLeadAny")
         : null;
@@ -49,9 +49,8 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
           {lead ? (
             <span data-usage-lead="" className="min-w-0 break-words break-keep">
               {lead}
-              {waiting ? <span className="mt-1 block text-[12px] text-ink-secondary">{t("chat.usageWaitAuto")}{cancel}</span>
-                : usageWait?.state === "manual" ? <span className="mt-1 block text-[12px] text-ink-secondary">{t("chat.usageWaitAfter")}</span> : null}
-              {!back && details && <span data-engine-details-body="" className="mt-1 block break-words text-[12px] text-ink-secondary">{details}</span>}
+              {usageWait?.state === "manual" && <span className="mt-1 block text-[12px] text-ink-secondary">{t("chat.usageWaitAfter")}</span>}
+              {details && <span data-engine-details-body="" className="mt-1 block break-words text-[12px] text-ink-secondary">{details}</span>}
             </span>
           ) : (
             <span className="min-w-0 break-words">
