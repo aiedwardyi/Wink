@@ -149,6 +149,17 @@ describe("sendStaticFile", () => {
     expect(head.headers["content-encoding"]).toBeUndefined();
   });
 
+  it("sends wasm as it is, so a big runtime never stalls the server compressing it", async () => {
+    const dir = temps.make(join(tmpdir(), "orbit-compress-"));
+    const wasm = join(dir, "ort.wasm");
+    writeFileSync(wasm, Buffer.alloc(20_000, 7));
+    const port = await serve((res) => sendStaticFile(res, wasm, "/assets/ort-AAAA1111.wasm", "application/wasm"));
+    const sent = await get(port, { "accept-encoding": "gzip, br" });
+    expect(sent.headers["content-encoding"]).toBeUndefined();
+    expect(sent.headers["cache-control"]).toBe(IMMUTABLE_CACHE);
+    expect(sent.body.equals(Buffer.alloc(20_000, 7))).toBe(true);
+  });
+
   it("answers byte ranges on media so Safari plays a video", async () => {
     const dir = temps.make(join(tmpdir(), "orbit-compress-"));
     const mp4 = join(dir, "clip.mp4");

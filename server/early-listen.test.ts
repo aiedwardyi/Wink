@@ -105,6 +105,15 @@ describe("startEarlyListen", () => {
     expect((await fetch(`${base}/assets/pdf.worker.min-AAAA1111.mjs?v=1`)).headers.get("content-type")).toBe("text/javascript");
   });
 
+  it("serves wasm as application/wasm so it compiles while it streams", async () => {
+    const dir = temps.make(join(tmpdir(), "orbit-early-ui-"));
+    mkdirSync(join(dir, "assets"));
+    writeFileSync(join(dir, "assets", "ort-wasm-simd-threaded-AAAA1111.wasm"), "");
+    const { early, base } = await listen();
+    early.staticDir = dir;
+    expect((await fetch(`${base}/assets/ort-wasm-simd-threaded-AAAA1111.wasm`)).headers.get("content-type")).toBe("application/wasm");
+  });
+
   it("revalidates index.html with an ETag and sees a new build at once", async () => {
     const dir = temps.make(join(tmpdir(), "orbit-early-ui-"));
     writeFileSync(join(dir, "index.html"), "<html><body>build one</body></html>");
