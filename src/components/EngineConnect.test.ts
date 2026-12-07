@@ -312,6 +312,7 @@ describe("first engine connection", () => {
   it.skipIf(process.platform !== "win32")("reaches Sign in on the next check when Open Again's window fails and the first window then installs", async () => {
     const temp = mkdtempSync(join(tmpdir(), "wink-retry-fails-"));
     vi.stubEnv("WINK_TEST_INSTALLED", join(temp, "codex.exe"));
+    instances = instances.map((row) => row.instanceId === "codex" ? { ...row, install: { ...row.install!, signInCommand: undefined } } : row);
     try {
       const handlers = new Map<string, InstallHandler>();
       const windows: { file: string; env?: NodeJS.ProcessEnv }[] = [];
@@ -365,7 +366,7 @@ describe("first engine connection", () => {
     expect(host.querySelector("code")).not.toBeNull();
   });
 
-  it.each(["codex", "antigravity", "grok", "muse"])("installs %s through the existing path and uses the same row states", async (id) => {
+  it.each(["codex", "antigravity", "grok", "muse"])("installs %s through the existing path and waits on the window's browser sign-in", async (id) => {
     await connect();
     const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
     expect(row).not.toBeNull();
@@ -374,7 +375,28 @@ describe("first engine connection", () => {
     expect(row.textContent).toContain("Finish in the window that opened.");
     instances = instances.map((instance) => instance.instanceId === id ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
     await advance(5000);
-    expect(host.querySelector(`[data-engine-connect="${id}"]`)!.textContent).toContain(`Sign in to ${id === "antigravity" ? "Gemini (Antigravity)" : instances.find((item) => item.instanceId === id)!.displayName}`);
+    expect(host.querySelector(`[data-engine-connect="${id}"]`)!.textContent).toContain("Sign in with your browser");
+    expect(host.querySelector(`[data-engine-connect="${id}"]`)!.textContent).not.toContain("Sign in to");
+  });
+
+  it.each([["en", "Sign in with your browser"], ["ko", "브라우저로 로그인하세요"]] as const)("says to finish in the browser while Codex's window signs in, in %s", async (locale, line) => {
+    persistPreference(locale);
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    const row = () => host.querySelector('[data-engine-connect="codex"]')!;
+    await press(row());
+    instances = instances.map((instance) => instance.instanceId === "codex" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    expect(row().textContent).toContain(line);
+    expect(row().textContent).not.toContain(translate(locale, "engineConnect.signIn", { name: "Codex" }));
+  });
+
+  it("keeps Sign in to Codex when its window only installs", async () => {
+    instances = instances.map((instance) => instance.instanceId === "codex" ? { ...instance, install: { ...instance.install!, signInCommand: undefined } } : instance);
+    await connect();
+    await press(host.querySelector('[data-engine-connect="codex"]')!);
+    instances = instances.map((instance) => instance.instanceId === "codex" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await advance(5000);
+    expect(host.querySelector('[data-engine-connect="codex"]')!.textContent).toContain("Sign in to Codex");
   });
 
   it("keeps independent deadlines and stops probing when the last install completes", async () => {
