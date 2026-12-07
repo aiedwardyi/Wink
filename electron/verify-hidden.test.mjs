@@ -5,7 +5,7 @@ import { PassThrough } from "node:stream";
 import { Window } from "happy-dom";
 import { afterEach, expect, it, vi } from "vitest";
 
-const f = vi.hoisted(() => ({ observations: [], failures: new Set(), commands: [], calls: [], events: {}, values: new Map(), targets: [], windows: new Map(), failInput: false, onClick: null, viewport: null, scrollFails: 0 }));
+const f = vi.hoisted(() => ({ observations: [], failures: new Set(), commands: [], calls: [], events: {}, values: new Map(), targets: [], windows: new Map(), failInput: false, onClick: null, viewport: null, scrollFails: 0, remeasure: null }));
 vi.mock("./verify-cdp.mjs", () => ({ attach: page => ({
   async send(method, params) {
     f.commands.push(method); f.calls.push({ tile: page.tile, method, params });
@@ -22,6 +22,7 @@ vi.mock("./verify-cdp.mjs", () => ({ attach: page => ({
     if (expression.includes("!!document.querySelector")) return true;
     if (expression.includes("const { all, visible, where }")) return f.targets;
     if (expression.includes("const n = globalThis.lvWatchTargets")) return { x: 20, y: 30, scrollY: 40 };
+    if (expression.startsWith("((wheres, locate)")) return f.remeasure?.(page.tile, JSON.parse(/^\(\(wheres, locate\) => .*\)\((\[.*?\]), where =>/s.exec(expression)[1]), expression) ?? null;
     if (expression.startsWith("({ height: innerHeight")) return f.viewport ?? [...f.values.values()].find(v => v.viewport)?.viewport;
     if (expression.includes("scrollTo({ top:") && f.scrollFails-- > 0) throw new Error("Scroll failed");
     if (expression.includes("scrollTo({ top:")) return Number(/top: (\d+)/.exec(expression)[1]);
@@ -37,7 +38,7 @@ import { runHiddenVerify } from "./verify-hidden.mjs";
 import { createVerifyFonts } from "./verify-fonts.mjs";
 import { siteRevision, startSiteServer } from "./verify-site-server.mjs";
 
-afterEach(async () => { vi.useRealTimers(); f.observations = []; f.failures.clear(); f.commands = []; f.calls = []; f.events = {}; f.values.clear(); f.targets = []; f.failInput = false; f.onClick = null; f.viewport = null; f.scrollFails = 0; for (const window of f.windows.values()) await window.happyDOM.close(); f.windows.clear(); });
+afterEach(async () => { vi.useRealTimers(); f.observations = []; f.failures.clear(); f.commands = []; f.calls = []; f.events = {}; f.values.clear(); f.targets = []; f.failInput = false; f.onClick = null; f.viewport = null; f.scrollFails = 0; f.remeasure = null; for (const window of f.windows.values()) await window.happyDOM.close(); f.windows.clear(); });
 function input() {
   const aborter = new AbortController();
   const pages = Object.fromEntries(["desktop", "phone"].map(tile => [tile, Object.assign(new EventEmitter(), { tile, loadURL: vi.fn(async () => {}) })]));
@@ -322,6 +323,61 @@ it("records a picture of every new scroll stop before moving on, even on a fast 
   expect(order.filter(kind => kind === "scroll").length).toBeGreaterThan(0);
   expect(order[order.indexOf("scroll") + 1]).toBe("frame");
   expect(order.indexOf("frame")).toBeLessThan(order.indexOf("checks"));
+});
+
+it("pictures content that appears after the opening shot before checking it", async () => {
+  f.values.set("copy", { texts: [{ where: "p#card", text: "Ready", box: [1, 100, 30, 40], scrollY: 0 }], viewport: { y: 0, height: 720, maxScroll: 0 } });
+  const i = input(), pictures = {}, atCheck = {};
+  for (const tile of ["desktop", "phone"]) {
+    i.pages[tile].capturePage = async () => {
+      const filled = f.observations.some(row => row.startsWith(tile));
+      return { getSize: () => ({ width: 1280, height: 720 }), resize: () => ({ toJPEG: () => Buffer.from([255, 216, filled ? 1 : 0, 255, 217]) }) };
+    };
+  }
+  i.frame = ({ tile, data }) => { pictures[tile] = Buffer.from(data, "base64")[2]; };
+  i.emit.mockImplementation(event => { if (event.kind === "checks") atCheck[event.checks[0].tile] ??= pictures[event.checks[0].tile]; });
+  expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
+  expect(atCheck).toEqual({ desktop: 1, phone: 1 });
+});
+
+it("points at where content moved to when it moves between measuring and the picture", async () => {
+  // A banner finishes loading after the image was measured and grows from 150 to 370 px, pushing the image down.
+  const grown = tile => f.observations.includes(`${tile}:errors`), top = tile => grown(tile) ? 370 : 150;
+  f.values.set("errors", { images: [{ where: "img#photo", src: "http://127.0.0.1:1234/photo.png", pending: false, broken: false, box: [70, 150, 144, 64], scrollY: 0, at: [70, 150] }], viewport: { y: 0, height: 720, maxScroll: 0 } });
+  f.remeasure = (tile, wheres) => ({ at: wheres.map(where => where === "img#photo" ? [70, top(tile)] : null), maxScroll: 0 });
+  const i = input(), pictures = {}, atCheck = {};
+  for (const tile of ["desktop", "phone"]) {
+    i.pages[tile].capturePage = async () => {
+      const shown = top(tile) / 10;
+      return { getSize: () => ({ width: 1280, height: 720 }), resize: () => ({ toJPEG: () => Buffer.from([255, 216, shown, 255, 217]) }) };
+    };
+  }
+  i.frame = ({ tile, data }) => { pictures[tile] = Buffer.from(data, "base64")[2] * 10; };
+  i.emit.mockImplementation(event => {
+    if (event.kind !== "checks") return;
+    for (const row of event.checks) if (row.where === "img#photo") atCheck[row.tile] ??= { picture: pictures[row.tile], cursor: row.box[1] };
+  });
+  expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
+  expect(atCheck).toEqual({ desktop: { picture: 370, cursor: 370 }, phone: { picture: 370, cursor: 370 } });
+});
+
+it("keeps the measured box when a carousel hides that image before the picture", async () => {
+  // The measured slide is hidden with display:none and the next slide shows in the same slot; a hidden element has an empty box.
+  f.values.set("errors", { images: [{ where: "img#first", src: "http://127.0.0.1:1234/first.png", pending: false, broken: false, box: [70, 150, 144, 64], scrollY: 0, at: [70, 150] }], viewport: { y: 0, height: 720, maxScroll: 0 } });
+  f.remeasure = async (tile, wheres, expression) => {
+    const window = new Window();
+    f.windows.set(tile, window);
+    window.document.body.innerHTML = '<img id="first" style="display:none"><img id="next">';
+    window.HTMLElement.prototype.getBoundingClientRect = function () { return this.style.display === "none" ? new window.DOMRect(0, 0, 0, 0) : new window.DOMRect(70, 150, 144, 64); };
+    return window.eval(expression);
+  };
+  const i = input(), atCheck = {};
+  i.emit.mockImplementation(event => {
+    if (event.kind !== "checks") return;
+    for (const row of event.checks) if (row.where === "img#first") atCheck[row.tile] ??= row.box;
+  });
+  expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
+  expect(atCheck).toEqual({ desktop: [70, 150, 144, 64], phone: [70, 150, 144, 64] });
 });
 
 it("checks every rule in one pass down the page, so the live view never climbs back up", async () => {
