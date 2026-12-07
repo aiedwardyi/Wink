@@ -239,11 +239,11 @@ export function captureHostBotPicture(store: Pick<Store, "groupByThread" | "mess
 }
 
 /** The host's line from the group box. In a bot group the thread row keeps the full text for the bots; the room gets a tag-free copy, with `fileIds` from hostRoomFiles in place of the tags. */
-export function hostSend(group: HostedGroup, text: string, replyTo?: Pick<Message, "id" | "roomEntryId">, sendId?: string, fileIds: readonly string[] = []) {
+export function hostSend(group: HostedGroup, text: string, replyTo?: Pick<Message, "id" | "roomEntryId">, sendId?: string, fileIds: readonly string[] = [], marks: Omit<LocalRow, "text" | "replyToId"> = {}) {
   const full = !peopleOnlyRoom(group.hosted.roomId);
   const room = full ? hostRoomText(group, text, fileIds.length > 0) : unwrapPastes(text);
   // a file label is display only: teammates route on what the host typed
-  return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, fileIds, { ...(full || room !== text ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, room === text ? undefined : typedText(text));
+  return hostedSend(group, { kind: "host" }, room, replyTo?.roomEntryId, sendId, fileIds, { ...marks, ...(full || room !== text ? { text } : {}), ...(replyTo ? { replyToId: replyTo.id } : {}) }, room === text ? undefined : typedText(text));
 }
 
 /** Every member's line counts like the host's; a bot's quote is clean when its answer was. */

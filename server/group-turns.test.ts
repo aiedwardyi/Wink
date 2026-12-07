@@ -10,7 +10,7 @@ import { composeMessage, pasteAttachment } from "../src/lib/composer-attachments
 import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { SendSequencer } from "./send-idempotency.ts";
-import { mentionedBots, roomResponders, Store, type BotRecord, type GroupRecord } from "./store.ts";
+import { mentionedBots, roomResponders, Store, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 import { owedRoomResponders, packetAfterInterruption, roomRepliers, TaskResumeScheduler } from "./task-recovery-flush.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
 
@@ -45,7 +45,7 @@ beforeEach(() => {
 const reply = (bot: BotRecord, text: string) =>
   store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: bot.id, name: bot.name, color: bot.color } });
 
-const groupTurn = () => {
+const groupTurn = (overrides: Record<string, unknown> = {}) => {
   const groupQueues = new Map<string, Promise<void>>();
   const runGroupMemberTurn = vi.fn(async (_group: string, _thread: string, _botId: string) => true);
   const start = load("startGroupTurn", {
@@ -66,6 +66,7 @@ const groupTurn = () => {
     groupQueues,
     runGroupMemberTurn,
     roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+    ...overrides,
   });
   const ran = async (send: () => unknown) => {
     send();
@@ -219,6 +220,22 @@ describe("two members with one name", () => {
     const { start, ran } = groupTurn();
     expect(await ran(() => start(group.id, "@Mira look", undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, [ray.id]))).toEqual([ray.id]);
     expect(store.messagesFor(group.threadId).find((message) => message.role === "user")).toMatchObject({ text: "@Mira look", mentionIds: [ray.id] });
+  });
+
+  it("writes the pick with a shared group's line, never in a later patch", async () => {
+    store.patchGroup(group.id, { hosted: { roomId: "r1" } });
+    const writes: Array<Message["mentionIds"]> = [];
+    store.onChange((change) => {
+      if (change.type === "message" && change.message.role === "user") writes.push(change.message.mentionIds);
+    });
+    const { start, ran } = groupTurn({
+      hostSend: (_group: unknown, text: string, _replyTo: unknown, sendId: string, _files: unknown, fields: Partial<Message>) =>
+        ({ message: store.appendMessage(group.threadId, { role: "user", kind: "text", text, sendId, ...fields }) }),
+      groupResponders: (_group: unknown, text: string, members: BotRecord[], rule: GroupRecord["defaultResponder"], replyTo?: Parameters<typeof roomResponders>[3], picked?: readonly string[]) =>
+        roomResponders(text, members, rule, replyTo, picked),
+    });
+    expect(await ran(() => start(group.id, "@Mira look", undefined, "s1", undefined, undefined, [], undefined, undefined, undefined, undefined, [ray.id]))).toEqual([ray.id]);
+    expect(writes).toEqual([[ray.id]]);
   });
 
   it("takes the picked ids from the send", async () => {

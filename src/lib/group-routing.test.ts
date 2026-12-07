@@ -8,7 +8,7 @@ import { roomResponders, Store } from "../../server/store.ts";
 
 import { imageSupportForTargets } from "./composer-attachments";
 import { roomLineSteers } from "./composer-busy";
-import { groupComposerHint, groupResponseHint, roomRespondersForComposer } from "./group-routing";
+import { groupComposerHint, groupResponseHint, roomRespondersForComposer, taggedResponder } from "./group-routing";
 import { translate } from "./i18n";
 import { roomPeople, roomTeamBots } from "./team-rooms";
 
@@ -101,8 +101,21 @@ describe("the composer routes a room line as the server does", () => {
       image: imageSupportForTargets(instances, client),
     }).toEqual({ steer: false, responders: server, image: "supported" });
   });
-});
 
+  it("reads the host's full name as a person, in routing and the working indicator alike", () => {
+    configureRoomAsks({ store: new Store(() => ({ instanceId: "fake", model: "m" })), hostName: () => "Scout Lee", instance: () => null, dispatch: () => {}, stopTurn: async () => {}, endSession: async () => {} });
+    const members = [{ id: "scout", name: "Scout" }, { id: "juno", name: "Juno" }];
+    const hosted = { roomId: createRoom("Crew").id };
+    const group = {
+      id: "crew", threadId: "crew-thread", name: "Crew", memberIds: members.map((member) => member.id),
+      bulletin: "", defaultResponder: { kind: "mentions" } as const, unread: false, createdAt: 1, messages: [],
+      hosted, room: { name: "Crew", host: "Scout Lee", people: [], joins: [], teamBots: [] },
+    };
+    const text = "@Scout Lee @Juno check the dates";
+    expect(groupResponders(group, text, members, group.defaultResponder)).toEqual([members[1]]);
+    expect(taggedResponder({ role: "user", text }, group, members)).toEqual(members[1]);
+  });
+});
 
 describe("group chrome phrases", () => {
   const members = [
