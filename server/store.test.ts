@@ -127,6 +127,25 @@ describe("Store", () => {
     expect(message.tool.detail.output).toEqual([text]);
   });
 
+  it("redacts a compaction row as the schema check always did, and skips the check only when the field is absent", async () => {
+    const { redactBotAuthored } = await import("./store.ts");
+    const summary = "They pasted sk-ant-api03-SummaryCanary987654321abcdefghijklmnop into the chat.";
+    const valid = { v: 1, summary, coveredThroughId: "m-1", firstKeptId: null, contextWindow: 128_000, estimatedTokensBefore: 100_000, sourceMessageCount: 2 };
+    const rows = [
+      { role: "bot" as const, kind: "compaction" as const, text: "summary", compaction: valid },
+      { role: "bot" as const, kind: "compaction" as const, text: "summary", compaction: { v: 99, summary } },
+      { role: "bot" as const, kind: "compaction" as const, text: "summary", compaction: null },
+      { role: "bot" as const, kind: "text" as const, text: "plain reply" },
+    ];
+    // base: every row ran the schema check, and only a valid field had its summary scrubbed
+    const base = (row: (typeof rows)[number]) => {
+      const checked = readContextCompaction({ value: (row as { compaction?: unknown }).compaction });
+      return checked.status === "valid" ? { ...row, compaction: { ...checked.value, summary: expect.not.stringContaining("SummaryCanary987654321") } } : row;
+    };
+    expect(readContextCompaction({ value: undefined }).status).not.toBe("valid");
+    for (const row of rows) expect(redactBotAuthored(row as never)).toEqual(base(row));
+  });
+
   it.each([
     "The code is ready.",
     "exit code: 1 and error code: 404",
