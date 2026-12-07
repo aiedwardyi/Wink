@@ -11,26 +11,19 @@ import { RoomBotAvatar, type RoomBotLook } from "./Avatar";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
 import type { BotsDraft } from "./RoomDetailsBots";
+import { RemoveBotButton, useRemoveBotConfirm, type AskedRemove } from "./RemoveBotConfirm";
 import { OwnBots, SUB_ROW } from "./RoomRoster";
 
 const NONE = new Set<string>();
 
-export function BotRow({ bot, label, sub = false, onRemove }: { bot: RoomBotLook & { id: string }; label: string; sub?: boolean; onRemove?: () => void }) {
+/** `remove` comes from useRemoveBotConfirm, so Remove always asks first. */
+export function BotRow({ bot, label, sub = false, remove }: { bot: RoomBotLook & { id: string }; label: string; sub?: boolean; remove?: AskedRemove }) {
   const { t } = useI18n();
   return (
     <li data-room-team-bot={bot.id} className={sub ? SUB_ROW : `${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
       <RoomBotAvatar bot={bot} state="happy" size={sub ? 24 : 28} motion="none" motionKey={0} animated={false} />
       <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{label}</span>
-      {onRemove && (
-        <button
-          type="button"
-          onClick={onRemove}
-          aria-label={t("room.removeBot", { name: bot.name })}
-          className="shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
-        >
-          {t("teamRoom.remove")}
-        </button>
-      )}
+      {remove && <RemoveBotButton label={t("room.removeBot", { name: bot.name })} remove={remove} />}
     </li>
   );
 }
@@ -43,7 +36,13 @@ const ownerLabel = (bot: TeamBot, people: readonly JoinedPerson[], t: ReturnType
 /** The host's rows: every teammate's bot, which the host can take out. */
 export function TeammateBotRows({ roomId, bots, people, sub, onProblem }: { roomId: string; bots: readonly TeamBot[]; people: readonly JoinedPerson[]; sub?: boolean; onProblem: () => void }) {
   const { t } = useI18n();
-  return <>{bots.map((bot) => <BotRow key={bot.id} bot={bot} label={ownerLabel(bot, people, t)} sub={sub} onRemove={() => void removeTeamBot(roomId, bot.id).catch(onProblem)} />)}</>;
+  const { ask, dialog } = useRemoveBotConfirm();
+  return (
+    <>
+      {bots.map((bot) => <BotRow key={bot.id} bot={bot} label={ownerLabel(bot, people, t)} sub={sub} remove={ask(bot.name, () => void removeTeamBot(roomId, bot.id).catch(onProblem))} />)}
+      {dialog}
+    </>
+  );
 }
 
 /** Only for a host that takes teammates' bots. `nested`: the rows under your name in the one roster; they fold into the box `id`. */
@@ -52,6 +51,7 @@ export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: B
   const { state } = useStore();
   const { adding: picking, setAdding: setPicking } = draft;
   const [problem, setProblem] = useState<MessageKey | null>(null);
+  const { ask, dialog } = useRemoveBotConfirm();
   const people = room.state?.people ?? [];
   const mine = room.myBots ?? [];
   const choices = state.bots.filter((bot) => !bot.hidden && !mine.some((added) => added.botId === bot.id));
@@ -61,7 +61,7 @@ export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: B
     setProblem(null);
     void addMyBot(room.roomId, botId).catch(onProblem);
   };
-  const removable = (bot: { id: string }) => (mine.some((own) => own.id === bot.id) ? () => void removeMyBot(room.roomId, bot.id).catch(onProblem) : undefined);
+  const removable = (bot: { id: string; name: string }) => (mine.some((own) => own.id === bot.id) ? ask(bot.name, () => void removeMyBot(room.roomId, bot.id).catch(onProblem)) : undefined);
   const addButton = room.status === "joined" && (
     <button type="button" data-add-my-bot aria-expanded={picking} onClick={() => setPicking(!picking)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
       + {t("groupWizard.addBot")}
@@ -71,17 +71,18 @@ export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: B
     <>
       {nested ? (
         <OwnBots id={nested.id} open={nested.open} add={addButton}>
-          {nested.bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub onRemove={removable(bot)} />)}
+          {nested.bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub remove={removable(bot)} />)}
         </OwnBots>
       ) : (
         <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
           {room.state?.bots?.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} />)}
-          {room.state?.teamBots?.map((bot) => <BotRow key={bot.id} bot={bot} label={ownerLabel(bot, people, t)} onRemove={removable(bot)} />)}
+          {room.state?.teamBots?.map((bot) => <BotRow key={bot.id} bot={bot} label={ownerLabel(bot, people, t)} remove={removable(bot)} />)}
           {addButton && <li className={DETAILS_ROW}>{addButton}</li>}
         </ul>
       )}
       {picking && <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}><BotPickerList bots={choices} picked={NONE} onToggle={add} emptyHint={t("teamRoom.noBotsToAdd")} /></div>}
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
+      {dialog}
     </>
   );
 }

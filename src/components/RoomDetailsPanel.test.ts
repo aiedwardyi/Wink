@@ -603,6 +603,9 @@ describe("People", () => {
     expect(listed("Peter's bots")).toEqual(["tb-A"]);
     expect(section("people").querySelector('[data-room-team-bot="tb-A"]')!.textContent).toBe("Pete-CoderRemove");
     await act(async () => button("Remove Pete-Coder").click());
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain("Remove Pete-Coder?");
+    expect(calls).not.toContainEqual({ method: "DELETE", path: "/api/rooms/r1/bots/tb-A" });
+    await confirm("Remove");
     expect(calls).toContainEqual({ method: "DELETE", path: "/api/rooms/r1/bots/tb-A" });
   });
 
@@ -643,6 +646,7 @@ describe("People", () => {
     expect(listed("Not in the group")).toEqual(["tb-C", "tb-E"]);
     expect(section("people").lastElementChild!.textContent).toContain("Who answers");
     await act(async () => button("Remove Cy").click());
+    await confirm("Remove");
     expect(calls).toContainEqual({ method: "DELETE", path: "/api/rooms/r1/bots/tb-C" });
   });
 
@@ -897,6 +901,8 @@ describe("a joined room", () => {
     expect(listed("Seo-yeon Park's bots")).toEqual(["tb-B"]);
     expect(section("people").querySelector('[data-room-team-bot="tb-B"]')!.textContent).toBe("Mini");
     await act(async () => button("Remove Scout").click());
+    expect(calls).not.toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/tb-A" });
+    await confirm("Remove");
     expect(calls).toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/tb-A" });
     const scrolled: Element[] = [];
     vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
@@ -1036,5 +1042,79 @@ describe("a new bot group's folder", () => {
     await act(async () => row!.querySelector("button")!.click());
     await settle();
     expect(calls).toContainEqual({ method: "PATCH", path: "/api/groups/group-1" });
+  });
+});
+
+describe("every bot Remove in Group details", () => {
+  const hostRoom = (): Group => ({
+    ...shared([{ id: "p1", name: "JJ" }]),
+    room: { name: "Channel", joins: [], people: [{ id: "p1", name: "JJ" }], hostSeats: ["seat"], teamBots: [{ id: "tb-A", name: "Pokey", color: "teal", owner: "p1" }, { id: "tb-C", name: "Cy", color: "", owner: "gone" }, { id: "tb-D", name: "Di", color: "", owner: "seat" }] },
+  });
+  const joinedView = (people: Array<{ id: string; name: string }>): JoinedView => ({
+    roomId: "j1", status: "joined", link: null, me: { id: "me", name: "Mina" },
+    state: { roomName: "Studio", host: "Edward", people, bots: [{ id: "h1", name: "EdBot", color: "blue" }], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }, { id: "tb-B", name: "Mini", color: "", owner: "p2" }] },
+    myBots: [{ id: "tb-A", botId: "b1" }],
+  });
+  const fixtures: Array<[string, () => Promise<void>]> = [
+    ["the host", () => open({ group: hostRoom() }, (_path, method) => json(method === "DELETE" ? { ok: true } : { code: "old-code" }))],
+    ["a joined PC with teammates", async () => {
+      mock.joined = [joinedView([{ id: "me", name: "Mina" }, { id: "p2", name: "Seo-yeon Park" }])];
+      await open({ joinedId: "j1" });
+    }],
+    ["a joined host seat alone", async () => {
+      mock.joined = [{ ...joinedView([]), me: { id: "me", name: "Edward", host: true }, state: { ...joinedView([]).state!, hostSeats: ["me"] } }];
+      await open({ joinedId: "j1" });
+    }],
+  ];
+  const removes = () => [...document.querySelectorAll<HTMLButtonElement>("button")].filter((each) => each.textContent === "Remove" && !each.closest('[role="dialog"]'));
+  const changes = () => [...calls.filter((call) => call.method !== "GET"), ...mock.dispatched.filter((action) => action.type === "patchGroup")];
+  const ways: Array<[string, () => Promise<void>]> = [
+    ["Cancel", () => act(async () => button("Cancel").click())],
+    ["Escape", () => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))],
+    ["the backdrop", () => act(async () => {
+      const backdrop = document.querySelector('[role="dialog"]')!.parentElement!;
+      backdrop.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    })],
+  ];
+
+  it.each(fixtures)("asks in the same dialog on every row for %s, and Cancel, Escape and the backdrop keep the bot", async (_who, show) => {
+    reducedMotion();
+    mock.state.bots = [bot("b1", "Scout"), bot("b2", "Wink")];
+    await show();
+    const labels = removes().map((each) => each.getAttribute("aria-label"));
+    expect(labels.length).toBeGreaterThan(0);
+    for (const label of labels) {
+      for (const [, dismiss] of ways) {
+        const before = changes().length;
+        await act(async () => button(label!).click());
+        const dialog = document.querySelector('[role="dialog"]');
+        expect(dialog, label!).not.toBeNull();
+        const name = label!.replace(/^Remove /, "");
+        expect(dialog!.querySelector("h2")!.textContent).toBe(label!.startsWith("Remove JJ") ? "Remove JJ?" : `Remove ${name}?`);
+        if (!label!.startsWith("Remove JJ")) expect(dialog!.querySelector("p")!.textContent).toBe("The bot stays in your list. Add it back anytime with Add bot.");
+        await dismiss();
+        await settle();
+        expect(document.querySelector('[role="dialog"]')).toBeNull();
+        expect(changes()).toHaveLength(before);
+      }
+    }
+  });
+
+  it.each(["en", "ko"] as const)("shows a teammate's bot the very dialog your own bot gets (%s)", async (locale) => {
+    reducedMotion();
+    mock.state.bots = [bot("b2", "Wink")];
+    await open({ group: { ...hostRoom(), memberIds: ["b2"] } }, () => json({ code: "old-code" }), locale);
+    const look = async (row: string, name: string) => {
+      await act(async () => host.querySelector<HTMLButtonElement>(`${row} button`)!.click());
+      const dialog = document.querySelector('[role="dialog"]')!.parentElement!;
+      const html = dialog.outerHTML.replaceAll(name, "NAME").replace(/id="[^"]*"/g, "").replace(/aria-(labelledby|describedby)="[^"]*"/g, "");
+      await act(async () => button(locale === "en" ? "Cancel" : dialog.querySelector("button")!.textContent!).click());
+      await settle();
+      return html;
+    };
+    const own = await look('[data-room-bot="b2"]', "Wink");
+    const teammate = await look('[data-room-team-bot="tb-A"]', "Pokey");
+    expect(own).toContain(locale === "en" ? "Remove NAME?" : "NAME 님을 내보낼까요?");
+    expect(teammate).toBe(own);
   });
 });

@@ -12,6 +12,7 @@ import type { TeamBot } from "@/state/store-types";
 import { InitialsAvatar, profileInitials, type RoomBotLook } from "./Avatar";
 import { DETAILS_BOX, DETAILS_ROW, DetailsSwitch } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useRemoveBotConfirm } from "./RemoveBotConfirm";
 import { RoomCode } from "./RoomCode";
 import { RoomDetailsBots, type BotsDraft } from "./RoomDetailsBots";
 import { RoomOwnName } from "./RoomOwnName";
@@ -48,7 +49,8 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
   const yours = rows.find((row) => row.kind === "you")?.bots ?? [];
   const yourFaces = nested ? [...state.bots.filter((bot) => group.memberIds.includes(bot.id)), ...yours] : [];
   const yourName = state.config?.profile?.name || t("teamRoom.host");
-  const removeBot = (bot: TeamBot) => void (group.hosted && removeTeamBot(group.hosted.roomId, bot.id).catch(() => setProblem("errors.request")));
+  const botRemove = useRemoveBotConfirm();
+  const removeBot = (bot: TeamBot) => botRemove.ask(bot.name, () => void (group.hosted && removeTeamBot(group.hosted.roomId, bot.id).catch(() => setProblem("errors.request"))));
 
   const fetchCode = async (): Promise<Coded> => {
     if (teamRoom) {
@@ -162,7 +164,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
                 </div>
                 {person.bots.length > 0 && (
                   <RosterBots id={`${foldId}-${person.id}`} open={folds.isOpen(person.id)} name={person.name}>
-                    {person.bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub onRemove={() => removeBot(bot)} />)}
+                    {person.bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub remove={removeBot(bot)} />)}
                   </RosterBots>
                 )}
               </>
@@ -192,7 +194,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
             </button>
           </PersonRow>
         ))}
-        {roster && roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub onRemove={() => removeBot(bot)} />)}</StrayBots>}
+        {roster && roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub remove={removeBot(bot)} />)}</StrayBots>}
         {!code && !(shared && busy) && (
           <li className={DETAILS_ROW}>
             <button
@@ -236,6 +238,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
           }}
         />
       )}
+      {botRemove.dialog}
     </>
   );
 }
