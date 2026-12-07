@@ -289,9 +289,9 @@ it.each([false, true])("closes from the far right of the header, phone %s", asyn
   await act(async () => showItem(item("C:\\w\\a.png", "image")));
   await render({ item: item("C:\\w\\a.png", "image"), hidden: false });
   const head = document.querySelector(".show-pane-head")!;
-  const buttons = [...head.querySelectorAll<HTMLButtonElement>(":scope > button")];
+  const buttons = [...head.querySelectorAll<HTMLButtonElement>(":scope > button, :scope > .show-pane-holder > button")];
   expect(buttons.map((each) => each.getAttribute("aria-label"))).toEqual(phone ? ["Open a tool", "Close"] : ["Open a tool", "Maximize", "Show and media"]);
-  expect(head.lastElementChild).toBe(buttons.at(-1));
+  expect(head.lastElementChild!.lastElementChild).toBe(buttons.at(-1));
   expect(head.querySelector(".lucide-chevron-right")).toBeNull();
   await act(async () => buttons.at(-1)!.click());
   let shown: ShowItem | null = item("x", "image");
@@ -369,7 +369,7 @@ it("speaks Korean", async () => {
   expect(button("도구 열기")).not.toBeNull();
   expect(button("새로고침")).not.toBeNull();
   expect(button("보기와 미디어")).not.toBeNull();
-  expect(host.querySelectorAll(".show-pane-head > button")).toHaveLength(3);
+  expect(host.querySelectorAll(".show-pane-head > button, .show-pane-holder > button")).toHaveLength(3);
 });
 
 it("shares one pane with the checker, and Bot Details still takes the spot", async () => {

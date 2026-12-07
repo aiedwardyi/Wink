@@ -16,22 +16,50 @@
   --tray-shade-deep: light-dark(rgb(16 24 40 / .18), rgb(0 0 0 / .7));
   --tray-socket: light-dark(rgb(16 24 40 / .13), rgb(0 0 0 / .6));
   --tray-recess: linear-gradient(180deg, light-dark(rgb(16 24 40 / .05), rgb(0 0 0 / .32)), transparent 22px);
+  --tray-face: var(--color-panel);
 }
+.show-pane[data-tab="map"] { --tray-face: var(--tray-well); }
+.show-pane:has(> .verify-watch-frame:not([data-kept]) > :is(.verify-watch-bar, .code-bar)) { --tray-face: var(--tray-plate-top); }
 .verify-watch.show-pane { border-left-color: var(--tray-edge); background: linear-gradient(180deg, var(--tray-bay-top), var(--tray-bay) 75%); }
 /* The narrow overlay keeps its own shadow. The shadow ends above the composer's mask, which would cut it. */
 @container verify-watch (min-width: 660px) {
   .verify-watch.show-pane { box-shadow: inset 1px 0 0 var(--tray-hi-soft), -22px -48px 40px -24px light-dark(rgb(16 24 40 / .12), rgb(0 0 0 / .55)); }
 }
 
-.show-pane > .verify-watch-frame { border-color: var(--tray-edge); border-radius: 14px; box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), transparent), 0 18px 40px -22px light-dark(rgb(16 24 40 / .3), transparent), 0 22px 44px -20px light-dark(transparent, rgb(0 0 0 / .8)); }
+.show-pane > .verify-watch-frame { border-color: var(--tray-edge); border-radius: 2px 14px 14px; box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), transparent), 0 18px 40px -22px light-dark(rgb(16 24 40 / .3), transparent), 0 22px 44px -20px light-dark(transparent, rgb(0 0 0 / .8)); }
 .show-pane > :is(.show-workers, .code-pane) { background: var(--tray-well); }
 .show-pane > .verify-watch-frame > :is(.verify-watch-bar, .code-bar) { z-index: 1; border-bottom-color: var(--tray-groove); background: linear-gradient(180deg, var(--tray-plate-top), var(--tray-plate)); box-shadow: 0 1px 0 var(--tray-hi-soft); }
+/* The drag reads each tab's box, so the tabs' look lives on ::before/::after only; the strip paints over the frame's top edge so the open tab joins it. */
+.show-pane .show-pane-tabs { z-index: 1; border-radius: 0; background: none; }
+.show-pane .show-pane-tab::before { content: ""; position: absolute; z-index: -1; inset: 2px 2px 0; border: 1px solid var(--tray-edge-soft); border-bottom: 0; border-radius: 9px 9px 0 0; background: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 30%, var(--tray-bay-top)), color-mix(in oklab, var(--color-card) 12%, var(--tray-bay-top))) var(--tray-bay-top); box-shadow: inset 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
+.show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
+.show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }
+.show-pane .show-pane-tab[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
+.show-pane .show-pane-tab[data-selected]::before { inset: 0 0 -1px; border-color: var(--tray-edge); border-radius: 10px 10px 0 0; background: var(--tray-face); box-shadow: inset 0 1px 0 var(--tray-hi); }
+.show-pane .show-pane-tab[data-selected]::after { --l: 8px; --r: 8px; content: ""; position: absolute; z-index: -1; right: calc(-1 * var(--r)); bottom: -1px; left: calc(-1 * var(--l)); height: 9px; background: radial-gradient(circle at .5px .5px, transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--tray-face) calc(var(--l) + .8px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--r) + .5px) .5px, transparent calc(var(--r) - .8px), var(--tray-edge) calc(var(--r) - .3px) calc(var(--r) + .3px), var(--tray-face) calc(var(--r) + .8px)) 100% 100% / calc(var(--r) + 1px) calc(var(--r) + 1px) no-repeat; pointer-events: none; }
+.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 2px; }
+.show-pane .show-pane-tab[data-selected]:last-child::after { --r: 2px; }
+.show-pane-holder [data-worker-badge] { --tw-ring-color: var(--tray-bay-top); }
+@media (min-width: 768px) {
+  .show-pane-holder { display: flex; flex-shrink: 0; gap: 2px; margin: 0 -1px 4px; padding: 2px; border-radius: 10px; background: color-mix(in oklab, var(--color-inset) 75%, transparent); box-shadow: inset 0 1px 2px var(--tray-socket), 0 1px 0 var(--tray-hi-soft); }
+  .show-pane-head .show-pane-holder > *, .show-pane-head > [data-pane-add] { height: 24px; border-radius: 8px; }
+}
+
 .show-workers > .verify-watch-bar { gap: 12px; height: 64px; padding: 0 16px; }
 .show-workers-crest { display: grid; flex-shrink: 0; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(180deg, color-mix(in oklab, var(--color-accent) 22%, var(--tray-plate-top)), color-mix(in oklab, var(--color-accent) 9%, var(--tray-plate))); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-accent) 32%, transparent), inset 0 1px 0 rgb(255 255 255 / .12), 0 2px 6px -2px var(--tray-shade-deep); color: var(--color-accent-text); }
 .show-workers-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .show-workers-title > h2 { flex: none; font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
 .show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
+.show-workers > ul:not([data-group-jobs]) { display: flex; flex-direction: column; gap: 6px; padding: 10px; }
+.show-workers > ul:not([data-group-jobs]) > li > * { --st: var(--color-ink-secondary); padding-block: 7px; border: 1px solid var(--tray-slot-edge); border-radius: 10px; background: var(--tray-slot); box-shadow: var(--tray-slot-shadow); }
+.show-workers > ul:not([data-group-jobs]) > li > :has([data-worker-state="waiting"]) { --st: var(--color-warning); }
+.show-workers > ul:not([data-group-jobs]) > li > :has([data-worker-state="failed"]) { --st: var(--color-danger); }
+.show-workers > ul:not([data-group-jobs]) > li > :has(:is([data-worker-state="waiting"], [data-worker-state="failed"])) { border-color: color-mix(in oklab, var(--st) 32%, var(--tray-slot-edge)); background: linear-gradient(90deg, color-mix(in oklab, var(--st) 8%, transparent), transparent 46%), var(--tray-slot); }
+.show-workers > ul:not([data-group-jobs]) > li > :has([data-worker-state="ended"]) { border-color: var(--tray-edge-soft); background: color-mix(in oklab, var(--color-card) 50%, var(--tray-well)); box-shadow: inset 0 1px 0 var(--tray-hi-soft); }
+.show-workers > ul:not([data-group-jobs]) > li > :has([data-worker-state="ended"]) > :nth-child(2) > :first-child { color: color-mix(in oklab, var(--color-ink) 80%, var(--color-ink-secondary)); }
+.show-workers > ul:not([data-group-jobs]) > li > * > :first-child { border-color: color-mix(in oklab, var(--st) 40%, transparent); background: var(--color-inset); box-shadow: inset 0 1px 2px var(--tray-socket), 0 1px 0 var(--tray-hi-soft); }
+@media (hover: hover) { .show-workers > ul:not([data-group-jobs]) > li > button:hover { border-color: color-mix(in oklab, var(--color-hairline), var(--color-ink) 22%); } }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
 .show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 22px; padding: 0 9px; border-radius: 7px; background: color-mix(in oklab, currentColor 13%, light-dark(var(--color-card), transparent)); box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
@@ -50,7 +78,11 @@
 .show-workers-empty > :nth-child(4) { opacity: .13; }
 
 @media (max-width: 767px) {
-  .show-pane > .verify-watch-frame { border-radius: 16px 16px 0 0; }
+  .show-pane > .verify-watch-frame { border-radius: 6px 16px 0 0; }
+  .show-pane-holder { display: contents; }
+  .show-pane-head .verify-watch-icon { position: relative; z-index: 2; }
+  .show-workers > ul:not([data-group-jobs]) { padding: 8px; }
+  .show-workers > ul:not([data-group-jobs]) > li > * { padding-block: 8px; }
   .show-workers > .verify-watch-bar { height: 60px; padding: 0 14px; }
   .show-workers-crest { width: 36px; height: 36px; }
   .show-workers-empty { padding: 10px; }
