@@ -3,6 +3,7 @@ import { act, createElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as usageStats from "@/lib/usage-stats";
 import type { Action } from "@/state/store";
 
 const dispatched: Action[] = [];
@@ -129,6 +130,35 @@ describe("team import with bots already on the team", () => {
       });
       await vi.waitFor(() => {
         expect(apiCalls.some((path) => path.includes("mode=replace"))).toBe(true);
+      });
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
+
+describe("team import usage stats", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("counts an imported team as teams.import", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    const { root } = await renderPanel();
+    try {
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Alpha");
+      });
+      await act(async () => {
+        button("Load").click();
+      });
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Load team");
+      });
+      expect(track).not.toHaveBeenCalledWith("teams.import");
+      await act(async () => {
+        button("Load team").click();
+      });
+      await vi.waitFor(() => {
+        expect(track).toHaveBeenCalledWith("teams.import");
       });
     } finally {
       await act(async () => root.unmount());

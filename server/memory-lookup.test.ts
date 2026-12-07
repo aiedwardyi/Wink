@@ -596,6 +596,63 @@ describe("archived notes that share a label", () => {
   });
 });
 
+describe("a label shared across files", () => {
+  const harbor = "- Owner: Mara operates cobalt dispatch in the harbor. (2026-11-01)";
+  const alpine = "- Owner: Emil runs the alpine observatory. (2026-12-01)";
+  const stock = Array.from({ length: 70 }, (_, n) => `- Stock kettle${n} paper${n} inventory${n}`).join("\n");
+  const question = "Who operates cobalt dispatch in the harbor?";
+  const setup = async () => {
+    const botId = `bot-${randomUUID()}`;
+    flag(botId);
+    sideFile(botId, "harbor.md", `# Harbor team\n${harbor}\n${stock}\n`);
+    const lookup = createMemoryLookup({ dataDir: DATA_DIR, notesPath: () => undefined });
+    const recall = async (text = question, threadId = "t1") => {
+      await lookup.refresh(botId);
+      return ask(lookup, botId, text, undefined, threadId).join("\n");
+    };
+    return { botId, recall };
+  };
+
+  it("keeps each file's row: a newer Owner line in another file never hides it", async () => {
+    try {
+      const { botId, recall } = await setup();
+      expect(await recall()).toContain("Mara");
+      sideFile(botId, "alpine.md", `# Alpine team\n${alpine}\n`);
+      expect(await recall()).toContain("Mara");
+      expect(await recall("Who runs the alpine observatory?", "t2")).toContain("Emil");
+      sideFile(botId, "alpine.md", `# Alpine team\n${alpine.replace("Owner:", "Alpine owner:")}\n`);
+      expect(await recall()).toContain("Mara");
+    } finally {
+      unflag();
+    }
+  });
+
+  it("still replaces an Owner line updated in the same file", async () => {
+    try {
+      const { botId, recall } = await setup();
+      sideFile(botId, "harbor.md", `# Harbor team\n${harbor}\n- Owner: Odile operates cobalt dispatch in the harbor. (2026-12-01)\n${stock}\n`);
+      const row = await recall();
+      expect(row).toContain("Odile");
+      expect(row).not.toContain("Mara");
+    } finally {
+      unflag();
+    }
+  });
+
+  it("keeps an ask's newest state across done-log months", async () => {
+    try {
+      const { botId, recall } = await setup();
+      sideFile(botId, "done-2026-11.md", "# Done and dropped\n\n- Ask A1 (chat aaaaaaaa): parked 2026-11-20 09:00 — Gemini prewarm on chat open\n");
+      sideFile(botId, "done-2026-12.md", "# Done and dropped\n\n- Ask A1 (chat aaaaaaaa): done 2026-12-02 09:00 — Gemini prewarm on chat open (PR 2470)\n");
+      const row = await recall("Is the Gemini prewarm on chat open in?");
+      expect(row).toContain("done 2026-12-02 09:00");
+      expect(row).not.toContain("parked");
+    } finally {
+      unflag();
+    }
+  });
+});
+
 describe("send path wiring", () => {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const section = (from: string, to: string) => {

@@ -46,7 +46,7 @@ export function meterTarget(board: UsageBoard | null, instances: InstanceInfo[],
 
 // An account the bar names a state for instead of its last reading.
 const offKey = (target: MeterTarget | null | undefined, keyMode = false) => target?.account.signIn === "signed-out" ? keyMode ? "usage.chat.needsKey" : "usage.chat.signedOut"
-  : target?.account.signIn === "payment-due" ? "usage.chat.paymentDue" : null;
+  : target?.account.signIn === "payment-due" ? "usage.chat.paymentDue" : target?.account.signIn === "verify" ? "usage.desk.verify" : null;
 
 const liveWindows = (windows: UsageBoardWindow[], now: number) => windows.filter((window) => !windowExpired(window.resetsAt, now));
 

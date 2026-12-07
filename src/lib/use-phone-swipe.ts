@@ -397,7 +397,7 @@ export function useDrawerSwipe(open: boolean, side: SidebarSide, close: () => vo
   return shell;
 }
 
-type SheetDrag = { x: number; y: number; lastY: number; lastT: number; velocity: number; pulling: boolean; from: number };
+type SheetDrag = { x: number; y: number; lastY: number; lastT: number; velocity: number; pulling: boolean; from: number; room?: number };
 
 /** Puts a sheet a swipe moved back at rest at once. */
 export function clearSheetMotion(sheet: HTMLElement | null | undefined): void {
@@ -410,14 +410,16 @@ function sheetOffset(sheet: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(sheet).translate?.split(" ")[1] ?? "") || 0;
 }
 
-/** Swipe down on the open bottom sheet in `sheetRef` (up with `up`, either way with "both") to close it through `close`, told which way it went. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. With `stays`, `close` runs at once and the sheet lands from where the finger let go on the large fold motion, for a card that only changes shape. While it is off its rest place it carries data-sheet-moving. */
-export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boolean, close: (up: boolean) => void, up: boolean | "both" = false, stays = false): void {
+/** Swipe down on the open bottom sheet in `sheetRef` (up with `up`, either way with "both") to close it through `close`, told which way it went. A list in it scrolls first: the sheet drags only from the list's end in that direction. It moves as a chat page does: with the finger, caught mid-spring by a new touch, and off the screen on the same spring before `close`. With `stays`, `close` runs at once and the sheet lands from where the finger let go on the large fold motion, for a card that only changes shape. While it is off its rest place it carries data-sheet-moving. With `grow`, a pull up lays the sheet out taller instead (`grow(by)` returns how far it can grow, the finger's rest moves it) and `grow(null)` takes it back when it stays. */
+export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boolean, close: (up: boolean) => void, up: boolean | "both" = false, stays = false, grow?: (by: number | null) => number): void {
   const latest = useRef(close);
   // read live, so a card the swipe turned around keeps springing home instead of snapping there
   const upward = useRef(up);
+  const growth = useRef(grow);
   useLayoutEffect(() => {
     latest.current = close;
     upward.current = up;
+    growth.current = grow;
   });
 
   useEffect(() => {
@@ -440,6 +442,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       springTimer = setTimeout(done, ms);
     };
     const letGo = () => {
+      if (drag?.room !== undefined) growth.current?.(null);
       if (sheet.style.translate) spring(0, clear);
     };
     const onStart = (e: TouchEvent) => {
@@ -484,7 +487,12 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       drag.lastY = touch.clientY;
       drag.lastT = e.timeStamp;
       const at = drag.from + dy;
-      if (!reducedMotion()) move(up === "both" ? at : up ? Math.min(0, at) : Math.max(0, at));
+      if (reducedMotion()) return;
+      const grows = growth.current;
+      if (grows && up === true) {
+        drag.room = grows(Math.max(0, -at));
+        move(Math.min(0, at + drag.room));
+      } else move(up === "both" ? at : up ? Math.min(0, at) : Math.max(0, at));
     };
     const finish = (commit: boolean, e: TouchEvent) => {
       const up = upward.current;
@@ -501,13 +509,15 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       const velocity = e.timeStamp - done.lastT > FLICK_STILL_MS ? 0 : done.velocity;
       const pulled = done.from + done.lastY - done.y;
       const sign = (up === "both" ? pulled < 0 : up) ? -1 : 1;
-      const closes = commit && sheetSwipeCloses(sign * pulled, sign * velocity, sheet.offsetHeight);
+      // a sheet that grows opens on the share of its growth the finger gave
+      const closes = commit && sheetSwipeCloses(sign * pulled, sign * velocity, done.room || sheet.offsetHeight);
       if (reducedMotion()) {
         clear();
         if (closes) latest.current(sign < 0);
         return;
       }
       if (!closes) {
+        if (done.room !== undefined) growth.current?.(null);
         spring(0, clear);
         return;
       }
@@ -541,6 +551,7 @@ export function useSheetSwipe(sheetRef: RefObject<HTMLElement | null>, open: boo
       sheet.removeEventListener("touchcancel", onCancel);
       clearTimeout(springTimer);
       // a finger still down when the swipe turns off (a turn out of the phone layout) gets no touchend
+      if (drag?.room !== undefined) growth.current?.(null);
       if (drag) clear();
     };
   }, [sheetRef, open, stays]);

@@ -11,6 +11,7 @@ const SEND_GRANT_PREFIX = "orbit-terminal-send-v1";
 const INPUT_GRANT_PREFIX = "orbit-terminal-input-v1";
 const PANE_COUNTS_GRANT_PREFIX = "orbit-terminal-pane-counts-v1";
 const UPDATE_GRANT_PREFIX = "orbit-update-v1";
+const STORAGE_GRANT_PREFIX = "orbit-storage-v1";
 const MAX_SEND_BODY = 16 * 1024;
 // JSON can spell each of a write's 64K chars as a 6-byte escape.
 const MAX_INPUT_BODY = 6 * 64 * 1024 + 1024;
@@ -67,6 +68,12 @@ export function terminalPaneCountsGrant(token) {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Grant inputs cross the Electron/server process boundary.
   if (typeof token !== "string" || !token) throw new Error("Invalid terminal pane-counts grant");
   return createHmac("sha256", token).update(PANE_COUNTS_GRANT_PREFIX).digest("base64url");
+}
+
+export function storageGrant(token) {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Grant inputs cross the Electron/server process boundary.
+  if (typeof token !== "string" || !token) throw new Error("Invalid storage grant");
+  return createHmac("sha256", token).update(STORAGE_GRANT_PREFIX).digest("base64url");
 }
 
 function plainRecord(value) {
@@ -231,6 +238,16 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         } catch {
           return json(res, 503, { count: 0, unknown: 1, generations: {} });
         }
+      }
+      if (parsed.pathname === "/v1/storage" || parsed.pathname === "/v1/storage/clean") {
+        if (!grantMatches(req.headers.authorization, storageGrant(token))) return json(res, 401, { error: "Unauthorized" });
+        const clean = parsed.pathname.endsWith("/clean");
+        if (req.method !== (clean ? "POST" : "GET")) return json(res, 405, { error: "Method not allowed" });
+        try {
+          const report = await (clean ? host.cleanStorage?.() : host.storage?.());
+          if (report) return json(res, 200, report);
+        } catch {}
+        return json(res, 503, { error: "Storage is unavailable" });
       }
       if (parsed.pathname === "/v1/terminal/pane-counts") {
         if (!grantMatches(req.headers.authorization, terminalPaneCountsGrant(token))) return json(res, 401, { error: "Unauthorized" });

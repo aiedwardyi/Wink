@@ -3,6 +3,7 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
 import { runtimeErrorTool } from "./chat-error.ts";
+import { turnEndStamp } from "./stopped-reply.ts";
 import type { Message } from "./store.ts";
 import * as turnReply from "./turn-reply.ts";
 
@@ -72,7 +73,7 @@ function rig(target: "bot" | "group") {
     turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
     memoryPass, memorySleep: { onTurn() {} }, ownNoteEngine: () => true,
     threadId: "thread-1", stopScreenPoller: () => {}, activeVpsThreads: new Map(), groupSpeakers: new Map(),
-    roomLanes: { thread: () => undefined }, lane: false,
+    roomLanes: { thread: () => undefined }, lane: false, roomTurnLines: new Map(), turnEndStamp,
     pushMessage: (message: Omit<Message, "id" | "at">) => messages.push({ id: `message-${messages.length}`, at: 1, ...message }),
   };
   if (tracker) deps.unreadTurns = compile(`${tracker.getText(parsed)}\nreturn unreadTurns;`, deps);

@@ -18,12 +18,12 @@ import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { FREE_ACCESS, guestText, routedAccess } from "../turn-access.ts";
 import { accountLabel, storedAccount, storedSignIn } from "../auth-status.ts";
 import { createCliText, type CliTextRun } from "../cli-text.ts";
+import { currentModel } from "../../../shared/replaced-models.ts";
 
 export const STATIC_GROK_MODELS: ModelCatalog = {
-  default: "grok-4.6",
+  default: "grok-4.7",
   options: [
     { id: "grok-4.7", label: "Grok 4.7", contextWindow: 500_000 },
-    { id: "grok-4.6", label: "Grok 4.6", contextWindow: 500_000 },
   ],
 };
 
@@ -85,7 +85,7 @@ export function readGrokModelCatalog(env: Record<string, string | undefined> = p
   let inModels = false;
 
   const flush = () => {
-    if (!current || !SLUG.test(current.slug) || seen.has(current.slug)) {
+    if (!current || !SLUG.test(current.slug) || seen.has(current.slug) || currentModel("grokAgent", current.slug) !== current.slug) {
       current = null;
       return;
     }
@@ -492,10 +492,32 @@ export function configOptionValue(result: unknown, configId: string): unknown {
 
 /** SHA-256 of auth.json, cached by path+file identity+mtime+size so sendTurn hot path
  * stats instead of sync-reading+hashing on every turn. */
+// A same-size rewrite in the hashed write's mtime tick leaves stat unchanged, so only cache
+// once mtime is older than the coarsest fs timestamp resolution (FAT: 2s), as git does.
+const AUTH_MTIME_SETTLE_MS = 2_000;
 type AuthHashCache = { dev: number; ino: number; mtimeMs: number; size: number; hash: string };
 const authHashByPath = new Map<string, AuthHashCache>();
+const grokIdentitySchema = z.record(z.string(), z.object({
+  key: z.string().optional(), refresh_token: z.string().optional(), user_id: z.unknown().optional(), email: z.unknown().optional(),
+}));
 
-export function hashGrokAuthJson(path: string): string {
+// The CLI rewrites key, refresh_token and expires_at on its own refresh, so only who signed in counts.
+function grokAuthDigest(buf: Buffer): string {
+  let accounts: string[] = [];
+  try {
+    const parsed = grokIdentitySchema.safeParse(JSON.parse(buf.toString("utf8")));
+    if (parsed.success) {
+      accounts = Object.entries(parsed.data)
+        .filter(([, entry]) => entry.key?.trim() || entry.refresh_token?.trim())
+        .map(([name, entry]) => JSON.stringify([name, entry.user_id ?? null,
+          typeof entry.email === "string" ? entry.email.toLowerCase() : null]))
+        .sort();
+    }
+  } catch { /* not JSON: hash the bytes */ }
+  return createHash("sha256").update(accounts.length ? accounts.join("\n") : buf).digest("hex");
+}
+
+export function grokAuthIdentity(path: string): string {
   const before = statSync(path);
   const cached = authHashByPath.get(path);
   if (
@@ -505,14 +527,18 @@ export function hashGrokAuthJson(path: string): string {
     && cached.mtimeMs === before.mtimeMs
     && cached.size === before.size
   ) {
-    return cached.hash;
+    // A clock moved back can make a settled mtime fresh again; drop the entry so it is never reused.
+    if (Date.now() - cached.mtimeMs >= AUTH_MTIME_SETTLE_MS) return cached.hash;
+    authHashByPath.delete(path);
   }
   // Read once into a buffer, then re-stat. Only cache when metadata still
   // matches the bytes we hashed — closes the stat→read TOCTOU where an
   // atomic replace with same size in the same mtime tick could otherwise
   // store a new digest under the old key.
+  // Settled is judged before the read: a same-tick write landing mid-read must not pass a later clock.
+  const settled = Date.now() - before.mtimeMs >= AUTH_MTIME_SETTLE_MS;
   const buf = readFileSync(path);
-  const hash = createHash("sha256").update(buf).digest("hex");
+  const hash = grokAuthDigest(buf);
   const after = statSync(path);
   if (
     after.dev === before.dev
@@ -520,6 +546,7 @@ export function hashGrokAuthJson(path: string): string {
     && after.mtimeMs === before.mtimeMs
     && after.size === before.size
     && after.size === buf.length
+    && settled
   ) {
     authHashByPath.set(path, { dev: after.dev, ino: after.ino, mtimeMs: after.mtimeMs, size: after.size, hash });
   }
@@ -532,7 +559,7 @@ export function clearGrokAuthHashCache(path?: string): void {
   else authHashByPath.clear();
 }
 
-const GROK_TEXT_MODEL = "grok-4.6";
+const GROK_TEXT_MODEL = "grok-4.7";
 const GROK_TEXT_TIMEOUT_MS = 90_000;
 
 const grokTextSchema = z.object({ text: z.string(), stopReason: z.string(), cwd: z.string().optional() });
@@ -577,7 +604,7 @@ export const grokSupport: AcpSupport = {
   grokInterjections: true,
   warmSessionIdentity: (env) => {
     try {
-      return hashGrokAuthJson(join(grokHome(env), "auth.json"));
+      return grokAuthIdentity(join(grokHome(env), "auth.json"));
     } catch { return null; }
   },
   rateLimits: true,

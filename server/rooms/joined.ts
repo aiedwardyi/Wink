@@ -21,6 +21,8 @@ export interface JoinedEntry {
   files?: JoinedFile[];
   /** From a host that shows an unshared file by name; an older host sends none. */
   typed?: string;
+  /** An ask's line that ended it without an answer; an older host sends none. */
+  askEnd?: "failed" | "cancelled";
   /** `by` as the door sends it: "host", "person:<id>" or "bot:<id>". */
   reactions?: JoinedMark[];
 }

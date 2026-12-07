@@ -1232,6 +1232,21 @@ describe("LiveCall", () => {
     expect(posts.find((p) => p.path.endsWith("/call/end"))!.body.stats.start.heardMs).toBe(1_500);
   });
 
+  it("hung up while connecting: words transcribed 2 s after ready still send", async () => {
+    vi.useFakeTimers();
+    let frame!: (pcm: ArrayBuffer) => void;
+    const audio = { ...fakeAudio(), async capture(fn: (pcm: ArrayBuffer) => void) { frame = fn; } };
+    const { call, engine, posts } = setup({ "/messages": { status: 202, data: { ok: true } } }, audio);
+    await call.start();
+    frame(new Int16Array(640).fill(6_000).buffer);
+    call.end();
+    engine().events.ready();
+    await vi.advanceTimersByTimeAsync(2_000);
+    engine().events.heard("Send the report.");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body.text)).toEqual(["Send the report."]);
+  });
+
   it("ends the call only after its last lines are saved", async () => {
     let save!: () => void;
     const { call, engine, posts } = await started({ "/call/lines": () => new Promise((resolve) => { save = () => resolve({ status: 200, data: {} }); }) });
