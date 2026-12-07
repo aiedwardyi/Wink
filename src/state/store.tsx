@@ -2945,9 +2945,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => seenPostsRef.current.clear(), [shownChat?.threadId]);
   useEffect(() => {
     if (!ringKey) return;
-    const settle = (returned?: Event) => {
+    const settle = (refocus?: Event) => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-      if (returned) seenPostsRef.current.clear();
+      if (refocus) seenPostsRef.current.clear();
       for (const runId of ringKey.split(",")) dispatch({ type: "markRoutineRunSeen", runId });
     };
     settle();
