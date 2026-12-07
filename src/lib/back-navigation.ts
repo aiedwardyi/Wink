@@ -74,7 +74,8 @@ export class BackNavigation {
         this.landing = depth - this.retreat;
         if (pressed.length) this.note(pressed.map((layer) => layer.key));
         while (pressed.length) pressed.pop()?.close();
-        return;
+        // below our first entry it can never land, so stop waiting as if it had
+        if (this.landing >= 0) return;
       }
       const next = this.pending;
       this.pending = null;

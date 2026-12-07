@@ -308,6 +308,32 @@ describe("BackNavigation", () => {
     expect(restored.close).not.toHaveBeenCalled();
   });
 
+  it("keeps Back on a new sheet after a rewind that could not land below the first entry", () => {
+    const history = droppingHistory();
+    const navigation = new BackNavigation(history);
+    const drawer = { key: "drawer", close: vi.fn() };
+    const restored = { key: "chat:restored", close: vi.fn() };
+    const trash = { key: "sidebar:trash", close: vi.fn() };
+    navigation.sync([drawer, { key: "sidebar:archived", close: vi.fn() }]);
+    history.drop = true;
+    navigation.sync([restored, drawer, { key: "sidebar:archived", close: vi.fn() }]);
+    navigation.sync([restored, drawer]);
+    history.drop = false;
+
+    history.back(navigation);
+    expect(drawer.close).toHaveBeenCalledOnce();
+    navigation.sync([restored]);
+    history.land(navigation);
+    navigation.sync([restored, drawer, trash]);
+    expect(history.index).toBe(3);
+
+    history.back(navigation);
+    expect(trash.close).toHaveBeenCalledOnce();
+    expect(drawer.close).toHaveBeenCalledOnce();
+    expect(restored.close).not.toHaveBeenCalled();
+    expect(history.left).toBe(false);
+  });
+
   it("drops deleted chats from the selection trail", () => {
     const live = new Set(["root", "a", "b", "c"]);
     const exists = (id: string) => live.has(id);
