@@ -63,11 +63,16 @@ export class BackNavigation {
       return;
     }
     if (this.pending) {
-      this.layers.splice(this.layers.length - this.retreat);
-      const next = this.pending;
+      const landed = depth === this.layers.length - this.retreat;
+      const next = this.pending.slice();
       this.pending = null;
       this.retreat = 0;
+      // a Back press can cancel our rewind, so a popstate elsewhere is that press from the top
+      const pressed = landed ? [] : next.splice(Math.max(next.length - (this.layers.length - depth), 0));
+      this.layers.splice(depth);
       this.sync(next);
+      if (pressed.length) this.note(pressed.map((layer) => layer.key));
+      while (pressed.length) pressed.pop()?.close();
       return;
     }
     if (depth > this.layers.length) {

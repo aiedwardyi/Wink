@@ -201,6 +201,78 @@ describe("BackNavigation", () => {
     expect(second).toHaveBeenCalledOnce();
   });
 
+  // a phone can drop a rewind (a Back press cancels it) or deliver it after a later Back
+  function droppingHistory() {
+    const entries: unknown[] = [null];
+    const queued: number[] = [];
+    const history = {
+      index: 0,
+      drop: false,
+      get state() {
+        return entries[history.index];
+      },
+      pushState: (state: unknown) => {
+        entries.splice(history.index + 1);
+        entries.push(state);
+        history.index++;
+      },
+      go: (delta: number) => {
+        if (!history.drop) queued.push(delta);
+      },
+      land: (navigation: BackNavigation) => {
+        while (queued.length) {
+          const target = history.index + queued.shift()!;
+          if (target < 0 || target >= entries.length) continue;
+          history.index = target;
+          navigation.pop(backDepth(entries[target]));
+        }
+      },
+      back: (navigation: BackNavigation) => {
+        history.index--;
+        navigation.pop(backDepth(entries[history.index]));
+      },
+    };
+    return history;
+  }
+
+  function restoreThenOpenTrash(history: ReturnType<typeof droppingHistory>) {
+    const navigation = new BackNavigation(history);
+    const chat = { key: "chat:a", close: vi.fn() };
+    const drawer = { key: "drawer", close: vi.fn() };
+    const restored = { key: "chat:restored", close: vi.fn() };
+    const trash = { key: "sidebar:trash", close: vi.fn() };
+    navigation.sync([chat, drawer, { key: "sidebar:archived", close: vi.fn() }]);
+    // restoring selects the bot, so its chat goes in under the drawer and the sheet
+    navigation.sync([chat, restored, drawer, { key: "sidebar:archived", close: vi.fn() }]);
+    navigation.sync([chat, restored, drawer]);
+    navigation.sync([chat, restored, drawer, trash]);
+    return { navigation, chat, drawer, restored, trash };
+  }
+
+  it("closes the open sheet on Back after a rewind that never landed", () => {
+    const history = droppingHistory();
+    history.drop = true;
+    const { navigation, chat, drawer, restored, trash } = restoreThenOpenTrash(history);
+    history.drop = false;
+
+    history.back(navigation);
+    expect(trash.close).toHaveBeenCalledOnce();
+    history.land(navigation);
+    navigation.sync([chat, restored, drawer]);
+    history.land(navigation);
+    history.back(navigation);
+    expect(drawer.close).toHaveBeenCalledOnce();
+    expect(restored.close).not.toHaveBeenCalled();
+  });
+
+  it("closes the open sheet on Back when the rewind lands after it", () => {
+    const history = droppingHistory();
+    const { navigation, trash } = restoreThenOpenTrash(history);
+
+    history.back(navigation);
+    expect(trash.close).toHaveBeenCalledOnce();
+  });
+
   it("drops deleted chats from the selection trail", () => {
     const live = new Set(["root", "a", "b", "c"]);
     const exists = (id: string) => live.has(id);
