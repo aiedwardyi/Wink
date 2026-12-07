@@ -133,9 +133,10 @@ export const resolveRelativePath = (href: string, base?: string | null): string 
 
 // The one rule for a link or picture naming a file on this machine: "web" for any
 // other target, else the file's path, null where there is nothing to open.
-// A picture at "/api/…" (the app's own, such as a saved attachment), "//host/…" or any relative address is a web one; the file route serves none.
+// A picture at a root-relative address outside a system folder ("/api/…", "/avatars/…", the app's own), "//host/…" or any relative address is a web one; the file route serves none.
+const FILE_PICTURE = /^\/(?:[a-zA-Z]:[\\/]|(?:Users|home|root|tmp|private|var|Volumes|mnt|media|opt|srv)\/)/;
 const fileTarget = (target: string, baseDir: string | null | undefined, localLinks: boolean, picture = false): "web" | { path: string | null; base?: string } => {
-  if (picture && /^\/(?:\/|api\/)/.test(target)) return "web";
+  if (picture && target.startsWith("/") && !FILE_PICTURE.test(target)) return "web";
   const path = localFilePath(target);
   if (!path && (picture || !isRelativeHref(target))) return "web";
   if (!localLinks) return { path: null };

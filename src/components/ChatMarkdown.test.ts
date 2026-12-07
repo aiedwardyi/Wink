@@ -125,7 +125,7 @@ describe("embedded pictures", () => {
     expect(img({ text: "![x](https://example.com/a.png)", streaming: true }).querySelector("img")?.getAttribute("src")).toBe("https://example.com/a.png");
   });
 
-  it.each(["https://example.com/a.png", "//cdn.example.com/a.png", "/api/attachments/a.png"])("keeps %s as the picture's own address", (src) => {
+  it.each(["https://example.com/a.png", "//cdn.example.com/a.png", "/api/attachments/a.png", "/app-icon-192.png?v=2", "/avatars/icon-31-wink.png"])("keeps %s as the picture's own address", (src) => {
     expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
   });
 });
