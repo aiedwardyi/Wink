@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import afterPack from "./after-pack.mjs";
+import afterPack, { validateMacLocales } from "./after-pack.mjs";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
 
 const temporaryDirectories = [];
@@ -109,5 +109,21 @@ describe("Windows ConPTY resources", () => {
     }
     fs.symlinkSync(path.join(root, "build-target"), path.join(root, "build"), "junction");
     await expect(afterPack({ electronPlatformName: "win32", appOutDir })).rejects.toThrow("real directory");
+  });
+});
+
+describe("macOS permission prompt text", () => {
+  it("requires Korean prompt text in the app and the dictation helper on a real mac build", async () => {
+    const { resources } = fixture();
+    const app = path.join(resources, "ko.lproj");
+    const helper = path.join(resources, "OpenMausBot Speech.app", "Contents", "Resources", "ko.lproj");
+    await expect(validateMacLocales(resources, "darwin", true)).rejects.toThrow();
+    fs.mkdirSync(app, { recursive: true });
+    fs.writeFileSync(path.join(app, "InfoPlist.strings"), "fixture");
+    await expect(validateMacLocales(resources, "darwin", true)).rejects.toThrow();
+    fs.mkdirSync(helper, { recursive: true });
+    fs.writeFileSync(path.join(helper, "InfoPlist.strings"), "fixture");
+    await validateMacLocales(resources, "darwin", true);
+    await validateMacLocales(path.join(resources, "missing"), "win32", true);
   });
 });

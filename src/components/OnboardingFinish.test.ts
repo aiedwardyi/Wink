@@ -9,14 +9,8 @@ import { OnboardingFinish } from "./OnboardingFinish";
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock("@/state/store", () => ({ api: request }));
 vi.mock("@/lib/usage-stats", async (original) => ({ ...(await original<typeof import("@/lib/usage-stats")>()), trackOnboard: vi.fn(), usageStatsSwitched: vi.fn() }));
-let saved: { enabled: boolean; chosen: boolean };
 beforeEach(() => {
   vi.clearAllMocks();
-  request.mockImplementation(async (_path: string, init?: RequestInit) => {
-    const { enabled, ifUnchosen } = JSON.parse(String(init?.body)) as { enabled: boolean; ifUnchosen?: boolean };
-    if (ifUnchosen && saved.chosen) return { enabled: saved.enabled, capture: saved.enabled, period: 7 };
-    return { enabled, capture: enabled, period: 7 };
-  });
 });
 
 async function finish() {
@@ -39,15 +33,11 @@ async function finish() {
   }
 }
 
-it.each([
-  ["fresh install", { enabled: false, chosen: false }],
-  ["crash reports on, stats never answered", { enabled: true, chosen: false }],
-  ["saved On", { enabled: true, chosen: true }],
-])("turns stats on with no box to untick (%s)", async (_case, choice) => {
-  saved = choice;
+// The app turns stats on as setup closes (App.stats-on.test.ts), the same for every way out.
+it("closes setup with no box to untick and leaves stats to the app", async () => {
   await finish();
-  expect(request.mock.calls).toEqual([["/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) }]]);
-  expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[true, 7]]);
+  expect(request).not.toHaveBeenCalled();
+  expect(usageStatsSwitched).not.toHaveBeenCalled();
 });
 
 it("ends the card with Star on GitHub below the footer line, with no glow behind the icon", async () => {
@@ -63,11 +53,4 @@ it("ends the card with Star on GitHub below the footer line, with no glow behind
   } finally {
     await act(async () => root.unmount());
   }
-});
-
-it("keeps an Off saved on this PC when setup runs again", async () => {
-  saved = { enabled: false, chosen: true };
-  await finish();
-  expect(request.mock.calls).toEqual([["/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) }]]);
-  expect(vi.mocked(usageStatsSwitched).mock.calls).toEqual([[false, 7]]);
 });

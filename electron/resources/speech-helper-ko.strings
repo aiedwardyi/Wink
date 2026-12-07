@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "메시지를 받아쓰거나 봇과 대화하는 동안 마이크를 사용해요.";
+"NSSpeechRecognitionUsageDescription" = "받아쓰기와 통화 중에 말한 내용을 글로 바꿔요.";

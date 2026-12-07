@@ -1,22 +1,14 @@
 import { Star } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { api } from "@/state/store";
 import { OrbitMark } from "./OrbitMark";
-import { trackFeature, trackOnboard, usageStatsSwitched } from "@/lib/usage-stats";
+import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 
 const REPO = "https://github.com/aiedwardyi/Wink";
-
-// On by default, but setup run again never turns a saved Off back on.
-async function turnOnStats(): Promise<void> {
-  const body = await api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) });
-  usageStatsSwitched(body.capture === true, body.period);
-}
 
 export function OnboardingFinish({ onDone }: { onDone: () => void }) {
   const { t } = useI18n();
   const open = () => {
     trackOnboard("finish");
-    void turnOnStats().catch(() => {});
     onDone();
   };
   return (

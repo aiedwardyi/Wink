@@ -2270,6 +2270,20 @@ html:lang(ko) {
     color: var(--color-ink-secondary);
   }
 
+  /* the counter above numbers the question's rows, so their own number box steps aside */
+  [data-term-choices] [data-choice-number] {
+    display: none;
+  }
+
+  /* and the answer runs on from that number, as a pill's does */
+  [data-term-choices] [data-choice-label] {
+    display: inline;
+  }
+
+  [data-term-choices] [data-choice-label] > * + * {
+    margin-left: 0.5rem;
+  }
+
   .term-status {
     position: relative;
     z-index: 1;

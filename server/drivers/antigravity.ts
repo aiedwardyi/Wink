@@ -811,7 +811,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       win32: "irm https://antigravity.google/cli/install.ps1 | iex",
     },
     docsUrl: "https://github.com/google-antigravity/antigravity-cli#installation",
-    signInCommand: "agy",
+    // Bare agy waits on an arrow-key login menu, then a color-scheme picker; --login signs in with Google and exits.
+    signInCommand: "agy acp --login",
     // agy has no login or logout subcommand: a helper runs them over agy's ACP server (see loginConfig).
     // agy opens no browser over SSH, so a phone gets the link and paste prompt.
     login: { args: ["login"], deviceArgs: ["login", "--paste"], deviceEnv: { SSH_CONNECTION: "127.0.0.1 50000 127.0.0.1 22" }, authHosts: ["accounts.google.com"] },
