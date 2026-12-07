@@ -138,12 +138,13 @@ it.each(["manual", "finished"] as const)("an English card drops only the links a
   } finally { await view.close(); }
 });
 
-it.each([undefined, "manual", "finished", "dispatching"] as const)("Korean leads with Wink's own line and keeps the engine's sentence under it (wait %s)", async (state) => {
+it.each([undefined, "manual", "finished", "dispatching"] as const)("Korean leads with Wink's own line without a time and keeps the engine's sentence under it (wait %s)", async (state) => {
   const back = Date.now() + 60 * 60_000;
   const view = await mountLimit("ko", { instances: [codex(null)], usageLimit: { resetsAt: back }, usageWait: state && { ...base, state, resumesAt: back } });
   try {
     const time = new Intl.DateTimeFormat("ko", { month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(back);
-    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "Codex", time }));
+    expect(view.host.querySelector("[data-usage-lead]")?.firstChild?.textContent).toBe(translate("ko", "chat.usageLimitLead", { engine: "Codex" }));
+    expect(view.host.textContent).not.toContain(time);
     expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
   } finally { await view.close(); }
 });
@@ -204,18 +205,18 @@ it("a Korean card cancelled after a failed usage read never offers the next chec
   const check = Date.now() + 30_000;
   const view = await mountLimit("ko", { instances: [codex(null)], usageLimit: { resetsAt: Date.now() - 60 * 60_000 }, usageWait: { ...base, state: "finished", resumesAt: check } });
   try {
-    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLead", { engine: "Codex" }));
+    expect(view.host.querySelector("[data-usage-lead]")?.firstChild?.textContent).toBe(translate("ko", "chat.usageLimitLead", { engine: "Codex" }));
     expect(view.host.textContent).not.toContain(whenKo(check));
     expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
   } finally { await view.close(); }
 });
 
-it("a Korean card cancelled on a five-hour wait leads with the engine's weekly reset", async () => {
+it.each(["five-hour", "weekly"] as const)("a Korean card cancelled on a five-hour wait leaves every time to the engine's sentence (row reset %s)", async (saved) => {
   const fiveHour = Date.now() + 60 * 60_000, weekly = Date.now() + 3 * 24 * 60 * 60_000;
-  const view = await mountLimit("ko", { instances: [codex(weekly)], usageLimit: { resetsAt: weekly }, usageWait: { ...base, state: "finished", resumesAt: fiveHour } });
+  const view = await mountLimit("ko", { instances: [codex(weekly)], usageLimit: { resetsAt: saved === "weekly" ? weekly : fiveHour }, usageWait: { ...base, state: "finished", resumesAt: fiveHour + 30_000 } });
   try {
-    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "Codex", time: whenKo(weekly) }));
-    expect(view.host.textContent).not.toContain(whenKo(fiveHour));
+    expect(view.host.querySelector("[data-usage-lead]")?.firstChild?.textContent).toBe(translate("ko", "chat.usageLimitLead", { engine: "Codex" }));
+    for (const at of [fiveHour, fiveHour + 30_000, weekly]) expect(view.host.textContent).not.toContain(whenKo(at));
     expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain("Dec 10th, 2026 7:12 PM");
   } finally { await view.close(); }
 });
