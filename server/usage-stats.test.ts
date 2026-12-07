@@ -450,14 +450,14 @@ ${row({ n: 2 })}
 });
 
 describe("timing", () => {
-  it("waits 5 minutes, then for a running turn, then backs off and honors Retry-After", async () => {
+  it("waits 1 minute, then for a running turn, then backs off and honors Retry-After", async () => {
     vi.useFakeTimers();
     consent(true);
     let busy = true;
     const on = stats({ busy: () => busy });
     on.start();
     on.capture(SAMPLES[8]!);
-    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1000);
+    await vi.advanceTimersByTimeAsync(60_000 - 1000);
     await on.flush();
     expect(sent).not.toHaveBeenCalled();
     expect(queued()).toHaveLength(1);
@@ -497,7 +497,7 @@ describe("timing", () => {
     const on = stats({ busy: () => true });
     on.start();
     on.capture(SAMPLES[8]!);
-    await vi.advanceTimersByTimeAsync(7 * 60_000 - 1000);
+    await vi.advanceTimersByTimeAsync(3 * 60_000 - 1000);
     await on.flush();
     expect(sent).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1000);

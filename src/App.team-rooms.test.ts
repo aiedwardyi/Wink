@@ -656,7 +656,7 @@ describe("Team rooms for a teammate", () => {
     await type(name(), "  @Mina\n");
     await paste($<HTMLInputElement>('input[aria-label="Group code 1"]'), CODE);
     await vi.waitFor(() => expect(asked("POST", "/api/joined/join")).toHaveLength(1));
-    expect(calls.filter((call) => call.method === "PUT" || call.path === "/api/joined/join").map((call) => [call.path, call.body]))
+    expect(calls.filter((call) => (call.method === "PUT" && call.path !== "/api/analytics") || call.path === "/api/joined/join").map((call) => [call.path, call.body]))
       .toEqual([["/api/config", { profile: { name: "Mina" } }], ["/api/joined/join", { code: CODE }]]);
     await vi.waitFor(() => expect(store.selectedId).toBe("joined:r9"));
   });
@@ -675,7 +675,7 @@ describe("Team rooms for a teammate", () => {
     await paste($<HTMLInputElement>('input[aria-label="Group code 1"]'), CODE);
     await vi.waitFor(() => expect($('[role="dialog"] [role="alert"]')?.textContent).toBe("Add your name first."));
     expect($<HTMLInputElement>('[role="dialog"] input[aria-label="Your name"]')!.value).toBe("");
-    expect(calls.some((call) => call.method === "PUT" || call.path === "/api/joined/join")).toBe(false);
+    expect(calls.some((call) => (call.method === "PUT" && call.path !== "/api/analytics") || call.path === "/api/joined/join")).toBe(false);
   });
 
   it("will not join with a blank name, and Enter on the name retries", async () => {
