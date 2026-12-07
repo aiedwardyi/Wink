@@ -1706,7 +1706,7 @@ describe("ACP turns (fake CLI)", () => {
     await create(GrokAgentDriver);
     const dump = join(scratch, "grok-catalog.json");
     process.env.FAKE_ACP_DUMP = dump;
-    await instance.adapter.sendTurn({ threadId: "t-grok-catalog", text: "hi", model: "grok-4.5", cwd: scratch, integrations: { agents: { command: process.execPath, args: [AGENTS_PROXY], env: AGENTS_IDENTITY } } });
+    await instance.adapter.sendTurn({ threadId: "t-grok-catalog", text: "hi", model: "grok-4.5", cwd: scratch, integrations: { agents: { command: process.execPath, args: [AGENTS_PROXY], env: { ...AGENTS_IDENTITY, OMB_OWNER_CHATS: "1" } } } });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     // SAFETY: the fake ACP CLI dumps session/new mcpServers as acp/core.ts built them
     const servers = JSON.parse(readFileSync(`${dump}.mcp.json`, "utf8")) as { name: string; env: { name: string; value: string }[] }[];
@@ -1714,8 +1714,9 @@ describe("ACP turns (fake CLI)", () => {
     expect(env.OMB_WINK_TOOL_CATALOG).toBe(flag === "1" ? "1" : undefined);
     if (flag === "") {
       const tools = await listAgentsTools(env);
-      expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(CATALOG_ONLY));
-      expect(schemaChars(tools), "Wink's agents tool schemas Grok can search grew; measure before raising").toBeLessThanOrEqual(25_800);
+      expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining([...CATALOG_ONLY, "search_my_chats"]));
+      const chars = schemaChars(tools);
+      expect(chars, `Grok can search ${chars} chars of Wink tool schemas; measure before raising this budget`).toBeLessThanOrEqual(25_800);
     }
     vi.unstubAllEnvs();
   });
