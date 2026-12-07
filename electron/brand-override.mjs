@@ -82,6 +82,21 @@ export function brandWindowOptions(brand, appIcon) {
   return brand ? { icon: brand.iconPath, title: brand.name } : { icon: appIcon };
 }
 
+/** A combined Windows taskbar button draws the icon of the Start menu shortcut that
+ * carries the window's app id, so a branded window takes an app id of its own that no
+ * shortcut carries, and with it the brand relaunch icon and name. The process app id
+ * (toasts, updates) stays Wink's. Windows reads that icon only from an .ico (or an exe),
+ * so a .png brand keeps Wink's button. */
+export function brandTaskbar(win, brand, { appId, packaged, platform = process.platform, execPath = process.execPath }) {
+  if (!brand || platform !== "win32" || path.extname(brand.iconPath).toLowerCase() !== ".ico") return;
+  const details = { appId: `${appId}.brand`, appIconPath: brand.iconPath, appIconIndex: 0 };
+  if (packaged) {
+    details.relaunchCommand = `"${execPath}"`;
+    details.relaunchDisplayName = brand.name;
+  }
+  win.setAppDetails(details);
+}
+
 /** The page's own <title> would otherwise rename the window back to Wink. */
 export function holdBrandTitle(win, brand) {
   if (brand) win.on("page-title-updated", (event) => event.preventDefault());

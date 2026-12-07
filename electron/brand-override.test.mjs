@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { brandForRenderer, brandWindowOptions, holdBrandTitle, readBrandOverride } from "./brand-override.mjs";
+import { brandForRenderer, brandTaskbar, brandWindowOptions, holdBrandTitle, readBrandOverride } from "./brand-override.mjs";
 
 const main = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "main.mjs"), "utf8");
 const PNG = Buffer.from("89504e470d0a1a0a", "hex");
@@ -133,10 +133,31 @@ describe("brand override", () => {
     expect(prevented).toBe(true);
   });
 
+  it("gives a branded window its own taskbar app id, icon and name, and leaves plain Wink alone", () => {
+    const calls = [];
+    const win = { setAppDetails: (details) => calls.push(details) };
+    const options = { appId: "com.orbit.agentdesk", packaged: true, platform: "win32", execPath: "C:\\Wink\\Orbit.exe" };
+    brandTaskbar(win, null, options);
+    brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.ico" }, { ...options, platform: "darwin" });
+    brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.png" }, options);
+    expect(calls).toEqual([]);
+    brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.ico" }, options);
+    expect(calls).toEqual([{
+      appId: "com.orbit.agentdesk.brand",
+      appIconPath: "C:\\data\\brand-icon.ico",
+      appIconIndex: 0,
+      relaunchCommand: '"C:\\Wink\\Orbit.exe"',
+      relaunchDisplayName: "Desk",
+    }]);
+    brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.ico" }, { ...options, appId: "com.orbit.agentdesk.dev", packaged: false });
+    expect(calls[1]).toEqual({ appId: "com.orbit.agentdesk.dev.brand", appIconPath: "C:\\data\\brand-icon.ico", appIconIndex: 0 });
+  });
+
   it("is wired into the windows, toasts and renderer from the data folder", () => {
     expect(main).toContain('const BRAND = readBrandOverride(process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit"));');
     expect(main).toContain("...brandWindowOptions(BRAND, APP_ICON),");
     expect(main).toContain("holdBrandTitle(win, BRAND);");
+    expect(main).toContain("brandTaskbar(win, BRAND, { appId: windowsAppUserModelId({ packaged: app.isPackaged }), packaged: app.isPackaged });");
     expect(main).toContain("appIcon: WINDOW_ICON,");
     expect(main).toContain('ipcMain.handle("desktop:brand", () => brandForRenderer(BRAND));');
     expect(main).not.toContain("icon: APP_ICON,");
