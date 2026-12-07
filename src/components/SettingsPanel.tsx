@@ -617,7 +617,7 @@ export function SettingsPanel({
   const nameInput = useRef<HTMLInputElement>(null);
   // over-limit Instructions stay in the field unsaved; a native maxLength would trim a paste silently
   const [longDescription, setLongDescription] = useState<{ id: string; text: string } | null>(null);
-  const description = longDescription?.id === bot.id ? longDescription.text : bot.description;
+  const description = longDescription?.id === bot.id ? longDescription.text : (bot.description ?? "");
   const descriptionTooLong = description.length > BOT_PROFILE_LIMITS.description;
   const patch = (
     p: Partial<
