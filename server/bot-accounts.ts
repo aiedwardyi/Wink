@@ -1,4 +1,4 @@
-import { isEffortOffered } from "../shared/model-effort.ts";
+import { refusedSelection } from "../shared/model-effort.ts";
 import { currentModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
 import type { AutomaticCandidate, AutomaticCapability } from "./automatic-selection.ts";
@@ -217,10 +217,11 @@ export class BotAccounts {
     if (!instance || !this.available(id)) {
       throw new AccountError(!this.accounts.drains[id] && this.registry.accountBlocked(id) ? this.blocked(id) : "This account is unavailable or draining. Sign in again in Settings > Connections");
     }
-    if (selection.model !== instance.models.default && !instance.models.options.some((option) => option.id === selection.model)) {
+    const refused = refusedSelection(instance.driverKind, instance.models, instance.adapter.capabilities.effortLevels ?? [], selection);
+    if (refused === "model") {
       throw new AccountError("This account does not offer the selected model; choose a model first", 400, bot && "main-model", bot?.name);
     }
-    if (selection.effort && !isEffortOffered(instance.driverKind, selection.model, selection.effort, instance.adapter.capabilities.effortLevels ?? [])) {
+    if (refused === "effort") {
       throw new AccountError("This account does not offer the selected effort; choose an effort first", 400, bot && "main-effort", bot?.name);
     }
     return instance;

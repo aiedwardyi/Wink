@@ -1,10 +1,10 @@
 // The quota subview of a chat error row: today's wait states and the engine's own words, cleaned, then a link to Usage.
 import { ArrowLeftRight, ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import type { UsageWaitView } from "../../server/limit-wait-store";
-import { accountName, accountReady, usageAccount } from "@/lib/accounts";
+import { accountName, accountReady, accountTakes, usageAccount } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
-import { baseInstances } from "@/lib/cross-model-picker";
-import { api, useOptionalStoreDispatch, type InstanceInfo } from "@/state/store";
+import { pickerRows } from "@/lib/cross-model-picker";
+import { api, useOptionalStoreDispatch, type InstanceInfo, type ModelSelection } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { engineName } from "@/lib/no-reply";
 import { safeProviderText } from "@/lib/safe-provider-text";
@@ -22,7 +22,7 @@ function spentUntil(account: InstanceInfo | undefined, now: number): number | nu
 
 const peak = (account: InstanceInfo) => Math.max(0, ...(account.rateLimits?.windows ?? []).map((window) => window.usedPercent));
 
-export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, retryDisabled, identities = [], instances = [], engineId, onSwitch }: {
+export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, retryDisabled, identities = [], instances = [], engineId, selection, onSwitch }: {
   message: string;
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
   identities?: readonly (string | undefined)[];
@@ -34,6 +34,8 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   instances?: InstanceInfo[];
   /** The bot's engine, for a card saved before it named its account. */
   engineId?: string;
+  /** The held send's model and effort, which another account must offer to take the rerun. */
+  selection?: ModelSelection;
   /** With an account: move to that account of the same engine; without: open the model picker. */
   onSwitch?: (account?: InstanceInfo) => void;
 }) {
@@ -55,11 +57,12 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
     ? usageLimit.model ? t("chat.usageLimitModelBody") : back ? t("chat.usageLimitLeadAt", { engine: account(limited!.driverKind), time: when(back) }) : t("chat.usageLimitLead", { engine: account(limited!.driverKind) })
     : null;
   const group = limited?.accountOf ?? limited?.instanceId;
-  // Another engine counts only the Main its picker row runs on.
-  const routed = new Set(baseInstances(instances).map((base) => usageAccount(instances, base.instanceId)?.instanceId));
-  // Same engine counts only this engine's own accounts, the ones Main can move to.
+  // Another engine counts only the Main its picker row runs on, and only while that row has a model to pick.
+  const routed = new Set(pickerRows(instances, selection ?? { instanceId: "", model: "" }).filter((row) => row.cells.some((cell) => !cell.offList))
+    .map((row) => usageAccount(instances, row.instance.instanceId)?.instanceId));
+  // Same engine counts only this engine's own accounts that can run the held model, the ones Main can move to.
   const others = instances.filter((instance) => instance.instanceId !== limited?.instanceId && engineName(instance.driverKind) && accountReady(instance)
-    && (instance.driverKind === limited?.driverKind ? instance.accountOf === group : routed.has(instance.instanceId)));
+    && (instance.driverKind === limited?.driverKind ? instance.accountOf === group && (!selection || accountTakes(instance, selection)) : routed.has(instance.instanceId)));
   const open = others.filter((instance) => !exhaustedWindow(instance.rateLimits?.windows, now));
   const spare = open.filter((instance) => instance.driverKind === limited?.driverKind).sort((a, b) => peak(a) - peak(b))[0];
   const room = [...new Set(open.map((instance) => instance.driverKind === limited?.driverKind ? t("chat.usageOtherAccount", { account: account(instance.driverKind) }) : account(instance.driverKind)))];

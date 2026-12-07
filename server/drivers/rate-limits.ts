@@ -122,7 +122,7 @@ function codexTryAgainAt(message: string, now: number): number | null {
   const month = said[1] ? MONTHS.indexOf(said[1].toLowerCase()) : today.getMonth();
   const hour = Number(said[4]) % 12 + (said[6]!.toLowerCase() === "pm" ? 12 : 0);
   const day = (later: number) => new Date(said[3] ? Number(said[3]) : today.getFullYear(), month, said[2] ? Number(said[2]) : today.getDate() + later, hour, Number(said[5])).getTime();
-  const at = said[2] || day(0) > now ? day(0) : day(1);
+  const at = said[2] || day(0) + 60_000 > now ? day(0) : day(1);
   return month >= 0 && at > now ? at : null;
 }
 

@@ -112,14 +112,15 @@ it("fades the wait card in as it arrives", async () => {
 });
 
 const WEEK = 4 * 24 * 60 * 60_000;
+const CATALOG: InstanceInfo["models"] = { default: "m", options: ["gpt-6.2-astra", "gpt-6.2-sol", "claude-opus-5-5", "grok-4.7", "gemini-4-carbon-high", "muse-spark-1.3"].map((id) => ({ id, label: id })) };
 const codex = (resetsAt: number | null, extra: Partial<InstanceInfo> = {}): InstanceInfo => ({
   instanceId: "codex", driverKind: "codex", displayName: "Codex", accountOf: "codex", accountMain: true,
-  snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] },
+  snapshot: { state: "available", authenticated: true }, models: CATALOG,
   rateLimits: { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent: 100, resetsAt }] }, ...extra,
 });
 const claude = (usedPercent: number): InstanceInfo => ({
   instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude 2", accountOf: "claude", accountMain: true,
-  snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] },
+  snapshot: { state: "available", authenticated: true }, models: CATALOG,
   rateLimits: { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent, resetsAt: Date.now() + 2 * WEEK }] },
 });
 const RAW = "You've hit your usage limit. Upgrade to Pro or try again at Dec 10th, 2026 7:12 PM.";
@@ -268,5 +269,35 @@ it("another engine counts only the Main its model picker would run on", async ()
   try {
     expect(view.host.querySelector("[data-usage-switch]")).toBeNull();
     expect(roomLine(view.host)).toBe(translate("en", "chat.usageRoomNoneAt", { time: when("en", back) }));
+  } finally { await view.close(); }
+});
+
+const SOL = { instanceId: "codex", model: "gpt-6.2-sol", effort: "high" } as const;
+const offering = (instanceId: string, usedPercent: number, ids: string[], effortLevels: InstanceInfo["capabilities"] = { effortLevels: ["low", "high"] }): InstanceInfo =>
+  ({ ...other(instanceId, usedPercent), models: { default: ids[0]!, options: ids.map((id) => ({ id, label: id })) }, capabilities: effortLevels });
+
+it("Use other account skips a roomier account that cannot run the held model", async () => {
+  const onSwitch = vi.fn();
+  const view = await mountLimit("en", { instances: [codex(Date.now() + WEEK), offering("codex-b", 10, ["gpt-6.2-astra"]), offering("codex-c", 40, ["gpt-6.2-astra", "gpt-6.2-sol"])], selection: SOL, onSwitch, usageWait: { ...base, weekly: true } });
+  try {
+    await act(async () => view.host.querySelector<HTMLButtonElement>("[data-usage-switch]")!.click());
+    expect(onSwitch.mock.calls[0]![0]).toMatchObject({ instanceId: "codex-c" });
+  } finally { await view.close(); }
+});
+
+it.each(["en", "ko"] as const)("no account offer when no other account runs the held model and effort (%s)", async (locale) => {
+  const view = await mountLimit(locale, { instances: [codex(Date.now() + WEEK), offering("codex-b", 10, ["gpt-6.2-astra"]), offering("codex-c", 40, ["gpt-6.2-sol"], { effortLevels: ["low"] })], selection: SOL, onSwitch: vi.fn(), usageWait: { ...base, weekly: true } });
+  try {
+    expect(view.host.querySelector("[data-usage-switch]")).toBeNull();
+    expect(roomLine(view.host)).not.toContain(locale === "en" ? "other ChatGPT account" : "다른 ChatGPT 계정");
+  } finally { await view.close(); }
+});
+
+it.each(["en", "ko"] as const)("Switch model needs a model the picker would offer on that engine (%s)", async (locale) => {
+  const google: InstanceInfo = { ...plan("antigravityAgent", 20), models: { default: "gemini-4-argon-high", options: [{ id: "gemini-4-argon-high", label: "Gemini 4 Argon (High)" }] } };
+  const view = await mountLimit(locale, { instances: [codex(Date.now() + WEEK), google], selection: SOL, onSwitch: vi.fn(), usageWait: { ...base, weekly: true } });
+  try {
+    expect(view.host.querySelector("[data-usage-switch]")).toBeNull();
+    expect(roomLine(view.host)).not.toContain(translate(locale, "engineConnect.google"));
   } finally { await view.close(); }
 });

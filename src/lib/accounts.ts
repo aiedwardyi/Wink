@@ -1,4 +1,5 @@
-import type { InstanceInfo } from "@/state/store";
+import type { InstanceInfo, ModelSelection } from "@/state/store";
+import { refusedSelection } from "../../shared/model-effort.ts";
 import type { Translate } from "./i18n";
 import { engineName } from "./no-reply";
 
@@ -26,6 +27,11 @@ export function usageAccount(instances: InstanceInfo[], instanceId: string): Usa
 export function accountReady(account: UsageAccount): boolean {
   return account.snapshot.state === "available" && account.snapshot.authenticated === true
     && (!account.accountState || account.accountState === "ready") && !account.drain;
+}
+
+/** Whether the account can run the selection as Main, by the check the server refuses a Main move with. */
+export function accountTakes(account: UsageAccount, selection: ModelSelection): boolean {
+  return !refusedSelection(account.driverKind, account.models, account.capabilities?.effortLevels ?? [], selection);
 }
 
 export function groupAccounts(instances: InstanceInfo[]): UsageAccount[][] {

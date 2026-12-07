@@ -544,6 +544,13 @@ describe("chatUsageLimit", () => {
     expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 1:00 AM." }, [], true, late)?.usageLimit)
       .toEqual({ resetsAt: new Date(2027, 0, 1, 1, 0).getTime() });
   });
+  it("keeps a time-only Codex reset in the current minute today, not tomorrow", () => {
+    const limit = (now: number) => chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "You've hit your usage limit. Try again at 8:31 PM." }, [], true, now)?.usageLimit;
+    for (const now of [new Date(2026, 11, 7, 20, 31).getTime(), new Date(2026, 11, 7, 20, 31, 10).getTime(), new Date(2026, 11, 7, 20, 31, 59, 999).getTime()]) {
+      expect(limit(now)).toEqual({ resetsAt: null });
+    }
+    expect(limit(new Date(2026, 11, 7, 20, 32).getTime())).toEqual({ resetsAt: new Date(2026, 11, 8, 20, 31).getTime() });
+  });
   it("rejects Codex's typed plan-entitlement failure", () => {
     expect(chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus." }, windows, true, now)).toBeNull();
   });

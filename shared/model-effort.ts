@@ -42,6 +42,17 @@ export function isEffortOffered(
   return true;
 }
 
+/** What an account's catalog refuses in a selection; making it Main or routing a turn to it answers 400 on this. */
+export function refusedSelection(
+  driverKind: string,
+  models: { default: string; options: readonly { id: string }[] },
+  levels: readonly EffortLevel[],
+  selection: { model: string; effort?: EffortLevel },
+): "model" | "effort" | null {
+  if (selection.model !== models.default && !models.options.some((option) => option.id === selection.model)) return "model";
+  return selection.effort && !isEffortOffered(driverKind, selection.model, selection.effort, levels) ? "effort" : null;
+}
+
 /** Declared levels filtered to what this model actually takes. Non-Grok
  * drivers pass through untouched. */
 export function offeredEffortLevels(
