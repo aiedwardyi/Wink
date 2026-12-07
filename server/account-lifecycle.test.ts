@@ -1289,6 +1289,16 @@ describe("account HTTP routes", () => {
     expect(f.registry.accountAvailable("codex", true)).toBe(true);
   });
 
+  it("keeps an added account running when a stale Sign Out names a login it no longer holds", async () => {
+    const f = await fixture();
+    const added = await f.add("codex");
+    f.statuses.set(added.id, { state: "available", authenticated: true, accountIdentity: added.identity, account: "replacement@example.test" });
+    f.start.mockClear();
+    await expect(f.controller.remove(added.id, undefined, undefined, "first@example.test")).rejects.toMatchObject({ status: 409, code: "login-changed" });
+    expect(f.start.mock.calls.some((call) => call[2].includes("logout"))).toBe(false);
+    expect(f.accounts.get(added.id)?.state).toBe("ready");
+  });
+
   it("uses the same removal guard for legacy managed-instance sign-out", async () => {
     const f = await fixture();
     const added = await f.add();

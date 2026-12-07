@@ -318,8 +318,6 @@ export class AccountLifecycle {
         throw error;
       }
       this.jobs.delete(id);
-      // Where the press is answered with the outcome, the account stops first, as before.
-      if (!this.registry.queuesSignOut(id)) await this.accounts.stop(id);
       await this.registry.cancelSignIn(id);
       return this.signOutThen(id, login, async (success) => {
         if (success === "changed") {
@@ -332,6 +330,8 @@ export class AccountLifecycle {
           await this.accounts.stop(id);
           throw new AccountError("Sign-out did not finish; the account is stopped", 502);
         }
+        // Where the press is answered with the outcome, the account stops only once the check found the login the row showed.
+        if (!this.registry.queuesSignOut(id)) await this.accounts.stop(id);
         await this.discard(id);
         return {};
       });
