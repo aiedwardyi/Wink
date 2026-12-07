@@ -48,6 +48,10 @@ export type Variant = {
   slimAll?: boolean;
   /** slimAll only for a bot whose MEMORY.md is at least this share standing rules (little else is left to move there) */
   slimAllAt?: number;
+  /** the writer files a note only into a side file whose pointer line would send the bot there for it (the shipped filing's rule) */
+  findable?: boolean;
+  /** a new side file must be named for its subject: a name for age or kind ("old-notes", "misc", "past-decisions") is refused */
+  specificTopics?: boolean;
   /** the reader the night's own gates ask with (default the lab's Haiku); Sonnet is closer to the bots' own model */
   gateReader?: ModelName;
 };
@@ -274,6 +278,18 @@ type Raw = { kind?: string; lines?: number[]; line?: number; new?: string; keep?
 export function ruleShare(raw: string, ruleAt: (index: number) => boolean): number {
   return raw.split("\n").reduce((sum, line, index) => sum + (ruleAt(index) ? size(line) + 1 : 0), 0) / Math.max(1, size(raw));
 }
+/** Whether a night slims every plain pointer first: always with slimAll, or when standing rules fill slimAllAt of the MEMORY.md the night starts from. */
+export function slimsFirst(raw: string, v: Variant): boolean {
+  if (v.slimAll) return true;
+  if (v.slimAllAt === undefined) return false;
+  const parsed = parseLines(raw);
+  return ruleShare(raw, (index) => {
+    const line = parsed[index];
+    return Boolean(line && (line.kind === "note" || line.kind === "more") && isRule(line.plain, line.headings));
+  }) >= v.slimAllAt;
+}
+/** A side-file name that says only how old or what kind its notes are; every real loss in rounds 5 and 8 was a note filed into a new file like this. */
+export const GENERIC_TOPIC = /(?:^|[-/])(?:old|older|past|prior|misc|miscellaneous|other|others|general|notes?|details?|trivia|context|archive[sd]?|situational|extras?|various|stuff|more|background|bits|leftovers?|legacy)(?=[-.])/;
 /** slimAll marks pointer lines longer than this; slim_pointer must save 30 bytes, so shorter ones have little to give */
 const SLIM_MIN_BYTES = 90;
 export function editPrompt(files: Files, v: Variant, shown: (index: number) => string | null, ruleAt: (index: number) => boolean): string {
@@ -283,7 +299,9 @@ export function editPrompt(files: Files, v: Variant, shown: (index: number) => s
   const side = reachedFiles(files);
   const slim = Boolean(v.slimAll || (v.slimAllAt !== undefined && ruleShare(raw, ruleAt) >= v.slimAllAt));
   const help: Record<Kind, string> = {
-    file_note: 'file_note: move whole notes (a line and its indented lines) word for word into a side file. Give "lines" (each note\'s first line number) and "topic" (memory/<name>.md, lowercase letters, digits, dashes). For a topic no line points to yet also give "pointer": one line "- <what it holds>: read memory/<name>.md when <the situation>."',
+    file_note: 'file_note: move whole notes (a line and its indented lines) word for word into a side file. Give "lines" (each note\'s first line number) and "topic" (memory/<name>.md, lowercase letters, digits, dashes). For a topic no line points to yet also give "pointer": one line "- <what it holds>: read memory/<name>.md when <the situation>."' +
+      (v.specificTopics ? ' A new side file is named for its subject (launch-decisions.md), never for how old or what kind its notes are (old-notes.md, misc.md, past-decisions.md, profile-trivia.md): such names are refused.' : "") +
+      (v.findable ? ' File a note only where the bot will look for it: into a side file whose pointer line, read alone, would send the bot there for that note\'s subject; otherwise give a new topic whose pointer names the subject. A file named for age or kind ("old notes", "past decisions", "misc") sends the bot nowhere.' : ""),
     file_clause: 'file_clause: keep a line\'s core loaded and move its detail out. Give "line", "keep" (the shorter line, only words of the original, same order) and "topic". The whole original line is copied word for word into the side file, and the kept line names it.',
     merge: 'merge: lines that repeat or overlap become one. Give "lines" and "new": one line that keeps every fact, number, name, date and condition of all of them.',
     trim: 'trim: a line with words that add nothing. Give "line" and "new": the same line with words taken out only; every number, name, date and condition stays.',
@@ -378,6 +396,7 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
         const firsts = (item.lines ?? (item.line ? [item.line] : [])).map(one);
         const topic = topicOk(item.topic);
         if (!topic || !firsts.length) throw new Error("bad topic or lines");
+        if (v.specificTopics && !pointed.has(topic) && GENERIC_TOPIC.test(topic)) throw new Error("new topic named for age or kind");
         // each note stands alone: one the writer may not move is refused, the rest of the change goes on
         const indexes: number[] = [];
         const good: number[] = [];
@@ -414,6 +433,7 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
         const bad = editable(at);
         if (bad) throw new Error(bad);
         if (!topic) throw new Error("bad topic");
+        if (v.specificTopics && !pointed.has(topic) && GENERIC_TOPIC.test(topic)) throw new Error("new topic named for age or kind");
         const original = parsed[at]!.plain;
         if (!keep || size(keep) >= size(original) - 20 || !subsequence(keep, original) || (keep.match(/\S+/g) ?? []).length < 3) throw new Error("keep is not a shorter cut of the line");
         used.add(at);

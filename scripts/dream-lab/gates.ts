@@ -135,7 +135,8 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
         addUsage(usage, exam.usage);
         const situations = jsonOf<Record<string, string>>(exam.text) ?? {};
         const questions = filed.map((_, index) => String(situations[`S${index + 1}`] ?? ""));
-        const read = await ask({ model: "haiku", system: "You are a bot. Reply with JSON only.", prompt: answerPrompt(loaded(now["MEMORY.md"] ?? ""), questions), kind: "dream-gate", tag: o.tag });
+        // read by the gates' reader: Haiku misses pointers Sonnet and the bots' own Opus follow
+        const read = await ask({ model: o.v.gateReader ?? "haiku", system: "You are a bot. Reply with JSON only.", prompt: answerPrompt(loaded(now["MEMORY.md"] ?? ""), questions), kind: "dream-gate", tag: o.tag });
         addUsage(usage, read.usage);
         const answers = jsonOf<Record<string, string>>(read.text) ?? {};
         const norm = (value: string) => value.replace(/[`"']/g, "").replaceAll("\\", "/").replace(/^\.\//, "").trim().toLowerCase();

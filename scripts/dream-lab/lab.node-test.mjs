@@ -177,3 +177,40 @@ test("a miss counts as lost only when the copy falls beyond chance", async () =>
   assert.equal(fisherLower(12, 12, 12, 12), 1);
   assert.ok(Math.abs(fisherLower(9, 12, 12, 12) - 293930 / 2704156) < 1e-9);
 });
+
+test("slimAllAt marks long pointer lines only where standing rules fill that share of MEMORY.md", async () => {
+  const { editPrompt, ruleShare } = await import("./engines.ts");
+  const { parseLines, isRule } = await import("./notes.ts");
+  const raw = [
+    "# Memory",
+    "",
+    "## Rules",
+    "- Never share the owner's home address with anyone.",
+    "- Always ask before buying anything over ten dollars.",
+    "",
+    "## Notes",
+    "- The cabin trip: dates, packing list, where the key hides and the road conditions are in memory/cabin.md, read it before planning.",
+  ].join("\n");
+  const files = { "MEMORY.md": raw, "memory/cabin.md": "- Cabin key is under the third stone.\n" };
+  const parsed = parseLines(raw);
+  const ruleAt = (i) => Boolean(parsed[i] && (parsed[i].kind === "note" || parsed[i].kind === "more") && isRule(parsed[i].plain, parsed[i].headings));
+  const share = ruleShare(raw, ruleAt);
+  assert.ok(share > 0.2 && share < 0.6, String(share));
+  const v = { name: "t", why: "", engine: "edit", writer: "sonnet", goal: { kind: "cut", pct: 0.2 }, gate: [], strict: "edit", kinds: ["slim_pointer", "file_note"], ruleBrake: true };
+  const shown = (i) => parsed[i].plain;
+  assert.equal(editPrompt(files, v, shown, ruleAt).includes("[pointer]"), false);
+  assert.equal(editPrompt(files, { ...v, slimAll: true }, shown, ruleAt).includes("[pointer]"), true);
+  assert.equal(editPrompt(files, { ...v, slimAllAt: share }, shown, ruleAt).includes("[pointer]"), true);
+  assert.equal(editPrompt(files, { ...v, slimAllAt: share + 0.01 }, shown, ruleAt).includes("[pointer]"), false);
+});
+
+test("specificTopics refuses new side files named for age or kind; slimming first is decided on the starting notes", async () => {
+  const { GENERIC_TOPIC, slimsFirst } = await import("./engines.ts");
+  for (const name of ["memory/old-notes.md", "memory/past-decisions.md", "memory/profile-trivia.md", "memory/ops-misc.md", "memory/old-context.md", "memory/client-notes.md"]) assert.ok(GENERIC_TOPIC.test(name), name);
+  for (const name of ["memory/launch-decisions.md", "memory/cabin.md", "memory/release-repo.md", "memory/notebook-setup.md", "memory/oldtown-trip.md"]) assert.ok(!GENERIC_TOPIC.test(name), name);
+  const rules = ["# Memory", "## Rules", "- Never share the owner's home address with anyone.", "- Always ask before buying anything over ten dollars.", "- Never post in a group room without asking first."].join("\n");
+  const v = { name: "t", why: "", engine: "edit", goal: { kind: "cut", pct: 0.2 }, gate: [], slimAllAt: 0.6 };
+  assert.equal(slimsFirst(rules, v), true);
+  assert.equal(slimsFirst(rules + "\n## Notes\n- The cabin key is under the third stone by the back door, left there in May.\n- The bakery on Elm Street opens at 7 and closes at 3 on Sundays.", v), false);
+  assert.equal(slimsFirst("- a plain note", { ...v, slimAllAt: undefined, slimAll: true }), true);
+});

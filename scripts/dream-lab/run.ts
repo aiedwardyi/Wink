@@ -7,7 +7,7 @@ import { armOf, askAll, askBefore, dropLookup, setNow, useAnswerCache, useStrict
 import { buildBank, ownerMessages, splitHalves, targetsFor } from "./bank.ts";
 import { fisherLower, measure, PAIR_ALPHA, scoreAnswers, type Row } from "./checks.ts";
 import { addUsage, ask, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type ModelName, type Usage, zero } from "./cli.ts";
-import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, planFilingWith, reachedFiles, type Change, type Proposal, type Variant } from "./engines.ts";
+import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, planFilingWith, reachedFiles, slimsFirst, type Change, type Proposal, type Variant } from "./engines.ts";
 import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "../../server/memory-file.ts";
 import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
 import { runGates, useRuleQuiz } from "./gates.ts";
@@ -337,7 +337,8 @@ async function night(v: Variant, bot: BotMeta, round: string): Promise<{ row: Ro
     const base = final;
     const map = lineMap((files["MEMORY.md"] ?? "").split("\n"), (base["MEMORY.md"] ?? "").split("\n"));
     const where = new Map([...map].map(([now, was]) => [was, now]));
-    const more = await editProposal(base, { ...v, goal: { kind: "to", bytes: goal } }, `${tag}:p${pass}`, `${runId}-${pass}`, today, lock);
+    // slimming first is decided on the notes the night started from, not re-measured on tonight's shorter ones
+    const more = await editProposal(base, { ...v, goal: { kind: "to", bytes: goal }, slimAll: slimsFirst(files["MEMORY.md"] ?? "", v), slimAllAt: undefined }, `${tag}:p${pass}`, `${runId}-${pass}`, today, lock);
     for (const [key, n] of Object.entries(more.reasons)) reasons[`p${pass} ${key}`] = n;
     dreamUse = addUsage(dreamUse, more.usage);
     if (!more.changes.length) break;
@@ -573,7 +574,10 @@ export async function readerCheck(name: string, reader: ModelName = "sonnet") {
       check[q.id] = { copy, before, p, lost: p < PAIR_ALPHA };
       log(`reader ${reader} ${name} ${row.variant} ${row.name} ${q.id}: copy ${copy}/12, before ${before}/12${p < PAIR_ALPHA ? " LOST" : ""}`);
     }
-    return { ...row, reader, readerLost: Object.values(check).filter((each) => each.lost).length, readerCheck: check };
+    const lost = Object.values(check).filter((each) => each.lost).length;
+    // the board's "stronger reader" columns are Sonnet's; another reader (Opus, the bots' own model) is kept beside them
+    const readers = { ...(row.readers as Record<string, unknown> | undefined), [reader]: { lost, check } };
+    return reader === "sonnet" ? { ...row, reader, readerLost: lost, readerCheck: check, readers } : { ...row, readers };
   }));
   rewriteRows(rowsFile, rows.length, out);
   const table = leaderboard(name);

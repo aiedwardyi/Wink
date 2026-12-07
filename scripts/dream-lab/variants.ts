@@ -79,6 +79,16 @@ export const VARIANTS: Variant[] = [
   // r4's same gates without slimAll lost none. Slim first only where standing rules fill most of MEMORY.md: Wink 69%, the next 53%.
   { name: "r8-rules60-cut25-gs", why: "r4-cut25-gs; a bot whose MEMORY.md is 60%+ standing rules slims every plain pointer first", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAllAt: 0.6 },
   { name: "r8-rules60-cut30-gs", why: "the same with a 30% goal, for more margin over 10%", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6 },
+  // ---- round 9: all 15 real losses of rounds 5 and 8 were whole notes filed into a NEW side file the writer named for age or kind
+  // (old-notes, past-decisions, profile-trivia, ops-misc, old-context...), whose pointer never says what the note is about; the quiz reuses
+  // the note's own words, so recall finds it anyway. Fable's situation test was tried first on round 8's copies (probe): it held half of
+  // all filings, half of those whose owner answer survived, and missed 3 of 10 losses, so it is not used. Instead the writer must name a
+  // new side file for its subject and file a note only where the pointer would send the bot (the shipped filing's rule); slimming first is
+  // decided once on the night's starting notes (Wink alone), and 4 refill passes give Wink headroom. The cut-30 settings run twice (a, b)
+  // to show how much one night varies.
+  { name: "r9-subject-cut30-gs-a", why: "r4-cut25-gs at a 30% goal; new side files named for their subject; Wink slims first; 4 refill passes", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
+  { name: "r9-subject-cut30-gs-b", why: "the same settings again: a second night, to show the spread", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
+  { name: "r9-subject-cut25-gs", why: "r9-subject-cut30-gs with a 25% goal", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
 ];
 
 export const byName = new Map(VARIANTS.map((v) => [v.name, v]));
@@ -93,6 +103,7 @@ export const ROUNDS: Record<string, string[]> = {
   r6: VARIANTS.filter((v) => v.name.startsWith("r6-")).map((v) => v.name),
   r7: VARIANTS.filter((v) => v.name.startsWith("r7-")).map((v) => v.name),
   r8: VARIANTS.filter((v) => v.name.startsWith("r8-")).map((v) => v.name),
+  r9: VARIANTS.filter((v) => v.name.startsWith("r9-")).map((v) => v.name),
 };
 /** Joint slice 1's qualification set: the 4 bots over 80% and two holdouts (bot names). */
 export const QUALIFY = ["Wink", "Pokkey", "Marketing", "SOM", "Jennovar", "NBS"];
