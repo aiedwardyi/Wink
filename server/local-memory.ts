@@ -12,7 +12,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, type 
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 
-import { aboutYouSources, factsOf, keyOf, localNotesSeen, saveLocalNotesSeen } from "./about-you.ts";
+import { aboutYouSources, factsOf, importDeclined, keyOf, localNotesSeen, saveLocalNotesSeen } from "./about-you.ts";
 import { MEMORY_MAX_LINES } from "./workspace.ts";
 
 /** What the notes bring at most, over every import from one tool: the lines every prompt carries. */
@@ -171,8 +171,10 @@ export function markLocalNotesSeen(seen: string[], home = homedir()): LocalNotes
 }
 
 /** Finding them opens nothing before the tap; a note already imported, and not changed since, is not offered,
- * nor any note of a tool whose saved lines already fill what it may bring, since the tap could add none. */
+ * nor any note of a tool whose saved lines already fill what it may bring, since the tap could add none.
+ * Once the user dismissed the import offer, nothing is offered on this PC again. */
 export function localNotesFound(home = homedir()): LocalNotesFound {
+  if (importDeclined()) return { sources: [], notes: 0 };
   const seen = localNotesSeen();
   const full = new Set(aboutYouSources().filter(({ facts }) => facts.length >= LOCAL_NOTES_MAX_FACTS).map(({ source }) => source));
   const notes = localNotes(home).filter(({ source, stamp }) => !full.has(source) && !seen[source]?.includes(stamp));

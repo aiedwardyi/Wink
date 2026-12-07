@@ -4,7 +4,7 @@ import * as os from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { addToAboutYou, removeAboutYouSource } from "./about-you.ts";
+import { addToAboutYou, declineImport, removeAboutYouSource } from "./about-you.ts";
 import { DATA_DIR } from "./config.ts";
 import { decodeNote, LOCAL_NOTES_MAX_FACTS, localNotes, localNotesFound, markLocalNotesSeen, readLocalNotes } from "./local-memory.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
@@ -87,6 +87,15 @@ describe("notes already on this PC", () => {
 
   it("reads no file before the tap: finding them only lists and counts", () => {
     expect(onThisPc(() => localNotesFound())).toEqual({ sources: ["Claude Code"], notes: 2 });
+    expect(opened).toEqual([]);
+  });
+
+  it("is not offered once the import offer was dismissed, even with new facts, and finding opens nothing", () => {
+    const found = () => onThisPc(() => localNotesFound());
+    expect(found()).toEqual({ sources: ["Claude Code"], notes: 2 });
+    declineImport();
+    put(".claude/projects/C--new/memory/MEMORY.md", "- The user moved to Busan.", 9_000);
+    expect(found()).toEqual({ sources: [], notes: 0 });
     expect(opened).toEqual([]);
   });
 
