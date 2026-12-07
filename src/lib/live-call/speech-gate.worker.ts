@@ -3,6 +3,7 @@ import * as ort from "onnxruntime-web/wasm";
 import wasm from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
 import { LIVE_VAD } from "../../../shared/live-call";
 import model from "./silero-vad.onnx?url";
+import type { SpeechInput, SpeechResult } from "./speech-gate";
 import { CHUNK, CONTEXT, SpeechTurns } from "./speech-turns";
 
 ort.env.wasm.numThreads = 1;
@@ -17,6 +18,7 @@ let running = false;
 let failed = false;
 // Samples scored so far: each start or end says where in his audio it was heard.
 let heard = 0;
+let quietAt = 0;
 
 async function drain() {
   if (running || failed) return;
@@ -28,18 +30,26 @@ async function drain() {
       state = out.stateN!;
       heard += CHUNK;
       const speaking = turns.score(Number(out.output!.data[0]));
-      if (speaking !== undefined) self.postMessage({ speaking, at: heard });
+      if (speaking === true) {
+        quietAt = 0;
+        self.postMessage({ speaking, at: heard } satisfies SpeechResult);
+      } else if (speaking === false) quietAt = heard;
     }
+    if (quietAt) self.postMessage({ speaking: false, at: quietAt, through: heard } satisfies SpeechResult);
   } catch {
     failed = true;
     queue.length = 0;
-    self.postMessage({ failed: true });
+    self.postMessage({ failed: true } satisfies SpeechResult);
   }
   running = false;
 }
 
-self.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
+self.onmessage = ({ data }: MessageEvent<SpeechInput>) => {
   if (failed) return;
+  if ("endedAt" in data) {
+    if (data.endedAt === quietAt) quietAt = 0;
+    return;
+  }
   queue.push(...turns.chunks(new Int16Array(data)));
   void drain();
 };
