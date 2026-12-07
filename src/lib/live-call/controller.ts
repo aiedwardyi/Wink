@@ -1845,8 +1845,9 @@ export class LiveCall {
       this.draining = this.drained = this.lateFinish = undefined;
       // A matching start can belong to the caller once the rest of the words arrive.
       if (this.lateHeard) {
-        const heard = this.echoed + this.heardBuf + this.lateHeard;
-        this.heardBuf = this.heardEcho(heard) === "echo" ? "" : heard;
+        const heard = this.heardBuf + this.lateHeard;
+        // Punctuation alone cannot turn a caller's caption into echo.
+        this.heardBuf = spokenText(this.lateHeard) && this.heardEcho(this.echoed + heard) === "echo" ? "" : heard;
         this.lateHeard = "";
       }
       finish(engine);
