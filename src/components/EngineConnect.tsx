@@ -33,6 +33,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const [commands, setCommands] = useState(!canInstall);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [opened, setOpened] = useState<Record<string, boolean>>({});
+  // The install window goes on to sign in, so a row it installed waits on that browser sign-in.
+  const [signing, setSigning] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
   const engines = firstLaunchConnectInstances(baseInstances(instances)).map((instance) => instance.pickerSnapshot
     ? { ...instance, snapshot: { ...instance.snapshot, authenticated: engineReady({ ...instance, snapshot: instance.pickerSnapshot }) } }
@@ -63,6 +65,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
       const result = await openEngineInstallOrCopy(id, command);
       if (result === "copied") fail(id);
       if (result === "running" && installSignsIn(instance.install)) noteInstallSignIn(id);
+      setSigning((current) => ({ ...current, [id]: result === "running" && installSignsIn(instance.install) }));
       if (result === "opened") {
         setOpened((current) => ({ ...current, [id]: true }));
         setCommands(true);
@@ -88,7 +91,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const failed = !installed && attempt?.failed;
     const paste = working && opened[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
-      : installed ? t("engineConnect.signIn", { name: instance.displayName })
+      : installed ? signing[instance.instanceId] ? t("engines.finishInBrowser") : t("engineConnect.signIn", { name: instance.displayName })
         : working ? t("engineConnect.openAgain")
           : failed ? t("engineConnect.tryAgain")
             : t("engineConnect.install", { name: instance.displayName });

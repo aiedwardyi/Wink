@@ -71,7 +71,7 @@ import { markColdOpen, noteCacheShown, noteChatShown, noteTerminalOpened, startW
 import { startIdleMotion } from "@/lib/idle-motion";
 import { useMonoHud } from "@/lib/use-mono-hud";
 import { useUsageOrderSync } from "@/lib/usage-order";
-import { trackFeature, trackScreen } from "@/lib/usage-stats";
+import { statsOnUnlessChosen, trackFeature, trackScreen } from "@/lib/usage-stats";
 import "@/components/VerifyWatch.css";
 
 const Onboarding = lazyView(() => import("@/components/Onboarding").then((m) => ({ default: m.Onboarding })));
@@ -1071,10 +1071,18 @@ function setOnboardingDone() {
   }
 }
 
+// On by default; the PC still keeps a choice saved since this screen read it.
+const turnOnStats = () => api("/api/analytics", { method: "PUT", body: JSON.stringify({ enabled: true, ifUnchosen: true }) });
+
 export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !onboardingDone());
+  const [setupShown] = useState(onboardingOpen);
   useEffect(() => markColdOpen("mount"), []);
   useEffect(() => startIdleMotion(), []);
+  // Every way out of setup, and a start with setup already done, so a Skip for now still counts.
+  useEffect(() => {
+    if (!onboardingOpen) statsOnUnlessChosen(turnOnStats, setupShown);
+  }, [onboardingOpen, setupShown]);
   return (
     <I18nProvider>
       <DesktopCapabilitiesProvider>
