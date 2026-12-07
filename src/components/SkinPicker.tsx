@@ -11,6 +11,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { revealOnOpen } from "@/lib/reveal-on-open";
+import { trackScreen } from "@/lib/usage-stats";
 import { startScene, type SceneHost } from "@/scenes/scene-host";
 import { sceneOf, type SceneId } from "./ChatScene";
 import { startTogether } from "./mini-scene-batch";
@@ -242,6 +243,7 @@ export function SkinPicker({ reveal }: { reveal?: readonly SkinId[] | null }) {
         aria-expanded={expanded}
         aria-controls={moreId}
         onClick={() => {
+          if (!expanded) trackScreen("settings-more-themes");
           setExpanded(!expanded);
           setPicked(null);
         }}

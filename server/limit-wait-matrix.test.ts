@@ -111,7 +111,7 @@ describe("durable usage waits", () => {
     h.arm();
     h.due();
     const report = h.report();
-    if (kind === "stale") report.observedAt = new Date(h.state.now - 1).toISOString();
+    if (kind === "stale") report.observedAt = new Date(START + 60 * MINUTE - 1).toISOString();
     if (kind === "future") report.observedAt = new Date(h.state.now + 1).toISOString();
     if (kind === "missing") report.windows.pop();
     if (kind === "empty") report.windows = [];

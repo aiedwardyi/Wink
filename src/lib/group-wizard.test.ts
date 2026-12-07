@@ -34,6 +34,11 @@ describe("wizard engine suggestion", () => {
     expect(resolveWizardModel(muse, "muse-ember-1.0")).toBe("muse-ember-1.0");
     expect(resolveWizardModel(muse, null)).toBe("muse-spark-1.3");
   });
+  it("keeps a Claude gateway model whose id is grok-4.6", () => {
+    const gateway = { ...engine("claude", "claudeAgent"), models: { default: "m", options: [{ id: "m", label: "M" }, { id: "grok-4.6", label: "Gateway Grok", custom: true }] } };
+    expect(wizardModelOptions(gateway).map((option) => option.id)).toEqual(["m", "grok-4.6"]);
+    expect(resolveWizardModel(gateway, "grok-4.6")).toBe("grok-4.6");
+  });
   const bases = [engine("claude", "claudeAgent"), engine("codex", "codex")];
   const copies = bases.flatMap((base, index) => Array.from({ length: index ? 1 : 3 }, (_, account) => ({
     ...base,

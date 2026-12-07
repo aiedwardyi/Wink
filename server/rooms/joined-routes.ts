@@ -64,5 +64,5 @@ export async function joinedRoute(
   if (action === "read") return reply(client.read(roomId, field(fields, "seq")), "room");
   if (action === "older") return reply(await client.older(roomId, field(fields, "before")), "more");
   if (action === "notice") return reply(await client.notice(roomId, field(fields, "entryId") ?? null), "result");
-  return reply(await client.send(roomId, field(fields, "text"), field(fields, "replyToId"), field(fields, "sendId"), field(fields, "fileIds")), "entry");
+  return reply(await client.send(roomId, field(fields, "text"), field(fields, "replyToId"), field(fields, "sendId"), field(fields, "fileIds"), field(fields, "mentionIds")), "entry");
 }

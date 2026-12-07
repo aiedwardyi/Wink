@@ -88,6 +88,20 @@ describe("PhoneAccessSettings", () => {
   });
 
   it.each([
+    ["en", "This Mac", "Not available on this Mac yet. Use Tailscale below."],
+    ["ko", "이 Mac", "이 Mac에서는 아직 사용할 수 없어요. 아래 Tailscale을 사용하세요."],
+  ])("names this computer a Mac on a Mac in %s", async (locale, title, unavailable) => {
+    localStorage.setItem("omb-locale", locale);
+    vi.stubGlobal("ogb", { platform: "darwin" });
+    serve({ "GET /api/phone-relay/status": () => status({ configured: false, enabled: false, state: "off", host: null }) });
+    const { host, root } = await renderView();
+    expect(host.querySelector("[data-this-pc]")?.textContent).toContain(title);
+    expect(host.textContent).toContain(unavailable);
+    expect(host.textContent).not.toContain("PC");
+    await act(async () => root.unmount());
+  });
+
+  it.each([
     ["en", "setup code"],
     ["ko", "설정 코드"],
   ])("with no relay, the switch goes to the other ways to connect, never a setup code, in %s", async (locale, copy) => {

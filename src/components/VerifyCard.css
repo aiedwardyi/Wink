@@ -1,4 +1,4 @@
-.verify-card { --verify-line: color-mix(in oklab, var(--color-hairline) 40%, transparent); width: 100%; max-width: 840px; min-width: 0; border: 1px solid var(--verify-line); border-radius: 16px; padding: 16px; color: var(--color-ink); background: var(--color-card); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; word-break: keep-all; transition: border-color var(--motion-moderate) var(--ease-standard); }
+.verify-card { --verify-line: color-mix(in oklab, var(--color-hairline) 40%, transparent); container: verify-card / inline-size; width: 100%; max-width: 840px; min-width: 0; border: 1px solid var(--verify-line); border-radius: 16px; padding: 16px; color: var(--color-ink); background: var(--color-card); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; word-break: keep-all; transition: border-color var(--motion-moderate) var(--ease-standard); }
 .verify-card[data-active] { border-color: color-mix(in oklab, var(--color-accent) 40%, transparent); }
 .verify-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; }
 .verify-card-head > svg { flex-shrink: 0; color: var(--color-accent); }
@@ -52,6 +52,9 @@
 @media (max-width: 767px) {
   .verify-card-side button { min-height: 44px; margin-block: -10px; }
   .verify-card-lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+/* Stacks by the card's own width: beside a side pane the measure column (up to 24rem) would squeeze the place to nothing. */
+@container verify-card (width < 690px) {
   .verify-card-problems li, :lang(ko) .verify-card-problems li { grid-template-columns: 80px minmax(0, 1fr); row-gap: 1px; }
   .verify-card-tile { display: none; }
   .verify-card-tile-inline { display: inline; }

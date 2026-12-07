@@ -22,6 +22,7 @@ let order: string[];
 let endSession: () => void;
 
 const terminal = () => recentRoomEntries(group.hosted.roomId, 50).filter((entry) => entry.author.kind === "bot").map((entry) => entry.text);
+const ends = () => recentRoomEntries(group.hosted.roomId, 50).filter((entry) => entry.author.kind === "bot").map((entry) => entry.askEnd);
 
 function ask(asker: RoomPerson | "host", grant: RoomAsk["grant"] | "held" = "work"): RoomAsk {
   const author = asker === "host" ? { kind: "host" as const, id: "host", name: "Edward" } : { kind: "person" as const, id: asker.id, name: asker.name };
@@ -76,6 +77,7 @@ describe("ask states", () => {
     expect([first, second]).toEqual([true, false]);
     expect(askById(queued.id)!.state).toBe("cancelled");
     expect(terminal()).toEqual(["Cancelled."]);
+    expect(ends()).toEqual(["cancelled"]);
     expect(startAsk(queued.id)).toBe(false);
   });
 
@@ -110,6 +112,7 @@ describe("ask states", () => {
     endSession();
     await ended;
     expect(terminal()).toEqual(["Wink couldn't finish this."]);
+    expect(ends()).toEqual(["failed"]);
   });
 
   it("cancels a queued ask when its person is removed, and its queue item with it", async () => {
@@ -161,6 +164,8 @@ describe("boot", () => {
     expect(failInterruptedAsks()).toBe(3);
     expect([held, queued, running, stopping].map((row) => askById(row.id)!.state)).toEqual(["held", "failed", "failed", "failed"]);
     expect(terminal()).toEqual(Array(3).fill("Stopped: Edward's PC restarted. Ask again."));
+    expect(ends()).toEqual(Array(3).fill("failed"));
+    expect(store.messagesFor(group.threadId).filter((message) => message.role === "bot").map((message) => message.askEnd)).toEqual(Array(3).fill("failed"));
   });
 
   it("creates no rooms.db when there is none", () => {
@@ -210,6 +215,7 @@ describe("a lane's hand-off", () => {
     setPersonWorks(group.hosted.roomId, mina.id, false);
     expect(handOffRefused(id)).toBe(true);
     expect(terminal()).toEqual(['Wink can\'t take requests from you yet. Edward has to turn on "Can make bots work" for you.']);
+    expect(ends()).toEqual(["failed"]);
   });
 
   it("drops once its asker is removed", async () => {

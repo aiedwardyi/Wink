@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { currentModel, earlierModels, REPLACED_MODELS, replacedModelLine, type ReplacedModel } from "../shared/replaced-models.ts";
+import { currentModel, earlierModels, REPLACED_MODELS, replacedModelLine, replacedModelMoves, type ReplacedModel } from "../shared/replaced-models.ts";
 import { workerCommand } from "./worker-launch.ts";
 
 describe("replaced models", () => {
@@ -47,6 +47,13 @@ describe("replaced models", () => {
   ])("replaces removed Gemini %s with %s", (from, to, line) => {
     expect(currentModel("antigravityAgent", from)).toBe(to);
     expect(replacedModelLine("antigravityAgent", from)).toBe(line);
+  });
+
+  it("replaces Grok 4.6, which the grok CLI no longer serves, with Grok 4.7", () => {
+    expect(currentModel("grokAgent", "grok-4.6")).toBe("grok-4.7");
+    expect(replacedModelLine("grokAgent", "grok-4.6")).toBe("Grok 4.6 was replaced by Grok 4.7");
+    expect(replacedModelMoves("grokAgent")).toEqual([{ from: "grok-4.6", to: "grok-4.7", resetSession: false }]);
+    expect(currentModel("grokAgent", "grok-4.7")).toBe("grok-4.7");
   });
 
   it.each([

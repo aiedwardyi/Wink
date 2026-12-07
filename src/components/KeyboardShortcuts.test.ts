@@ -143,10 +143,12 @@ describe("KeyboardShortcuts", () => {
     ["en", "Win32", "Navigation", "Search and Jump", "Ctrl + K"],
     ["en", "MacIntel", "Navigation", "Search and Jump", "Cmd + K"],
     ["en", "Win32", "Chat", "Toggle Media", "Alt + P"],
-    ["en", "Win32", "Chat", "Toggle Check", "Alt + C"],
-    ["en", "Win32", "Chat", "Toggle Code", "Alt + G"],
+    ["en", "Win32", "Chat", "Toggle Check", "Alt + K"],
+    ["en", "Win32", "Chat", "Toggle Code", "Alt + C"],
     ["en", "Win32", "Chat", "Toggle Timeline", "Alt + L"],
     ["ko", "Win32", "이동", "검색하고 이동", "Ctrl + K"],
+    ["ko", "Win32", "대화", "검사 열기 / 닫기", "Alt + K"],
+    ["ko", "Win32", "대화", "코드 열기 / 닫기", "Alt + C"],
   ] as const)("lists %s %s %s: %s", (locale, platform, group, label, keys) => {
     persistPreference(locale);
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);

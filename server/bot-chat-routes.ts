@@ -20,7 +20,7 @@ import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { beginPeerUserReply, cancelPeerUserReplies } from "./peer-user-reply.ts";
 import { switchHeld } from "./pending-model.ts";
-import { ackQuick, answerQuick, askStopped, cancelQuickAsks, pending, queueAsk, quickAskRecovery, repliedUnder, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
+import { ackQuick, answerQuick, askStopped, cancelQuickAsks, coveredBy, holdForReply, pending, queueAsk, quickAskRecovery, repliedUnder, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
 import { isOrder } from "./quick-route.ts";
 import { composeUserTurnPrompt, promptWithReply, replyExcerpt, userTurnReactionKeys } from "./replies.ts";
 import type { RoutineManager } from "./routines.ts";
@@ -41,6 +41,9 @@ const STOP_RELEASE_MS = 6_000;
 // The bot acks a send mid-turn unless the helper's reply beside it does.
 const ACK_COVERED =
   "[Wink note, automated, not from the person. A fast reply in your voice answers the message below beside your work, so write no line of your own for it; continue, and put anything new in your final reply.]";
+// An order's reply is the fixed holding line, a receipt that answers nothing.
+const ACK_OWED =
+  "[Wink note, automated, not from the person. The person got only a holding line in your voice for the message below, saying you will do it after this step, so write no acknowledgement of your own. That line answered nothing: the message is still owed, so act on it or answer it in your next visible reply.]";
 // Only the bot can tell whether its own reply under the send already answered it; built at each use, since that reply can land between steer and queue.
 // A steered note joins the user's own turn, where no_reply_needed neither ends nor hides anything and its "stop" could cost the work's reply.
 const ackMissed = (path: Message[], sent: Message, steered: boolean) =>
@@ -198,7 +201,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const prompt = [
         ...closedAskNotes(turnOpts.messages, text, ask?.id),
         ...(call ? callLinesSinceLastUserTurn(turnOpts.messages, new Set()) : []),
-        ...(covered ? [ACK_COVERED] : []),
+        ...(covered ? [isOrder(text) ? ACK_OWED : ACK_COVERED] : []),
         consumable ? composeUserTurnPrompt(text, turnOpts) : promptWithReply(text, replyTo, turnOpts.userName),
       ].join("\n\n");
       peerInput = beginPeerUserReply(bot.id, threadId, prompt);
@@ -264,6 +267,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           waited,
         });
       if (requeues) callRow = message;
+      // its own fast reply starts next, so a reply to a later line never covers it too
+      if (covered && !ask) holdForReply(message.id);
       peerInput?.accept(message);
       cancelUsageWait?.(bot.id, undefined, true);
       markChatLatency({ sendId, threadId, userMessageId: message.id }, "queue.decided");
@@ -315,7 +320,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     const owed = () => {
       const current = store.bot(botId);
       const path = store.activePath(threadId);
-      if (!current || !store.taskByThread(botId, threadId) || askStopped(sent) || !path.some((row) => row.id === sent.id) || path.some((row) => row.quick?.askId === sent.id)) return undefined;
+      if (!current || !store.taskByThread(botId, threadId) || askStopped(sent) || !path.some((row) => row.id === sent.id) || coveredBy(path, sent.id)) return undefined;
       return current;
     };
     void ackQuick({ store, instance: instanceForBot, ask: quick.ask, userName: cfg.profile?.name?.trim() || "User", usage: quick.usage }, botId, threadId, sent)
@@ -323,6 +328,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       .then(async () => {
         const current = owed();
         if (!current) return;
+        // the bot owes this line now, so no later fast reply covers it as well
+        holdForReply(sent.id);
         const adapter = instanceForBot(current, threadId)?.adapter;
         if (current.busy && (current.activeThreadId ?? current.threadId) === threadId && adapter?.steer) {
           const note = ackMissed(store.activePath(threadId), sent, true);

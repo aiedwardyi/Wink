@@ -3,7 +3,7 @@
 // and while idle/checking; appears only when actionable: an update to
 // download, a download in progress, a restart to apply, or an error.
 import { useEffect, useState } from "react";
-import { ArrowDownToLine, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
+import { ArrowDownToLine, Loader2, RefreshCw, X } from "lucide-react";
 import { useUpdaterState } from "@/lib/updater";
 import { cn } from "@/lib/cn";
 import { useI18n, type Translate } from "@/lib/i18n";
@@ -77,9 +77,8 @@ export function UpdateBanner() {
   return (
     <div className="animate-pop-in fixed bottom-4 left-4 z-50 w-[300px] rounded-xl border border-hairline/40 bg-panel p-3.5 shadow-2xl shadow-black/50">
       <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-accent/15 text-accent">
-          <Sparkles size={14} />
-        </span>
+        {/* the app's own icon, as the tab and the pairing page show it */}
+        <img data-update-logo src="/app-icon.svg?v=2" alt="" width={28} height={28} draggable={false} className="mt-0.5 block size-7 shrink-0" />
         <div className="min-w-0 flex-1">
           <div className="text-[13.5px] font-semibold text-ink">{title}</div>
           <div className="mt-0.5 text-[12.5px] text-ink-secondary">

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { createElement } from "react";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { renderToStaticMarkup } from "react-dom/server";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -228,11 +229,12 @@ it("lays out each problem in fixed columns, five rows then Show all, measured un
   expect(html.querySelector(".verify-card-more")?.textContent).toBe("Show all 6");
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(readFileSync("src/components/VerifyCard.css", "utf8"));
-  const value = (width: number, el: Element, prop: string) => {
+  const value = (width: number, el: Element, prop: string, cardWidth = width) => {
     let out = "";
     const visit = (rules: CSSRuleList) => {
       for (const rule of rules) {
         if (rule instanceof CSSMediaRule) { const max = /max-width:\s*(\d+)px/.exec(rule.conditionText); if (max && width <= Number(max[1])) visit(rule.cssRules); }
+        else if (rule instanceof CSSContainerRule) { const max = /width < (\d+)px/.exec(rule.conditionText); if (max && cardWidth < Number(max[1])) visit(rule.cssRules); }
         else if (rule instanceof CSSStyleRule && el.matches(rule.selectorText) && rule.style.getPropertyValue(prop)) out = rule.style.getPropertyValue(prop);
       }
     };
@@ -244,6 +246,7 @@ it("lays out each problem in fixed columns, five rows then Show all, measured un
   expect(value(392, rows[0]!, "grid-template-columns").split(/ (?![^(]*\))/)).toHaveLength(2);
   expect(value(392, rows[0]!.querySelector(".verify-card-measure")!, "grid-column")).toBe("2");
   expect(value(392, rows[0]!.querySelector(".verify-card-tile")!, "display")).toBe("none");
+  expect(value(1440, rows[0]!, "grid-template-columns", 526).split(/ (?![^(]*\))/)).toHaveLength(2);
   html.remove();
 });
 
@@ -483,4 +486,24 @@ it("keeps the phone replay mounted while it folds shut", async () => {
     await view.pass();
     expect(view.host.querySelector(".verify-watch-frame")).toBeNull();
   } finally { await view.close(); }
+});
+
+const PLAYWRIGHT = process.env.PLAYWRIGHT;
+it.skipIf(!PLAYWRIGHT)("keeps the place readable beside the measurement in a narrow chat on a wide window, in a real browser", async () => {
+  const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+  const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+  const css = readFileSync("src/components/VerifyCard.css", "utf8");
+  const issue = { checker: "FIT" as const, tile: "phone" as const, rule: "sideways scroll", where: "figure:nth-child(2)", measured: "1160 px page at 980 px; scroll sideways on the phone" };
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    for (const locale of ["en", "ko"] as const) {
+      applyLocale(locale);
+      const html = render(card({ issues: [issue] }));
+      for (const width of [820, 560, 390]) {
+        await page.setContent(`<html lang="${locale}"><style>*, ::before, ::after { box-sizing: border-box; }${css}</style><div style="width: ${width}px">${html}</div></html>`);
+        const [tag, , where] = await page.$$eval(".verify-card-problems li > *", (cells: Element[]) => cells.map(cell => cell.getBoundingClientRect().toJSON()));
+        expect({ locale, width, readable: where!.width >= 128 || where!.top >= tag!.bottom }).toEqual({ locale, width, readable: true });
+      }
+    }
+  } finally { await browser.close(); }
 });

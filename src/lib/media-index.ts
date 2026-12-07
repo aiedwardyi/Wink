@@ -17,6 +17,8 @@ export interface MediaWire {
   name: string[];
   ref: string[];
   size: Array<number | null>;
+  /** One sniffed type per `r` entry, in order. */
+  type?: string[];
 }
 
 export type MediaKind = "photos" | "files";
@@ -47,8 +49,13 @@ const warmed = new Set<string>();
 const heldKey = (threadId: string, roomId?: string) => roomId ? `room:${roomId}` : threadId;
 
 export function decodeMedia(threadId: string, wire: MediaWire): MediaFile[] {
-  // SAFETY: the server writes one MediaRef kind letter per entry.
-  return wire.ref.map((ref, n) => mediaFile(threadId, { kind: wire.kind[n] as MediaRef["kind"], name: wire.name[n]!, ref, size: wire.size[n] ?? undefined }, wire.at[n]! * 1000));
+  let room = 0;
+  return wire.ref.map((ref, n) => {
+    // SAFETY: the server writes one MediaRef kind letter per entry.
+    const kind = wire.kind[n] as MediaRef["kind"];
+    const type = kind === "r" ? wire.type?.[room++] : undefined;
+    return mediaFile(threadId, { kind, name: wire.name[n]!, ref, size: wire.size[n] ?? undefined, type }, wire.at[n]! * 1000);
+  });
 }
 
 /** What this session last loaded, drawn at once while it is asked again. */

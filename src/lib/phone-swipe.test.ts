@@ -204,15 +204,25 @@ describe("swipeBlocked", () => {
     expect(swipeBlocked(target, 400 - SWIPE_EDGE + 1)).toBe(true);
   });
 
-  it("blocks code blocks, tables and the composer", () => {
-    expect(swipeBlocked(mount(`<pre><code id="t">x</code></pre>`), 200)).toBe(true);
-    expect(swipeBlocked(mount(`<table><tbody><tr><td id="t">x</td></tr></tbody></table>`), 200)).toBe(true);
+  it("blocks the composer and text fields", () => {
     expect(swipeBlocked(mount(`<div data-orbit-composer-frame><button id="t">send</button></div>`), 200)).toBe(true);
     expect(swipeBlocked(mount(`<textarea id="t"></textarea>`), 200)).toBe(true);
   });
 
   it("blocks inside horizontally scrollable content", () => {
     const target = mount(`<div id="wide" style="overflow-x: auto"><span id="t">wide</span></div>`);
+    const wide = document.querySelector("#wide")!;
+    Object.defineProperty(wide, "scrollWidth", { configurable: true, value: 900 });
+    Object.defineProperty(wide, "clientWidth", { configurable: true, value: 300 });
+    expect(swipeBlocked(target, 200)).toBe(true);
+  });
+
+  it.each([
+    ["table", `<div id="wide" style="overflow-x: auto"><table><tbody><tr><td id="t">x</td></tr></tbody></table></div>`],
+    ["code block", `<pre id="wide" style="overflow-x: auto"><code id="t">x</code></pre>`],
+  ])("swipes on a %s that fits and blocks one that scrolls sideways", (_kind, html) => {
+    const target = mount(html);
+    expect(swipeBlocked(target, 200)).toBe(false);
     const wide = document.querySelector("#wide")!;
     Object.defineProperty(wide, "scrollWidth", { configurable: true, value: 900 });
     Object.defineProperty(wide, "clientWidth", { configurable: true, value: 300 });

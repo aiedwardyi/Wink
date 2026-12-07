@@ -10,7 +10,7 @@ import { readOsMachineId } from "./device-sync.ts";
 import { DREAMED_FILE } from "./dream-archive.ts";
 import { mergeTimelines, PICKS_FILE } from "./picks.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
-import { isMemoryTopicName, MEMORY_SEED } from "./workspace.ts";
+import { DONE_LOG, isMemoryTopicName, MEMORY_SEED } from "./workspace.ts";
 
 // each PC writes only its own snapshot here; builds before it share one copy per file under "memory" and never read this folder
 export const MEMORY_SYNC_DIR = "memory-v2";
@@ -747,7 +747,7 @@ export function syncBotMemory(
       // changed on two PCs at once, or the same versions with different text from a copied ledger
       const timeline = file === `memory/${PICKS_FILE}`;
       // the archive only ever gains lines, so its two copies join even when no lineage settles them, and a deleted copy joins as an empty one
-      const archive = file === DREAMED_FILE;
+      const archive = file === DREAMED_FILE || DONE_LOG.test(file.replace(/^memory\//, ""));
       const [here, there]: [string | null, string | null] = archive ? [text ?? "", entry.text ?? ""] : [text, entry.text];
       const cuts: [string[], string[]] | undefined = here === null || there === null || timeline ? undefined : joinCuts(mineCopy, theirCopy) ?? (archive ? [[], []] : undefined);
       const merged: string | null = here === null || there === null
