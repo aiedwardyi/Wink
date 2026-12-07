@@ -5,16 +5,15 @@ import { newBotPayload, resolveWizardModel, type EnginePick } from "@/lib/group-
 import { useI18n } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { roomPeople, roomTeamBots } from "@/lib/team-rooms";
-import { usePresence } from "@/lib/use-presence";
 import { api, useStore, type Bot, type Group } from "@/state/store";
 import type { TeamBot } from "@/state/store-types";
 
 import { BotAvatar } from "./Avatar";
 import { BotModelLine, useBotModel } from "./BotModelLine";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
 import { NewBotRow, type NameFocus, type NewRow } from "./GroupWizard";
+import { RemoveBotButton, useRemoveBotConfirm, type AskedRemove } from "./RemoveBotConfirm";
 import { WhoAnswersRow } from "./RoomDetailsRows";
 import { OwnBots, SUB_ROW } from "./RoomRoster";
 import { TeammateBotRows } from "./RoomTeamBots";
@@ -36,8 +35,7 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
   const { state, dispatch, refreshInstances } = useStore();
   const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus } = draft;
   const [problem, setProblem] = useState(false);
-  const [removing, setRemoving] = useState<Bot | null>(null);
-  const confirm = usePresence(removing);
+  const { ask, dialog } = useRemoveBotConfirm();
   const memberIds = useRef(group.memberIds);
   memberIds.current = group.memberIds;
 
@@ -103,7 +101,7 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
             <span className="block truncate text-[14px] text-ink">{b.name}</span>
             <BotModelLine bot={b} />
           </span>
-          <RemoveBotButton bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} onClick={() => setRemoving(b)} />
+          <OwnBotRemove bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} remove={ask(b.name, () => setMember(b.id, false))} />
         </li>
       ))}
       {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={nested?.bots ?? roomTeamBots(group)} people={roomPeople(group)} sub={Boolean(nested)} onProblem={() => setProblem(true)} />}
@@ -128,19 +126,7 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
           <li className={DETAILS_ROW}>{add}</li>
         </ul>
       )}
-      {confirm.mounted && confirm.value && (
-        <ConfirmDialog
-          closing={confirm.closing}
-          title={t("teamRoom.removeTitle", { name: confirm.value.name })}
-          body={t("room.removeBotBody")}
-          confirmLabel={t("teamRoom.remove")}
-          onCancel={() => setRemoving(null)}
-          onConfirm={() => {
-            setRemoving(null);
-            setMember(confirm.value!.id, false);
-          }}
-        />
-      )}
+      {dialog}
       {problem && <p role="alert" className="mt-1 px-1 text-[12.5px] text-danger">{t("errors.request")}</p>}
       {adding && (
         <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}>
@@ -187,17 +173,8 @@ export function RoomWhoAnswers({ group }: { group: Group }) {
   return <div className={`${DETAILS_BOX} mt-2`}><WhoAnswersRow group={group} bots={state.bots.filter((b) => group.memberIds.includes(b.id))} /></div>;
 }
 
-function RemoveBotButton({ bot, sameName, onClick }: { bot: Bot; sameName: boolean; onClick: () => void }) {
+function OwnBotRemove({ bot, sameName, remove }: { bot: Bot; sameName: boolean; remove: AskedRemove }) {
   const { t } = useI18n();
   const model = useBotModel(bot)?.label;
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={sameName && model ? t("room.removeBotModel", { name: bot.name, model }) : t("room.removeBot", { name: bot.name })}
-      className="shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger"
-    >
-      {t("teamRoom.remove")}
-    </button>
-  );
+  return <RemoveBotButton label={sameName && model ? t("room.removeBotModel", { name: bot.name, model }) : t("room.removeBot", { name: bot.name })} remove={remove} />;
 }
