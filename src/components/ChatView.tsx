@@ -217,6 +217,8 @@ export function ErrorRow({
   folder,
   botId,
   identities,
+  instances,
+  engineId,
 }: {
   message: string;
   botName?: string;
@@ -233,6 +235,8 @@ export function ErrorRow({
   folder?: string;
   botId: string;
   identities?: readonly (string | undefined)[];
+  instances?: InstanceInfo[];
+  engineId?: string;
 }) {
   const { t } = useI18n();
   if (folder) return <FolderFix folder={folder} botId={botId} onRetry={onRetry} />;
@@ -247,7 +251,7 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
+  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} instances={instances} engineId={engineId} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
@@ -874,6 +878,8 @@ const MessagesList = memo(function MessagesList({
                     signIn={m.tool.signIn}
                     accountRefused={m.tool.accountRefused}
                     identities={state.instances.map((instance) => instance.snapshot.account)}
+                    instances={state.instances}
+                    engineId={bot.modelSelection.instanceId}
                   />
                 );
               }

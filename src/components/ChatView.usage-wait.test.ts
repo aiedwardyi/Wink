@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { I18nProvider, translate, type LocaleId } from "@/lib/i18n";
+import type { InstanceInfo } from "@/state/store";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { ErrorRow } from "./ChatView";
 import { usageLimitReset } from "@/lib/usage";
@@ -107,5 +108,51 @@ it("fades the wait card in as it arrives", async () => {
   const view = await mount("en", base);
   try {
     expect(view.host.querySelector("[data-usage-wait]")!.parentElement!.classList.contains("animate-fade-in")).toBe(true);
+  } finally { await view.close(); }
+});
+
+const LINKED = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 7:12 PM.";
+const WEEK = 4 * 24 * 60 * 60_000;
+const codex = (resetsAt: number | null): InstanceInfo => ({
+  instanceId: "codex", driverKind: "codex", displayName: "Codex", accountOf: "codex", accountMain: true,
+  snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] },
+  rateLimits: { observedAt: new Date().toISOString(), windows: [{ id: "seven_day", usedPercent: 100, resetsAt }] },
+});
+
+async function mountLimit(locale: LocaleId, props: Partial<Parameters<typeof ErrorRow>[0]>) {
+  localStorage.setItem("omb-locale", locale);
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(I18nProvider, null,
+    createElement(ErrorRow, { botId: "bot", message: LINKED, usageLimit: { resetsAt: null }, engineId: "codex", ...props }))));
+  return { host, close: async () => { await act(async () => root.unmount()); host.remove(); } };
+}
+
+it.each(["manual", "finished"] as const)("an English card drops only the links and keeps the try-again time (wait %s)", async (state) => {
+  const view = await mountLimit("en", { instances: [codex(Date.now() + WEEK)], usageWait: { ...base, state } });
+  try {
+    expect(view.host.querySelector("[data-usage-lead]")).toBeNull();
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent)
+      .toBe("You’ve hit your usage limit. Upgrade to Pro, visit to purchase more credits or try again at Dec 10th, 2026 7:12 PM.");
+    expect(view.host.textContent).not.toMatch(/https?:\/\/|www\./);
+  } finally { await view.close(); }
+});
+
+it.each([undefined, "waiting", "manual", "finished", "dispatching"] as const)("Korean leads with Wink's own line and drops the engine's English (wait %s)", async (state) => {
+  const back = Date.now() + WEEK;
+  const view = await mountLimit("ko", { instances: [codex(back)], usageWait: state && { ...base, state, resumesAt: null, weekly: true } });
+  try {
+    const time = new Intl.DateTimeFormat("ko", { month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" }).format(back);
+    expect(view.host.querySelector("[data-usage-lead]")?.textContent).toContain(translate("ko", "chat.usageLimitLeadAt", { engine: "Codex", time }));
+    expect(view.host.textContent).not.toContain("usage limit");
+    expect(view.host.querySelector("[data-engine-details-body]")).toBeNull();
+  } finally { await view.close(); }
+});
+
+it("a Korean card with no engine to name keeps the engine's words", async () => {
+  const view = await mountLimit("ko", { engineId: undefined, message: "Provider detail", usageWait: { ...base, state: "finished" } });
+  try {
+    expect(view.host.querySelector("[data-usage-lead]")).toBeNull();
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe("Provider detail");
   } finally { await view.close(); }
 });

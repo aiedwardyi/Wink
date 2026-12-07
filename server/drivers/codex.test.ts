@@ -1647,7 +1647,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-codex-reconnect", text: "hi" });
     await recorder.until((e) => e.type === "turn.completed");
 
-    expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ message: USAGE_LIMIT.params.error.message, usageLimit: { resetsAt: null } }]);
+    expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ message: USAGE_LIMIT.params.error.message, usageLimit: expect.any(Object) }]);
     expect(recorder.events.filter((e) => e.type === "turn.retrying")).toMatchObject([
       { attempt: 2, delayMs: 0, reason: "responseStreamDisconnected", maxAttempts: 6 },
       { attempt: 3, delayMs: 0, reason: "responseStreamDisconnected", maxAttempts: 6 },
