@@ -19,7 +19,7 @@ import { syncPathChanged } from "./thread-sync-path.ts";
 import { THREAD_CACHE_CHARS, ThreadCache, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks } from "../shared/task-ask-list.ts";
-import { mentionedBots, roomResponders } from "../shared/room-routing.ts";
+import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
 
 export { mentionedBots, roomResponders };
 import { removeWorkspace } from "./workspace.ts";
@@ -31,6 +31,8 @@ import { clearAccountSessions } from "./account-sessions.ts";
 import { validateProjectNotes } from "./project-notes.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { noticeText } from "./rooms/db.ts";
+import { roomTaskThreads } from "./rooms/joined.ts";
+import { typedByHost } from "./replies.ts";
 import { coalescedSave } from "./save-defer.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
@@ -44,7 +46,7 @@ import {
   writeTaskResumePacket,
   type TaskResumePacket,
 } from "./task-state.ts";
-import { logDroppedAsks } from "./task-dropped.ts";
+import { appendDoneLog, doneLines, logDroppedAsks } from "./task-dropped.ts";
 import { lastUserInstruction, packetAfterInterruption } from "./task-recovery-flush.ts";
 import {
   botAvatarChoiceSchema,
@@ -141,6 +143,8 @@ export interface SecretRequestCardData {
   provided?: boolean;
   dismissed?: boolean;
   resumed?: boolean;
+  /** Asked again below: the newer box is the open one. */
+  retired?: boolean;
   error?: string;
 }
 
@@ -180,6 +184,8 @@ export interface Message {
     writes?: string[];
     setup?: boolean;
     signIn?: boolean;
+    /** the provider refuses this signed-in account; `name` carries its own line */
+    accountRefused?: boolean;
     accountId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
@@ -195,10 +201,12 @@ export interface Message {
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
   steered?: boolean;
-  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. */
-  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true; receipt?: true };
+  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
+  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
   roomEcho?: { groupId: string; noted?: true };
+  /** A group line its owner took home, kept under its real author. */
+  takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
   /** Hidden: a later text of its turn says the same, so replay skips it. */
@@ -232,6 +240,12 @@ export interface Message {
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
   askedBy?: string;
+  /** group threads: the line the bot's turn that posted this row answers. */
+  turnLineId?: string;
+  /** Team room rows: an ask's line that ended it without an answer. */
+  askEnd?: import("../shared/ask-end.ts").AskEnd;
+  /** group threads: the row its turn ended on, saved as the turn completed; a row before it is never the answer. */
+  turnEnd?: true;
   /** group threads: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
   /** A tapped choice's line: the ask_user card it answers. */
@@ -249,6 +263,8 @@ export interface Message {
   author?: import("./rooms/db.ts").RoomAuthor;
   /** A joined room's row that anyone but this PC's person typed: no replay lets its @ name a file. */
   guest?: boolean;
+  /** A joined room's Reply: who wrote the room line it answers; that line stays in the room. */
+  repliedTo?: string;
   roomEntryId?: string;
   roomFiles?: import("./rooms/db.ts").RoomFile[];
   quiet?: true;
@@ -373,6 +389,8 @@ export interface TaskRecord {
    * taken turns since — so this is what decides an inline replay. Absent
    * on tasks from before the field existed. */
   lastInstanceId?: string;
+  /** A private chat holding lines its owner took home from one group; group turns never read it. */
+  notesFrom?: { id: string; name: string };
   /** model used by the most recent dispatch; absent on older tasks */
   lastModel?: string;
   /** what this task has spent: banked once per turn from turn.completed */
@@ -1416,6 +1434,12 @@ export class Store {
     return t ? t.messages.find((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
   }
 
+  /** A routine run's card: the cached copy when the thread is loaded, else an index read. */
+  routineRunRow(threadId: string, runId: string): Message | undefined {
+    const t = this.threads.peek(threadId);
+    return t ? t.messages.find((m) => m.kind === "routine.run" && m.routineRun?.runId === runId) : mdb.routineRunRow(threadId, runId);
+  }
+
   activeLeaf(threadId: string): string | null {
     const head = this.threads.has(threadId) ? undefined : this.diskHead(threadId);
     return head === undefined ? this.thread(threadId).activeLeafId : head;
@@ -2318,7 +2342,24 @@ export class Store {
     const saved = opts.settle ? settleTaskResumePacket(packet.threadId) ?? packet : opts.staged ? stageTaskResumePacket(packet) : writeTaskResumePacket(packet);
     this.taskPackets.set(packet.threadId, saved);
     logDroppedAsks(saved, before?.asks, seen, packet.asks);
+    this.logDoneWork(before, packet, seen);
     return saved;
+  }
+
+  // closes, parks, finished notes and skipped steps go to the bot's done log, never a joined room's; the owner's words ride only when he typed them
+  private logDoneWork(before: TaskResumePacket | null | undefined, packet: TaskResumePacket, seen: readonly TaskAsk[]): void {
+    try {
+      const said = () => {
+        const message = packet.instructionId ? this.row(packet.threadId, packet.instructionId) : undefined;
+        // a pasted block or an attached file's tag is not the owner's words
+        return message && typedByHost(message) ? typedText(message.text ?? "").trim() || undefined : undefined;
+      };
+      const writer = packet.updatedBy === "bot" ? this.bot(packet.botId)?.name ?? packet.botId : "Wink";
+      const lines = doneLines(before, packet, seen, { writer, said });
+      if (lines.length && !roomTaskThreads().has(packet.threadId)) appendDoneLog(packet.botId, lines);
+    } catch (error) {
+      console.error("task state: done log failed", error);
+    }
   }
 
   settleTaskPacket(threadId: string): void {
@@ -2332,7 +2373,7 @@ export class Store {
 
   /** A fresh context on the same bot: new thread, new session, same
    * persona/tools/computer. Becomes the active task. */
-  createTask(botId: string, title?: string, activate = true): TaskRecord | null {
+  createTask(botId: string, title?: string, activate = true, notesFrom?: TaskRecord["notesFrom"]): TaskRecord | null {
     const bot = this.bot(botId);
     if (!bot) return null;
     const task: TaskRecord = {
@@ -2340,6 +2381,7 @@ export class Store {
       title: title?.trim() || UNTITLED_TASK,
       createdAt: Date.now(),
       resumeCursors: {},
+      ...(notesFrom ? { notesFrom } : {}),
     };
     bot.tasks = [task, ...(bot.tasks ?? [])];
     if (activate) {

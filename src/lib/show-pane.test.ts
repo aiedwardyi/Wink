@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
 import { paneKind } from "./open-file";
-import { autoShowStep, closeShow, PANE_TAB_KEY, picturedReplies, showableLinks, showItem, showKind, showMap, showMedia, togglePane, useAutoShow, useMapThread, useMediaThread, usePanePulse, useShowItem, useToolsThread, type AutoShow, type ShowItem } from "./show-pane";
+import * as usageStats from "./usage-stats";
+import { autoShowStep, closeShow, PANE_TAB_KEY, picturedReplies, showableLinks, showCheck, showItem, showKind, showMap, showMedia, showTimeline, togglePane, useAutoShow, useMapThread, useMediaThread, usePanePulse, useShowItem, useToolsThread, type AutoShow, type ShowItem } from "./show-pane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -338,4 +339,19 @@ it("switches a link click to Show from the Map tab without pulsing", async () =>
   expect(seen).toEqual([{ ...pdf, threadId: "t15" }, "t15", start]);
   await act(async () => showItem({ ...pdf, threadId: "t15" }));
   expect(seen).toEqual([{ ...pdf, threadId: "t15" }, null, start]);
+});
+
+it("counts a pane tab each time it comes to the front, not while it stays there", () => {
+  const track = vi.spyOn(usageStats, "trackScreen");
+  closeShow();
+  showMap("t20");
+  showMap("t20");
+  showTimeline("t20");
+  showMedia("t20");
+  showCheck("t20");
+  showItem({ ...pdf, threadId: "t20" });
+  showItem({ ...pdf, threadId: "t20" });
+  showMap("t20");
+  expect(track.mock.calls).toEqual([["pane-code"], ["pane-timeline"], ["pane-media"], ["pane-check"], ["pane-files"], ["pane-code"]]);
+  track.mockRestore();
 });

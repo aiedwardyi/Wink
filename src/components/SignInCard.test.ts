@@ -51,6 +51,52 @@ it("flips to Retry once the engine is signed in", () => {
   expect(html).not.toContain("danger");
 });
 
+const gemini = (snapshot: InstanceInfo["snapshot"]): InstanceInfo =>
+  ({ ...instance(snapshot), instanceId: "gemini", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)" });
+const signInRow = (snapshot: InstanceInfo["snapshot"]) => renderToStaticMarkup(createElement(I18nProvider, null,
+  createElement(ErrorRow, { botId: "bot", message: "authentication failed or timed out", signIn: true, onRetry: () => {}, setupInstance: gemini(snapshot) })));
+
+it("never says Sign in beside Connected: a sign-in error on an engine that is signed in by now offers Retry", () => {
+  const html = signInRow({ state: "available", authenticated: true });
+  expect(html).toContain("Gemini (Antigravity) is ready");
+  expect(html).toContain("Retry");
+  expect(html).not.toContain("Sign in to");
+  expect(html).not.toContain("Connected");
+});
+
+it.each([["claude", "claudeAgent", "Claude"], ["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"], ["muse", "museAgent", "Muse"]])("keeps %s's sign-in error a sign-in card even once it reads signed in", (instanceId, driverKind, displayName) => {
+  for (const authenticated of [true, false]) {
+    const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(ErrorRow, { botId: "bot", message: `${displayName} is not signed in.`, signIn: true, onRetry: () => {},
+      setupInstance: { ...instance({ state: "available", authenticated }), instanceId, driverKind, displayName, install: { login: { args: ["login"] }, signInCommand: `${instanceId} login` } } })));
+    expect(html).toContain(`Sign in to ${displayName}`);
+    expect(html).toContain("Retry");
+    expect(html).not.toContain(`${displayName} is ready`);
+  }
+});
+
+it.each([false, undefined])("offers Sign In for a sign-in error while the engine does not read signed in: %s", (authenticated) => {
+  const html = signInRow({ state: "available", authenticated });
+  expect(html).toContain("Sign in to Gemini (Antigravity)");
+  expect(html).toContain(">Sign In<");
+  expect(html).toContain("Retry");
+  expect(html).not.toContain("Connected");
+});
+
+it("shows an account its provider refuses in the provider's own words and link, with Retry and no sign-in", () => {
+  const link = "https://accounts.google.com/signin/continue?sarp=1";
+  const words = "This account is not eligible for Antigravity. Please verify your account in your browser to continue: ";
+  const html = renderToStaticMarkup(createElement(I18nProvider, null,
+    createElement(ErrorRow, { botId: "bot", botName: "Eddie", message: words + link, accountRefused: true, onRetry: () => {} })));
+  expect(html).toContain(`${words}<a href="${link}"`);
+  expect(html).toContain(`>${link}</a>`);
+  expect(html).toContain("Retry");
+  expect(html).not.toContain("data-sign-in-card");
+  expect(html).not.toContain("Sign in to");
+  expect(html).not.toContain("Connected");
+  expect(html).not.toContain("finish that");
+  expect(html).not.toContain("<details");
+});
+
 it("keeps the install card in the error box while the CLI is missing", () => {
   const html = row(instance({ state: "unavailable" }));
   expect(html).not.toContain("data-sign-in-card");

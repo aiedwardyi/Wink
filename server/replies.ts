@@ -46,15 +46,16 @@ export const lineWords = (line: Line, text: string, group = false) => ((group ? 
 /** A room task's user row with no stamp predates it and may be anyone's, so it reads as a guest's. */
 export const unstampedAsGuest = (rows: Message[]) => rows.map((row) => (row.role === "user" && row.guest === undefined ? { ...row, guest: true } : row));
 
-export function replyExcerpt(text: string, limit = MAX_REPLY_EXCERPT): string {
-  const clean = text
+export const attachmentLabels = (text: string) =>
+  text
     .replace(/<attached-image\s+path="[^"]*"\s*\/>/g, "[image]")
     .replace(/<attached-file\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g, (_tag, path: string, attrs: string) => {
       const name = /\sname="([^"]*)"/.exec(attrs)?.[1] ?? path.split(/[\\/]/).pop() ?? "";
       return `[file: ${name.replaceAll("&quot;", "\"").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")}]`;
-    })
-    .replace(/\s+/g, " ")
-    .trim();
+    });
+
+export function replyExcerpt(text: string, limit = MAX_REPLY_EXCERPT): string {
+  const clean = attachmentLabels(text).replace(/\s+/g, " ").trim();
   if (clean.length <= limit) return clean;
   return `${clean.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
