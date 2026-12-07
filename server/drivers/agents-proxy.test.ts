@@ -11,6 +11,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import { markPage } from "../../shared/web-read.ts";
 import { CATALOG_ONLY } from "../testing/agents-tools.ts";
@@ -501,6 +502,14 @@ describe("agents-proxy MCP surface", () => {
     const refused = await callTool("set_keep_going", { on: true, start_after: "2026-10-21T05:00:00+09:00" });
     expect(refused.result.isError).toBe(true);
     expect(refused.result.content[0].text).toContain("requires Agentic Mode");
+  });
+
+  it("publishes ask_user choices a validating caller can send as plain strings or with a detail", async () => {
+    const list = await rpc("tools/list");
+    const schema = z.fromJSONSchema(list.result.tools.find((t: { name: string }) => t.name === "ask_user").inputSchema);
+    expect(schema.safeParse({ question: "Where?", choices: ["Prod", "Staging"] }).success).toBe(true);
+    expect(schema.safeParse({ question: "Where?", choices: [{ label: "Prod", detail: "Everyone gets it today." }, "Staging"] }).success).toBe(true);
+    expect(schema.safeParse({ question: "Where?", choices: [{ detail: "No answer" }] }).success).toBe(false);
   });
 
   it("asks the user through the harness and returns at once without waiting", async () => {

@@ -283,7 +283,8 @@ export function usePhoneSwipe(
 
 /** Reactive isPhone: true while below the breakpoint, so below-md controls can hide with it. */
 export function useIsPhone(): boolean {
-  const [phone, setPhone] = useState(isPhone);
+  // a server render has no window to ask
+  const [phone, setPhone] = useState(() => typeof window !== "undefined" && isPhone());
   useEffect(() => {
     const media = window.matchMedia?.(PHONE_QUERY);
     const flip = () => setPhone(isPhone());

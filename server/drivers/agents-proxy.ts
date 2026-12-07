@@ -479,8 +479,9 @@ const TOOLS = [
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
           type: "array",
+          // a plain string or {label, detail}: a type list, not oneOf (see the note on ROUTINE_SCHEDULE_SCHEMA)
           items: {
-            type: "object",
+            type: ["string", "object"],
             additionalProperties: false,
             properties: {
               label: { type: "string", description: "The answer, a few words." },

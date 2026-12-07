@@ -109,4 +109,36 @@ describe("question card look", () => {
     root = undefined;
     tray.remove();
   });
+
+  it("fits a phone card's new rows after a rotation swaps them for pills and back", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    let phone = true;
+    const changes = new Set<() => void>();
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ get matches() { return phone && query.includes("max-width"); }, media: query, addEventListener: (_: string, flip: () => void) => changes.add(flip), removeEventListener: (_: string, flip: () => void) => changes.delete(flip) }) as unknown as MediaQueryList);
+    const rotate = (to: boolean) => act(async () => {
+      phone = to;
+      for (const flip of [...changes]) flip();
+      window.dispatchEvent(new Event("resize"));
+    });
+    const isPane = (el: Element) => el.matches("[data-composer-tray]");
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-term-choices]") ? 300 : this.matches('[role="region"]') ? 606 : 0; });
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.matches("[data-question-body]") ? 400 : isPane(this) ? 600 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return isPane(this) ? 400 : 0; });
+    const tray = document.body.appendChild(document.createElement("div"));
+    tray.setAttribute("data-composer-tray", "");
+    host = tray.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(PendingQuestionPanel, { message: asked(["A", "B", "C", "D", "E"]), askerName: "Wink", count: 1, onPick, onDismiss: vi.fn() })));
+    const first = host.querySelector("[data-choice-rows]");
+    await rotate(false);
+    expect(host.querySelector("[data-choice-rows]")).toBeNull();
+    await rotate(true);
+    const rows = host.querySelector<HTMLElement>("[data-choice-rows]")!;
+    expect(rows).not.toBe(first);
+    expect(host.querySelector<HTMLElement>('[role="region"]')!.style.maxHeight).toBe("406px");
+    expect([rows.style.maxHeight, rows.style.overflowY]).toEqual(["234px", "auto"]);
+    await act(async () => root!.unmount());
+    root = undefined;
+    tray.remove();
+  });
 });

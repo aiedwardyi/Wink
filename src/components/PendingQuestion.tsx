@@ -268,7 +268,8 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   const fitCard = useCallback((card: HTMLDivElement | null) => {
     region.current = card;
     return lifted ? fitTall(card) : fitChoices(card);
-  }, [lifted]);
+    // a phone's rows and a desktop's pills are different lists, so crossing the breakpoint fits the new one
+  }, [lifted, phone]);
   // the card grows from where it was on the clock its swipe lands on (useSheetSwipe), so its top edge never moves back
   useLayoutEffect(() => {
     const card = region.current;
@@ -543,10 +544,14 @@ function fitTall(card: HTMLDivElement | null) {
   // fitChoices' sizes would hold the card at its old height
   card.style.maxHeight = body.style.maxHeight = body.style.minHeight = "";
   if (choices) choices.style.maxHeight = choices.style.overflowY = "";
-  const cut = () => markCut(body);
+  const cut = () => {
+    markCut(body);
+    if (choices) markCut(choices);
+  };
   cut();
   const watch = new ResizeObserver(cut);
   watch.observe(body);
+  if (choices) watch.observe(choices);
   return () => {
     watch.disconnect();
     card.style.height = "";
@@ -630,7 +635,7 @@ export function HiddenQuestionDot({ id, count }: { id: string; count: number }) 
 }
 
 /** A phone card's choices as numbered rows across the card, each with the one-line detail the bot sent for it. */
-function ChoiceRows({ options, details, onPick, className }: { options: string[]; details?: string[]; onPick: (choice: string) => void; className?: string }) {
+export function ChoiceRows({ options, details, onPick, className }: { options: string[]; details?: string[]; onPick: (choice: string) => void; className?: string }) {
   const { t } = useI18n();
   if (!options.length) return null;
   // on touch the list's foot holds the last row's 5px target, which would otherwise read as a cut list and fade it
@@ -642,7 +647,7 @@ function ChoiceRows({ options, details, onPick, className }: { options: string[]
         return (
           <button key={choice} type="button" onClick={() => onPick(choice)} className={CHOICE_ROW}>
             <span aria-hidden="true" data-choice-number={index + 1} className={CHOICE_NUMBER} />
-            <span className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
+            <span data-choice-label="" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
               <span className="min-w-0 break-words font-medium leading-5">{text}</span>
               {recommended && <span className={RECOMMENDED_CHIP}>{t("ask.recommended")}</span>}
             </span>
