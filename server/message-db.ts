@@ -852,6 +852,8 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { phrase, t
   rows.setReturnArrays(true);
   const read = handle.prepare("SELECT id, json_extract(json, '$.summarized') IS 1 AS summarized FROM messages WHERE rowid = ?");
   const whole = terms.length + 1;
+  // a lone term must stand as a word: "my cat" is not the cat in "vacation"
+  const word = terms.length === 1 ? new RegExp(`(?<![\\p{L}\\p{N}])${terms[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u") : undefined;
   const best: Array<RecallHit & { row: number; ask: boolean }> = [];
   let through: number | undefined;
   let seen = 0;
@@ -863,7 +865,7 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { phrase, t
       break;
     }
     const lower = text.toLowerCase();
-    const score = lower.includes(phrase) ? whole : terms.filter((term) => lower.includes(term)).length;
+    const score = lower.includes(phrase) ? whole : word ? Number(word.test(lower)) : terms.filter((term) => lower.includes(term)).length;
     if (!score || (best.length === limit && score <= best.at(-1)!.score)) continue;
     // SAFETY: This SELECT list is id and summarized.
     const found = read.get(row) as { id: string; summarized: number };
