@@ -455,8 +455,9 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
   if (message.role !== "bot" && !message.from) return message;
   const out = { ...message };
   if (typeof out.text === "string") out.text = redactSecretsInText(out.text);
-  const compaction = readContextCompaction({ value: out.compaction });
-  if (compaction.status === "valid") {
+  // an absent field is never valid, and the schema check was most of a long chat's frame build
+  const compaction = out.compaction === undefined ? undefined : readContextCompaction({ value: out.compaction });
+  if (compaction?.status === "valid") {
     out.compaction = { ...compaction.value, summary: redactSecretsInText(compaction.value.summary) };
   }
   if (out.tool) {
