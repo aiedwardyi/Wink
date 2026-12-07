@@ -509,14 +509,20 @@ describe("People", () => {
     expect(section("people").textContent).toContain(CODE.slice(0, 12));
   });
 
-  it("sends a PC that needs Google sign-in to Settings even with a cached token", async () => {
+  it.each([
+    ["a fresh account lookup", false],
+    ["a failed account lookup with saved Settings state", true],
+  ] as const)("sends a PC that needs Google sign-in to Settings with %s", async (_label, lookupFails) => {
     const signIn = vi.fn();
     vi.stubGlobal("ogb", { googleAccount: { signIn } });
+    const google = { state: "needs-sign-in" };
+    const status = { configured: false, joinable: true, enabled: false };
+    if (lookupFails) localStorage.setItem("omb-phone-relay", JSON.stringify({ status, google }));
     let on = false;
     await open({ group: shared([], []) }, (path, method) => {
       if (path === "/api/phone-relay" && method === "PUT") return json({ error: "phone access is not set up on this PC" }, 409);
-      if (path === "/api/phone-relay/status" && method === "GET") return json({ configured: false, joinable: true });
-      if (path === "/api/google-account" && method === "GET") return json({ state: "needs-sign-in" });
+      if (path === "/api/phone-relay/status" && method === "GET") return json(status);
+      if (path === "/api/google-account" && method === "GET") return lookupFails ? json({ error: "lookup failed" }, 500) : json(google);
       if (path === "/api/phone-relay/google-enroll" && method === "POST") return (on = true), json({ enabled: true });
       return on ? json({ code: CODE }) : json({ error: "phone access is off" }, 409);
     });
@@ -524,6 +530,7 @@ describe("People", () => {
     await settle();
     await confirm("Turn On and Invite");
     await settle();
+    expect(calls).toContainEqual({ method: "GET", path: "/api/google-account" });
     expect(calls).not.toContainEqual({ method: "POST", path: "/api/phone-relay/google-enroll" });
     expect(signIn).not.toHaveBeenCalled();
     expect(section("people").querySelector('[role="alert"]')?.textContent).toBe("Turn on Phone Access in Settings first.");
