@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type WheelEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, X } from "lucide-react";
 import type { VerifyCardData } from "../../shared/live-verify";
@@ -178,11 +178,11 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     const last = Array.from(row.querySelectorAll("[data-pane-tab] [data-tab-close]")).at(-1);
     return [row.scrollLeft > TAB_FADE, Boolean(last && last.getBoundingClientRect().right > row.getBoundingClientRect().right)];
   };
-  // The edge a pointer at x points through: within the fade of a side with a hint, but never on a close x it can see.
-  const edgeAt = (x: number, target: EventTarget | null, touch = false): number | null => {
+  // The edge a pointer at x points through: within the fade of a side with a hint, but never on a close x.
+  const edgeAt = (x: number, target: EventTarget | null): number | null => {
     const row = strip.current;
     const close = target instanceof Element ? target.closest("[data-tab-close]") : null;
-    if (phone || !row || !(target instanceof Element) || !row.contains(target) || (close && (!touch || getComputedStyle(close).opacity !== "0"))) return null;
+    if (phone || !row || !(target instanceof Element) || !row.contains(target) || close) return null;
     const box = row.getBoundingClientRect();
     const side = x < box.left + TAB_FADE ? 0 : x > box.right - TAB_FADE ? 1 : null;
     return side !== null && beyond(row)[side] ? side : null;
@@ -194,19 +194,6 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   // A press is a tap or a drag, never a hover, and a finger has none.
   const hover = (event: PointerEvent<HTMLDivElement>) => {
     if (!event.buttons && event.pointerType !== "touch") point({ x: event.clientX, y: event.clientY }, event.target);
-  };
-  // The edge a press or click goes through: where the arrow shows, or anywhere on it for a finger, whose tap shows no x.
-  const aimed = (event: MouseEvent<HTMLDivElement>) => {
-    const touch = "pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch";
-    const side = edgeAt(event.clientX, event.target, touch);
-    return side !== null && (touch || pointer.current?.side === side) ? side : null;
-  };
-  const edgeClick = (event: MouseEvent<HTMLDivElement>) => {
-    const row = strip.current;
-    const side = aimed(event);
-    if (!row || !event.detail || side === null) return;
-    event.stopPropagation();
-    slide(row, (side ? 1 : -1) * (row.clientWidth - 2 * TAB_FADE));
   };
   const slide = (row: HTMLDivElement, by: number) => {
     const from = aim.current ?? row.scrollLeft;
@@ -244,7 +231,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
       <div className="show-pane-head">
-        {threadId && views.length > 0 && <div className="show-pane-row" onWheel={wheel} onPointerMove={hover} onPointerLeave={() => point(null, null)} onPointerDownCapture={(event) => { if (aimed(event) !== null) event.stopPropagation(); }} onClickCapture={edgeClick}>
+        {threadId && views.length > 0 && <div className="show-pane-row" onWheel={wheel} onPointerMove={hover} onPointerLeave={() => point(null, null)}>
           <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onScroll={(event) => faded(event.currentTarget)} style={{ maskImage: fade, WebkitMaskImage: fade }}>
             <PaneTabs row={strip} threadId={threadId} tabs={views} active={active} onOpen={open} onClose={close} onSay={setSaid} />
           </div>

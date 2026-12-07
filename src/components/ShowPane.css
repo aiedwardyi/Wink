@@ -7,7 +7,7 @@
 .show-pane-more { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; width: 24px; color: var(--color-ink-secondary); pointer-events: none; }
 .show-pane-more[data-tab-edge="left"] { left: 0; --nudge: -3px; }
 .show-pane-more[data-tab-edge="right"] { right: 0; --nudge: 3px; }
-.show-pane-more > svg { animation: show-pane-nudge 420ms ease-out; }
+.show-pane-more > svg { animation: show-pane-nudge var(--motion-large) var(--ease-standard); }
 @keyframes show-pane-nudge { from { opacity: 0; } 45% { opacity: 1; translate: var(--nudge) 0; } }
 @media (prefers-reduced-motion: reduce) { .show-pane-more > svg { animation: none; } }
 /* A tab keeps room for its close x, so the x showing on hover never moves the row. */

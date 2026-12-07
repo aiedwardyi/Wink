@@ -7,7 +7,7 @@ import type { VerifyCardData } from "../../shared/live-verify";
 import { applyLocale } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { closeShow, closeTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
+import { closeShow, closeTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useMapThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
 import { closeVerifyWatch, openVerifyWatch, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
 import { ShowPane } from "./ShowPane";
@@ -1511,7 +1511,7 @@ const layTabs = (width: number, scrollWidth = 404) => {
 };
 const arrow = (side: string) => Boolean(host.querySelector(`[data-tab-edge="${side}"] svg`));
 
-it("hints at more tabs only on the hovered edge that has them, and a click there scrolls that way", async () => {
+it("hints at more tabs only on the hovered edge that has them, and a click there goes to the tab under the hint", async () => {
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
   const lay = layTabs(250);
@@ -1528,8 +1528,10 @@ it("hints at more tabs only on the hovered edge that has them, and a click there
   await lay.move(120);
   expect(arrow("right")).toBe(false);
   await lay.click(240);
-  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 154 }));
-  expect(host.querySelector('[data-pane-tab][data-selected] [role="tab"]')!.textContent).toBe("a.png");
+  let map: string | null = null;
+  await probe(() => { map = useMapThread(); });
+  expect(map).toBe("t1");
+  expect(scrollTo).not.toHaveBeenCalled();
   await lay.scrolled(154);
   expect(edge("left")).not.toBeNull();
   await lay.move(10);
@@ -1556,56 +1558,28 @@ it("x under the strip closes on the first click: a row a few px too long gets no
   expect(scrollTo).not.toHaveBeenCalled();
 });
 
-it("x under the strip closes on the first click: after an edge click, at the left edge and under the resting pointer", async () => {
+it("x under the strip closes on the first click: at the left edge and under the resting pointer", async () => {
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
   const lay = layTabs(220, 504);
   const scrollTo = vi.spyOn(lay.row, "scrollTo");
-  await lay.scrolled(0);
-  await lay.click(210);
-  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 172 }));
   await lay.scrolled(172);
   expect(arrow("right")).toBe(false);
   await lay.move(17);
   expect(arrow("left")).toBe(false);
   await lay.click(17);
   expect(tabs()).toEqual(["a.png", "Code", "Timeline"]);
-  expect(scrollTo).toHaveBeenCalledTimes(1);
+  expect(scrollTo).not.toHaveBeenCalled();
 });
 
-it("a finger on a faded edge scrolls past an x it cannot see, and closes a tab whose x shows", async () => {
-  await openTabs();
-  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  const lay = layTabs(300);
-  const scrollTo = vi.spyOn(lay.row, "scrollTo");
-  await lay.scrolled(0);
-  expect(lay.under(288)!.matches("[data-tab-close]")).toBe(true);
-  await lay.tap(288);
-  expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
-  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 104 }));
-  await lay.scrolled(104);
-  const timeline = lay.under(288)!.closest("[data-pane-tab]")!;
-  expect(timeline.querySelector('[role="tab"]')!.textContent).toBe("Timeline");
-  await act(async () => timeline.querySelector<HTMLElement>('[role="tab"]')!.focus());
-  await lay.tap(288);
-  expect(tabs()).toEqual(["a.png", "Media", "Code"]);
-  expect(scrollTo).toHaveBeenCalledTimes(1);
-});
-
-it("the end keeps its hint while the last tab's x is cut off, and a click there scrolls to the end", async () => {
+it("the end keeps its hint while the last tab's x is cut off", async () => {
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
   const lay = layTabs(220);
-  const scrollTo = vi.spyOn(lay.row, "scrollTo");
-  await lay.scrolled(0);
-  await lay.click(205);
-  expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ left: 172 }));
   await lay.scrolled(172);
+  await lay.move(205);
   expect(arrow("right")).toBe(true);
-  await lay.click(205);
-  expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ left: 184 }));
   await lay.scrolled(184);
-  expect(host.querySelector('[data-pane-tab][data-selected] [role="tab"]')!.textContent).toBe("a.png");
   expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
 });
 
