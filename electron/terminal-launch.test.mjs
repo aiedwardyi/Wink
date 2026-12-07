@@ -61,14 +61,14 @@ describe("install Git step", () => {
 });
 
 describe("install window language", () => {
-  const claude = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login", needsGit: true };
+  const claude = { driverKind: "claudeAgent", command: "irm https://claude.ai/install.ps1 | iex", signInCommand: "claude auth login" };
   const said = (script) => script.split("\n").flatMap((line) => [...line.matchAll(/Write-Host ["']([^"']+)["']/g)].map((match) => match[1]));
 
   it("speaks Korean in the Windows window the launcher opens", async () => {
     const fake = launcher(["spawn"]);
     expect(await openInstallTerminal({ ...claude, command: "npm install -g official", needsNode: true, locale: "ko" }, "win32", fake.run, { pathEnv: "", tempDir })).toBe(true);
     expect(said(written(fake.calls[0]))).toEqual([
-      "Claude Code 설치 중이에요. 1~2분 정도 걸릴 수 있어요...",
+      "Claude Code 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요...",
       "Git 설치를 건너뛰었어요. 채팅은 Git 없이도 돼요. Git은 코드 작업에만 필요해요. Git을 다시 요청하려면 G, 계속하려면 다른 키를 누르세요.",
       "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
       "설치가 끝나지 않았어요. 위의 오류를 확인한 뒤 Wink에서 다시 설치해 주세요.",
@@ -77,15 +77,20 @@ describe("install window language", () => {
     ]);
   });
 
-  it.each([["en", "Installing Codex. It needs Git first: one admin popup, about 5 minutes..."], ["ko", "Codex 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요..."]])("says up front that Codex needs Git, one admin popup and about 5 minutes (%s)", async (locale, line) => {
+  it.each([
+    ["Claude Code", "claudeAgent", "en", "Installing Claude Code. It needs Git first: one admin popup, about 5 minutes..."],
+    ["Claude Code", "claudeAgent", "ko", "Claude Code 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요..."],
+    ["Codex", "codex", "en", "Installing Codex. It needs Git first: one admin popup, about 5 minutes..."],
+    ["Codex", "codex", "ko", "Codex 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요..."],
+  ])("says up front when %s (%s, %s) needs Git", async (name, driverKind, locale, line) => {
     const opened = async (hasGit) => {
       const fake = launcher(["spawn"]);
       const where = { pathEnv: "C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe"), tempDir };
-      expect(await openInstallTerminal({ ...claude, driverKind: "codex", locale }, "win32", fake.run, where)).toBe(true);
+      expect(await openInstallTerminal({ ...claude, driverKind, locale }, "win32", fake.run, where)).toBe(true);
       return said(written(fake.calls[0]))[0];
     };
+    expect(await opened(true)).toBe(translate(locale, "install.installing", { name }));
     expect(await opened(false)).toBe(line);
-    expect(await opened(true)).toBe(translate(locale, "install.installing", { name: "Codex" }));
   });
 
   it.each([["en"], ["ko"]])("keeps every %s install line safe inside the quotes it is written in", (locale) => {

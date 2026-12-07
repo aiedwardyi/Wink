@@ -95,7 +95,7 @@ export async function openBlankTerminal(platform = process.platform, run = execF
 const INSTALL_NAMES = { claudeAgent: "Claude Code", codex: "Codex", antigravityAgent: "Gemini (Antigravity)", grokAgent: "Grok", museAgent: "Meta Muse" };
 // Repo and worktree jobs need git, and Claude Code on Windows runs through Git Bash.
 const NEEDS_GIT = new Set(["claudeAgent", "codex"]);
-const installingLine = (driverKind, locale, needsGit) => translate(locale, needsGit && driverKind === "codex" ? "install.installingWithGit" : "install.installing", { name: INSTALL_NAMES[driverKind] ?? translate(locale, "install.theEngine") });
+const installingLine = (driverKind, locale, needsGit) => translate(locale, needsGit ? "install.installingWithGit" : "install.installing", { name: INSTALL_NAMES[driverKind] ?? translate(locale, "install.theEngine") });
 
 // Wink's own PATH predates any install, so each sign-in looks again: the registry PATH on Windows, and on macOS the native installers' dirs.
 const REFRESH_PATH = "$env:Path=$env:Path+';'+[Environment]::GetEnvironmentVariable('Path', 'Machine')+';'+[Environment]::GetEnvironmentVariable('Path', 'User')";
