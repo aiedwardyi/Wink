@@ -139,6 +139,7 @@ describe("brand override", () => {
     const options = { appId: "com.orbit.agentdesk", packaged: true, platform: "win32", execPath: "C:\\Wink\\Orbit.exe" };
     brandTaskbar(win, null, options);
     brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.ico" }, { ...options, platform: "darwin" });
+    brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.png" }, options);
     expect(calls).toEqual([]);
     brandTaskbar(win, { name: "Desk", iconPath: "C:\\data\\brand-icon.ico" }, options);
     expect(calls).toEqual([{

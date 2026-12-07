@@ -83,9 +83,10 @@ export function brandWindowOptions(brand, appIcon) {
 }
 
 /** A combined Windows taskbar button draws Wink's Start menu shortcut icon, not the
- * window icon; the window's own relaunch icon and name are what replace it. */
+ * window icon; the window's own relaunch icon and name are what replace it. Windows
+ * reads that icon only from an .ico (or an exe), so a .png brand keeps Wink's button. */
 export function brandTaskbar(win, brand, { appId, packaged, platform = process.platform, execPath = process.execPath }) {
-  if (!brand || platform !== "win32") return;
+  if (!brand || platform !== "win32" || path.extname(brand.iconPath).toLowerCase() !== ".ico") return;
   win.setAppDetails({
     appId,
     appIconPath: brand.iconPath,
