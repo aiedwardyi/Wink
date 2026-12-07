@@ -36,6 +36,11 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.100", "1.0.98", ["1.0.99", "1.0.100"])).toBe("1.0.100");
     expect(unseenRelease("1.1.0", "1.0.99", ["1.0.100"])).toBe("1.0.100");
   });
+
+  it("shows the 1.0.322 worker list tile on an upgrade from 1.0.321, and from 1.0.320", () => {
+    expect(unseenRelease("1.0.322", "1.0.321")).toBe("1.0.322");
+    expect(unseenRelease("1.0.322", "1.0.320")).toBe("1.0.322");
+  });
 });
 
 it("calls a worker 작업자 in Korean, as the rest of the app does", () => {

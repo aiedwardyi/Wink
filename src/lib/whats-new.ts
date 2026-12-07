@@ -23,6 +23,8 @@ import macClip from "@/assets/whats-new/1.0.313-mac.mp4";
 import macLightClip from "@/assets/whats-new/1.0.313-mac-light.mp4";
 import workerListClip from "@/assets/whats-new/1.0.320-workers.mp4";
 import workerListLightClip from "@/assets/whats-new/1.0.320-workers-light.mp4";
+import workerSlotsClip from "@/assets/whats-new/1.0.322-workers.mp4";
+import workerSlotsLightClip from "@/assets/whats-new/1.0.322-workers-light.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -270,6 +272,19 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
   "1.0.321": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.322": {
+    title: { en: "New in Wink 1.0.322", ko: "Wink 1.0.322 새 기능" },
+    tiles: [
+      {
+        clip: workerSlotsClip,
+        lightClip: workerSlotsLightClip,
+        title: { en: "A fresh look for the worker list", ko: "새로워진 작업자 목록" },
+        line: { en: "Each worker gets its own card, so its status stands out.", ko: "작업자마다 카드 한 장에 상태를 또렷하게 보여줘요." },
+        show: "workers",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */
