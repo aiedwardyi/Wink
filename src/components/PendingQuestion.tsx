@@ -6,7 +6,7 @@
 // it never takes the composer over: the bot keeps working, and typing a reply
 // answers it only when it has no choices. A sideways swipe hides the row here;
 // the bot still waits, and a count on the composer brings it back.
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-react";
 import type { Message } from "@/state/store";
@@ -153,19 +153,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   }
   const lifted = phone && tall;
   const region = useRef<HTMLDivElement | null>(null);
-  // crossing the phone width swaps the pills for rows, so the choice in focus takes it back once the new list is in
-  const [wasPhone, setWasPhone] = useState(phone);
-  const refocus = useRef(-1);
-  if (phone !== wasPhone) {
-    setWasPhone(phone);
-    const focused = document.activeElement;
-    refocus.current = focused?.parentElement?.matches("[data-ask-choices]") && region.current?.contains(focused) ? [...focused.parentElement.children].indexOf(focused) : -1;
-  }
-  useLayoutEffect(() => {
-    const at = refocus.current;
-    refocus.current = -1;
-    if (at >= 0) region.current?.querySelectorAll<HTMLElement>("[data-ask-choices] > button")[at]?.focus();
-  }, [phone]);
+  useChoiceFocusAcrossWidth(phone, region);
   const grownFrom = useRef(0);
   const fold = (value: boolean, keyboard = false) => {
     setGlowing(false);
@@ -654,6 +642,22 @@ export function HiddenQuestionDot({ id, count }: { id: string; count: number }) 
       {count}
     </button>
   );
+}
+
+// crossing the phone width swaps the pills for rows, so the choice in focus takes it back once the new list is in
+export function useChoiceFocusAcrossWidth(phone: boolean, region: RefObject<HTMLElement | null>) {
+  const [wasPhone, setWasPhone] = useState(phone);
+  const refocus = useRef(-1);
+  if (phone !== wasPhone) {
+    setWasPhone(phone);
+    const focused = document.activeElement;
+    refocus.current = focused?.parentElement?.matches("[data-ask-choices]") && region.current?.contains(focused) ? [...focused.parentElement.children].indexOf(focused) : -1;
+  }
+  useLayoutEffect(() => {
+    const at = refocus.current;
+    refocus.current = -1;
+    if (at >= 0) region.current?.querySelectorAll<HTMLElement>("[data-ask-choices] > button")[at]?.focus();
+  }, [phone, region]);
 }
 
 /** A phone card's choices as numbered rows across the card, each with the one-line detail the bot sent for it. */

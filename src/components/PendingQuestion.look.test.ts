@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "@/state/store";
+import { AskUserRecord } from "./AskUserRecord";
 import { PendingQuestionPanel } from "./PendingQuestion";
 
 const onPick = vi.fn();
@@ -184,6 +185,28 @@ describe("question card look", () => {
     expect(document.activeElement).toBe(choices()[1]);
     await resize(false);
     expect(host!.querySelector("[data-choice-rows]")).toBeNull();
+    expect(document.activeElement).toBe(choices()[1]);
+    await act(async () => (document.activeElement as HTMLButtonElement).click());
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith("Wait");
+  });
+
+  it("keeps the keyboard on an older question's choice when a resize swaps its pills for rows", async () => {
+    let phone = false;
+    const changes = new Set<() => void>();
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ get matches() { return phone && query.includes("max-width"); }, media: query, addEventListener: (_: string, flip: () => void) => changes.add(flip), removeEventListener: (_: string, flip: () => void) => changes.delete(flip) }) as unknown as MediaQueryList);
+    const older: Message = { ...asked(["Today (my pick)", "Wait"]), id: "q1" };
+    const newer: Message = { ...asked(["Prod", "Staging"]), id: "q2", card: { ...asked(["Prod", "Staging"]).card!, subtitle: "Which environment?" } };
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(AskUserRecord, { message: older, transcript: [older, newer], askerName: "Wink", onPick })));
+    choices()[1].focus();
+    await act(async () => {
+      phone = true;
+      for (const flip of [...changes]) flip();
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(host!.querySelector("[data-choice-rows]")).not.toBeNull();
     expect(document.activeElement).toBe(choices()[1]);
     await act(async () => (document.activeElement as HTMLButtonElement).click());
     expect(onPick).toHaveBeenCalledTimes(1);

@@ -1,12 +1,13 @@
 // A bot's ask_user question as it reads in the transcript. The pinned one is
 // answered above the composer; an older one still waiting keeps its choices here.
+import { useRef } from "react";
 import { Check, CircleHelp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { ANSWERED_IN_CHAT, askUserStatus } from "@/lib/open-question";
 import { useIsPhone } from "@/lib/use-phone-swipe";
-import { AskChoices, ChoiceRows } from "./PendingQuestion";
+import { AskChoices, ChoiceRows, useChoiceFocusAcrossWidth } from "./PendingQuestion";
 
 export function AskUserRecord({
   message,
@@ -26,6 +27,8 @@ export function AskUserRecord({
 }) {
   const { t } = useI18n();
   const phone = useIsPhone();
+  const record = useRef<HTMLDivElement>(null);
+  useChoiceFocusAcrossWidth(phone, record);
   const card = message.card;
   if (!card) return null;
   const status = askUserStatus(transcript, message);
@@ -33,6 +36,7 @@ export function AskUserRecord({
   if (waiting && pinned) return null;
   return (
     <div
+      ref={record}
       data-ask-user-record={status.state}
       className={cn(
         "w-full max-w-[840px] rounded-2xl border bg-card p-4",
