@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { currentModel, earlierModels, REPLACED_MODELS, replacedModelLine, type ReplacedModel } from "../shared/replaced-models.ts";
+import { currentModel, earlierModels, REPLACED_MODELS, replacedModelLine, replacedModelMoves, type ReplacedModel } from "../shared/replaced-models.ts";
 import { workerCommand } from "./worker-launch.ts";
 
 describe("replaced models", () => {
@@ -30,13 +30,31 @@ describe("replaced models", () => {
     expect(replacedModelLine("codex", "gpt-6.2-sol")).toBeNull();
   });
 
-  it.each([["3.7", "high", "High"], ["3.6", "medium", "Medium"], ["3.5", "low", "Low"]])(
+  it.each([["3.8", "high", "High"], ["3.7", "high", "High"], ["3.6", "medium", "Medium"], ["3.5", "low", "Low"]])(
     "uses picker labels for retired Gemini %s Flash at %s effort", (version, effort, label) => {
       expect(replacedModelLine("antigravityAgent", `gemini-${version}-flash-${effort}`)).toBe(
-        `Gemini ${version} Flash (${label}) was replaced by Gemini 3.8 Flash (${label})`,
+        `Gemini ${version} Flash (${label}) was replaced by Gemini 4 Hydrogen (${label})`,
       );
     },
   );
+
+  it.each([
+    ["gemini-4-argon-high", "gemini-4-neon-high", "Gemini 4 Argon (High) was replaced by Gemini 4 Neon (High)"],
+    ["gemini-4-argon-medium", "gemini-4-neon-medium", "Gemini 4 Argon (Medium) was replaced by Gemini 4 Neon (Medium)"],
+    ["gemini-4-argon-low", "gemini-4-neon-low", "Gemini 4 Argon (Low) was replaced by Gemini 4 Neon (Low)"],
+    ["gemini-3.1-pro-high", "gemini-4-carbon-high", "Gemini 3.1 Pro (High) was replaced by Gemini 4 Carbon (High)"],
+    ["gemini-3.1-pro-low", "gemini-4-carbon-low", "Gemini 3.1 Pro (Low) was replaced by Gemini 4 Carbon (Low)"],
+  ])("replaces removed Gemini %s with %s", (from, to, line) => {
+    expect(currentModel("antigravityAgent", from)).toBe(to);
+    expect(replacedModelLine("antigravityAgent", from)).toBe(line);
+  });
+
+  it("replaces Grok 4.6, which the grok CLI no longer serves, with Grok 4.7", () => {
+    expect(currentModel("grokAgent", "grok-4.6")).toBe("grok-4.7");
+    expect(replacedModelLine("grokAgent", "grok-4.6")).toBe("Grok 4.6 was replaced by Grok 4.7");
+    expect(replacedModelMoves("grokAgent")).toEqual([{ from: "grok-4.6", to: "grok-4.7", resetSession: false }]);
+    expect(currentModel("grokAgent", "grok-4.7")).toBe("grok-4.7");
+  });
 
   it.each([
     ["codex --model gpt-6.1-sol -c model_reasoning_effort=high 'go'", ["--model", "gpt-6.2-sol"]],

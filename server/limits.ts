@@ -112,6 +112,7 @@ export const KEPT_LIMITS: Limits = {
   "server/verify-app.ts": { MAX_URLS: AUTO },
   "server/verify-doc.ts": { MAX_BYTES: "Crash: the whole document zip is parsed in memory." },
   "server/verify-site.ts": { MAX_FILES: FILE, MAX_FOLDERS: FILE, MAX_FILE_BYTES: FILE, MAX_SITE_BYTES: FILE },
+  "server/web-read-pdf-worker.ts": { MAX_PDF_INFLATED_BYTES: "Crash: pdf.js holds each inflated stream whole; a 1 MB deflate bomb took 1.5 GB (measured). The PDF is refused with that reason." },
   "server/web-read-net.ts": { MAX_BODY_BYTES: "Crash: a web page body is held in memory; a bigger page is read up to here, never refused." },
   "server/web-read.ts": { MAX_HOPS: "Runaway loop: a redirect chain must end; the read stops there and says so." },
   "shared/google-id-token.ts": {
@@ -194,10 +195,11 @@ export const NAMED_GUARDS: Limits = {
     MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard.",
   },
   "server/comms-root.ts": { ROOT_TURNS: "Runaway loop: bot-to-bot turns after one human message; resets on the next one." },
+  "server/web-read.ts": { READ_STOP_TOKENS: "Runaway loop: web text one bot reply pulls in (a bot paging a 2 MB page from cache never meets the site limit); resets on the next reply, and the user can ask it to keep reading." },
   "server/drivers/claude.ts": {
     NATIVE_IMAGE_MAX_COUNT: "Crash: past 20 image blocks the Claude API rejects the request on its many-image dimension limit (vision docs); later images stay path tags the bot can Read.",
   },
-  "server/rooms/db.ts": { ROOM_TEXT_MAX: `${JOINER} A 20,001-character line was dropped for live joiners (measured).` },
+  "shared/room-routing.ts": { ROOM_TEXT_MAX: `${JOINER} A 20,001-character line was dropped for live joiners (measured).` },
   "server/rooms/my-room-bots.ts": { "Room Stop": "The room Stop button: bot lines wake no bot until a person or the host speaks." },
   "server/http-helpers.ts": { "413": BODY },
   "server/uploads.ts": { disk_full: "Data loss: a big upload that would fill the disk." },

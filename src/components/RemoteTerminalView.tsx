@@ -6,6 +6,7 @@ import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteTerminalFetching, noteTerminalShown } from "@/lib/cold-open-timing";
 import { paintRun, runPaint, type RunPaint } from "@/lib/ansi-palette";
 import { composerEnterIntent } from "@/lib/composer-enter";
+import { restoreComposerDraft, storedDraft, useDraft } from "@/lib/drafts";
 import { createTerminalLineTracker } from "@/lib/terminal-input";
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
 import { lastViewedPanes } from "@/lib/terminal-panes";
@@ -13,6 +14,7 @@ import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns }
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { trackScreen } from "@/lib/usage-stats";
 import { WorkerChip, WorkerMark } from "./WorkerRows";
 
 type RemoteTerminalPane = {
@@ -47,7 +49,7 @@ const SPIN_MS = 500;
 const REFRESH_TIMEOUT_MS = 5_000;
 // Chromium holds a GET behind an identical one still waiting on headers (its cache lock), so a hung read would stall every later poll.
 const READ: RequestInit = { cache: "no-store" };
-const SEND_MAY_HAVE_RUN = "Send may have run. Check the screen before resending.";
+const SEND_MAY_HAVE_RUN = Symbol("send may have run");
 
 type TerminalKey = "up" | "down" | "enter" | "esc" | "clear";
 // Menus and yes/no prompts need keys a phone keyboard does not have.
@@ -101,9 +103,10 @@ export function RemoteTerminalView({
   onClose: () => void;
   visible: boolean;
   paneFocus?: { sessionId: string | null } | null;
-  onPaneOrder?: (botId: string, order: string[] | null) => void;
+  onPaneOrder?: (botId: string, order: string[] | null, pane?: string | null) => void;
 }) {
   const { t } = useI18n();
+  useEffect(() => { if (visible) trackScreen("remote-terminal"); }, [visible]);
   const workers = useMemo(
     () => workerRuns(visibleMessages({ messages: bot.messages ?? [], activeLeafId: bot.activeLeafId, hasMore: bot.hasMore })),
     [bot.messages, bot.activeLeafId, bot.hasMore],
@@ -115,11 +118,10 @@ export function RemoteTerminalView({
   const [copied, setCopied] = useState(false);
   // A tapped pane is the first read; waiting for a roster to list it costs a phone a whole extra read.
   const [selectedPane, setSelectedPane] = useState<string | null>(() => paneFocus?.sessionId ?? lastViewedPanes.get(bot.id) ?? null);
-  const [draft, setDraft] = useState("");
-  // The pane a draft was typed for, MAIN_TAB for Main since a restart gives it a new id; a closed pane must not hand its line to whichever pane takes the screen.
+  // The pane last typed in, MAIN_TAB for Main since a restart gives it a new id; a closed pane must not hand its line to whichever pane takes the screen.
   const [draftPane, setDraftPane] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | typeof SEND_MAY_HAVE_RUN | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [starting, setStarting] = useState(false);
   const requestRef = useRef(0);
@@ -282,7 +284,22 @@ export function RemoteTerminalView({
   const screenRuns = shown?.screenRuns?.slice(0, Math.max(1, shown.screenRuns.findLastIndex((row) => row.some((run) => run.t.trim())) + 1));
   const canType = !!shown?.sessionId && shown.generation !== undefined && !noTerminal && !shown.exited;
   const shownPane = shown?.sessionId && shown.sessionId === mainPane?.sessionId ? MAIN_TAB : shown?.sessionId ?? null;
-  const stranded = draft !== "" && draftPane !== null && draftPane !== shownPane;
+  // Each pane keeps its own unsent line, so leaving the chat or picking another pane loses nothing.
+  const draftKey = (pane: string | null) => `terminal:${bot.id}:${pane ?? ""}`;
+  const stranded = draftPane !== null && draftPane !== shownPane && draftPane !== MAIN_TAB
+    && !panes.some((pane) => pane.sessionId === draftPane) && storedDraft(draftKey(draftPane)) !== "";
+  const boxKey = draftKey(stranded ? draftPane : shownPane);
+  const [draft, setDraft] = useDraft(boxKey);
+  const box = useRef({ key: boxKey, text: draft, set: setDraft });
+  box.current = { key: boxKey, text: draft, set: setDraft };
+  // A closed pane's line goes to the pane picked for it when that pane has none of its own.
+  const draftTo = (next: string | null) => {
+    if (stranded && next !== null && !storedDraft(draftKey(next))) {
+      restoreComposerDraft(draftKey(next), { text: draft, attachments: [] });
+      setDraft("");
+    }
+    if (next !== null || !stranded) setDraftPane(next);
+  };
 
   useLayoutEffect(() => {
     const el = outputRef.current;
@@ -336,6 +353,7 @@ export function RemoteTerminalView({
     if (sending || !canType || !shown?.sessionId || shown.generation === undefined) return;
     if (!("key" in input) && stranded) return;
     const line = draft;
+    const lineKey = boxKey;
     const sessionId = shown.sessionId;
     const submitted = !("key" in input) && panes.some((pane) => pane.sessionId === sessionId && !pane.main) && createTerminalLineTracker()(`${input.text}${input.paste ? "\n" : ""}`);
     const afterMessageId = submitted ? latestPaneRun(workers, sessionId)?.messageIds.at(-1) : undefined;
@@ -354,7 +372,11 @@ export function RemoteTerminalView({
       appliedRequestRef.current = ++requestRef.current;
       pinnedRef.current = true;
       setSnapshot(next);
-      if (!("key" in input)) setDraft((current) => (current === line ? "" : current));
+      if (!("key" in input)) {
+        if (box.current.key !== lineKey) {
+          if (storedDraft(lineKey) === line) restoreComposerDraft(lineKey, { text: "", attachments: [] });
+        } else if (box.current.text === line) box.current.set("");
+      }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
       const mayHaveRun = sendMayHaveRun(cause);
@@ -374,7 +396,7 @@ export function RemoteTerminalView({
       appliedRequestRef.current = ++requestRef.current;
       pinnedRef.current = true;
       setSelectedPane(null);
-      setDraftPane(next.sessionId ? MAIN_TAB : null);
+      draftTo(next.sessionId ? MAIN_TAB : null);
       setSnapshot(next);
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : String(cause));
@@ -404,14 +426,14 @@ export function RemoteTerminalView({
   const paneOrder = workerPaneOrder(panes, workers);
   useLayoutEffect(() => {
     if (!visible) return;
-    onPaneOrder?.(bot.id, paneOrder);
+    onPaneOrder?.(bot.id, paneOrder, onMainTab ? null : activePaneId);
     return () => onPaneOrder?.(bot.id, null);
-  }, [bot.id, visible, onPaneOrder, paneOrder]);
+  }, [bot.id, visible, onPaneOrder, paneOrder, onMainTab, activePaneId]);
   const watched = onMainTab ? undefined : panes.find((pane) => pane.sessionId === activePaneId && !pane.main);
   const watchedName = watched ? parseWorkerLabel(watched.label).nick ?? watched.sessionId.slice(0, 8) : bot.name;
   const pick = (sessionId: string | null) => {
     setSelectedPane(sessionId);
-    setDraftPane(sessionId === MAIN_TAB ? null : sessionId ?? (mainPane ? MAIN_TAB : null));
+    draftTo(sessionId === MAIN_TAB ? null : sessionId ?? (mainPane ? MAIN_TAB : null));
     focusInput(inputRef.current);
   };
 
@@ -514,7 +536,7 @@ export function RemoteTerminalView({
               rows={1}
               value={draft}
               onChange={(event) => {
-                if (!draft || draftPane === null) setDraftPane(shownPane);
+                if (!stranded) setDraftPane(shownPane);
                 setDraft(event.target.value);
               }}
               placeholder={t("terminal.inputPlaceholder")}
@@ -537,7 +559,7 @@ export function RemoteTerminalView({
               <CornerDownLeft size={18} />
             </button>
           </div>
-          {sendError && <p role="status" className="truncate px-4 pt-1.5 text-[12px] text-ink-secondary">{sendError === SEND_MAY_HAVE_RUN ? sendError : `${t("terminal.sendFailed")}: ${sendError}`}</p>}
+          {sendError && <p role="status" className="break-words px-4 pt-1.5 text-[12px] text-ink-secondary">{sendError === SEND_MAY_HAVE_RUN ? t("terminal.sendMayHaveRun") : `${t("terminal.sendFailed")}: ${sendError}`}</p>}
         </form>
       )}
     </main>

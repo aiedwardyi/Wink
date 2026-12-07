@@ -29,6 +29,18 @@ function fakeHistory() {
 }
 
 describe("BackNavigation", () => {
+  it("notes a Back press with the layers it is about to close, and a UI open or close with none", () => {
+    const history = { pushState: vi.fn(), go: vi.fn() };
+    const order: string[] = [];
+    const note = vi.fn((back?: string[]) => void order.push(back ? `back ${back}` : "changed"));
+    const navigation = new BackNavigation(history, note);
+    navigation.sync([{ key: "drawer", close: () => order.push("drawer closed") }, { key: "popup:usage", close: () => order.push("usage closed") }]);
+    navigation.pop();
+    navigation.sync([]);
+    navigation.pop();
+    expect(order).toEqual(["changed", "back popup:usage", "usage closed", "changed"]);
+  });
+
   it("pushes on open and consumes the marker when UI closes", () => {
     const history = { pushState: vi.fn(), go: vi.fn() };
     const navigation = new BackNavigation(history);

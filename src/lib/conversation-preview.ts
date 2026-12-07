@@ -3,7 +3,7 @@
 // shows in chat, so the preview skips it too. Named tool chips stay out
 // unless Settings → Show tool calls is on (default off).
 import { isOnboardingCard, shouldHideOnboardingCard } from "@/components/OptionCard";
-import { activityVisibleInChat } from "@/lib/activity-runs";
+import { activityVisibleInChat, localizeServerLine } from "@/lib/activity-runs";
 import { attachedFilePreview } from "@/lib/composer-attachments";
 import { t, type Translate } from "@/lib/i18n";
 import { notePreview } from "@/lib/pane-note";
@@ -51,7 +51,7 @@ function messagePreview(last: PreviewBot["messages"][number], translate: Transla
     if (last.card.requestId && last.card.tool && last.card.answered) return settledApproval(last.card, translate);
     return last.card.title;
   }
-  if (last.kind === "activity" && last.tool) return activityVisibleInChat(last, showToolCalls) ? last.tool.name : "";
+  if (last.kind === "activity" && last.tool) return activityVisibleInChat(last, showToolCalls) ? localizeServerLine(last.tool.name, translate) : "";
   if (last.kind === "screen") return showToolCalls ? translate("chrome.screenFrame") : "";
   if (last.kind === "note" && last.text) return notePreview(parsePaneNote(last.text), translate);
   if (last.kind === "launch" && last.text) return last.text.split("\n", 1)[0] ?? "";

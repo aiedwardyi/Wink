@@ -23,9 +23,11 @@ import { Store } from "../store.ts";
 import { summaryInstance } from "../summary-instance.ts";
 import { AGENTS_IDENTITY, expectAgentsBudget, listAgentsTools } from "../testing/agents-tools.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
+import { GEMINI_KEY_REJECTED } from "../gemini-key-mode.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import { ProviderRegistry } from "../harness/registry.ts";
 import {
+  agyAccountError,
   ANTIGRAVITY_COMPUTER_MCP_KEY,
   AntigravityDriver,
   antigravityComputerMcpServer,
@@ -198,8 +200,9 @@ const FOREIGN_CREDENTIALS = [
 ];
 
 describe("readAntigravityModelCatalog", () => {
-  it("lists the three Gemini 4 Carbon tiers first, then Neon, Hydrogen, Argon, then 3.8 Flash ahead of the legacy entries", () => {
+  it("lists the three Gemini 4 Carbon tiers first, then Neon and Hydrogen (with XHigh) ahead of the legacy entries", () => {
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
+    expect(STATIC_ANTIGRAVITY_MODELS.default).toBe("gemini-4-carbon-high");
     expect(STATIC_ANTIGRAVITY_MODELS.options.slice(0, 3)).toEqual([
       { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", contextWindow: 1_048_576 },
       { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", contextWindow: 1_048_576 },
@@ -211,57 +214,37 @@ describe("readAntigravityModelCatalog", () => {
       { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", contextWindow: 1_048_576 },
       { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", contextWindow: 1_048_576 },
     ]);
-    expect(STATIC_ANTIGRAVITY_MODELS.options.slice(10, 13)).toEqual([
-      { id: "gemini-4-argon-high", label: "Gemini 4 Argon (High)", contextWindow: 1_048_576 },
-      { id: "gemini-4-argon-medium", label: "Gemini 4 Argon (Medium)", contextWindow: 1_048_576 },
-      { id: "gemini-4-argon-low", label: "Gemini 4 Argon (Low)", contextWindow: 1_048_576 },
-    ]);
-    expect(STATIC_ANTIGRAVITY_MODELS.options.filter((option) => option.id.startsWith("gemini-3.8-"))).toEqual([
-      { id: "gemini-3.8-flash-high", label: "Gemini 3.8 Flash (High)", contextWindow: 1_048_576 },
-      { id: "gemini-3.8-flash-medium", label: "Gemini 3.8 Flash (Medium)", contextWindow: 1_048_576 },
-      { id: "gemini-3.8-flash-low", label: "Gemini 3.8 Flash (Low)", contextWindow: 1_048_576 },
+    expect(STATIC_ANTIGRAVITY_MODELS.options.slice(7, 11)).toEqual([
+      { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", contextWindow: 1_048_576 },
+      { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", contextWindow: 1_048_576 },
+      { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", contextWindow: 1_048_576 },
+      { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", contextWindow: 1_048_576 },
     ]);
     for (const option of STATIC_ANTIGRAVITY_MODELS.options) {
       expect(option.contextWindow, option.id).toBeGreaterThanOrEqual(128_000);
     }
-    // agy has no bare gemini-3.8-flash: a tier-less id is a bad request
-    expect(ids).not.toContain("gemini-3.8-flash");
-    expect(ids.some((id) => /^gemini-3\.[567]-flash-/.test(id))).toBe(false);
-    expect(ids.some((id) => /^gemini-3\.8-pro/.test(id))).toBe(false);
-    expect(STATIC_ANTIGRAVITY_MODELS.options.filter((option) => option.id.startsWith("gemini-4-hydrogen-")).map((option) => option.id)).toEqual(["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low"]);
-    expect(ids.indexOf("gemini-4-argon-high")).toBeLessThan(ids.indexOf("gemini-3.8-flash-high"));
-    expect(ids.indexOf("gemini-3.8-flash-high")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
+    expect(ids.some((id) => /^gemini-(?:3\.[15678]-|4-argon-)/.test(id))).toBe(false);
+    expect(ids.indexOf("gemini-4-hydrogen-xhigh")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
   });
 
-  // Ids taken verbatim from `agy models` on a real 1.3.5 install (MODEL-AG-STALE).
-  // Update this list only after re-running `agy models` and pasting the output —
-  // PR #86 shipped a bare gemini-3.8-flash because nobody did.
-  const AGY_MODELS_OUTPUT_1_3_5 = [
-    // Carbon tiers from `agy models` on 1.5.8.
+  // Ids taken verbatim from `agy models` on a real 1.5.20 install (MODEL-AG-STALE).
+  // Update this list only after re-running `agy models` and pasting the output.
+  const AGY_MODELS_OUTPUT_1_5_20 = [
     "gemini-4-carbon-high",
     "gemini-4-carbon-medium",
     "gemini-4-carbon-low",
-    // Neon tiers from `agy models` on 1.5.11.
     "gemini-4-neon-high",
     "gemini-4-neon-medium",
     "gemini-4-neon-low",
     "gemini-4-neon-xhigh",
-    "gemini-4-argon-high",
-    "gemini-4-argon-medium",
-    "gemini-4-argon-low",
-    // Hydrogen tiers from `agy models` on 1.5.5.
     "gemini-4-hydrogen-high",
     "gemini-4-hydrogen-medium",
     "gemini-4-hydrogen-low",
-    "gemini-3.8-flash-high",
-    "gemini-3.8-flash-medium",
-    "gemini-3.8-flash-low",
-    "gemini-3.1-pro-low",
-    "gemini-3.1-pro-high",
+    "gemini-4-hydrogen-xhigh",
   ];
 
   // Predate the ground-truth rule (from the original driver PR #30) and are
-  // absent from a current `agy models` run. Not proven fake, not reverified —
+  // absent from a current `agy models` run. Not proven fake, not reverified -
   // tracked explicitly so the catalog can't grow a new unverified id by
   // silently joining this list. Needs its own ticket to confirm or remove.
   const ANTIGRAVITY_UNVERIFIED_LEGACY_IDS = [
@@ -275,10 +258,10 @@ describe("readAntigravityModelCatalog", () => {
     const legacy = new Set(ANTIGRAVITY_UNVERIFIED_LEGACY_IDS);
     const verified = ids.filter((id) => !legacy.has(id));
     const unverified = ids.filter((id) => legacy.has(id));
-    expect(verified.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_3_5.slice().sort());
+    expect(verified.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_5_20.slice().sort());
     expect(unverified.slice().sort()).toEqual(ANTIGRAVITY_UNVERIFIED_LEGACY_IDS.slice().sort());
     // the sort above ignores position, so newest-tier-first ordering needs its own check
-    expect(ids.indexOf("gemini-3.1-pro-low")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
+    expect(ids.indexOf("gemini-4-hydrogen-xhigh")).toBeLessThan(ids.indexOf("claude-sonnet-4-6"));
   });
 
   it("returns the official list when settings are missing", () => {
@@ -329,8 +312,8 @@ describe("Antigravity decodeConfig", () => {
     expect(() => AntigravityDriver.decodeConfig({ fullAuto: "yes" })).toThrow(/invalid fullAuto/);
   });
 
-  it("sends sign-in to the agy command", () => {
-    expect(AntigravityDriver.install?.signInCommand).toBe("agy");
+  it("signs in with Google and exits, past agy's login menu and color-scheme picker", () => {
+    expect(AntigravityDriver.install?.signInCommand).toBe("agy acp --login");
   });
 });
 
@@ -343,6 +326,14 @@ const AGY_RESOURCE_EXHAUSTED =
   "Resource exhausted. Please try again later. Please refer to https://cloud.google.com/vertex-ai/generative-ai/docs/error-code-429 for more details.";
 const AGY_PREAMBLE = "《열려라 포키》 1~3화 대본을 정리할게요.";
 const AGY_RETRIED_TIMEOUT = "API error (attempt 1): request failed: stream idle timeout (5m0s): context deadline exceeded";
+// agy 1.5.10's real print-mode run with no sign-in it could read.
+const AGY_SIGNED_OUT_RUN: { stdout: string; stderr: string } = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/antigravity/print-signed-out.json", import.meta.url), "utf8")).reply;
+const AGY_SIGNED_OUT = JSON.parse(AGY_SIGNED_OUT_RUN.stdout).result.error;
+// agy's own lines, read out of the agy 1.5.10 binary; the link is a stand-in for the one Google sends.
+const AGY_EXPIRED = "Authentication expired. Please log back in.";
+const AGY_NOT_ELIGIBLE = "This account is not eligible for Antigravity.";
+const AGY_VERIFY = `${AGY_NOT_ELIGIBLE} Please verify your account in your browser to continue: https://accounts.google.com/signin/continue?sarp=1`;
+const AGY_SIGNED_IN = "server_oauth.go:221] applyAuthResult: email=ed@example.com, authMethod=consumer, quotaProject=";
 
 describe("isAgyAccountError", () => {
   it.each([
@@ -388,6 +379,29 @@ describe("isAgyAccountError", () => {
     ]) {
       expect(isAgyAccountError(text), text).toBe(false);
     }
+  });
+
+  it("reads agy's no-sign-in lines as a sign-in problem", () => {
+    for (const text of [AGY_SIGNED_OUT, AGY_SIGNED_OUT_RUN.stderr, AGY_EXPIRED, "You are not logged into Antigravity.", "Request failed with status 401: UNAUTHENTICATED"]) {
+      expect(agyAccountError(text), text).toBe("sign-in");
+    }
+  });
+
+  it("reads an account Google refuses as signed in, whatever sign-in words its line carries", () => {
+    for (const text of [
+      AGY_NOT_ELIGIBLE,
+      AGY_VERIFY,
+      "Verify your account to continue.",
+      "Verification required. Please complete verification in your browser to continue.",
+      "Account ineligible: Verify your account to continue.",
+      "Eligibility check failed: account ineligible. Please log out (/logout) and log back in (/login).",
+      AGY_API_DISABLED,
+      "HTTP 403",
+      "PERMISSION_DENIED",
+    ]) {
+      expect(agyAccountError(text), text).toBe("refused");
+    }
+    expect(agyAccountError("500 internal server error")).toBeNull();
   });
 });
 
@@ -682,7 +696,7 @@ describe("Antigravity turns (fake CLI)", () => {
   // 11-22: the Python chat's conversation was built on 3.8 Flash and Hydrogen
   // under one Gemini sign-in (Vertex); after signing in with another account,
   // switching to Neon (then Hydrogen) got "Corrupted thought signature."
-  it.each(["gemini-4-neon-low", "gemini-4-carbon-high", "gemini-4-argon-medium", "gemini-4-hydrogen-low"])(
+  it.each(["gemini-4-neon-low", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low"])(
     "a chat switched to %s after a Gemini sign-in change answers from its transcript, and switches back",
     async (model) => {
       const scratch = mkdtempSync(join(tmpdir(), "omb-agy-signature-"));
@@ -809,10 +823,13 @@ describe("Antigravity turns (fake CLI)", () => {
   });
 
   it.each([
-    ["auth", AGY_AUTH_FAILED],
-    ["api", AGY_API_DISABLED],
-  ])("surfaces an agy %s error as sign-in text without the stopped note", async (label, error) => {
-    process.env.FAKE_AGY_RESULT_ERROR = error;
+    ["signed-out run", AGY_SIGNED_OUT],
+    ["expired sign-in", AGY_EXPIRED],
+  ])("shows agy's %s as signed out on every check, though a sign-in is still saved, until agy signs in again", async (label, error) => {
+    // The real run is its result line alone; the expired line ends a turn that started.
+    if (error === AGY_SIGNED_OUT) process.env.FAKE_AGY_REPLAY = JSON.stringify([JSON.parse(AGY_SIGNED_OUT_RUN.stdout)]);
+    else process.env.FAKE_AGY_RESULT_ERROR = error;
+    vi.mocked(auth.antigravitySignIn).mockImplementation((_probe, unprobed, signedInAt) => createSignIn(async () => true, unprobed, signedInAt));
     try {
       await create();
       expect((await instance.snapshot()).authenticated).toBe(true);
@@ -824,8 +841,63 @@ describe("Antigravity turns (fake CLI)", () => {
       ]);
       expect(recorder.events.some((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toBe(false);
       expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "no_final_text" });
-      expect((await instance.snapshot()).authenticated).toBe(false);
-      expect((await instance.snapshot({ rescan: true })).authenticated).toBe(true);
+      for (const check of [undefined, { refresh: true }, { rescan: true }]) {
+        const shown = await instance.snapshot(check);
+        expect([shown.authenticated, shown.account]).toEqual([false, undefined]);
+      }
+      agyLog(AGY_SIGNED_IN);
+      expect(await instance.snapshot({ refresh: true })).toMatchObject({ authenticated: true, account: "ed@example.com" });
+    } finally {
+      delete process.env.FAKE_AGY_REPLAY;
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      removeTestData(AGY_LOGS);
+    }
+  });
+
+  it("shows signed in again once a turn goes through or a sign-in finishes", async () => {
+    process.env.FAKE_AGY_RESULT_ERROR = AGY_SIGNED_OUT;
+    try {
+      await create();
+      const failed = async (threadId: string) => {
+        await instance.adapter.sendTurn({ threadId, text: "hi" });
+        await recorder.until((event) => event.type === "turn.completed" && event.threadId === threadId);
+        expect((await instance.snapshot({ refresh: true })).authenticated).toBe(false);
+      };
+      await failed("t-refused");
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await instance.adapter.sendTurn({ threadId: "t-retried", text: "hi" });
+      await recorder.until((event) => event.type === "turn.completed" && event.threadId === "t-retried");
+      expect((await instance.snapshot({ refresh: true })).authenticated).toBe(true);
+
+      process.env.FAKE_AGY_RESULT_ERROR = AGY_SIGNED_OUT;
+      await failed("t-refused-again");
+      const ended = await instance.signingIn!();
+      ended(false);
+      expect((await instance.snapshot({ refresh: true })).authenticated).toBe(false);
+      (await instance.signingIn!())(true);
+      expect((await instance.snapshot({ refresh: true })).authenticated).toBe(true);
+    } finally {
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+    }
+  });
+
+  it.each([
+    ["not eligible", AGY_NOT_ELIGIBLE],
+    ["needing verification", AGY_VERIFY],
+    ["on a project with the API off", AGY_API_DISABLED],
+  ])("shows an account %s in agy's own words, never as a sign-in, and keeps it signed in", async (_label, error) => {
+    process.env.FAKE_AGY_RESULT_ERROR = error;
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-agy-refused", text: "hi" });
+      await recorder.until((event) => event.type === "turn.completed");
+
+      const errors = recorder.events.filter((event) => event.type === "runtime.error");
+      expect(errors).toEqual([expect.objectContaining({ type: "runtime.error", message: error, accountRefused: true })]);
+      expect(errors[0] && "signIn" in errors[0] ? errors[0].signIn : undefined).toBeUndefined();
+      expect(recorder.events.some((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toBe(false);
+      expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "no_final_text" });
+      expect((await instance.snapshot({ refresh: true })).authenticated).toBe(true);
     } finally {
       delete process.env.FAKE_AGY_RESULT_ERROR;
     }
@@ -2827,14 +2899,14 @@ describe("Antigravity computer MCP config", () => {
     const spawn = vi.spyOn(procs, "spawnCli");
     const models = () => spawn.mock.calls.flatMap(([, args]) => args.includes("--model") ? [args[args.indexOf("--model") + 1]] : []);
     const allowed = await createIn(home, "allowed");
-    const denied = await createIn(home, "denied", { FAKE_AGY_DENIED_MODEL: "gemini-3.8-flash-low" });
+    const denied = await createIn(home, "denied", { FAKE_AGY_DENIED_MODEL: "gemini-4-hydrogen-low" });
     try {
       await expect(summaryInstance(allowed, "gemini-4-carbon-low").generateText!("notes")).resolves.toBe("done from fake agy");
-      expect(models()).toEqual(["gemini-3.8-flash-low"]);
+      expect(models()).toEqual(["gemini-4-hydrogen-low"]);
       spawn.mockClear();
       const own = summaryInstance(denied, "gemini-4-carbon-low");
       for (let i = 0; i < 2; i++) await expect(own.generateText!("notes")).resolves.toBe("done from fake agy");
-      expect(models()).toEqual(["gemini-3.8-flash-low", "gemini-4-carbon-low", "gemini-4-carbon-low"]);
+      expect(models()).toEqual(["gemini-4-hydrogen-low", "gemini-4-carbon-low", "gemini-4-carbon-low"]);
     } finally {
       await allowed.dispose();
       await denied.dispose();
@@ -3640,7 +3712,7 @@ describe("Antigravity Windows long-prompt transport", () => {
       const invocation = JSON.parse(readFileSync(dump, "utf8"));
       expect(invocation.prompt).toBe(prompt);
       expect(invocation.argv).toEqual(
-        expect.arrayContaining(["--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-3.8-flash-low"]),
+        expect.arrayContaining(["--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-hydrogen-low"]),
       );
       expect(invocation.argv).not.toContain("--dangerously-skip-permissions");
       expect(invocation.argv.some((arg: string) => arg.includes("SUMMARIZE:"))).toBe(false);
@@ -3772,5 +3844,84 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       await instance.dispose();
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Antigravity on a Gemini API key", () => {
+  const scratch = () => mkdtempSync(join(tmpdir(), "omb-agy-key-"));
+  const create = (instanceId: string, auth?: "key") => AntigravityDriver.create({
+    instanceId,
+    displayName: undefined,
+    environment: { GEMINI_API_KEY: "fake-gemini-key" },
+    enabled: true,
+    config: { cli: FAKE_CLI, fullAuto: false, ...(auth && { auth }) },
+  });
+
+  beforeEach(() => {
+    chmodSync(FAKE_CLI, 0o755);
+    process.env.GEMINI_API_KEY = "host-key-must-not-leak";
+  });
+
+  afterEach(() => {
+    delete process.env.FAKE_AGY_DUMP;
+    delete process.env.GEMINI_API_KEY;
+  });
+
+  it("hands agy the instance's key only in key mode, and is ready with no Google sign-in", async () => {
+    const dir = scratch();
+    const dump = join(dir, "dump.json");
+    process.env.FAKE_AGY_DUMP = dump;
+    vi.mocked(auth.antigravitySignIn).mockImplementation(() => createSignIn(async () => false));
+    const keyed = await create("agy-key", "key");
+    const login = await create("agy-login");
+    try {
+      expect((await keyed.snapshot()).authenticated).toBe(true);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBe("fake-gemini-key");
+      await keyed.generateText?.("summarize safely");
+      const helper = JSON.parse(readFileSync(dump, "utf8"));
+      expect(helper.env.GEMINI_API_KEY).toBe("fake-gemini-key");
+      expect(helper.argv).toEqual(expect.arrayContaining(["--settings", JSON.stringify({ modelProvider: "gemini" })]));
+      expect(keyed.adapter.capabilities.rateLimits).toBe(false);
+      expect(keyed.models.default).toBe("gemini-4-hydrogen-medium");
+      expect(keyed.models.options.filter((option) => /3\.1-pro|^claude-|^gpt-/.test(option.id))).toEqual([]);
+      expect(login.models.options.map((option) => option.id)).toEqual(expect.arrayContaining(["gemini-4-carbon-high", "claude-opus-4-6-thinking"]));
+
+      expect((await login.snapshot()).authenticated).toBe(false);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.GEMINI_API_KEY).toBeUndefined();
+      expect(login.adapter.capabilities.rateLimits).toBe(true);
+    } finally {
+      await keyed.dispose();
+      await login.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("asks for a new key once Google refuses the saved one, and reads signed out", async () => {
+    ensureDirs();
+    process.env.FAKE_AGY_RESULT_ERROR = "INVALID_ARGUMENT (code 400): API key not valid. Please pass a valid API key.";
+    const keyed = await create("agy-refused", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      expect((await keyed.snapshot()).authenticated).toBe(true);
+      await keyed.adapter.sendTurn({ threadId: "t-refused", text: "hi" });
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([
+        expect.objectContaining({ message: GEMINI_KEY_REJECTED, signIn: true }),
+      ]);
+      expect((await keyed.snapshot({ refresh: true })).authenticated).toBe(false);
+    } finally {
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await keyed.dispose();
+    }
+  });
+
+  it("adds modelProvider gemini to a key-mode turn and leaves a login turn as it was", () => {
+    const login = buildAntigravityTurnArgv({ fullAuto: false, cwd: "/work" });
+    expect(login).not.toContain("--settings");
+    expect(buildAntigravityTurnArgv({ fullAuto: false, cwd: "/work", keyMode: true })).toEqual([...login, "--settings", JSON.stringify({ modelProvider: "gemini" })]);
+    const readOnly = buildAntigravityTurnArgv({ readOnly: true, fullAuto: false, cwd: "/work", keyMode: true });
+    expect(readOnly.filter((arg) => arg === "--settings")).toHaveLength(1);
+    expect(JSON.parse(readOnly[readOnly.indexOf("--settings") + 1]!)).toMatchObject({ allowNonWorkspaceAccess: false, modelProvider: "gemini" });
   });
 });

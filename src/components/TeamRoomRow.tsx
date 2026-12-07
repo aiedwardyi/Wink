@@ -1,5 +1,5 @@
 // One renderer for team room lines, on the host and the teammate side.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Languages, MessageSquareReply } from "lucide-react";
 
 import { cn } from "@/lib/cn";
@@ -115,7 +115,7 @@ export function RoomTranslationText({ translation, markdown }: { translation: Li
       {translation.pending ? t("teamRoom.translating") : translation.failed
         ? <button type="button" onClick={() => void translation.retry()} className="text-left text-ink-secondary hover:text-ink">{t("teamRoom.translationFailed")}</button>
         : markdown
-          ? <MessageBoundary fallbackText={text}><ChatMarkdown text={text} localLinks={false} /></MessageBoundary>
+          ? <MessageBoundary fallbackText={text}><ChatMarkdown text={text} localLinks={false} reply /></MessageBoundary>
           : <LinkedText text={text} />}
     </div>
   );
@@ -220,7 +220,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, base, authorNam
             <div data-team-room-content>
               {pictures.length > 0 && <AttachedImageGallery pictures={pictures} className={cn(!mine && "justify-start", !line.text && !files.length && "mb-0")} />}
               {line.author.kind === "bot" && line.text.trim()
-                ? <MessageBoundary fallbackText={line.text}><ChatMarkdown text={line.text} localLinks={false} /></MessageBoundary>
+                ? <MessageBoundary fallbackText={line.text}><ChatMarkdown text={line.text} localLinks={false} reply /></MessageBoundary>
                 : <LinkedText text={line.text} />}
               <RoomTranslationText translation={translation} markdown={line.author.kind === "bot"} />
               <RoomFileRows base={base} files={line.files} className={cn(line.text && "mt-2")} />
@@ -242,9 +242,13 @@ export interface RoomEmpty {
 }
 
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, presence }: {
+export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef }: {
   lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; hasMore?: boolean; loadOlder?: (beforeCommit: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
+  /** Takes a line home; the server reads its author. */
+  takeHome?: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
+  /** Set to this transcript's jump, for a line tapped outside it. */
+  jumpRef?: RefObject<((id: string) => void) | null>;
 }) {
   const preview = useChatPreview();
   const shownRows = useChatPeekRows();
@@ -325,6 +329,9 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
     } else show();
   };
   useLayoutEffect(() => {
+    if (jumpRef) jumpRef.current = jump;
+  });
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el && (atEnd.current || lastMine)) {
       atEnd.current = true;
@@ -368,6 +375,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, hasMore = false, 
         {...shownMenu}
         closing={menuClosing}
         onReply={onReply}
+        onTakeHome={takeHome}
         onPin={(message) => notice?.set?.(notice.entryId === (message.roomEntryId ?? message.id) ? null : message.roomEntryId ?? message.id)}
         onReact={onReact && ((emoji) => onReact(shownMenu.target.message, emoji))}
         onClose={() => setMenu(null)}

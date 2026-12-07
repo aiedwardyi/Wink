@@ -10,7 +10,7 @@ import { readOsMachineId } from "./device-sync.ts";
 import { DREAMED_FILE } from "./dream-archive.ts";
 import { mergeTimelines, PICKS_FILE } from "./picks.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
-import { isMemoryTopicName, MEMORY_SEED } from "./workspace.ts";
+import { DONE_LOG, isMemoryTopicName, MEMORY_SEED } from "./workspace.ts";
 
 // each PC writes only its own snapshot here; builds before it share one copy per file under "memory" and never read this folder
 export const MEMORY_SYNC_DIR = "memory-v2";
@@ -75,6 +75,8 @@ const ledgerSchema = z.object({
   device: z.string().regex(DEVICE).optional(),
   jobDevice: z.string().regex(DEVICE).optional(),
   jobOwners: z.record(z.string().regex(ID), z.string().regex(ID)).optional(),
+  // owners from a log whose base never arrived; a pinned owner replaces them
+  jobFallbacks: z.record(z.string().regex(ID), z.string().regex(ID)).optional(),
   host: z.string().optional(),
   clock: z.number().int().nonnegative().optional(),
   talked: z.record(z.string(), time).optional(),
@@ -283,7 +285,7 @@ export async function readMemorySnapshots(folder: string, botSyncId: string): Pr
 
 /** Background jobs belong to the bot's original profile publisher, even during delayed sync. */
 export function tidiesHere(ledger: MemorySyncLedger, botSyncId: string, device: string, jobMachine?: string): boolean {
-  return Boolean(ledger.device && ledger.jobDevice === (jobMachine ?? ledger.device) && ledger.jobOwners?.[botSyncId] === device);
+  return Boolean(ledger.device && ledger.jobDevice === (jobMachine ?? ledger.device) && (ledger.jobOwners?.[botSyncId] ?? ledger.jobFallbacks?.[botSyncId]) === device);
 }
 
 /** Kept across a hostname change, different for a copied ~/.orbit; undefined when the OS has no machine id. */
@@ -292,10 +294,20 @@ export function memoryJobMachine(dataDir: string): string | undefined {
   return id && createHash("sha256").update(`wink-memory-jobs\0${id}\0${resolve(dataDir)}`).digest("hex").slice(0, 12);
 }
 
-export function pinMemoryJobOwner(ledger: MemorySyncLedger, botSyncId: string, owner: string): boolean {
+/** Pins the bot's publisher for good; a fallback holds only until a publisher is known. True when the owner here changed. */
+export function pinMemoryJobOwner(ledger: MemorySyncLedger, botSyncId: string, owner: string | undefined, fallback?: string): boolean {
   const owners = ledger.jobOwners ??= {};
   if (Object.hasOwn(owners, botSyncId)) return false;
-  owners[botSyncId] = owner;
+  const fallbacks = ledger.jobFallbacks;
+  const held = fallbacks && Object.hasOwn(fallbacks, botSyncId) ? fallbacks[botSyncId] : undefined;
+  if (owner) {
+    owners[botSyncId] = owner;
+    if (held) delete fallbacks![botSyncId];
+    return true;
+  }
+  if (held === fallback) return false;
+  if (fallback) (ledger.jobFallbacks ??= {})[botSyncId] = fallback;
+  else delete fallbacks![botSyncId];
   return true;
 }
 
@@ -735,7 +747,7 @@ export function syncBotMemory(
       // changed on two PCs at once, or the same versions with different text from a copied ledger
       const timeline = file === `memory/${PICKS_FILE}`;
       // the archive only ever gains lines, so its two copies join even when no lineage settles them, and a deleted copy joins as an empty one
-      const archive = file === DREAMED_FILE;
+      const archive = file === DREAMED_FILE || DONE_LOG.test(file.replace(/^memory\//, ""));
       const [here, there]: [string | null, string | null] = archive ? [text ?? "", entry.text ?? ""] : [text, entry.text];
       const cuts: [string[], string[]] | undefined = here === null || there === null || timeline ? undefined : joinCuts(mineCopy, theirCopy) ?? (archive ? [[], []] : undefined);
       const merged: string | null = here === null || there === null

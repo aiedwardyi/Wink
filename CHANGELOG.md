@@ -2,6 +2,207 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.321] - 2026-12-07
+
+### Changed
+- Grok 4.6 is retired because the grok app no longer serves it: bots saved on Grok 4.6 move to Grok 4.7 and send again, and the model picker and Model Index offer Grok 4.7 only.
+
+### Fixed
+- Usage shows Not Installed, or a finished sign-in, as soon as Wink's startup checks land, without a reload.
+- With the model picker's Style menu open, arrow keys, letters and Enter no longer move or pick the model behind it, and Tab stays inside the picker.
+- Opening Files on a worker folder that became a Git repo while Files was closed shows it as Git.
+- A bot row stops glowing once you open its chat and its routine run is seen, even when Wink missed the first seen signal.
+
+## [1.0.320] - 2026-12-07
+
+### Added
+- A group message's menu has Take notes home, which copies the line, who wrote it and the group into a private notes chat for that group with your own bot; the group sees nothing, and the notes stay on this PC.
+- Settings has a Storage row that shows how much disk bots' leftover work folders use, per bot, with a Clean up button that says what it freed and what it kept and why.
+- Import Memory offers Claude Code notes already on this PC: tap Import to review the lines, then Add to Memory; lines that look like passwords are skipped.
+
+### Changed
+- The Workers list in the side pane shows one line per worker with its model and a same-size status tag, a worker count under the title, and the chat's bot or the group's picture at the top.
+- The side pane's Workers and Code tabs have a new look, and the Code tab shows a pull request's checks as a colored tag with a mark.
+- A fast reply while a bot works also answers your earlier lines from that turn that got no reply yet, in one bubble, oldest first.
+- A bot woken by an automated note, such as a helper's report, skips progress lines and sends only a final message when one is due, unless you write while it works.
+- On the phone, pulling up a folded question card shows its text and choices under your finger; let go to open it, or let it fold back.
+- Settings > Connections and Usage name an account with no nickname by the part of its email before @, with its number when two share it; chats and bots keep the usual name.
+- First-run screens sit on a plain background with no glow behind the logo, and Star on GitHub moves to a strip at the bottom of the finish screen.
+- While an engine installs, the feature clips show your phone running your PCs and the hotkeys, with Option keys on a Mac, in place of bots talking to each other.
+- The Pick any model clip says it runs on your own Claude, ChatGPT, Gemini and other AI subscriptions.
+- The update card shows the Wink icon.
+
+### Fixed
+- Korean typing sends with one Enter instead of two.
+- During setup, your first bot waits until the install window's sign-in finishes, and sign-in cards say to finish in that window instead of offering a second sign-in.
+- The Import Memory prompt box scrolls when its text is longer than the box.
+- Your own message sent while the bot is still answering, or waiting in the queue, can be copied: Copy shows on hover and in the phone menu.
+- When Google holds a Gemini account until you verify it, Usage says so with a Verify button that opens Google's page, and Refresh brings the meters back once Google lets it through.
+- Signing in to a login another account slot already holds no longer makes a second copy; existing copies merge into one, Main and its bots move with it, and slots whose sign-in never finished go away.
+- On Windows, closing a bot's terminal pane also ends servers and other programs it left running in the background.
+- After you sign in to another PC, the browser tab shows the Wink logo and says Wink is open and the tab can be closed, instead of staying on Opening Wink; if opening fails, it says to go back to Wink and try again.
+- A routine's run updates no longer stall Wink for seconds on a long chat.
+- With the model picker's Style menu open, the picker stays in view, dimmed and blurred, instead of going blank.
+
+## [1.0.319] - 2026-12-06
+
+### Added
+- Groups have a Workers tab, also on a joined PC, that lists each bot job with who asked, which PC runs it and how it ended; a tap jumps to it.
+
+### Changed
+- Group details lists each bot under the person who brought it, and anyone's bots fold, yours included.
+- Side pane tab keys match their names, Alt+C for Code and Alt+K for Check, and open or close their tab from any text box except a terminal.
+- Usage stats turn on when you finish setup, with no box to untick; an Off you already chose stays Off, and Settings > General turns them off.
+- Usage stats also count minutes in use, side pane tabs and more features.
+- Stats the stats server can't read yet stay on your PC instead of being deleted.
+
+### Fixed
+- The engine install window follows the app language, and Korean lines read naturally.
+- On Windows, the install window adds the engine to your PATH, lets you press G to try Git again, and opens on a PC without Git.
+- Group messages up to 20,000 characters arrive whole from a joined PC; a longer one is refused before it posts and the draft stays.
+- Picking a person with @ in a group, the owner included, wakes no bot.
+- Escape in the message box clears the reply quote first.
+- On the phone, a swipe works over tables and code blocks that fit on screen.
+- On the phone off Wi-Fi, Usage opens without a gray wait.
+- First run shows the accounts step when Gemini sign-in isn't confirmed.
+- An order you send while a bot works stays owed after its holding line, so the bot still acts on it.
+- A note a bot saves about what it's waiting on stays until you send a new message, instead of clearing when its turn ends or a card is answered.
+- Auto Notes keeps a new fact even when its words sit in an unrelated older note.
+- Auto Notes keeps your certainty words, so a guess or plan isn't saved as a fact.
+- Auto Notes skips a message you edited out.
+- Auto Notes saves group messages under who wrote them, and Import Memory reads only your own paste.
+- Memory recall keeps a labeled note when a note in another file uses the same label.
+
+## [1.0.318] - 2026-12-05
+
+### Added
+- Bots note finished and dropped work in their memory.
+- Groups use one shared rule, show live status across PCs and invite with one tap.
+- A PC reached through the relay opens in the Wink window.
+- Precision uses Messenger's font, and Night Rain shows Korean pocha signs.
+
+### Changed
+- Shortcut keys show the way the computer names them, like Option and ⌘ on a Mac.
+- A live Grok session gets only its changed instructions, so replies start sooner.
+
+### Fixed
+- The install preview and sign-in hint read right in Korean.
+- Usage refresh keeps its reading times and still works when one account fails.
+- Muse keeps its held instructions across a restart.
+- A Grok token refresh no longer shows as a sign-in change.
+- Gemini sign-in state agrees across chat, Connections and Usage.
+- Group status, teammate routing and the working indicator stay in sync, and a group's Media lists its pictures and files.
+- Asking for the same key again posts a fresh box at the bottom.
+- A second Alt+number goes back from the worker terminal.
+- The phone's reporting switch shows the PC's choice.
+- A reply cut off by a restart shows Resume.
+- Pairing cancel waits for the PC.
+
+## [1.0.317] - 2026-12-04
+
+### Changed
+- Bot replies are easier to read, with more space between paragraphs and list items and clearer headings.
+- The model picker opens in Quick unless you already picked another style.
+
+### Fixed
+- In a window showing another PC, right-clicking a link in a chat lets you copy it.
+
+## [1.0.316] - 2026-12-03
+
+### Fixed
+- Bots get all your saved decisions in full again, not just the newest ones when you have many.
+
+## [1.0.315] - 2026-12-02
+
+### Added
+- Editing a sent message shows its files, and you can remove them before you save.
+- Ctrl+K and chat search offer "Show more messages" when there are more matches.
+
+### Changed
+- Teammates' bots on a joined PC get the group's instructions, the same as the host's bots.
+- A second Call asks before it replaces a call that is still on.
+
+### Fixed
+- Chat: a Reply target survives a restart, a paste too big to send attaches as a file, a tapped answer to a bot question is kept, a failed model pick puts the saved model back, and Copy only shows its check once the text is copied.
+- Settings: Keys, usage order, Import Memory, Devices, Connections, Updates and crash reports say plainly when something fails and offer Retry.
+- Groups: New group, group details, invites, Join and bot delete Undo work as expected, with plain warnings for same or long names and folder errors.
+- Code tab and side pane: Open File from a commit shows that commit's file, long diffs offer Show more, and a failed read shows Retry instead of old changes.
+- Phone: Settings and other panels cover the chat while they load, so a tap closes them; Back closes the + menu first; Enter in the edit box adds a line.
+- Memory edits are kept when a save fails, and phone pairing names only the phone that used the code.
+- Pasted text no longer trims the text you typed beside it.
+- Group routing reads only what you typed, so a name in pasted text or a file name no longer wakes or silences bots.
+- A fact two AIs gave stays until both are removed.
+- The Open on PC file link opens in a new tab.
+- Swipe up makes the phone question card tall again.
+
+## [1.0.314] - 2026-12-02
+
+### Added
+- Agentic Mode has a new infinity mark, the same on every AI, and its line reads "On: keeps working 24/7. Off: answers, then waits for you."
+- Animated tiles show the model picker, bots talking and the Code tab while an AI installs on the connect screen.
+- Model watch spots the models each AI tool added or dropped.
+- Scheduled jobs on this PC can read web pages.
+
+### Changed
+- Worker cards lead with one plain sentence, and the details fold under it.
+- Retired Gemini models (3.8 Flash, Argon, 3.1 Pro) leave the pickers and Model Index, and bots on them move to the new models.
+- On the phone, Terminal moves into the + menu.
+- The chat box hint reads "Message" and the bot's name.
+- Import Memory asks before it removes facts, and an empty Memory File can be edited.
+- Bot instructions stay light as picks and asks pile up.
+
+### Fixed
+- First-run sign-in shows a box for the sign-in code, finds an AI right after it installs, and keeps install progress on a refresh.
+- Approval buttons stay on screen while the details scroll.
+- On the phone, Reply's quote and the message box stay above the keyboard.
+- Stop and Regenerate act on the right message.
+- Deleting a group asks first, a failed edit keeps its words, and the phone terminal keeps an unsent line.
+- The Import Memory draft stays when you switch Settings tabs.
+- The Memory File header fills its card.
+- A half-dragged question card lands where you let go.
+- New group adds a bot you typed but did not add yet.
+- The side pane badge hides when no worker is running.
+- Gemini keeps a known model list when a refresh fails.
+- A second Gemini chat stays quick after another one finishes a turn.
+- Each routine and wake-up gets its own full turn budget.
+
+## [1.0.313] - 2026-12-01
+
+### Added
+- Wink runs on Mac: signed and notarized downloads for Apple silicon and Intel.
+- The Code tab replaces Map and shows every file your bots and workers changed, each diff one click away.
+- Every shortcut shows when you hover the control it opens, and in the Ctrl+K list.
+- Bots show schedules, tables and timelines as a page in a side tab, and the page keeps its look in Save and Open.
+- Bots and worker panes read whole web pages, PDFs, GitHub and arXiv.
+- Gemini chat runs on a saved AI Studio key.
+- Live Verify saves each try as expected and got rows.
+
+### Changed
+- Saved keys sit in one card, folded at 5 or more, and a key can be replaced in place.
+- The first-run theme follows your PC or phone light/dark setting.
+- The Precision look uses the roomier Geist font.
+- First-run AI setup uses plain words, waits for one ready AI with a skip link, shows ready checks in green and lists only the AIs left to install.
+- Import shows a simple success line, and imported lines sit under an Imported Memories heading.
+- Korean text reads in one voice and keeps product names in English.
+- The first send after a restart is as fast as the ones after it.
+- The message box hint teaches typing @ to ask another bot.
+- The desktop Workers list no longer has an Open terminal row.
+
+### Fixed
+- Pages a bot makes open when you click them, not by themselves.
+- The side pane drags narrower again.
+- A stopped reply keeps the text written so far.
+- Terminals no longer crash when several open at once.
+- Phone sign-in says when a known PC is asleep, and opens a PC only once it is ready.
+- A phone send survives the page closing before the PC answers.
+- Phone sheets keep a phone's width in narrow desktop windows.
+- A question answered in chat closes its card, and a card answer shows only the answer.
+- The pane toggle shows the close arrow on the Terminal tab.
+- The usage stats hint sits under its checkbox on the finish screen.
+- A chat's terminal stays open past 10 minutes.
+- Auto Notes writes a held overflow note again.
+- Dreaming keeps bots whose base was lost, and names a judge that is out.
+
 ## [1.0.312] - 2026-11-30
 
 ### Changed

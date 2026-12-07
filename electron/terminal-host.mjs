@@ -14,6 +14,7 @@ import { workerResumeStatus } from "./worker-resume.mjs";
 import { watchCodexPromo } from "./codex-promo.mjs";
 import { nudgeApiBlip } from "./pane-blip.mjs";
 import { mapBase } from "./map-base.mjs";
+import { paneTagged } from "./pane-reap.mjs";
 import { createMapEvents } from "./map-events.mjs";
 import { withClaudePaneEnv } from "../shared/claude-launch-env.mjs";
 import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
@@ -558,7 +559,7 @@ export async function listProcesses(platform = process.platform, env = process.e
     .map((match) => ({ pid: Number(match[1]), ppid: Number(match[2]), created: Date.parse(match[3]) })).filter((row) => Number.isFinite(row.created));
 }
 
-export const paneProcesses = { list: () => listProcesses(), stop: (pid) => process.kill(pid) };
+export const paneProcesses = { list: () => listProcesses(), tagged: (panes) => paneTagged(panes), stop: (pid) => process.kill(pid) };
 
 // A pid whose parent is younger than it is a reused pid, not a descendant; so is a child of the root born after the shell died.
 function paneDescendants(table, root, since, until, slack) {
@@ -1017,22 +1018,54 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     })();
     return session.stopPromise;
   };
+  // One tag scan at a time serves every pane waiting when it starts: each is a PowerShell that compiles its reader.
+  let recheckNext = null;
+  let recheckTail = Promise.resolve();
+  const recheck = (pane) => {
+    if (!recheckNext) {
+      const next = { panes: new Set() };
+      next.done = recheckTail.then(async () => {
+        if (recheckNext === next) recheckNext = null;
+        const tagged = next.panes.size ? await Promise.resolve().then(() => processes.tagged([...next.panes])).catch(() => []) : [];
+        return { tagged, table: await processes.list() };
+      });
+      recheckTail = next.done.catch(() => {});
+      recheckNext = next;
+    }
+    if (pane) recheckNext.panes.add(pane);
+    return recheckNext.done;
+  };
   // The list comes before the kill: a process is traced to the pane only through parents still in the table, and the kill takes the CLI.
+  // An orphan whose parent already exited is in no trace; on Windows the pane's env tag finds it on close, so a process meant to outlive its pane calls leavePane.
   const stopLeftovers = (session) => {
     const root = session.pty.pid;
-    if (!processes || !session.botPane || !Number.isInteger(root)) return null;
+    if (!processes || !session.botPane || !Number.isInteger(root) || session.pty.released?.()) return null;
+    if (session.leftovers) return session.leftovers;
     const slack = platform === "win32" ? 0 : 999;
     const until = session.exitedAt ?? now();
-    const snapshot = Promise.resolve().then(() => processes.list()).then((table) => paneDescendants(table, root, session.startedAt, until, slack));
-    void snapshot.then(async (before) => {
-      if (!before.size) return;
+    const tag = platform === "win32" && session.closing && session.typed && processes.tagged ? session.id : null;
+    const snapshot = Promise.resolve().then(() => processes.list());
+    void snapshot.then(async (first) => {
+      const before = paneDescendants(first, root, session.startedAt, until, slack);
+      if (!before.size && !tag) return;
       await new Promise((resolve) => setTimeout(resolve, LEFTOVER_MS));
-      for (const row of await processes.list()) {
+      const { tagged, table } = await recheck(tag);
+      // A Wink that lost the worker host no longer owns the pane; only the one that took it over may end what it left.
+      if (session.pty.released?.()) return;
+      // A tagged pid stands for the process that held it at close, so a pid reused since is never stopped.
+      const born = new Map(first.map((row) => [row.pid, row.created]));
+      for (const { pane, pid } of tagged) if (pane === session.id && pid !== root && born.has(pid)) before.set(pid, born.get(pid));
+      for (const row of table) {
         if (before.get(row.pid) !== row.created) continue;
         try { processes.stop(row.pid); } catch {}
       }
     }).catch(() => {});
+    session.leftovers = snapshot;
     return snapshot;
+  };
+  const closePane = (session) => {
+    session.closing = true;
+    return retire(session, true);
   };
   // A job the shell left running outlives the prompt that showed it idle; read only when an account action asks.
   const shellsWithChildren = async (shells) => {
@@ -1373,8 +1406,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       failure: null, attentionReported: false, activityArmed: false, activityCooldownUntil: 0, activityTimer: null,
       outputParser: createTerminalOutputParser(), screen: createTerminalScreen({ cols: input.cols, rows: input.rows }), cols: input.cols ?? 80, rows: input.rows ?? 24, desktopSize: null, pendingInputEcho: "", truncated: false,
       workerReady: false, mail, compactSignal: paneEnv.ORBIT_COMPACT_SIGNAL ?? null, reportSignal: paneEnv.ORBIT_REPORT_SIGNAL ?? null, reportLost: null, teacher: folder.teacher ?? input.botId, worker: false, engine: null, stallArmedAt: 0, stallChangedAt: 0, stallScreenAt: 0, stallText: null,
-      stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, noteAt: 0, prestartedAt: null,
-      commandInputs: [], commandInput: "", commandUserInput: false, runningCommand: null, shellExecuting: false, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
+      stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, noteAt: 0, prestartedAt: null, prestartTimer: null,
+      commandInputs: [], commandInput: "", commandUserInput: false, typed: false, closing: false, runningCommand: null, shellExecuting: false, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
       claudeTrust: false, claudeTrustMoved: false, claudeTrustAnswered: false, claudeTrustTimer: null,
     };
     session.outputParser = createTerminalOutputParser((osc) => {
@@ -1464,6 +1497,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     }
     // only a command the user typed arms their alert
     if (submit) {
+      session.typed = true;
       session.autoNote = null;
       session.autoDelivered = false;
       session.autoReported = false;
@@ -1534,14 +1568,20 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     active.set(operation.key, replacement.id);
     if (operation.existing && operation.existing !== replacement) retireQuietly(operation.existing);
     if (operation.prestart && !operation.claimed) holdPrestarted(replacement);
-    return snapshot(replacement);
+    return { ...snapshot(replacement), start: operation.prestart ? "starting" : "cold" };
   };
+  // The newest background ask is the chat on screen: its shell outlives the idle drop until a newer ask.
+  let newestPrestart = null;
   const holdPrestarted = (session) => {
+    const previous = newestPrestart;
+    newestPrestart = session;
+    if (previous && previous !== session && previous.prestartedAt !== null && now() - previous.prestartedAt >= prestartIdleMs) retireQuietly(previous, true);
     session.prestartedAt = now();
-    const timer = setTimeout(() => {
-      if (session.prestartedAt !== null) retireQuietly(session, true);
+    clearTimeout(session.prestartTimer);
+    session.prestartTimer = setTimeout(() => {
+      if (session.prestartedAt !== null && session !== newestPrestart) retireQuietly(session, true);
     }, prestartIdleMs);
-    timer.unref?.();
+    session.prestartTimer.unref?.();
   };
   const unshownPrestarts = () => [...sessions.values()].filter((session) => session.prestartedAt !== null && !session.retired && active.get(session.key) === session.id);
   const openMain = async (event, input, { prestart = false, trusted = false } = {}) => {
@@ -1562,8 +1602,12 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       return inFlight.promise;
     }
     const existing = current(key);
-    if (existing && prestart) return null;
+    if (existing && prestart) {
+      if (existing.prestartedAt !== null) holdPrestarted(existing);
+      return null;
+    }
     if (existing && input.restart !== true) {
+      const start = existing.prestartedAt === null ? "reopen" : "held";
       existing.prestartedAt = null;
       const { cols, rows, alternate } = existing.screen.snapshot();
       // Diff-rendering TUIs cannot be rebuilt from trimmed history; a size bounce forces a full repaint.
@@ -1573,7 +1617,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
           void Promise.resolve(existing.pty.resize(cols, rows)).catch(() => {});
         } catch {}
       }
-      return snapshot(existing);
+      return { ...snapshot(existing), start };
     }
     if (prestart) {
       // The oldest never-shown shell makes room for the chat the user is on now.
@@ -1616,6 +1660,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (echo) session.pendingInputEcho = `${session.pendingInputEcho}${echo}`.slice(-INPUT_ECHO_LIMIT);
     // A shell can emit a bell more than once; arm the next command after Enter.
     if (submit) {
+      session.typed = true;
       session.autoNote = null;
       session.autoDelivered = false;
       session.autoReported = false;
@@ -1809,6 +1854,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     workerResumeStatus(id) {
       return workerResumeStatus(sessions.get(id));
     },
+    storage: () => paneCleanup?.storage?.() ?? null,
+    cleanStorage: () => paneCleanup?.clean?.() ?? null,
     paneLabels() {
       const labels = {};
       for (const session of sessions.values()) {
@@ -1924,7 +1971,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
       deletedBots.add(botId);
       for (const session of botSessions(botId)) if (session.botPane) paneRuns?.closed(session.id);
-      return Promise.all(botSessions(botId).filter((session) => session.botPane).map((session) => retire(session, true).then(() => { void paneCleanup?.closed(session); })));
+      return Promise.all(botSessions(botId).filter((session) => session.botPane).map((session) => closePane(session).then(() => { void paneCleanup?.closed(session); })));
     },
     closeForBot(botId, sessionId, keep = false) {
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
@@ -1934,7 +1981,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         if (!match.session.botPane) throw new Error("Only bot terminals can be closed");
         rememberClosedPane(botId, match.session.id);
         paneRuns?.closed(match.session.id);
-        return retire(match.session, true).then(() => {
+        return closePane(match.session).then(() => {
           void paneCleanup?.closed(match.session, keep);
           return { alreadyClosed: false };
         });
@@ -2060,7 +2107,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const session = owned(event, id);
       if (!session.botPane) throw new Error("Only bot terminals can be closed");
       paneRuns?.closed(session.id);
-      return retire(session, true).then(() => { void paneCleanup?.closed(session, keep); });
+      return closePane(session).then(() => { void paneCleanup?.closed(session, keep); });
     },
     /** Takes back a pane the worker host kept through a quit, under its old id. `pty` must not have handed on any output yet. */
     adoptPane(run, pane, { pty, replayed }, mail = null) {
@@ -2081,7 +2128,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         // The listed mark is older than the replay, so it only stands in when the replay had none.
         const running = session.exitCode === null && (!session.marked && pane.mark?.value.startsWith(`${run.id};`) ? pane.mark.kind === "C" : session.shellExecuting);
         const reported = run.state === "reported";
-        Object.assign(session, { adopting: false, workerReady: true, exitReported: session.exitCode !== null, resizedAt: -Infinity, reportAt: reported ? at : 0, stallArmedAt: at, stallChangedAt: at, engine: run.engine ?? null, agentSeen: true, claudeTrustAnswered: true, shellExecuting: running, workerFinished: !running });
+        Object.assign(session, { adopting: false, workerReady: true, exitReported: session.exitCode !== null, resizedAt: -Infinity, reportAt: reported ? at : 0, stallArmedAt: at, stallChangedAt: at, engine: run.engine ?? null, agentSeen: true, claudeTrustAnswered: true, shellExecuting: running, workerFinished: !running, typed: true });
         // The prompt before a kept command may be past the ring, so its end counts whatever history id it shows.
         if (running) Object.assign(session, { runningCommand: { hash: null, reported }, historyId: session.historyId ?? "" });
         if (running && run.engine) watchStalls(session);

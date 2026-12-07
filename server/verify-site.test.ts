@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { realpath, unlink } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import { paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { hasLocalUndeliveredPaneNote, isWakeNote } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
+import { triesPath } from "./tries.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { createVerifySite, type VerifyBridge } from "./verify-site.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -765,6 +766,131 @@ describe("verify_site replies", () => {
   it("maps a bridge busy start to busy", async () => {
     bridge!.startReply = "busy";
     expect((await tool({ entry: "site" })).body).toMatchObject({ status: "blocked", errorCode: "busy" });
+  });
+});
+
+describe("verify_site tries", () => {
+  beforeEach(() => store.patchBot(botId, { autoApprove: true }));
+  const folder = () => join(DATA_DIR, "workspaces", botId);
+  // A poll can land mid-append: keep only rows that ended with their newline.
+  const rows = () => existsSync(triesPath(botId)) ? readFileSync(triesPath(botId), "utf8").split("\n").slice(0, -1).map(line => JSON.parse(line)) : [];
+  const dead = { checker: "LINKS", tile: "desktop", rule: "missing target", where: "a#x", measured: "#x has no target" } as const;
+
+  it("saves a failing check and its clean re-run as two linked tries, and never writes notes", async () => {
+    mkdirSync(join(folder(), "memory"), { recursive: true });
+    writeFileSync(join(folder(), "MEMORY.md"), "# Memory\n\n- keep this\n");
+    writeFileSync(join(folder(), "memory", "topic.md"), "topic\n");
+    bridge!.states = finalStates(result([dead, { ...dead, where: "a#y" }]));
+    await tool({ entry: "site" });
+    bridge!.states = finalStates(result());
+    await tool({ entry: "site" });
+    const [first, second] = await until(() => rows().length === 2 && rows());
+    expect(first).toMatchObject({ bot: botId, chat: threadId, try: 1, expected: 0, got: 2, fixed: false, status: "completed", files: [card()!.entry] });
+    expect(second).toMatchObject({ bot: botId, chat: threadId, episode: first.episode, try: 2, expected: 0, got: 0, fixed: true, status: "completed", files: first.files });
+    expect(second.runId).not.toBe(first.runId);
+    expect(Number.isNaN(Date.parse(first.ts))).toBe(false);
+    expect(readFileSync(join(folder(), "MEMORY.md"), "utf8")).toBe("# Memory\n\n- keep this\n");
+    expect(readFileSync(join(folder(), "memory", "topic.md"), "utf8")).toBe("topic\n");
+    expect(readdirSync(folder()).sort()).toEqual(["MEMORY.md", "memory"]);
+    expect(readdirSync(join(folder(), "memory"))).toEqual(["topic.md"]);
+  });
+
+  it("re-checks a site built in the bot's own folder and shows it fixed", async () => {
+    work = folder();
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, "index.html"), "<!doctype html><h1>Hi</h1>");
+    bridge!.states = finalStates(result([dead, { ...dead, where: "a#y" }]));
+    expect((await tool({ entry: "index.html" })).body).toMatchObject({ status: "completed" });
+    await until(() => rows().length === 1);
+    bridge!.states = finalStates(result());
+    expect((await tool({ entry: "index.html" })).body).toMatchObject({ status: "completed" });
+    expect(card()).toMatchObject({ issueTotal: 0, fixed: 2 });
+    const [first, second] = await until(() => rows().length === 2 && rows());
+    expect(second).toMatchObject({ episode: first.episode, try: 2, got: 0, fixed: true });
+  });
+
+  it("links a Rerun of a tool card to the try it repeats", async () => {
+    bridge!.states = finalStates(result([dead, { ...dead, where: "a#y" }]));
+    await tool({ entry: "site" });
+    const previous = card()!;
+    turnRegistry.settle("turn-1");
+    bridge!.states = finalStates(result());
+    expect((await decide(previous.runId, "rerun", previous.decisionNonce)).status).toBe(200);
+    const [first, second] = await until(() => rows().length === 2 && rows());
+    expect(second).toMatchObject({ episode: first.episode, try: 2, got: 0, fixed: true });
+    expect(card()?.fixed).toBeUndefined();
+  });
+
+  it("links a Rerun of an auto card that a tool check reused to the tool's try", async () => {
+    bridge!.states = finalStates(result());
+    expect(await verify.startAuto({ botId, threadId, entry: join(work, "site"), episode: "auto-1" })).toBe(true);
+    bridge!.states = finalStates(result([dead, { ...dead, where: "a#y" }]));
+    await tool({ entry: "site" });
+    expect(store.activePath(threadId).filter(m => m.verify)).toHaveLength(1);
+    const previous = card()!;
+    turnRegistry.settle("turn-1");
+    bridge!.states = finalStates(result());
+    expect((await decide(previous.runId, "rerun", previous.decisionNonce)).status).toBe(200);
+    const [auto, checked, rerun] = await until(() => rows().length === 3 && rows());
+    expect(auto).toMatchObject({ episode: "auto-1", try: 1, got: 0 });
+    expect(checked).toMatchObject({ try: 1, got: 2 });
+    expect(rerun).toMatchObject({ episode: checked.episode, try: 2, got: 0, fixed: true });
+    bridge!.states = finalStates(result());
+    expect(await verify.startAuto({ botId, threadId, entry: join(work, "site"), episode: "auto-1" })).toBe(true);
+    const saved = await until(() => rows().length === 4 && rows());
+    expect(saved[3]).toMatchObject({ episode: "auto-1", try: 2, got: 0, fixed: false });
+  });
+
+  it("saves the full problem count when the list is capped", async () => {
+    bridge!.states = finalStates(result(Array.from({ length: 40 }, (_, i) => ({ ...dead, where: `a#${i}` })), { issueTotal: 55, problemTotal: 55 }));
+    await tool({ entry: "site" });
+    const [row] = await until(() => rows().length === 1 && rows());
+    expect(row).toMatchObject({ got: 55, status: "completed" });
+  });
+
+  it("counts no wrapped labels past the cap, and saves no reading when the runner gives no problem total", async () => {
+    const wraps = Array.from({ length: 40 }, (_, i) => ({ checker: "FIT", tile: "phone", rule: "label wraps", where: `button#${i}`, measured: "on 2 lines" }) as const);
+    bridge!.states = finalStates(result(wraps, { issueTotal: 45, problemTotal: 0 }));
+    await tool({ entry: "site" });
+    bridge!.states = finalStates(result(wraps, { issueTotal: 45 }));
+    await tool({ entry: "site" });
+    const saved = await until(() => rows().length === 2 && rows());
+    expect(saved.map(row => [row.got, row.fixed])).toEqual([[0, false], [null, false]]);
+    expect(card()).toMatchObject({ issueTotal: 0, issues: [] });
+    expect(card()?.details).toHaveLength(40);
+  });
+
+  it("saves a clean check with a blocked link as no reading, never as fixed", async () => {
+    bridge!.states = finalStates(result([{ ...dead, rule: "local 404", measured: "HTTP 404" }]));
+    await tool({ entry: "site" });
+    bridge!.states = finalStates(result([], { counts: { ...counts(10), passed: 9, blocked: 1 } }));
+    await tool({ entry: "site" });
+    const saved = await until(() => rows().length === 2 && rows());
+    expect(saved.map(row => [row.try, row.got, row.fixed])).toEqual([[1, 1, false], [2, null, false]]);
+  });
+
+  it("saves a check that could not finish as no reading, never as zero problems", async () => {
+    bridge!.startReply = "busy";
+    await tool({ entry: "site" });
+    bridge!.startReply = "started";
+    const pending = tool({ entry: "site" });
+    await until(() => bridge!.starts.length === 2);
+    turnRegistry.start("turn-2", { botId, threadId, owner: "user", depth: 0 });
+    await pending;
+    flags.limits.runMs = 200;
+    bridge!.states = [{ runId: "x", revision: 1, state: "running", counts: counts(3), result: null }];
+    await tool({ entry: "site" });
+    const saved = await until(() => rows().length === 3 && rows());
+    expect(saved.map(row => [row.status, row.got, row.fixed])).toEqual([["blocked", null, false], ["cancelled", null, false], ["timeout", null, false]]);
+  });
+
+  it("keeps the check and its card when a try cannot be saved", async () => {
+    mkdirSync(triesPath(botId), { recursive: true });
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    bridge!.states = finalStates(result([dead]));
+    expect((await tool({ entry: "site" })).body).toMatchObject({ status: "completed" });
+    expect(card()).toMatchObject({ status: "completed", issueTotal: 1 });
+    await until(() => logged.mock.calls.some(([line]) => String(line).includes("could not save a try")));
   });
 });
 

@@ -2,7 +2,7 @@
 // node scripts/vitest-shards.mjs <k> <n>          prints shard k of n, one file per line
 // node scripts/vitest-shards.mjs --update <json>... rewrites the timings from CI's vitest JSON reports
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -66,7 +66,10 @@ function vitestFiles(root) {
 function main([first, ...rest]) {
   if (first === "--update") {
     const reports = rest.map((file) => JSON.parse(readFileSync(file, "utf8")));
-    writeFileSync(timingsUrl, `${JSON.stringify(timingsFromReports(reports), null, 2)}\n`);
+    const root = fileURLToPath(new URL("../", import.meta.url));
+    // reports from PR runs also time files that only their branch has
+    const timings = Object.entries(timingsFromReports(reports)).filter(([file]) => existsSync(path.join(root, file)));
+    writeFileSync(timingsUrl, `${JSON.stringify(Object.fromEntries(timings), null, 2)}\n`);
     return;
   }
   const [index, count] = [Number(first), Number(rest[0])];

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { open, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
@@ -31,11 +31,15 @@ async function noFilters(cwd: string): Promise<string[]> {
 }
 
 function git(cwd: string, args: string[], limit: number): Promise<string> {
+  return gitBytes(cwd, args, limit).then((stdout) => stdout.toString("utf8"));
+}
+
+function gitBytes(cwd: string, args: string[], limit: number): Promise<Buffer> {
   return new Promise((done, fail) => {
     execFile("git", ["--literal-pathspecs", "-C", cwd, ...args], {
-      windowsHide: true, timeout: 5_000, maxBuffer: limit,
+      windowsHide: true, timeout: 5_000, maxBuffer: limit, encoding: "buffer",
       env: scrubbedEnv({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat" }),
-    }, (error, stdout) => error ? fail(Object.assign(error, { stdout })) : done(stdout));
+    }, (error, stdout) => error ? fail(Object.assign(error, { stdout: stdout.toString("utf8") })) : done(stdout));
   });
 }
 
@@ -126,6 +130,7 @@ export async function mapFiles(cwd: string, base: string, common?: string): Prom
     if (match) {
       const file: MapFile = { path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0 };
       if (match[1] === "-") file.binary = true;
+      if (!file.added && await lstat(resolve(cwd, file.path)).then(() => false, () => true)) file.deleted = true;
       const lines = ranges.get(file.path)?.map(launch);
       const moved = shift?.ranges.get(file.path);
       // A failed or cut-off move would publish launch lines as common ones.
@@ -189,7 +194,7 @@ async function mapRanges(cwd: string, revs: string[], limit: number, paths: stri
   return { ranges, complete };
 }
 
-export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<string[]> {
+export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<{ paths: string[]; partial?: true }> {
   const paths: string[] = [];
   const queue = [""];
   let seen = 0;
@@ -203,7 +208,7 @@ export async function mapWalkFiles(cwd: string, limit = WALK_LIMIT): Promise<str
       else if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules") queue.push(path);
     }
   }
-  return paths;
+  return seen > limit || queue.length ? { paths, partial: true } : { paths };
 }
 
 export async function mapRepoFiles(cwd: string): Promise<string[]> {
@@ -250,8 +255,31 @@ export function mapDiffLines(patch: string, totalLines?: number, limit = MAP_LIN
   return { lines, capped, binary: /^(?:Binary files |GIT binary patch)/m.test(patch) };
 }
 
-export async function mapFileDiff(cwd: string, base: string, file: MapFile, whole = false): Promise<MapDiff> {
-  const limit = whole ? WHOLE_LIMIT : MAP_LINE_LIMIT;
+export async function mapCommitFiles(cwd: string, sha: string): Promise<MapFile[]> {
+  const [numstat, gone] = await Promise.all([
+    mapGit(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--numstat", "-z", sha, "--"]),
+    mapGit(cwd, ["diff-tree", "-r", "--root", "--no-commit-id", "--no-renames", "--diff-filter=D", "--name-only", "-z", sha, "--"]),
+  ]);
+  const deleted = new Set(gone.split("\0"));
+  return numstat.split("\0").filter(Boolean).flatMap(line => {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(line);
+    return match ? [{ path: match[3], added: Number(match[1]) || 0, removed: Number(match[2]) || 0, ...match[1] === "-" && { binary: true }, ...deleted.has(match[3]) && { deleted: true } }] : [];
+  });
+}
+
+export async function mapCommitBlob(cwd: string, sha: string, path: string): Promise<Buffer> {
+  return gitBytes(cwd, [...NO_COMMANDS, "cat-file", "blob", `${sha}:${path}`], LIST_LIMIT);
+}
+
+const lineLimit = (lines = MAP_LINE_LIMIT) => Math.min(WHOLE_LIMIT, Math.max(MAP_LINE_LIMIT, lines));
+
+export async function mapCommitDiff(cwd: string, sha: string, path: string, upTo?: number): Promise<MapDiff> {
+  const patch = await mapGit(cwd, ["diff-tree", "-p", "--root", "--no-commit-id", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", sha, "--", path]);
+  return mapDiffLines(patch.split("\ndiff --git ", 1)[0], undefined, lineLimit(upTo));
+}
+
+export async function mapFileDiff(cwd: string, base: string, file: MapFile, whole = false, upTo?: number): Promise<MapDiff> {
+  const limit = whole ? WHOLE_LIMIT : lineLimit(upTo);
   if (file.binary) return { lines: [], binary: true };
   const tracked = (await mapGit(cwd, ["ls-files", "--error-unmatch", "--", file.path]).catch(() => "")).length > 0;
   // A removed tracked file is absent from the index after git rm.

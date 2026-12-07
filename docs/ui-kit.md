@@ -28,8 +28,9 @@ Lint `back`: a button with a left chevron or arrow (icon or ‹ text) that is no
 | `data-side-panel` with `max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in`; `usePresence` and `data-closing` to close | src/motion.css, src/lib/use-presence.ts | Page push and pop: side panels and a page opened over a list (SettingsPanel, InspectorPanel, Forum post). |
 | `useSettingsSwipe` | src/lib/use-settings-swipe.ts | Swipe back from a pushed page on a phone. |
 | `animate-fade-in` backdrop, `animate-pop-in` card, `usePresence` to close | src/lib/use-presence.ts | Sheets and floating cards (CreateBotSheet). |
+| `PHONE_SHEET_MAX` | src/lib/phone-swipe.ts | Width cap of a phone-layout sheet or card, centered, so a desktop window under the phone breakpoint does not stretch it. |
 | `Fold` | src/components/Fold.tsx | Expand and collapse in place. |
-| `<DockCard open id>`, `useDockFold` | src/components/DockCard.tsx | A card docked above the message box (question, approval, task recovery, sign-in). On a phone it opens and closes like the call settings sheet; one with a fold state calls `useDockFold` to fold on a swipe down and open on a swipe up, riding the finger over the message box. |
+| `<DockCard open id>`, `useDockFold` | src/components/DockCard.tsx | A card docked above the message box (question, approval, task recovery, sign-in). On a phone it opens and closes like the call settings sheet; one with a fold state calls `useDockFold` with its shape (row, card, tall): a swipe up opens the row and then makes the card tall, a swipe down folds either to the row in one go, riding the finger over the message box. |
 
 ## Dialogs
 
@@ -93,7 +94,7 @@ Lint `row`: a full-width, left-aligned row (`w-full text-left`) with a `hover:bg
 | `ReactionChips` | src/components/Reactions.tsx | Reactions on a message. |
 | `RoomToolChip` | src/components/GroupView.tsx | A tool in a room header. |
 | `WorkerChip` | src/components/WorkerRows.tsx | A worker's status. |
-| `DEMO_CHIP` | src/lib/chip-style.ts | The label on an example that shows until the user's own content replaces it (Map, Timeline). |
+| `DEMO_CHIP` | src/lib/chip-style.ts | The label on an example that shows until the user's own content replaces it (Timeline). |
 
 A new chip starts from the nearest one by job.
 

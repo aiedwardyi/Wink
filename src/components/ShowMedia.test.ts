@@ -159,7 +159,7 @@ it("lists a chat's images and files newest first, the ones since it loaded on to
   media.t1 = wire([["u1", 1, "a", "abc-1.png", ""], ["u1", 1, "f", "notes.docx", "C:\\att\\notes.docx"]]);
   await act(async () => showItem(deck));
   await render(chat);
-  await openTool("media");
+  await click(tab("Media"));
   await settle();
   expect(thumbs()).toEqual([
     "/api/threads/t1/linked-file?path=" + encodeURIComponent("C:\\w\\chart.png"),
@@ -188,7 +188,7 @@ it("an image opens full size, a showable file shows, the rest open as before", a
   window.ogb = { openFile } as unknown as typeof window.ogb;
   await act(async () => showItem(deck));
   await render(chat);
-  await openTool("media");
+  await click(tab("Media"));
   await settle();
   await click(host.querySelector("[data-media-grid] button"));
   expect(document.querySelector("[data-media-viewer]")).not.toBeNull();
@@ -207,7 +207,7 @@ it("asks for the whole timeline only once Media opens, then for its version alon
   await render({ ...chat, hasMore: true });
   await settle();
   expect(calls).toEqual([]);
-  await openTool("media");
+  await click(tab("Media"));
   await settle();
   expect(calls).toEqual(["/api/threads/t1/media"]);
   await click(tab("Files"));
@@ -290,13 +290,13 @@ it("lists a room's files from the room, and shows its PDFs", async () => {
   expect(shown).toEqual({ threadId: "r-thread", path: "plan.pdf", kind: "pdf", src: `/api/rooms/r1/files/${id(2)}` });
 });
 
-it("a room's pane has no Map tab, a bot chat's does", async () => {
+it("a room's pane has no Code tab, a bot chat's does", async () => {
   const room: MediaSource = { threadId: "r-thread", roomId: "r1", messages: [] };
   await act(async () => { showMap("r-thread"); showMap("t1"); closeShow(); });
   await act(async () => root.render(createElement(ShowPane, { media: true, source: room, hidden: false })));
-  expect(tab("Map")).toBeUndefined();
+  expect(tab("Code")).toBeUndefined();
   await act(async () => root.render(createElement(ShowPane, { media: true, source: chat, botId: "b1", hidden: false })));
-  expect(tab("Map")).toBeDefined();
+  expect(tab("Code")).toBeDefined();
 });
 
 it("says so when there are no files yet, in English and Korean", async () => {

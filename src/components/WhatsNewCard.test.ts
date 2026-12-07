@@ -10,6 +10,7 @@ import { applySkin } from "@/lib/skins";
 import { FORUM_SELECTION } from "@/lib/board";
 import { closeShow, useMapThread, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { WHATS_NEW } from "@/lib/whats-new";
+import * as usageStats from "@/lib/usage-stats";
 import { clipFacts } from "@/lib/testing/whats-new-clips";
 import { newerRelease } from "../../shared/release-order";
 import type { SceneModule } from "@/scenes/scene-host";
@@ -146,6 +147,16 @@ describe("whats new card", () => {
     return { tile, text };
   };
 
+  it("tracks the screen on mount and whatsnew.open on Show me", () => {
+    const screen = vi.spyOn(usageStats, "trackScreen");
+    const feature = vi.spyOn(usageStats, "trackFeature");
+    showMe("1.0.246", "See what your bot remembers");
+    expect(screen).toHaveBeenCalledExactlyOnceWith("whats-new");
+    expect(feature).toHaveBeenCalledExactlyOnceWith("whatsnew.open");
+    screen.mockRestore();
+    feature.mockRestore();
+  });
+
   it("opens Memory from its Show me", () => {
     const { tile, text } = showMe("1.0.246", "See what your bot remembers");
     expect(dispatch).toHaveBeenCalledWith({ type: "toggleSettings", open: true, memory: { line: "" } });
@@ -262,6 +273,70 @@ describe("whats new card", () => {
       expect(tiles[0].querySelector(".whats-new-tile-title")?.textContent).toBe(entry.tiles[0].title[locale]);
       expect(tiles[0].textContent).toContain(entry.tiles[0].line[locale]);
     }
+  });
+
+  it("shows the Code tab on the left and the Mac app on the right in 1.0.313, in English and Korean", () => {
+    const entry = WHATS_NEW["1.0.313"];
+    expect(entry.tiles.map((tile) => "show" in tile && tile.show)).toEqual(["map", "mac"]);
+    for (const locale of ["en", "ko"] as const) {
+      applyLocale(locale);
+      act(() => root.unmount());
+      root = createRoot(host);
+      render("1.0.313");
+      const tiles = [...host.querySelectorAll(".whats-new-tile")];
+      expect(tiles.map((tile) => tile.querySelector(".whats-new-tile-title")?.textContent)).toEqual(entry.tiles.map((tile) => tile.title[locale]));
+      for (const [i, tile] of entry.tiles.entries()) expect(tiles[i].textContent).toContain(tile.line[locale]);
+    }
+    expect(entry.tiles.every((tile) => tile.lightClip)).toBe(true);
+  });
+
+  it("opens this chat's Code tab from the Code tile's Show me in 1.0.313", () => {
+    const { tile, text } = showMe("1.0.313", "See changes in the Code tab");
+    let mapped: string | null = null;
+    const probe = createRoot(document.createElement("div"));
+    act(() => probe.render(createElement(() => ((mapped = useMapThread()), null))));
+    act(() => probe.unmount());
+    closeShow();
+    expect(mapped).toBe("t-atlas");
+    expect(tile.textContent).toBe(text);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("opens the Mac download from the Mac tile's Show me in 1.0.313", () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const { tile, text } = showMe("1.0.313", "Wink for Mac");
+    expect(open).toHaveBeenCalledExactlyOnceWith("https://github.com/aiedwardyi/orbit-releases/releases/latest", "_blank", "noopener,noreferrer");
+    open.mockRestore();
+    expect(tile.textContent).toBe(text);
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("shows the worker list tile alone in 1.0.320, with a light clip, in English and Korean", () => {
+    const entry = WHATS_NEW["1.0.320"];
+    expect(entry.tiles.map((tile) => "show" in tile && tile.show)).toEqual(["workers"]);
+    expect(entry.tiles[0].lightClip).toBeTruthy();
+    for (const locale of ["en", "ko"] as const) {
+      applyLocale(locale);
+      act(() => root.unmount());
+      root = createRoot(host);
+      render("1.0.320");
+      const tiles = [...host.querySelectorAll(".whats-new-tile")];
+      expect(tiles).toHaveLength(1);
+      expect(tiles[0].querySelector(".whats-new-tile-title")?.textContent).toBe(entry.tiles[0].title[locale]);
+      expect(tiles[0].textContent).toContain(entry.tiles[0].line[locale]);
+    }
+  });
+
+  it("opens this chat's side pane on the workers list from the worker list tile's Show me in 1.0.320", () => {
+    const { tile, text } = showMe("1.0.320", "See every worker at a glance");
+    let listed: string | null = null;
+    const probe = createRoot(document.createElement("div"));
+    act(() => probe.render(createElement(() => ((listed = useWorkersThread()), null))));
+    act(() => probe.unmount());
+    closeShow();
+    expect(listed).toBe("t-atlas");
+    expect(tile.textContent).toBe(text);
+    expect(dispatch).not.toHaveBeenCalled();
   });
 
   it("opens Settings > Themes at the four new themes from its Show me", () => {
@@ -589,10 +664,10 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps the previews under 5 MiB, room for 60 fps 2x tiles from 1.0.302 on", () => {
+  it("keeps the previews under 9 MiB, room for the 1.0.320 worker list clips in dark and light", () => {
     const dir = "src/assets/whats-new";
     const bytes = readdirSync(dir).reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
-    expect(bytes).toBeLessThan(5 * 1024 * 1024);
+    expect(bytes).toBeLessThan(9 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

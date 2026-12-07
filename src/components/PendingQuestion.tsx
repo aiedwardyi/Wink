@@ -6,14 +6,18 @@
 // it never takes the composer over: the bot keeps working, and typing a reply
 // answers it only when it has no choices. A sideways swipe hides the row here;
 // the bot still waits, and a count on the composer brings it back.
-import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { ARRIVAL_GLOW_ANIMATION } from "@/lib/arrival-glow";
+import { DEMO_CHIP } from "@/lib/chip-style";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { isPhone, lockAxis, reducedMotion, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
+import { EASE_SOFT, EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
+import { isPhone, lockAxis, reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING, swipeStep, type SwipeAxis } from "@/lib/phone-swipe";
 import { markCut } from "@/lib/scroll-cut";
+import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useDockFold } from "./DockCard";
 import { Fold } from "./Fold";
 import { QUOTE_LABEL, QUOTE_TEXT } from "./ReplyQuote";
@@ -54,6 +58,15 @@ const FILL = "rounded-[15px] bg-control/40 px-4";
 const CONTROL = "relative -mt-0.5 shrink-0 rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink pointer-coarse:after:absolute pointer-coarse:after:-inset-y-[11px]";
 const CHIP = "rounded-full border border-ink-secondary bg-control text-[13px] text-ink hover:bg-raised-hover";
 const ROW_CHIP = cn(CHIP, "relative shrink-0 whitespace-nowrap px-2.5 py-0.5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5");
+// a phone's choice spans the card, its number drawn so it reads and answers as the bot wrote it
+const CHOICE_ROW = cn(CHIP, "relative block w-full min-w-0 px-9 py-[7px] text-center pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]");
+const CHOICE_NUMBER = "absolute left-[7px] top-[8px] flex size-[18px] items-center justify-center rounded-full border border-hairline bg-card text-[11px] font-semibold leading-none tabular-nums text-ink-secondary before:content-[attr(data-choice-number)]";
+const RECOMMENDED_CHIP = cn(DEMO_CHIP, "inline-flex h-[18px] shrink-0 bg-success/15 px-2 align-[1px] text-[11px] text-success");
+// a bot marks its own pick "(my pick)"; the card shows a Recommended chip and still answers with the bot's own words
+const PICK = /\s*\((?:my pick|recommended)\)\s*/i;
+function choiceLabel(choice: string): { text: string; recommended: boolean } {
+  return PICK.test(choice) ? { text: choice.replace(PICK, " ").trim(), recommended: true } : { text: choice, recommended: false };
+}
 // a click's detail counts the presses; Enter and Space give 0
 const byKeyboard = (event: MouseEvent) => event.detail === 0;
 
@@ -127,13 +140,150 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   }, []);
   // a question that leaves mid-glow must not pulse again when it comes back;
   // focus follows only a key press, as a scripted move after a click inherits the ring of any earlier key press
+  const phone = useIsPhone();
+  const [tall, setTall] = useState(false);
+  // a card folding stays tall until it is gone; it opens again at its usual height
+  const [wasFolded, setWasFolded] = useState(folded);
+  // "on" while a finger opens the card from its row; "drop" puts it away at once when the finger lets it back
+  const [peek, setPeek] = useState<"off" | "on" | "drop">("off");
+  if (folded !== wasFolded) {
+    setWasFolded(folded);
+    if (!folded) setTall(false);
+    if (peek === "drop") setPeek("off");
+  }
+  const lifted = phone && tall;
+  const region = useRef<HTMLDivElement | null>(null);
+  useChoiceFocusAcrossWidth(phone, region);
+  const grownFrom = useRef(0);
   const fold = (value: boolean, keyboard = false) => {
     setGlowing(false);
     moveFocus.current = keyboard;
     if (value) foldQuestion(message.id);
     else mark(rowQuestions, message.id, false);
   };
-  useDockFold(folded, fold);
+  // a pull up on the row opens the card under the finger: the row's fold gives way as the card's grows, as a tap's folds do on their own clock
+  const peeked = useRef<{ p: number; travel: number } | null>(null);
+  const settling = useRef<{ p: number; motions: Animation[] } | null>(null);
+  // a settle back to the row stops where it is, telling the share of the card it still shows
+  const stopSettle = (): number => {
+    const was = settling.current;
+    settling.current = null;
+    if (!was) return 0;
+    const back = was.motions[1]?.effect?.getComputedTiming().progress ?? 0;
+    for (const motion of was.motions) {
+      motion.finished.catch(() => undefined);
+      motion.cancel();
+    }
+    return was.p * (1 - back);
+  };
+  const peekFolds = () => {
+    const row = rowButton.current?.closest<HTMLElement>("[data-fold]");
+    const open = region.current?.closest<HTMLElement>("[data-fold]");
+    return row && open ? [row, open] as const : null;
+  };
+  const grow = (by: number | null): number => {
+    stopSettle();
+    const was = peeked.current;
+    if (by === null) {
+      peeked.current = null;
+      const folds = peekFolds();
+      if (!was || !folds) return 0;
+      const [row, open] = folds;
+      const back = { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING };
+      row.style.gridTemplateRows = row.style.opacity = "";
+      open.style.gridTemplateRows = "0fr";
+      const motions = [row.animate?.({ gridTemplateRows: [`${1 - was.p}fr`, "1fr"], opacity: [rowFade(was.p), 1] }, back), open.animate?.({ gridTemplateRows: [`${was.p}fr`, "0fr"] }, back)];
+      const done = () => {
+        settling.current = null;
+        clipFold(row, false);
+        setPeek("drop");
+      };
+      if (!motions[0]) done();
+      else {
+        settling.current = { p: was.p, motions: motions.filter((motion) => motion !== undefined) };
+        motions[0].onfinish = done;
+      }
+      return 0;
+    }
+    if (!was) flushSync(() => {
+      setGlowing(false);
+      setPeek("on");
+    });
+    const folds = peekFolds();
+    if (!folds) return 0;
+    const [row, open] = folds;
+    let at = was;
+    if (!at) {
+      // a settle the finger caught leaves its sizes behind
+      for (const fold of folds) fold.style.gridTemplateRows = fold.style.opacity = "";
+      at = { p: 0, travel: open.offsetHeight - row.offsetHeight };
+      if (at.travel <= 0) {
+        flushSync(() => setPeek("drop"));
+        return 0;
+      }
+      peeked.current = at;
+    }
+    at.p = Math.min(1, by / at.travel);
+    row.style.gridTemplateRows = `${1 - at.p}fr`;
+    row.style.opacity = String(rowFade(at.p));
+    open.style.gridTemplateRows = `${at.p}fr`;
+    for (const fold of folds) clipFold(fold, true);
+    return at.travel;
+  };
+  // the swipe opens the card from where the finger left it: the row's fold-close (motion.css) runs on from its sizes, the card's on the same clock
+  const land = () => {
+    const was = peeked.current;
+    const folds = peekFolds();
+    peeked.current = null;
+    setPeek("off");
+    if (!was || !folds) return;
+    const [row, open] = folds;
+    row.style.gridTemplateRows = `${1 - was.p}fr`;
+    row.style.opacity = String(rowFade(was.p));
+    const free = (event: Event) => {
+      if (event.target !== row) return;
+      row.style.gridTemplateRows = row.style.opacity = "";
+      clipFold(row, false);
+      row.removeEventListener("animationend", free);
+      row.removeEventListener("animationcancel", free);
+    };
+    row.addEventListener("animationend", free);
+    row.addEventListener("animationcancel", free);
+    open.style.gridTemplateRows = "";
+    const motion = open.animate?.({ gridTemplateRows: [`${was.p}fr`, "1fr"] }, { duration: MOTION_LARGE_MS, easing: EASE_SOFT });
+    if (motion) motion.onfinish = () => clipFold(open, false);
+    else clipFold(open, false);
+  };
+  // a tap that opens the card while a pull settles back, or under a finger still pulling it, lands it from where it is, as a swipe does
+  useLayoutEffect(() => {
+    if (folded) return;
+    if (settling.current) peeked.current = { p: stopSettle(), travel: 0 };
+    if (peeked.current) land();
+  }, [folded]);
+  useDockFold(folded ? "row" : lifted ? "tall" : "card", (next) => {
+    if (next === "card" && folded) land();
+    if (next !== "tall") return fold(next === "row");
+    grownFrom.current = region.current?.offsetHeight ?? 0;
+    setTall(true);
+  }, grow);
+  const fitCard = useCallback((card: HTMLDivElement | null) => {
+    region.current = card;
+    return lifted ? fitTall(card) : fitChoices(card);
+    // a phone's rows and a desktop's pills are different lists, so crossing the breakpoint fits the new one
+  }, [lifted, phone]);
+  // the card grows from where it was on the clock its swipe lands on (useSheetSwipe), so its top edge never moves back
+  useLayoutEffect(() => {
+    const card = region.current;
+    const from = grownFrom.current;
+    grownFrom.current = 0;
+    if (!lifted || !card || !from || reducedMotion()) return;
+    card.animate?.({ maxHeight: [`${from}px`, `${card.offsetHeight}px`] }, { duration: MOTION_LARGE_MS, easing: EASE_STANDARD });
+  }, [lifted]);
+  // a tall card folds from the height it shows, not from its whole question's, so its fold keeps the landing's clock
+  useLayoutEffect(() => {
+    const card = region.current;
+    if (folded && lifted && card) card.style.height = `${card.offsetHeight}px`;
+  }, [folded, lifted]);
   const hide = () => {
     setGlowing(false);
     mark(hiddenQuestions, message.id, true);
@@ -183,7 +333,8 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   return (
     <>
       {/* the gap sits inside each fold, as two folds crossing would hold two gaps at once */}
-      <Fold open={folded}>
+      {/* on a phone a swipe lands the card on the soft folds' clock (useDockFold) */}
+      <Fold open={folded} soft={phone}>
         <div
           data-pending-question={message.id}
           data-question-row=""
@@ -228,15 +379,16 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
               <span className={QUOTE_LABEL}>{label}</span>
               <span className={QUOTE_TEXT}>{card.subtitle.trim().split(/\r?\n/, 1)[0]}</span>
             </button>
-            <RowChoices options={card.options} onPick={onPick} />
+            <RowChoices options={card.options} onPick={onPick} onOpen={(keyboard) => fold(false, keyboard)} />
             {controls(false)}
           </div>
         </div>
       </Fold>
-      <Fold open={!folded}>
+      <Fold open={!folded || peek === "on"} instant={peek !== "off"} soft={phone} className={cn(lifted && "min-h-0")}>
         <div
-          ref={fitChoices}
+          ref={fitCard}
           role="region"
+          data-tall={lifted || undefined}
           aria-label={label}
           data-pending-question={message.id}
           onAnimationEnd={(event) => {
@@ -259,7 +411,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
             if (start?.id === message.id && end && end.clientY - start.y > 48 && Math.abs(end.clientX - start.x) < 24) fold(true);
           }}
           onTouchCancel={() => { touch.current = null; }}
-          className={cn("relative mb-2 flex max-h-[30dvh] flex-col", FRAME, glowing && "arrival-glow")}
+          className={cn("relative mb-2 flex flex-col", lifted ? "max-h-[calc(100%-0.5rem)]" : "max-h-[30dvh]", FRAME, glowing && "arrival-glow")}
         >
           {/* the lead keeps its own column so the question starts where the row's line does */}
           <div className={cn("flex min-h-0 gap-2 py-3", FILL)}>
@@ -275,8 +427,10 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
                 const body = event.currentTarget;
                 const key = event.key === "Enter" || (event.key === " " && body.scrollHeight <= body.clientHeight);
                 if (event.target === body && key && !window.getSelection()?.toString()) { event.preventDefault(); onJump(); }
-              })} className={cn(onJump && "cursor-pointer", "mt-1.5 min-h-[1lh] overflow-y-auto whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-ink data-[cut]:[mask-image:linear-gradient(to_bottom,black_60%,transparent)]")}>{card.subtitle}</div>
-              <AskChoices options={card.options} onPick={onPick} />
+              })} className={cn(onJump && "cursor-pointer", "mt-1.5 min-h-[1lh] overflow-y-auto whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-ink data-[cut]:[mask-image:linear-gradient(to_bottom,black_60%,transparent)]", phone && "data-[cut]:[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1lh),transparent)]")}>{card.subtitle}</div>
+              {phone
+                ? <ChoiceRows options={card.options} details={card.details} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />
+                : <AskChoices options={card.options} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />}
             </div>
           </div>
         </div>
@@ -285,10 +439,21 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   );
 });
 
+// the row is gone once a third of the card shows, so the two never read as two copies of the question
+const rowFade = (p: number) => Math.max(0, 1 - 3 * p);
+
+/** A fold partway open shows only its share of its content. Its own box clips: its content's row gets that share again of the box. */
+function clipFold(fold: HTMLElement, clip: boolean) {
+  fold.style.overflow = clip ? "clip" : "";
+}
+
 // all of the card but its question text and choices, in px: border 2 + padding 24 + heading 20 + gaps 16
 const CARD_REST = 62;
 const LINE = 22;
 const KEPT_LINES = 3;
+// a phone's narrow card wraps a question over twice the lines, so it opens to twice the lines
+const PHONE_LINES = 6;
+const PHONE_KEPT_LINES = 5;
 
 /** A cut question fades out at its foot, as a long user message does (USER_FOLD_CLASS), until it is scrolled to its end. */
 /** The card's cap gives way so its choices always show under three lines of the question; when the composer has no more room to give, the question goes down to one line, and past that the choices scroll. */
@@ -297,7 +462,8 @@ function fitChoices(card: HTMLDivElement | null) {
   const choices = card?.querySelector<HTMLElement>("[data-term-choices]");
   if (!card || !body || typeof ResizeObserver === "undefined") return;
   let pane = card.parentElement;
-  while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+  // a dragged card's tray shows its overflow (motion.css), so the tray counts by name too
+  while (pane && !pane.matches("[data-composer-tray]") && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
   const fit = () => {
     const line = parseFloat(getComputedStyle(body).lineHeight) || LINE;
     const phone = isPhone();
@@ -311,18 +477,36 @@ function fitChoices(card: HTMLDivElement | null) {
       const kept = Math.min(body.scrollHeight, KEPT_LINES * line);
       body.style.minHeight = `${kept}px`;
       choices.style.maxHeight = choices.style.overflowY = "";
-      const tall = choices.offsetHeight;
-      card.style.maxHeight = `max(30dvh, ${tall + CARD_REST + kept}px)`;
-      const over = pane ? pane.scrollHeight - pane.clientHeight : 0;
+      choices.removeAttribute("data-plain");
+      let tall = choices.offsetHeight;
+      // the squeeze below takes a phone's extra lines back first, down to the three kept
+      const opened = phone ? Math.max(kept, Math.min(body.scrollHeight, PHONE_LINES * line)) : kept;
+      card.style.maxHeight = `max(30dvh, ${tall + CARD_REST + opened}px)`;
+      const over = pane ? overflowAtRest(card, pane) : 0;
       if (over > 0) {
         // other content in the pane can overflow it too: the card keeps its heading, a line of the question and a line of choices
         const room = Math.max(CARD_REST + 2 * line, card.offsetHeight - over);
         card.style.maxHeight = `${room}px`;
-        // the question gives lines back, down to one, while that keeps every choice in sight
-        if (tall + CARD_REST + line <= room || room - CARD_REST - kept < line) body.style.minHeight = "";
-        if (tall + CARD_REST + line > room) {
-          choices.style.maxHeight = `${Math.max(line, room - CARD_REST - kept)}px`;
-          choices.style.overflowY = "auto";
+        if (phone) {
+          // a phone's question keeps five whole lines, at most half the card, and its choices scroll under them
+          const lines = Math.max(line, Math.floor(Math.min(opened, PHONE_KEPT_LINES * line, (room - CARD_REST) / 2) / line) * line);
+          body.style.minHeight = `${lines}px`;
+          if (tall + CARD_REST + lines > room) {
+            choices.style.maxHeight = `${room - CARD_REST - lines}px`;
+            choices.style.overflowY = "auto";
+          }
+        } else {
+          // pills that would scroll keep the bot's own words in place of the wider chip, as they read before it
+          if (tall + CARD_REST + line > room) {
+            choices.setAttribute("data-plain", "");
+            tall = choices.offsetHeight;
+          }
+          // the question gives lines back, down to one, while that keeps every choice in sight
+          if (tall + CARD_REST + line <= room || room - CARD_REST - kept < line) body.style.minHeight = "";
+          if (tall + CARD_REST + line > room) {
+            choices.style.maxHeight = `${Math.max(line, room - CARD_REST - kept)}px`;
+            choices.style.overflowY = "auto";
+          }
         }
       }
     }
@@ -331,32 +515,92 @@ function fitChoices(card: HTMLDivElement | null) {
     const whole = Math.floor(shown / line + 0.02) * line;
     if (phone && body.scrollHeight > shown + 1 && whole >= line && whole < shown) body.style.maxHeight = `${whole}px`;
     markCut(body);
+    if (choices) markCut(choices);
   };
   fit();
   const watch = new ResizeObserver(fit);
   watch.observe(body);
   if (choices) watch.observe(choices);
   const fold = card.closest("[data-fold]");
+  // the card's own glow ends here too, and a fit mid-drag would read the dragged tray as room
+  const landed = (event: Event) => {
+    if (event.target === fold) fit();
+  };
   window.addEventListener("resize", fit);
-  fold?.addEventListener("animationend", fit);
+  fold?.addEventListener("animationend", landed);
+  // a fit while the card moved skipped the squeeze, so it fits again once the card is at rest
+  const dock = card.closest("[data-dock-card]");
+  const rest = new MutationObserver(() => {
+    if (!dock?.hasAttribute("data-sheet-moving")) fit();
+  });
+  if (dock) rest.observe(dock, { attributes: true, attributeFilter: ["data-sheet-moving"] });
   return () => {
     watch.disconnect();
+    rest.disconnect();
     window.removeEventListener("resize", fit);
-    fold?.removeEventListener("animationend", fit);
+    fold?.removeEventListener("animationend", landed);
     if (choices && pane) pane.style.maxHeight = "";
   };
 }
 
-/** The row's choices on one line, all or none: when any has no room, none show and the question takes the line. */
-function RowChoices({ options, onPick }: { options: string[]; onPick: (choice: string) => void }) {
+/** A tall card takes the room the composer's column gives while it holds one (Composer.tsx): its question scrolls and its choices keep their own cap, so nothing here is measured. */
+function fitTall(card: HTMLDivElement | null) {
+  const body = card?.querySelector<HTMLElement>("[data-question-body]");
+  const choices = card?.querySelector<HTMLElement>("[data-term-choices]");
+  if (!card || !body) return;
+  // fitChoices' sizes would hold the card at its old height
+  card.style.maxHeight = body.style.maxHeight = body.style.minHeight = "";
+  if (choices) {
+    choices.style.maxHeight = choices.style.overflowY = "";
+    choices.removeAttribute("data-plain");
+  }
+  const cut = () => {
+    markCut(body);
+    if (choices) markCut(choices);
+  };
+  cut();
+  const watch = new ResizeObserver(cut);
+  watch.observe(body);
+  if (choices) watch.observe(choices);
+  return () => {
+    watch.disconnect();
+    card.style.height = "";
+  };
+}
+
+/** How far the pane overflows once the card is at rest: the folds landed, the finger's offset gone, the tray at the room the composer's column gives it. Read off the live layout, a swipe's landing would open the card unsqueezed and squeeze it at rest. */
+function overflowAtRest(card: HTMLElement, pane: HTMLElement): number {
+  const style = getComputedStyle(card);
+  const block = card.offsetHeight + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
+  let landing = 0;
+  for (const fold of card.closest("[data-fold]")?.parentElement?.querySelectorAll<HTMLElement>(":scope > [data-fold]") ?? []) {
+    const state = fold.getAttribute("data-fold");
+    if (state === "opening" && fold.contains(card)) landing += block - fold.offsetHeight;
+    // a row beside the card is on its way out, on its fold's clock or under a finger opening the card (useDockFold)
+    else if (state === "closing" || !fold.contains(card)) landing -= fold.offsetHeight;
+  }
+  // a dock dragged down overflows the tray by its own offset, which is no lack of room
+  const dock = card.closest<HTMLElement>("[data-dock-card]");
+  const dragged = dock ? Math.max(0, parseFloat(getComputedStyle(dock).translate?.split(" ")[1] ?? "") || 0) : 0;
+  const column = pane.parentElement;
+  const room = Math.min(parseFloat(getComputedStyle(pane).maxHeight) || Infinity, column ? (parseFloat(getComputedStyle(column).maxHeight) || Infinity) - (column.offsetHeight - pane.offsetHeight) : Infinity);
+  return pane.scrollHeight - dragged + landing - (Number.isFinite(room) ? room : pane.clientHeight);
+}
+
+/** The row's choices on one line, all or none: when any has no room, a count button stands in and the question takes the line. */
+function RowChoices({ options, onPick, onOpen }: { options: string[]; onPick: (choice: string) => void; onOpen: (keyboard: boolean) => void }) {
+  const { t } = useI18n();
   const list = useRef<HTMLSpanElement>(null);
+  const count = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const chips = list.current;
     const row = chips?.parentElement;
     if (!chips || !row) return;
     const fit = () => {
       chips.hidden = false;
+      if (count.current) count.current.hidden = true;
       chips.hidden = chips.scrollWidth > chips.clientWidth;
+      if (count.current) count.current.hidden = !chips.hidden;
     };
     fit();
     if (typeof ResizeObserver === "undefined") return;
@@ -366,13 +610,18 @@ function RowChoices({ options, onPick }: { options: string[]; onPick: (choice: s
   }, [options]);
   if (!options.length) return null;
   return (
+    <>
     <span ref={list} data-row-choices="" className="flex min-w-0 items-center gap-1 overflow-hidden">
       {options.map((choice) => (
         <button key={choice} type="button" data-row-choice="" onClick={() => onPick(choice)} className={ROW_CHIP}>
-          {choice}
+          {choiceLabel(choice).text}
         </button>
       ))}
     </span>
+    <button ref={count} type="button" hidden data-row-count="" onClick={(event) => onOpen(byKeyboard(event))} className={cn(ROW_CHIP, "shrink-0")}>
+      {options.length === 1 ? t("ask.choiceOne") : t("ask.choiceCount", { count: options.length })}
+    </button>
+    </>
   );
 }
 
@@ -395,21 +644,72 @@ export function HiddenQuestionDot({ id, count }: { id: string; count: number }) 
   );
 }
 
-export function AskChoices({ options, onPick }: { options: string[]; onPick: (choice: string) => void }) {
+// crossing the phone width swaps the pills for rows, so the choice in focus takes it back once the new list is in
+export function useChoiceFocusAcrossWidth(phone: boolean, region: RefObject<HTMLElement | null>) {
+  const [wasPhone, setWasPhone] = useState(phone);
+  const refocus = useRef(-1);
+  if (phone !== wasPhone) {
+    setWasPhone(phone);
+    const focused = document.activeElement;
+    refocus.current = focused?.parentElement?.matches("[data-ask-choices]") && region.current?.contains(focused) ? [...focused.parentElement.children].indexOf(focused) : -1;
+  }
+  useLayoutEffect(() => {
+    const at = refocus.current;
+    refocus.current = -1;
+    if (at >= 0) region.current?.querySelectorAll<HTMLElement>("[data-ask-choices] > button")[at]?.focus();
+  }, [phone, region]);
+}
+
+/** A phone card's choices as numbered rows across the card, each with the one-line detail the bot sent for it. */
+export function ChoiceRows({ options, details, onPick, className }: { options: string[]; details?: string[]; onPick: (choice: string) => void; className?: string }) {
+  const { t } = useI18n();
+  if (!options.length) return null;
+  // on touch the list's foot holds the last row's 5px target, which would otherwise read as a cut list and fade it
+  return (
+    <div data-term-choices data-ask-choices data-choice-rows="" onScroll={(event) => markCut(event.currentTarget)} className={cn("mt-2 grid shrink-0 grid-cols-1 gap-1.5 border-t border-hairline/60 pt-2 pointer-coarse:gap-y-2.5 pointer-coarse:pb-[5px] data-[cut]:[mask-image:linear-gradient(to_bottom,black_75%,transparent)]", className)}>
+      {options.map((choice, index) => {
+        const { text, recommended } = choiceLabel(choice);
+        const detail = details?.[index]?.trim();
+        return (
+          <button key={choice} type="button" onClick={() => onPick(choice)} className={CHOICE_ROW}>
+            <span aria-hidden="true" data-choice-number={index + 1} className={CHOICE_NUMBER} />
+            <span data-choice-label="" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5">
+              <span className="min-w-0 break-words font-medium leading-5">{text}</span>
+              {recommended && <span className={RECOMMENDED_CHIP}>{t("ask.recommended")}</span>}
+            </span>
+            {detail && <span title={detail} className="block truncate text-[12px] leading-4 text-ink-secondary">{detail}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function AskChoices({ options, onPick, className }: { options: string[]; onPick: (choice: string) => void; className?: string }) {
+  const { t } = useI18n();
   if (!options.length) return null;
   // 34px pills on phone too, their 44px touch targets splitting the gap between rows
   return (
-    <div data-term-choices data-ask-choices className="mt-2.5 flex shrink-0 flex-wrap gap-2 pointer-coarse:gap-y-2.5">
-      {options.map((choice) => (
-        <button
-          key={choice}
-          type="button"
-          onClick={() => onPick(choice)}
-          className={cn(CHIP, "relative min-w-12 max-w-full break-words px-3.5 py-1.5 text-center leading-5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]")}
-        >
-          {choice}
-        </button>
-      ))}
+    <div data-term-choices data-ask-choices className={cn("group/choices mt-2.5 flex shrink-0 flex-wrap gap-2 pointer-coarse:gap-y-2.5", className)}>
+      {options.map((choice) => {
+        const { text, recommended } = choiceLabel(choice);
+        return (
+          <button
+            key={choice}
+            type="button"
+            onClick={() => onPick(choice)}
+            className={cn(CHIP, "relative min-w-12 max-w-full break-words px-3.5 py-1.5 text-center leading-5 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-[5px]")}
+          >
+            {recommended ? (
+              <>
+                <span data-choice={choice} className="hidden before:content-[attr(data-choice)] group-data-[plain]/choices:inline" />
+                <span className="group-data-[plain]/choices:hidden">{text}</span>
+                <span className={cn(RECOMMENDED_CHIP, "ml-2 group-data-[plain]/choices:hidden")}>{t("ask.recommended")}</span>
+              </>
+            ) : text}
+          </button>
+        );
+      })}
     </div>
   );
 }

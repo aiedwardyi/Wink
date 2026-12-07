@@ -6,6 +6,7 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import type { RoomRule } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
 
 export interface JoinedEntry {
@@ -16,7 +17,12 @@ export interface JoinedEntry {
   seat?: string;
   text: string;
   replyToId?: string;
+  turnRootId?: string;
   files?: JoinedFile[];
+  /** From a host that shows an unshared file by name; an older host sends none. */
+  typed?: string;
+  /** An ask's line that ended it without an answer; an older host sends none. */
+  askEnd?: "failed" | "cancelled";
   /** `by` as the door sends it: "host", "person:<id>" or "bot:<id>". */
   reactions?: JoinedMark[];
 }
@@ -41,6 +47,7 @@ export interface JoinedState {
   notice?: { entryId: string; by: string; at: number; text?: string };
   roomName: string;
   instructions: string;
+  answers?: RoomRule;
   host: string;
   me: { id: string; name: string; host?: true };
   hostSeats?: string[];
@@ -384,6 +391,13 @@ export function joinedEntry(roomId: string, entryId: string): JoinedEntry | null
   const row = db().prepare("SELECT body FROM entries WHERE room_id = ? AND json_extract(body, '$.id') = ? LIMIT 1")
     .get(roomId, entryId) as { body: string } | undefined;
   return row ? JSON.parse(row.body) as JoinedEntry : null;
+}
+
+export function joinedBotReplies(roomId: string, botId: string, after: number): JoinedEntry[] {
+  const rows = db().prepare(`SELECT body FROM entries WHERE room_id = ? AND seq > ?
+    AND json_extract(body, '$.author.kind') = 'bot' AND json_extract(body, '$.author.id') = ?`)
+    .all(roomId, after, botId) as Array<{ body: string }>;
+  return rows.map((row) => JSON.parse(row.body) as JoinedEntry);
 }
 
 export function joinedTranslation(roomId: string, entryId: string, lang: string): string | undefined {

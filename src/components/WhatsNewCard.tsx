@@ -5,14 +5,15 @@ import { LIGHT_SKIN_IDS, useSkin, type SkinId } from "@/lib/skins";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { FORUM_SELECTION } from "@/lib/board";
 import { showMap, showPane, showTimeline, showWorkers } from "@/lib/show-pane";
-import { WHATS_NEW, releaseNotesUrl, type WhatsNewTarget, type WhatsNewTile } from "@/lib/whats-new";
+import { WHATS_NEW, macDownloadUrl, releaseNotesUrl, type WhatsNewTarget, type WhatsNewTile } from "@/lib/whats-new";
+import { trackFeature, trackScreen } from "@/lib/usage-stats";
 import { useStore } from "@/state/store";
 import { SCENE_NAME, sceneOf, type SceneId } from "./ChatScene";
 import { Miniature } from "./SkinPicker";
 import "./WhatsNewCard.css";
 
 /** Animated images keep decoding while mounted, so a preview only mounts while it can be seen. */
-function useSeen(ref: RefObject<HTMLElement | null>): boolean {
+export function useSeen(ref: RefObject<HTMLElement | null>): boolean {
   const [seen, setSeen] = useState(false);
   useEffect(() => {
     const node = ref.current;
@@ -55,7 +56,7 @@ function useStill(): boolean {
 
 const isVideo = (src: string) => src.endsWith(".mp4");
 
-function Still({ src }: { src: string }) {
+export function Still({ src }: { src: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const draw = (source: CanvasImageSource, width: number, height: number) => {
@@ -131,6 +132,8 @@ export default function WhatsNewCard({ release, theme, closing, onClose }: { rel
   const skin = useSkin();
   const card = useRef<HTMLElement>(null);
   const visible = useSeen(card);
+  const shown = Boolean(theme || entry);
+  useEffect(() => { if (shown) trackScreen("whats-new"); }, [release, theme, shown]);
   useEffect(() => {
     if (!visible) return;
     const onKey = (event: KeyboardEvent) => {
@@ -165,6 +168,7 @@ export default function WhatsNewCard({ release, theme, closing, onClose }: { rel
                   tile={tile}
                   locale={locale}
                   onShow={(target) => {
+                    trackFeature("whatsnew.open");
                     const thread = state.bots.find((bot) => bot.id === state.selectedId)?.threadId;
                     if (target === "memory") dispatch({ type: "toggleSettings", open: true, memory: { line: "" } });
                     else if (target === "map") {
@@ -178,6 +182,7 @@ export default function WhatsNewCard({ release, theme, closing, onClose }: { rel
                     } else if (target === "forum") dispatch({ type: "select", id: FORUM_SELECTION, reveal: true });
                     else if (target === "models") window.dispatchEvent(new Event("orbit:open-model-picker"));
                     else if (target === "quick") window.dispatchEvent(new CustomEvent("orbit:open-model-picker", { detail: { view: "quick" } }));
+                    else if (target === "mac") window.open(macDownloadUrl, "_blank", "noopener,noreferrer");
                     else dispatch({ type: "toggleAppSettings", open: true, section: "themes", skins: target.skins });
                   }}
                 />

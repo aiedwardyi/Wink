@@ -17,6 +17,7 @@ import { createRoom, noticeText, roomEntry, roomPeople } from "./rooms/db.ts";
 import { roomBotsRefusal } from "./rooms/guards.ts";
 import { roomFile } from "./rooms/files.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoster, setPeopleOnly } from "./rooms/people-only.ts";
+import { groupOthers } from "./group-responders.ts";
 import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
 import { acceptedSendMatch, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
@@ -45,7 +46,7 @@ type GroupRouteDeps = {
   lastReply: Map<string, { text: string; messageId: string }>;
   sendSequencer: SendSequencer;
   resolveReplyTarget: (threadId: string, value: unknown) => Message | undefined;
-  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds?: readonly string[], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null) => Message;
+  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds?: readonly string[], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[]) => Message;
   /** A bot's own call: its line keeps file names, never the host's files, as on the host's room file routes. */
   botCaller?: (req: IncomingMessage) => boolean;
   userName: () => string;
@@ -206,7 +207,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const patch: Partial<Pick<GroupRecord, "cwd" | "defaultResponder" | "bulletin" | "setupCompletedAt" | "setupSkippedAt">> = {};
       if (body.action === "complete") {
         const checked = validateBotCwd(body.cwd ?? null);
-        if (!checked.ok) return json(res, 400, { error: checked.error });
+        if (!checked.ok) return json(res, 400, { error: checked.error, code: checked.code });
         if (typeof body.bulletin !== "string") return json(res, 400, { error: "bulletin must be a string" });
         if (body.bulletin.length > 12_000) return json(res, 400, { error: "bulletin must be at most 12000 characters" });
         const value = body.defaultResponder as { kind?: unknown; botId?: unknown } | null;
@@ -359,7 +360,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           return json(res, 409, { error: "the room's working folder is fixed after its first turn" });
         }
         const checked = validateBotCwd(body.cwd);
-        if (!checked.ok) return json(res, 400, { error: checked.error });
+        if (!checked.ok) return json(res, 400, { error: checked.error, code: checked.code });
         patch.cwd = checked.cwd ?? undefined;
       }
       if (body.picture !== undefined) {
@@ -466,6 +467,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const sendSeq = typeof body.sendSeq === "number" && Number.isSafeInteger(body.sendSeq) && body.sendSeq > 0 ? body.sendSeq : undefined;
       const anchor = body.sentAfterId;
       const sentAfterId = anchor === null || typeof anchor === "string" ? anchor : undefined;
+      const picked = Array.isArray(body.mentionIds) ? body.mentionIds.filter((id: unknown): id is string => typeof id === "string" && (group.memberIds.includes(id) || groupOthers(group).some((other) => other.id === id))) : [];
+      const mentionIds = picked.length ? picked : undefined;
       // nobody was asked to answer: no busy patch will come to end the sender's Thinking
       const idle = () => !groupIsWorking(store.group(group.id) ?? group);
       const receipt = await sendSequencer.run(
@@ -483,7 +486,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           }
           const stops = roomStops.get(group.id);
           await deps.syncSettled?.(threadId);
-          const roomFileIds = group.hosted && !deps.botCaller?.(req) ? await hostRoomFiles(group as HostedGroup, text, sendId) : [];
+          const roomFileIds = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, !deps.botCaller?.(req)) : [];
           const current = store.group(group.id);
           if (!current) throw Object.assign(new Error("no such group"), { status: 404 });
           if (current.threadId !== threadId) {
@@ -491,18 +494,18 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
               status: 409,
             });
           }
-          const steered = askerId && askerId !== current.busyBotId ? null : await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName }, current, text, replyTo, sendId, answersCard, roomFileIds, actedAt, waited, sendSeq, sentAfterId);
+          const steered = askerId && askerId !== current.busyBotId ? null : await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName }, current, text, replyTo, sendId, answersCard, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds);
           // a Stop during the steer await hands the line back, as a 1:1 Send now
           if (!steered && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
           // a typed line answers the open question, so its asker takes it; a mention still wins
-          const message = steered ?? startGroupTurn(current.id, text, replyTo, sendId, askerId ?? scanQuestion(store.messagesFor(threadId))?.from?.botId, answersCard, roomFileIds, actedAt, waited, sendSeq, sentAfterId);
+          const message = steered ?? startGroupTurn(current.id, text, replyTo, sendId, askerId ?? scanQuestion(store.messagesFor(threadId))?.from?.botId, answersCard, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds);
           const roomIdle = idle();
           if (sendId && roomIdle) broadcast({ kind: "group.send.idle", threadId, sendId });
           return { ok: true as const, threadId, message, idle: roomIdle };
         },
       ).catch((error: Error & { status?: number; code?: string; file?: string }) => {
         // a teammate's upload names its refused file the same way; the generic 5xx body would hide a full room
-        if (error.code !== "ROOM_FILE") throw error;
+        if (error.code !== "ROOM_FILE" && error.code !== "ROOM_TEXT") throw error;
         return { status: error.status ?? 500, body: { error: error.message, code: error.code, ...(error.file === undefined ? {} : { file: error.file }) } };
       });
       return "body" in receipt ? json(res, receipt.status, receipt.body) : json(res, 202, receipt);

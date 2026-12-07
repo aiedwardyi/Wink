@@ -26,6 +26,7 @@ import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
 import { sidebarWorkerStatus } from "@/lib/worker-status";
 import { turnElsewhere } from "@/lib/turn-stage";
 import { terminalAttentionCopy } from "@/lib/notify";
+import { shortcutLabel } from "@/lib/shortcuts";
 
 export { compactSidebarModelLabel } from "./BotModelLine";
 
@@ -292,6 +293,7 @@ function BotListItem({
   drag,
   onTerminalAttention,
   onReselect,
+  hotkey,
 }: {
   bot: Bot;
   density: SidebarDensity;
@@ -300,6 +302,8 @@ function BotListItem({
   onTerminalAttention?: (attention: TerminalAttention) => void;
   /** Tapping the row whose chat is already open changes no state, so the phone drawer closes here. */
   onReselect?: () => void;
+  /** Its Ctrl+number, shown on hover. */
+  hotkey?: number;
 }) {
   const { t, locale } = useI18n();
   const { state, dispatch } = useStore();
@@ -381,7 +385,7 @@ function BotListItem({
               selected ? "bg-raised ring-2 ring-raised" : "bg-panel ring-2 ring-panel",
             )}
           >
-            <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} />
+            <KeepGoingMark state={keepGoing} size={avatarSize >= 44 ? 12 : 10} accent={model?.accent} surface="sidebar" />
           </span>
         )}
         {terminalAttention && terminalCopy ? (
@@ -538,7 +542,8 @@ function BotListItem({
       data-sidebar-row-id={bot.id}
       data-sidebar-needs-you={asking || undefined}
       data-sidebar-chat-unread={bot.unread || undefined}
-      title={iconOnly ? iconLabel : undefined}
+      title={iconOnly ? iconLabel : hotkey ? bot.name : undefined}
+      data-tip-key={hotkey ? shortcutLabel("jump", hotkey) : undefined}
       {...dragProps}
     >
       {drag?.edge && (

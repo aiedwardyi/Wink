@@ -1,4 +1,5 @@
 import { VERIFY_LIMITS, type VerifyCardData, type VerifyCardStatus, type VerifyChecker, type VerifyCounts, type VerifyErrorCode, type VerifyIssue, type VerifyResult, type VerifyTile } from "../shared/live-verify.ts";
+import { verifyProblem } from "../electron/verify-protocol.mjs";
 import { redactSecretsInText } from "./redact.ts";
 import { docCardText, redactVerifyDoc } from "./verify-doc-card.ts";
 
@@ -82,9 +83,7 @@ export function redactVerifyCard(value: unknown): VerifyCardData | undefined {
   return out;
 }
 
-const problemRules = new Set(["page error", "broken image", "missing target", "local 404", "self sign-up", "sideways scroll", "phone menu gone", "placeholder contact", "lorem", "TODO", "undefined", "NaN"]);
-
-export const verifyProblems = (issues: VerifyIssue[]) => issues.filter(row => problemRules.has(row.rule));
+export const verifyProblems = (issues: VerifyIssue[]) => issues.filter(verifyProblem);
 const tokenCost = (text: string) => [...text].reduce((n, c) => n + (c.charCodeAt(0) < 128 ? 1 / 3 : 2), 0);
 type ReplyDetail = { result?: VerifyResult | null; errorCode?: VerifyErrorCode; counts?: VerifyCounts | null };
 

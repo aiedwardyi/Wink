@@ -9,6 +9,7 @@ import type { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, replacedModelLine } from "../shared/replaced-models.ts";
+import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns } from "./gemini-key-mode.ts";
 import type { ModelSelection, ProviderInstance } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { BotRecord, Store } from "./store.ts";
@@ -23,13 +24,13 @@ const extracted = source.statements.flatMap((node) => {
 
 function fixture(useDefault = true) {
   const bot = { id: "bot", modelSelection: { instanceId: "claude", model: "picked", mode: "automatic" }, approvePeerComms: false } as BotRecord;
-  const instances = ["claude", "added", "other", "codex"].map((instanceId) => ({
-    instanceId, driverKind: instanceId === "codex" ? "codex" : "claudeAgent", enabled: true,
+  const instances = ["claude", "added", "other", "codex", "antigravity"].map((instanceId) => ({
+    instanceId, driverKind: instanceId === "codex" ? "codex" : instanceId === "antigravity" ? "antigravityAgent" : "claudeAgent", enabled: true,
     models: { default: "picked", options: [{ id: "picked" }, { id: "claude-opus-5-5" }, { id: "old" }] },
     adapter: { capabilities: { agentsMcp: true, effortLevels: ["medium"] } },
     ...(["added", "other"].includes(instanceId) ? { account: { of: "claude" } } : {}),
   })) as unknown as ProviderInstance[];
-  const availability = new Map(instances.map((instance) => [instance.instanceId, true]));
+  const availability = new Map(instances.map((instance) => [instance.instanceId, instance.instanceId !== "antigravity"]));
   const rates = new Map();
   const signedOut = new Set<string>();
   const patch = vi.fn((_id: string, changes: Partial<BotRecord>) => Object.assign(bot, changes));
@@ -43,7 +44,8 @@ function fixture(useDefault = true) {
     instances: () => instances, accountBlocked: () => false,
   } as unknown as ProviderRegistry;
   const botAccounts = new BotAccounts(accounts, registry, {} as Store, { captured: () => null });
-  const globals = { accounts, botAccounts, registry,
+  const cfg: { gemini?: { chatAuth?: "login" | "key" } } = {};
+  const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
     automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
     providerSnapshots: { get: (id: string) => signedOut.has(id) ? { state: "available", authenticated: false } : undefined },
     store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, replacedModelLine, sameModelSelection, rememberAutomaticAvailability: () => {},
@@ -55,7 +57,7 @@ function fixture(useDefault = true) {
     resolvedBotSelection: (record: BotRecord, task?: { lastInstanceId: string; lastModel: string; threadId?: string }) => Promise<ModelSelection>;
     defaultSelection: () => Promise<ModelSelection>;
   };
-  return { ...context, bot, instances, availability, rates, signedOut, patch, append };
+  return { ...context, bot, instances, availability, rates, signedOut, patch, append, cfg };
 }
 
 describe("server account selection paths", () => {
@@ -135,6 +137,37 @@ describe("server account selection paths", () => {
     expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: line } });
   });
 
+  it.each(["pinned", "automatic"] as const)("sends a bot saved on a non-Gemini model on a Gemini key as the key-mode default in %s mode", async (mode) => {
+    const f = fixture(false);
+    f.cfg.gemini = { chatAuth: "key" };
+    f.availability.set("antigravity", true);
+    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-4-6-thinking", mode };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe(GEMINI_KEY_MODEL);
+    expect(f.bot.modelSelection).toMatchObject({ instanceId: "antigravity", model: GEMINI_KEY_MODEL, mode });
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: GEMINI_KEY_MODEL_MOVED } });
+  });
+
+  it("keeps a Google-login bot on a login-only model", async () => {
+    const f = fixture(false);
+    f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-4-6-thinking", mode: "pinned" };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe("claude-opus-4-6-thinking");
+    expect(f.patch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["gemini-4-argon-high", "gemini-4-neon-high", "Gemini 4 Argon (High) was replaced by Gemini 4 Neon (High)"],
+    ["gemini-3.8-flash-low", "gemini-4-hydrogen-low", "Gemini 3.8 Flash (Low) was replaced by Gemini 4 Hydrogen (Low)"],
+    ["gemini-3.1-pro-high", "gemini-4-carbon-high", "Gemini 3.1 Pro (High) was replaced by Gemini 4 Carbon (High)"],
+  ])("sends a Gemini bot saved on %s as %s, with one plain line", async (saved, current, line) => {
+    const f = fixture(false);
+    f.bot.modelSelection = { instanceId: "antigravity", model: saved, mode: "pinned" };
+    expect((await f.resolvedBotSelection(f.bot)).model).toBe(current);
+    expect(f.bot.modelSelection).toMatchObject({ instanceId: "antigravity", model: current, mode: "pinned" });
+    expect(f.append).toHaveBeenCalledTimes(1);
+    expect(f.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: line } });
+  });
+
   it("says nothing for a model that was never replaced", async () => {
     const f = fixture(false);
     f.bot.modelSelection = { instanceId: "codex", model: "gpt-6.2-sol", mode: "pinned" };
@@ -151,6 +184,21 @@ describe("server account selection paths", () => {
     expect(results).toEqual([f.bot.modelSelection, f.bot.modelSelection]);
     expect(f.append).toHaveBeenCalledExactlyOnceWith("first", {
       role: "bot", kind: "activity", tool: { name: "GPT-6 Astra was replaced by GPT-6.2 Astra", ok: true },
+    });
+    expect(f.patch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["pinned", "automatic"] as const)("sends a Grok bot saved on Grok 4.6 as Grok 4.7 with one line for two first sends in %s mode", async (mode) => {
+    const f = fixture(false);
+    f.instances.push({ ...f.instances[3]!, instanceId: "grok", driverKind: "grokAgent" } as ProviderInstance);
+    f.bot.modelSelection = { instanceId: "grok", model: "grok-4.6", mode, effort: "medium" };
+    const results = await Promise.all(["first", "second"].map((threadId) => f.resolvedBotSelection({ ...f.bot }, {
+      threadId, lastInstanceId: "grok", lastModel: "grok-4.7",
+    })));
+    expect(f.bot.modelSelection).toEqual({ instanceId: "grok", model: "grok-4.7", mode, effort: "medium" });
+    expect(results).toEqual([f.bot.modelSelection, f.bot.modelSelection]);
+    expect(f.append).toHaveBeenCalledExactlyOnceWith("first", {
+      role: "bot", kind: "activity", tool: { name: "Grok 4.6 was replaced by Grok 4.7", ok: true },
     });
     expect(f.patch).toHaveBeenCalledTimes(1);
   });

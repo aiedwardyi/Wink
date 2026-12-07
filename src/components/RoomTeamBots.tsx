@@ -1,7 +1,7 @@
 // Teammates' own bots in Room details' Bots: everyone's for the host, the room's and this PC's own on a joined room.
 import { useState } from "react";
 
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type MessageKey } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { addMyBot, removeMyBot, removeTeamBot, type JoinedPerson, type JoinedView } from "@/lib/team-rooms";
 import type { TeamBot } from "@/state/store-types";
@@ -10,14 +10,16 @@ import { useStore } from "@/state/store";
 import { RoomBotAvatar, type RoomBotLook } from "./Avatar";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
+import type { BotsDraft } from "./RoomDetailsBots";
+import { OwnBots, SUB_ROW } from "./RoomRoster";
 
 const NONE = new Set<string>();
 
-function BotRow({ bot, label, onRemove }: { bot: RoomBotLook & { id: string }; label: string; onRemove?: () => void }) {
+export function BotRow({ bot, label, sub = false, onRemove }: { bot: RoomBotLook & { id: string }; label: string; sub?: boolean; onRemove?: () => void }) {
   const { t } = useI18n();
   return (
-    <li data-room-team-bot={bot.id} className={`${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
-      <RoomBotAvatar bot={bot} state="happy" size={28} motion="none" motionKey={0} animated={false} />
+    <li data-room-team-bot={bot.id} className={sub ? SUB_ROW : `${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
+      <RoomBotAvatar bot={bot} state="happy" size={sub ? 24 : 28} motion="none" motionKey={0} animated={false} />
       <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{label}</span>
       {onRemove && (
         <button
@@ -39,42 +41,47 @@ const ownerLabel = (bot: TeamBot, people: readonly JoinedPerson[], t: ReturnType
 };
 
 /** The host's rows: every teammate's bot, which the host can take out. */
-export function TeammateBotRows({ roomId, bots, people, onProblem }: { roomId: string; bots: readonly TeamBot[]; people: readonly JoinedPerson[]; onProblem: () => void }) {
+export function TeammateBotRows({ roomId, bots, people, sub, onProblem }: { roomId: string; bots: readonly TeamBot[]; people: readonly JoinedPerson[]; sub?: boolean; onProblem: () => void }) {
   const { t } = useI18n();
-  return <>{bots.map((bot) => <BotRow key={bot.id} bot={bot} label={ownerLabel(bot, people, t)} onRemove={() => void removeTeamBot(roomId, bot.id).catch(onProblem)} />)}</>;
+  return <>{bots.map((bot) => <BotRow key={bot.id} bot={bot} label={ownerLabel(bot, people, t)} sub={sub} onRemove={() => void removeTeamBot(roomId, bot.id).catch(onProblem)} />)}</>;
 }
 
-/** Only for a host that takes teammates' bots. */
-export function JoinedBots({ room }: { room: JoinedView }) {
+/** Only for a host that takes teammates' bots. `nested`: the rows under your name in the one roster; they fold into the box `id`. */
+export function JoinedBots({ room, draft, nested }: { room: JoinedView; draft: BotsDraft; nested?: { bots: ReadonlyArray<RoomBotLook & { id: string }>; id: string; open: boolean } }) {
   const { t } = useI18n();
   const { state } = useStore();
-  const [picking, setPicking] = useState(false);
-  const [problem, setProblem] = useState(false);
+  const { adding: picking, setAdding: setPicking } = draft;
+  const [problem, setProblem] = useState<MessageKey | null>(null);
   const people = room.state?.people ?? [];
   const mine = room.myBots ?? [];
   const choices = state.bots.filter((bot) => !bot.hidden && !mine.some((added) => added.botId === bot.id));
-  const onProblem = () => setProblem(true);
+  const onProblem = (cause?: unknown) => setProblem(cause instanceof Error && cause.message === "someone in this room already has that name" ? "teamRoom.botNameTaken" : "errors.request");
   const add = (botId: string) => {
     setPicking(false);
+    setProblem(null);
     void addMyBot(room.roomId, botId).catch(onProblem);
   };
+  const removable = (bot: { id: string }) => (mine.some((own) => own.id === bot.id) ? () => void removeMyBot(room.roomId, bot.id).catch(onProblem) : undefined);
+  const addButton = room.status === "joined" && (
+    <button type="button" data-add-my-bot aria-expanded={picking} onClick={() => setPicking(!picking)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
+      + {t("groupWizard.addBot")}
+    </button>
+  );
   return (
     <>
-      <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
-        {room.state?.bots?.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} />)}
-        {room.state?.teamBots?.map((bot) => (
-          <BotRow key={bot.id} bot={bot} label={ownerLabel(bot, people, t)} onRemove={mine.some((own) => own.id === bot.id) ? () => void removeMyBot(room.roomId, bot.id).catch(onProblem) : undefined} />
-        ))}
-        {room.status === "joined" && (
-          <li className={DETAILS_ROW}>
-            <button type="button" data-add-my-bot aria-expanded={picking} onClick={() => setPicking(!picking)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
-              + {t("groupWizard.addBot")}
-            </button>
-          </li>
-        )}
-      </ul>
+      {nested ? (
+        <OwnBots id={nested.id} open={nested.open} add={addButton}>
+          {nested.bots.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub onRemove={removable(bot)} />)}
+        </OwnBots>
+      ) : (
+        <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
+          {room.state?.bots?.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} />)}
+          {room.state?.teamBots?.map((bot) => <BotRow key={bot.id} bot={bot} label={ownerLabel(bot, people, t)} onRemove={removable(bot)} />)}
+          {addButton && <li className={DETAILS_ROW}>{addButton}</li>}
+        </ul>
+      )}
       {picking && <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}><BotPickerList bots={choices} picked={NONE} onToggle={add} emptyHint={t("teamRoom.noBotsToAdd")} /></div>}
-      {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
+      {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
     </>
   );
 }

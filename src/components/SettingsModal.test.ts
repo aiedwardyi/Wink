@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { catalogs } from "@/lib/i18n-catalog";
+import { PHONE_SHEET_MAX } from "@/lib/phone-swipe";
 import { saveRainbowBox } from "@/lib/rainbow-box";
 import { SKINS } from "@/lib/skins";
 import { saveTerminalPopups, terminalPopupsEnabled } from "@/lib/terminal-popups";
@@ -178,11 +179,13 @@ describe("SettingsModal friends chrome", () => {
     ]);
   });
 
-  it("keeps Alt+T and Alt+U as nav shortcuts without hint text or a name tooltip", () => {
+  it("keeps Alt+T and Alt+U as nav shortcuts without hint text, shown only on hover", () => {
     const html = markup("themes");
     expect(html).not.toContain(">Alt+T<");
     expect(html).not.toContain(">Alt+U<");
-    expect(html).not.toContain('title="Themes"');
+    expect(html).toContain('title="Themes" data-tip-key="Alt+T"');
+    expect(html).toContain('title="Usage" data-tip-key="Alt+U"');
+    expect(html).not.toContain('title="General"');
     expect(html).toContain('aria-label="Themes"');
     expect(html).toContain('aria-keyshortcuts="Alt+T"');
     expect(html).toContain('aria-keyshortcuts="Alt+U"');
@@ -233,10 +236,11 @@ describe("SettingsModal friends chrome", () => {
     Object.defineProperty(window, "ogb", { value: undefined, configurable: true, writable: true });
   });
 
-  it("shows the same one switch without the desktop shell, on a phone or in a browser", () => {
+  it("shows the same row without the desktop shell, on a phone or in a browser, and no switch before the PC answers", () => {
     const html = markup("general");
-    expect((html.match(/aria-label="Crash reports and stats"/g) ?? [])).toHaveLength(1);
+    expect(html).toContain(">Crash reports and stats<");
     expect(html).toContain("Anonymous speed, crash and feature stats. Never chats, files or names.");
+    expect(html).not.toContain('role="switch" aria-label="Crash reports and stats"');
   });
 
   it("groups Advanced preferences in one card without repeated titles", () => {
@@ -264,6 +268,19 @@ describe("SettingsModal friends chrome", () => {
     expect(checked()).toContain("Off");
     const source = readFileSync(join(here, "SettingsModal.tsx"), "utf8");
     expect(source).toContain("onChange={saveRainbowBox}");
+  });
+
+  it("keeps the phone settings card at most a phone wide, except the full-screen Model Index", () => {
+    const dialog = (html: string) => html.match(/<div role="dialog"[^>]*>/)?.[0] ?? "";
+    try {
+      // SAFETY: isPhone() only reads matches.
+      window.matchMedia = ((media: string) => ({ media, matches: true })) as typeof window.matchMedia;
+      expect(dialog(markup("general"))).toContain(`max-width:${PHONE_SHEET_MAX}px`);
+      expect(dialog(markup("models-index"))).not.toContain("max-width");
+    } finally {
+      Reflect.deleteProperty(window, "matchMedia");
+    }
+    expect(dialog(markup("general"))).not.toContain("max-width");
   });
 
   it("leaves the model picker look to the theme, with no row for it", () => {

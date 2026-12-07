@@ -29,6 +29,9 @@ export const VERIFY_POLL_MAX_MS = 25_000;
 export const VERIFY_RUN_MS = 60_000;
 export const VERIFY_GRANT_MAX_MS = 230_000;
 export const VERIFY_RUN_STATES = ["preparing", "running", "completed", "blocked"];
+// Shared with the runner, so problemTotal past the 40-row cap counts the rows the card counts.
+const PROBLEM_RULES = new Set(["page error", "broken image", "missing target", "local 404", "self sign-up", "sideways scroll", "phone menu gone", "placeholder contact", "lorem", "TODO", "undefined", "NaN"]);
+export const verifyProblem = (row) => PROBLEM_RULES.has(row.rule);
 
 /** Main <-> wall IPC. The wall is the Wink-owned overlay view; pages get no IPC at all. */
 export const VERIFY_IPC = {

@@ -34,6 +34,11 @@ describe("wizard engine suggestion", () => {
     expect(resolveWizardModel(muse, "muse-ember-1.0")).toBe("muse-ember-1.0");
     expect(resolveWizardModel(muse, null)).toBe("muse-spark-1.3");
   });
+  it("keeps a Claude gateway model whose id is grok-4.6", () => {
+    const gateway = { ...engine("claude", "claudeAgent"), models: { default: "m", options: [{ id: "m", label: "M" }, { id: "grok-4.6", label: "Gateway Grok", custom: true }] } };
+    expect(wizardModelOptions(gateway).map((option) => option.id)).toEqual(["m", "grok-4.6"]);
+    expect(resolveWizardModel(gateway, "grok-4.6")).toBe("grok-4.6");
+  });
   const bases = [engine("claude", "claudeAgent"), engine("codex", "codex")];
   const copies = bases.flatMap((base, index) => Array.from({ length: index ? 1 : 3 }, (_, account) => ({
     ...base,
@@ -76,6 +81,12 @@ describe("wizard engine suggestion", () => {
     const pick = suggestEngine(instances, ["museAgent"])!;
     expect(pick.instance.instanceId).toBe("codex-1");
     expect(pick.substituted).toBe(true);
+  });
+
+  it("falls back to Hydrogen High, then Medium, before other Hydrogen tiers", () => {
+    const ag = (ids: string[]): InstanceInfo => ({ ...engine("ag-1", "antigravityAgent"), models: { default: ids[0]!, options: ids.map((id) => ({ id, label: id })) } });
+    expect(resolveWizardModel(ag(["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high"]), "gemini-4-argon-high")).toBe("gemini-4-hydrogen-high");
+    expect(resolveWizardModel(ag(["gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium"]), "gemini-4-argon-high")).toBe("gemini-4-hydrogen-medium");
   });
 
   it("returns null when nothing is connected", () => {

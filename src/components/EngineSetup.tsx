@@ -25,13 +25,24 @@ function hostPlatform(): Platform {
 
 /** The install command for this machine, or null when the engine has none
  * here (a GUI download, or a POSIX-only installer viewed on Windows). */
-export function installCommandFor(install: EngineInstall | undefined): string | null {
-  return install?.command?.[hostPlatform()] ?? null;
+export function installCommandFor(install: EngineInstall | undefined, host?: Platform): string | null {
+  return install?.command?.[host ?? hostPlatform()] ?? null;
 }
+
+export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
 
 /** Installed but missing the cloud account session. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
+}
+
+// Claude, Codex and Gemini report unknown when their auth check cannot tell, so only a confirmed sign-in is ready.
+const CONFIRMED_SIGN_IN = new Set(["claudeAgent", "codex", "antigravityAgent"]);
+
+export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access">): boolean {
+  const { state, authenticated } = instance.snapshot;
+  return state === "available" && (instance.access === "custom"
+    || (CONFIRMED_SIGN_IN.has(instance.driverKind) ? authenticated === true : authenticated !== false));
 }
 
 /** The first engine check has not answered yet. */
@@ -96,7 +107,8 @@ export function setupErrorAction(
   signIn?: boolean,
 ): "cli" | "retry" {
   if (instance && needsCli(instance)) return "cli";
-  if (instance && (needsSignIn(instance) || signIn)) return "cli";
+  // Gemini's driver publishes each turn's sign-in answer, so a Gemini sign-in error on an engine that reads signed in by now is ready to retry.
+  if (instance && (needsSignIn(instance) || (signIn && !(instance.driverKind === "antigravityAgent" && accountReady(instance))))) return "cli";
   return "retry";
 }
 
@@ -370,7 +382,7 @@ export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName
     <div aria-live="polite" data-sign-in-open={waiting || failed ? "" : undefined} data-sign-in-code={browserLine ? "" : undefined} className={`flex min-w-0 flex-col gap-1.5 break-keep text-[12px] text-ink-secondary ${row ? "items-center" : "items-end"}`}>
       {waiting ? <>
         {row?.(<>{openLink}{cancelButton}</>)}
-        {!browserLine && (!row || capture.code) && <span>{capture.code ? t("engines.enterCode") : t("engines.finishInBrowser")}</span>}
+        {!browserLine && <span>{capture.code ? t("engines.enterCode") : t(row && !deviceFlow ? "engines.finishInOpenedBrowser" : "engines.finishInBrowser")}</span>}
         {capture.code && <code className="select-all break-all font-mono text-[14px] text-ink">{capture.code}</code>}
         {capture.inputGeneration && <form className="flex max-w-full flex-wrap justify-end gap-2" onSubmit={(event) => { event.preventDefault(); void submitCode(); }}>
           <input type="password" value={loginCode} onInput={(event) => setLoginCode(event.currentTarget.value)}
@@ -404,7 +416,7 @@ export function EngineSetup({
 }) {
   const { t } = useI18n();
   const install = instance.install;
-  const installCommand = installCommandFor(install);
+  const installCommand = installCommandFor(install, instance.installHost);
   const signInCommand = install?.signInCommand;
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !needsCli(instance)));
   const command = signInOnly ? signInCommand : installCommand;

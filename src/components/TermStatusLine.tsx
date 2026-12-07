@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { shownModelSelection, useStore, type Bot, type InstanceInfo } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
+import { shortcutLabel } from "@/lib/shortcuts";
 import { shortPath } from "@/lib/short-path";
 import { museReading } from "@/lib/usage";
 import { chartSeries, leftOf, pace, splitWindows } from "@/lib/usage-pace";
@@ -113,6 +114,7 @@ function TermTicker({ hidden, identity, instance, instanceId, tightest, phone }:
     <div data-term-meters={tightest || !second ? 1 : 2}>
       <button ref={button} type="button" data-term-ticker="" onClick={activate}
         aria-haspopup={quick ? "dialog" : undefined} aria-expanded={quick ? open : undefined}
+        title={open ? undefined : t("settings.section.usage")} data-tip-key={open ? undefined : shortcutLabel("usage")}
         aria-label={name ? t("usage.chat.openAria", { name }) : t("usage.limits.openAria")}
         aria-describedby={[summaryId, reading ? ageId : ""].filter(Boolean).join(" ")}
         className={reading?.stale ? "text-ink-secondary hover:text-accent-text" : "hover:text-accent-text"}>

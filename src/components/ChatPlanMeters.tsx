@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { RateLimitWindow } from "../../server/contracts.ts";
 import { useI18n, type Translate } from "@/lib/i18n";
+import { shortcutLabel } from "@/lib/shortcuts";
 import { usageAccount } from "@/lib/accounts";
 import { planMeterWindows, windowExpired, windowKind } from "@/lib/usage";
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngine, UsageBoardWindow } from "@/lib/usage-board";
@@ -44,8 +45,8 @@ export function meterTarget(board: UsageBoard | null, instances: InstanceInfo[],
 }
 
 // An account the bar names a state for instead of its last reading.
-const offKey = (target: MeterTarget | null | undefined) => target?.account.signIn === "signed-out" ? "usage.chat.signedOut"
-  : target?.account.signIn === "payment-due" ? "usage.chat.paymentDue" : null;
+const offKey = (target: MeterTarget | null | undefined, keyMode = false) => target?.account.signIn === "signed-out" ? keyMode ? "usage.chat.needsKey" : "usage.chat.signedOut"
+  : target?.account.signIn === "payment-due" ? "usage.chat.paymentDue" : target?.account.signIn === "verify" ? "usage.desk.verify" : null;
 
 const liveWindows = (windows: UsageBoardWindow[], now: number) => windows.filter((window) => !windowExpired(window.resetsAt, now));
 
@@ -106,19 +107,20 @@ function BoardMeter({ windows, instanceId, identity = instanceId, hidden, now, o
   const board = useUsageBoard();
   const target = meterTarget(board.board, state.instances, instanceId);
   const at = now ?? Date.now();
+  const keyMode = target?.engine.engine === "gemini" && state.config?.gemini?.chatAuth === "key";
   if (meterWindows(target, windows, at).length === 0 && !offKey(target)) return null;
-  return <MeterLine windows={windows} now={now} onOpen={onOpenUsage} identity={identity} hidden={hidden} target={target} board={board} />;
+  return <MeterLine windows={windows} now={now} onOpen={onOpenUsage} identity={identity} hidden={hidden} target={target} board={board} keyMode={keyMode} />;
 }
 
-function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board }: {
+function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board, keyMode }: {
   windows: RateLimitWindow[] | undefined; now?: number; onOpen: () => void; identity?: string; hidden?: boolean;
-  target?: MeterTarget | null; board?: ReturnType<typeof useUsageBoard>;
+  target?: MeterTarget | null; board?: ReturnType<typeof useUsageBoard>; keyMode?: boolean;
 }) {
   const { t } = useI18n();
   const tick = useVisibleClock();
   const clock = now ?? tick;
   const button = useRef<HTMLButtonElement>(null);
-  const off = offKey(target);
+  const off = offKey(target, keyMode);
   const shown = meterWindows(target ?? null, windows, clock);
   const quick = Boolean(!hidden && target && board?.board && (shown.length > 0 || off));
   const [open, setOpen] = useQuickToggle(quick, identity);
@@ -127,6 +129,7 @@ function MeterLine({ windows, now, onOpen, identity = "", hidden, target, board 
     <div className="px-5 pb-1">
       <button ref={button} type="button" data-usage-meter="" onClick={quick ? () => { if (!open) trackScreen("usage-quick"); setOpen(!open); } : onOpen}
         aria-expanded={quick ? open : undefined} aria-haspopup={quick ? "dialog" : undefined}
+        title={open ? undefined : t("settings.section.usage")} data-tip-key={open ? undefined : shortcutLabel("usage")}
         aria-label={quick && target ? t("usage.chat.openAria", { name: engineName(target.engine.engine) }) : t("usage.limits.openAria")} className="usage-chat-button w-full cursor-pointer text-left">
         {off && target ? <span className="flex min-w-0 items-center gap-2 px-4 text-[12px]">
           <span data-meter-name="" className="min-w-0 truncate text-ink-secondary">{target.engine.accounts.length > 1 ? target.account.name : engineName(target.engine.engine)}</span>

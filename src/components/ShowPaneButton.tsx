@@ -3,60 +3,63 @@ import { PanelRightClose, PanelRightOpen } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { showWorkers, togglePane, useMapThread, useMediaThread, useShowItem, useTimelineThread, useToolsThread, useWorkersThread } from "@/lib/show-pane";
-import { closePane, useVerifyWatch } from "@/lib/verify-watch";
+import { shortcutLabel } from "@/lib/shortcuts";
+import { togglePane, usePaneOpen } from "@/lib/show-pane";
+import { closePane, togglePaneTool, useVerifyWatch } from "@/lib/verify-watch";
 import { openWorkerCount } from "@/lib/worker-status";
 import { COUNT_BADGE } from "./SidebarConversations";
 import { listedFor, useShareWorkers, WORKER_STATUS, workerCounts, type WorkerSource } from "./WorkerRows";
 
-/** What togglePane hears about a chat's workers: listed ones open Workers, else a Workers tab when the terminal is there. */
-export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefined => workers && listedFor(workers).length > 0 ? "listed" : workers?.onOpenTerminal ? "tab" : undefined;
+/** What togglePane hears about a chat's workers: listed ones or a group's bot jobs open Workers, else a Workers tab when the terminal is there. */
+export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefined => workers && (workers.jobs || listedFor(workers).length > 0) ? "listed" : workers?.onOpenTerminal ? "tab" : undefined;
 
 export function ShowPaneButton({ threadId, map, workers, className, inPane = false }: { threadId: string; map?: "idle" | "live"; workers?: WorkerSource; className?: string; inPane?: boolean }) {
   const { t } = useI18n();
-  const shown = useShowItem();
-  const media = useMediaThread();
-  const mapping = useMapThread();
-  const crew = useWorkersThread();
-  const timeline = useTimelineThread();
-  const tools = useToolsThread();
+  const paneOpen = usePaneOpen(threadId);
   const watch = useVerifyWatch();
   const ref = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
   useShareWorkers(threadId, inPane ? undefined : workers);
   const listed = workers ? listedFor(workers) : [];
   const hasWorkers = listed.length > 0;
-  const workerTab = hasWorkers || Boolean(workers?.onOpenTerminal);
+  const workerTab = hasWorkers || Boolean(workers?.onOpenTerminal || workers?.jobs);
   const counts = workerCounts(listed);
   const total = openWorkerCount(listed);
   const first = listed[0];
-  const badge = first && (counts.working > 0 || counts.waiting > 0 || counts.failed > 0);
+  const badge = first && counts.working > 0;
   const checking = watch?.threadId === threadId;
-  const onWorkers = crew === threadId;
-  const open = checking || shown?.threadId === threadId || media === threadId || mapping === threadId || onWorkers || timeline === threadId || tools === threadId;
+  const open = checking || paneOpen;
   useLayoutEffect(() => {
     if (!open && restoreFocus.current) { restoreFocus.current = false; ref.current?.focus(); }
   }, [open]);
+  useEffect(() => {
+    if (inPane) return;
+    // A tab key that shuts the pane from inside it hands the keyboard back here.
+    const onKeyClose = () => {
+      if (document.activeElement?.closest("[data-side-panel]")) restoreFocus.current = true;
+    };
+    window.addEventListener("orbit:pane-key-close", onKeyClose);
+    return () => window.removeEventListener("orbit:pane-key-close", onKeyClose);
+  }, [inPane]);
   useEffect(() => {
     if (!workerTab || inPane) return;
     const onToggle = () => {
       // Chat stays mounted under the terminal, so only the button that is not inert answers Alt+W.
       if (ref.current?.closest("[inert]")) return;
-      if (!onWorkers) return showWorkers(threadId);
-      if (document.activeElement?.closest("[data-side-panel]")) restoreFocus.current = true;
-      closePane();
+      togglePaneTool("workers", threadId, undefined);
     };
     window.addEventListener("orbit:toggle-worker-menu", onToggle);
     return () => window.removeEventListener("orbit:toggle-worker-menu", onToggle);
-  }, [workerTab, inPane, onWorkers, threadId]);
+  }, [workerTab, inPane, threadId]);
   return (
     <button
       ref={ref}
       type="button"
       data-show-pane-button
       aria-pressed={open}
-      aria-label={workerTab ? t("workers.stripAria", counts) : t("show.pane")}
+      aria-label={hasWorkers || workers?.onOpenTerminal ? t("workers.stripAria", counts) : t("show.pane")}
       title={t("show.pane")}
+      data-tip-key={workerTab && !inPane ? shortcutLabel("workers") : undefined}
       onClick={() => open ? closePane() : togglePane(threadId, map, paneWorkers(workers))}
       className={cn("relative shrink-0 rounded-md p-1.5 hover:text-ink md:hover:bg-raised text-ink-secondary", !inPane && "md:translate-x-3.5 md:-translate-y-[11px]", open && !inPane && "md:hidden", className)}
     >

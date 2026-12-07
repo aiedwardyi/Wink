@@ -10,6 +10,7 @@ import { SavedKeys } from "./ApiKeys";
 import { BackButton } from "./BackButton";
 import { updaterActions, useManualCheck, useUpdaterState } from "@/lib/updater";
 import { EnginesSettings } from "./EnginesSettings";
+import { useDevices } from "./DeviceSwitcher";
 import { ProfileFields } from "./ProfileFields";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 import { SegmentedRow } from "./Segmented";
@@ -29,7 +30,7 @@ import { isTransientUpdateError } from "../../shared/update-error.mjs";
 import { PhoneLinkSettings } from "./PhoneLinkSettings";
 import { PhoneNotificationSettings } from "./PhoneNotificationSettings";
 import { loadSidebarSide, saveSidebarSide, type SidebarSide } from "@/lib/sidebar-preferences";
-import { isPhone, saveVibration, vibrationEnabled } from "@/lib/phone-swipe";
+import { isPhone, PHONE_SHEET_MAX, saveVibration, vibrationEnabled } from "@/lib/phone-swipe";
 import { saveRainbowBox, useRainbowBox, type RainbowBox } from "@/lib/rainbow-box";
 import { saveTerminalPopups, useTerminalPopups } from "@/lib/terminal-popups";
 import { saveReplyStyle, useReplyStyle, type ReplyStyle } from "@/lib/reply-style";
@@ -49,22 +50,24 @@ import { Fold } from "./Fold";
 import { ActivityCard } from "./ActivityCard";
 import { AboutYouCard } from "./AboutYouCard";
 import { RoomFilesFolderRow } from "./RoomFilesFolderRow";
-import { trackSetting } from "@/lib/usage-stats";
+import { StorageRow } from "./StorageRow";
+import { trackScreen, trackSetting } from "@/lib/usage-stats";
+import { SHORTCUTS, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
 
 const SECTIONS: Array<{
   id: AppSettingsSection;
   icon: typeof User;
-  shortcut?: string;
+  shortcut?: ShortcutId;
 }> = [
   { id: "account", icon: User },
   { id: "about-you", icon: Import },
   { id: "general", icon: Settings },
   { id: "connections", icon: KeyRound },
-  { id: "usage", icon: Coins, shortcut: "Alt+U" },
+  { id: "usage", icon: Coins, shortcut: "usage" },
   { id: "companion", icon: MonitorSmartphone },
-  { id: "themes", icon: Palette, shortcut: "Alt+T" },
+  { id: "themes", icon: Palette, shortcut: "themes" },
   { id: "team", icon: Users },
-  { id: "models-index", icon: ChartScatter, shortcut: "Alt+I" },
+  { id: "models-index", icon: ChartScatter, shortcut: "modelsIndex" },
   { id: "shortcuts", icon: Keyboard },
 ];
 
@@ -97,10 +100,23 @@ function isMissingUpdateConfig(message?: string): boolean {
   return message.includes("app-update.yml") || message.includes("dev-app-update.yml");
 }
 
+const TEAM_REFRESH_MS = 30_000;
+
+async function readTeamStats(): Promise<TeamView> {
+  const body = await api("/api/team");
+  const people = body?.people;
+  const days = body?.days;
+  const now = Number(body?.now);
+  if (!Array.isArray(people) || !Array.isArray(days) || !Number.isFinite(now)) throw new Error("team");
+  return { now, days, people };
+}
+
 export function UpdatesRow() {
   const { t } = useI18n();
   const s = useUpdaterState(true);
   const { acknowledged, check } = useManualCheck(s?.status ?? "idle");
+  const [devices] = useDevices(!window.ogb?.updater);
+  const pcName = window.ogb?.updater ? undefined : devices.find((device) => device.current)?.name;
   const [appVersion, setAppVersion] = useState<string | null>(null);
   useEffect(() => {
     void window.ogb?.getAppVersion?.().then(setAppVersion, () => {});
@@ -127,7 +143,9 @@ export function UpdatesRow() {
                     : t("settings.updates.error")
                 : acknowledged
                   ? t("update.upToDate")
-                  : t("settings.updates.latest");
+                  : s?.checked
+                    ? t("settings.updates.latest")
+                    : t("settings.updates.notChecked");
   return (
     <Card>
       <div className="flex items-center justify-between gap-4">
@@ -147,7 +165,7 @@ export function UpdatesRow() {
           {s?.status === "available"
             ? t("settings.updates.download")
             : s?.status === "downloaded"
-              ? t("settings.updates.restart")
+              ? pcName ? t("settings.updates.restartOn", { name: pcName }) : t("settings.updates.restart")
               : t("settings.updates.check")}
         </button>
       </div>
@@ -451,14 +469,10 @@ export function SettingsModal({
         const account = await api("/api/google-account");
         const email = account?.state === "signed-in" && account.email ? String(account.email) : "";
         if (!email) throw new Error("session");
-        const body = await api("/api/team");
-        const people = body?.people;
-        const days = body?.days;
-        const now = Number(body?.now);
-        if (!Array.isArray(people) || !Array.isArray(days) || !Number.isFinite(now)) throw new Error("team");
+        const stats = await readTeamStats();
         if (gone) return;
         setTeamOwner(true);
-        setTeamStats({ now, days, people });
+        setTeamStats(stats);
       } catch {
         if (gone) return;
         setTeamOwner(false);
@@ -469,6 +483,19 @@ export function SettingsModal({
       gone = true;
     };
   }, [accountEmail, closing]);
+
+  useEffect(() => {
+    if (closing || section !== "team" || !teamOwner) return;
+    let gone = false;
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") void readTeamStats().then((stats) => { if (!gone) setTeamStats(stats); }, () => {});
+    };
+    const timer = setInterval(refresh, TEAM_REFRESH_MS);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, [closing, section, teamOwner]);
 
   useEffect(() => {
     if (closing) return;
@@ -548,6 +575,7 @@ export function SettingsModal({
           phone && section === "account" ? "h-auto" : "h-[560px]",
           fill && "h-full rounded-none border-0",
         )}
+        style={phone && !fill ? { maxWidth: PHONE_SHEET_MAX } : undefined}
       >
         {phone && (
           <div data-settings-underlay className={cn("flex min-h-0 min-w-0 flex-1 flex-col", page && "absolute inset-0")}>
@@ -584,8 +612,10 @@ export function SettingsModal({
                 key={id}
                 onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: id })}
                 aria-current={section === id ? "page" : undefined}
-                aria-keyshortcuts={shortcut}
+                aria-keyshortcuts={shortcut && SHORTCUTS[shortcut].join("+")}
                 aria-label={t(SECTION_KEY[id])}
+                title={shortcut && t(SECTION_KEY[id])}
+                data-tip-key={shortcut && shortcutLabel(shortcut)}
                 className={cn(
                   "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] max-md:shrink-0",
                   section === id ? "bg-control text-ink" : "text-ink-secondary hover:bg-control/50 hover:text-ink",
@@ -649,12 +679,16 @@ export function SettingsModal({
                 <VibrationRow />
                 <UpdatesRow />
                 <RoomFilesFolderRow />
+                <StorageRow />
                 <ErrorReportsRow />
                 {!window.ogb && <AnalyticsRow />}
                 <button
                   type="button"
                   aria-expanded={preferencesOpen}
-                  onClick={() => setPreferencesOpen((open) => !open)}
+                  onClick={() => {
+                    if (!preferencesOpen) trackScreen("settings-advanced");
+                    setPreferencesOpen((open) => !open);
+                  }}
                   className="flex w-full items-center justify-between rounded-xl border border-hairline/40 bg-card px-4 py-3 text-left hover:bg-control/60"
                 >
                   <span className="text-[14px] font-medium text-ink">{t("settings.advanced.title")}</span>

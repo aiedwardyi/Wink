@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { _resetCommsRoots, commit, release, reserve, ROOT_TURNS, rootForStart, type Reservation } from "./comms-root.ts";
+import { paneWakeStart } from "./pane-wake.ts";
 import { traceClaimedTurn } from "./turn-timing.ts";
 
 const source = ts.createSourceFile("index.ts", readFileSync(new URL("./index.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
@@ -85,14 +86,16 @@ it("hands the wake's own admission to startTurn and re-arms a busy wake", async 
   expect(compact(property("admit").initializer.getText(source))).toBe("(botId, threadId) => admitPaneWake(store, botId, threadId, commsBus.replyUnwoken)");
   const startTurn = vi.fn(async (..._args: unknown[]) => undefined);
   const noteArrived = vi.fn();
-  const wake = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWake", "isBusyRejection", "console", "teamSnags",
-    `return ${js(property("wake").initializer.getText(source))}`)(startTurn, "wake prompt", { noteArrived }, (error: { busy?: boolean }) => error.busy === true, console, undefined);
+  const store = { activePath: () => [{ id: "note-1", role: "bot", kind: "note", text: "done" }] };
+  const wake = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWake", "isBusyRejection", "console", "teamSnags", "paneWakeStart", "store",
+    `return ${js(property("wake").initializer.getText(source))}`)(startTurn, "wake prompt", { noteArrived }, (error: { busy?: boolean }) => error.busy === true, console, undefined, paneWakeStart, store);
+  const rootStart = { kind: "scheduled", fireKey: "pane:note-1" };
   const reservation: Reservation = { id: "credit", rootId: "root-a", kind: "wake" };
   wake("bot", "t", { rootId: "root-a", reservation });
   wake("bot", "t", { rootId: null, reservation: null });
   expect(startTurn.mock.calls.map((call) => call[2])).toEqual([
-    { threadId: "t", cardContinuation: true, paneNoteWake: true, commsRoot: "root-a", reservation },
-    { threadId: "t", cardContinuation: true, paneNoteWake: true },
+    { threadId: "t", cardContinuation: true, paneNoteWake: true, rootStart, commsRoot: "root-a", reservation },
+    { threadId: "t", cardContinuation: true, paneNoteWake: true, rootStart },
   ]);
   startTurn.mockRejectedValueOnce(Object.assign(new Error("busy"), { busy: true }));
   wake("bot", "t", { rootId: "root-a", reservation });

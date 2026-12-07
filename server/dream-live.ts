@@ -34,12 +34,14 @@ const askItemSchema = z.object({
   told: z.boolean().optional(),
 });
 const NOTES_STATES = ["checked", "unchanged", "off-here", "no-model", "stopped", "conflict", "error"] as const;
+// why a "no-model" pass checked nothing: the first judge that could not run or answer
+const notesReasonSchema = z.object({ judge: z.enum(["claude", "gemini"]), why: z.enum(["off", "unavailable", "usage", "signed-out", "failed", "unreadable"]), until: z.number().nullable().optional() });
 const planSchema = z.object({
   runId: z.string(),
   botId: z.string(),
   at: z.number(),
   mode: z.literal("dry"),
-  notes: z.object({ state: z.enum(NOTES_STATES), items: z.array(noteItemSchema) }),
+  notes: z.object({ state: z.enum(NOTES_STATES), items: z.array(noteItemSchema), reason: notesReasonSchema.optional() }),
   asks: z.object({ threads: z.number(), skipped: z.number(), unchecked: z.number(), items: z.array(askItemSchema) }),
   runUntil: z.number(),
   dropUntil: z.number(),
@@ -50,7 +52,7 @@ export type DreamPlan = z.infer<typeof planSchema>;
 export type AskItem = z.infer<typeof askItemSchema>;
 export type NoteItem = z.infer<typeof noteItemSchema>;
 export type DreamAsks = DreamPlan["asks"];
-export type DryNotes = { state: (typeof NOTES_STATES)[number]; moves: Move[] };
+export type DryNotes = { state: (typeof NOTES_STATES)[number]; moves: Move[]; reason?: z.infer<typeof notesReasonSchema> };
 
 export interface DreamLiveDeps {
   dataDir: string;
@@ -185,7 +187,7 @@ export function createDreamLive(deps: DreamLiveDeps) {
     const items: NoteItem[] = notes.state === "unchanged"
       ? (plans(botId).find((each) => each.notes.state === "checked" || each.notes.state === "unchanged")?.notes.items ?? []).map((item) => ({ ...item, history: archive }))
       : notes.moves.map((move) => ({ op: "move", target: `note:${sha8(move.text)}`, text: copy(move.text), by: copy(move.by), why: move.why, history: archive }));
-    const saved: DreamPlan = { runId, botId, at, mode: "dry", notes: { state: notes.state, items }, asks: asked, runUntil: at + RUN_KEEP_MS, dropUntil: at + DROPPED_KEEP_MS };
+    const saved: DreamPlan = { runId, botId, at, mode: "dry", notes: { state: notes.state, items, ...(notes.reason ? { reason: notes.reason } : {}) }, asks: asked, runUntil: at + RUN_KEEP_MS, dropUntil: at + DROPPED_KEEP_MS };
     const dir = join(botDir(botId), runId);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileAtomic(join(dir, "plan.json"), `${JSON.stringify(saved, null, 2)}\n`, { mode: 0o600 });

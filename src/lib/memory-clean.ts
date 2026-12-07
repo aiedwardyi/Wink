@@ -25,6 +25,8 @@ export type DreamRun = {
   mode: "dry";
   notes: {
     state: "checked" | "unchanged" | "off-here" | "no-model" | "stopped" | "conflict" | "error";
+    /** the first judge that could not run or answer; until is when its usage resets */
+    reason?: { judge: "claude" | "gemini"; why: "off" | "unavailable" | "usage" | "signed-out" | "failed" | "unreadable"; until?: number | null };
     items: { op: "move"; target: string; text: string | null; by: string | null; why: "duplicate" | "replaced" | "expired"; history: string }[];
   };
   asks: {

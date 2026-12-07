@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, RefreshCw } from "lucide-react";
 import { z } from "zod";
+import { emailNames } from "@/lib/account-email-names";
 import { accountReady } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { afterFold } from "@/lib/fold-press";
@@ -25,7 +26,7 @@ import { useUsageSwitch } from "@/lib/use-usage-switch";
 import { EngineSignIn } from "./EngineSetup";
 import { Fold } from "./Fold";
 import { ProviderBrandMark } from "./ProviderIcons";
-import { EmptyState } from "./SettingsPrimitives";
+import { EmptyState, ROW_BUTTON } from "./SettingsPrimitives";
 import { AccountPicker, EditableAccountName } from "./UsageAccounts";
 import { AccountBars, barSlots, WindowBar } from "./UsageBars";
 import { PagedAccounts, type RowSlots } from "./UsagePaged";
@@ -34,6 +35,7 @@ import { useCappedAccounts } from "./usage-cap";
 import { UsageChart, UsageSpark, type ChartTone } from "./UsageChart";
 import "./UsageDesk.css";
 import { trackFeature } from "@/lib/usage-stats";
+import { SHORTCUTS, shortcutLabel } from "@/lib/shortcuts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -138,6 +140,16 @@ export function mainFailedText(state: UsageBoardState, base: string, t: Translat
   return t(MAIN_REFUSED[why?.code ?? ""] ?? "usage.desk.mainFailed", { bot: why?.bot ?? "" });
 }
 
+export function OrderFailed({ retry }: { retry: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-[12px] text-danger">
+      {t("usage.desk.orderFailed")}
+      <button type="button" onClick={retry} className={cn(ROW_BUTTON, "text-ink")}>{t("usage.desk.retry")}</button>
+    </div>
+  );
+}
+
 /** One grey line per kind, newest only, last 24 h; wording only from the event's own names and labels. */
 function eventLines(engine: UsageBoardEngine, board: UsageBoard, clock: Clock) {
   const { t } = clock;
@@ -202,10 +214,15 @@ function Ticker({ board, engineId, select, phone, terminal, clock, instances }: 
   );
 }
 
-const STATE_KEY = { "signing-in": "usage.desk.signingIn", "signed-out": "engines.notSignedIn", "payment-due": "usage.chat.paymentDue", "cli-missing": "engines.notInstalled", draining: "usage.desk.draining", unknown: "usage.desk.statusUnknown" } as const;
+const STATE_KEY = { "signing-in": "usage.desk.signingIn", "signed-out": "engines.notSignedIn", "payment-due": "usage.chat.paymentDue", verify: "usage.desk.verifyStatus", "cli-missing": "engines.notInstalled", draining: "usage.desk.draining", unknown: "usage.desk.statusUnknown" } as const;
 /** Main, Switch and Sign In share one box: same height, width floor, radius and right edge; a larger touch target sits outside it on phones. */
 const SPOT = "usage-control relative inline-flex h-[22px] min-w-12 shrink-0 items-center justify-center whitespace-nowrap border px-2 text-[11px] leading-none [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-x-0 [@media(pointer:coarse)]:after:-inset-y-2";
 const BUTTON = "border-hairline bg-raised text-ink hover:bg-raised-hover";
+/** Electron's openExternal, else a new tab, as ImportProviderButtons opens a link. */
+function openOutside(url: string) {
+  if (window.ogb?.openExternal) void window.ogb.openExternal(url).catch(() => {});
+  else window.open(url, "_blank", "noopener,noreferrer");
+}
 export const ACCOUNT_ROW = "min-w-0 border-hairline/70 [&+&]:border-t";
 
 export function AccountRow({ engine, account, board, state, checked, terminal, clock, reloadInstances, signIn, name, settings = false }: {
@@ -217,6 +234,8 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
   const highlight = useUsageSwitch(checked);
   const instance = store.instances.find((each) => each.instanceId === account.id);
   const email = settings ? instance?.snapshot.account : null;
+  // Settings and the quick view both name a row by its email; only Settings adds the email line under it.
+  const emailName = emailNames(engine, store.instances).get(account.id);
   const pending = state.pending[engine.base];
   const switching = pending?.target === account.id;
   const spot = cn(SPOT, terminal ? "rounded-none" : "rounded-md");
@@ -226,6 +245,7 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
   // The small card keeps a Sign In button where the account already reads connected, never a stray "Connected".
   if (account.signIn === "signed-out" && instance && (settings || !accountReady(instance))) control = <div className="min-w-0 [grid-area:1/2] has-[span]:[grid-area:2/1/auto/-1] has-[span]:justify-self-end"><EngineSignIn instance={instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName={cn(spot, BUTTON)} /></div>;
   else if (account.signIn === "signed-out") control = <button type="button" data-sign-in="" onClick={signIn} className={cn(spot, BUTTON)}>{t("engines.signIn")}</button>;
+  else if (account.signIn === "verify" && account.verifyUrl) control = <button type="button" data-verify="" onClick={() => openOutside(account.verifyUrl!)} className={cn(spot, BUTTON)}>{t("usage.desk.verifyButton")}</button>;
   else if (account.signIn === "ready" && checked && !account.codexPromo) control = <span data-main-check="" className={cn(spot, "border-transparent text-accent-text")}>{t("accounts.main")}</span>;
   else if (account.signIn === "ready" && !account.credit && !account.codexPromo) control = (
     <button type="button" data-use="" aria-label={switching ? undefined : t("usage.desk.useAria", { name: account.name })}
@@ -239,7 +259,7 @@ export function AccountRow({ engine, account, board, state, checked, terminal, c
       className={cn(ACCOUNT_ROW, !reorder && "outline-none")}>
       <div data-account-head="" className="usage-account-head">
         <div className="usage-account-identity min-w-0">
-          {name ?? <EditableAccountName account={account} revision={board.revision} editable={settings && !account.credit && ["claude", "codex", "grok"].includes(engine.engine)} />}
+          {name ?? <EditableAccountName account={account} revision={board.revision} editable={settings && !account.credit && ["claude", "codex", "grok"].includes(engine.engine)} emailName={emailName} />}
           {email && <span data-account-email="" className="usage-email">{email}</span>}
         </div>
         {control}
@@ -571,11 +591,12 @@ export function UsageDesk({ closing = false }: { closing?: boolean }) {
           for (const each of board.engines) fold(each.base, !allFolded);
         }}>{t(allFolded ? "usage.desk.expandAll" : "usage.desk.collapseAll")}</button>
         <button type="button" data-usage-refresh="" disabled={pending.size > 0} aria-busy={pending.size > 0}
-          aria-label={t("usage.desk.refresh")} title={t("usage.desk.refreshKey")} aria-keyshortcuts="Alt+R" onClick={() => void refresh(board)}>
+          aria-label={t("usage.desk.refresh")} title={t("usage.desk.refresh")} data-tip-key={shortcutLabel("usageRefresh")} aria-keyshortcuts={SHORTCUTS.usageRefresh.join("+")} onClick={() => void refresh(board)}>
           <RefreshCw size={14} aria-hidden="true" className={cn(spin.spinning && "motion-safe:animate-spin")} onAnimationIteration={spin.onAnimationIteration} />
         </button>
       </div>
       {refreshFailed && <div role="alert" className="text-[12px] text-danger">{t(museAuthFailed ? "usage.desk.museSignIn" : "usage.desk.refreshFailed")}</div>}
+      {drag.failed && <OrderFailed retry={drag.retry} />}
       <div data-usage-sections="" ref={drag.ref} onPointerDown={drag.onPointerDown} onKeyDown={drag.onKeyDown} className="usage-sections">
       {state.status === "error" && <div role="status" data-board-status="" className="text-[12px] text-ink-secondary">{t("usage.desk.stale")}</div>}
       {ordered(board.engines.filter((each) => each.accounts.length), drag.orders.engines, (each) => each.base).map((each) => <EngineSection key={each.base} engine={each} board={board} state={state} stacked={phone}

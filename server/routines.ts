@@ -165,6 +165,7 @@ export interface RoutineManagerOptions {
     runOn: RoutineRunOn,
     triggerSource: RoutineRunTrigger,
     onDispatchError: (message: string) => void,
+    runId: string,
   ) => Promise<void>;
   /** Fires a local run in its chat as a control-plane turn, below its card. */
   startChatTurn: (run: RoutineRun, line: string, onDispatchError: (message: string) => void) => Promise<void>;
@@ -760,6 +761,7 @@ export class RoutineManager {
             run.runOn ?? "maus",
             triggerSource,
             (message) => this.failThread(task.threadId, message),
+            run.id,
           );
         } catch (error) {
           if (error instanceof Error && isBusyRejection(error)) this.requeue(run);

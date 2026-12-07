@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { composerEnterIntent, isComposerEnterKey } from "./composer-enter";
+import { composerEnterIntent, isComposerEnterKey, isHangul } from "./composer-enter";
 
 function enter(
   overrides: {
@@ -33,6 +33,18 @@ describe("isComposerEnterKey", () => {
     expect(isComposerEnterKey({ key: "Unidentified", code: "NumpadEnter" })).toBe(true);
     expect(isComposerEnterKey({ key: "Tab", code: "Tab" })).toBe(false);
     expect(isComposerEnterKey({ key: "Unidentified", code: "Enter" })).toBe(false);
+  });
+});
+
+describe("isHangul", () => {
+  it("tells Hangul from kana, kanji and Latin", () => {
+    expect(isHangul("요")).toBe(true);
+    expect(isHangul("ㅎ")).toBe(true);
+    expect(isHangul("日本語")).toBe(false);
+    expect(isHangul("にほん")).toBe(false);
+    expect(isHangul("你好")).toBe(false);
+    expect(isHangul("hi")).toBe(false);
+    expect(isHangul(null)).toBe(false);
   });
 });
 
@@ -85,6 +97,21 @@ describe("composerEnterIntent", () => {
 
   it("does not send the Enter that lands in the same frame as compositionend", () => {
     expect(composerEnterIntent(enter({ keyCode: 13 }), { composing: false, justEnded: true })).toBe("none");
+  });
+
+  it("sends the real Enter that follows a Hangul commit, never the IME's own", () => {
+    const hangul = { composing: false, justEnded: true, hangul: true };
+    expect(composerEnterIntent(enter({ keyCode: 13 }), hangul)).toBe("send");
+    expect(composerEnterIntent(enter({ ctrlKey: true, keyCode: 13 }), hangul)).toBe("send-after");
+    expect(composerEnterIntent(enter({ keyCode: 229, isComposing: true }), hangul)).toBe("none");
+    expect(composerEnterIntent(enter({}), hangul)).toBe("none");
+    expect(composerEnterIntent(enter({ shiftKey: true, keyCode: 13 }), hangul)).toBe("newline");
+    expect(composerEnterIntent(enter({ keyCode: 13 }), { ...hangul, composing: true })).toBe("none");
+    expect(composerEnterIntent(enter({ keyCode: 13 }), { ...hangul, touch: true })).toBe("newline");
+  });
+
+  it("still blocks the Enter after a Japanese or Chinese candidate pick", () => {
+    expect(composerEnterIntent(enter({ keyCode: 13 }), { composing: false, justEnded: true, hangul: false })).toBe("none");
   });
 
   it("still sends when isComposing is stuck after composition has ended", () => {

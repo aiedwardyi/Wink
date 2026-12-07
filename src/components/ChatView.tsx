@@ -1,5 +1,4 @@
 import { chatErrorText } from "@/lib/error-text";
-import { lateReportText } from "@/lib/late-report";
 import { ErrorDetails } from "./ErrorDetails";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { Fold } from "./Fold";
@@ -16,6 +15,7 @@ import {
   Crown,
   ListTree,
   Loader2,
+  NotebookPen,
   Pin,
   RefreshCw,
   Search,
@@ -35,6 +35,8 @@ import {
 } from "@/state/store";
 import { EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
+import { LinkedText } from "./LinkedText";
+import { GeminiKeyCard } from "./GeminiKey";
 import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
 import { TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
@@ -72,8 +74,9 @@ import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { paneWorkers, ShowPaneButton } from "./ShowPaneButton";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
-import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
-import { KeepGoingMark, keepGoingMarkState } from "./KeepGoingMark";
+import { NoteReport, WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
+import { KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
+import { useBotModel } from "./BotModelLine";
 import { ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { ModelPicker } from "./ModelPicker";
@@ -123,12 +126,13 @@ import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
-import { activeRunForBot, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { activeRunForBot, notesThreadReturn, routineThreadReturn, routineWorkingElsewhere } from "../../shared/working-thread";
+import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
 import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
-import { parsePaneNote, type PaneNote } from "../../shared/pane-note";
-import { NOTE_STATUS_KEY, noteText, noteTitle } from "@/lib/pane-note";
+import { parsePaneNote } from "../../shared/pane-note";
+import { noteTitle } from "@/lib/pane-note";
 import { listedRuns, shownState, waitingOnScreen, workerRuns, type WorkerRun } from "@/lib/worker-runs";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
@@ -208,6 +212,7 @@ export function ErrorRow({
   usageLimit,
   usageWait,
   signIn,
+  accountRefused,
   bound,
   folder,
   botId,
@@ -221,6 +226,8 @@ export function ErrorRow({
   usageLimit?: { resetsAt: number | null; model?: boolean };
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
   signIn?: boolean;
+  /** message is the provider's own line about the account: shown as written. */
+  accountRefused?: boolean;
   /** setupInstance is the account the turn failed on, not the bot's engine. */
   bound?: boolean;
   folder?: string;
@@ -241,7 +248,7 @@ export function ErrorRow({
     );
   }
   if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
-  const shown = chatErrorText(message, botName ?? t("errors.bot"), t);
+  const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
     <button
@@ -264,14 +271,14 @@ export function ErrorRow({
         <div className="flex items-start gap-2">
           <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" />
           <span className="min-w-0 break-words">
-            {setupInstance ? localizeServerLine(message, t) : shown?.text ?? message}
+            {setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}
           </span>
         </div>
         {!setupInstance && <ErrorDetails raw={shown?.raw} />}
         {action === "cli" && setupInstance ? (
           <>
             <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
-            {/* agy never reports signed-in, so the card can't flip to Retry */}
+            {/* a sign-in made outside Wink shows only at the next engine check */}
             {signIn && retryButton}
           </>
         ) : (
@@ -366,21 +373,13 @@ function ScreenFrame({ src, caption }: { src: string; caption?: string }) {
   );
 }
 
-function NoteReport({ note }: { note: PaneNote }) {
-  const { t } = useI18n();
-  return (
-    <>
-      {note.status && <div className="font-medium text-ink">{t(NOTE_STATUS_KEY[note.status])}</div>}
-      {lateReportText(noteText(note, t), t)}
-    </>
-  );
-}
-
 export const NoteMessage = memo(function NoteMessage({ message }: { message: Message }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const note = parsePaneNote(message.text ?? "");
   const title = noteTitle(note, t, message.noteType);
+  // a taken-home line is the whole note, so it shows open
+  if (message.takenHome) return <div data-orbit-note data-taken-home className="w-full max-w-2xl whitespace-pre-wrap break-words rounded-lg border border-hairline/30 bg-inset/25 px-3 py-2 text-[12.5px] leading-relaxed text-ink-secondary">{message.text}</div>;
   return (
     <div className="flex w-full flex-col items-start gap-1">
       <button
@@ -608,6 +607,7 @@ const MessagesList = memo(function MessagesList({
   onCancelEdit,
   onSubmitEdit,
   onRegenerate,
+  onRetryLast,
   onReply,
   onMessageMenu,
   onOpenTerminalPane,
@@ -632,7 +632,8 @@ const MessagesList = memo(function MessagesList({
   onStartEdit: (id: string) => void;
   onCancelEdit: () => void;
   onSubmitEdit: (id: string, text: string) => void;
-  onRegenerate: () => void;
+  onRegenerate: (() => void) | undefined;
+  onRetryLast: () => void;
   onReply: (message: Message) => void;
   onMessageMenu: (menu: MessageMenuRequest) => void;
   onOpenTerminalPane?: (sessionId: string) => void;
@@ -647,6 +648,8 @@ const MessagesList = memo(function MessagesList({
   const skin = useSkin();
   const terminal = isTerminalToolSkin(skin);
   const showToolCalls = showToolCallsEnabled(state.config);
+  // a refused key's error is a plain line: the docked key card is its way back
+  const geminiKeyMode = engine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
   const showActivities = showToolCalls || terminal;
   const shownRows = useChatPeekRows();
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, bot.threadId);
@@ -863,12 +866,13 @@ const MessagesList = memo(function MessagesList({
                     botName={bot.name}
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
-                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRegenerate : undefined}
-                    setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || m.tool.signIn ? engine : undefined}
+                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined}
+                    setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
                     bound={Boolean(accountId)}
                     usageLimit={m.tool.usageLimit}
                     usageWait={m.tool.usageWait}
                     signIn={m.tool.signIn}
+                    accountRefused={m.tool.accountRefused}
                     identities={state.instances.map((instance) => instance.snapshot.account)}
                   />
                 );
@@ -994,7 +998,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const phone = useIsPhone();
   const compactWindow = preview || phone;
   const { t } = useI18n();
-  const { state, dispatch, turnOrigin } = useStore();
+  const { state, dispatch, turnOrigin, refreshInstances } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1028,7 +1032,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     tasks: bot.tasks,
     runs: state.routineRuns,
     groups: state.groups,
-  });
+  }) ?? notesThreadReturn({ viewedThreadId: bot.threadId, tasks: bot.tasks, runs: state.routineRuns });
   const find = useSearchFindSeed(bot.threadId, !preview);
   const findOpen = find.findOpen;
   const { replyTo, selectReply: pickReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
@@ -1071,6 +1075,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const accepted = state.acceptedSends[bot.threadId];
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
+  const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
+  const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
   const messages = useMemo(
     () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
@@ -1091,7 +1097,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
   const workers = useMemo(() => runs.map((run) => ({ run, state: shownState(run, livePanes, lastChanged.get(bot.id)) })), [runs, livePanes, bot.id]);
   const paneMap = listedRuns(workers, livePanes).some((shown) => shown.state === "working" || shown.state === "waiting") ? "live" : "idle";
-  const paneSource = { name: bot.name, runs: workers, livePanes, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal };
+  const paneFace = useMemo(() => ({ bot: { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, avatarUrl: bot.avatarUrl, avatarCrop: bot.avatarCrop } }), [bot.name, bot.color, bot.mascotStyle, bot.avatarUrl, bot.avatarCrop]);
+  const paneSource = { name: bot.name, runs: workers, livePanes, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal, face: paneFace };
   const paneWorkerTab = paneWorkers(paneSource);
   // The side pane opens on Media, which waits for the whole chat's list: ask once the page is idle, with no turn live and nothing typed, only when the button would open Media.
   useEffect(() => {
@@ -1250,19 +1257,30 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const { close: closeJump } = jump;
   // latest closure behind a stable identity: every row would re-render on each append otherwise
   const submitEditLatest = useRef((_messageId: string, _text: string) => {});
-  submitEditLatest.current = (messageId: string, text: string) => {
-    setEditingId(null); // closes the editor first - a double Enter can't fork twice
-    const edited = jump.messages?.find((message) => message.id === messageId);
-    if (edited) {
-      closeJump();
-      setBottomFollow(true);
-      setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
-      if (edited.parentId) {
-        joinFails.current = 0;
-        setEditJoin({ key: transcriptKey, parentId: edited.parentId });
-      }
+  const editTakenLatest = useRef((_botId: string, _edited: Message | undefined) => {});
+  // the editor stays open until the edit is taken, so a failed one keeps its words
+  const editSending = useRef(false);
+  editTakenLatest.current = (botId: string, edited: Message | undefined) => {
+    if (botId !== bot.id || !edited) return;
+    closeJump();
+    setBottomFollow(true);
+    setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
+    if (edited.parentId) {
+      joinFails.current = 0;
+      setEditJoin({ key: transcriptKey, parentId: edited.parentId });
     }
-    dispatch({ type: "editMessage", botId: bot.id, messageId, text });
+  };
+  submitEditLatest.current = (messageId: string, text: string) => {
+    if (editSending.current) return; // a double Enter can't fork twice
+    editSending.current = true;
+    const botId = bot.id;
+    const edited = jump.messages?.find((message) => message.id === messageId);
+    dispatch({ type: "editMessage", botId, messageId, text, onSettled: (error) => {
+      editSending.current = false;
+      if (error) return;
+      setEditingId((current) => (current === messageId ? null : current));
+      editTakenLatest.current(botId, edited);
+    } });
   };
   const submitEdit = useCallback((messageId: string, text: string) => submitEditLatest.current(messageId, text), []);
   const lastUserMessage = useMemo(
@@ -1272,7 +1290,16 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // The selected leaf, or the prompt behind a long tool run, can sit on an
   // older page. Page back until the leaf lands; the prompt gets a few pages.
   const leafPaging = !preview && Boolean(bot.hasMore) && canonicalMessages.length === 0 && !jump.messages && !jump.pending;
-  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && !lastUserMessage;
+  // Regenerate reruns the request its answer belongs to; a later send with no answer is not it.
+  const answeredMessage = useMemo(() => {
+    const at = canonicalMessages.findIndex((m) => m.id === lastBotTextId);
+    return at < 0 ? undefined : canonicalMessages.slice(0, at).reverse().find((m) => m.role === "user" && m.kind === "text");
+  }, [canonicalMessages, lastBotTextId]);
+  const answerUnprompted = useMemo(
+    () => !answeredMessage && canonicalMessages.some((m) => m.id === lastBotTextId),
+    [answeredMessage, canonicalMessages, lastBotTextId],
+  );
+  const promptPaging = !preview && Boolean(bot.hasMore) && Boolean(canonicalMessages[0]?.parentId) && (!lastUserMessage || answerUnprompted);
   const joinPaging = editJoin?.key === transcriptKey && Boolean(bot.hasMore) && !bot.messages.some((message) => message.id === editJoin.parentId);
   // another view's join is kept; it resumes when its conversation is shown again
   if (editJoin?.key === transcriptKey && !joinPaging) setEditJoin(null);
@@ -1303,6 +1330,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
   // Stream buffers belong to the canonical tail, never an optimistic send.
   const lastMessage = canonicalMessages.at(-1);
+  // the refused line is saved with the chat, so the key form still docks on it after a restart
+  const keyRefusedRow = geminiKeyMode && lastMessage?.tool?.signIn ? lastMessage.id : undefined;
+  useEffect(() => { if (keyRefusedRow) void refreshInstances("passive"); }, [keyRefusedRow, refreshInstances]);
   const whatsNewAnchor = useWhatsNewAnchor();
   const turn = useThreadTurn(bot.threadId, lastMessage?.id);
   // Stage transitions (Preparing -> Waiting -> Reconnecting) swap presence
@@ -1375,13 +1405,15 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     ),
   } : null, [dockSlot, dockLive, activityLabel, since, bot, toolInFlight, noReply, modelSwitch.active, modelSwitch.open]);
 
-  // regenerate = fork the last user message with the same text — reuses the
+  // rerun = fork a user message with the same text — reuses the
   // existing branch machinery, so the old answer stays reachable via ‹ ›
-  const regenerate = useCallback(() => {
-    if (lastUserMessage?.text && !bot.busy) {
-      dispatch({ type: "editMessage", botId: bot.id, messageId: lastUserMessage.id, text: lastUserMessage.text });
+  const rerun = useCallback((message: Message | undefined) => {
+    if (message?.text && !bot.busy) {
+      dispatch({ type: "editMessage", botId: bot.id, messageId: message.id, text: message.text });
     }
-  }, [lastUserMessage, bot.busy, bot.id, dispatch]);
+  }, [bot.busy, bot.id, dispatch]);
+  const regenerate = useCallback(() => rerun(answeredMessage), [rerun, answeredMessage]);
+  const retryLast = useCallback(() => rerun(lastUserMessage), [rerun, lastUserMessage]);
 
   useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
 
@@ -1601,6 +1633,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const railShown = tall || hiddenCount > 0 || Boolean(bot.hasMore) || Boolean(jump.messages);
   const keepGoing = keepGoingMarkState(bot);
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
+  const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
+  const keepGoingAccent = useBotModel(bot)?.accent;
 
   return (
     <MediaViewerProvider threadId={bot.threadId} messages={shown}>
@@ -1678,7 +1712,14 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
               title={keepGoingLabel}
               className="shrink-0 rounded-md p-2 hover:bg-control"
             >
-              <KeepGoingMark state={keepGoing} size={14} />
+              <KeepGoingMark
+                state={keepGoing}
+                size={14}
+                accent={keepGoingAccent}
+                surface="header"
+                burstKey={keepGoingIgnite.burstKey}
+                onBurstDone={keepGoingIgnite.clearBurst}
+              />
             </button>
           )}
           <VerifyWatchIcon messages={messages} threadId={bot.threadId} />
@@ -1754,9 +1795,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             role="status"
             className="mb-2 flex items-center gap-2 rounded-lg border border-accent/25 bg-accent/[0.07] px-3 py-1.5"
           >
-            <Clock size={13} className="shrink-0 text-accent" />
+            {"notes" in runReturn ? <NotebookPen size={13} className="shrink-0 text-accent" /> : <Clock size={13} className="shrink-0 text-accent" />}
             <p className="min-w-0 flex-1 truncate text-[12.5px] text-ink">
-              {t("chat.routineRunThread", { name: runReturn.name })}
+              {t("notes" in runReturn ? "chat.notesFromThread" : "chat.routineRunThread", { name: runReturn.name })}
             </p>
             {(runReturn.group || runReturn.botThreadId) && (
               <button
@@ -1890,7 +1931,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onStartEdit={startEdit}
             onCancelEdit={cancelEdit}
             onSubmitEdit={submitEdit}
-            onRegenerate={regenerate}
+            onRegenerate={answeredMessage ? regenerate : undefined}
+            onRetryLast={retryLast}
             onReply={selectReply}
             onMessageMenu={setMenu}
             onOpenTerminalPane={onOpenTerminalPane}
@@ -1995,8 +2037,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && signInEngine.snapshot.authenticated === false && !(lastMessage?.tool?.setup || lastMessage?.tool?.signIn))}>
-          {signInEngine && <div className="px-5 pb-2"><SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} /></div>}
+        <DockCard open={Boolean(signInEngine && !bot.busy && (signInEngine.snapshot.authenticated === false || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
+          {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
+            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? retryLast : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
         </DockCard>
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}

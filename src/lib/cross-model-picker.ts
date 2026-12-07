@@ -1,6 +1,7 @@
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 import { defaultModelEffort, isEffortOffered, offeredEffortLevels } from "../../shared/model-effort.ts";
-import { isRetiredEngineKind } from "../../shared/model-selection.ts";
+import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { currentModel } from "../../shared/replaced-models.ts";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 export type PickerCell = { label: string; options: ModelOption[]; offList?: boolean };
@@ -17,17 +18,15 @@ const ENGINES = [
 const MODELS = new Map<string, string[]>(Object.entries({
   claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
   codex: ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
-  grokAgent: ["grok-4.7", "grok-4.6"],
+  grokAgent: ["grok-4.7"],
   museAgent: ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.0"],
 }));
-const GEMINI_VERSIONS = ["3.8"];
 const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
 
 /** Every model the picker grid offers; Gemini ids drop their -high/-medium/-low suffix. */
 export const PICKER_MODEL_IDS: readonly string[] = [
   ...[...MODELS.values()].flat(),
   ...GEMINI_4.map(([id]) => id),
-  ...GEMINI_VERSIONS.map((version) => `gemini-${version}-flash`),
 ];
 
 export function baseInstances(instances: InstanceInfo[]): InstanceInfo[] {
@@ -69,16 +68,21 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
     });
     let cells: PickerCell[];
     if (instance.driverKind === "antigravityAgent") {
-      cells = [
-        ...GEMINI_4.flatMap(([id, label]) => {
-          const options = catalog.filter((option) => new RegExp(`^${id.replace(/\./g, "\\.")}-(xhigh|high|medium|low)$`).test(option.id));
-          return options.length ? [{ label, options }] : [];
-        }),
-        ...GEMINI_VERSIONS.flatMap((version) => {
-          const options = catalog.filter((option) => new RegExp(`^gemini-${version.replace(".", "\\.")}-flash-(high|medium|low)$`).test(option.id));
-          return options.length ? [{ label: `Gemini ${version} Flash`, options }] : [];
-        }),
-      ];
+      const grouped = new Map<string, { label: string; options: ModelOption[] }>();
+      for (const [id, familyLabel] of GEMINI_4) grouped.set(id, { label: familyLabel, options: [] });
+      for (const option of catalog) {
+        const match = option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/);
+        if (!match) continue;
+        const family = match[1]!;
+        if (RETIRED_PICKER_MODEL_IDS.includes(family) || currentModel("antigravityAgent", option.id) !== option.id) continue;
+        let bucket = grouped.get(family);
+        if (!bucket) {
+          bucket = { label: option.label.replace(/\s*\((?:XHigh|High|Medium|Low)\)$/i, ""), options: [] };
+          grouped.set(family, bucket);
+        }
+        bucket.options.push(option);
+      }
+      cells = [...grouped.values()].filter((cell) => cell.options.length > 0);
     } else {
       const options = (MODELS.get(instance.driverKind) ?? []).flatMap((id) => catalog.filter((option) => option.id === id));
       cells = options.map((option) => ({ label: option.label.replace(/^Claude /, ""), options: [option] }));

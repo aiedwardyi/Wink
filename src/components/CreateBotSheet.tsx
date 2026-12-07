@@ -8,7 +8,9 @@ import { defaultModelSelection } from "@/lib/default-engine";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { BotAvatar } from "./Avatar";
 import { useI18n } from "@/lib/i18n";
+import { Presence } from "@/lib/use-presence";
 import { trackFeature } from "@/lib/usage-stats";
+import { RecentlyDeletedPanel, type TrashedBot } from "./SidebarConversations";
 
 export function CreateBotSheet({
   required,
@@ -29,10 +31,21 @@ export function CreateBotSheet({
   const [folder, setFolder] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [trash, setTrash] = useState<TrashedBot[]>([]);
+  const [trashOpen, setTrashOpen] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const canPick = Boolean(window.ogb?.pickFolder);
   const noEngines = isEmptyEngineLaunch(state.instances);
+
+  const refreshTrash = () => {
+    void api("/api/bot-trash")
+      .then((body: { bots?: TrashedBot[] }) => setTrash(body?.bots ?? []))
+      .catch(() => {});
+  };
+  useEffect(() => {
+    if (required) refreshTrash();
+  }, [required]);
 
   const close = () => {
     if (!required && !saving) {
@@ -232,9 +245,23 @@ export function CreateBotSheet({
                 {saving ? t("createBot.adding") : t("createBot.start")}
               </button>
             </div>
+            {required && trash.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTrashOpen(true)}
+                className="mt-3 w-full rounded-xl px-4 py-2 text-[13px] text-ink-secondary hover:bg-control hover:text-ink"
+              >
+                {t("chrome.recentlyDeleted")} ({trash.length})
+              </button>
+            )}
           </form>
         )}
       </div>
+      <Presence open={trashOpen}>
+        {(panelClosing) => (
+          <RecentlyDeletedPanel bots={trash} closing={panelClosing} onClose={() => setTrashOpen(false)} onChanged={refreshTrash} onRestored={() => {}} />
+        )}
+      </Presence>
     </div>
   );
 }

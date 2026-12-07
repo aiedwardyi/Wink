@@ -1,7 +1,7 @@
 import { RETIRED_GEMINI_FLASH_IDS } from "./model-selection.ts";
 
 export interface ReplacedModel {
-  engine: "claudeAgent" | "codex" | "antigravityAgent";
+  engine: "claudeAgent" | "codex" | "antigravityAgent" | "grokAgent";
   from: string;
   to: string;
   /** Picker names, for the one chat line when an old id still turns up. */
@@ -11,10 +11,16 @@ export interface ReplacedModel {
   resetSession?: true;
 }
 
+function geminiTierLabel(family: string, effort: string): string {
+  return `${family} (${effort[0]!.toUpperCase()}${effort.slice(1)})`;
+}
+
 function geminiFlashLabel(id: string): string {
   const [, version, , effort] = id.split("-");
-  return `Gemini ${version} Flash (${effort[0].toUpperCase()}${effort.slice(1)})`;
+  return geminiTierLabel(`Gemini ${version} Flash`, effort!);
 }
+
+const GEMINI_EFFORTS = ["high", "medium", "low"] as const;
 
 /** Oldest first. A swap is one new row; chains (6 Sol -> 6.1 Sol -> 6.2 Sol) resolve on their own. */
 export const REPLACED_MODELS: readonly ReplacedModel[] = [
@@ -24,7 +30,29 @@ export const REPLACED_MODELS: readonly ReplacedModel[] = [
   { engine: "codex", from: "gpt-5.6-terra", to: "gpt-6.1-terra", fromLabel: "GPT-5.6 Terra", toLabel: "GPT-6.1 Terra", resetSession: true },
   { engine: "codex", from: "gpt-6.1-sol", to: "gpt-6.2-sol", fromLabel: "GPT-6.1 Sol", toLabel: "GPT-6.2 Sol", resetSession: true },
   { engine: "codex", from: "gpt-6-astra", to: "gpt-6.2-astra", fromLabel: "GPT-6 Astra", toLabel: "GPT-6.2 Astra", resetSession: true },
+  { engine: "grokAgent", from: "grok-4.6", to: "grok-4.7", fromLabel: "Grok 4.6", toLabel: "Grok 4.7" },
   ...RETIRED_GEMINI_FLASH_IDS.map(([from, to]) => ({ engine: "antigravityAgent" as const, from, to, fromLabel: geminiFlashLabel(from), toLabel: geminiFlashLabel(to) })),
+  ...GEMINI_EFFORTS.map((effort) => ({
+    engine: "antigravityAgent" as const,
+    from: `gemini-3.8-flash-${effort}`,
+    to: `gemini-4-hydrogen-${effort}`,
+    fromLabel: geminiTierLabel("Gemini 3.8 Flash", effort),
+    toLabel: geminiTierLabel("Gemini 4 Hydrogen", effort),
+  })),
+  ...GEMINI_EFFORTS.map((effort) => ({
+    engine: "antigravityAgent" as const,
+    from: `gemini-4-argon-${effort}`,
+    to: `gemini-4-neon-${effort}`,
+    fromLabel: geminiTierLabel("Gemini 4 Argon", effort),
+    toLabel: geminiTierLabel("Gemini 4 Neon", effort),
+  })),
+  ...(["high", "low"] as const).map((effort) => ({
+    engine: "antigravityAgent" as const,
+    from: `gemini-3.1-pro-${effort}`,
+    to: `gemini-4-carbon-${effort}`,
+    fromLabel: geminiTierLabel("Gemini 3.1 Pro", effort),
+    toLabel: geminiTierLabel("Gemini 4 Carbon", effort),
+  })),
 ];
 
 const rowOf = (engine: string, model: string) => REPLACED_MODELS.find((row) => row.engine === engine && row.from === model);

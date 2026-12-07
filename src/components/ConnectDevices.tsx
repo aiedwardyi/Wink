@@ -163,7 +163,7 @@ export function ConnectDevices() {
       <p className="break-keep text-[13px] leading-relaxed text-ink-secondary">{t("settings.devices.b.intro")}</p>
       {ready ? <div data-pc-ready data-complete className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-secondary">
         <StepMark done step={1} label={t("settings.phone.pcReady")} />
-        <span className="text-ink">{t("settings.devices.thisPc")}</span>
+        <span className="text-ink">{t(window.ogb?.platform === "darwin" ? "settings.devices.thisMac" : "settings.devices.thisPc")}</span>
         {account && <span>· {t("settings.devices.signedInAs", { account })}</span>}
       </div> : <ol className="mt-3 flex flex-col gap-2">
         <Step n={1} done={installed} active={!installed} title={t("settings.phone.getTailscale")} label={t("settings.phone.pcReady")}>

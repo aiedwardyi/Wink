@@ -14,6 +14,7 @@ import { callerSnapshot } from "./comms-root.ts";
 import type { DecisionRow } from "./decision-log.ts";
 import { json, readBody } from "./http-helpers.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
+import { createTries } from "./tries.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { VERIFY_REASONS, verifyCardText, verifyProblems, verifyReplyText } from "./verify-message.ts";
 import { createReplay, listReplays, readReplay, replayThread, VERIFY_REPLAYS_DIR } from "./verify-replay.ts";
@@ -65,6 +66,8 @@ interface Run extends VerifyBridgeRun {
   threadId: string;
   turnId: string;
   episode?: string;
+  /** A Rerun's card's latest try episode, which can be newer than its auto episode. */
+  tried?: string;
   nonce: string;
   card: VerifyCardData;
   messageId?: string;
@@ -234,9 +237,12 @@ export function createVerifySite(deps: VerifySiteDeps) {
   const runs = new Map<string, Run>();
   const found = new Map<string, { turnId: string; problems: number }>();
   const episodes = new Map<string, string>();
+  // A card's latest try episode, so a Rerun, which has no turn, saves its try in the same episode.
+  const tried = new Map<string, string>();
   const pending = new Map<string, AbortController>();
   const queue: Array<() => void> = [];
   let slot: string | null = null;
+  const tries = createTries();
   const enabled = () => LIVE_VERIFY_V0 && (deps.platform ?? process.platform) === "win32";
   const reserve = (runId: string) => (slot === null || slot === runId ? ((slot = runId), true) : false);
   const free = (runId: string) => {
@@ -312,6 +318,9 @@ export function createVerifySite(deps: VerifySiteDeps) {
     if (status === "completed" && issues?.length && episode && !sameTurn) found.set(key, { turnId: episode, problems: issues.length });
     else if (fixed || !sameTurn) found.delete(key);
     const reply: VerifyToolReply = { status, runId: run.runId, ...(result ? { result } : {}), ...(errorCode ? { errorCode } : {}), text: verifyReplyText(status, run.site, { result, errorCode, counts }) };
+    const tryEpisode = run.tried ?? run.episode ?? (run.turnId || run.runId);
+    // Past the 40-row cap only problemTotal is a reading (issueTotal counts rows verifyProblems drops); a blocked check, like a failed link HEAD, makes none.
+    void tries({ bot: run.botId, chat: run.threadId, runId: run.runId, episode: tryEpisode, status, errorCode, problems: issues && result && !result.counts.blocked ? result.problemTotal ?? (result.issueTotal > result.issues.length ? undefined : issues.length) : undefined, files: [run.card.entry ?? run.site], repo: verifyLoopbackUrl(run.root) ? undefined : run.root });
     if (run.held && !run.messageId && !counts?.completed && !issues?.length) {
       if (run.recording) void Promise.resolve(run.stream).finally(() => { if (runs.get(run.runId) === run) runs.delete(run.runId); });
       drop(run);
@@ -329,6 +338,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
     }
     try {
       writeCard(run, { status, counts, issues, issueTotal: issues?.length, notChecked: result?.notChecked, details, errorCode, fixed, endedAt: Date.now() });
+      tried.set(run.messageId!, tryEpisode);
       if (run.recording) patchCard(run, { live: undefined });
     } catch {
       return blocked("internal", run.site);
@@ -528,6 +538,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
       };
       run.messageId = store.activePath(body.threadId).find(message => message.verify?.runId === runId)?.id;
       run.episode = [...episodes].find(([, id]) => id === run.messageId)?.[0];
+      run.tried = tried.get(run.messageId ?? "");
       runs.set(nextId, run);
       if (slot !== null) writeCard(run, { status: "waiting" });
       const refused = await acquire(nextId, undefined, toolDeadline);

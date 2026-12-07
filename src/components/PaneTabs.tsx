@@ -1,35 +1,39 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Bot, FileText, Folder, Globe, History, Image as ImageIcon, Images, Map as MapIcon, MonitorCheck, Plus, TerminalSquare, X, type LucideIcon } from "lucide-react";
+import { Bot, CodeXml, FileText, Folder, Globe, History, Image as ImageIcon, Images, MonitorCheck, Plus, TerminalSquare, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { EASE_STANDARD, MOTION_MODERATE_MS } from "@/lib/motion";
 import { hapticTick, reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "@/lib/phone-swipe";
-import { moveTab, PANE_KEY, type PaneEntry, type PaneTool } from "@/lib/show-pane";
+import { moveTab, type PaneEntry, type PaneTool } from "@/lib/show-pane";
 import { LIFT_SCALE, LONG_PRESS_MS, LONG_PRESS_SLOP, soften } from "@/lib/use-touch-drag";
 import { MENU_CLASS, menuKeyDown } from "./MessageMenu";
+import { shortcutLabel } from "@/lib/shortcuts";
+import { useBackLayer } from "@/lib/use-back-layer";
 
 export const FILE_ICON = { image: ImageIcon, pdf: FileText, page: Globe, text: FileText, folder: Folder };
-export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: MapIcon, timeline: History, terminal: TerminalSquare };
+export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: CodeXml, timeline: History, terminal: TerminalSquare };
 export const TOOL_LABEL = { workers: "show.workers", media: "show.media", check: "show.check", map: "show.map", timeline: "show.timeline", terminal: "terminal.title" } as const;
 const ROW = "flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink";
 const LIFT_SHADOW = "0 8px 24px rgb(0 0 0 / .35)";
 
-export interface ToolRow { tool: PaneTool; off?: string }
+/** off: why the tool has nothing yet; open: its tab is already up, so the + menu cannot add another. */
+export interface ToolRow { tool: PaneTool; off?: string; open?: boolean }
 export interface TabView { key: string; entry: PaneEntry; name: string; icon: LucideIcon }
 
 function ToolRows({ rows, onPick }: { rows: readonly ToolRow[]; onPick: (tool: PaneTool) => void }) {
   const { t } = useI18n();
   return (
     <>
-      {rows.map(({ tool, off }) => {
+      {rows.map(({ tool, off, open }) => {
         const Icon = TOOL_ICON[tool];
+        const dim = Boolean(off) || open;
         return (
-          <button key={tool} type="button" role="menuitem" data-pane-tool={tool} aria-disabled={off ? true : undefined} title={off} onClick={() => { if (!off) onPick(tool); }} className={cn(ROW, off ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
+          <button key={tool} type="button" role="menuitem" data-pane-tool={tool} aria-disabled={dim || undefined} title={off} onClick={() => { if (!dim) onPick(tool); }} className={cn(ROW, dim ? "cursor-default opacity-45" : MENU_ITEM_HOVER)}>
             <Icon size={16} aria-hidden className="shrink-0 text-ink-secondary" />
             <span className="flex-1">{t(TOOL_LABEL[tool])}</span>
-            <kbd className="pl-6 font-sans text-[12px] text-ink-secondary">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : `Alt+${PANE_KEY[tool]}`}</kbd>
+            <kbd className="pl-6 font-sans text-[12px] text-ink-secondary pointer-coarse:hidden">{tool === "terminal" ? `${window.ogb?.platform === "darwin" ? "⌘" : "Ctrl+"}\`` : shortcutLabel(tool)}</kbd>
           </button>
         );
       })}
@@ -50,6 +54,10 @@ export function PaneToolMenu({ rows, onPick }: { rows: readonly ToolRow[]; onPic
     if (over > 0) box.style.left = `${at.left - over}px`;
     box.querySelector<HTMLElement>("button:not([aria-disabled])")?.focus();
   }, [at]);
+  useBackLayer(Boolean(at), () => {
+    setAt(null);
+    opener.current?.focus();
+  });
   useEffect(() => {
     if (!at) return;
     const away = (event: globalThis.PointerEvent) => {
@@ -276,7 +284,7 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
         const on = tab.key === active;
         return (
           <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className="show-pane-tab" onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
-            <button type="button" role="tab" aria-selected={on} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
+            <button type="button" role="tab" aria-selected={on} title={typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={13} aria-hidden className="shrink-0" />
               <span>{tab.name}</span>
             </button>

@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { z } from "zod";
 
-import { CREDENTIAL_TARGETS, credentialIsConfigured, customCredentialId, customCredentialTarget, isCredentialTargetId, isReusableCredentialRequest, parseCustomService, type CredentialId, type CredentialTargetId } from "../shared/credential-request.ts";
+import { CREDENTIAL_TARGETS, credentialIsConfigured, customCredentialId, customCredentialTarget, isCredentialTargetId, isOpenCredentialRequest, parseCustomService, type CredentialId, type CredentialTargetId } from "../shared/credential-request.ts";
 import { EXTENDED_REACTIONS } from "../shared/reactions.ts";
 import type { AskReply } from "./ask-bot.ts";
 import type { watchAskHold } from "./ask-hold.ts";
@@ -22,7 +22,7 @@ import type { ComputerControl } from "./computer-control.ts";
 import { newId, type ModelSelection } from "./contracts.ts";
 import { DATA_DIR, type AppConfig } from "./config.ts";
 import { appendDecision } from "./decision-log.ts";
-import { acceptPeerTask, drainWaitingOn, finishDelegatedTurn, pollDelegation, queueDelegation, resolveDelegationId, type DelegatedTurn, type QueueResult, type drainDelegations } from "./delegations.ts";
+import { acceptPeerTask, drainWaitingOn, finishDelegatedTurn, pollDelegation, queueDelegation, resolveBotId, resolveDelegationId, type DelegatedTurn, type QueueResult, type drainDelegations } from "./delegations.ts";
 import { handMail, recentDelegations, toolMailResult } from "./mail.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { generateImageFile, generateImageRequestSchema } from "./generate-image.ts";
@@ -355,22 +355,24 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!source) return json(res, 403, { error: "unknown sender" });
       const snapshot = deps.resolveCommsCaller ? captured : callerSnapshot(source.botId, source.threadId);
       const fromBotId = source.botId;
-      const toBotId = String(body.toBotId ?? "");
+      const requestedId = String(body.toBotId ?? "");
       const message = String(body.message ?? "").trim();
       const reader = body.reader === true;
       const depth = snapshot?.depth ?? 0;
       if (deps.readOnlyTurn(fromBotId, source.threadId)) return json(res, 403, { error: readOnlyRefusal("ask_bot") });
-      if (!toBotId || !message) return json(res, 400, { error: "toBotId and message required" });
-      if (toBotId === fromBotId) return json(res, 400, { error: "a bot cannot message itself" });
+      if (!requestedId || !message) return json(res, 400, { error: "toBotId and message required" });
+      if (requestedId === fromBotId) return json(res, 400, { error: "a bot cannot message itself" });
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
-      const target = store.bot(toBotId);
-      if (!target) return json(res, 404, { error: "no such bot" });
       // An unknown sender used to fall through: no mirroring AND no
       // approval, while still running the peer turn. That made an
       // unresolvable id the cheapest way past the gate, so it is now a
       // hard refusal - every peer turn has an accountable sender.
       const from = store.bot(fromBotId);
       if (!from) return json(res, 403, { error: "unknown sender" });
+      const found = resolveBotId(requestedId, store.bots, from);
+      if ("error" in found) return json(res, found.status, { error: found.error });
+      const target = found.bot;
+      const toBotId = target.id;
       const fromThreadId = source.threadId || from.threadId;
       const requestingTurn = snapshot?.turnId;
       if (!connectorThread(from.id, fromThreadId)) {
@@ -693,15 +695,17 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!source) return json(res, 403, { error: "unknown sender" });
       const snapshot = deps.resolveCommsCaller ? captured : callerSnapshot(source.botId, source.threadId);
       const fromBotId = source.botId;
-      const toBotId = String(body.toBotId ?? "");
+      const requestedId = String(body.toBotId ?? "");
       const message = String(body.message ?? "").trim();
       const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : undefined;
       const depth = snapshot?.depth ?? 0;
-      if (!toBotId || !message) return json(res, 400, { error: "toBotId and message required" });
+      if (!requestedId || !message) return json(res, 400, { error: "toBotId and message required" });
       const from = store.bot(fromBotId);
       if (!from) return json(res, 404, { error: "no such bot" });
-      const target = store.bot(toBotId);
-      if (!target) return json(res, 404, { error: "no such bot" });
+      const found = resolveBotId(requestedId, store.bots, from);
+      if ("error" in found) return json(res, found.status, { error: found.error });
+      const target = found.bot;
+      const toBotId = target.id;
       const fromThreadId = source.threadId || from.threadId;
       if (!connectorThread(from.id, fromThreadId)) {
         return json(res, 403, { error: "source thread does not belong to sender" });
@@ -883,24 +887,24 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const fromThreadId = String(body.fromThreadId ?? from.threadId);
       const owner = connectorThread(from.id, fromThreadId);
       if (!owner) return json(res, 403, { error: "source conversation does not belong to sender" });
+      if (tokenMismatch(deps.resolveCommsCaller?.(req.headers?.authorization), from.id, fromThreadId)) return json(res, 403, { error: "source conversation does not belong to sender" });
       const custom = body.credentialId === "custom" ? parseCustomService(body.service) : undefined;
       if (custom && "error" in custom) return json(res, 400, { error: custom.error });
       if (!custom && !isCredentialTargetId(body.credentialId)) {
         return json(res, 400, { error: "unsupported credential id" });
       }
-      const service = custom?.service;
+      const saved = custom && body.replace === true ? cfg.customKeys?.[custom.service.host] : undefined;
+      // A replacement swaps only the value: the bot names just the host, the saved name, header and prefix stay.
+      const service = custom && saved?.key ? { ...custom.service, name: saved.name, header: saved.header, prefix: saved.prefix } : custom?.service;
       const credentialId: CredentialId = service ? customCredentialId(service.host) : body.credentialId as CredentialTargetId;
       const target = service ? customCredentialTarget(service) : CREDENTIAL_TARGETS[body.credentialId as CredentialTargetId];
-      if (credentialIsConfigured(cfg, credentialId)) {
+      const configured = credentialIsConfigured(cfg, credentialId);
+      const replace = configured && body.replace === true;
+      if (configured && !replace) {
         return json(res, 200, { alreadyConfigured: true, label: target.label });
       }
-      const existing = store.messagesFor(fromThreadId).find((message) =>
-        isReusableCredentialRequest(message, credentialId, from.id, Boolean(owner.group)) &&
-        JSON.stringify(message.secret?.service) === JSON.stringify(service)
-      );
-      if (existing) {
-        return json(res, 200, { messageId: existing.id, label: target.label });
-      }
+      // One open box per chat: a repeat ask posts a fresh box where the user is, then retires the one above.
+      const open = store.messagesFor(fromThreadId).filter((message) => isOpenCredentialRequest(message, credentialId, from.id, Boolean(owner.group)));
       const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 240) : "";
       const message = store.appendMessage(fromThreadId, {
         role: "bot",
@@ -914,8 +918,11 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           helpUrl: target.helpUrl,
           requestKey: randomUUID(),
           ...(service ? { service } : {}),
+          ...(replace ? { replace } : {}),
         },
       });
+      // Only once the replacement landed: a failed post leaves the open box as it was.
+      for (const row of open) store.patchRow(fromThreadId, row.id, { secret: { ...row.secret!, retired: true } });
       return json(res, 201, { messageId: message.id, label: target.label });
     },
     connectorMcp: async (req: IncomingMessage, res: ServerResponse) => {

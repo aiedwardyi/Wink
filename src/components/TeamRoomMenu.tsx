@@ -8,7 +8,7 @@ import { request } from "@/lib/api-request";
 import { forgetJoinedRoom, noteJoinedRoom, useJoinedRooms } from "@/lib/joined-rooms";
 import { openRoomDetails } from "@/lib/room-details";
 import { inviteErrorKey, inviteToRoom, isTeamRoom, joinedRoomIdOf, joinedRoomBase, joinErrorKey, joinedSelection, joinRoom, looksLikeRoomCode, rejoinRoom, typedRoomName } from "@/lib/team-rooms";
-import { CodeBoxes } from "./CodeBoxes";
+import { CodeBoxes, sendableShortCode } from "./CodeBoxes";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { Presence } from "@/lib/use-presence";
@@ -170,7 +170,6 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
   const [code, setCode] = useState("");
   const [joining, setJoining] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
-  const [hosting, setHosting] = useState(false);
   const busy = useRef(false);
   const waiting = useRef<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -184,7 +183,6 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
     busy.current = true;
     setJoining(true);
     setProblem(null);
-    setHosting(false);
     if (typed) {
       try {
         dispatch({ type: "configStatus", config: await api("/api/config", { method: "PUT", body: JSON.stringify({ profile: { name: typed } }) }) });
@@ -207,18 +205,20 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
     setJoining(false);
     if (result.groupId) {
       dispatch({ type: "select", id: result.groupId });
-      setHosting(true);
+      onClose();
       return;
     }
-    const short = !rejoin && !looksLikeRoomCode(value);
+    const short = !looksLikeRoomCode(value);
     setProblem(joinErrorKey(result.status, result.error, short));
     input.current?.select();
   };
 
-  const land = (value: string, pasted: boolean) => {
+  const land = (value: string, whole: boolean) => {
     setCode(value);
+    const short = sendableShortCode(value, whole);
     if (looksLikeRoomCode(value)) void join(value.trim());
-    else setProblem(pasted && value.trim() ? "teamRoom.badCode" : null);
+    else if (short) void join(short);
+    else setProblem(whole && value.trim() ? "teamRoom.badCode" : null);
   };
 
   useEffect(() => (rejoin ? input.current : document.querySelector<HTMLInputElement>(askName ? "[data-join-name]" : "[data-join-boxes] input"))?.focus(), []);
@@ -260,7 +260,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
         }}
         onChange={(e) => land(e.target.value, false)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && code.trim() && !looksLikeRoomCode(code)) setProblem("teamRoom.badCode");
+          if (e.key === "Enter" && code.trim() && !looksLikeRoomCode(code)) land(code, true);
         }}
         placeholder={t("teamRoom.codePlaceholder")}
         aria-label={t("teamRoom.codePlaceholder")}
@@ -272,6 +272,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
           disabled={joining}
           label={t("teamRoom.shortCodeLabel")}
           onChange={(value) => {
+            waiting.current = null;
             setCode(value);
             setProblem(null);
           }}
@@ -280,7 +281,7 @@ function JoinSheet({ closing, onClose, rejoin }: { closing: boolean; onClose: ()
         />
       </div>}
       <p role={problem ? "alert" : "status"} className={problem ? "mt-2 text-[12.5px] text-danger" : "mt-2 min-h-[1.25rem] text-[12.5px] text-ink-secondary"}>
-        {problem ? t(problem) : joining ? t("teamRoom.joining") : hosting ? t("teamRoom.youHost") : ""}
+        {problem ? t(problem) : joining ? t("teamRoom.joining") : ""}
       </p>
     </Shell>
   );
@@ -295,25 +296,21 @@ export function TeamRoomDialogs() {
   const [leaveFailed, setLeaveFailed] = useState(false);
   const open = useSyncExternalStore(watch, () => sheet);
   const close = () => openSheet(null);
-  const [everyPc, setEveryPc] = useState(false);
+  const [scope, setScope] = useState<{ target: object; everyPc: boolean } | null>(null);
   useEffect(() => {
-    setEveryPc(false);
     const target = roomTarget;
     if (open !== "delete" || !target || target.hosted) return;
     let live = true;
-    // only chat sync carries a delete to other PCs; a known local delete needs no confirm
+    // only chat sync carries a delete to other PCs
     void api("/api/profile-sync")
       .then((body) => body?.configured === true && body?.syncChats === true, () => true)
       .then((reach) => {
-        if (!live) return;
-        if (reach) return setEveryPc(true);
-        dispatch({ type: "deleteGroup", groupId: target.id });
-        openSheet(null);
+        if (live) setScope({ target, everyPc: reach });
       });
     return () => {
       live = false;
     };
-  }, [open, dispatch]);
+  }, [open]);
   const joinedId = roomTarget && joinedRoomIdOf(roomTarget.id);
   const leave = async () => {
     if (!joinedId || leaving) return;
@@ -379,11 +376,11 @@ export function TeamRoomDialogs() {
           {removeFailed && <div role="alert" className="mt-2 text-[12.5px] text-danger">{t("errors.request")}</div>}
         </ConfirmDialog>}
       </Presence>
-      <Presence open={open === "delete" && (roomTarget?.hosted === true || everyPc)}>
+      <Presence open={open === "delete" && (roomTarget?.hosted === true || (scope !== null && scope.target === roomTarget))}>
         {(closing) => <ConfirmDialog
           closing={closing}
           title={t("teamRoom.deleteTitle", { name: roomTarget?.name ?? "" })}
-          body={roomTarget?.hosted ? t("teamRoom.deleteBody") : t("chrome.deleteGroupBodyAllPcs", { name: roomTarget?.name ?? "" })}
+          body={roomTarget?.hosted ? t("teamRoom.deleteBody") : t(scope?.everyPc ? "chrome.deleteGroupBodyAllPcs" : "chrome.deleteGroupBody", { name: roomTarget?.name ?? "" })}
           confirmLabel={t("chrome.delete")}
           onCancel={close}
           onConfirm={() => {

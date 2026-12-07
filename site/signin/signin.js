@@ -19,6 +19,8 @@
     /Android/.test(navigator.userAgent) &&
     globalThis.matchMedia?.("(max-width: 800px) and (min-aspect-ratio: 4/5) and (max-aspect-ratio: 5/4)").matches === true;
   const EMPTY = "Sign in with Google in Wink on your PC first: Settings, Devices.";
+  // Same words as public/offline.html: only live PCs are listed, so a PC this browser opened before is asleep or closed.
+  const ASLEEP = "Your PC is asleep or Wink is closed.";
   const OFFLINE = "Could not reach your PC. Check your connection and try again.";
   const BAD_LINK = "That PC link is not valid.";
   const NOT_YOURS = "That PC is not signed in to this Google account.";
@@ -220,18 +222,19 @@
   }
 
   async function openPc(button, pc) {
-    if (button.disabled) return;
+    if (button.disabled) return false;
     for (const other of $("list").children) other.disabled = true;
     button.replaceChildren(spinner(), `Opening ${pc.name}…`);
     button.setAttribute("aria-busy", "true");
     // A PC that left the relay has no certificate, so the browser would land on a raw TLS error page.
     if (await reachable(pc.label)) {
       go(pc.label, "?g=1", pc.name);
-      return;
+      return true;
     }
     showList(listed);
     say(`${pc.name} is offline.`, "error");
     showBoxes(true);
+    return false;
   }
 
   function showList(pcs) {
@@ -253,26 +256,28 @@
     }
   }
 
-  function choose(pcs, pick = false) {
+  // False while nothing was opened or offered to pick: no PC listed, or the lone one did not answer.
+  async function choose(pcs, pick = false) {
     if (pcs.length === 0) {
-      say(EMPTY);
+      say(LABEL_RE.test(remembered()) ? ASLEEP : EMPTY);
       showBoxes(true);
-      return;
+      return false;
     }
     if (pick) {
       showList(pcs);
-      return;
+      return true;
     }
     if (pcs.length === 1) {
-      go(pcs[0].label, "?g=1", pcs[0].name);
-      return;
+      showList(pcs);
+      return openPc($("list").firstElementChild, pcs[0]);
     }
     const hit = pcs.find((pc) => pc.label === remembered());
     if (hit) {
       go(hit.label, "?g=1", hit.name);
-      return;
+      return true;
     }
     showList(pcs);
+    return true;
   }
 
   // The relay names the PC; the PC then confirms the code is still its own, so turning phone access off ends it.
@@ -438,24 +443,28 @@
     });
   }
 
-  // Back from turning on Devices on the PC, the empty list loads again with the same token.
+  // Back from turning on Devices or waking the PC, the list loads again with the same token.
   function refreshWhenBack(token, pick) {
     let loading = false;
+    const stop = () => {
+      removeEventListener("focus", again);
+      document.removeEventListener("visibilitychange", again);
+      removeEventListener("pagehide", stop);
+    };
     const again = async () => {
       if (loading || document.visibilityState === "hidden") return;
       loading = true;
       try {
         const pcs = await loadPcs(token);
-        if (!pcs || pcs.length === 0) return;
-        removeEventListener("focus", again);
-        document.removeEventListener("visibilitychange", again);
-        choose(pcs, pick);
+        if (pcs && pcs.length > 0 && (await choose(pcs, pick))) stop();
       } finally {
         loading = false;
       }
     };
     addEventListener("focus", again);
     document.addEventListener("visibilitychange", again);
+    // Back from a PC this page opened must not open it again.
+    addEventListener("pagehide", stop);
   }
 
   function credentialFrom(response) {
@@ -593,8 +602,7 @@
       showBoxes(true);
       return;
     }
-    choose(listed, pick || (saved && !signedOut));
-    if (listed.length === 0) refreshWhenBack(token, pick || saved);
+    if (!(await choose(listed, pick || (saved && !signedOut)))) refreshWhenBack(token, pick || saved);
   }
 
   async function returnLeg(pc, m) {

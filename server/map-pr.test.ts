@@ -80,7 +80,7 @@ it("reads commits and pushes from git and asks gh only once a branch is pushed",
   expect(await flows.flow(root, base)).toMatchObject({ branch: "feat/x", total: 0, pushed: 0, pr: null });
   const first = commit("feat: one");
   commit("fix: two");
-  expect(await flows.flow(root, base)).toMatchObject({ total: 2, pushed: 0, commits: [{ subject: "fix: two" }, { sha: first, subject: "feat: one" }], pr: null });
+  expect(await flows.flow(root, base)).toMatchObject({ total: 2, pushed: 0, commits: [{ subject: "fix: two", at: expect.any(Number) }, { sha: first, subject: "feat: one", at: expect.any(Number) }], pr: null });
   expect(gh).not.toHaveBeenCalled();
   git("remote", "add", "origin", "git@github.com:o/r.git");
   git("update-ref", "refs/remotes/origin/feat/x", first);

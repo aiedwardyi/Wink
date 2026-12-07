@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { Brain, Check, ChevronDown } from "lucide-react";
+import { Brain, Check, ChevronDown, Pencil } from "lucide-react";
 import type { AppState, Bot, Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n } from "@/lib/i18n";
@@ -65,7 +65,7 @@ export function MemoryFold({ title, hint, status, open, onToggle, ref, children 
   return (
     <section className={DETAILS_BOX}>
       <div ref={header} className={cn("flex items-center scroll-my-px", open && "sticky top-0 z-10 border-b border-hairline/40 bg-card")}>
-        <button ref={ref} type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left hover:bg-control">
+        <button ref={ref} type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left">
           <div className="min-w-0 flex-1">
             <DetailsLabel label={title} hint={hint} />
           </div>
@@ -78,11 +78,12 @@ export function MemoryFold({ title, hint, status, open, onToggle, ref, children 
   );
 }
 
-export function MemoryFile({ text, loading, save, open, onDone, onToggle, ref, children }: {
+export function MemoryFile({ text, loading, save, open, onEdit, onDone, onToggle, ref, children }: {
   text: string;
   save?: MemorySaveStatus;
   loading: boolean;
   open: boolean;
+  onEdit?: () => void;
   onDone?: () => void;
   onToggle: () => void;
   ref?: Ref<HTMLButtonElement>;
@@ -94,9 +95,10 @@ export function MemoryFile({ text, loading, save, open, onDone, onToggle, ref, c
       ref={ref}
       title={<>{t("bot.memoryFile")}{!loading && <MemoryFileLines text={text} />}</>}
       hint={t("bot.memoryThisBotHelp")}
-      status={(save || onDone) && (
+      status={(save || onEdit || onDone) && (
         <>
           {save && <SaveState status={save} />}
+          {onEdit && <button type="button" className="mm-action" onClick={onEdit}><Pencil size={13} aria-hidden="true" />{t("bot.memoryEdit")}</button>}
           {onDone && <MemoryDoneButton onDone={onDone} />}
         </>
       )}

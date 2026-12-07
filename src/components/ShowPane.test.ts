@@ -2,12 +2,12 @@
 import { act, createElement } from "react";
 import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { VerifyCardData } from "../../shared/live-verify";
 import { applyLocale } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { closeShow, closeTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
+import { closeShow, closeTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useMapThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
 import { closeVerifyWatch, openVerifyWatch, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
 import { ShowPane } from "./ShowPane";
@@ -209,6 +209,25 @@ it("loads the page grant resolved by the authenticated app, without giving its f
   expect(host.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
 });
 
+it("hands a page the active skin's colors in its frame URL, so the page kit matches the app", async () => {
+  const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
+  const response = new Response(null, { status: 206 });
+  Object.defineProperty(response, "url", { value: granted });
+  vi.mocked(fetch).mockResolvedValue(response);
+  const skin = document.documentElement.style;
+  skin.setProperty("--color-app", "#f8f9fb");
+  skin.setProperty("--color-ink", "#1b1d22");
+  skin.setProperty("color-scheme", "light");
+  try {
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    const frame = new URL(host.querySelector("iframe")!.getAttribute("src")!);
+    expect(frame.origin + frame.pathname).toBe(granted);
+    expect(Object.fromEntries(frame.searchParams)).toMatchObject({ bg: "#f8f9fb", ink: "#1b1d22", scheme: "light" });
+  } finally {
+    skin.cssText = "";
+  }
+});
+
 it("waits for a page grant before navigating the sandboxed frame", async () => {
   vi.mocked(fetch).mockReturnValue(new Promise(() => {}));
   await render({ item: item("C:\\w\\diffmap.html", "page"), hidden: false });
@@ -241,6 +260,14 @@ it("hosts the checker with its Maximize and pane toggle in the header", async ()
   expect(host.querySelector("aside")!.hasAttribute("data-wide")).toBe(true);
   await act(async () => button("Maximize")!.click());
   expect(host.querySelector(".verify-watch-frame")!.hasAttribute("data-maximized")).toBe(true);
+});
+
+it("names two same-named file tabs by their folders and titles each with its full path", async () => {
+  await act(async () => { showItem(item("C:\\w\\src\\config.json", "text")); showItem(item("C:\\w\\tests\\config.json", "text")); showItem(item("C:\\w\\notes.md", "text")); });
+  await render({ item: item("C:\\w\\notes.md", "text"), hidden: false });
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  expect(tabs.map((tab) => tab.textContent)).toEqual(["src/config.json", "tests/config.json", "notes.md"]);
+  expect(tabs.map((tab) => tab.title)).toEqual(["C:\\w\\src\\config.json", "C:\\w\\tests\\config.json", "C:\\w\\notes.md"]);
 });
 
 it("docks files wide and closes from the header", async () => {
@@ -383,14 +410,25 @@ const probe = async (read: () => void) => {
 it("has no Check tab without a check", async () => {
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
 });
 
-it("renders the Map tab in Korean with the surrounding labels", async () => {
+it("opens the Code pane in Map's old slot", async () => {
+  const live = vi.fn(function () { return { close() {} }; });
+  vi.stubGlobal("EventSource", live);
+  await act(async () => showMap("t1"));
+  await render({ map: true, source, botId: "b1", hidden: false });
+  await until(() => host.querySelector(".code-pane") !== null);
+  expect(host.querySelector(".code-pane")?.textContent).toBe("Loading changes");
+  expect(selected()).toBe("Code");
+  expect(live).toHaveBeenCalledWith("/api/bots/b1/map/live");
+});
+
+it("renders the Code tab in Korean with the surrounding labels", async () => {
   await act(async () => applyLocale("ko"));
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "미디어", "맵", "타임라인"]);
+  expect(tabs()).toEqual(["a.png", "미디어", "코드", "타임라인"]);
 });
 
 it("the checker opens on Check, and Show keeps its file", async () => {
@@ -403,7 +441,7 @@ it("the checker opens on Check, and Show keeps its file", async () => {
   await probe(() => { check = useCheckThread(); });
   expect(check).toBe("t1");
   await render({ item: shown, watch: { card, threadId: "t1", live: false }, check: true, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
   expect(selected()).toBe("Check");
   const aside = host.querySelector("aside")!;
   expect(aside.dataset.tab).toBe("check");
@@ -441,7 +479,7 @@ it("the Check tab opens the chat's finished check", async () => {
   const done = { ...card, live: undefined, replay: ["run-0"] };
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), card: done, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
   await act(async () => tab("Check").click());
   let watching: unknown = null;
   await probe(() => { watching = useVerifyWatch(); });
@@ -478,7 +516,7 @@ it("keeps Check behind the other tabs like any kept tab, never display: none, wh
   await act(async () => tab("a.png").click());
   await render({ item: shown, watch: { card, threadId: "t1", live: false }, source, botId: "b1", hidden: false });
   expect(open()).toEqual(["a.png"]);
-  expect(readFileSync("src/components/ShowPane.css", "utf8")).not.toMatch(/\.show-pane[^{}]*>[^{}]*\{[^}]*display:\s*none/);
+  for (const css of ["ShowPane", "PaneTray"]) expect(readFileSync(`src/components/${css}.css`, "utf8")).not.toMatch(/\.show-pane[^{}]*>[^{}]*\{[^}]*display:\s*none/);
 });
 
 it("a kept site check stops drawing until its tab is open again", async () => {
@@ -527,9 +565,9 @@ it("a phone gets the Check tab for a running doc check, not a running site check
   const running = { ...card, status: "running" as const, live: true as const, replay: [] };
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), card: running, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Code", "Timeline"]);
   await render({ item: item("C:\\w\\a.png", "image"), card: { ...running, doc: { pages: 2, lines: 40, chunks: [0, 2] } }, source, botId: "b1", hidden: false });
-  expect(tabs()).toEqual(["a.png", "Media", "Check", "Map", "Timeline"]);
+  expect(tabs()).toEqual(["a.png", "Media", "Check", "Code", "Timeline"]);
 });
 
 it.each([["en", "Save a copy"], ["ko", "사본 저장"]] as const)("saves the shown file through the desktop dialog in %s", async (locale, label) => {
@@ -543,6 +581,93 @@ it.each([["en", "Save a copy"], ["ko", "사본 저장"]] as const)("saves the sh
   } finally {
     Reflect.deleteProperty(window, "ogb");
   }
+});
+
+const kitPage = (headers: HeadersInit) => {
+  const granted = "http://localhost:8799/api/threads/t1/linked-file/page/grant/";
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const probe = new Headers(init?.headers).has("range");
+    const response = new Response(probe ? null : "<style data-wink-kit></style>", { status: probe ? 206 : 200, headers });
+    Object.defineProperty(response, "url", { value: String(url).startsWith(granted) ? String(url) : granted });
+    return response;
+  });
+};
+const written = (bytes?: Uint8Array) => (bytes ? new TextDecoder().decode(bytes) : "");
+
+it("saves a kit page with its kit styles through the desktop dialog, and a plain page as the file", async () => {
+  const saveFile = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(window, "ogb", { configurable: true, value: { saveFile } });
+  try {
+    kitPage({ "x-page-kit": "1" });
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    await act(async () => button("Save original HTML")!.click());
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(saveFile.mock.calls[0][0]).toBe("C:\\w\\week.html");
+    expect(written(saveFile.mock.calls[0][1])).toBe("<style data-wink-kit></style>");
+    saveFile.mockClear();
+    kitPage({});
+    await render({ item: item("C:\\w\\plain.html", "page"), hidden: false });
+    const before = vi.mocked(fetch).mock.calls.length;
+    await act(async () => button("Save original HTML")!.click());
+    expect(saveFile).toHaveBeenCalledWith("C:\\w\\plain.html");
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+});
+
+it("names the page save for what it copies, and keeps Save a copy for other files", async () => {
+  await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+  expect(button("Save original HTML")).toBeTruthy();
+  expect(button("Save a copy")).toBeFalsy();
+  await render({ item: item("C:\\w\\notes.txt", "text"), hidden: false });
+  expect(button("Save a copy")).toBeTruthy();
+  expect(button("Save original HTML")).toBeFalsy();
+});
+
+it("opens a kit page's styled copy on the desktop, and its themed address in a browser", async () => {
+  const openFile = vi.fn().mockResolvedValue(undefined);
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile } });
+  try {
+    kitPage({ "x-page-kit": "1" });
+    await render({ item: item("C:\\w\\week.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    expect(openFile.mock.calls[0].slice(0, 2)).toEqual(["C:\\w\\week.html", undefined]);
+    expect(written(openFile.mock.calls[0][2])).toBe("<style data-wink-kit></style>");
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+  const skin = document.documentElement.style;
+  skin.setProperty("--color-app", "#f8f9fb");
+  try {
+    await render({ item: item("C:\\w\\month.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^http:\/\/localhost:8799\/api\/threads\/t1\/linked-file\/page\/grant\/\?.*bg=%23f8f9fb/), "_blank", "noopener,noreferrer");
+  } finally {
+    skin.cssText = "";
+  }
+});
+
+it("opens a plain page with no extra request, on the desktop and in a browser", async () => {
+  const openFile = vi.fn().mockResolvedValue(undefined);
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  kitPage({});
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile } });
+  try {
+    await render({ item: item("C:\\w\\plain.html", "page"), hidden: false });
+    const before = vi.mocked(fetch).mock.calls.length;
+    await act(async () => button("Open")!.click());
+    expect(openFile).toHaveBeenCalledWith("C:\\w\\plain.html");
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+  await render({ item: item("C:\\w\\plain2.html", "page"), hidden: false });
+  const before = vi.mocked(fetch).mock.calls.length;
+  await act(async () => button("Open")!.click());
+  expect(open).toHaveBeenCalledWith(src("C:\\w\\plain2.html"), "_blank", "noopener,noreferrer");
+  expect(vi.mocked(fetch).mock.calls).toHaveLength(before);
 });
 
 it("downloads the shown file in a browser", async () => {
@@ -747,8 +872,8 @@ it("opens at the newest pick at the bottom, and keeps it there as picks land unl
 
   const search = host.querySelector<HTMLInputElement>(".timeline-search input")!;
   await type(search, "forum");
-  // one result is shorter than the pane, so it rests at the top padding
-  expect(y()).toBe(44);
+  // the one result opens the replaced pick its words came from, so both rest at the bottom
+  expect(y()).toBeCloseTo(bottom(2));
   await type(search, "");
   expect(y()).toBeCloseTo(bottom(5));
 
@@ -1333,4 +1458,158 @@ it.each([
   expect(sampled()).toHaveLength(0);
   expect(host.querySelector(".timeline-sample")).toBeNull();
   expect(host.querySelector(".timeline-search")).not.toBeNull();
+});
+
+it("shows the native error under the filename when Open, Save original HTML, or fallback Open fails", async () => {
+  const openFile = vi.fn(async () => { throw new Error("That file no longer exists"); });
+  const saveFile = vi.fn(async () => { throw new Error("That file could not be saved"); });
+  window.ogb = { openFile, saveFile } as unknown as typeof window.ogb;
+  try {
+    await render({ item: item("C:\\w\\moved.html", "page"), hidden: false });
+    await act(async () => button("Open")!.click());
+    await until(() => Boolean(host.querySelector('[role="alert"]')));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file no longer exists");
+
+    await act(async () => button("Save original HTML")!.click());
+    await until(() => host.querySelector('[role="alert"]')?.textContent === "That file could not be saved");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file could not be saved");
+
+    // Failed preview's fallback Open button also surfaces the native error
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await act(async () => button("Reload")!.click());
+    await until(() => Boolean(host.querySelector("[data-show-fallback]")));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-show-fallback]")!.click());
+    await until(() => Boolean(host.querySelector('[role="alert"]')));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("That file no longer exists");
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+});
+
+// The tab row laid out as Chromium does: 100 px tabs from 2 px in, each a 78 px name, an 18 px x and a 4 px margin, and the edge strips over its ends.
+const layTabs = (width: number, scrollWidth = 404) => {
+  const style = Object.assign(document.createElement("style"), { textContent: readFileSync("src/components/ShowPane.css", "utf8") });
+  document.head.append(style);
+  onTestFinished(() => style.remove());
+  const row = host.querySelector<HTMLElement>(".show-pane-tabs")!;
+  Object.defineProperties(row, { scrollWidth: { value: scrollWidth, configurable: true }, clientWidth: { value: width, configurable: true } });
+  const left = (el: Element) => 2 + 100 * [...row.querySelectorAll("[data-pane-tab]")].indexOf(el.closest("[data-pane-tab]")!) - row.scrollLeft;
+  const box = (el: Element) => el === row ? new DOMRect(0, 0, width, 30)
+    : el.matches("[data-tab-edge]") ? new DOMRect(el.getAttribute("data-tab-edge") === "left" ? 0 : width - 24, 0, 24, 30)
+    : el.matches("[data-tab-close]") ? new DOMRect(left(el) + 78, 6, 18, 18)
+    : el.matches('[role="tab"]') ? new DOMRect(left(el), 2, 78, 26)
+    : el.matches("[data-pane-tab]") ? new DOMRect(left(el), 2, 100, 26) : new DOMRect();
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return box(this); });
+  // What a pointer at x lands on: the topmost box there that takes pointer events.
+  const under = (x: number) => [...host.querySelectorAll("[data-tab-edge]"), ...row.querySelectorAll("[data-tab-close]"), ...row.querySelectorAll('[role="tab"]'), ...row.querySelectorAll("[data-pane-tab]"), row]
+    .find((el) => { const b = box(el); return x >= b.left && x < b.right && getComputedStyle(el).pointerEvents !== "none"; }) ?? null;
+  vi.spyOn(document, "elementFromPoint").mockImplementation((x) => under(x));
+  const fire = (x: number, ...types: string[]) => act(async () => { for (const type of types) under(x)!.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 15, pointerType: types.includes("pointerover") ? "mouse" : "touch", button: 0, buttons: type === "pointerdown" ? 1 : 0, detail: type === "click" ? 1 : 0 })); });
+  const scrolled = (to: number) => act(async () => { row.scrollLeft = to; row.dispatchEvent(new Event("scroll")); });
+  return { row, under, scrolled, move: (x: number) => fire(x, "pointerover", "pointermove"), click: (x: number) => fire(x, "pointerover", "pointermove", "pointerdown", "pointerup", "click"), tap: (x: number) => fire(x, "pointerdown", "pointerup", "click") };
+};
+const arrow = (side: string) => Boolean(host.querySelector(`[data-tab-edge="${side}"] svg`));
+
+it("hints at more tabs only on the hovered edge that has them, and a click there goes to the tab under the hint", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(250);
+  const scrollTo = vi.spyOn(lay.row, "scrollTo");
+  await lay.scrolled(0);
+  const edge = (side: string) => host.querySelector<HTMLElement>(`[data-tab-edge="${side}"]`);
+  expect(edge("left")).toBeNull();
+  expect(edge("right")).not.toBeNull();
+  expect(arrow("right")).toBe(false);
+  await act(async () => { lay.under(240)!.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 240, pointerType: "touch" })); });
+  expect(arrow("right")).toBe(false);
+  await lay.move(240);
+  expect(arrow("right")).toBe(true);
+  await lay.move(120);
+  expect(arrow("right")).toBe(false);
+  await lay.click(240);
+  let map: string | null = null;
+  await probe(() => { map = useMapThread(); });
+  expect(map).toBe("t1");
+  expect(scrollTo).not.toHaveBeenCalled();
+  await lay.scrolled(154);
+  expect(edge("left")).not.toBeNull();
+  await lay.move(10);
+  expect(arrow("left")).toBe(true);
+  expect(arrow("right")).toBe(false);
+  await act(async () => { lay.row.parentElement!.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: document.body })); });
+  expect(arrow("left")).toBe(false);
+  const css = readFileSync("src/components/ShowPane.css", "utf8");
+  expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.show-pane-more > svg \{ animation: none; \} \}/);
+});
+
+it("x under the strip closes on the first click: a row a few px too long gets no strip over the tab in view", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(401);
+  const scrollTo = vi.spyOn(lay.row, "scrollTo");
+  await lay.scrolled(0);
+  expect(lay.row.style.maskImage).not.toBe("");
+  expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
+  await lay.move(389);
+  expect(arrow("right")).toBe(false);
+  await lay.click(389);
+  expect(tabs()).toEqual(["a.png", "Media", "Code"]);
+  expect(scrollTo).not.toHaveBeenCalled();
+});
+
+it("x under the strip closes on the first click: at the left edge and under the resting pointer", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(220, 504);
+  const scrollTo = vi.spyOn(lay.row, "scrollTo");
+  await lay.scrolled(172);
+  expect(arrow("right")).toBe(false);
+  await lay.move(17);
+  expect(arrow("left")).toBe(false);
+  await lay.click(17);
+  expect(tabs()).toEqual(["a.png", "Code", "Timeline"]);
+  expect(scrollTo).not.toHaveBeenCalled();
+});
+
+it("the end keeps its hint while the last tab's x is cut off", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(220);
+  await lay.scrolled(172);
+  await lay.move(205);
+  expect(arrow("right")).toBe(true);
+  await lay.scrolled(184);
+  expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
+});
+
+it("a phone gets no edge hint: its row only swipes", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const row = document.querySelector<HTMLElement>(".show-pane-tabs")!;
+  Object.defineProperties(row, { scrollWidth: { value: 600, configurable: true }, clientWidth: { value: 200, configurable: true } });
+  await act(async () => { row.dispatchEvent(new Event("scroll")); });
+  expect(row.style.maskImage).not.toBe("");
+  expect(document.querySelector("[data-tab-edge]")).toBeNull();
+});
+
+it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const add = () => act(async () => host.querySelector<HTMLButtonElement>("[data-pane-add]")!.click());
+  const row = (tool: string) => document.querySelector<HTMLButtonElement>(`[data-pane-tools-menu] [data-pane-tool="${tool}"]`)!;
+  await add();
+  expect(row("media").getAttribute("aria-disabled")).toBe("true");
+  expect(row("media").className).toContain("opacity-45");
+  await act(async () => row("media").click());
+  expect(document.querySelector("[data-pane-tools-menu]")).not.toBeNull();
+  await add();
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-pane-tab="media"] [data-tab-close]')!.click());
+  expect(tabs()).not.toContain("Media");
+  await add();
+  expect(row("media").hasAttribute("aria-disabled")).toBe(false);
+  expect(row("media").className).not.toContain("opacity-45");
+  await act(async () => row("media").click());
+  expect(tabs()).toContain("Media");
 });

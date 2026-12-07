@@ -19,14 +19,29 @@ describe("prewarm route", () => {
 
   it("answers prepared:false with a reason for a driver it can't prewarm", async () => {
     const bot = { id: "b1", threadId: "t1", autoApprove: false, modelSelection: { instanceId: "codex", mode: "pinned", model: "gpt-5", effort: "medium" } };
-    const firstTurnLaunch = vi.fn();
-    const routes = createBotChatRoutes({ store: { bot: () => bot }, instanceForBot: () => ({}), firstTurnLaunch } as never);
+    const prepareLaunch = vi.fn();
+    const routes = createBotChatRoutes({ store: { bot: () => bot }, instanceForBot: () => ({}), prepareLaunch } as never);
     const res = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
 
     await routes.prewarm(res, ["", "b1"] as unknown as RegExpMatchArray);
     expect(res.writeHead).toHaveBeenCalledWith(200, expect.anything());
     expect(res.end).toHaveBeenCalledWith(JSON.stringify({ ok: true, prepared: false, reason: "driver has no prepare" }));
-    expect(firstTurnLaunch).not.toHaveBeenCalled();
+    expect(prepareLaunch).not.toHaveBeenCalled();
+  });
+
+  it("re-opens a stored session only after the after-paint jobs", async () => {
+    const prepare = vi.fn(async () => {});
+    let settle!: () => void;
+    const afterStartup = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; }));
+    const bot = { id: "b1", threadId: "t1", autoApprove: true, modelSelection: { instanceId: "claude", mode: "pinned", model: "claude-opus-5-5", effort: "high" } };
+    const resume = { resumeCursor: "sess-1", cwd: "C:/work", integrations: {} };
+    const routes = createBotChatRoutes({ store: { bot: () => bot }, instanceForBot: () => ({ prepare }), prepareLaunch: () => ({ resume }), afterStartup } as never);
+    const res = { writeHead: vi.fn(), end: vi.fn() } as unknown as ServerResponse;
+
+    await routes.prewarm(res, ["", "b1"] as unknown as RegExpMatchArray);
+    expect(prepare).not.toHaveBeenCalled();
+    settle();
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledWith(undefined, { threadId: "t1", model: "claude-opus-5-5", effort: "high", approval: "auto", resume }));
   });
 });
 

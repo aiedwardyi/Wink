@@ -1,8 +1,7 @@
 # Worker harness playbook
 
-You can run coding workers (Claude Code or Codex) in terminal panes with
-terminal_spawn, terminal_read, terminal_send and terminal_close.
-terminal_playbook returns the exact spawn commands. This is the workflow around them.
+Use terminal_spawn, terminal_read and terminal_send for workers. Get spawn commands from terminal_playbook.
+Once the result is verified and no work remains in your pane, call terminal_close to free RAM.
 
 Hand big jobs to workers: many steps or files, or over about 10 minutes of
 work. Decide before your first edit: you plan, write the card and check the
@@ -101,6 +100,7 @@ What to build or fix, and why. 2-5 lines. Quote the user's latest words verbatim
 - Big files you make (builds, installs, clips, browser profiles, data copies) stay in your worktree or `$ORBIT_SCRATCH`, never elsewhere in temp; delete the ones nobody needs before your final report.
 - Waits over 10 min: start the job hidden, then poll it in the foreground.
 - Delete by absolute path, never `cd` then relative `rm`: no rule skips its approval prompt.
+- Read any web page with: orbit-web read <url>
 
 ## Already built
 - Search built.md, the status board and earlier cards: lines it touches, or
@@ -128,7 +128,7 @@ The exact shape of its final message, plus one line: what it reused.
   Any look detail the user did not specify, tell them in one plain line (or a quick mock) before the card launches, not in the after pictures.
 - Reuse first: a card for a new surface (like group rooms next to 1:1 chats) names the existing component or
   code path it extends; never a parallel copy. Shared UI parts: docs/ui-kit.md, enforced by `pnpm check:ui-kit`.
-- A repeat mistake gets a failing check, not a rule line, in code you were asked to change. Your own process slips: fix your notes or scripts. Automate a job (routine, fan-out) only after one run passes Verify before push.
+- A repeat mistake gets a failing check, not a rule line, in code you were asked to change. Automate a job (routine, fan-out) only after one run passes Verify before push.
 - Parallel cards: split shared ids, routes and names between them up front.
 - If their branches must work together, end with one INTEGRATE card: merge the
   named branches in a scratch worktree, run the checks, report like a worker.
@@ -146,7 +146,7 @@ The exact shape of its final message, plus one line: what it reused.
   - Code and security audits: GPT-6.2 Astra, GPT-6.2 Sol, then Gemini 4 Neon; Gemini 4 Carbon; Fable 5.2 at xhigh, code audits only.
   - Design/UI: Opus 5.5 at max; Gemini 4 Neon: own version side by side when looks matter.
   - Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember just below them.
-  - Cheapest mechanical edits: Haiku 5.5, GPT-6 Luna, Gemini 3.8 Flash.
+  - Cheapest mechanical edits: Haiku 5.5, GPT-6 Luna, Gemini 4 Hydrogen.
 - Default workers to high effort. Only when the user turns max mode on, use max for hard bugs, QA (Opus 5.5), verification and audits. Fable: code audits only, at xhigh.
 
 ## Audit cards
@@ -273,7 +273,6 @@ its progress file and "continue from the uncommitted changes already here".
 
 ## Panes
 
-- Close a worker's pane with terminal_close once its result is verified.
 - Squash-landed, unpushed worktrees: use the manual rules above.
 - Keep at most a few live panes; terminal_spawn lists the hard caps.
 - Short on home memory or panes: terminal_spawn `host` runs a one-line claude launch on a PC from ~/.orbit/remote-hosts.json; cwd is a folder there.

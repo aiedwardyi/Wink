@@ -262,6 +262,35 @@ describe("question folding", () => {
       expect(pill()?.textContent).toContain("Which design");
     });
 
+    it.each([[3, "3 choices"], [1, "1 choice"]] as const)("names the %s hidden choices on a button that opens the question", async (count, label) => {
+      room = 10;
+      await render(`row-count-${count}`, options.slice(0, count));
+      await fold();
+      expect(shown()).toEqual([]);
+      const more = host.querySelector<HTMLButtonElement>("[data-row-count]")!;
+      expect(more.hidden).toBe(false);
+      expect(more.textContent).toBe(label);
+      await press(more, 1);
+      await settle();
+      expect(pill()).toBeNull();
+    });
+
+    it("hands focus to the opened question when the count is pressed by keyboard", async () => {
+      room = 10;
+      await render("row-count-focus", options);
+      await fold();
+      await press(host.querySelector<HTMLButtonElement>("[data-row-count]")!, 0);
+      await settle();
+      expect(document.activeElement).toBe(button("Fold question"));
+    });
+
+    it("keeps the count away while every choice shows", async () => {
+      room = 400;
+      await render("row-count-fit", options);
+      await fold();
+      expect(host.querySelector<HTMLButtonElement>("[data-row-count]")!.hidden).toBe(true);
+    });
+
     it("brings every choice back when the row widens", async () => {
       room = 280;
       await render("row-widen", options);

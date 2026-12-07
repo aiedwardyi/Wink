@@ -67,6 +67,22 @@ export class SendSequencer {
   }
 }
 
+/** Runs work for one key at a time; a later caller starts once the earlier one settles. */
+export class KeyedTurns {
+  private readonly tails = new Map<string, Promise<unknown>>();
+
+  run<T>(key: string | undefined, work: () => Promise<T>): Promise<T> {
+    if (!key) return work();
+    const current = (this.tails.get(key) ?? Promise.resolve()).then(work, work);
+    const tail = current.catch(() => {});
+    this.tails.set(key, tail);
+    void tail.then(() => {
+      if (this.tails.get(key) === tail) this.tails.delete(key);
+    });
+    return current;
+  }
+}
+
 export function sendFingerprint(text: string, replyToId?: string): string {
   return JSON.stringify([text, replyToId ?? null]);
 }

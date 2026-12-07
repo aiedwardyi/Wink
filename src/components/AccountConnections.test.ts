@@ -32,6 +32,7 @@ const engine = (id: string, signedIn = true): InstanceInfo => ({
   install: { login: { args: ["login"], deviceArgs: ["login", "--device"] } },
 });
 const buttons = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].filter((node) => node.textContent === name);
+const confirmMove = (name = "Sign Out") => act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((node) => node.textContent === name)!.click());
 async function render(count = 2) {
   state.instances = Array.from({ length: count }, (_, i) => engine(i ? `account-${i}` : "claude"));
   await update();
@@ -194,12 +195,29 @@ it.each(["claudeAgent", "codex", "grokAgent", "museAgent", "antigravityAgent"])(
   expect(buttons("Add Account")).toHaveLength(0);
 });
 
+it.each(["en", "ko"] as const)("names the account Main's bots move to before signing out in %s", async (locale) => {
+  persistPreference(locale);
+  await render(3);
+  request.mockImplementation(async (path: string) => path.endsWith("/destination") ? { destinationId: "account-2" } : {});
+  const name = locale === "en" ? "Sign Out" : "로그아웃";
+  await act(async () => buttons(name)[0]!.click());
+  expect(request.mock.calls.some(([path]) => String(path).endsWith("/sign-out"))).toBe(false);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(locale === "en"
+    ? "Sign out and move bots to account-2@example.com?" : "로그아웃하고 봇을 account-2@example.com 계정으로 옮길까요?");
+  await confirmMove(locale === "en" ? "Cancel" : "취소");
+  expect(request.mock.calls.some(([path]) => String(path).endsWith("/sign-out"))).toBe(false);
+  await act(async () => buttons(name)[0]!.click());
+  await confirmMove(name);
+  expect(request).toHaveBeenCalledWith("/api/accounts/claude/sign-out", { method: "POST", body: JSON.stringify({ destinationId: "account-2", login: "claude@example.com" }) });
+});
+
 it("skips stopped and loading accounts when choosing Main's destination", async () => {
   await render(4);
   state.instances[1]!.accountState = "stopped";
   state.instances[2]!.snapshot = { state: "available" };
   await update();
   await act(async () => buttons("Sign Out")[0]!.click());
+  await confirmMove();
   expect(request).toHaveBeenCalledWith("/api/accounts/claude/sign-out", { method: "POST", body: JSON.stringify({ destinationId: "account-3", login: "claude@example.com" }) });
 });
 
@@ -207,6 +225,7 @@ it("uses the server's compatible destination for Main sign-out", async () => {
   await render(3);
   request.mockImplementation(async (path: string) => path.endsWith("/destination") ? { destinationId: "account-2" } : {});
   await act(async () => buttons("Sign Out")[0]!.click());
+  await confirmMove();
   expect(request).toHaveBeenCalledWith("/api/accounts/claude/destination");
   expect(request).toHaveBeenCalledWith("/api/accounts/claude/sign-out", { method: "POST", body: JSON.stringify({ destinationId: "account-2", login: "claude@example.com" }) });
 });
@@ -359,6 +378,7 @@ it("signs out the main account with zero bots through the destination path", asy
   try {
     await render();
     await act(async () => buttons("Sign Out")[0]!.click());
+    await confirmMove();
     expect(request).toHaveBeenCalledWith("/api/accounts/claude/sign-out", { method: "POST", body: JSON.stringify({ destinationId: "account-1", login: "claude@example.com" }) });
     expect(host.textContent).not.toContain("Move");
     expect(host.querySelector('input, [role="radiogroup"]')).toBeNull();
@@ -371,6 +391,7 @@ it.each(["en", "ko"] as const)("signs out Main through another ready account in 
   const name = locale === "en" ? "Sign Out" : "로그아웃";
   expect(buttons(name)[0]!.disabled).toBe(false);
   await act(async () => buttons(name)[0]!.click());
+  await confirmMove(name);
   expect(request).toHaveBeenCalledWith("/api/accounts/claude/sign-out", { method: "POST", body: JSON.stringify({ destinationId: "account-1", login: "claude@example.com" }) });
   state.instances[0]!.accountMain = false;
   state.instances[1]!.accountMain = true;

@@ -20,8 +20,16 @@ describe("chat errors", () => {
     const { chatErrorText } = await import("./error-text");
     for (const line of ["codex_byok_restricted_by_api_credit_promo", "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account."]) {
       expect(chatErrorText(`error: ${line}`, "Wink", en)).toEqual({ text: "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account.", raw: undefined });
-      expect(chatErrorText(`error: ${line}`, "Wink", ko)).toEqual({ text: "이 OpenAI 키의 조직은 API 크레딧 프로모션을 사용 중이라 Codex를 쓸 수 없어요. 다른 Codex 계정을 선택하세요.", raw: undefined });
+      expect(chatErrorText(`error: ${line}`, "Wink", ko)).toEqual({ text: "이 OpenAI 키의 조직은 API 크레딧을 쓰고 있는데, Codex는 이 크레딧을 쓸 수 없어요. 다른 Codex 계정을 선택하세요.", raw: undefined });
     }
+  });
+
+  it("says a group with nobody to answer in plain words, in both languages", async () => {
+    const { chatErrorText } = await import("./error-text");
+    const line = "error: No active room members can respond — restore an archived bot or add an active member.";
+    expect(chatErrorText(line, "Wink", en)).toEqual({ text: "No bot in this group can answer. Add one in Details.", raw: undefined });
+    expect(chatErrorText(line, "Wink", ko)?.text).toContain("봇");
+    expect(chatErrorText(line, "Wink", ko)?.text).not.toContain("Details");
   });
 
   it("localizes a send refused for a signed-out account", async () => {
@@ -41,8 +49,8 @@ describe("chat errors", () => {
     const { chatBannerError } = await import("./error-text");
     try {
       applyLocale("ko");
-      expect(chatBannerError(new Error("Claude isn't installed or isn't answering on this PC."))).toBe("이 PC에서 Claude 설치를 찾지 못했거나 응답이 없어요.");
-      expect(chatBannerError(new Error("Grok isn't installed or isn't answering on this PC."))).toBe("이 PC에서 Grok 설치를 찾지 못했거나 응답이 없어요.");
+      expect(chatBannerError(new Error("Claude isn't installed or isn't answering on this PC."))).toBe("이 PC에 Claude 설치가 없거나 응답이 없어요.");
+      expect(chatBannerError(new Error("Grok isn't installed or isn't answering on this PC."))).toBe("이 PC에 Grok 설치가 없거나 응답이 없어요.");
       expect(chatBannerError(new Error("This account's sign-in isn't confirmed yet."))).toBe("이 계정의 로그인이 아직 확인되지 않았어요.");
     } finally {
       applyLocale("en");
@@ -66,7 +74,7 @@ describe("chat errors", () => {
     const line = "Grok hook failed (재판기록_대화기록): ~/scoop/python.exe: can't open file 'G:/대화기록_게이트.py'";
     for (const [locale, expected] of [
       ["en", "Grok blocked this message: a hook on this PC failed (재판기록_대화기록). Fix or remove the hook, then resend."],
-      ["ko", "이 PC의 Grok 훅이 실패해서 메시지가 막혔습니다 (재판기록_대화기록). 훅을 고치거나 지운 뒤 다시 보내세요."],
+      ["ko", "Grok에서 이 메시지를 막았어요. 이 PC의 훅이 실패했어요 (재판기록_대화기록). 훅을 고치거나 제거한 뒤 다시 보내세요."],
     ] as const) {
       applyLocale(locale);
       try {
@@ -86,7 +94,7 @@ describe("chat errors", () => {
   });
 
   it.each([
-    ["this group is working or waiting on you - finish that turn first", "This group is working or waiting on you. Finish that turn first.", "이 그룹이 작업 중이거나 답을 기다리고 있어요. 그 턴을 먼저 끝내 주세요."],
+    ["this group is working or waiting on you - finish that turn first", "This group is working or waiting on you. Finish that turn first.", "이 그룹이 작업 중이거나 내 응답을 기다리고 있어요. 그 턴을 먼저 끝내 주세요."],
     ["this group is working - stop that turn first", "This group is working. Stop that turn first.", "이 그룹이 작업 중이에요. 그 턴을 먼저 멈춰 주세요."],
   ])("says a busy group refusal in group words: %s", async (line, english, korean) => {
     const { chatBannerError } = await import("./error-text");
@@ -137,7 +145,7 @@ describe("chat errors", () => {
     expect(chatErrorText("no activity for 20 minutes - the turn was stopped", "Atlas", en))
       .toEqual({ text: "No reply for 20 minutes. The turn was stopped." });
     expect(chatErrorText("no activity for 20 minutes - the turn was stopped", "Atlas", ko))
-      .toEqual({ text: "20분 동안 응답이 없어 작업을 멈췄어요." });
+      .toEqual({ text: "20분 동안 응답이 없어 턴을 멈췄어요." });
     expect(localizeServerLine("error: no working engine supports this bot's current tools", ko)).toContain("설정");
   });
 

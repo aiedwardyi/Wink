@@ -45,6 +45,20 @@ describe("onboarding empty-engine path", () => {
     expect(source).toContain("open: finish");
   });
 
+  it("hangs the connect step from the top, so tiles that grow it below never move its rows", () => {
+    expect(source).toContain('step === 1 ? "items-start pt-[8vh]" : "items-center"');
+  });
+
+  it("covers the app with its plain solid ground, so nothing behind shows through", () => {
+    const overlay = source.match(/className=\{`fixed inset-0 z-50 ([^`]*)`\}/)?.[1];
+    expect(overlay).toMatch(/(^| )bg-app( |$)/);
+    expect(overlay).not.toMatch(/backdrop-blur|bg-app\//);
+  });
+
+  it("puts no glow behind the logo on any step", () => {
+    expect(source).not.toMatch(/\bblur-/);
+  });
+
   it("keeps Shift+Tab from the focused last-step dialog inside the trap", () => {
     expect(source).toContain("document.activeElement === first || document.activeElement === dialog");
   });

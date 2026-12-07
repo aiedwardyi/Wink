@@ -1,5 +1,5 @@
 // Draft rows survive failed creates.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 import { api, useStore, type Bot } from "@/state/store";
@@ -18,6 +18,10 @@ import {
   type EnginePick,
 } from "@/lib/group-wizard";
 import { trackFeature } from "@/lib/usage-stats";
+import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
+
+/** The new bot whose name box has the keyboard, and its caret: set on create, and when the box unmounts holding focus. */
+export type NameFocus = RefObject<{ key: number; start: number; end: number } | null>;
 
 export interface NewRow {
   key: number;
@@ -48,9 +52,12 @@ export function GroupWizard({
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const closed = useRef(false);
 
   useEffect(() => {
+    closed.current = closing;
     if (!closing) nameRef.current?.focus();
+    return () => void (closed.current = true);
   }, [closing]);
 
   useEffect(() => {
@@ -76,9 +83,9 @@ export function GroupWizard({
   const patchRow = (key: number, patch: Partial<NewRow>) =>
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
-  const addBot = async (row: NewRow, pick: EnginePick) => {
+  const addBot = async (row: NewRow, pick: EnginePick): Promise<string | null> => {
     const name = row.name.trim();
-    if (!name || row.saving) return;
+    if (!name || row.saving || name.length > BOT_PROFILE_LIMITS.name) return null;
     patchRow(row.key, { saving: true, error: null });
     try {
       const selection = {
@@ -93,17 +100,35 @@ export function GroupWizard({
       setPicked((prev) => new Set(prev).add(result.bot.id));
       setAddedNew((n) => n + 1);
       setRows((prev) => prev.filter((r) => r.key !== row.key));
+      return result.bot.id;
     } catch (cause) {
       patchRow(row.key, { saving: false, error: cause instanceof Error ? cause.message : String(cause) });
+      return null;
     }
   };
 
   const saving = rows.some((row) => row.saving);
-  const createGroup = () => {
-    const memberIds = [...picked];
+  const createGroup = async () => {
     if (creating || saving) return;
+    if (rows.some((row) => row.name.trim().length > BOT_PROFILE_LIMITS.name)) return;
+    const picks = rows.map((row, rowIndex) => (row.name.trim() ? rowPick(row, state.instances, preferKindsAt(addedNew + rowIndex)) : undefined));
+    if (picks.includes(null)) {
+      setCreateError(t("groupWizard.noEngine"));
+      return;
+    }
     setCreating(true);
     setCreateError(null);
+    // A typed bot that was never confirmed joins as if Add bot was pressed.
+    const added = await Promise.all(rows.map((row, rowIndex) => {
+      const pick = picks[rowIndex];
+      return pick ? addBot(row, pick) : undefined;
+    }));
+    if (closed.current) return;
+    if (added.includes(null)) {
+      setCreating(false);
+      return;
+    }
+    const memberIds = [...picked, ...added.filter((id): id is string => !!id)];
     const title = name.trim() || t("groupWizard.namePrefill");
     const failed = () => {
       setCreating(false);
@@ -157,7 +182,7 @@ export function GroupWizard({
             onKeyDown={(e) => {
               // An IME confirm-Enter is not a submit, and a phone's Go before any pick moves on to the bots.
               if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-              if (picked.size) return createGroup();
+              if (picked.size) return void createGroup();
               const fields = [...e.currentTarget.parentElement!.querySelectorAll<HTMLElement>("input, button")];
               fields[fields.indexOf(e.currentTarget) + 1]?.focus();
             }}
@@ -176,6 +201,8 @@ export function GroupWizard({
               instances={state.instances}
               onPatch={(patch) => patchRow(row.key, patch)}
               onAdd={(pick) => void addBot(row, pick)}
+              taken={bots.map((bot) => bot.name)}
+              keptOnCancel
             />
           ))}
 
@@ -196,7 +223,7 @@ export function GroupWizard({
             {t("groupWizard.cancel")}
           </button>
           <button
-            onClick={createGroup}
+            onClick={() => void createGroup()}
             disabled={creating || saving}
             className="rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-40"
           >
@@ -215,34 +242,56 @@ export function NewBotRow({
   instances,
   onPatch,
   onAdd,
+  taken = [],
+  keptOnCancel = false,
+  focus,
 }: {
   row: NewRow;
   preferIndex: number;
   instances: ReturnType<typeof useStore>["state"]["instances"];
   onPatch: (patch: Partial<NewRow>) => void;
   onAdd: (pick: EnginePick) => void;
+  /** Names of the bots you already have. */
+  taken?: readonly string[];
+  keptOnCancel?: boolean;
+  /** Takes focus only when this names the row, so a remount never pulls the keyboard from elsewhere. */
+  focus?: NameFocus;
 }) {
   const { t } = useI18n();
   const { dispatch } = useStore();
   const nameRef = useRef<HTMLInputElement>(null);
   const [nameInvalid, setNameInvalid] = useState(false);
-  const preferKinds = PREFERS[Math.min(preferIndex, PREFERS.length - 1)]!;
-  const instance = pickerInstances(instances).find((x) => x.instanceId === row.instanceId);
-  const pick: EnginePick | null = instance
-    ? { instance, substituted: false }
-    : suggestEngine(instances, preferKinds);
+  const preferKinds = preferKindsAt(preferIndex);
+  const pick = rowPick(row, instances, preferKinds);
   const preferKind = preferKinds[0]!;
   const showSubstituted = !!pick?.substituted && instances.some((i) => i.driverKind === preferKind);
   const engineOptions = wizardEngineOptions(instances, pick?.instance ?? null);
   const model = pick ? resolveWizardModel(pick.instance, row.model) : null;
   const nameErrorId = `group-wizard-name-error-${row.key}`;
+  const typed = row.name.trim();
+  const tooLong = typed.length > BOT_PROFILE_LIMITS.name;
+  const repeated = typed !== "" && taken.some((other) => other.trim().toLowerCase() === typed.toLowerCase());
+  useLayoutEffect(() => {
+    const input = nameRef.current;
+    if (!focus || !input) return;
+    const held = focus.current;
+    if (held?.key === row.key) {
+      focus.current = null;
+      input.focus();
+      input.setSelectionRange(held.start, held.end);
+    }
+    // runs before the box leaves the page, so it still knows if it had focus
+    return () => {
+      if (document.activeElement === input) focus.current = { key: row.key, start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 };
+    };
+  }, []);
   const submit = () => {
     if (!row.name.trim()) {
       setNameInvalid(true);
       nameRef.current?.focus();
       return;
     }
-    if (pick && !row.saving) onAdd(pick);
+    if (pick && !row.saving && !tooLong) onAdd(pick);
   };
 
   return (
@@ -253,14 +302,14 @@ export function NewBotRow({
       <input
         ref={nameRef}
         id={`group-wizard-name-${row.key}`}
-        autoFocus
+        autoFocus={!focus}
         value={row.name}
         onChange={(e) => {
           setNameInvalid(false);
           onPatch({ name: e.target.value });
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") submit();
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
         }}
         placeholder={t("groupWizard.botNamePlaceholder")}
         required
@@ -268,6 +317,8 @@ export function NewBotRow({
         aria-describedby={nameInvalid ? nameErrorId : undefined}
         className="w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
       />
+      {repeated && <p data-name-taken className="mt-1 text-[12px] text-ink-secondary">{t("groupWizard.nameTaken", { name: typed })}</p>}
+      {tooLong && <p data-name-too-long role="alert" className="mt-1 text-[12px] text-danger">{t("groupWizard.nameTooLong", { max: BOT_PROFILE_LIMITS.name })}</p>}
       {nameInvalid && (
         <p id={nameErrorId} role="alert" className="mt-1 text-[12px] text-danger">{t("groupWizard.botNameRequired")}</p>
       )}
@@ -313,9 +364,17 @@ export function NewBotRow({
           })}
         </p>
       )}
+      {pick && keptOnCancel && <p data-bot-kept className="mt-1 text-[12px] text-ink-secondary">{t("groupWizard.botKept")}</p>}
       {row.error && <div role="alert" className="mt-1.5 text-[12.5px] text-danger">{row.error}</div>}
     </div>
   );
+}
+
+const preferKindsAt = (index: number) => PREFERS[Math.min(index, PREFERS.length - 1)]!;
+
+function rowPick(row: NewRow, instances: ReturnType<typeof useStore>["state"]["instances"], preferKinds: string[]): EnginePick | null {
+  const instance = pickerInstances(instances).find((x) => x.instanceId === row.instanceId);
+  return instance ? { instance, substituted: false } : suggestEngine(instances, preferKinds);
 }
 
 /** Friendly engine name for the substitution notice; unknown kinds print raw. */

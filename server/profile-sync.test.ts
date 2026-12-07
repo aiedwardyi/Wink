@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ensureMemorySyncDevice, loadMemorySyncLedger, pinMemoryJobOwner, saveMemorySyncLedger, tidiesHere, type MemorySyncLedger } from "./memory-sync.ts";
 import {
   applySyncOperations,
   bindSyncId,
@@ -78,6 +79,45 @@ describe("profile sync operations", () => {
     const state = applySyncOperations(emptyProfileSyncState(), [peer, original]);
     expect(state.botOrigins).toEqual({ "bot-1": "device-a" });
     expect(state.bots["bot-1"]?.name).toBe("Renamed Tutor");
+  });
+
+  it("names a fallback publisher for a bot whose first writes point at a base that never arrived", () => {
+    const full = { name: "Tutor", title: "", description: "", color: "blue" } as const;
+    const first = operation({ baseCheckpoint: "lost", changes: full });
+    const second = operation({ operationId: "op-2", sequence: 2, recordedAt: first.recordedAt + 1, baseCheckpoint: "lost", changes: full });
+    const last = operation({ operationId: "op-3", sequence: 3, recordedAt: first.recordedAt + 2, baseCheckpoint: "op-2", changes: full });
+    const day = 24 * 60 * 60_000;
+    expect(applySyncOperations(emptyProfileSyncState(), [first, second, last], first.recordedAt + day).botFallbacks).toEqual({});
+    const lost = applySyncOperations(emptyProfileSyncState(), [first, second, last], first.recordedAt + 15 * day);
+    expect([lost.botOrigins, lost.botFallbacks]).toEqual([{}, { "bot-1": "device-a" }]);
+  });
+
+  it("leaves one PC on a bot's memory jobs in every delivery order once all its records arrive", () => {
+    const created = operation({ operationId: "created", deviceId: "pc-a", changes: { name: "Tutor", title: "", description: "", color: "blue" } });
+    const peer = operation({ operationId: "peer", deviceId: "pc-b", recordedAt: created.recordedAt + 1, baseCheckpoint: "created",
+      changes: { name: "Renamed Tutor", title: "", description: "", color: "green" } });
+    const lone = operation({ operationId: "lone", deviceId: "pc-b", baseCheckpoint: "lost", changes: { name: "Coach", title: "", description: "", color: "red" } });
+    const now = created.recordedAt + 66 * 24 * 60 * 60_000;
+    const machines = ["aaaaaaaaaaaa", "bbbbbbbbbbbb"];
+    const owners = (...pcs: ProfileSyncOperation[][][]) => pcs.map((deliveries, i) => {
+      const dir = fs.mkdtempSync(join(tmpdir(), "wink-job-owner-"));
+      roots.push(dir);
+      const ledger: MemorySyncLedger = { bots: {} };
+      ensureMemorySyncDevice(ledger, machines[i]);
+      saveMemorySyncLedger(dir, ledger);
+      for (const operations of deliveries) {
+        // each import runs after a restart
+        const held = loadMemorySyncLedger(dir);
+        const state = applySyncOperations(emptyProfileSyncState(), operations, now);
+        pinMemoryJobOwner(held, "bot-1", state.botOrigins["bot-1"], state.botFallbacks["bot-1"]);
+        saveMemorySyncLedger(dir, held);
+      }
+      return tidiesHere(loadMemorySyncLedger(dir), "bot-1", ["pc-a", "pc-b"][i]!, machines[i]);
+    });
+    expect(owners([[created, peer]], [[peer], [created, peer]])).toEqual([true, false]);
+    expect(owners([[created], [peer, created]], [[peer], [peer], [created, peer]])).toEqual([true, false]);
+    expect(owners([[peer], [created, peer]], [[created, peer]])).toEqual([true, false]);
+    expect(owners([[lone]], [[lone]])).toEqual([false, true]);
   });
 
   it("keeps a creator with a slow clock as the bot publisher", () => {

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { activityRunVisible, activityVisibleInChat, classifyServerNotice, describeRun, describeSearch, groupActivityRuns, isServerLine, itemMatchesFind, localizeServerLine, SERVER_LINES, shownRunStep } from "./activity-runs";
 import { translate, type Translate } from "@/lib/i18n";
 import type { Message } from "@/state/store";
+import { replacedModelLine } from "../../shared/replaced-models.ts";
 
 let seq = 0;
 const tool = (name: string, ok = true): Message =>
@@ -469,10 +470,10 @@ describe("localizeServerLine", () => {
     ["Message to @Atlas", "@Atlas에게 보낸 메시지"],
     ["Message from @Atlas", "@Atlas에게서 온 메시지"],
     ["Reply from @Atlas", "@Atlas의 답장"],
-    ["Queued for @Atlas, sends when this reply ends", "@Atlas에게 대기 중, 이 응답이 끝나면 전송됩니다"],
-    ["Queued for @Atlas, sends when this reply ends: check the build", "@Atlas에게 대기 중, 이 응답이 끝나면 전송됩니다: check the build"],
-    ["error: delegation failed \u2014 Atlas is offline", "봇: 작업을 마치지 못했어요."],
-    ["error: delegation to @Atlas could not start \u2014 spawn failed", "봇: 작업을 마치지 못했어요."],
+    ["Queued for @Atlas, sends when this reply ends", "@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요"],
+    ["Queued for @Atlas, sends when this reply ends: check the build", "@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요: check the build"],
+    ["error: delegation failed \u2014 Atlas is offline", "봇의 작업이 끝나지 못했어요."],
+    ["error: delegation to @Atlas could not start \u2014 spawn failed", "봇의 작업이 끝나지 못했어요."],
     ["Delegation to @Atlas dropped - the turn did not finish", "@Atlas에게 한 위임 취소됨 - 턴이 끝나지 않았습니다"],
     ["1 queued delegation dropped \u2014 the turn did not finish", "대기 중이던 위임 1건 취소됨 - 턴이 끝나지 않았습니다"],
     ["3 queued delegations dropped \u2014 the turn did not finish", "대기 중이던 위임 3건 취소됨 - 턴이 끝나지 않았습니다"],
@@ -491,9 +492,9 @@ describe("localizeServerLine", () => {
     ["Delegated turn completed", "위임한 턴이 완료되었습니다"],
     ["Delegated turn stalled and was stopped", "위임한 턴이 멈춰서 중단되었습니다"],
     ["Delegated turn could not start \u2014 spawn failed", "위임한 턴을 시작하지 못했습니다 - spawn failed"],
-    ["Gemini is busy. Retrying in 30 sec.", "Gemini가 바쁩니다. 30초 후 다시 시도합니다."],
-    ["Gemini is busy. Retrying in 2 min.", "Gemini가 바쁩니다. 2분 후 다시 시도합니다."],
-    ["error: Gemini is still busy after 3 tries. Try another model.", "Gemini가 3번 시도한 뒤에도 바쁩니다. 다른 모델을 써 보세요."],
+    ["Gemini is busy. Retrying in 30 sec.", "Gemini가 혼잡해요. 30초 후 다시 시도해요."],
+    ["Gemini is busy. Retrying in 2 min.", "Gemini가 혼잡해요. 2분 후 다시 시도해요."],
+    ["error: Gemini is still busy after 3 tries. Try another model.", "3번 시도했지만 Gemini가 계속 혼잡해요. 다른 모델을 써 보세요."],
     ["Bot messaging limit reached. Send a message to reset it.", "봇 메시지 한도에 도달했어요. 메시지를 보내면 한도가 초기화돼요."],
     ["Bot messaging paused. Send a message to reset it.", "봇 메시지가 일시 중지됐어요. 메시지를 보내면 한도가 초기화돼요."],
   ];
@@ -504,6 +505,12 @@ describe("localizeServerLine", () => {
 
   it.each(samples.filter(([line]) => !line.startsWith("error:")))("leaves %s as written in English", (line) => {
     expect(localizeServerLine(line, en)).toBe(line);
+  });
+
+  it("names both Grok models in the swap line in English and Korean", () => {
+    const line = replacedModelLine("grokAgent", "grok-4.6") ?? "";
+    expect(localizeServerLine(line, en)).toBe("Grok 4.6 was replaced by Grok 4.7");
+    expect(localizeServerLine(line, ko)).toBe("Grok 4.6 모델이 Grok 4.7 모델로 교체됐어요");
   });
 
   it("never shows the task id in the finished-in-room chip, new row or stored one", () => {
@@ -528,22 +535,22 @@ describe("localizeServerLine", () => {
   it("passes free text through untouched, even when it looks like a placeholder or a replacement pattern", () => {
     const why = "bad $& $$ {name} {why} \u2014 “quoted”\n2nd line";
     expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, en)).toBe("The bot couldn't finish that.");
-    expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, ko)).toBe("봇: 작업을 마치지 못했어요.");
-    expect(localizeServerLine(`Queued for @Atlas, sends when this reply ends: ${why}`, ko)).toBe(`@Atlas에게 대기 중, 이 응답이 끝나면 전송됩니다: ${why}`);
+    expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, ko)).toBe("봇의 작업이 끝나지 못했어요.");
+    expect(localizeServerLine(`Queued for @Atlas, sends when this reply ends: ${why}`, ko)).toBe(`@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요: ${why}`);
   });
 
   it("shows plain sentences without an error prefix", () => {
     const line = "error: delegation failed \u2014 Atlas is offline";
     expect(localizeServerLine(line, en).startsWith("error: ")).toBe(false);
     expect(localizeServerLine(line, ko).startsWith("오류: ")).toBe(false);
-    expect(localizeServerLine("error: the CLI exited", ko)).toBe("봇: 작업을 마치지 못했어요.");
+    expect(localizeServerLine("error: the CLI exited", ko)).toBe("봇의 작업이 끝나지 못했어요.");
     expect(localizeServerLine("error: the CLI exited", en)).toBe("The bot couldn't finish that.");
   });
 
   it("never shows the id of a deleted bot", () => {
     const stored = "error: delegation to b7 failed \u2014 no such bot";
     expect(localizeServerLine(stored, en)).toBe("The bot couldn't finish that.");
-    expect(localizeServerLine(stored, ko)).toBe("봇: 작업을 마치지 못했어요.");
+    expect(localizeServerLine(stored, ko)).toBe("봇의 작업이 끝나지 못했어요.");
     expect(localizeServerLine(stored.slice(7), en)).toBe("delegation failed - that bot was deleted");
     expect(localizeServerLine(stored.slice(7), ko)).toBe("위임 실패 - 삭제된 봇입니다");
   });

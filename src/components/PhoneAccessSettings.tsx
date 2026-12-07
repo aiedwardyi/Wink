@@ -116,9 +116,11 @@ export function resetRelay(): void {
   pending = null;
 }
 
-/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in while it shows one, else null. */
-export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onEnabled?: (on: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
+/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in while it shows one, else null. `onPairable` hears whether Wink can issue a pairing code now: connected with a host. */
+export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onPairable?: (ready: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
   const { t, locale } = useI18n();
+  const mac = window.ogb?.platform === "darwin";
+  const unavailableKey = mac ? "settings.devices.reachUnavailableMac" : "settings.devices.reachUnavailable";
   const [status, setStatus] = useState<RelayStatus | null>(() => saved().status);
   const [refused, setRefused] = useState(false);
   const [google, setGoogle] = useState<Google | null>(() => saved().google);
@@ -134,6 +136,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
   const copiedTimer = useRef<number | undefined>(undefined);
   const [signingIn, setSigningIn] = useState(false);
   const signInAttempt = useRef(0);
+  const opening = useRef<((relay: RelayStatus | null) => void) | null>(null);
+  const mounted = useRef(true);
 
   const loadGoogle = useCallback(
     () => request("/api/google-account").then((body: Google) => {
@@ -168,8 +172,21 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
     };
   }, [request, loadGoogle]);
 
+  // The held Google tab hears each status until it is sent on, and is let go with this view.
+  useEffect(() => {
+    if (status) opening.current?.(status);
+  }, [status]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      opening.current?.(null);
+    };
+  }, []);
+
   const enabled = status?.enabled === true;
-  useEffect(() => onEnabled?.(enabled), [enabled, onEnabled]);
+  const pairable = enabled && status?.state === "connected" && Boolean(status.host);
+  useEffect(() => onPairable?.(pairable), [pairable, onPairable]);
   useEffect(() => {
     if (!enabled) return;
     const load = () => void request("/api/phone/devices").then((body: { phones: Phone[] }) => {
@@ -245,7 +262,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
       },
       (cause) => {
         onNoRelay();
-        return t(cause instanceof Error && cause.message === "relay-full" ? "settings.devices.reachFull" : "settings.devices.reachUnavailable");
+        return t(cause instanceof Error && cause.message === "relay-full" ? "settings.devices.reachFull" : unavailableKey);
       },
     );
   const remove = (phone: Phone) =>
@@ -286,8 +303,16 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
     if (!account || !needsSignIn(google ?? (await loadGoogle()))) return void turnOn();
     if (!(await signIn())) return;
     // The Google tab waits here: it opens this PC's relay dashboard only once the PC is on it.
+    const send = (on: RelayStatus | null) => {
+      // Until connected, this PC's certificate may not be issued yet.
+      if (on && live(on) && on.state !== "connected") return;
+      opening.current = null;
+      void account.finish(on && live(on) && on.base ? on.base : null);
+    };
     const on = await turnOn();
-    void account.finish(on && live(on) && on.base ? on.base : null);
+    opening.current = send;
+    // Devices may have closed while this PC signed in or joined.
+    send(mounted.current ? on ?? null : null);
   };
   const link = status?.host ? `https://${status.host}/` : null;
   const door = status?.host?.endsWith(`.${FRONT_DOOR}`) === true;
@@ -363,10 +388,11 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
         {t("settings.devices.signIn")}
       </button>
     ) : toggle;
-  const sub = enabled ? google?.email : unavailable || (known && !configured && !joinable) ? t("settings.devices.reachUnavailable") : signedOut ? t(signingIn ? "settings.sync.waitingGoogle" : "settings.devices.reachSignIn") : google?.email;
+  const sub = enabled ? google?.email : unavailable || (known && !configured && !joinable) ? t(unavailableKey) : signedOut ? t(signingIn ? "settings.sync.waitingGoogle" : "settings.devices.reachSignIn") : google?.email;
 
   const tag = localeTag(locale);
   const day = (ms: number) => new Date(ms).toLocaleDateString(tag, { month: "short", day: "numeric" });
+  const moment = (ms: number) => new Date(ms).toLocaleString(tag, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
   const retryIn = status?.nextRetryAt ? Math.max(1, Math.ceil((status.nextRetryAt - now) / 1000)) : null;
   const state = status?.state ?? "off";
   const stateText =
@@ -400,7 +426,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
   return (
     <>
       <DevicesSection
-        title={t("settings.devices.thisPc")}
+        title={t(mac ? "settings.devices.thisMac" : "settings.devices.thisPc")}
         data-this-pc=""
         after={<>
           {enabled && !connected ? <p data-phone-access-state={state} className={note}>{stateText}</p> : null}
@@ -451,18 +477,22 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onEnabled, onN
 
       {enabled ? (
         <DevicesSection title={t("settings.devices.signedInHere")} data-signed-in="">
-          {!phones ? <PendingRow sub /> : phones.length ? phones.map((phone) => (
-            <DeviceRow
-              key={phone.id}
-              name={phone.name}
-              sub={t("settings.phoneAccess.phoneMeta", { paired: day(phone.createdAt), seen: day(phone.lastSeenAt) })}
-              control={
-                <button type="button" disabled={busy} onClick={() => void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: phone.name })} className={ROW_BUTTON}>
-                  {t("settings.phoneAccess.remove")}
-                </button>
-              }
-            />
-          )) : <DeviceRow name={t("settings.devices.noneSignedIn")} />}
+          {!phones ? <PendingRow sub /> : phones.length ? phones.map((phone) => {
+            const twin = phones.some((other) => other.id !== phone.id && other.name === phone.name);
+            const when = twin ? moment : day;
+            return (
+              <DeviceRow
+                key={phone.id}
+                name={phone.name}
+                sub={t("settings.phoneAccess.phoneMeta", { paired: when(phone.createdAt), seen: when(phone.lastSeenAt) })}
+                control={
+                  <button type="button" disabled={busy} onClick={() => void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: twin ? `${phone.name} (${moment(phone.createdAt)})` : phone.name })} className={ROW_BUTTON}>
+                    {t("settings.phoneAccess.remove")}
+                  </button>
+                }
+              />
+            );
+          }) : <DeviceRow name={t("settings.devices.noneSignedIn")} />}
         </DevicesSection>
       ) : null}
 

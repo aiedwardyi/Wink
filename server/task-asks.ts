@@ -163,20 +163,25 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   const first = lastAskIdOf(book);
   let lastAskId = first;
   // an ask filed without a key (an engine's own, or older) matches on its text; a clipped one proves no repeat
-  const keys = asks.map((filed) => filed.key ?? (/…\??$/.test(filed.ask) ? undefined : keyOf(filed.ask)));
+  // keyed by kind as well, so each item is one lookup rather than a pass over every filed ask
+  const filedKey = (promise: boolean, key: string) => `${promise ? "promise" : "ask"} ${key}`;
+  const keys = new Set(asks.flatMap((filed) => {
+    const key = filed.key ?? (/…\??$/.test(filed.ask) ? undefined : keyOf(filed.ask));
+    return key === undefined || isQuestion(filed) ? [] : [filedKey(isPromise(filed), key)];
+  }));
   for (const item of left) {
     // a long question keeps its "?" so a later turn still reads it as one
     const mark = item.promise ? undefined : QUESTION_MARK.exec(item.ask.trim())?.[0];
     const ask = mark ? `${clip(item.ask.trim().slice(0, -1), ASK_LIMITS.ask - 1)}${mark}` : clip(item.ask, ASK_LIMITS.ask);
     const key = keyOf(item.ask);
-    if (!ask || asks.some((filed, index) => isPromise(filed) === Boolean(item.promise) && !isQuestion(filed) && keys[index] === key)) continue;
+    if (!ask || keys.has(filedKey(Boolean(item.promise), key))) continue;
     lastAskId += 1;
     // shown 0: no turn showed it yet, so the next one does, resumed or not
     const filed: TaskAsk = { id: `A${lastAskId}`, ask, status: "open", shown: 0, key, at: now, changedAt: now };
     if (item.promise) filed.kind = "promise";
     if (item.note) filed.ref = clip(item.note, ASK_LIMITS.ref);
     asks.push(filed);
-    keys.push(key);
+    keys.add(filedKey(Boolean(item.promise), key));
   }
   if (lastAskId === first) return null;
   trimClosed(asks);
@@ -219,6 +224,8 @@ const rows = (asks: readonly TaskAsk[], line: (ask: TaskAsk) => string, all: boo
 const askLine = (ask: TaskAsk, now: number, carried = false, verdict = needsVerdict(ask, now)) => isParked(ask, now)
   ? `- ${ask.id} parked back ${day(ask.until!)}: ${ask.ask}`
   : `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${carried || unchecked(ask) ? " unchecked" : ""}${verdict ? " needs verdict" : ""} ${day(ask.at)}: ${ask.ask}${ask.choices ? ` (choices: ${ask.choices})` : ""}${ask.ref ? ` (${ask.ref})` : ""}`;
+// an ask the user need not act on keeps its words and its job's ref; its day and choices stay in the record
+const shortLine = (ask: TaskAsk) => `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${unchecked(ask) ? " unchecked" : ""}: ${ask.ask}${ask.ref ? ` (${ask.ref})` : ""}`;
 
 /** Open asks, needing a verdict first and then oldest, then parked ones by return day; past MAX_STATUS_ASKS_BYTES the least recently shown come first and the rest wait. With flagged, only those rows say needs verdict. */
 function listed(asks: readonly TaskAsk[] | undefined, now: number, flagged?: ReadonlySet<TaskAsk>) {
@@ -227,7 +234,8 @@ function listed(asks: readonly TaskAsk[] | undefined, now: number, flagged?: Rea
   const due = open.filter((ask) => needsVerdict(ask, now)).sort(byAge);
   const rest = open.filter((ask) => !needsVerdict(ask, now)).sort(byAge);
   const ordered = [...due, ...rest.filter((ask) => !isQuestion(ask)), ...rest.filter(isQuestion)];
-  const line = (ask: TaskAsk) => askLine(ask, now, false, flagged ? flagged.has(ask) : needsVerdict(ask, now));
+  const verdict = (ask: TaskAsk) => (flagged ? flagged.has(ask) : needsVerdict(ask, now));
+  const line = (ask: TaskAsk) => (isParked(ask, now) || isWaiting(ask) || verdict(ask) ? askLine(ask, now, false, verdict(ask)) : shortLine(ask));
   const bytes = (ask: TaskAsk) => Buffer.byteLength(line(ask), "utf8") + 1;
   const all = [...ordered, ...parked];
   if (all.reduce((sum, ask) => sum + bytes(ask), 0) <= MAX_STATUS_ASKS_BYTES) return { ordered, parked, due, shown: all, line };

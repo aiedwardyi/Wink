@@ -86,7 +86,7 @@ declare global {
         openBot?(botId: string, input: { label?: string; cwd?: string; command?: string }): Promise<{ sessionId: string; generation: number }>;
         close?(id: string): Promise<void>;
         open(input: { botId: string; cols: number; rows: number; restart?: boolean; cwd?: string; projectCwd?: string | null; sessionId?: string }): Promise<
-          | { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[] }
+          | { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[]; start?: "cold" | "starting" | "held" | "reopen" }
           | { needsFolder: true; reason?: string }
         >;
         cancelOpen?(botId: string): Promise<boolean>;
@@ -219,13 +219,14 @@ declare global {
       captureErrorReport?(site: number, detail: { name: string; message: string; stack: string }): void;
       /** Opens a local file in its default app, or reveals it when its
        * type could run. A relative link passes its bot folder as `base`,
-       * and the file must stay inside it. */
-      openFile?(filePath: string, base?: string): Promise<void>;
+       * and the file must stay inside it. A page's `copy` is what opens in
+       * its place, the same page with its kit styles inlined. */
+      openFile?(filePath: string, base?: string, copy?: Uint8Array): Promise<void>;
       /** Pops the native right-click menu (show in folder, save a copy, copy
        * path) for a local file link. Rejects like `openFile`. */
       fileMenu?(filePath: string, base?: string): Promise<void>;
-      /** Copies a local file through the native save dialog. */
-      saveFile?(filePath: string): Promise<void>;
+      /** Copies a local file through the native save dialog; a page's `copy` is written instead. */
+      saveFile?(filePath: string, copy?: Uint8Array): Promise<void>;
       /** Reveals a local file in its folder. Rejects like `openFile`. */
       showInFolder?(filePath: string, base?: string): Promise<void>;
       localMediaFile?(file: { path?: string; src?: string }): Promise<string | null>;
@@ -277,6 +278,8 @@ export interface UpdaterState {
   version?: string;
   percent?: number;
   message?: string;
+  /** A check finished with nothing to install. */
+  checked?: boolean;
   /** Running app version; only the remote proxy sends it. */
   appVersion?: string;
 }

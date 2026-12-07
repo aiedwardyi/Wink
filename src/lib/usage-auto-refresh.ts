@@ -4,6 +4,7 @@ import { usageIdentity } from "../../shared/usage-identity";
 import type { UsageBoard } from "@/lib/usage-board";
 import { api, useStore, type InstanceInfo } from "@/state/store";
 import { localUsageObservation } from "@/state/usage-instances";
+import { shortcutCode } from "@/lib/shortcuts";
 
 const MANUAL_DRIVERS = ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"];
 
@@ -82,7 +83,10 @@ export async function refreshUsage(instances: InstanceInfo[], board: UsageBoard,
   const results = await Promise.allSettled(instances.filter((each) => each.canRefreshUsage !== false && refreshReady(each)
     && (!only || only.has(each.instanceId))
     && MANUAL_DRIVERS.includes(each.driverKind)
-    && (each.driverKind !== "antigravityAgent" || board.engines.some((engine) => engine.accounts.some((account) => account.id === each.instanceId))))
+    // Usage shows an unread Gemini account's state too; only one agy has read quota for refreshes.
+    // One waiting on verification is read again, so it clears once Google lets it through.
+    && (each.driverKind !== "antigravityAgent" || board.engines.some((engine) => engine.accounts.some((account) => account.id === each.instanceId
+      && (account.windows.length > 0 || account.signIn === "verify")))))
     .map(async (each) => {
       const { instanceId } = each;
       const result = await joinManualRefresh(instanceId, async () => {
@@ -95,8 +99,10 @@ export async function refreshUsage(instances: InstanceInfo[], board: UsageBoard,
       });
       if (each.driverKind === "museAgent" && result.status === "auth_error") museAuthFailed = true;
       if (result.error) throw new Error("refresh");
+      return result.status !== "no_observation" && result.status !== "retained";
     }));
-  return { failed: results.some((each) => each.status === "rejected"), museAuthFailed };
+  // One account that fails keeps its last reading; the page fails only when an account failed and none refreshed.
+  return { failed: museAuthFailed || (results.some((each) => each.status === "rejected") && !results.some((each) => each.status === "fulfilled" && each.value)), museAuthFailed };
 }
 
 /** Alt+R runs `refresh` while its view is mounted; null (busy or shut) ignores it. */
@@ -106,7 +112,7 @@ export function useRefreshKey(refresh: (() => void) | null) {
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-        || event.code !== "KeyR" || !latest.current) return;
+        || event.code !== shortcutCode("usageRefresh") || !latest.current) return;
       event.preventDefault();
       latest.current();
     };

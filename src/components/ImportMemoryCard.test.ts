@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { StoreProvider, type Bot, type Message } from "@/state/store";
 import { I18nProvider } from "@/lib/i18n";
+import { catalogs } from "@/lib/i18n-catalog";
+import * as usageStats from "@/lib/usage-stats";
 
 import { ChatView } from "./ChatView";
 
@@ -108,6 +110,22 @@ it("the row does not come back after an Only this bot import", async () => {
   expect(again.querySelector("[data-import-card]")).toBeNull();
 });
 
+it("a successful paste send tracks memory.import", async () => {
+  const track = vi.spyOn(usageStats, "trackFeature");
+  const post = (url: string) => url === "/api/about-you" ? Response.json({ source: "ChatGPT", found: 1, added: 1, duplicates: 0, hidden: 0 }) : new Response("{}", { status: 404 });
+  const host = await mount({ ...bot([]), id: "other" }, { sources: [], declined: false }, post);
+  const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
+  await click(host.querySelector("[data-import-card] button[aria-expanded]"));
+  const box = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "- Plays cello on Sundays.\nSource: ChatGPT");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(track).not.toHaveBeenCalled();
+  await click([...host.querySelectorAll("button")].find((button) => button.textContent === "Add to memory"));
+  expect(track).toHaveBeenCalledExactlyOnceWith("memory.import");
+});
+
 it("no row once Import Memory has content or the row was dismissed", async () => {
   const filled = await mount(bot([]), { sources: [{ source: "ChatGPT", facts: ["x"] }], declined: false });
   expect(filled.querySelector("[data-import-card]")).toBeNull();
@@ -135,4 +153,20 @@ it("a dismissed row stays gone when its slow lookup answers afterwards", async (
     await slow;
   });
   expect(host.querySelector("[data-import-card]")).toBeNull();
+});
+
+it.each([["en", "\n"], ["ko", "\n"], ["en", "\r\n"], ["ko", "\r\n"]] as const)("pasting Wink's own %s prompt (line end %j) saves nothing and asks for the AI's reply", async (locale, eol) => {
+  const post = vi.fn(() => Response.json({ source: "another AI", found: 1, added: 1, duplicates: 0, hidden: 0 }));
+  const host = await mount({ ...bot([]), id: `paster-${locale}`, threadId: `thread-paster-${locale}` }, { sources: [], declined: false }, post);
+  const click = (el: Element | null | undefined) => act(async () => (el as HTMLElement).click());
+  await click(host.querySelector("[data-import-card] button[aria-expanded]"));
+  const box = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, catalogs[locale]["aboutYou.prompt"].replaceAll("\n", eol));
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click([...host.querySelectorAll("button")].find((button) => button.textContent === "Add to memory"));
+  expect(post).not.toHaveBeenCalled();
+  expect(host.querySelector("[data-import-saved]")).toBeNull();
+  expect(host.querySelector("[data-import-card] [role=status]")?.textContent).toBe("Copy your AI's reply, then paste it here.");
 });

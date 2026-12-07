@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { z } from "zod";
 
-import { canRefreshUsage, createMuseCheck, createUsageRefresh, isCsrfRejection, museCheckModel, AGY_NOT_A_PLAN, agyNotAPlan, readAntigravityQuota, readAntigravityUsageCommand, readGrokBillingRpc, readMuseUsage, usageRefreshResponse } from "./usage-refresh.ts";
+import { canRefreshUsage, createMuseCheck, createUsageRefresh, isCsrfRejection, museCheckModel, AgyVerifyRequired, AGY_NOT_A_PLAN, agyNotAPlan, readAntigravityQuota, readAntigravityUsageCommand, readGrokBillingRpc, readMuseUsage, usageRefreshResponse } from "./usage-refresh.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 import { antigravityRateLimitWindows } from "./drivers/rate-limits.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -126,6 +126,16 @@ describe("usage refresh route result", () => {
       expect(rpc).toHaveBeenCalledTimes(1);
       expect(used(await refresh("codex", { instanceId: "codex", fresh: true }))).toEqual([12]);
       expect(used(await refresh("codex", { instanceId: "codex" }))).toEqual([12]);
+      expect(rpc).toHaveBeenCalledTimes(2);
+    });
+
+    it("asks the provider again right after a failed read", async () => {
+      const rpc = vi.fn(async () => codexAt(0));
+      rpc.mockRejectedValueOnce(new Error("refresh"));
+      const refresh = createUsageRefresh({ now: () => 1_000, rpc });
+      const previous = { windows: [{ id: "five_hour", usedPercent: 99, resetsAt: Date.parse(reset), windowMinutes: 300 }], observedAt: new Date(0).toISOString() };
+      expect(await refresh("codex", { instanceId: "codex" }, previous)).toMatchObject({ report: previous, error: "Could not refresh Codex limits" });
+      expect(used(await refresh("codex", { instanceId: "codex", fresh: true }, previous))).toEqual([0]);
       expect(rpc).toHaveBeenCalledTimes(2);
     });
 
@@ -914,5 +924,41 @@ describe("antigravity /usage: not a plan versus transient failure", () => {
     expect(agyNotAPlan(failed(3), captured)).toBe(false);
     for (const code of [127, "ETIMEDOUT", "ENOENT", undefined]) expect(agyNotAPlan(failed(code), captured)).toBe(false);
     expect(agyNotAPlan(null, captured)).toBe(false);
+  });
+});
+
+describe("antigravity usage on a Gemini API key", () => {
+  it("shows no meter for an instance running on the key, without asking agy", async () => {
+    const antigravity = vi.fn(async () => { throw new Error("must not run"); });
+    const refresh = createUsageRefresh({ platform: "linux", antigravity });
+    const result = await refresh("antigravityAgent", { instanceId: "agy", environment: { GEMINI_API_KEY: "fake-gemini-key" } });
+    expect(result.cleared).toBe(true);
+    expect(result.report).toBeUndefined();
+    expect(antigravity).not.toHaveBeenCalled();
+  });
+});
+
+describe("antigravity usage Google holds for verification", () => {
+  const held = (link: string) => {
+    let refuse = (_error: Error) => {};
+    const accountVerify = vi.fn();
+    const refresh = createUsageRefresh({ platform: "linux", accountLogin: () => "0:0", accountVerify, antigravity: () => new Promise((_, reject) => { refuse = reject; }) });
+    const pending = refresh("antigravityAgent", { instanceId: "agy", fresh: true });
+    return { accountVerify, refresh, pending, refuse: () => refuse(new AgyVerifyRequired(link)) };
+  };
+
+  it("holds the login the read ran on, with Google's link", async () => {
+    const read = held("https://accounts.google.com/this-login");
+    await vi.waitFor(() => read.refuse());
+    await read.pending;
+    expect(read.accountVerify).toHaveBeenCalledWith("agy", "https://accounts.google.com/this-login", "0:0");
+  });
+
+  it("a refusal that lands after the login changed never holds the new login", async () => {
+    const read = held("https://accounts.google.com/previous-login");
+    read.refresh.invalidate("agy");
+    await vi.waitFor(() => read.refuse());
+    expect(await read.pending).toEqual({ retryAt: 0 });
+    expect(read.accountVerify).not.toHaveBeenCalled();
   });
 });

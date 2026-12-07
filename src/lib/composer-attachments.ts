@@ -12,6 +12,8 @@ export type PasteAttachment = {
   text: string;
   size: number;
   lines: number;
+  /** Where in the typed text it was pasted; unset means after the text. */
+  at?: number;
 };
 
 export type FileAttachment = {
@@ -108,7 +110,8 @@ export function isAttachment(value: unknown): value is Attachment {
       typeof attachment.text === "string" &&
       typeof attachment.lines === "number" &&
       Number.isInteger(attachment.lines) &&
-      attachment.lines >= 1
+      attachment.lines >= 1 &&
+      (attachment.at === undefined || (typeof attachment.at === "number" && Number.isInteger(attachment.at) && attachment.at >= 0))
     );
   }
   if (attachment.kind === "file") {
@@ -152,6 +155,14 @@ function validSize(value: unknown): value is number {
  * Long-but-narrow (a stack trace, a log) counts by line, not just chars. */
 export const PASTE_CHARS = 900;
 export const PASTE_LINES = 12;
+
+/** Matches readBody's default, the send routes' JSON body limit. */
+export const SEND_BODY_MAX_BYTES = 1_000_000;
+
+/** Room for the send's other fields beside the message text. */
+export function fitsOneSend(text: string): boolean {
+  return byteLength(JSON.stringify(text)) + 4096 <= SEND_BODY_MAX_BYTES;
+}
 
 export function isLongPaste(text: string): boolean {
   return text.length >= PASTE_CHARS || countLines(text) >= PASTE_LINES;
@@ -308,6 +319,25 @@ export function appendPastedText(text: string, pasted: string): string {
   return `${text}${text.endsWith("\n") ? "" : "\n\n"}${pasted}`;
 }
 
+/** Keeps each anchored paste beside the typed text around it when the box text changes. */
+export function movePasteAnchors(attachments: Attachment[], before: string, after: string): Attachment[] {
+  if (before === after) return attachments;
+  const limit = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < limit && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < limit - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  let moved = false;
+  const next = attachments.map((a) => {
+    if (a.kind !== "paste" || a.at === undefined || a.at <= start) return a;
+    const at = a.at >= before.length - end ? a.at + after.length - before.length : after.length - end;
+    if (at === a.at) return a;
+    moved = true;
+    return { ...a, at };
+  });
+  return moved ? next : attachments;
+}
+
 export const INLINE_DROP_LIMIT = 512 * 1024;
 
 export type DroppedFile = Pick<File, "name" | "size" | "type" | "text">;
@@ -364,11 +394,6 @@ export function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
-/** "12 lines, 3.4 KB" — what the chip says under the preview. */
-export function pasteSummary(a: { lines: number; size: number }): string {
-  return `${a.lines} lines, ${formatSize(a.size)}`;
-}
-
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -381,12 +406,15 @@ export function formatSize(bytes: number): string {
  * carry fences of their own, and nesting them loses the boundary. A file
  * needs only its path: every driver here is an agent that can open it. */
 export function composeMessage(text: string, attachments: Attachment[]): string {
-  const parts = [text.trim()];
+  const parts = [""];
+  const anchored: { at: number; index: number; block: string }[] = [];
   attachments.forEach((a, i) => {
     if (a.kind === "paste") {
       const encoded = /<(?:\/?pasted-text|attached-image|attached-file)/i.test(a.text);
       const pasted = encoded ? a.text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") : a.text;
-      parts.push(`<pasted-text index="${i + 1}"${encoded ? ' encoding="xml"' : ""}>\n${pasted}\n</pasted-text>`);
+      const block = `<pasted-text index="${i + 1}"${encoded ? ' encoding="xml"' : ""}>\n${pasted}\n</pasted-text>`;
+      if (a.at !== undefined && a.at < text.length) anchored.push({ at: a.at, index: i, block });
+      else parts.push(block);
     } else if (a.kind === "image") {
       parts.push(`<attached-image path="${escapeAttribute(a.path)}" />`);
     } else if (a.kind === "file") {
@@ -397,6 +425,16 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
       parts.push(`<attached-file path="${escapeAttribute(a.path)}" name="${escapeAttribute(a.name)}" size="${a.size}"${type}${preview}${copy} />`);
     }
   });
+  // cut the typed text at every offset first: trimming around one block must not move another's offset
+  anchored.sort((x, y) => x.at - y.at || x.index - y.index);
+  let from = 0;
+  const body = anchored.flatMap(({ at, block }) => {
+    const piece = text.slice(from, at);
+    from = at;
+    return [piece, block];
+  });
+  // a block ends the line before it, but the indent of the line after is the user's own
+  parts[0] = [...body, text.slice(from)].map((piece) => piece.replace(/^\s*\n|\s+$/g, "")).filter(Boolean).join("\n\n").trim();
   return parts.filter(Boolean).join("\n\n");
 }
 
@@ -487,9 +525,33 @@ function splitAttachments(text: string, label?: (name: string) => string): { dis
 const onOwnLines = (text: string, at: number, length: number) =>
   (at === 0 || text[at - 1] === "\n") && (at + length === text.length || text[at + length] === "\n");
 
-export function editedMessageText(initial: string, draft: string): string {
+/** A sent message's pictures and files as chips Edit can remove, each with the tags it sends; a big picture's smaller copy goes with its file. */
+export function sentAttachments(text: string): { attachment: FileAttachment | ImageAttachment; tags: string[] }[] {
+  const chips: { attachment: FileAttachment | ImageAttachment; tags: string[] }[] = [];
+  splitAttachedImages(text).tags.forEach((tag, index) => {
+    const id = `sent-${index}`;
+    const image = /^<attached-image\s+path="([^"]*)"/.exec(tag);
+    if (image) {
+      const path = unescapeAttribute(image[1]!);
+      chips.push({ attachment: { kind: "image", id, path, name: attachmentBasename(path), size: 0, mime: "" }, tags: [tag] });
+      return;
+    }
+    const match = new RegExp(ATTACHED_FILE.source).exec(tag);
+    if (!match) return;
+    const file = attachedFile(match[1]!, match[2] ?? "");
+    const attachment = fileAttachment(file.name, file.path, file.size ?? 0);
+    attachment.id = id;
+    const copy = chips.findIndex((chip) => chip.attachment.kind === "image" && chip.attachment.path === file.preview);
+    const tags = copy < 0 ? [tag] : [...chips.splice(copy, 1)[0]!.tags, tag];
+    chips.push({ attachment, tags });
+  });
+  return chips;
+}
+
+export function editedMessageText(initial: string, draft: string, tags?: readonly string[]): string {
   const attached = splitAttachedImages(initial);
-  if (draft.trim() === attached.display) return initial.trim();
+  const kept = tags ?? attached.tags;
+  if (draft.trim() === attached.display && kept.length === attached.tags.length) return initial.trim();
   const pasted = [...initial.matchAll(PASTED_TEXT)];
   let text = draft;
   let end = text.length;
@@ -503,7 +565,7 @@ export function editedMessageText(initial: string, draft: string): string {
     text = text.slice(0, at) + block + text.slice(at + inner.length);
     end = at;
   }
-  return [text.trim(), ...attached.tags].filter(Boolean).join("\n\n");
+  return [text.trim(), ...kept].filter(Boolean).join("\n\n");
 }
 
 /** The bare filename a saved attachment path ends in — what the serving

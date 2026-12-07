@@ -2,6 +2,7 @@
 // naming, and the create payloads. No React, no I/O — unit-tested below.
 import type { InstanceInfo } from "@/state/store";
 import { isRetiredEngineKind, RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { currentModel } from "../../shared/replaced-models.ts";
 import { pickerInstances } from "./cross-model-picker";
 
 /** An engine row the host can actually run a turn on. */
@@ -24,9 +25,9 @@ export function wizardEngineOptions(
   return connected;
 }
 
-/** Antigravity offers only Gemini 4 Carbon, 4 Neon, 4 Hydrogen and 3.8 Flash tiers,
- * mirroring the main picker cells (drops 3.1-pro, 3.7/3.6/3.5, legacy customs). */
-const ANTIGRAVITY_MODEL_PATTERN = /^(gemini-4-carbon|gemini-4-neon|gemini-4-hydrogen|gemini-3\.8-flash)-(xhigh|high|medium|low)$/;
+/** Antigravity offers live tiered Gemini models, mirroring the main picker
+ * cells (drops retired/replaced models and legacy customs). */
+const ANTIGRAVITY_MODEL_PATTERN = /^(gemini-.+)-(xhigh|high|medium|low)$/;
 
 export interface WizardModelOption {
   id: string;
@@ -37,20 +38,27 @@ export interface WizardModelOption {
 export function wizardModelOptions(instance: InstanceInfo): WizardModelOption[] {
   const options = instance.models.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id));
   if (instance.driverKind !== "antigravityAgent") return options;
-  const curated = options.filter((option) => ANTIGRAVITY_MODEL_PATTERN.test(option.id));
+  const curated = options.filter((option) => {
+    if (option.custom) return false;
+    const match = option.id.match(ANTIGRAVITY_MODEL_PATTERN);
+    if (!match) return false;
+    return !RETIRED_PICKER_MODEL_IDS.includes(match[1]!) && currentModel("antigravityAgent", option.id) === option.id;
+  });
   return curated.length ? curated : options;
 }
 
 /** Resolve the row model against the offered options so the select never
  * goes blank: a requested model outside the offered set falls back to
- * 3.8 Flash High for a Gemini engine, else the first offered option. */
+ * Hydrogen High, then Medium, for a Gemini engine, else the first offered option. */
 export function resolveWizardModel(instance: InstanceInfo, model: string | null): string {
   const offered = wizardModelOptions(instance);
   const requested = model ?? instance.models.default;
   if (offered.some((option) => option.id === requested)) return requested;
   if (instance.driverKind === "antigravityAgent") {
-    const flash = offered.find((option) => option.id === "gemini-3.8-flash-high");
-    if (flash) return flash.id;
+    const hydrogen = offered.find((option) => option.id === "gemini-4-hydrogen-high")
+      ?? offered.find((option) => option.id === "gemini-4-hydrogen-medium")
+      ?? offered.find((option) => option.id.startsWith("gemini-4-hydrogen-"));
+    if (hydrogen) return hydrogen.id;
   }
   return offered[0]?.id ?? requested;
 }

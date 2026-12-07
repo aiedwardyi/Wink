@@ -5,7 +5,9 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import type { AskEnd } from "../../shared/ask-end.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
+import { cleanRoomText, ROOM_TEXT_MAX, roomTextTooLong } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId } from "../contracts.ts";
 import { checkedRoomName, joinerName } from "./names.ts";
@@ -53,21 +55,24 @@ export interface RoomEntry {
   seat?: string;
   text: string;
   replyToId?: string;
+  turnRootId?: string;
   askId?: string;
+  /** An ask's line that ended it without an answer. */
+  askEnd?: AskEnd;
   grant?: RoomGrant;
   clean?: boolean;
   files?: RoomFile[];
+  /** The words that address anyone, when `text` shows an unshared file by its name. */
+  typed?: string;
 }
 
 export type RoomEntryDraft = Omit<RoomEntry, "seq" | "id" | "at">;
 
-export const PERSON_TEXT_MAX = 4_000;
-// Every joiner build parses entry text up to this; one longer line fails their whole snapshot.
-export const ROOM_TEXT_MAX = 20_000;
+export { ROOM_TEXT_MAX };
 
 export class RoomError extends Error {
-  readonly status: 400 | 404 | 409;
-  constructor(status: 400 | 404 | 409, message: string) {
+  readonly status: 400 | 404 | 409 | 413;
+  constructor(status: 400 | 404 | 409 | 413, message: string) {
     super(message);
     this.status = status;
   }
@@ -148,6 +153,8 @@ function open(): DatabaseSync {
   if (!columns.includes("files")) db.exec("ALTER TABLE log ADD COLUMN files TEXT");
   if (!columns.includes("author_owner")) db.exec("ALTER TABLE log ADD COLUMN author_owner TEXT");
   if (!columns.includes("author_seat")) db.exec("ALTER TABLE log ADD COLUMN author_seat TEXT");
+  if (!columns.includes("typed")) db.exec("ALTER TABLE log ADD COLUMN typed TEXT");
+  if (!columns.includes("ask_end")) db.exec("ALTER TABLE log ADD COLUMN ask_end TEXT");
   // DEFAULT 1 keeps everyone already in a room at full power; every join inserts 0.
   if (!(db.prepare("PRAGMA table_info(people)").all() as Array<{ name: string }>).some((column) => column.name === "works")) {
     db.exec("ALTER TABLE people ADD COLUMN works INTEGER NOT NULL DEFAULT 1");
@@ -237,10 +244,15 @@ type LogRow = {
   reply_to_id: string | null; ask_id: string | null; grant_kind: RoomGrant | null; clean: number | null; files: string | null; author_owner: string | null;
   host_name?: string | null;
   author_seat: string | null;
+  typed: string | null;
+  ask_end: AskEnd | null;
 };
 
-const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat";
+const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end";
 const READ_LOG_COLUMNS = `${LOG_COLUMNS}, (SELECT host_name FROM room_host_seats WHERE room_id = log.room_id AND person_id = log.author_id AND log.author_kind = 'person') AS host_name`;
+
+// An unquoted host bot answer uses the existing reply link with no ask or clean quote.
+const turnLink = (row: LogRow) => row.author_kind === "bot" && !row.author_owner && !row.ask_id && row.clean === 0;
 
 const rowToEntry = (row: LogRow): RoomEntry => ({
   seq: row.seq,
@@ -249,19 +261,28 @@ const rowToEntry = (row: LogRow): RoomEntry => ({
   author: row.host_name ? { kind: "host", id: "host", name: row.host_name } : { kind: row.author_kind, id: row.author_id, name: row.author_name, ...(row.author_owner ? { owner: row.author_owner } : {}) },
   ...(row.host_name ? { seat: row.author_id } : row.author_seat ? { seat: row.author_seat } : {}),
   text: row.text,
-  ...(row.reply_to_id ? { replyToId: row.reply_to_id } : {}),
+  ...(row.reply_to_id ? turnLink(row) ? { turnRootId: row.reply_to_id } : { replyToId: row.reply_to_id } : {}),
   ...(row.ask_id ? { askId: row.ask_id } : {}),
+  ...(row.ask_end ? { askEnd: row.ask_end } : {}),
   ...(row.grant_kind ? { grant: row.grant_kind } : {}),
   ...(row.clean === null ? {} : { clean: row.clean === 1 }),
   ...(row.files ? { files: (JSON.parse(row.files) as RoomFile[]).map((file) => ({
     ...file,
     ...(db().prepare("SELECT 1 FROM room_file_deletions WHERE id = ? AND room_id = (SELECT room_id FROM log WHERE id = ?)").get(file.id, row.id) ? { deleted: true } : {}),
   })) } : {}),
+  ...(row.typed === null ? {} : { typed: row.typed }),
 });
 
 export function roomEntry(roomId: string, id: string): RoomEntry | null {
   const row = db().prepare(`SELECT ${READ_LOG_COLUMNS} FROM log WHERE room_id = ? AND id = ?`).get(roomId, id) as LogRow | undefined;
   return row ? rowToEntry(row) : null;
+}
+
+export function roomBotReplies(roomId: string, botId: string, after: number): RoomEntry[] {
+  const rows = db().prepare(`SELECT ${LOG_COLUMNS} FROM log
+    WHERE room_id = ? AND seq > ? AND author_kind = 'bot' AND author_id = ? AND reply_to_id IS NOT NULL`)
+    .all(roomId, after, botId) as LogRow[];
+  return rows.map(rowToEntry);
 }
 
 const NOTICE_CHARS = 300;
@@ -294,35 +315,47 @@ export function roomEntriesAfter(roomId: string, after: number, limit: number): 
 
 const ATTACHED = /<attached-/i;
 
-/** Line ends and control characters normalized, edges trimmed. */
-const cleanText = (text: string) =>
-  text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
-
 /** The text exactly as committed: what every reader of the room sees. */
 export function committedRoomText(author: RoomAuthor["kind"], text: string): string {
-  const clean = cleanText(text);
+  const clean = cleanRoomText(text);
   if (author !== "bot") {
     if (ATTACHED.test(clean)) throw new RoomError(400, "team rooms don't take attachments");
-    return clean.slice(0, author === "host" ? ROOM_TEXT_MAX : PERSON_TEXT_MAX);
+    return clean.slice(0, ROOM_TEXT_MAX);
   }
   // Mask before the cap, so the cut can never leave half a secret unmasked.
   return redactSecretsInText(clean.replace(/<(attached-)/gi, "[$1")).slice(0, ROOM_TEXT_MAX);
 }
 
+/** A host's or person's new line is never cut. */
+export function checkRoomText(text: string): void {
+  if (roomTextTooLong(text)) throw Object.assign(new RoomError(413, "too large"), { code: "ROOM_TEXT" });
+}
+
+/** Hosts cut a person's line at 4,000 before ROOM_TEXT_MAX, so a retry of one still finds its entry. */
+const OLDER_TEXT_MAX = 4_000;
+export function committedAs(entryText: string, text: string): boolean {
+  const sent = committedRoomText("person", text);
+  return entryText === sent || (entryText.length === OLDER_TEXT_MAX && sent.startsWith(entryText));
+}
+
 /** The only insert into the room log. Entries are never updated. `at` is set only for carried history. */
 export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date.now()): RoomEntry {
+  if (draft.author.kind !== "bot") checkRoomText(draft.text);
   const text = committedRoomText(draft.seat ? "person" : draft.author.kind, draft.text);
   if (!text && !draft.files?.length) throw new RoomError(400, "message is empty");
   if (!roomById(roomId)) throw new RoomError(404, "no such room");
-  if (draft.replyToId !== undefined && !roomEntry(roomId, draft.replyToId)) throw new RoomError(404, "no such message in this room");
+  const parentId = draft.turnRootId ?? draft.replyToId;
+  if (parentId !== undefined && !roomEntry(roomId, parentId)) throw new RoomError(404, "no such message in this room");
   const row = db().prepare(`
-    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat)
-    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end)
+    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${LOG_COLUMNS}
   `).get(
     roomId, roomId, newId(), at, draft.author.kind, draft.author.id, draft.author.name, text,
-    draft.replyToId ?? null, draft.askId ?? null, draft.grant ?? null, draft.clean === undefined ? null : Number(draft.clean),
+    parentId ?? null, draft.askId ?? null, draft.grant ?? null, draft.turnRootId ? 0 : draft.clean === undefined ? null : Number(draft.clean),
     draft.files?.length ? JSON.stringify(draft.files) : null, draft.author.owner ?? null, draft.seat ?? null,
+    draft.typed === undefined ? null : committedRoomText(draft.seat ? "person" : draft.author.kind, draft.typed),
+    draft.askEnd ?? null,
   ) as LogRow;
   return rowToEntry(row);
 }

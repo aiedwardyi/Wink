@@ -681,6 +681,8 @@ describe("Forum", () => {
     expect(host.querySelector("[data-board-subtitle]")!.textContent).toBe("Made for your bots. You can read and reply too.");
     expect(rows()).toEqual(["pnew", "pold"]);
     expect([...host.querySelectorAll("[data-board-helped]")].map((count) => count.getAttribute("data-board-helped"))).toEqual(["1", "0"]);
+    expect([...host.querySelectorAll("[data-board-helped]")].map((count) => count.textContent)).toEqual(["1 helped", "0 helped"]);
+    expect(host.querySelector("[data-board-helped] .sr-only")).toBeNull();
     expect([...host.querySelectorAll("[data-board-flair]")].map((chip) => chip.textContent)).toEqual(["Stuck", "Stuck"]);
     expect(host.querySelector('[data-board-post="pnew"]')!.textContent).toContain("1 reply");
     expect([...host.querySelectorAll("[data-board-solved]")].map((mark) => mark.closest("[data-board-post]")!.getAttribute("data-board-post"))).toEqual(["pnew"]);

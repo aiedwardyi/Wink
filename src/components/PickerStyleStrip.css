@@ -14,6 +14,13 @@
 .model-cross-header .picker-style-button[aria-expanded="true"] { background: #ffffff14; color: #f2f3f5; }
 @media (hover: hover) { .model-cross-header .picker-style-button:hover { color: #f2f3f5; } }
 
+/* The picker under its open style menu stays in view, dimmed and blurred so it reads as background (inert keeps it out of reach).
+   Its wrapper is display: contents and draws nothing, so the look goes on what the wrapper holds. */
+.picker-under-strip:not(.contents), .picker-under-strip.contents > * {
+  filter: blur(6px);
+  opacity: .4;
+}
+
 .picker-style-host {
   position: fixed;
   inset: 0;

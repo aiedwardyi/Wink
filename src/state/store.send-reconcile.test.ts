@@ -131,19 +131,39 @@ it("applies live chat and routine frames while the first routines request is pen
   expect(store.state.routines).toEqual([routine]);
 });
 
-it("captures a tap before card persistence can delay its message", async () => {
+it("sends a tap's choice with its message and saves no card on its own", async () => {
   const ask = { id: "ask", at: 1, role: "bot", kind: "options", card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap"], askUser: true } } as Message;
-  let release!: (response: Response) => void;
-  const saving = new Promise<Response>((resolve) => { release = resolve; });
   const post = vi.fn(async (_init?: RequestInit) => Response.json({ ok: true, threadId: bot.threadId }));
-  await mount(() => Response.json({ messages: [], hasMore: false }), post, [{ ...bot, messages: [ask] }], [], {}, () => saving);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const cardPatch = vi.fn(async () => Response.json({}));
+  await mount(() => Response.json({ messages: [], hasMore: false }), post, [{ ...bot, messages: [ask] }], [], {}, cardPatch);
+  vi.spyOn(Date, "now").mockReturnValue(1_000);
   await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "Yes, swap" }));
-  expect(post).not.toHaveBeenCalled();
-  clock.mockReturnValue(3_000);
-  await act(async () => { release(Response.json({})); await saving; });
   await vi.waitFor(() => expect(post).toHaveBeenCalled());
-  expect(JSON.parse(String(post.mock.calls[0]![0]?.body))).toMatchObject({ actedAt: 1_000, cardId: ask.id });
+  expect(JSON.parse(String(post.mock.calls[0]![0]?.body))).toMatchObject({ text: "Yes, swap", actedAt: 1_000, cardId: ask.id, answered: "Yes, swap" });
+  expect(cardPatch).not.toHaveBeenCalled();
+});
+
+it("leaves a question open when its tapped answer never reaches the server", async () => {
+  const ask: Message = { id: "ask", at: 1, role: "bot", kind: "options", card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap", "No"], askUser: true, staysOpen: true } };
+  const cardPatch = vi.fn(async () => Response.json({}));
+  await mount(() => Response.json({ messages: [], hasMore: false }), undefined, [{ ...bot, messages: [ask] }], [], {}, cardPatch);
+  await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "Yes, swap" }));
+  await vi.waitFor(() => expect(store.state.error).not.toBeNull());
+  expect(cardPatch).not.toHaveBeenCalled();
+  expect(store.state.bots[0]?.messages[0]?.card?.answered).toBeUndefined();
+});
+
+it.each([
+  { name: "a 409 that carries no question row", response: () => Response.json({ error: "the bot switched tasks before it could receive the message" }, { status: 409 }), error: "Not sent. The chat moved to another task. Send your message again." },
+  { name: "a cancelled receipt", response: () => Response.json({ ok: true, cancelled: true, threadId: bot.threadId }, { status: 202 }), error: null },
+])("reopens a question when its tapped answer comes back as $name", async ({ response, error }) => {
+  const ask: Message = { id: "ask", at: 1, role: "bot", kind: "options", card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap", "No"], askUser: true, staysOpen: true } };
+  const post = vi.fn(async (_init?: RequestInit) => response());
+  await mount(() => Response.json({ messages: [], hasMore: false }), post, [{ ...bot, messages: [ask] }], []);
+  await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: ask.id, answer: "Yes, swap" }));
+  await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(store.state.bots[0]?.messages[0]?.card?.answered).toBeUndefined());
+  expect(store.state.error).toBe(error);
 });
 
 it("keeps a room tap's action time while its card save waits", async () => {
@@ -536,11 +556,14 @@ describe("update reload during a send", () => {
     const route = fetch.getMockImplementation()!;
     const settled: Message = { id: "m-card", at: 1, role: "bot", kind: "options", card: { ...card, answered: "Answered in chat" } };
     fetch.mockImplementation((url: string, init?: RequestInit) =>
-      init?.method === "PATCH" ? Promise.resolve(Response.json({ error: "question already settled", message: settled }, { status })) : route(url, init));
+      init?.method === "PATCH" || (init?.method === "POST" && url === "/api/bots/b1/messages")
+        ? Promise.resolve(Response.json({ error: "question already settled", message: settled }, { status })) : route(url, init));
     await act(async () => store.dispatch({ type: "answerCard", botId: bot.id, messageId: "m-card", answer: "Yes" }));
     await act(async () => {});
-    expect(fetch.mock.calls.some(([url, init]) => url === "/api/bots/b1/messages" && init?.method === "POST")).toBe(false);
+    expect(fetch.mock.calls.some(([url, init]) => url === "/api/bots/b1/messages" && init?.method === "POST")).toBe(status === 409);
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
     expect(store.state.bots[0]?.messages[0]?.card?.answered).toBe("Answered in chat");
+    expect(store.state.error).toBeNull();
   });
 
   it.each([

@@ -23,6 +23,7 @@ import { GuestSessions } from "./rooms/guest-sessions.ts";
 import { quickAnswersSinceLastUserTurn } from "./quick-ask.ts";
 import { composeUserTurnPrompt, inertMentions, turnReplaysTranscript, unstampedAsGuest, userTurnReactionKeys } from "./replies.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark } from "./steer-queue.ts";
+import { stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
 import { Store } from "./store.ts";
 import { asksNudge, isStatusTurn } from "./task-asks.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -54,7 +55,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const runDispatch = new Function(`${javascript}\nreturn run;`)();
 // The joined room's startTurn and the user row it appends
-const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest) => {", "\n  readOnlyTurns:");
+const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo) => {", "\n  readOnlyTurns:");
 const append = section("  let userMessage = opts?.userMessage;", "\n  let rootId =");
 const rowJavascript = ts.transpileModule(`function row(scope) { with (scope) {
   const opts = ({ ${joined} }).startTurn(bot.id, threadId, text, typed, () => {}, readOnly, guest);
@@ -179,7 +180,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     rmSync(out, { force: true });
     const recorder = recordEvents(instance.adapter);
     await runDispatch({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, stampShownAsks: () => {}, freshSessionMemory: () => SAVED_PATHS, foldPeerQueuedSends: (store: Parameters<typeof foldQueuedSends>[0], botId: string, threadId: string, since: number) => foldQueuedSends(store, botId, threadId, since), tracePart, trace: currentTurnTrace(),
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       text: prompt, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
       compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,

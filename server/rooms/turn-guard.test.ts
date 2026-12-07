@@ -163,16 +163,16 @@ describe("every room runner caller on a hosted thread", () => {
 
   it("commits the host's own room line with hostSend, then wakes the group's responders", () => {
     const hostSend = vi.fn(() => ({ message: { id: "m1" } }));
-    const roomResponders = vi.fn(() => []);
+    const groupResponders = vi.fn(() => []);
     const appendMessage = vi.spyOn(store, "appendMessage");
     const start = load("startGroupTurn", {
-      store, hostSend, roomResponders, peopleOnlyRoom: () => false, roomSetupPending: () => false, rootForStart: vi.fn(), noteTalked: vi.fn(), mentionedBots: () => [],
+      store, hostSend, groupResponders, peopleOnlyRoom: () => false, roomSetupPending: () => false, rootForStart: vi.fn(), noteTalked: vi.fn(), mentionedBots: () => [],
     });
     let sent: unknown;
     expect(() => { sent = start(group.id, "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001"); }).not.toThrow();
     expect(sent).toEqual({ id: "m1" });
     expect(hostSend.mock.calls[0]).toEqual([expect.objectContaining({ id: group.id }), "@Wink hi", { id: "x", roomEntryId: "e1" }, "send-0000000001", []]);
-    expect(roomResponders).toHaveBeenCalledWith("@Wink hi", expect.anything(), group.defaultResponder, { id: "x", roomEntryId: "e1" });
+    expect(groupResponders).toHaveBeenCalledWith(expect.objectContaining({ id: group.id }), "@Wink hi", expect.anything(), group.defaultResponder, { id: "x", roomEntryId: "e1" }, undefined);
     expect(appendMessage).not.toHaveBeenCalled();
   });
 });

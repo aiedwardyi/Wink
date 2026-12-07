@@ -1,0 +1,240 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { fileAttachment, pasteAttachment } from "@/lib/composer-attachments";
+import { getRoomHolds, setDraftAttachments } from "@/lib/drafts";
+import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
+
+import * as usageStats from "@/lib/usage-stats";
+import { Composer } from "./Composer";
+
+class FakeEventSource {
+  static last: FakeEventSource | null = null;
+  onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
+  close = vi.fn();
+  constructor() {
+    FakeEventSource.last = this;
+  }
+}
+
+const member = (id: string, name: string, instanceId: string, busy: boolean): Bot => ({
+  id, threadId: `thread-${id}`, name, title: "", description: "",
+  notifications: false, color: "blue", unread: false, messages: [], busy, activity: busy ? "working" : "idle",
+  modelSelection: { instanceId, model: "m" },
+});
+
+const room = (busyBotId: string, memberIds: string[]): Group => ({
+  id: "room-s", threadId: "room-thread-s", name: "Launch", memberIds, bulletin: "",
+  defaultResponder: { kind: "everyone" }, unread: false, createdAt: 1, messages: [],
+  working: true, busyBotId,
+});
+
+let unmount: (() => Promise<void>) | null = null;
+
+afterEach(async () => {
+  await unmount?.();
+  unmount = null;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+async function mount(members: Bot[], group: Group) {
+  const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const path = String(url);
+    if (path === "/api/bots?messages=200") return Response.json({ bots: members, groups: [group], computerControl: {} });
+    if (path === "/api/instances") {
+      return Response.json({ instances: [{ instanceId: "steers", capabilities: { queueing: true }, models: { options: [] } }, { instanceId: "waits", capabilities: {}, models: { options: [] } }] });
+    }
+    if (init?.method !== "POST") return Response.json({ error: "not in this test" }, { status: 404 });
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    posts.push({ path, body });
+    return Response.json({ ok: true, threadId: group.threadId }, { status: 202 });
+  }));
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  let store!: ReturnType<typeof useStore>;
+  function Probe() {
+    store = useStore();
+    return createElement(Composer, { group, members });
+  }
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(createElement(StoreProvider, null, createElement(Probe))));
+  unmount = async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  };
+  await act(async () => {
+    FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "hello", resumed: false, cursor: "c1" }), lastEventId: "" });
+  });
+  await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
+  await vi.waitFor(() => expect(store.state.instances).toHaveLength(2));
+  const box = host.querySelector("textarea")!;
+  const type = (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const send = async (value: string, init: KeyboardEventInit = {}) => {
+    await type(value);
+    await act(async () =>
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true, ...init })));
+  };
+  const sent = () => posts.filter((post) => post.path === `/api/groups/${group.id}/messages`).map((post) => post.body);
+  const holds = () => getRoomHolds(localStorage, `group:${group.id}:${group.threadId}`);
+  const pick = async (label: string, typed = "@Mi") => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, typed);
+      box.setSelectionRange(typed.length, typed.length);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const options = [...host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => options.find((option) => option.textContent?.includes(label))!.click());
+  };
+  return { box, host, type, send, sent, holds, pick };
+}
+
+const codex = { ...member("mira-codex", "Mira", "steers", false), title: "Codex" };
+const muse = { ...member("mira-muse", "Mira", "waits", false), title: "Muse" };
+const idle = (memberIds: string[]): Group => ({ ...room("", memberIds), working: false, busyBotId: undefined });
+
+describe("two bots with one name", () => {
+  it("sends the picked one's id with the line", async () => {
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    const options = async () => {
+      await ui.type("@Mi");
+      return [...ui.host.querySelectorAll('[role="option"]')];
+    };
+    expect((await options()).length).toBe(2);
+    await ui.type("");
+    await ui.pick("Mira");
+    await ui.send("@Mira hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mira hi", mentionIds: [codex.id] })]);
+  });
+
+  it("drops a pick whose tag is erased", async () => {
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    await ui.pick("Mira");
+    await ui.type("");
+    await ui.send("@Mira hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mira hi" })]);
+    expect(ui.sent()[0]!.mentionIds).toBeUndefined();
+  });
+
+  it("sends only the new pick after the tag is erased and the other Mira picked", async () => {
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    await ui.pick("Mira");
+    await ui.type("");
+    await ui.type("@Mi");
+    const rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    await ui.send("@Mira hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mira hi", mentionIds: [muse.id] })]);
+  });
+
+  it("keeps the first Mira's pick when only the second Mira's tag is erased", async () => {
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    await ui.pick("Mira");
+    await ui.type("@Mira hi @Mi");
+    const rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    expect(ui.box.value).toBe("@Mira hi @Mira ");
+    await ui.send("@Mira hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mira hi", mentionIds: [codex.id] })]);
+  });
+
+  it("picks the second Mira by its row, and a held line keeps that pick", async () => {
+    const ui = await mount([codex, muse], room(codex.id, [codex.id, muse.id]));
+    await ui.type("@Mi");
+    const rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    await ui.send("@Mira after this", { ctrlKey: true });
+    expect(ui.holds()).toEqual([expect.objectContaining({ requestText: "@Mira after this", mentionIds: [muse.id] })]);
+  });
+});
+
+describe("a shared group", () => {
+  const shared = { ...idle([codex.id]), hosted: { roomId: "r1" }, room: { name: "Team", people: [], joins: [], hostSeats: ["second-pc"] } };
+
+  it("sends the picked owner's id with the line", async () => {
+    const ui = await mount([codex], shared);
+    await ui.pick("Host", "@Ho");
+    await ui.send("@Host meeting today?");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Host meeting today?", mentionIds: ["host"] })]);
+  });
+
+  it("sends the picked teammate bot's id when two share a name", async () => {
+    const team = { ...shared, room: { ...shared.room, people: [{ id: "p-jj", name: "JJ" }], teamBots: [{ id: "tb-mina-1", name: "Mina", owner: "p-jj", color: "blue" }, { id: "tb-mina-2", name: "Mina", owner: "p-jj", color: "blue" }] } };
+    const ui = await mount([codex], team);
+    await ui.type("@Min");
+    const rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    await ui.send("@Mina hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mina hi", mentionIds: ["tb-mina-2"] })]);
+  });
+
+  it("swaps a person's pick for the teammate bot picked in its place", async () => {
+    const team = { ...shared, room: { ...shared.room, people: [{ id: "p-mina", name: "Mina" }, { id: "p-jj", name: "JJ" }], teamBots: [{ id: "tb-mina", name: "Mina", owner: "p-jj", color: "blue" }] } };
+    const ui = await mount([codex], team);
+    await ui.type("@Min");
+    let rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    expect(ui.box.value).toBe("@Mina ");
+    await ui.type("@Mina");
+    rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[0]!.click());
+    await ui.send("@Mina hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mina hi", mentionIds: ["tb-mina"] })]);
+  });
+
+  it("posts a pasted note at the limit once", async () => {
+    const note = `${"x".repeat(19_965)} BOOK`;
+    setDraftAttachments(localStorage, `group:${shared.id}:${shared.threadId}`, [pasteAttachment(note)]);
+    const ui = await mount([codex], shared);
+    await ui.send("");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: expect.stringContaining(note) })]);
+  });
+
+  it("sends a note at the limit with a PDF, and holds one past it", async () => {
+    setDraftAttachments(localStorage, `group:${shared.id}:${shared.threadId}`, [fileAttachment("agenda.pdf", "C:/meeting/agenda.pdf", 16, "application/pdf")]);
+    const ui = await mount([codex], shared);
+    const note = `${"가".repeat(19_996)}끝입니다`;
+    await ui.send(`${note}!`);
+    expect(ui.sent()).toEqual([]);
+    expect(ui.host.textContent).toContain("20,000");
+    await ui.send(`${note}`);
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: expect.stringContaining(note) })]);
+  });
+});
+
+describe("group send stats", () => {
+  it("counts mention.use for a line that names a member, not for one that does not", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    await ui.send("hi all");
+    expect(track).not.toHaveBeenCalled();
+    await ui.send("@Mira hi");
+    expect(track.mock.calls).toEqual([["mention.use"]]);
+  });
+
+  it("counts @everyone, not a bot named only in pasted text", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    const lines = ["@Mira hi", ...Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)].join("\n");
+    await act(async () => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [], getData: () => lines } });
+      ui.box.dispatchEvent(event);
+    });
+    await ui.send("Summarize this");
+    expect(ui.sent()[0]!.text).toContain("<pasted-text");
+    expect(track).not.toHaveBeenCalled();
+    await ui.send("@everyone hi");
+    expect(track.mock.calls).toEqual([["mention.use"]]);
+  });
+});

@@ -84,7 +84,7 @@ describe("cold-open diagnostics", () => {
     const terminal = {
       label: "terminal",
       hiddenMs: 3000,
-      terminal: { tap: 5000, fetchStart: 5100, read: { start: 5100, end: 12701, transferSize: 4200, encodedBodySize: 3900, requestStart: 5120, responseStart: 12601, decodedBodySize: 9000, nextHopProtocol: "h2" }, paint: 12850, sinceResume: 1000 },
+      terminal: { tap: 5000, fetchStart: 5100, read: { start: 5100, end: 12701, transferSize: 4200, encodedBodySize: 3900, requestStart: 5120, responseStart: 12601, decodedBodySize: 9000, nextHopProtocol: "h2" }, paint: 12850, sinceResume: 1000, start: "held" },
       displayMode: "standalone",
       visibility: "visible",
       userAgent: "Mozilla/5.0",
@@ -234,6 +234,24 @@ describe("receiveChatSwitch", () => {
     };
     expect(await receiveChatSwitch(post(JSON.stringify(dead)), log)).toEqual({ status: 200 });
     expect(log).toHaveBeenCalledWith(`[dead-taps] ${JSON.stringify(dead)}`);
+  });
+
+  it("logs a back-unfreeze line as [dead-taps]", async () => {
+    const log = vi.fn();
+    const shot = (view: string, layers: string[]) => ({ back: layers.length, view, layers, active: "body" });
+    const tapped = (ago: number) => ({ ago, clicked: true, target: "button", hit: "div[usageQuick][closing]", path: ["div[usageQuick][closing] {closing,inert,z50}", "body"] });
+    const unfreeze = {
+      kind: "back-unfreeze", cause: "back", closing: ["popup::r1:"], taps: [tapped(900), tapped(700), tapped(500)],
+      before: shot("settings:usage", ["div[usageQuick][closing] {closing,inert,z50}"]), after: shot("", []),
+      viewport: "390x844+0 390x844", build: "/assets/index-x.js", sinceSwitch: 1200, focused: true, visibility: "visible", userAgent: "Mozilla/5.0 SamsungBrowser/27.0",
+    };
+    expect(await receiveChatSwitch(post(JSON.stringify(unfreeze)), log)).toEqual({ status: 200 });
+    expect(log).toHaveBeenCalledWith(`[dead-taps] ${JSON.stringify(unfreeze)}`);
+    const left = { ...unfreeze, cause: "hidden", closing: [] };
+    expect(await receiveChatSwitch(post(JSON.stringify(left)), log)).toEqual({ status: 200 });
+    expect(log).toHaveBeenCalledWith(`[dead-taps] ${JSON.stringify(left)}`);
+    expect(await receiveChatSwitch(post(JSON.stringify({ ...unfreeze, text: "x" })), log)).toEqual({ status: 400, error: "invalid chat switch" });
+    expect(await receiveChatSwitch(post(JSON.stringify({ ...unfreeze, cause: "swipe" })), log)).toEqual({ status: 400, error: "invalid chat switch" });
   });
 
   it.each([

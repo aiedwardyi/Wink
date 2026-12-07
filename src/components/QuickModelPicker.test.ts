@@ -123,6 +123,7 @@ const altKey = (target: Element, code: "KeyM" | "KeyT") => act(async () => {
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  localStorage.setItem("omb-model-picker-view", "dial");
   mockMedia();
 });
 
@@ -162,6 +163,12 @@ describe("Quick picker style", () => {
     await altKey(quickCard()!, "KeyM");
     expect(quickCard()?.hasAttribute("data-closing")).toBe(true);
     expect(quickCard()?.hasAttribute("data-model-picker-content")).toBe(false);
+  });
+
+  it("says a pick saves at once, so Esc cannot undo it", async () => {
+    await mountPicker(atHigh, [claude, codex]);
+    await act(async () => triggerBtn().click());
+    expect(quickCard()!.querySelector("[data-quick-saves]")?.textContent).toBe("Saves as you pick");
   });
 
   it("keeps model rows free of lab icons and every gradient in the model's own color", async () => {
@@ -445,6 +452,49 @@ describe("Quick on a phone", () => {
     await drag(head, [[100, 500], [100, 490], [100, 420], [100, 340]]);
     expect(quickCard()!.style.translate).toBe("");
     expect(quickCard()!.hasAttribute("data-closing")).toBe(false);
+  });
+});
+
+describe("Quick on a landscape phone", () => {
+  // A coarse pointer wider than the phone cutoff, where the dial does not fit.
+  const landscape = () => vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+    matches: query.split(", ").some((part) => part.split(" and ").every((rule) => {
+      const width = rule.match(/^\(max-width: ([\d.]+)px\)$/);
+      return width ? 844 <= Number(width[1]) : rule === "(pointer: coarse)";
+    })),
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  }));
+  const open = async (stored: string | null) => {
+    vi.restoreAllMocks();
+    landscape();
+    if (stored === null) localStorage.removeItem("omb-model-picker-view");
+    else localStorage.setItem("omb-model-picker-view", stored);
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root.render(createElement(StatefulPicker, { initial: atHigh, instances: [claude, codex] })));
+    await act(async () => triggerBtn().click());
+  };
+  const drawn = () => quickCard() ? "quick" : document.querySelector(".model-dial") ? "dial" : document.querySelector(".model-chart") ? "chart" : fullDialog() ? "list" : null;
+
+  it.each([null, "", "unknown", "quick"])("opens Quick for a stored %j and offers it in the style strip", async (stored) => {
+    await open(stored);
+    expect(drawn()).toBe("quick");
+    expect(localStorage.getItem("omb-model-picker-view")).toBe(stored);
+    await altKey(quickCard()!, "KeyT");
+    expect([...document.querySelectorAll("[data-picker-style]")].map((tile) => tile.getAttribute("data-picker-style"))).toEqual(["list", "quick"]);
+  });
+
+  it.each(["dial", "chart", "machine", "list"])("opens a stored %s on the list", async (stored) => {
+    await open(stored);
+    expect(drawn()).toBe("list");
+    expect(localStorage.getItem("omb-model-picker-view")).toBe(stored);
   });
 });
 

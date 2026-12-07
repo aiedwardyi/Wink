@@ -17,6 +17,12 @@ import forumFirstClip from "@/assets/whats-new/1.0.287-forum.webp";
 import paneClip from "@/assets/whats-new/1.0.302-pane.mp4";
 import quickClip from "@/assets/whats-new/1.0.303-quick.mp4";
 import quickMotionClip from "@/assets/whats-new/1.0.304-quick.mp4";
+import codeClip from "@/assets/whats-new/1.0.313-code.mp4";
+import codeLightClip from "@/assets/whats-new/1.0.313-code-light.mp4";
+import macClip from "@/assets/whats-new/1.0.313-mac.mp4";
+import macLightClip from "@/assets/whats-new/1.0.313-mac-light.mp4";
+import workerListClip from "@/assets/whats-new/1.0.320-workers.mp4";
+import workerListLightClip from "@/assets/whats-new/1.0.320-workers-light.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -24,7 +30,7 @@ import type { SkinId } from "./skins";
 type Copy = Record<LocaleId, string>;
 
 /** What Show me opens in this chat. */
-export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | { skins: SkinId[] };
+export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | "mac" | { skins: SkinId[] };
 
 /** Every tile after 1.0.278 is a moving clip plus a Show me that opens the feature; whats-new.test.ts enforces it. `how` and `still` only keep older tiles as they shipped. */
 export type WhatsNewTile = { clip: string; lightClip?: string; still?: true; title: Copy; line: Copy } & ({ show: WhatsNewTarget } | { how: Copy });
@@ -224,6 +230,46 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   "1.0.310": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
   "1.0.311": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
   "1.0.312": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.313": {
+    title: { en: "New in Wink 1.0.313", ko: "Wink 1.0.313 새 기능" },
+    tiles: [
+      {
+        clip: codeClip,
+        lightClip: codeLightClip,
+        title: { en: "See changes in the Code tab", ko: "코드 탭에서 변경 내용 보기" },
+        line: { en: "Every file your bot and its workers changed, each diff one click away.", ko: "봇과 작업자가 바꾼 파일을 모두 보고, 클릭 한 번에 변경 내용을 열어요." },
+        show: "map",
+      },
+      {
+        clip: macClip,
+        lightClip: macLightClip,
+        title: { en: "Wink for Mac", ko: "Mac용 Wink" },
+        line: { en: "Wink now runs on Mac too, on Apple silicon and Intel.", ko: "이제 Mac에서도 Wink를 써요. Apple silicon과 Intel 모두 지원해요." },
+        show: "mac",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
+  "1.0.314": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.315": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.316": { tile: "none", reason: "memory fix only" },
+  "1.0.317": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.318": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.319": { tile: "none", reason: "worker list held for review" },
+  "1.0.320": {
+    title: { en: "New in Wink 1.0.320", ko: "Wink 1.0.320 새 기능" },
+    tiles: [
+      {
+        clip: workerListClip,
+        lightClip: workerListLightClip,
+        title: { en: "See every worker at a glance", ko: "모든 작업자를 한눈에" },
+        line: { en: "One line per worker: model, status, and what it's on.", ko: "작업자마다 한 줄로 모델, 상태, 맡은 일을 보여줘요." },
+        show: "workers",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
+  "1.0.321": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */
@@ -243,3 +289,4 @@ export function unseenRelease(release: string, seen: string | null, releases = O
 }
 
 export const releaseNotesUrl = (release: string) => `https://github.com/aiedwardyi/orbit-releases/releases/tag/v${release}`;
+export const macDownloadUrl = "https://github.com/aiedwardyi/orbit-releases/releases/latest";

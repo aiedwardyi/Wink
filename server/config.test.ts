@@ -25,6 +25,7 @@ import {
   WORKSPACE_CREDENTIAL_ENV,
   type AppConfig,
 } from "./config.ts";
+import { geminiKeyAccepted, savedKeyChatAuth } from "./gemini-key-mode.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 describe("configuration boundaries", () => {
@@ -686,5 +687,34 @@ describe("workspace credential env strip", () => {
     expect(WORKSPACE_CREDENTIAL_ENV).toContain("BOX_TOKEN");
     expect(WORKSPACE_CREDENTIAL_ENV).toContain("OMB_TTS_KEY");
     expect(WORKSPACE_CREDENTIAL_ENV).toContain("OMB_OPENAI_IMAGE_KEY");
+  });
+});
+
+describe("Gemini chat auth", () => {
+  it("keeps a sign-in on its login when a key is saved for voice, and moves chat only once it is set to the key", () => {
+    const voice = instanceConfigs({ gemini: { apiKey: "fake-gemini-key" } }).antigravity!;
+    expect(voice.environment).toEqual({});
+    expect(voice.config).not.toMatchObject({ auth: "key" });
+    const keyed = instanceConfigs({ gemini: { apiKey: "fake-gemini-key", chatAuth: "key" } }).antigravity!;
+    expect(keyed.environment).toEqual({ GEMINI_API_KEY: "fake-gemini-key" });
+    expect(keyed.config).toMatchObject({ auth: "key" });
+  });
+
+  it("accepts a Gemini key only once Google answers it", async () => {
+    const answer = (status: number) => async () => new Response("{}", { status });
+    expect(await geminiKeyAccepted("hello", answer(400))).toBe(false);
+    expect(await geminiKeyAccepted("hello", answer(403))).toBe(false);
+    expect(await geminiKeyAccepted("good", answer(200))).toBe(true);
+    expect(await geminiKeyAccepted("good", answer(503))).toBe(false);
+    expect(await geminiKeyAccepted("good", async () => { throw new TypeError("offline"); })).toBe(false);
+  });
+
+  it("moves chat onto a saved key only when no Google sign-in is found", async () => {
+    const key = { apiKey: "fake-gemini-key" };
+    expect(await savedKeyChatAuth(key, async () => false)).toBe("key");
+    expect(await savedKeyChatAuth(key, async () => true)).toBeUndefined();
+    expect(await savedKeyChatAuth(key, async () => undefined)).toBeUndefined();
+    expect(await savedKeyChatAuth({ ...key, chatAuth: "login" }, async () => false)).toBeUndefined();
+    expect(await savedKeyChatAuth({ apiKey: " " }, async () => false)).toBeUndefined();
   });
 });

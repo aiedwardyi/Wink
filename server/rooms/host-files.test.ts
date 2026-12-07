@@ -8,6 +8,7 @@ import { PassThrough, Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 
+import { composeMessage, intakeFiles, roomCopyPath } from "../../src/lib/composer-attachments.ts";
 import { ATTACHMENTS_DIR } from "../attachments.ts";
 import { DATA_DIR } from "../config.ts";
 import { createGroupRoutes } from "../group-routes.ts";
@@ -19,8 +20,11 @@ import { createThreadRoutes } from "../thread-routes.ts";
 import { turnUnread } from "../turn-reply.ts";
 import { askById, closeAsksDb, configureRoomAsks, startAsk, type HostedGroup } from "./asks.ts";
 import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, roomPeople } from "./db.ts";
+import { doorEntry } from "./door-streams.ts";
 import { hostFileRoute } from "./file-routes.ts";
 import { listRoomFiles } from "./files.ts";
+import { addJoinedEntries, closeJoinedDb, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./joined.ts";
+import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
 import { publishTurnAnswer } from "./multiplayer.ts";
 import { captureHostBotPicture, hostedSend, hostRoomFiles, hostSend } from "./send.ts";
 
@@ -264,6 +268,63 @@ describe("a host bot's picture in a room with people", () => {
     });
     expect(store.messagesFor(group.threadId).find((message) => message.id === body.messageId)?.image).toBeUndefined();
     expect(existsSync(old)).toBe(false);
+  });
+});
+
+describe("a host file only shown by name, on a teammate's PC", () => {
+  const ME = { id: "p1", name: "Peter" };
+  const PETE = { id: "tb-AAAAAAAAAAAAAAAA", name: "Pete-Coder", color: "teal", owner: ME.id };
+  const name = "Minutes with @Pete-Coder.pdf";
+  let outside: string;
+
+  beforeEach(() => {
+    outside = mkdtempSync(join(tmpdir(), "host-docs-"));
+    const roomId = group.hosted.roomId;
+    saveJoined(roomId, "abcdefghijklmnop.wink.test", ME, `wkg_${"k".repeat(43)}`);
+    setJoinedState(roomId, { version: 1, roomName: "Team", instructions: "", host: "Edward", me: ME, people: [ME, { id: "p2", name: "민지" }], bots: [{ id: group.memberIds[0]!, name: "Wink", color: "blue" }], teamBots: [PETE] });
+    saveMyRoomBot(roomId, PETE.id, "local-pete");
+  });
+  afterEach(() => {
+    closeJoinedDb();
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  async function joined(typed: string) {
+    const path = join(outside, name);
+    writeFileSync(path, PDF);
+    mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+    const copy = join(ATTACHMENTS_DIR, `55cb61ef-${name}`);
+    writeFileSync(copy, PDF);
+    const pdf = new File([PDF], name, { type: "application/pdf" });
+    const { attachments } = await intakeFiles([pdf], { allowImages: true, getPath: () => path, roomCopy: (each) => roomCopyPath(each, async () => ({ path: copy })), t: () => "" });
+    expect(attachments[0]).toMatchObject({ path, copy, name });
+    expect((await send(composeMessage(typed, attachments))).status).toBe(202);
+    const entry = JSON.parse(JSON.stringify(doorEntry(lastEntry()))) as JoinedEntry;
+    addJoinedEntries(group.hosted.roomId, [entry], entry.seq);
+    const startTurn = vi.fn(async () => {});
+    const deps = {
+      client: { botSend: vi.fn(), botPicture: vi.fn(), file: vi.fn() },
+      bot: (botId: string) => (botId === "local-pete" ? { id: botId, name: "Pete" } : null),
+      busy: () => false,
+      hasTask: () => false,
+      createTask: () => ({ threadId: "task-1" }),
+      startTurn,
+      readOnlyTurns: () => true,
+      messagesFor: () => [],
+      changed: vi.fn(),
+      interrupt: vi.fn(async () => {}),
+    } as unknown as MyRoomBotDeps;
+    new MyRoomBotTurns(deps).heard(group.hosted.roomId, entry);
+    await new Promise((resolve) => setImmediate(resolve));
+    return { text: entry.text, files: entry.files?.length ?? 0, starts: startTurn.mock.calls.length };
+  }
+
+  it("starts no bot from the name, and still shows it", async () => {
+    expect(await joined("@민지 check these minutes.")).toEqual({ text: `@민지 check these minutes.\n\n[file: ${name}]`, files: 0, starts: 0 });
+  });
+
+  it("still starts a bot the host typed", async () => {
+    expect(await joined("@Pete-Coder check these minutes.")).toEqual({ text: `@Pete-Coder check these minutes.\n\n[file: ${name}]`, files: 0, starts: 1 });
   });
 });
 

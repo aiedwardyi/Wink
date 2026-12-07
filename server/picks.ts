@@ -418,13 +418,16 @@ export function timelineHolds(text: string | null, copy: string): boolean {
   });
 }
 
+const isCurrentPick = (entry: PickEntry) => !entry.replacedBy && !entry.kind;
+const isOpenGoal = (entry: PickEntry) => !entry.replacedBy && entry.kind === "goal" && !entry.done;
+
 /** Current picks, goals left out: they have their own slot and block. */
 export function currentPicks(text: string | null | undefined): PickEntry[] {
-  return text ? parseTimeline(text).entries.filter((entry) => !entry.replacedBy && !entry.kind) : [];
+  return text ? parseTimeline(text).entries.filter(isCurrentPick) : [];
 }
 
 function openGoals(text: string | null | undefined): PickEntry[] {
-  return text ? parseTimeline(text).entries.filter((entry) => !entry.replacedBy && entry.kind === "goal" && !entry.done) : [];
+  return text ? parseTimeline(text).entries.filter(isOpenGoal) : [];
 }
 
 /** The Timeline's entries without finished goals: a goal is not a pick, so once done it leaves the page. */
@@ -568,8 +571,26 @@ function shortLine(entry: PickEntry): string {
   return `- ${pickHead(entry)}${left.length ? ` (+${left.join(", ")} on file)` : ""}`;
 }
 
-/** The other current picks by key, as many as fit in `room` tokens. */
-function keyIndex(entries: PickEntry[], room = Infinity, lead = "\nAlso current, on file: "): string {
+const KEYS_LEAD = "\nAlso current, on file: ";
+
+/** The other current picks by key, as many as fit in `fits` units. */
+function keyIndex(entries: PickEntry[], fits = Infinity, lead = KEYS_LEAD): string {
+  if (!entries.length) return "";
+  const more = (count: number) => (count ? `${count === entries.length ? "" : " "}(+${count} more)` : "");
+  let out = lead;
+  let used = units(lead);
+  for (const [index, entry] of entries.entries()) {
+    const part = `${index ? "; " : ""}${entry.key}`;
+    const cost = units(part);
+    if (used + cost + units(more(entries.length - index - 1)) > fits) return index || used + units(more(entries.length)) <= fits ? out + more(entries.length - index) : "";
+    out += part;
+    used += cost;
+  }
+  return out;
+}
+
+// chat goal names accumulate with promptTokens; bounded voice briefs use whole units
+function tokenKeyIndex(entries: PickEntry[], room: number, lead: string): string {
   if (!entries.length) return "";
   const more = (count: number) => (count ? `${count === entries.length ? "" : " "}(+${count} more)` : "");
   let out = lead;
@@ -582,6 +603,13 @@ function keyIndex(entries: PickEntry[], room = Infinity, lead = "\nAlso current,
 }
 
 const charTokens = (char: string) => (char.charCodeAt(0) < 128 ? 1 / CHARS_PER_TOKEN : 1);
+// promptTokens in whole units (2.6 = 13/5), so running sums stay exact and a block is measured once, not per line
+const UNITS_PER_TOKEN = 13;
+function units(text: string): number {
+  let sum = 0;
+  for (const char of text) sum += char.charCodeAt(0) < 128 ? 5 : UNITS_PER_TOKEN;
+  return sum;
+}
 
 export function promptTokens(text: string): number {
   let tokens = 0;
@@ -602,8 +630,7 @@ function clipTokens(text: string, max: number): string {
   return `${out.trimEnd()}...`;
 }
 
-/** Goal lines within `max` estimated tokens, newest first: short ones whole, long ones sharing what is left; past GOAL_TOKENS_MIN each, the oldest by name only. */
-export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
+function formatGoalLines(goals: readonly PinnedGoal[], max: number, byUnits: boolean): string[] {
   const lines = goals.map(({ name, goal }) => `- ${name}: ${goal}`);
   const cost = (line: string) => promptTokens(`${line}\n`);
   if (lines.reduce((sum, line) => sum + cost(line), 0) <= max) return lines;
@@ -611,7 +638,8 @@ export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
   const keysRoom = goals.length * GOAL_TOKENS_MIN > room ? Math.floor(room / 4) : 0;
   const words = Math.max(1, Math.min(goals.length, Math.floor((room - keysRoom) / GOAL_TOKENS_MIN)));
   const named = goals.slice(words).map(({ name }) => ({ key: name }) as PickEntry);
-  const keys = keyIndex(named, keysRoom, `\nAlso open, whole text in memory/${PICKS_FILE}: `).trimStart();
+  const lead = `\nAlso open, whole text in memory/${PICKS_FILE}: `;
+  const keys = (byUnits ? keyIndex(named, keysRoom * UNITS_PER_TOKEN, lead) : tokenKeyIndex(named, keysRoom, lead)).trimStart();
   let left = room - (keys ? cost(keys) : 0);
   const shown = lines.slice(0, words);
   const order = [...shown.keys()].sort((a, b) => cost(shown[a]!) - cost(shown[b]!));
@@ -624,32 +652,55 @@ export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
   return [...shown, ...(keys ? [keys] : []), GOALS_CUT];
 }
 
+/** Goal lines within `max` estimated tokens, newest first: short ones whole, long ones sharing what is left; past GOAL_TOKENS_MIN each, the oldest by name only. */
+export function goalLines(goals: readonly PinnedGoal[], max: number): string[] {
+  return formatGoalLines(goals, max, false);
+}
+
 export function pinnedGoals(text: string | null | undefined): PinnedGoal[] {
   return openGoals(text).map((entry) => ({ name: entry.key, goal: entry.picked }));
 }
 
 /** Every open goal in words, newest first, within `max`: never folded into the picks' "+N more". */
-function goalsBlock(text: string | null | undefined, max = GOALS_PROMPT_TOKENS): string {
-  const goals = openGoals(text).reverse();
+function goalsBlock(entries: PickEntry[], byUnits = false, max = GOALS_PROMPT_TOKENS): string {
+  const goals = entries.filter(isOpenGoal).reverse();
   if (!goals.length) return "";
-  return [GOALS_HEADER, ...goalLines(goals.map((entry) => ({ name: `${entry.key} (${monthDay(entry.id)})`, goal: entry.picked })), max - promptTokens(`${GOALS_HEADER}\n`))].join("\n");
+  return [GOALS_HEADER, ...formatGoalLines(goals.map((entry) => ({ name: `${entry.key} (${monthDay(entry.id)})`, goal: entry.picked })), max - promptTokens(`${GOALS_HEADER}\n`), byUnits)].join("\n");
 }
 
 /** The prompt's open goals, then its current picks, newest first, within `max` estimated tokens (every pick in full by default): whole lines while every other key still fits, then the pick alone, then its key. Empty when there are none. */
 export function picksBlock(text: string | null | undefined, max = Infinity): string {
-  const goals = goalsBlock(text);
-  const live = currentPicks(text).reverse();
+  const entries = text ? parseTimeline(text).entries : [];
+  const goals = goalsBlock(entries, max !== Infinity);
+  const live = entries.filter(isCurrentPick).reverse();
   if (!live.length) return goals;
+  const head = goals ? `${goals}\n\n` : "";
+  if (max === Infinity) return `${head}${[HEADER, ...live.map(pickLine)].join("\n")}`;
+  const fits = max * UNITS_PER_TOKEN;
+  const key = (entry: PickEntry) => units(entry.key);
+  const join = units("; ");
+  // what keyIndex would print for the listed keys plus the ones still ahead, kept as running sums
+  let ahead = live.reduce((sum, entry) => sum + key(entry), 0);
+  let listedUnits = 0;
   let out = HEADER;
+  let used = units(out);
   const listed: PickEntry[] = [];
   for (const [index, entry] of live.entries()) {
-    const rest = max === Infinity ? "" : keyIndex([...listed, ...live.slice(index + 1)]);
-    const line = [pickLine(entry), shortLine(entry)].find((option) => promptTokens(`${out}\n${option}${rest}`) <= max);
+    ahead -= key(entry);
+    const count = listed.length + live.length - index - 1;
+    const rest = count ? units(KEYS_LEAD) + listedUnits + ahead + (count - 1) * join : 0;
+    const line = [pickLine(entry), shortLine(entry)].find((option) => used + units(`\n${option}`) + rest <= fits);
     // the newest pick always shows, its words if not its picture and tweaks
-    if (line || !index) out += `\n${line ?? shortLine(entry)}`;
-    else listed.push(entry);
+    if (line || !index) {
+      const shown = `\n${line ?? shortLine(entry)}`;
+      out += shown;
+      used += units(shown);
+    } else {
+      listed.push(entry);
+      listedUnits += key(entry);
+    }
   }
-  return `${goals ? `${goals}\n\n` : ""}${out}${keyIndex(listed, max - promptTokens(out))}`;
+  return `${head}${out}${keyIndex(listed, fits - used)}`;
 }
 
 /** The file with replaced entries blanked, so recall never finds an old pick and line numbers still match. */

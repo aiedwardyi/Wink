@@ -157,7 +157,7 @@ const FAKE_GIT_CMD = [
   "@echo off",
   'set "ARGS=%*"',
   'if defined ORBIT_FAKE_GIT_LOG >>"%ORBIT_FAKE_GIT_LOG%" echo %ARGS%',
-  'if defined ORBIT_FAKE_GIT_LOG for %%v in (ORBIT_PANE ORBIT_BOT ORBIT_TEACHER ORBIT_URL ORBIT_MSG_AUTH ORBIT_MSG_TOKEN) do if defined %%v >>"%ORBIT_FAKE_GIT_LOG%" echo leaked %%v',
+  'if defined ORBIT_FAKE_GIT_LOG for %%v in (ORBIT_PANE ORBIT_BOT ORBIT_TEACHER ORBIT_URL ORBIT_MSG_AUTH ORBIT_MSG_TOKEN ORBIT_WEB_AUTH) do if defined %%v >>"%ORBIT_FAKE_GIT_LOG%" echo leaked %%v',
   'if "%ORBIT_FAKE_GIT%"=="norepo" exit /b 128',
   'if not "%ARGS:--abbrev-ref=%"=="%ARGS%" echo feat/widget& exit /b 0',
   'if not "%ARGS:--short=%"=="%ARGS%" echo abc1234& exit /b 0',
@@ -287,6 +287,27 @@ describe.runIf(process.platform === "win32")("orbit-msg --report", () => {
     }
   }, 30_000);
 
+  it("puts the --plain sentence on the line under the header, codes after it", async () => {
+    const f = await reportFixture();
+    try {
+      await withMailboxStub(async (url, posts) => {
+        const env = reportEnv(url, f.fakebin);
+        const run = await runOrbitMsg(env, f.bin, ["--report", "DONE", "WIDGET", "--plain", "Review passed.  1 thing to fix.", "pr 12 | tsc y"]);
+        expect(run).toMatchObject({ status: 0, stderr: "" });
+        const piped = await runOrbitMsg(env, f.bin, ["--report", "FAIL", "WIDGET", "--plain", "The build broke."], "piped body");
+        expect(piped.status).toBe(0);
+        const missing = await runOrbitMsg(env, f.bin, ["--report", "DONE", "WIDGET", "--plain"]);
+        expect(missing).toMatchObject({ status: 1, stderr: expect.stringContaining("--plain needs one sentence") });
+        expect(posts.map((post) => post.text)).toEqual([
+          "DONE WIDGET branch=feat/widget sha=abc1234 dirty=no\nPlain: Review passed. 1 thing to fix.\npr 12 | tsc y",
+          "FAIL WIDGET branch=feat/widget sha=abc1234 dirty=no\nPlain: The build broke.\npiped body",
+        ]);
+      });
+    } finally {
+      await removeTempDir(f.dir);
+    }
+  }, 30_000);
+
   it("rejects a bad status or missing nick", async () => {
     const f = await reportFixture();
     try {
@@ -337,7 +358,7 @@ describe("installOrbitMsg", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "orbit-install-"));
     try {
       const bin = await installOrbitMsg(path.join(dir, "orbit-bin"), "win32");
-      expect(readdirSync(bin).sort()).toEqual(["claude-session.json", "claude-worker.json", "orbit-clean", "orbit-clean.cmd", "orbit-clean.ps1", "orbit-compact.ps1", "orbit-msg", "orbit-msg.cmd", "orbit-msg.ps1", "orbit-session.ps1", "orbit-status.ps1"]);
+      expect(readdirSync(bin).sort()).toEqual(["claude-session.json", "claude-worker.json", "orbit-clean", "orbit-clean.cmd", "orbit-clean.ps1", "orbit-compact.ps1", "orbit-msg", "orbit-msg.cmd", "orbit-msg.ps1", "orbit-session.ps1", "orbit-status.ps1", "orbit-web", "orbit-web.cmd", "orbit-web.ps1"]);
       const compact = readFileSync(path.join(bin, "orbit-compact.ps1"), "utf8");
       expect(compact).toMatch(/\r\n/);
       expect(compact).not.toMatch(/[^\r]\n/);
@@ -397,7 +418,7 @@ describe("installOrbitMsg", () => {
           SessionStart: [{ matcher: "compact", hooks: [
             { type: "command", command: `${script} card`, timeout: 30 },
             { type: "command", command: `${script} progress`, timeout: 30 },
-          ] }, { matcher: "startup|resume", hooks: [{ type: "command", command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(bin, "orbit-session.ps1").replace(/\\/g, "/")}"`, timeout: 15 }] }],
+          ] }, { matcher: "startup|resume", hooks: [{ type: "command", command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(bin, "orbit-session.ps1").replace(/\\/g, "/")}" web`, timeout: 15 }] }],
         },
       });
     } finally {

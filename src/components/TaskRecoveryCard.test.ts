@@ -63,6 +63,17 @@ describe("TaskRecoveryStrip", () => {
     expect(html).toContain("border-hairline");
   });
 
+  it("calls a stopped plain question a stopped reply, with no Next line repeating it", () => {
+    const asked = { ...packet, goal: "What is a monad?", nextAction: "What is a monad?", plan: [{ step: "What is a monad?", status: "active" as const }], flushReason: "stop" as const };
+    const html = renderStrip({ packet: asked });
+    expect(html).toContain('aria-label="Reply stopped"');
+    expect(html).toContain(">Reply stopped</p>");
+    expect(html).not.toContain("Next:");
+    expect(html).toContain("Resume");
+    expect(renderStrip({ packet: { ...asked, plan: [...asked.plan, { step: "Draft", status: "pending" as const }] } })).toContain("Task paused");
+    expect(renderStrip({ packet: { ...asked, completed: [{ note: "Found it", at: 1 }] } })).toContain("Task paused");
+  });
+
   it("does not truncate next-action while the goal gets two lines", () => {
     const html = renderStrip();
     expect(html).not.toContain("line-clamp-2");
@@ -120,6 +131,21 @@ describe("TaskRecoveryStrip", () => {
     expect(koHtml).toContain("대화가 저장됨");
     expect(koHtml).not.toContain("다음:");
     expect(koHtml).not.toContain("재개");
+  });
+
+  it("offers Resume for a reply cut off by a restart", () => {
+    const html = renderStrip({
+      packet: {
+        ...packet,
+        goal: "Compare the two dates.",
+        nextAction: "Compare the two dates.",
+        plan: [{ step: "Compare the two dates.", status: "active" }],
+        instructionId: "message-2",
+        settledInstructionId: "message-1",
+        flushReason: "shutdown",
+      },
+    });
+    expect(html).toMatch(/>Resume</);
   });
 
   it("keeps Resume and dismiss after a stop flush", () => {

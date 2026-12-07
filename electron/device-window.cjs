@@ -1,8 +1,14 @@
 // Another PC's Orbit in its own sandboxed window, reached over its tailnet
 // host. Access is that PC's one-time phone link cookie, kept in a persistent
-// partition so the link is pasted once, never the local app's token.
+// partition so the link is pasted once, never the local app's token. Without
+// Tailscale the window reaches the PC's team relay host instead, signed in
+// once by a browser Google sign-in that hands this app a code on its own
+// loopback, which it claims with a key that never leaves this process.
 
+const { generateKeyPairSync, randomBytes, sign } = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
+const { finished } = require("node:stream/promises");
 const { desktopViewerUrl, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 
 const DEVICE_WINDOW_PARTITION = "persist:orbit-devices";
@@ -31,13 +37,20 @@ function selfHostFromStatus(json) {
   }
 }
 
-/** This PC's tailnet suffix from `tailscale status --json`, or "" when unreadable. */
-function tailnetFromStatus(json) {
+/** This PC's tailnet suffix from `tailscale status --json`, or "" when unreadable or Tailscale is not running. */
+function tailnetFromStatus(json, configuredTailnet = "") {
+  try {
+    const state = JSON.parse(json)?.BackendState;
+    if (configuredTailnet) return state === "Running" ? configuredTailnet : "";
+    if (state !== undefined && state !== "Running") return "";
+  } catch {
+    return "";
+  }
   return deviceTailnet(selfHostFromStatus(json));
 }
 
-/** A PC window's jump to a PC's root on this tailnet: "self" for this PC, else that PC's host; null for any other link. */
-function devicePickTarget(target, tailnet, selfHost) {
+/** A PC window's jump to a PC's root on this tailnet or the team relay: "self" for this PC, else that PC's host; null for any other link. */
+function devicePickTarget(target, tailnet, selfHost, teamRelay) {
   let url;
   try {
     url = new URL(target);
@@ -45,6 +58,7 @@ function devicePickTarget(target, tailnet, selfHost) {
     return null;
   }
   if (url.protocol !== "https:" || url.port || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
+  if (relayDeviceUrl(url.hostname, teamRelay)) return url.hostname;
   const host = normalizedHost(url.hostname);
   if (!host || !tailnet || host.slice(host.indexOf(".") + 1) !== tailnet) return null;
   return host === selfHost ? "self" : host;
@@ -89,6 +103,134 @@ async function readyRelayDeviceUrl(rawHost, teamRelay, request = fetch) {
   } catch {
     return "";
   }
+}
+
+// Same names as server/phone-auth.ts and server/phone-google.ts.
+const PHONE_COOKIE = "__Host-wink_phone";
+const APP_CLAIM_PATH = "/api/phone/app-claim";
+const PHONE_TOKEN_RE = /^wkd_[A-Za-z0-9_-]{43}$/;
+const PHONE_COOKIE_MAX_AGE_S = 34_560_000;
+const APP_CODE_RE = /^[A-Za-z0-9_-]{43}$/;
+const appClaimMessage = (host, code, nonce) => `wink-app-claim/1\0${host}\0${code}\0${nonce}`;
+const HANDOFF_WAIT_MS = 5 * 60_000;
+// The PC keeps a finished sign-in this long; a claim whose reply is lost asks again within it.
+const CLAIM_WAIT_MS = 2 * 60_000;
+const CLAIM_RETRY_MS = 1500;
+const HANDOFF_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'";
+
+/** Whether a relay PC's Wink can sign this app's window in through the browser. Older ones answer 404, so they keep the browser. */
+async function relayHandOffReady(origin, request = fetch) {
+  try {
+    const response = await request(new URL(APP_CLAIM_PATH, origin), { method: "HEAD", redirect: "error", signal: AbortSignal.timeout(1500) });
+    return response.status === 204;
+  } catch {
+    return false;
+  }
+}
+
+/** A one-shot listener on this PC's loopback for the code the browser brings back. Only a browser on this PC reaches it. */
+function listenLoopback() {
+  return new Promise((resolve, reject) => {
+    let deliver;
+    const code = new Promise((settle) => {
+      deliver = settle;
+    });
+    const waiting = [];
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const value = url.searchParams.get("code") ?? "";
+      if (req.method !== "GET" || req.headers.host !== `127.0.0.1:${server.address().port}` || url.pathname !== "/" || !APP_CODE_RE.test(value)) {
+        res.writeHead(404).end();
+        return;
+      }
+      // The tab waits for the claim, so it never says Wink is open for a sign-in that failed.
+      waiting.push(res);
+      deliver(value);
+    });
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      resolve({
+        port: server.address().port,
+        code,
+        answer(html) {
+          return Promise.all(waiting.splice(0).map((res) => {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": HANDOFF_PAGE_CSP }).end(html);
+            return finished(res).catch(() => {});
+          }));
+        },
+        close() {
+          server.close();
+          server.closeAllConnections();
+        },
+      });
+    });
+  });
+}
+
+/**
+ * Signs this app's PC window in to a relay PC, the loopback way native apps sign in. The browser signs in
+ * with Google once and brings a one-time code to this app's loopback; the app claims it with a signature
+ * from a key pair made for this sign-in, so a code sent anywhere else claims nothing.
+ * Resolves "signed-in", "no-browser", "refused", "timeout" or "closed". `tab` holds the words the browser tab ends on.
+ */
+async function relayHandOff(origin, { request = fetch, openExternal, setCookie, signal, name = "", tab = {}, listen = listenLoopback, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const loopback = await listen();
+  let signedIn = false;
+  try {
+    try {
+      await openExternal(`${origin}/pair?g=1&app=${publicKey.export({ format: "jwk" }).x}&port=${loopback.port}`);
+    } catch {
+      return "no-browser";
+    }
+    const closing = new Promise((resolve) => (signal?.aborted ? resolve("") : signal?.addEventListener("abort", () => resolve(""), { once: true })));
+    const code = await Promise.race([loopback.code, closing, wait(HANDOFF_WAIT_MS).then(() => "")]);
+    if (signal?.aborted) return "closed";
+    if (!code) return "timeout";
+    // Each claim signs a fresh nonce; the PC answers a repeat with the phone the first one got.
+    const until = now() + CLAIM_WAIT_MS;
+    let response;
+    let token;
+    while (!response) {
+      const nonce = randomBytes(16).toString("base64url");
+      const proof = sign(null, Buffer.from(appClaimMessage(new URL(origin).host, code, nonce), "utf8"), privateKey).toString("base64url");
+      try {
+        response = await request(new URL(APP_CLAIM_PATH, origin), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code, nonce, proof, name: String(name).slice(0, 64) }),
+          redirect: "error",
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+        });
+        if (response.status === 200) token = (await response.json())?.token;
+      } catch {
+        response = undefined;
+      }
+      if (signal?.aborted) return "closed";
+      if (response && response.status !== 429 && response.status < 500) break;
+      response = undefined;
+      if (now() >= until) return "timeout";
+      await Promise.race([wait(CLAIM_RETRY_MS), closing]);
+    }
+    if (typeof token !== "string" || !PHONE_TOKEN_RE.test(token)) return "refused";
+    await setCookie({ url: `${origin}/`, name: PHONE_COOKIE, value: token, path: "/", secure: true, httpOnly: true, sameSite: "lax", expirationDate: Math.floor(now() / 1000) + PHONE_COOKIE_MAX_AGE_S });
+    signedIn = true;
+    return "signed-in";
+  } finally {
+    await loopback.answer(handOffPage(signedIn ? { lang: tab.lang, heading: tab.open, help: tab.close } : { lang: tab.lang, help: tab.failed }));
+    loopback.close();
+  }
+}
+
+/** The browser tab's last page after a hand-off: the logo, then a checked heading when it worked, else one line. No script. */
+function handOffPage({ lang = "en", heading = "", help = "" }) {
+  const escape = (value) => String(value).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  const logo = '<svg width="64" height="64" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto 20px"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg>';
+  const check = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style="flex:none"><circle cx="12" cy="12" r="11" fill="#16a34a"/><path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return `<!doctype html><html lang="${escape(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>Wink</title>
+<body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px system-ui,sans-serif">
+<div style="max-width:440px;padding:32px;text-align:center">${logo}${heading ? `<h2 style="margin:0 0 10px;font-size:18px;display:flex;align-items:center;justify-content:center;gap:8px">${check}${escape(heading)}</h2>` : ""}<p style="margin:0;color:#a1a1aa;line-height:1.5;word-break:keep-all">${escape(help)}</p></div>
+</body></html>`;
 }
 
 function deviceWindowTitle(rawName, host) {
@@ -292,6 +434,14 @@ function watchDeviceLoad(webContents, { host, url, failurePage, log, setInterval
     cancel();
   });
   return {
+    /** Stops retrying and the commit check while the window waits on a sign-in. */
+    hold() {
+      cancel();
+      forget(hung);
+      hung = null;
+      retries = 0;
+      failed = false;
+    },
     /** Reloads a window left on the failure page, a crash or nothing at all. */
     reloadIfStuck() {
       if (webContents.isDestroyed() || !(failed || !webContents.getURL() || webContents.isCrashed())) return;
@@ -307,4 +457,4 @@ function watchDeviceLoad(webContents, { host, url, failurePage, log, setInterval
   };
 }
 
-module.exports = { DEVICE_WINDOW_PARTITION, deviceConnectingPage, startDeviceWindow, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceUnreachablePage, watchDeviceLoad, deviceTailnet, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus };
+module.exports = { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceConnectingPage, startDeviceWindow, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceUnreachablePage, watchDeviceLoad, deviceTailnet, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus };

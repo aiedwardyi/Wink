@@ -22,6 +22,8 @@ import { spawnHarness as spawn, harnessFetch as fetch, harnessToken } from "./te
 import { agentsHeaders } from "./testing/agents-caller.ts";
 import { roomResponders } from "./store.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+import { MAP_ROUTES } from "./map-pane.ts";
+import { unknownRoute } from "./request-error.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
@@ -246,6 +248,12 @@ beforeAll(async () => {
   );
 
   boxStub = createServer(async (req, res) => {
+    if (req.url?.startsWith("/v1beta/models")) {
+      const refused = req.headers["x-goog-api-key"] === "hello";
+      if (req.headers["x-goog-api-key"] === "outage") { res.writeHead(503); return res.end(); }
+      res.writeHead(refused ? 400 : 200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(refused ? { error: { status: "INVALID_ARGUMENT", message: "API key not valid." } } : { models: [] }));
+    }
     if (req.url?.startsWith("/api/v3.1/tool_router/session")) {
       if (req.headers["x-api-key"] !== "ak_good") {
         res.writeHead(401, { "content-type": "application/json" });
@@ -278,6 +286,7 @@ beforeAll(async () => {
       OMB_PORT: String(PORT),
       OMB_BOX_API: `http://127.0.0.1:${boxStubPort}`,
       OMB_COMPOSIO_API: `http://127.0.0.1:${boxStubPort}/api/v3.1`,
+      OMB_GEMINI_API: `http://127.0.0.1:${boxStubPort}`,
       OMB_STATIC_DIR: staticDir,
       ORBIT_REMOTE_AUTO: "0",
       // Production uses 15s. Keep the real timer path while making the
@@ -1491,6 +1500,22 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("tells you when nobody is in the group to answer", async () => {
+    const bot = (await api("POST", "/api/bots")).body.bot;
+    const room = (await api("POST", "/api/groups", { name: "Nobody home", memberIds: [bot.id] })).body.group;
+    try {
+      expect((await api("PATCH", `/api/groups/${room.id}/setup`, { action: "skip" })).status).toBe(200);
+      expect((await api("PATCH", `/api/groups/${room.id}`, { memberIds: [] })).status).toBe(200);
+      expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "anyone here?" })).status).toBe(202);
+      const state = (await api("GET", "/api/bots?messages=20")).body;
+      const messages = state.groups.find((group: { id: string }) => group.id === room.id).messages;
+      expect(messages.at(-1)).toMatchObject({ kind: "activity", tool: { name: "error: No active room members can respond — restore an archived bot or add an active member.", ok: false } });
+    } finally {
+      await api("DELETE", `/api/groups/${room.id}`);
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
   it("explains when archived room members cannot respond", async () => {
     const archived = (await api("POST", "/api/bots")).body.bot;
     const active = (await api("POST", "/api/bots")).body.bot;
@@ -1566,7 +1591,7 @@ describe("harness HTTP API", () => {
       expect(messages.at(-1)).toMatchObject({
         kind: "activity",
         tool: {
-          name: "No active room members can respond — restore an archived bot or add an active member.",
+          name: "error: No active room members can respond — restore an archived bot or add an active member.",
           ok: false,
         },
       });
@@ -3602,7 +3627,7 @@ describe("harness HTTP API", () => {
     }
   }, 30_000);
 
-  it("settles one bot's two cards for a key with one continuation", async () => {
+  it("settles a re-asked key's open box with one continuation and leaves the retired one", async () => {
     const bot = (await api("POST", "/api/bots", { name: "Twice", modelSelection: { instanceId: "claudeHappy", model: "claude-sonnet-5" } })).body.bot;
     const host = "api.asked-twice.example";
     const settings = "/api/config?secretStorage=external";
@@ -3625,13 +3650,15 @@ describe("harness HTTP API", () => {
       expect(cards[0]).not.toBe(cards[1]);
       const saved = { customKeys: { [host]: { name: "Twice Key", header: "authorization", prefix: "Bearer ", key: "test-only-twice-key" } } };
       expect((await api("PUT", settings, saved)).status).toBe(200);
-      expect((await api("POST", `/api/bots/${bot.id}/secret-cards/${cards[0]}/provided`, { threadId: bot.threadId })).status).toBe(200);
+      expect((await api("POST", `/api/bots/${bot.id}/secret-cards/${cards[0]}/provided`, { threadId: bot.threadId })).status).toBe(409);
+      expect((await api("POST", `/api/bots/${bot.id}/secret-cards/${cards[1]}/provided`, { threadId: bot.threadId })).status).toBe(200);
       await expect.poll(countResumes, { timeout: 10_000 }).toBe(1);
       await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((row: { id: string }) => row.id === bot.id)?.busy, { timeout: 10_000 }).toBe(false);
       const messages = (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id).messages;
-      for (const messageId of cards) {
-        expect(messages.find((row: { id: string }) => row.id === messageId).secret).toMatchObject({ provided: true, resumed: true });
-      }
+      const [retired, open] = cards.map((messageId) => messages.find((row: { id: string }) => row.id === messageId).secret);
+      expect(retired).toMatchObject({ retired: true });
+      expect(retired.provided).toBeUndefined();
+      expect(open).toMatchObject({ provided: true, resumed: true });
       expect(countResumes()).toBe(1);
     } finally {
       await api("PUT", settings, { customKeys: { [host]: null } });
@@ -3706,7 +3733,7 @@ describe("harness HTTP API", () => {
     }
   }, 30_000);
 
-  it("starts one room continuation for sibling key cards however many views acknowledge them", async () => {
+  it("starts one room continuation for a re-asked key however many views acknowledge it", async () => {
     const juno = (await api("POST", "/api/bots", { name: "Juno", modelSelection: { instanceId: "claudeHappy", model: "claude-sonnet-5" } })).body.bot;
     const room = (await api("POST", "/api/groups", { name: "Sibling key room", memberIds: [juno.id], hosted: true })).body.group;
     const host = "api.room-sibling.example";
@@ -3743,16 +3770,18 @@ describe("harness HTTP API", () => {
       const saved = { customKeys: { [host]: { name: "Sibling Key", header: "authorization", prefix: "Bearer ", key: "test-only-sibling-key" } } };
       const roomCards = async () => (await api("GET", "/api/bots")).body.groups
         .find((group: { id: string }) => group.id === room.id).messages.filter((row: { id: string }) => cards.includes(row.id));
-      // Two owner views each save the key, then each acknowledges its own card.
+      // Two owner views each save the key, then each acknowledges the open card.
       expect((await api("PUT", settings, saved)).status).toBe(200);
       expect((await api("PUT", settings, saved)).status).toBe(200);
-      await expect.poll(async () => (await roomCards()).every((row: { secret: { provided?: boolean } }) => row.secret.provided), { timeout: 10_000 }).toBe(true);
+      await expect.poll(async () => (await roomCards()).map((row: { secret: { provided?: boolean; retired?: boolean } }) => [row.secret.retired, row.secret.provided]), { timeout: 10_000 })
+        .toEqual([[true, undefined], [undefined, true]]);
       expect(countResumes()).toBe(0);
       const ack = (messageId: string) => api("POST", `/api/bots/${juno.id}/secret-cards/${messageId}/provided`, { threadId: room.threadId });
-      expect((await Promise.all(cards.map(ack))).map((response) => response.status)).toEqual([200, 200]);
+      expect((await Promise.all([cards[1], cards[1]].map(ack))).map((response) => response.status)).toEqual([200, 200]);
       await expect.poll(countResumes, { timeout: 10_000 }).toBe(1);
       await waitForIdle();
-      expect((await ack(cards[0])).status).toBe(200);
+      expect((await ack(cards[1])).status).toBe(200);
+      expect((await ack(cards[0])).status).toBe(409);
       await waitForIdle();
       expect(countResumes()).toBe(1);
       expect(roomLog()).toHaveLength(1);
@@ -3818,6 +3847,69 @@ describe("harness HTTP API", () => {
     }
   }, 30_000);
 
+  it("posts a repeat key ask as a fresh box at the bottom and retires the open one above", async () => {
+    const bot = (await api("POST", "/api/bots", { name: "Again", modelSelection: { instanceId: "claudeHappy", model: "claude-sonnet-5" } })).body.bot;
+    const headers = { authorization: `Bearer ${await harnessToken(BASE)}`, "content-type": "application/json" };
+    const ask = async () => {
+      const response = await fetch(`${BASE}/api/internal/request-credential`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, credentialId: "anthropicApiKey" }),
+      });
+      return { status: response.status, messageId: z.object({ messageId: z.string() }).parse(await response.json()).messageId };
+    };
+    const current = async () => (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id);
+    try {
+      const first = await ask();
+      expect(first.status).toBe(201);
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "keep going" })).status).toBe(202);
+      await expect.poll(async () => (await current())?.busy, { timeout: 10_000 }).toBe(false);
+      expect((await current()).activeLeafId).not.toBe(first.messageId);
+
+      const again = await ask();
+      expect(again).toEqual({ status: 201, messageId: expect.not.stringMatching(first.messageId) });
+      const after = await current();
+      expect(after.activeLeafId).toBe(again.messageId);
+      const cards = after.messages.filter((row: { kind: string }) => row.kind === "secret");
+      expect(cards.find((row: { id: string }) => row.id === first.messageId).secret.retired).toBe(true);
+      expect(cards.filter((row: { secret: { retired?: boolean } }) => !row.secret.retired).map((row: { id: string }) => row.id)).toEqual([again.messageId]);
+      expect((await api("POST", `/api/bots/${bot.id}/secret-cards/${first.messageId}/dismiss`, { threadId: bot.threadId })).status).toBe(409);
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
+  it("keeps one open Gemini box when a call and the bot both ask for the key", async () => {
+    const bot = (await api("POST", "/api/bots", { name: "Caller" })).body.bot;
+    const headers = { authorization: `Bearer ${await harnessToken(BASE)}`, "content-type": "application/json" };
+    const call = async () => {
+      const response = await api("POST", `/api/bots/${bot.id}/call/token`, {});
+      expect(response.status).toBe(409);
+      return response.body.cardId;
+    };
+    const open = async () => (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id).messages
+      .filter((row: { secret?: { target: string; retired?: boolean; provided?: boolean; dismissed?: boolean } }) =>
+        row.secret?.target === "geminiApiKey" && !row.secret.retired && !row.secret.provided && !row.secret.dismissed)
+      .map((row: { id: string }) => row.id);
+    try {
+      const first = await call();
+      expect(await call()).toBe(first);
+      expect(await open()).toEqual([first]);
+      const asked = await fetch(`${BASE}/api/internal/request-credential`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, credentialId: "geminiApiKey" }),
+      });
+      expect(asked.status).toBe(201);
+      const box = z.object({ messageId: z.string() }).parse(await asked.json()).messageId;
+      expect(await open()).toEqual([box]);
+      expect(await call()).toBe(box);
+      expect(await open()).toEqual([box]);
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`);
+    }
+  });
+
   it("does not post a custom credential card when its host already has a key", async () => {
     const bot = (await api("POST", "/api/bots", {})).body.bot;
     const host = "api.already-saved.example";
@@ -3833,6 +3925,19 @@ describe("harness HTTP API", () => {
       expect(await response.json()).toEqual({ alreadyConfigured: true, label: "Different label" });
       const hydrated = (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id);
       expect(hydrated.messages.some((row: { kind: string }) => row.kind === "secret")).toBe(false);
+
+      const replacing = await fetch(`${BASE}/api/internal/request-credential`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${await harnessToken(BASE)}`, "content-type": "application/json" },
+        body: JSON.stringify({ fromBotId: bot.id, credentialId: "custom", service: { name: "Saved Key", host }, replace: true }),
+      });
+      expect(replacing.status).toBe(201);
+      const replaced = (await api("GET", "/api/bots")).body.bots.find((row: { id: string }) => row.id === bot.id);
+      expect(replaced.messages.find((row: { kind: string }) => row.kind === "secret")?.secret).toMatchObject({
+        target: `custom:${host}`,
+        replace: true,
+        service: { name: "Saved Key", host, header: "x-api-key", prefix: "" },
+      });
     } finally {
       await api("PUT", settings, { customKeys: { [host]: null } });
       await api("DELETE", `/api/bots/${bot.id}`);
@@ -3871,17 +3976,12 @@ describe("harness HTTP API", () => {
       rmSync(fakeClaudeDump, { force: true });
       expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "start the lead" })).status).toBe(202);
       await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
-      const firstDump = JSON.parse(readFileSync(fakeClaudeDump, "utf8")) as {
-        pid: number;
-        mcpConfig: { mcpServers: { agents: { env: { OMB_COMMS_TOKEN: string } } } };
-      };
-      const token = firstDump.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
-      expect(token).toMatch(/^[a-f0-9]{48}$/);
+      const firstDump = JSON.parse(readFileSync(fakeClaudeDump, "utf8")) as { pid: number };
 
       const requested = await fetch(`${BASE}/api/internal/request-credential`, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${token}`,
+          authorization: `Bearer ${await harnessToken(BASE)}`,
           "content-type": "application/json",
         },
         body: JSON.stringify({
@@ -4474,7 +4574,7 @@ describe("harness HTTP API", () => {
     });
     expect(saved.status).toBe(200);
     expect(saved.body.composio).toEqual({ configured: true, mode: "self-hosted" });
-    expect(saved.body.gemini).toEqual({ configured: true, introSeen: false });
+    expect(saved.body.gemini).toEqual({ configured: true, introSeen: false, chatAuth: "login" });
     expect(saved.body.openaiCompat).toEqual({ configured: true });
     expect(saved.body.profile).toEqual({ name: "External Store", email: "", avatarUrl: "", googlePhoto: false });
     expect(JSON.stringify(saved.body)).not.toContain("ak_good");
@@ -4495,7 +4595,7 @@ describe("harness HTTP API", () => {
     expect((await api("PUT", "/api/config", { profile: { name: "Grace" } })).status).toBe(200);
     const afterReload = await api("GET", "/api/config");
     expect(afterReload.body.composio).toEqual({ configured: true, mode: "self-hosted" });
-    expect(afterReload.body.gemini).toEqual({ configured: true, introSeen: false });
+    expect(afterReload.body.gemini).toEqual({ configured: true, introSeen: false, chatAuth: "login" });
     expect(afterReload.body.openaiCompat).toEqual({ configured: true });
   });
 
@@ -4516,12 +4616,33 @@ describe("harness HTTP API", () => {
     try {
       const put = await api("PUT", "/api/config", { gemini: { apiKey: "gemini-secret" } });
       expect(put.status).toBe(200);
-      expect(put.body.gemini).toEqual({ configured: true, introSeen: false });
+      expect(put.body.gemini).toEqual({ configured: true, introSeen: false, chatAuth: "login" });
       expect(JSON.stringify(put.body)).not.toContain("gemini-secret");
 
       const after = await api("GET", "/api/config");
-      expect(after.body.gemini).toEqual({ configured: true, introSeen: false });
+      expect(after.body.gemini).toEqual({ configured: true, introSeen: false, chatAuth: "login" });
       expect(JSON.stringify(after.body)).not.toContain("gemini-secret");
+    } finally {
+      await api("PUT", "/api/config", { gemini: { apiKey: "" } });
+    }
+  });
+
+  it("keeps a working Gemini key when Google refuses its replacement", async () => {
+    try {
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "gemini-secret" } })).status).toBe(200);
+      const put = await api("PUT", "/api/config", { gemini: { apiKey: "hello" } });
+      expect(put).toEqual({ status: 400, body: { error: "credential-rejected" } });
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "outage" } })).status).toBe(400);
+      expect(JSON.parse(readFileSync(join(home, ".orbit", "config.json"), "utf8")).gemini.apiKey).toBe("gemini-secret");
+    } finally {
+      await api("PUT", "/api/config", { gemini: { apiKey: "" } });
+    }
+  });
+
+  it("saves a pasted Gemini key without its surrounding spaces", async () => {
+    try {
+      expect((await api("PUT", "/api/config", { gemini: { apiKey: "  gemini-secret \n" } })).status).toBe(200);
+      expect(JSON.parse(readFileSync(join(home, ".orbit", "config.json"), "utf8")).gemini.apiKey).toBe("gemini-secret");
     } finally {
       await api("PUT", "/api/config", { gemini: { apiKey: "" } });
     }
@@ -4557,7 +4678,7 @@ describe("harness HTTP API", () => {
       expect(put.status).toBe(200);
       expect(put.body.opencodeGo).toBeUndefined();
       expect(JSON.stringify(put.body)).not.toContain("legacy-secret");
-      expect(put.body.gemini).toEqual({ configured: true, introSeen: false });
+      expect(put.body.gemini).toEqual({ configured: true, introSeen: false, chatAuth: "login" });
 
       const after = await api("GET", "/api/config");
       expect(after.body.opencodeGo).toBeUndefined();
@@ -5292,6 +5413,21 @@ describe("startTurn presence boundary", () => {
       await api("POST", `/api/bots/${target.id}/interrupt`, {}).catch(() => undefined);
       await api("DELETE", `/api/bots/${source.id}`).catch(() => undefined);
       await api("DELETE", `/api/bots/${target.id}`).catch(() => undefined);
+    }
+  });
+
+  it("routes every Code read to the worker map", async () => {
+    const bot = (await api("POST", "/api/bots", {})).body.bot;
+    try {
+      for (const route of MAP_ROUTES) {
+        const ask = new AbortController();
+        const res = await fetch(`${BASE}/api/bots/${bot.id}/map/${route}?worker=none`, { signal: ask.signal });
+        const body = res.headers.get("content-type")?.startsWith("application/json") ? await res.json() : null;
+        ask.abort();
+        expect(body, route).not.toEqual(unknownRoute);
+      }
+    } finally {
+      await api("DELETE", `/api/bots/${bot.id}`).catch(() => undefined);
     }
   });
 

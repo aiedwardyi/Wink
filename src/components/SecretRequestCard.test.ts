@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { CREDENTIAL_TARGETS } from "../../shared/credential-request";
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import type { Message } from "@/state/store";
 
@@ -42,6 +43,29 @@ describe("SecretRequestCard", () => {
     expect(html).toContain("This key will only be sent to api.acme.dev");
     expect(html).toContain("text-[17px]");
     expect(html).not.toContain("Get API key");
+  });
+
+  it("puts the Gemini get-key button and its steps above the field", () => {
+    const html = render({ ...CREDENTIAL_TARGETS.geminiApiKey, target: "geminiApiKey" });
+    const button = html.indexOf('href="https://aistudio.google.com/api-keys"');
+    expect(button).toBeGreaterThan(-1);
+    expect(html.slice(html.lastIndexOf("<a", button), html.indexOf("</a>", button))).toContain("Get your free key");
+    expect(button).toBeLessThan(html.indexOf("data-key-steps"));
+    expect(html.indexOf("data-key-steps")).toBeLessThan(html.indexOf("<input"));
+    expect(html).not.toContain("top right");
+  });
+
+  it("labels Box's docs link How to get one", () => {
+    expect(render({ target: "boxToken", label: "Box", helpUrl: "https://docs.ascii.dev/box/api-keys" })).toContain("How to get one");
+  });
+
+  it("grays a box that was asked again below and drops its controls", () => {
+    const html = render({ retired: true });
+    expect(html).toContain("opacity-70");
+    expect(html).toContain("Asked again below");
+    expect(html).not.toContain("<input");
+    expect(html).not.toContain("Get API key");
+    expect(html).not.toContain('aria-label="Not now"');
   });
 
   it("keeps built-in cards unchanged", () => {
@@ -136,6 +160,7 @@ it("saves through the owner's server even when the viewing PC has a credential p
   expect(viewerSave).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(fetchMock.mock.calls[0][0]).toBe("/api/credentials");
+  expect(JSON.parse((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string).card).toEqual({ botId: "owner-bot", threadId: "owner-thread", messageId: "card" });
   expect(input.value).toBe("test-only-key");
   expect(host.textContent).not.toContain("Saved");
   await act(async () => confirm(new Response(JSON.stringify({ saved: true, config: { customKeys: [{ host: "api.acme.dev", name: "Acme" }] } }))));

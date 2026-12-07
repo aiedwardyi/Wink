@@ -1,6 +1,6 @@
 // A lazy view that still fails after lazyView's reload shows a Reload button
 // in its own spot; without this boundary React unmounts the whole app.
-import { Component, Suspense, type ReactNode } from "react";
+import { Component, Suspense, useEffect, type ReactNode } from "react";
 import { useI18n } from "@/lib/i18n";
 import { LazyFallback } from "@/lib/stale-build";
 
@@ -42,6 +42,21 @@ class ViewBoundary extends Component<{ children: ReactNode; overlay: boolean }, 
   render() {
     return this.state.failed ? <ViewFailed overlay={this.props.overlay} /> : this.props.children;
   }
+}
+
+/** The backdrop an overlay shows while its view loads: the chat behind it is hidden, so a tap here has to close it. */
+export function OverlayCover({ closing, onClose, className }: { closing: boolean; onClose?: () => void; className: string }) {
+  useEffect(() => {
+    if (closing || !onClose) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [closing, onClose]);
+  return <div aria-hidden="true" data-overlay-cover="" data-closing={closing || undefined} inert={closing} className={`animate-fade-in fixed inset-0 ${className}`} onMouseDown={onClose} />;
 }
 
 /** Suspense for a lazyView. `overlay` views (modals, panels) fail as a small floating card. */

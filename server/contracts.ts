@@ -170,7 +170,8 @@ export type RuntimeEvent = RuntimeEventBase &
     // subscription window. `resetsAt` is epoch ms, null when unreported.
     // `signedOut` marks a confirmed sign-out of this account (Claude and Codex only).
     // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude only).
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean } }
+    // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean } }
   );
 
 /** One subscription usage window (a 5-hour session, a week) as the provider
@@ -283,9 +284,11 @@ export type PrepareTurn = Pick<SendTurnInput, "threadId" | "model" | "effort" | 
 };
 
 /** The focused bot's thread and settings; Claude re-opens that thread's closed session on them.
- *  `fresh` is the spawn shape of a thread whose next turn starts a new session; Claude starts it ahead of Send. */
+ *  `fresh` is the spawn shape of a thread whose next turn starts a new session; Claude starts it ahead of Send.
+ *  `resume` is the stored session's shape, for a driver that kept no plan of it (after a restart). */
 export type PrepareFocus = Pick<SendTurnInput, "threadId" | "model" | "effort" | "approval"> & {
   fresh?: Pick<SendTurnInput, "integrations" | "cwd" | "leanStartup">;
+  resume?: Pick<SendTurnInput, "integrations" | "cwd" | "leanStartup" | "resumeCursor">;
 };
 
 export interface TurnStartResult {
@@ -526,6 +529,8 @@ export interface ProviderInstance {
   signingIn?(): Promise<(succeeded: boolean) => void>;
   /** Its logout command succeeded: whatever sign-out was still pending is done. */
   signedOutByCli?(): void;
+  /** A turn changed its sign-in (the CLI refused what is saved, or a turn went through): snapshot() now reads this, with no check. */
+  onSignInChanged?(listener: (signIn: Pick<ProviderSnapshot, "authenticated" | "account">) => void): () => void;
   readonly adapter: ProviderAdapter;
   /** `rescan` = the user asked (Check again, saved a CLI): probes that
    * would start WSL are allowed to, where a passive refresh may not.

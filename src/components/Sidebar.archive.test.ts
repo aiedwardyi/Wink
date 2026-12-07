@@ -11,6 +11,7 @@ import { en, ko } from "@/lib/i18n-catalog";
 import * as chrome from "@/lib/friends-chrome";
 import * as phone from "@/lib/phone-swipe";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
+import * as usageStats from "@/lib/usage-stats";
 import type { Bot, Group } from "@/state/store";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -528,7 +529,10 @@ describe("Recently deleted", () => {
       await openMenu("Ada");
       await act(async () => buttonByText("Delete", document.querySelector("[data-bot-menu]")!).click());
       await act(async () => buttonByText("Delete", dialog()).click());
-      expect(dispatched).toContainEqual({ type: "deleteBot", botId: "ada" });
+      const deletion = dispatched.find((action) => action.type === "deleteBot") as { onDeleted?: () => void } | undefined;
+      expect(deletion).toMatchObject({ type: "deleteBot", botId: "ada" });
+      expect(document.body.textContent).not.toContain("Ada moved to Recently deleted");
+      await act(async () => deletion?.onDeleted?.());
       await vi.waitFor(() => expect(document.body.textContent).toContain("Ada moved to Recently deleted"));
       trash = [trashRow("ada", "Ada", 30)];
       await act(async () => buttonByText("Undo").click());
@@ -554,6 +558,35 @@ describe("Recently deleted", () => {
       expect(buttonByText("지금 비우기", dialog())).toBeTruthy();
     } finally {
       await act(async () => view.root.unmount());
+    }
+  });
+});
+
+describe("Sidebar usage stats", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("counts focusing search as sidebar-search", async () => {
+    const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+    const { host, root } = await renderSidebar();
+    try {
+      expect(track).not.toHaveBeenCalledWith("sidebar-search");
+      await act(async () => host.querySelector<HTMLInputElement>('input[placeholder="Search"]')!.focus());
+      expect(track).toHaveBeenCalledWith("sidebar-search");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("counts opening the new group wizard as new-room", async () => {
+    const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+    const { root } = await renderSidebar();
+    try {
+      await act(async () => buttonByText("New or share").click());
+      expect(track).not.toHaveBeenCalledWith("new-room");
+      await act(async () => buttonByText("New group").click());
+      expect(track).toHaveBeenCalledWith("new-room");
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 });

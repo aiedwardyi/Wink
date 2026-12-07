@@ -17,9 +17,41 @@ import { teamImportPreview } from "./team-import";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+it("writes product names in English in Korean copy", () => {
+  const hangul = Object.entries(ko).filter(([, text]) => /클로드|코덱스|제미나이|그록|윙크|쿼럼/.test(text)).map(([key, text]) => `${key}: ${text}`);
+  expect(hangul, "write product names in English (Claude, Codex, Gemini, Grok, Wink, Quorum), not in Hangul").toEqual([]);
+});
+
+it("keeps paired particles out of Korean lines", () => {
+  const paired = (["approval.spoken", "approval.spokenRoutine"] as const).filter((key) => ko[key].includes("("));
+  const anyLine = Object.entries(ko).filter(([, text]) => /\((?:이|가|을|를|은|는|와|과|으)\)/.test(text)).map(([key, text]) => `${key}: ${text}`);
+  expect(anyLine, "write Korean without paired particles like 이(가), 을(를) or (으)로: name the thing ({name} 파일을) or use {name}의").toEqual([]);
+  expect(paired, "spoken lines are read aloud: write them without paired particles like 이(가) or 을(를)").toEqual([]);
+});
+
+it("keeps paired particles out of first-run Korean lines", () => {
+  const paired = Object.entries(ko).filter(([key, text]) => /^(?:onboarding|engineConnect)\.|^chat\.signIn/.test(key) && /\([가-힣]{1,2}\)/.test(text)).map(([key]) => key);
+  expect(paired, "first-run lines: write them without paired particles like 이(가) or 을(를), as in {name}의 답변").toEqual([]);
+});
+
+it("keeps paired particles out of the chat error and activity lines", () => {
+  const paired = (["errors.unfinished", "errors.cliMissing"] as const).filter((key) => /\([가-힣]{1,2}\)/.test(ko[key]));
+  expect(paired, "write them without paired particles like 이(가), as in {bot}의 작업").toEqual([]);
+});
+
+it("speaks 해요 in the empty sidebar and the Devices tab", () => {
+  const formal = (["chrome.noBots", "settings.devices.reachUnavailable", "settings.devices.reachUnavailableMac"] as const).filter((key) => /니다/.test(ko[key]));
+  expect(formal, "write these in 해요 like the rest of the app, not 합니다").toEqual([]);
+});
+
 it("keeps English effort chips short and Korean effort explicit", () => {
   expect(translate("en", "model.effortChip", { level: "Medium" })).toBe("Medium");
   expect(translate("ko", "model.effortChip", { level: "중간" })).toBe("추론 중간");
+});
+
+it("speaks 해요 in the model tooltip and ends signed-out like 연결됨", () => {
+  expect(ko["model.automaticTitle"]).not.toMatch(/니다/);
+  expect(ko["accounts.signedOut"].endsWith(".")).toBe(ko["connections.connected"].endsWith("."));
 });
 
 it.each(["signIn", "finishInBrowser", "openAgain", "openLink", "enterCode", "notSignedIn", "cancel", "signInFromComputer", "didntFinish", "moreEngines", "signOut", "notInstalled", "install"])("translates engine login %s", (name) => {
@@ -93,8 +125,8 @@ describe("catalogs", () => {
   it("names Agentic Mode in both locales and title cases settings labels", () => {
     expect.soft(en["bot.keepGoing"]).toBe("Agentic Mode");
     expect.soft(ko["bot.keepGoing"]).toBe("에이전트 모드");
-    expect.soft(en["bot.keepGoingHelp"]).toBe("On: keeps going alone for nights, days, even weeks.\nOff: answers and waits.");
-    expect.soft(ko["bot.keepGoingHelp"]).toBe("켜면 밤낮으로 며칠, 몇 주도 혼자 계속해요.\n끄면 답하고 기다려요.");
+    expect.soft(en["bot.keepGoingHelp"]).toBe("On: keeps working 24/7.\nOff: answers, then waits for you.");
+    expect.soft(ko["bot.keepGoingHelp"]).toBe("켜면 24시간 계속 일해요.\n끄면 답하고 기다려요.");
     expect.soft(en["chat.keepGoingPaused"]).toBe("Agentic Mode paused: two tries made no progress");
     expect.soft(en["bot.keepGoingOnMark"]).toBe("Agentic Mode on");
     expect.soft(en["bot.keepGoingPausedMark"]).toBe("Agentic Mode paused");
@@ -195,7 +227,7 @@ describe("catalogs", () => {
       ["search.noMatch", "“{query}” 검색 결과에 메시지가 없습니다"],
       ["bot.rememberedFolderNextTask", "다음 작업 폴더: {folder}"],
       ["bot.rememberedFolderNextTaskHome", "다음 작업 폴더: {folder}"],
-      ["approval.spoken", "{name}의 도구 실행 요청입니다. 도구: {tool}. {detail}. 허용할까요?"],
+      ["approval.spoken", "{name}의 도구 실행 요청이에요. 도구: {tool}. {detail}. 허용할까요?"],
       ["update.available", "사용 가능한 Wink 버전: {version}"],
       ["update.ready", "업데이트 준비 완료: {version}"],
     ] as const;
@@ -629,11 +661,11 @@ describe("team library and team toasts", () => {
 
 describe("empty-engine first launch copy", () => {
   it("keeps the engine connect path as complete EN+KO phrases", () => {
-    expect(en["noEngines.title"]).toBe("Connect an Engine");
-    expect(ko["noEngines.title"]).toBe("엔진을 연결하세요");
-    expect(ko["noEngines.title"]).not.toMatch(/Connect an Engine/i);
-    expect(en["noEngines.body"]).toBe("Your bots run on an engine. Most people start with Claude.");
-    expect(ko["noEngines.body"]).toBe("봇은 엔진으로 작동합니다. 대부분 Claude로 시작합니다.");
+    expect(en["noEngines.title"]).toBe("Connect an AI");
+    expect(ko["noEngines.title"]).toBe("AI를 연결하세요");
+    expect(ko["noEngines.title"]).not.toMatch(/Connect an AI/i);
+    expect(en["noEngines.body"]).toBe("Your bots need an AI account. Most people start with Claude.");
+    expect(ko["noEngines.body"]).toBe("봇에는 AI 계정이 필요해요. 대부분 Claude로 시작해요.");
     expect(ko["noEngines.body"]).not.toMatch(/Your bots need one of these/i);
   });
 
@@ -720,7 +752,7 @@ describe("first-run core path leftovers", () => {
     expect(en["model.pinnedTitle"]).toBe("{engine} · {model}");
     expect(ko["model.pinnedTitle"]).toBe("{engine} · {model}");
     expect(en["model.automaticTitle"]).toBe("Stay on this engine while it works. Currently {name}.");
-    expect(ko["model.automaticTitle"]).toBe("작동하는 동안 이 엔진을 유지합니다. 현재 {name}.");
+    expect(ko["model.automaticTitle"]).toBe("작업하는 동안 이 엔진을 계속 써요. 현재 {name}.");
     expect(en["model.automaticTitle"]).not.toMatch(/choosing|Automatic/i);
     expect(ko["model.automaticTitle"]).not.toMatch(/고르고|Automatic/i);
     expect(en["model.automaticHelp"]).toBe("{name}");
@@ -871,7 +903,7 @@ describe("plan usage", () => {
     expect(translate("en", "usage.limits.compactD", { days: 2 })).toBe("2d");
     expect(translate("en", "usage.limits.compactH", { hours: 3 })).toBe("3h");
     expect(translate("en", "usage.limits.compactM", { minutes: 20 })).toBe("20m");
-    expect(translate("ko", "usage.limits.notReported", { name: "Grok" })).toBe("Grok은(는) 사용 한도를 보고하지 않습니다.");
+    expect(translate("ko", "usage.limits.notReported", { name: "Grok" })).toBe("Grok에서는 사용 한도를 알려 주지 않아요.");
     expect(translate("en", "usage.limits.refreshAgeMinutes", { minutes: 5 })).toBe("5m");
     expect(translate("ko", "usage.limits.refreshAgeMinutes", { minutes: 5 })).toBe("5분");
     expect(translate("en", "usage.limits.refreshAgeHours", { hours: 2 })).toBe("2h");
@@ -996,7 +1028,7 @@ describe("composer attachment chips", () => {
     expect(ko["composer.chipPasted"]).toBe("붙여넣음");
     expect(en["composer.chipImage"]).toBe("IMAGE");
     expect(ko["composer.chipImage"]).toBe("이미지");
-    expect(ko["composer.removeImage"]).toBe("이미지 빼기");
+    expect(ko["composer.removeImage"]).toBe("이미지 제거");
     expect(attachments).toContain('"composer.removeImage"');
     expect(attachments).toContain('kind="FILE"');
     expect(attachments).toContain('"composer.chipFile"');

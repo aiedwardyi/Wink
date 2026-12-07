@@ -140,6 +140,22 @@ describe("Team settings", () => {
     expect(document.querySelector("[data-bar-tip]")?.textContent).toMatch(/h active\n/);
   });
 
+  it("refreshes who is online while Team stays open", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await render();
+      await vi.waitFor(() => expect(labels()).toContain("Team"));
+      const team = [...host.querySelectorAll("nav button")].find((button) => button.getAttribute("aria-label") === "Team");
+      await act(async () => team!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+      await vi.waitFor(() => expect(host.textContent).toContain("1 online"));
+      teamBody = peopleStats([{ ...(ownerStats.people[0] as object), online: false, lastSeen: now }, ownerStats.people[1]]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await vi.waitFor(() => expect(host.textContent).toContain("0 online"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows today's report counts for the owner", async () => {
     await render();
     await vi.waitFor(() => expect(labels()).toContain("Team"));

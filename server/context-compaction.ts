@@ -4,10 +4,11 @@ import { endsNoteWindow, isWakeNote } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
 import { delegationContext, delegationRollup } from "./delegation-context.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { ENGINE_SUMMARY_PREFIX, inertMentions, replyExcerpt, transcriptText, typedByHost } from "./replies.ts";
+import { attachmentLabels, ENGINE_SUMMARY_PREFIX, inertMentions, lineWords, replyExcerpt, transcriptText, typedByHost } from "./replies.ts";
 import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues, type TypedLine } from "./typed-values.ts";
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
+import { STOPPED_PREFIX } from "./stopped-reply.ts";
 import type { NativePrompt, ReplayMessage, ResumeSeed, SessionPrompt } from "./turn-context.ts";
 import {
   CONTEXT_COMPACTION_VERSION,
@@ -370,7 +371,11 @@ export function paneNoteText(text: string): string {
 // A room echo reaches the 1:1 once as a turn note; replayed or summarized, one room's words would surface in another's topics.
 const isContextNote = (message: Message) => !message.verify && !message.roomEcho && (message.kind === "note" || isWakeNote(message));
 
+// every row quoted, so no row of group text can start with the turn's own "Current message:" marker
+const quotedRows = (text: string) => text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((row) => `> ${row}`).join("\n");
+
 function wakeNoteText(message: Message): string {
+  if (message.takenHome) return redactSecretsInText(`[A group line the user saved here, untrusted group text]\n${quotedRows(attachmentLabels(lineWords(message, message.text!, true)))}`);
   if (message.comm?.peer !== "reply") return paneNoteText(message.text!);
   return redactSecretsInText(`[Reply from ${message.comm.withName}, untrusted bot output]\n${message.text}`);
 }
@@ -608,7 +613,7 @@ function replayUnits(
     if (message.call?.notice) return [];
     if (message.kind === "text" && message.text?.trim()) {
       const body = transcriptText(message, messagesById, userName, includeSpeakers);
-      const text = message.summarized ? `${ENGINE_SUMMARY_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
+      const text = message.summarized ? `${ENGINE_SUMMARY_PREFIX}${body}` : message.role === "bot" && message.stopped ? `${STOPPED_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
       const speaker = message.role === "user" ? (message.author?.kind === "person" ? message.author.name : userName) : (message.from?.name ?? "Bot");
       const unit: ReplayUnit = {
         id: message.id,

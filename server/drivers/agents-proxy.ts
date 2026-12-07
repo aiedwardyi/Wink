@@ -28,7 +28,7 @@
 //   wake_me(at, note) / wake_me(cancel)   → one-off wake of this bot in this chat, no card
 //   update_task_state(...)                → save goal, progress, blockers, and next action
 //   set_keep_going(on, start_after?)      → approve this task or delay an already-on switch
-//   search_my_chats(query)                → room turns only: search the owner's own chats with this bot
+//   search_my_chats(query)                → search the owner's own chats with this bot
 //   board_search(query, project_id?)      → the Board's posts: past blockers and their fixes
 //   board_post(kind, title, body, …)      → leave a stuck, fix, tip or handoff post on the Board
 //   hand_off()                            → a busy bot's room reply: run the asked work once it is free
@@ -227,10 +227,10 @@ const ROUTINE_FIELDS_SCHEMA = {
 
 const SEARCH_MY_CHATS_TOOL = {
   name: "search_my_chats",
-  description: "Search your own 1:1 chats with the person who runs you, for something they told you there: a plan, a name, a decision. Results are private: share only what this room's task needs. Search with a distinctive word, like a project or product name.",
+  description: "Search your own 1:1 chats with the person who runs you when they point at earlier talk or work you can't see, and before saying you don't remember, can't find it, or never did it. Use a distinctive word, like a project name. No match means only that those words weren't found: say you searched, never that it didn't happen. Results are private: in a room, share only what the task needs.",
   inputSchema: {
     type: "object",
-    properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find, like a project name." } },
+    properties: { query: { type: "string", minLength: 1, maxLength: 200, description: "Words to find." } },
     required: ["query"],
     additionalProperties: false,
   },
@@ -369,7 +369,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        bot_id: { type: "string", description: "The target bot's id (from list_bots)." },
+        bot_id: { type: "string", description: "list_bots id or unique 8+ char prefix." },
         message: { type: "string", description: "What to say / ask the bot." },
       },
       required: ["bot_id", "message"],
@@ -382,7 +382,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        bot_id: { type: "string", description: "The target bot's id (from list_bots)." },
+        bot_id: { type: "string", description: "list_bots id or unique 8+ char prefix." },
         message: { type: "string", description: "What the peer should do / answer." },
         reason: { type: "string", description: "Optional one-line reason for the delegation (shown to the user as a chip)." },
       },
@@ -479,8 +479,10 @@ const TOOLS = [
         fact: { type: "boolean", description: "Missing information, not a decision, preference or sign-off: the Forum may answer first." },
         choices: {
           type: "array",
-          items: { type: "string" },
-          description: "Optional 2-5 answers of a few words each, shown as one-tap buttons.",
+          // a plain string or {label, detail}: a type list, not oneOf (see the note on ROUTINE_SCHEDULE_SCHEMA);
+          // the object's keys live in the description, inside the schema budget every turn pays
+          items: { type: ["string", "object"] },
+          description: "2-5 one-tap answers of a few words, or {label, detail}.",
         },
       },
       required: ["question"],
@@ -558,7 +560,7 @@ const TOOLS = [
   {
     name: "request_credential",
     description:
-      "Ask the user for a supported API key through Wink's secure credential card. Use this instead of asking them to paste a secret into chat. The secret is saved by the desktop app and is never returned to you. After calling this tool, end the turn; Wink resumes the task after the user saves or declines. For any other site, use credential_id custom with service { name, host } (header defaults to Authorization: Bearer).",
+      "Ask the user for a supported API key through Wink's secure credential card. Use this instead of asking them to paste a secret into chat. The secret is saved by the desktop app and is never returned to you. After calling this tool, end the turn; Wink resumes the task after the user saves or declines. For any other site, use credential_id custom with service { name, host }.",
     inputSchema: {
       type: "object",
       properties: {
@@ -583,6 +585,7 @@ const TOOLS = [
           type: "string",
           description: "Optional short, non-sensitive explanation of why the task needs it.",
         },
+        replace: { type: "boolean" },
       },
       required: ["credential_id"],
     },
@@ -1095,6 +1098,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     }
     const label = custom ? custom.service.name : CREDENTIAL_TARGETS[credentialId as keyof typeof CREDENTIAL_TARGETS].label;
     const reason = typeof args.reason === "string" ? args.reason.trim().slice(0, 240) : "";
+    const replace = args.replace === true;
     const r = await api("/api/internal/request-credential", {
       method: "POST",
       body: JSON.stringify({
@@ -1103,21 +1107,22 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
         credentialId,
         ...(custom ? { service: custom.service } : {}),
         ...(reason ? { reason } : {}),
+        ...(replace ? { replace } : {}),
       }),
     });
     if (r.alreadyConfigured) {
       const brokerId = custom ? customCredentialId(custom.service.host) : isBrokeredCredentialId(credentialId) ? credentialId : undefined;
       const next = credentialId === "openaiImageApiKey" ? "Use generate_image."
         : brokerId ? `Use call_api with credential_id ${brokerId}.` : "Continue the task.";
-      return { text: `${r.label ?? label} is already configured. ${next}` };
+      return { text: `${r.label ?? label} is already configured. ${next} If it stopped working (401/403), call request_credential again with replace: true.` };
     }
     if (custom) {
       return {
-        text: `A secure ${label} key card for ${custom.service.host} is now visible to the user. End this turn; after they save it, use call_api with credential_id custom:${custom.service.host}. Never ask them to paste the key into chat.`,
+        text: `A secure ${label} key card for ${custom.service.host}${replace ? ", replacing the saved key," : ""} is now visible to the user. End this turn; after they save it, use call_api with credential_id custom:${custom.service.host}. Never ask them to paste the key into chat.`,
       };
     }
     return {
-      text: `A secure ${r.label ?? label} card is now visible to the user. End this turn; Wink will resume the task after they save or decline. Never ask them to paste the key into chat.`,
+      text: `A secure ${r.label ?? label} card${replace ? ", replacing the saved key," : ""} is now visible to the user. End this turn; Wink will resume the task after they save or decline. Never ask them to paste the key into chat.`,
     };
   }
   if (name === "usage_status") {

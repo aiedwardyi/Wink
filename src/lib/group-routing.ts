@@ -1,5 +1,8 @@
-import type { Bot, Group, GroupDefaultResponder, Message } from "@/state/store";
+import type { Bot, Group, GroupDefaultResponder, Message, TeamBot } from "@/state/store-types";
+import { groupLineResponders, roomResponders } from "../../shared/room-routing";
+
 import { t, type Translate } from "./i18n";
+import { roomPeople, roomTeamBots } from "./team-rooms";
 
 /** Be defensive around rooms loaded while an older server is still running,
  * and around a lead removed by another client before the group patch arrives. */
@@ -29,57 +32,40 @@ export function groupResponseHint(group: Pick<Group, "dm" | "defaultResponder">,
 }
 
 /** Complete composer placeholder for a room — never an English fragment glued into another phrase. */
-export function groupComposerHint(group: Pick<Group, "name" | "dm" | "defaultResponder">, members: Array<Pick<Bot, "id" | "name">>, translate: Translate = t): string {
-  if (group.dm) return translate("composer.roomDm", { name: group.name });
-  const value = effectiveDefaultResponder(group, members);
-  if (value.kind === "everyone") return translate("composer.roomEveryone", { name: group.name });
-  if (value.kind === "mentions") return translate("composer.roomMentions", { name: group.name });
-  const lead = defaultResponderName(group, members) ?? translate("room.lead");
-  return translate("composer.roomLead", { name: group.name, lead });
+// A textarea cannot ellipsize its placeholder, and the box stops growing at six lines.
+const HINT_NAME_MAX = 40;
+
+function hintName(name: string): string {
+  const chars = Array.from(name);
+  return chars.length > HINT_NAME_MAX ? `${chars.slice(0, HINT_NAME_MAX - 1).join("")}…` : name;
 }
 
-/** Same routing sendGroup uses: explicit @mentions win, then the replied-to
- * member, otherwise the room's default responder. Keep this aligned with server/store.ts
- * `roomResponders` / `mentionedBots`. */
+export function groupComposerHint(group: Pick<Group, "name" | "dm" | "defaultResponder">, members: Array<Pick<Bot, "id" | "name">>, translate: Translate = t): string {
+  const name = hintName(group.name);
+  if (group.dm) return translate("composer.roomDm", { name });
+  const value = effectiveDefaultResponder(group, members);
+  if (value.kind === "everyone") return translate("composer.roomEveryone", { name });
+  if (value.kind === "mentions") return translate("composer.roomMentions", { name });
+  const lead = defaultResponderName(group, members) ?? translate("room.lead");
+  return translate("composer.roomLead", { name, lead });
+}
+
+/** The one rule every PC routes a person's line by (shared/room-routing.ts), with this group's effective Who answers. */
 export function roomRespondersForComposer<T extends { id: string; name: string; hidden?: boolean }>(
   text: string,
   members: T[],
   group: Pick<Group, "defaultResponder">,
   replyTo?: Pick<Message, "from" | "author"> | null,
+  picked?: readonly string[],
+  people?: readonly string[],
+  teamBots: readonly TeamBot[] = [],
 ): T[] {
-  const available = members.filter((member) => !member.hidden);
-  if (/(?:^|\s)@everyone\b/i.test(text)) return available;
-  const mentioned = mentionedMembers(text, available);
-  if (mentioned.length) return mentioned;
-  const replied = members.find((member) => member.id === replyTo?.from?.botId);
-  if (replied) return replied.hidden ? [] : [replied];
-  if (replyTo?.author?.owner) return [];
-  const fallback = effectiveDefaultResponder(group, available);
-  if (fallback.kind === "everyone") return available;
-  if (fallback.kind === "member") {
-    const lead = available.find((member) => member.id === fallback.botId);
-    return lead ? [lead] : [];
-  }
-  return [];
+  const rule = effectiveDefaultResponder(group, members.filter((member) => !member.hidden));
+  return roomResponders(text, [...members, ...teamBots], rule, replyTo, picked, people).filter((member): member is T => members.includes(member as T));
 }
 
-function mentionedMembers<T extends { name: string; hidden?: boolean }>(text: string, peers: T[]): T[] {
-  const candidates = peers
-    .filter((p) => !p.hidden && p.name.trim())
-    .sort((a, b) => b.name.length - a.name.length);
-  const lower = text.toLowerCase();
-  const found: T[] = [];
-  let at = -1;
-  while ((at = lower.indexOf("@", at + 1)) !== -1) {
-    if (at > 0 && !/\s/.test(text[at - 1])) continue;
-    const rest = lower.slice(at + 1);
-    const hit = candidates.find((p) => {
-      const name = p.name.toLowerCase();
-      if (!rest.startsWith(name)) return false;
-      const after = rest[name.length];
-      return after === undefined || !/[a-z0-9]/i.test(after);
-    });
-    if (hit && !found.includes(hit)) found.push(hit);
-  }
-  return found;
+/** Who a room's working indicator shows before the room names the responder: the first bot the line tags, on routing's roster and picks. */
+export function taggedResponder<T extends { id: string; name: string; hidden?: boolean }>(line: Pick<Message, "role" | "text" | "mentionIds"> | undefined, group: Group, members: T[]) {
+  if (line?.role !== "user" || !line.text) return undefined;
+  return groupLineResponders(line.text, members, roomTeamBots(group), roomPeople(group).map((person) => person.name), { kind: "mentions" }, null, line.mentionIds)[0];
 }

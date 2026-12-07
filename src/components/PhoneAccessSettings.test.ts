@@ -62,6 +62,18 @@ function type(input: HTMLInputElement, value: string) {
 }
 
 describe("PhoneAccessSettings", () => {
+  it.each([
+    ["reconnecting", status({ state: "reconnecting" }), false],
+    ["enrolling", status({ state: "enrolling", host: null }), false],
+    ["connected", status(), true],
+  ])("lets a code be made only once this PC is connected with a host: %s", async (_name, relay, ready) => {
+    serve({ "GET /api/phone-relay/status": () => relay, "GET /api/google-account": () => ({ state: "signed-in" }), "GET /api/phone/devices": () => ({ phones: [] }) });
+    const onPairable = vi.fn();
+    const { root } = await renderView({ onPairable });
+    expect(onPairable).toHaveBeenLastCalledWith(ready);
+    await act(async () => root.unmount());
+  });
+
   it("says not available without a relay this PC can set up, or when the PC refuses the status", async () => {
     serve({ "GET /api/phone-relay/status": () => status({ configured: false, enabled: false, state: "off", host: null }) });
     const off = await renderView();
@@ -73,6 +85,20 @@ describe("PhoneAccessSettings", () => {
     const refused = await renderView();
     expect(refused.host.textContent).toContain("Not available on this PC yet. Use Tailscale below.");
     await act(async () => refused.root.unmount());
+  });
+
+  it.each([
+    ["en", "This Mac", "Not available on this Mac yet. Use Tailscale below."],
+    ["ko", "이 Mac", "이 Mac에서는 아직 사용할 수 없어요. 아래 Tailscale을 사용하세요."],
+  ])("names this computer a Mac on a Mac in %s", async (locale, title, unavailable) => {
+    localStorage.setItem("omb-locale", locale);
+    vi.stubGlobal("ogb", { platform: "darwin" });
+    serve({ "GET /api/phone-relay/status": () => status({ configured: false, enabled: false, state: "off", host: null }) });
+    const { host, root } = await renderView();
+    expect(host.querySelector("[data-this-pc]")?.textContent).toContain(title);
+    expect(host.textContent).toContain(unavailable);
+    expect(host.textContent).not.toContain("PC");
+    await act(async () => root.unmount());
   });
 
   it.each([
@@ -357,6 +383,30 @@ describe("PhoneAccessSettings", () => {
     const warned = await renderView();
     expect(warned.host.querySelector('[role="alert"]')?.textContent).toMatch(/^Certificate warning: /);
     await act(async () => warned.root.unmount());
+  });
+
+  it("tells two phones with one name apart by when they paired, before either is removed", async () => {
+    const first = Date.UTC(2026, 9, 1, 9, 5);
+    const second = Date.UTC(2026, 9, 1, 18, 40);
+    serve({
+      "GET /api/phone-relay/status": () => status(),
+      "GET /api/phone/devices": () => ({
+        phones: [
+          { id: "p1", name: "iPhone", createdAt: first, lastSeenAt: second },
+          { id: "p2", name: "iPhone", createdAt: second, lastSeenAt: second },
+          { id: "p3", name: "Pixel", createdAt: first, lastSeenAt: first },
+        ],
+      }),
+    });
+    const { host, root } = await renderView();
+    const at = (ms: number) => new Date(ms).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    expect(host.textContent).toContain(`Paired ${at(first)} · Last used ${at(second)}`);
+    expect(host.textContent).toContain(`Paired ${at(second)} · Last used ${at(second)}`);
+    const labels = [...host.querySelectorAll("button[aria-label^='Remove']")].map((each) => each.getAttribute("aria-label"));
+    expect(new Set(labels).size).toBe(3);
+    expect(labels).toContain("Remove Pixel");
+    expect(host.textContent).toContain(`Paired ${new Date(first).toLocaleDateString("en", { month: "short", day: "numeric" })} · Last used`);
+    await act(async () => root.unmount());
   });
 
   it("lists paired phones and removes one", async () => {
@@ -657,6 +707,31 @@ describe("This PC", () => {
       await act(async () => root.unmount());
     });
 
+    it.each(["signing in", "joining"])("closing Devices while %s still lets the tab go", async (step) => {
+      let signed: (result: { ok: true; email: string }) => void = () => {};
+      const signIn = vi.fn(() => new Promise<{ ok: true; email: string }>((resolve) => (signed = resolve)));
+      const finish = vi.fn(async () => {});
+      vi.stubGlobal("ogb", { googleAccount: { signIn, finish, cancel: vi.fn(), signOut: vi.fn() } });
+      let joined: (body: RelayStatus) => void = () => {};
+      const enroll = vi.fn(() => new Promise<RelayStatus>((resolve) => (joined = resolve)));
+      serve({
+        "GET /api/phone-relay/status": joinable,
+        "GET /api/google-account": () => (signIn.mock.calls.length ? { state: "signed-in", email: EMAIL } : { state: "signed-out" }),
+        "GET /api/phone/devices": () => ({ phones: [] }),
+        "POST /api/phone-relay/google-enroll": enroll,
+      });
+      const { host, root } = await renderView();
+      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(document.body, "Turn On")));
+      if (step === "joining") await act(async () => signed({ ok: true, email: EMAIL }));
+      await act(async () => root.unmount());
+      if (step === "signing in") await act(async () => signed({ ok: true, email: EMAIL }));
+      expect(finish).not.toHaveBeenCalled();
+      await act(async () => joined(status({ host: DOOR_HOST, base: DOOR, state: "reconnecting" })));
+      expect(enroll).toHaveBeenCalledTimes(1);
+      expect(finish).toHaveBeenCalledExactlyOnceWith(null);
+    });
+
     it("on a private relay, sends the tab to that relay's own dashboard", async () => {
       const { signIn, finish, put } = setUp({ ok: true, email: EMAIL });
       put.mockImplementation(() => status({ base: "wink.test" }));
@@ -676,7 +751,8 @@ describe("This PC", () => {
       await act(async () => root.unmount());
     });
 
-    it("on first open, Turn On waits for the account read and signs in first", async () => {
+    it("on first open, Turn On waits for the account read and signs in first, and the tab waits for this PC to connect", async () => {
+      vi.useFakeTimers();
       let signed = false;
       const signIn = vi.fn(async () => {
         signed = true;
@@ -688,8 +764,9 @@ describe("This PC", () => {
       const first = new Promise<{ state: string }>((resolve) => (answer = resolve));
       let answered = false;
       const enroll = vi.fn(() => status({ host: DOOR_HOST, base: DOOR, state: "reconnecting" }));
+      let relay = joinable();
       serve({
-        "GET /api/phone-relay/status": joinable,
+        "GET /api/phone-relay/status": () => relay,
         "GET /api/google-account": () => (!answered ? first : signed ? { state: "signed-in", email: EMAIL } : { state: "signed-out" }),
         "GET /api/phone/devices": () => ({ phones: [] }),
         "POST /api/phone-relay/google-enroll": enroll,
@@ -705,11 +782,22 @@ describe("This PC", () => {
       expect(signIn).toHaveBeenCalledExactlyOnceWith({ hold: true });
       expect(enroll).toHaveBeenCalledTimes(1);
       expect(enroll.mock.invocationCallOrder[0]).toBeGreaterThan(signIn.mock.invocationCallOrder[0]!);
-      expect(finish).toHaveBeenCalledExactlyOnceWith(DOOR);
       const row = host.querySelector("[data-this-pc]")?.textContent ?? "";
       expect(row).not.toContain("Sign in with Google to turn this on.");
       expect(row).not.toContain("Not available on this PC yet.");
-      await act(async () => root.unmount());
+      try {
+        expect(finish).not.toHaveBeenCalled();
+        relay = status({ host: DOOR_HOST, base: DOOR, state: "certifying" });
+        await act(() => vi.advanceTimersByTimeAsync(3_000));
+        expect(finish).not.toHaveBeenCalled();
+        relay = status({ host: DOOR_HOST, base: DOOR });
+        await act(() => vi.advanceTimersByTimeAsync(3_000));
+        expect(finish).toHaveBeenCalledExactlyOnceWith(DOOR);
+      } finally {
+        await act(async () => root.unmount());
+        vi.useRealTimers();
+      }
+      expect(finish).toHaveBeenCalledTimes(1);
     });
 
     it("on another relay base, points to this PC's own link instead of app.getwink.dev", async () => {

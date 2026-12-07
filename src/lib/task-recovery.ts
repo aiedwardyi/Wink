@@ -1,6 +1,6 @@
 /** Client banner eligibility for Continuity recovery. Must stay aligned with
  * the resume API: only crash / shutdown / stop packets are continuable.
- * Shutdown (normal restart or update) stays resumable but shows no banner. Turn-end, progress,
+ * Shutdown (normal restart or update) shows only a request cut off mid-reply. Turn-end, progress,
  * approval, engine-switch, and pre-compaction stay hidden in-session.
  * A v1 MED8 leftover that still offers a stale next action is dismissed. */
 import {
@@ -26,9 +26,11 @@ export function isTaskRecoveryVisible<T extends {
   v?: number;
   nextAction?: string;
   completed?: readonly unknown[];
-  blockers?: readonly unknown[];
+  blockers?: ReadonlyArray<{ kind: string }>;
   plan?: ReadonlyArray<{ status: string }>;
   goal?: string;
+  instructionId?: string;
+  settledInstructionId?: string;
 }>(
   packet: T | undefined | null,
   botBusy: boolean | undefined,
@@ -36,7 +38,15 @@ export function isTaskRecoveryVisible<T extends {
 ): packet is T {
   if (!packet || botBusy) return false;
   if (!(TASK_RECOVERY_FLUSH_REASONS as readonly string[]).includes(packet.flushReason)) return false;
-  if (packet.flushReason === "shutdown") return false;
+  // A failed turn keeps its request unsettled too, but its error already shows in chat.
+  if (
+    packet.flushReason === "shutdown" &&
+    (!packet.instructionId ||
+      packet.instructionId === packet.settledInstructionId ||
+      packet.blockers?.some((item) => item.kind === "engine"))
+  ) {
+    return false;
+  }
   if (shouldDismissCompletedReopen(packet)) return false;
   if (
     dismissed &&
@@ -51,8 +61,10 @@ export function isTaskRecoveryVisible<T extends {
 /** Active room conversation packet. DMs have no tasks collection, so they
  * keep the live record on the group itself. */
 export function roomRecoveryPacket<P>(
-  group: { threadId: string; tasks?: Array<{ threadId: string; taskState?: P }>; taskState?: P },
+  group: { threadId: string; hosted?: unknown; tasks?: Array<{ threadId: string; taskState?: P }>; taskState?: P },
 ): P | undefined {
+  // the resume route refuses team rooms, so a strip there could only fail
+  if (group.hosted) return undefined;
   const task = group.tasks?.find((candidate) => candidate.threadId === group.threadId);
   return task ? task.taskState : group.taskState;
 }

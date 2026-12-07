@@ -6,7 +6,7 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
 const uiFile = /^src\/.+\.(?:tsx?|css)$/;
-const rules = ["motion", "back", "menu", "button", "switch", "segmented", "press", "row"];
+const rules = ["motion", "back", "menu", "button", "switch", "segmented", "press", "row", "link", "keys"];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
 
 const fix = {
@@ -17,6 +17,8 @@ const fix = {
   switch: "use <DetailsSwitch> or <SwitchRow> from src/components/BotDetailsRows.tsx (docs/ui-kit.md#settings-row)",
   segmented: "use <Segmented> or <SegmentedRow> from src/components/Segmented.tsx (docs/ui-kit.md#settings-row)",
   row: "a list row hovers with hover:bg-raised/50 (docs/ui-kit.md#hover-and-press)",
+  link: 'add target="_blank" rel="noreferrer": a link without it replaces the Wink page, in the app window and in a browser tab',
+  keys: "take the keys from shortcutKeys() or shortcutLabel() in src/lib/shortcuts.ts, which name them Option and Cmd on a Mac",
   press: "buttons get the shared press and hover fade from src/motion.css; drop the button's own transition-* (bare transition if it also moves) and active: classes, and make a clickable element a <button> (docs/ui-kit.md#hover-and-press)",
 };
 
@@ -84,6 +86,16 @@ const nameOf = (name) => (name && (ts.isIdentifier(name) || ts.isStringLiteral(n
 const textOf = (node) => (ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? [node.head.text, ...node.templateSpans.map((span) => span.literal.text)].join(" ") : undefined);
 const motionProp = /^(?:transition|animation)(?:-?(?:duration|delay|timing-?function))?$/i;
 const words = (text) => new Set(text.split(/[\s"'\x60]+/));
+// "Option A" is also a choice name, so Option with a space counts only when it ends the text.
+const keyLabel = /(?<![\w-])(?:(?:Alt|Ctrl|Cmd)(?:[ +]Shift)?[ +]|Option(?:\+Shift)?\+)(?:[A-Z0-9\x60]|Enter)(?![\w-])|(?<![\w-])Option(?: Shift)? (?:[A-Z0-9\x60]|Enter)\s*$/;
+// A filled-in key: `Alt+${key}`.
+const filledKey = /(?<![\w-])(?:Alt|Ctrl|Cmd|Option)(?:\+Shift)?\+$/;
+const keyText = (node) => keyLabel.test(textOf(node)) || (ts.isTemplateExpression(node) && [node.head, ...node.templateSpans.slice(0, -1).map((span) => span.literal)].some((part) => filledKey.test(part.text)));
+const shortcutAttr = (node) => {
+  let up = node.parent;
+  while (up && !ts.isJsxAttribute(up) && !ts.isPropertyAssignment(up)) up = up.parent;
+  return Boolean(up) && nameOf(up.name) === "aria-keyshortcuts";
+};
 
 // The className as text: literals, same-file consts spelled out, and identifiers kept so MENU_CLASS-style names show.
 function classText(node, consts, seen = new Set()) {
@@ -137,6 +149,7 @@ function tsHits(file, text) {
     return found;
   };
   const motion = !tokenFiles.has(file);
+  const keys = file.startsWith("src/components/");
   const hits = [];
   const done = new Set();
   const looked = new Set();
@@ -169,12 +182,14 @@ function tsHits(file, text) {
     if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
       const tokens = words(textOf(node));
       if (motion && [...tokens].some(rawClass)) hit("motion", node, "raw duration, delay or easing class");
+      if (keys && !shortcutAttr(node) && keyText(node)) hit("keys", node, "hand-written shortcut keys");
       if ([...tokens].some((name) => /(?:^|[:-])active:\S/.test(name))) hit("press", node, "hand-rolled press state");
       if (!looked.has(node) && ["bg-card", "rounded-xl", "shadow-2xl", "shadow-black/60"].every((name) => tokens.has(name)) && !(ts.isVariableDeclaration(node.parent) && nameOf(node.parent.name) === "MENU_CLASS")) {
         hit("menu", node, "hand-rolled menu look");
       }
       return;
     }
+    if (keys && ts.isJsxText(node) && keyLabel.test(node.text.replace(/\s+/g, " "))) hit("keys", node, "hand-written shortcut keys");
     if (!ts.isJsxOpeningElement(node) && !ts.isJsxSelfClosingElement(node)) return;
     const attr = (name) => node.attributes.properties.find((prop) => ts.isJsxAttribute(prop) && nameOf(prop.name) === name)?.initializer;
     const literal = (value) => (value && ts.isJsxExpression(value) ? value.expression : value);
@@ -197,6 +212,8 @@ function tsHits(file, text) {
     const tag = nameOf(node.tagName);
     if (/^(?:div|span|li|img|p|td|tr|section|article)$/.test(tag) && attr("onClick") && role !== "separator" && role !== "button" && [...classes].some((name) => /(?:^|:)hover:/.test(name))) hit("press", node, `clickable <${tag}> with a hover`);
     if ((tag === "button" || role === "button") && [...classes].some((name) => !name.startsWith("motion-reduce:") && /^transition-(?:colors|opacity|shadow|transform|none|\[.+\])$/.test(utility(name)))) hit("press", node, "own transition class on a button");
+    const target = literal(attr("target"));
+    if (tag === "a" && attr("href") && !(target && ts.isStringLiteralLike(target) && target.text === "_blank")) hit("link", node, "link that opens in place");
     if (tag !== "button") return;
     const element = ts.isJsxOpeningElement(node) ? node.parent : undefined;
     const label = ["aria-label", "title", "onClick"].map((name) => attr(name)?.getText() ?? "").join(" ");

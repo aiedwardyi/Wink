@@ -105,8 +105,11 @@
 //                      process exits only once that save is done
 //   FAKE_CLAUDE_EAGER_INIT  path; a session process prints `init` before any
 //                      stdin, then creates this file
+//   FAKE_CLAUDE_SPAWN_LOG  path; a session process appends {pid, argv} as a
+//                      JSON line when it starts, before any stdin
 //   FAKE_CLAUDE_HOLD_DIR  path; a prompt whose last hold:<name> is that name
-//                      answers only once <dir>/<name> exists
+//                      answers only once <dir>/<name> exists; a partial:<words>
+//                      after it streams first as one text delta, dashes as spaces
 //   FAKE_CLAUDE_REJECT_FLAG  a flag the text helper rejects the way an older
 //                      CLI's Commander does: unknown option, exit 1
 //   FAKE_CLAUDE_VERBOSE  1: the json helper prints every message as one array,
@@ -282,6 +285,7 @@ let stdinEnded = false;
 let steerGateArmed = false;
 let onSteer: (() => void) | null = null;
 let lateSteerAnswered = false;
+if (process.env.FAKE_CLAUDE_SPAWN_LOG) appendFileSync(process.env.FAKE_CLAUDE_SPAWN_LOG, JSON.stringify({ pid: process.pid, argv }) + "\n");
 if (process.env.FAKE_CLAUDE_EAGER_INIT) {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
   writeFileSync(process.env.FAKE_CLAUDE_EAGER_INIT, "");
@@ -712,9 +716,12 @@ const playThinkSteer = (prompt: JsonValue) => {
 const playTurn = (prompt: JsonValue, held = false) => {
   turnRunning = true;
   steered = [];
-  const hold = !held && process.env.FAKE_CLAUDE_HOLD_DIR ? [...promptText(prompt).matchAll(/\bhold:([\w-]+)/g)].at(-1)?.[1] : undefined;
+  const holdMatch = !held && process.env.FAKE_CLAUDE_HOLD_DIR ? [...promptText(prompt).matchAll(/\bhold:([\w-]+)/g)].at(-1) : undefined;
+  const hold = holdMatch?.[1];
   if (hold) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
+    const partial = promptText(prompt).slice(holdMatch!.index).match(/\bpartial:([\w-]+)/)?.[1];
+    if (partial) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: partial.replaceAll("-", " ") } } });
     const gate = join(process.env.FAKE_CLAUDE_HOLD_DIR!, hold);
     const poll = setInterval(() => {
       if (!existsSync(gate)) return;

@@ -6,6 +6,7 @@ import { requestFind } from "@/lib/chat-find";
 import { cn } from "@/lib/cn";
 import { effectiveDefaultResponder, groupResponseHint } from "@/lib/group-routing";
 import { useI18n } from "@/lib/i18n";
+import { folderProblem } from "@/lib/folder-error";
 import { shortPath } from "@/lib/short-path";
 import { api, useStore, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
 
@@ -34,7 +35,7 @@ export function RoomFolderRow({ group }: { group: Group }) {
       await api(`/api/groups/${group.id}`, { method: "PATCH", body: JSON.stringify({ cwd }) });
       setDraft(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(folderProblem(cause, t));
     } finally {
       setSaving(false);
     }
@@ -44,7 +45,7 @@ export function RoomFolderRow({ group }: { group: Group }) {
     if (chosen) void save(chosen);
   };
 
-  if (!folder) return null;
+  if (!folder && (locked || !canPick)) return null;
   return (
     <div data-room-folder className={DETAILS_ROW}>
       <div className="flex items-center justify-between gap-3">
@@ -63,9 +64,11 @@ export function RoomFolderRow({ group }: { group: Group }) {
         )}
       </div>
       {locked || canPick ? (
-        <div className="mt-1 truncate text-[13px] text-ink" title={folder}>
-          {shortPath(folder, home)}
-        </div>
+        folder && (
+          <div className="mt-1 truncate text-[13px] text-ink" title={folder}>
+            {shortPath(folder, home)}
+          </div>
+        )
       ) : (
         <form
           className="mt-2 flex items-center gap-2"

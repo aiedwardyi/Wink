@@ -117,7 +117,8 @@ const STATUS_MS = 30_000;
 const UNHEARD_MS = 8_000;
 // Speech this recent at hang-up may still be on its way back as words.
 const IN_FLIGHT_MS = 3_000;
-const HANG_UP_WAIT_MS = 1_000;
+// Google sends his transcript apart from its reply, with no end mark: after hang-up, his words are in once this long passes with nothing back.
+const WORDS_MS = 1_000;
 const GREETING = { en: "[Wink] The call just started. Say only \"Hey.\" or \"Hey, I'm here.\" in your calm, normal voice. Nothing else.", ko: "[Wink] The call just started. Say only \"응.\" or \"응, 나야.\" in your calm, normal voice. Nothing else." };
 const TONGUE = { en: "English", ko: "Korean" };
 // After the yes and the voice's reply, this much quiet ends a call the bot rang for.
@@ -349,6 +350,7 @@ export class LiveCall {
   private swaps = 0;
   private drained?: () => void;
   private holdTimer?: ReturnType<typeof setTimeout>;
+  private wordsTimer?: ReturnType<typeof setTimeout>;
   private lateFinish?: (engine: LiveEngine | null) => void;
   private app: "en" | "ko" = "en";
   // His last line was in another language: the next turn is held until its words show the app's.
@@ -607,7 +609,7 @@ export class LiveCall {
           for (const pcm of this.early.frames) engine.sendAudio(pcm);
           this.early = undefined;
           engine.audioPaused();
-          return this.hold(engine, HANG_UP_WAIT_MS, this.lateFinish);
+          return this.hold(engine, this.lateFinish, IN_FLIGHT_MS);
         }
         if (!mine()) return;
         clearTimeout(this.readyTimer);
@@ -647,7 +649,8 @@ export class LiveCall {
       heard: (text) => {
         if (draining()) {
           this.mark("heardMs");
-          return void (this.heardBuf += text);
+          this.heardBuf += text;
+          return this.awaitWords(WORDS_MS);
         }
         if (!mine()) return;
         this.mark("heardMs");
@@ -706,6 +709,7 @@ export class LiveCall {
         }
       },
       answering: () => {
+        if (draining()) return this.awaitWords(WORDS_MS);
         if (!mine()) return;
         this.mark("answerMs");
         this.stir();
@@ -722,6 +726,7 @@ export class LiveCall {
         if (this.cutHold === "heard") this.cutHold = "answering";
       },
       turnDone: () => {
+        if (draining()) return this.awaitWords(WORDS_MS);
         if (!mine()) return;
         this.stats.turns += 1;
         this.rejectWork(spokenText(this.saidBuf), true);
@@ -1813,24 +1818,33 @@ export class LiveCall {
     // Hung up while it connected: what he said is still heard once the voice is ready.
     if (hangUp && this.early?.spoke && !this.snapshot.muted) {
       this.lateFinish = finish;
-      if (engine) this.hold(engine, READY_MS, finish);
+      if (engine) this.hold(engine, finish);
       return;
     }
     // His last words can still be on their way: the mic is off, the socket stays open for them a moment.
     if (!hangUp || !engine || !live || this.snapshot.muted || !this.voiceAt || at - this.voiceAt > IN_FLIGHT_MS) return finish(engine);
     engine.audioPaused();
-    this.hold(engine, HANG_UP_WAIT_MS, finish);
+    // Words already back mean Google is keeping up; none yet, its first ones get longer.
+    this.hold(engine, finish, spokenText(this.heardBuf) ? WORDS_MS : IN_FLIGHT_MS);
   }
 
-  private hold(engine: LiveEngine, ms: number, finish: (engine: LiveEngine) => void) {
+  // READY_MS from the hang-up or, once his audio is all sent (firstWordsMs), from then.
+  private hold(engine: LiveEngine, finish: (engine: LiveEngine) => void, firstWordsMs?: number) {
     clearTimeout(this.holdTimer);
     this.draining = engine;
-    this.holdTimer = setTimeout(() => this.drained?.(), ms);
+    this.holdTimer = setTimeout(() => this.drained?.(), READY_MS);
     this.drained = () => {
       clearTimeout(this.holdTimer);
+      clearTimeout(this.wordsTimer);
       this.draining = this.drained = this.lateFinish = undefined;
       finish(engine);
     };
+    if (firstWordsMs) this.awaitWords(firstWordsMs);
+  }
+
+  private awaitWords(ms: number) {
+    clearTimeout(this.wordsTimer);
+    this.wordsTimer = setTimeout(() => this.drained?.(), ms);
   }
 
   private lateConnect(session: LiveSession) {
@@ -1839,7 +1853,7 @@ export class LiveCall {
     this.connect(session);
     const engine = this.engine!;
     this.engine = null;
-    this.hold(engine, READY_MS, finish);
+    this.hold(engine, finish);
   }
 
   /** On hang-up, words nothing dealt with go to the bot as his message, so a quick call still gets its order done. */

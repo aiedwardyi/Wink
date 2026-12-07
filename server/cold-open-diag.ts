@@ -38,7 +38,9 @@ const botsRequest = z
   .strict();
 const sse = z.object({ created: ms, open: ms.optional(), errors: size, lastError: ms.optional() }).strict();
 const cache = z.object({ hit: z.boolean(), paint: ms.optional() }).strict();
-const terminal = z.object({ tap: ms, fetchStart: ms.optional(), read: botsRequest.optional(), paint: ms.optional(), sinceResume: ms.optional() }).strict();
+const terminal = z
+  .object({ tap: ms, fetchStart: ms.optional(), read: botsRequest.optional(), paint: ms.optional(), sinceResume: ms.optional(), start: z.enum(["cold", "starting", "held", "reopen", "mounted"]).optional() })
+  .strict();
 const server = z.object({ botsMs: ms, sseClients: size, uptimeS: size }).partial().strict();
 const nav = z
   .object({
@@ -174,6 +176,27 @@ const deadTapsSchema = z
   })
   .strict();
 
+// Back or leaving the app after taps that opened and closed nothing (watchDeadTaps in src/lib/chat-switch-diag.ts); logged under [dead-taps].
+const shotSchema = z
+  .object({ back: z.number().int().min(0).max(1000), view: z.string().max(120), layers: z.array(z.string().max(120)).max(8), active: z.string().max(120) })
+  .strict();
+const backUnfreezeSchema = z
+  .object({
+    kind: z.literal("back-unfreeze"),
+    cause: z.enum(["back", "hidden"]),
+    closing: z.array(z.string().max(120)).max(8),
+    taps: z.array(z.object({ ago: z.number().int(), clicked: z.boolean(), target: z.string().max(120), hit: z.string().max(120), path: z.array(z.string().max(120)).max(6) }).strict()).min(1).max(8),
+    before: shotSchema,
+    after: shotSchema,
+    viewport: z.string().max(60),
+    build: z.string().max(80),
+    sinceSwitch: z.number().int(),
+    focused: z.boolean(),
+    visibility: z.string().max(16),
+    userAgent: z.string().max(512),
+  })
+  .strict();
+
 async function readJson(req: AsyncIterable<Buffer>): Promise<{ body: unknown } | Exclude<Received, { status: 200 }>> {
   const text = await readCapped(req);
   if (text === null) return { status: 413, error: "body too large" };
@@ -193,8 +216,9 @@ export async function receiveChatSwitch(req: AsyncIterable<Buffer>, log: (line: 
     return { status: 200 };
   }
   const dead = deadTapsSchema.safeParse(read.body);
-  if (!dead.success) return { status: 400, error: "invalid chat switch" };
-  log(`[dead-taps] ${JSON.stringify(dead.data)}`);
+  const unfreeze = dead.success ? dead : backUnfreezeSchema.safeParse(read.body);
+  if (!unfreeze.success) return { status: 400, error: "invalid chat switch" };
+  log(`[dead-taps] ${JSON.stringify(unfreeze.data)}`);
   return { status: 200 };
 }
 

@@ -16,7 +16,7 @@ function harness(readOnly: boolean) {
   const routines = { listRoutines: vi.fn(() => []), addRoutine: vi.fn(), removeRoutine: vi.fn() };
   const routes = createInternalRoutes({
     cfg: { imageGen: { key: "sk-test" } },
-    store: { bot: (id: string) => bots[id], dmGroup: () => undefined },
+    store: { bot: (id: string) => bots[id], bots: Object.values(bots), dmGroup: () => undefined },
     connectorThread: (botId: string, threadId: string) => (bots[botId]?.threadId === threadId ? {} : undefined),
     botOutputRoots: () => [],
     readOnlyTurn: () => readOnly,

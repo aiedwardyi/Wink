@@ -11,7 +11,9 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
+import { markPage } from "../../shared/web-read.ts";
 import { CATALOG_ONLY } from "../testing/agents-tools.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { handle } from "./agents-proxy.ts";
@@ -204,7 +206,7 @@ beforeAll(async () => {
         res.writeHead(200, { "content-type": "application/json" });
         if (lastCredentialBody.credentialId === "custom") {
           if (lastCredentialBody.service.host === "api.saved.example") {
-            return res.end(JSON.stringify({ alreadyConfigured: true, label: "Saved Key" }));
+            return res.end(JSON.stringify(lastCredentialBody.replace ? { messageId: "msg-replace", label: "Saved Key" } : { alreadyConfigured: true, label: "Saved Key" }));
           }
           return res.end(JSON.stringify({ messageId: "msg-custom", label: "Acme" }));
         }
@@ -373,7 +375,8 @@ beforeAll(async () => {
         const body = JSON.parse(data);
         webReadBodies.push(body);
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(body.remember ? { ok: true } : webReadResponse));
+        // A remembered answer comes back as the bot will see it, like the server's.
+        res.end(JSON.stringify(body.remember ? { status: "ok", url: body.url, route: body.remember.route, text: markPage(body.remember.text), tried: [`${body.remember.route}: read earlier`] } : webReadResponse));
       });
       return;
     }
@@ -499,6 +502,14 @@ describe("agents-proxy MCP surface", () => {
     const refused = await callTool("set_keep_going", { on: true, start_after: "2026-10-21T05:00:00+09:00" });
     expect(refused.result.isError).toBe(true);
     expect(refused.result.content[0].text).toContain("requires Agentic Mode");
+  });
+
+  it("publishes ask_user choices a validating caller can send as plain strings or with a detail", async () => {
+    const list = await rpc("tools/list");
+    const schema = z.fromJSONSchema(list.result.tools.find((t: { name: string }) => t.name === "ask_user").inputSchema);
+    expect(schema.safeParse({ question: "Where?", choices: ["Prod", "Staging"] }).success).toBe(true);
+    expect(schema.safeParse({ question: "Where?", choices: [{ label: "Prod", detail: "Everyone gets it today." }, "Staging"] }).success).toBe(true);
+    expect(schema.safeParse({ question: "Where?", choices: [5] }).success).toBe(false);
   });
 
   it("asks the user through the harness and returns at once without waiting", async () => {
@@ -647,7 +658,7 @@ describe("agents-proxy MCP surface", () => {
 
   it("points a configured image key at generate_image", async () => {
     const res = await callTool("request_credential", { credential_id: "openaiImageApiKey" });
-    expect(res.result.content[0].text).toBe("OpenAI API Key is already configured. Use generate_image.");
+    expect(res.result.content[0].text).toBe("OpenAI API Key is already configured. Use generate_image. If it stopped working (401/403), call request_credential again with replace: true.");
   });
 
   it("forwards durable task progress with source ownership", async () => {
@@ -1064,7 +1075,20 @@ describe("agents-proxy MCP surface", () => {
 
   it("points a saved custom key at call_api without asking the user again", async () => {
     const res = await callTool("request_credential", { credential_id: "custom", service: { name: "Saved Key", host: "api.saved.example" } });
-    expect(res.result.content[0].text).toBe("Saved Key is already configured. Use call_api with credential_id custom:api.saved.example.");
+    expect(res.result.content[0].text).toBe("Saved Key is already configured. Use call_api with credential_id custom:api.saved.example. If it stopped working (401/403), call request_credential again with replace: true.");
+    expect(lastCredentialBody).not.toHaveProperty("replace");
+  });
+
+  it("asks for a new key in place of a saved one with replace: true", async () => {
+    const res = await callTool("request_credential", { credential_id: "custom", service: { name: "Saved Key", host: "api.saved.example" }, replace: true });
+    expect(res.result.content[0].text).toBe("A secure Saved Key key card for api.saved.example, replacing the saved key, is now visible to the user. End this turn; after they save it, use call_api with credential_id custom:api.saved.example. Never ask them to paste the key into chat.");
+    expect(lastCredentialBody).toEqual({
+      fromBotId: "bot-asker",
+      fromThreadId: "thread-asker-routine",
+      credentialId: "custom",
+      service: { name: "Saved Key", host: "api.saved.example", header: "authorization", prefix: "Bearer " },
+      replace: true,
+    });
   });
 
   it("rejects credential ids outside the fixed allowlist locally", async () => {

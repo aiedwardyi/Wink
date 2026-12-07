@@ -36,10 +36,10 @@ export function validResult(v) {
       tile: (t) => ["desktop", "phone"].includes(t), rule: (s) => text(s, 120), where: (s) => text(s, 120), measured: (s) => text(s, 160), scrollY: optional(Number.isFinite),
       box: optional(v => Array.isArray(v) && v.length === 4 && v.every(Number.isFinite) && v[2] >= 0 && v[3] >= 0),
     })),
-    issueTotal: integer, errorCode: optional(error), durationMs: integer,
+    issueTotal: integer, problemTotal: optional(integer), errorCode: optional(error), durationMs: integer,
     notChecked: optional(v => Array.isArray(v) && v.length <= 20 && v.every(s => text(s, 200))),
     details: optional(v => Array.isArray(v) && v.length <= 40 && v.every(row => validResult({ v: 1, runId: "detail-123", site: "", counts: { planned: 1, completed: 1, passed: 0, failed: 1, blocked: 0, notRun: 0 }, issues: [row], issueTotal: 1, durationMs: 0 }))),
-  }) && v.issueTotal >= v.issues.length && v.issueTotal <= v.counts.failed;
+  }) && v.issueTotal >= v.issues.length && v.issueTotal <= v.counts.failed && (v.problemTotal ?? 0) <= v.issueTotal;
 }
 
 export function validProbe(q) {

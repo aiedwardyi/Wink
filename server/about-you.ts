@@ -28,6 +28,21 @@ export const aboutYouFile = () => join(DATA_DIR, "about-you", "MEMORY.md");
 export const botImportFile = (botId: string) => join(workspaceDir(botId), "memory", IMPORT_FILE);
 // beside Import Memory, so the decline travels wherever that folder does
 const declinedFile = () => join(DATA_DIR, "about-you", "declined");
+const localNotesSeenFile = () => join(DATA_DIR, "about-you", "local-notes-seen.json");
+const seenSchema = z.record(z.string(), z.array(z.string()));
+
+export function localNotesSeen(): Record<string, string[]> {
+  try {
+    return seenSchema.parse(JSON.parse(readFileSync(localNotesSeenFile(), "utf8")));
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalNotesSeen(seen: Record<string, string[]>): void {
+  mkdirSync(join(DATA_DIR, "about-you"), { recursive: true, mode: 0o700 });
+  writeFileAtomic(localNotesSeenFile(), JSON.stringify(seen), { mode: 0o600 });
+}
 
 // a saved line comes from text another AI wrote, so nothing in it may read as markup or as Wink's own framing
 function clean(text: string): string {
@@ -45,8 +60,10 @@ function clean(text: string): string {
 }
 
 // trims only the punctuation around words, so "C++" and "C#" stay two facts
-const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
+export const keyOf = (fact: string) => fact.normalize("NFKC").toLowerCase().split(/\s+/)
   .map((word) => word.replace(/^[.,;:!?…"'“”‘’()[\]{}。、，！？]+|[.,;:!?…"'“”‘’()[\]{}。、，！？]+$/gu, "")).filter(Boolean).join(" ");
+
+const sourceKey = (source: string, fact: string) => `${source}\n${keyOf(fact)}`;
 
 // room for " (from <source>, YYYY-MM-DD)" on a line no longer than a memory line
 const FACT_MAX_BYTES = MEMORY_LINE_MAX_BYTES - 64;
@@ -177,17 +194,18 @@ function addFacts(request: ImportRequest | string, date: string, read: () => str
   const { facts, hidden, flagged } = "text" in asked ? factsOf(text) : keptFactsOf(asked.keep);
   try {
     const raw = read();
-    const seen = new Set(savedLines(raw).map((line) => keyOf(clean(line))));
+    // each source keeps its own line, so removing one source leaves a fact another still gave
+    const seen = new Set(savedLines(raw).map((line) => sourceKey(TAG.exec(line)?.[1] ?? "", clean(line))));
     const added: string[] = [];
     const result: AboutYouAdd = { source, found: facts.length, added: 0, duplicates: 0, hidden, flagged };
     for (const fact of facts) {
       const key = keyOf(fact);
-      if (!key || seen.has(key)) {
+      if (!key || seen.has(sourceKey(source, fact))) {
         result.duplicates++;
         continue;
       }
       added.push(`- ${fact} (from ${source}, ${date})`);
-      seen.add(key);
+      seen.add(sourceKey(source, fact));
       if (accepted && accepted.length < 8) accepted.push(fact);
     }
     result.added = added.length;
@@ -229,22 +247,32 @@ export function declineImport(): void {
   writeFileAtomic(declinedFile(), "", { mode: 0o600 });
 }
 
-export type AboutYouSource = { source: string; facts: string[] };
+// date: the newest import from this source
+export type AboutYouSource = { source: string; facts: string[]; date?: string };
 
 /** What every bot reads, grouped by where it came from. */
 export function aboutYouSources(): AboutYouSource[] {
-  const groups = new Map<string, string[]>();
+  const groups = new Map<string, AboutYouSource>();
   for (const line of savedLines(readSaved())) {
-    const source = TAG.exec(line)?.[1] ?? "";
-    groups.set(source, [...(groups.get(source) ?? []), clean(line)]);
+    const [, source = "", date] = TAG.exec(line) ?? [];
+    const group = groups.get(source) ?? { source, facts: [] };
+    group.facts.push(clean(line));
+    if (date && (!group.date || date > group.date)) group.date = date;
+    groups.set(source, group);
   }
-  return [...groups].map(([source, facts]) => ({ source, facts }));
+  return [...groups.values()];
 }
 
 export function removeAboutYouSource(source: string): void {
   const kept = savedLines(readSaved()).filter((line) => (TAG.exec(line)?.[1] ?? "") !== source);
   if (kept.length) writeFileAtomic(aboutYouFile(), `${kept.join("\n")}\n`, { mode: 0o600 });
   else rmSync(aboutYouFile(), { force: true });
+  // its notes on this PC are no longer imported, so Import Memory offers them again
+  const seen = localNotesSeen();
+  if (Object.hasOwn(seen, source)) {
+    delete seen[source];
+    saveLocalNotesSeen(seen);
+  }
 }
 
 // what rides in every prompt (the first lines under the memory budget) and the saved lines past it
@@ -275,24 +303,45 @@ function readOrEmpty(path = aboutYouFile()): string {
   }
 }
 
+// a fact two sources gave is saved once per source, so the prompt and lookup take its first line,
+// dated by its newest copy so lookup's newest-wins still sees it; headings and hand-added rows pass as written
+const onceEach = (raw: string) => {
+  const lines = savedLines(raw);
+  const keyed = (line: string) => (TAG.test(line) && !line.trimStart().startsWith("#") ? keyOf(clean(line)) : "");
+  const newest = new Map<string, string>();
+  for (const line of lines) {
+    const key = keyed(line);
+    const date = TAG.exec(line)?.[2] ?? "";
+    if (key && date > (newest.get(key) ?? "")) newest.set(key, date);
+  }
+  const seen = new Set<string>();
+  return lines.flatMap((line) => {
+    const key = keyed(line);
+    if (!key) return [line];
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [line.replace(TAG, (_, source: string) => ` (from ${source}, ${newest.get(key)})`)];
+  }).join("\n");
+};
+
 /** The saved facts as every bot reads them, one per line; empty until something is added. */
 export function aboutYouFacts(): string {
-  return readCut(readOrEmpty()).shown.join("\n");
+  return readCut(onceEach(readOrEmpty())).shown.join("\n");
 }
 
 /** The saved lines past the prompt's cut, for memory lookup; empty while everything fits. */
 export function aboutYouPastTheCut(): string {
-  return readCut(readOrEmpty()).past.join("\n");
+  return readCut(onceEach(readOrEmpty())).past.join("\n");
 }
 
 /** This bot's own import as it reads it, cut like About You; empty without one. */
 export function botImportFacts(botId: string): string {
-  return readCut(readOrEmpty(botImportFile(botId))).shown.join("\n");
+  return readCut(onceEach(readOrEmpty(botImportFile(botId)))).shown.join("\n");
 }
 
 /** This bot's imported lines past the prompt's cut, for its memory lookup. */
 export function botImportPastTheCut(botId: string): string {
-  return readCut(readOrEmpty(botImportFile(botId))).past.join("\n");
+  return readCut(onceEach(readOrEmpty(botImportFile(botId)))).past.join("\n");
 }
 
 const FACTS_RULE =

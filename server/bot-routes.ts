@@ -173,7 +173,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       let cwd: string | undefined;
       if (body.cwd !== undefined) {
         const checked = validateBotCwd(body.cwd);
-        if (!checked.ok) return json(res, 400, { error: checked.error });
+        if (!checked.ok) return json(res, 400, { error: checked.error, code: checked.code });
         cwd = checked.cwd ?? undefined;
       }
       // no computer is set at create, so the local Auto acknowledgement cannot apply
@@ -411,7 +411,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       let cwdBefore: string | undefined;
       if (body.cwd !== undefined) {
         const checked = validateBotCwd(body.cwd);
-        if (!checked.ok) return json(res, 400, { error: checked.error });
+        if (!checked.ok) return json(res, 400, { error: checked.error, code: checked.code });
         cwdBefore = existingBot?.cwd ?? undefined;
         patch.cwd = checked.cwd ?? undefined;
       }

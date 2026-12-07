@@ -5,16 +5,10 @@ import { isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
+import { engineReady } from "./EngineSetup";
 import { OnboardingFinish } from "./OnboardingFinish";
 import { useI18n } from "@/lib/i18n";
 import { trackOnboard } from "@/lib/usage-stats";
-
-function engineReady(instance: InstanceInfo): boolean {
-  return (
-    instance.snapshot.state === "available" &&
-    (instance.access === "custom" || instance.snapshot.authenticated !== false)
-  );
-}
 
 export function Onboarding({ onDone }: { onDone: () => void }) {
   const { t } = useI18n();
@@ -83,7 +77,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     const dialog = dialogRef.current;
     if (!dialog) return;
     const controls = () => [...dialog.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
     )];
     const primary = step === 1 && instances?.some(engineReady)
       ? dialog.querySelector<HTMLElement>("[data-engine-connect-primary]:not([disabled])") : null;
@@ -120,8 +114,6 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const emptyConnect = connectSession || instances !== null && isEmptyEngineLaunch(instances);
 
   const retryInstances = () => {
-    // Keep setup visible while an install probe runs.
-    if (!emptyConnect) setInstances(null);
     setInstancesError(null);
     return refreshInstancesRef.current();
   };
@@ -136,20 +128,21 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const hasReadyEngine = live.some(engineReady);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-app/95 p-6 backdrop-blur-xl">
+    // The connect step hangs from the top so the tiles that appear below its rows never move them.
+    <div className={`fixed inset-0 z-50 flex justify-center bg-app p-6 ${step === 1 ? "items-start pt-[8vh]" : "items-center"}`}>
       <div
         ref={dialogRef}
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
         aria-labelledby="onboarding-title"
-        className={`flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/60 ${
+        className={`flex max-h-full w-full flex-col overflow-hidden rounded-[24px] border border-hairline/50 bg-panel shadow-2xl shadow-black/30 ${
           step === 1 ? "max-w-[460px]" : "max-w-[560px]"
         }`}
       >
         {signedOut ? (
           <div className="flex flex-col items-center px-8 py-9">
-            <OrbitMark size={56} />
+            <OrbitMark size={56} shadow="tight" />
             <h1 id="onboarding-title" className="mt-5 text-[20px] font-semibold tracking-[-0.02em] text-ink">{t("onboarding.signInTitle")}</h1>
             <p className="mt-1.5 max-w-[420px] break-keep text-center text-[13.5px] leading-relaxed text-ink-secondary">
               {t("onboarding.signInBody")}
@@ -166,10 +159,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           <OnboardingFinish onDone={onDone} />
         ) : step === 0 ? (
           <div className="flex flex-col items-center px-8 py-9">
-            <div className="relative">
-              <div className="absolute inset-2 rounded-full bg-accent/20 blur-2xl" />
-              <OrbitMark size={82} />
-            </div>
+            <OrbitMark size={82} shadow="tight" />
             <h1 id="onboarding-title" className="mt-5 text-[22px] font-semibold tracking-[-0.02em] text-ink">{t("onboarding.welcomeTitle")}</h1>
             <p className="mt-1.5 max-w-[420px] text-center text-[13.5px] leading-relaxed text-ink-secondary">
               {t("onboarding.welcomeBody")}
@@ -198,12 +188,12 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
         ) : (
           <div className="flex min-h-0 flex-col p-7">
             <div className="flex flex-col items-center text-center">
-              <OrbitMark size={48} />
+              <OrbitMark size={48} shadow="tight" />
               <h1 id="onboarding-title" className="mt-4 text-[20px] font-semibold tracking-[-0.02em] text-ink">{emptyConnect ? t("noEngines.title") : t("onboarding.enginesTitle")}</h1>
               <p className="mt-1 break-keep text-[13px] leading-relaxed text-ink-secondary">{emptyConnect ? t("noEngines.body") : t("onboarding.enginesFound")}</p>
             </div>
             {emptyConnect && instances ? <div className="mt-5 flex min-h-0 flex-col">
-              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish }} />
+              <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, skip: hasReadyEngine ? undefined : onDone }} />
             </div> : <>
             <div className="mt-5 flex min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 [scrollbar-width:thin]">
               {instancesError ? (
@@ -216,8 +206,8 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
                 </div>
               ) : (
                 <>
-                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false}
-                    footer={{ back: () => setStep(0), open: finish, label: "onboarding.continue" }} />
+                  <EngineConnect instances={instances} onRefresh={retryInstances} recheckOnFocus={false} tiles
+                    footer={{ back: () => setStep(0), open: finish, label: "onboarding.continue", skip: hasReadyEngine ? undefined : onDone }} />
                   <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>
                 </>
               )}

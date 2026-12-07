@@ -5,7 +5,7 @@ import { ChevronRight, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { EASE_ENTRANCE, MOTION_FAST_MS } from "@/lib/motion";
-import { reducedMotion } from "@/lib/phone-swipe";
+import { PHONE_SHEET_MAX, reducedMotion } from "@/lib/phone-swipe";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngine } from "@/lib/usage-board";
 import { checkedMain, type UsageBoardState } from "@/lib/usage-board-client";
@@ -17,10 +17,11 @@ import { useVisibleClock } from "@/lib/use-visible-clock";
 import { useStore } from "@/state/store";
 import { refreshUsage, useAutoRefresh, useRefreshKey, useRefreshPending } from "@/lib/usage-auto-refresh";
 import { ProviderBrandMark } from "./ProviderIcons";
-import { AccountGroup, AccountRow, ENGINE_DRIVER, engineName, Hero, mainFailedText, type Clock } from "./UsageDesk";
+import { AccountGroup, AccountRow, ENGINE_DRIVER, engineName, Hero, mainFailedText, OrderFailed, type Clock } from "./UsageDesk";
 import { usageAccounts } from "./usage-layout";
 import "./UsageDesk.css";
 import { trackFeature } from "@/lib/usage-stats";
+import { SHORTCUTS, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 const HOUR = 3_600_000;
 const GAP = 6;
@@ -71,7 +72,8 @@ function place(anchor: HTMLElement, phone: boolean, terminal: boolean): Spot {
     const room = rect.top - gap - (height >= ROOMY ? top : keptTop(top));
     const maxHeight = Math.max(FOOTER_KEPT, Math.floor(Math.min(cap, room)));
     const edge = terminal ? 0 : 16;
-    return { left: edge, bottom, width: window.innerWidth - 2 * edge, maxHeight, dimBottom: window.innerHeight - rect.top };
+    const width = Math.min(PHONE_SHEET_MAX, window.innerWidth - 2 * edge);
+    return { left: (window.innerWidth - width) / 2, bottom, width, maxHeight, dimBottom: window.innerHeight - rect.top };
   }
   const width = Math.min(380, window.innerWidth - 24);
   const left = Math.max(12, Math.min(anchor.getBoundingClientRect().left - 4, window.innerWidth - width - 12));
@@ -203,7 +205,7 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
     </button>
   );
   const buttons = <>
-    <button type="button" data-usage-refresh="" disabled={refreshing} aria-busy={refreshing} aria-label={t("usage.desk.refresh")} title={t("usage.desk.refreshKey")} aria-keyshortcuts="Alt+R" onClick={() => void refresh()}
+    <button type="button" data-usage-refresh="" disabled={refreshing} aria-busy={refreshing} aria-label={t("usage.desk.refresh")} title={t("usage.desk.refresh")} data-tip-key={shortcutLabel("usageRefresh")} aria-keyshortcuts={SHORTCUTS.usageRefresh.join("+")} onClick={() => void refresh()}
       className="inline-flex size-7 shrink-0 items-center justify-center rounded-[3px] [corner-shape:bevel] text-ink-secondary hover:bg-raised-hover [@media(pointer:coarse)]:size-11">
       <RefreshCw size={14} aria-hidden="true" className={cn(spin.spinning && "motion-safe:animate-spin")} onAnimationIteration={spin.onAnimationIteration} />
     </button>
@@ -230,6 +232,7 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
           </AccountGroup>
           {state.failed.has(engine.base) && <div role="alert" className="text-[12px] text-danger">{mainFailedText(state, engine.base, t)}</div>}
           {refreshFailed && <div role="alert" className="text-[12px] text-danger">{t(museAuthFailed ? "usage.desk.museSignIn" : "usage.desk.refreshFailed")}</div>}
+          {drag.failed && <OrderFailed retry={drag.retry} />}
         </div>
         <div className="flex shrink-0 items-center border-t border-hairline/50">
           <button type="button" data-all-usage="" onClick={() => settings("usage")}
@@ -237,7 +240,7 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
             style={{ minHeight: phone ? 48 : 40 }}>
             <span>{t("usage.chat.allUsage")}</span>
             {phone ? <ChevronRight size={16} aria-hidden="true" className="-mr-1 text-ink-secondary" />
-              : <kbd className="usage-num rounded-[3px] border border-hairline px-1.5 py-0.5 font-sans text-[10.5px] leading-none text-ink-secondary">Alt U</kbd>}
+              : <kbd className="usage-num rounded-[3px] border border-hairline px-1.5 py-0.5 font-sans text-[10.5px] leading-none text-ink-secondary">{shortcutKeys("usage").join(" ")}</kbd>}
           </button>
           {tight && <span className="flex shrink-0 border-l border-hairline/50 px-0.5">{buttons}</span>}
         </div>

@@ -72,6 +72,8 @@ export interface VerifyResult {
   issues: VerifyIssue[];
   /** All failed checks before the cap. */
   issueTotal: number;
+  /** Failed checks verifyProblem keeps, before the cap. */
+  problemTotal?: number;
   /** Set when the run ended early; counts are then honest partial counts. */
   errorCode?: VerifyErrorCode;
   durationMs: number;

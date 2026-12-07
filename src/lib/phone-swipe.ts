@@ -15,6 +15,8 @@ export type SwipeAxis = "x" | "y" | null;
 export type SwipeStep = -1 | 0 | 1;
 
 export const PHONE_QUERY = `(max-width: ${SIDEBAR_INLINE_BREAKPOINT - 0.02}px)`;
+// Wider than any phone: a phone-layout sheet keeps this width, centered, in a narrow desktop window.
+export const PHONE_SHEET_MAX = 448;
 
 export function isPhone(win: typeof window = window): boolean {
   return win.matchMedia?.(PHONE_QUERY).matches ?? false;
@@ -101,7 +103,8 @@ export function swipeBlocked(target: EventTarget | null, startX: number, win: ty
   const selection = win.getSelection?.();
   if (selection && !selection.isCollapsed) return true;
   if (!(target instanceof win.Element)) return true;
-  if (swipeBlockedInput(target) || target.closest('textarea, select, [contenteditable="true"], [data-orbit-composer-frame], pre, table, [data-no-swipe]')) return true;
+  if (swipeBlockedInput(target) || target.closest('textarea, select, [contenteditable="true"], [data-orbit-composer-frame], [data-no-swipe]')) return true;
+  // Tables and code blocks block only when they actually scroll sideways, via the overflow walk below.
   for (let node: Element | null = target; node; node = node.parentElement) {
     if (node.scrollWidth <= node.clientWidth) continue;
     const overflow = win.getComputedStyle(node).overflowX;

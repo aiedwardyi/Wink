@@ -151,6 +151,7 @@ beforeEach(() => {
   Element.prototype.animate = animate;
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  localStorage.setItem("omb-model-picker-view", "dial");
 });
 
 afterEach(async () => {
@@ -364,6 +365,22 @@ describe("ModelDial", () => {
     await key("ArrowDown");
     expect(document.querySelector(".dial-stats [data-sign-in]")).toBeNull();
     expect((document.querySelector("[data-dial-pick]") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("offers setup in place of a disabled Pick for an engine that is not installed", async () => {
+    media();
+    await mount({ grokLogin: { snapshot: { state: "unavailable" } } });
+    await key("ArrowUp");
+    expect(selected()).toBe("grok-4.7");
+    expect(document.querySelector(".dial-stats [data-dial-setup]")?.textContent).toContain("grok is not ready");
+    expect(document.querySelector("[data-dial-pick]")).toBeNull();
+    await key("ArrowDown");
+    expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
+  });
+
+  it("gives the setup card the phone grid's full second row, as sign-in has", () => {
+    const sheet = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelDial.css"), "utf8");
+    expect(sheet).toMatch(/\.dial-stage\[data-phone\] :is\([^)]*\[data-dial-setup\][^)]*\) \{[^}]*grid-column: 1 \/ -1; grid-row: 2;/);
   });
 
   it("leaves keys typed into the sign-in code field alone", async () => {

@@ -20,15 +20,19 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { WorkerChip, WorkerMark } from "./WorkerRows";
 import "@xterm/xterm/css/xterm.css";
 import { trackFeatureOnce } from "@/lib/usage-stats";
+import { noteTerminalFetching, noteTerminalShown, type TerminalStart } from "@/lib/cold-open-timing";
 
 type SessionInfo = { cwd: string; shell: string };
 type OutputEvent = LiveOutput;
-type TerminalSnapshot = { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[] };
+type TerminalSnapshot = { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[]; start?: TerminalStart };
 type BotPane = { id: string; label: string | null; exited?: boolean; changedAt?: number };
 const TERMINAL_FONT_MIN = 8;
 const TERMINAL_FONT_MAX = 128;
 const HEADER_CONTROL = "text-ink-secondary hover:bg-raised hover:text-ink";
 const HEADER_ICON = `flex shrink-0 items-center justify-center rounded-md p-1.5 ${HEADER_CONTROL}`;
+// oxlint-disable-next-line no-control-regex -- ConPTY writes these before the shell draws, so an open counts from its first visible text.
+const TERMINAL_ESCAPES = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[ -/]*[0-~])/g;
+const showsText = (data: string) => [...data.replace(TERMINAL_ESCAPES, "")].some((char) => char > " " && char !== "\x7f");
 
 function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a && !b) return true;
@@ -68,7 +72,7 @@ export function TerminalWorkspace({
   focusBlocked: boolean;
   visible: boolean;
   paneFocus?: { sessionId: string | null } | null;
-  onPaneOrder?: (botId: string, order: string[] | null) => void;
+  onPaneOrder?: (botId: string, order: string[] | null, pane?: string | null) => void;
   /** A desktop browser's live bridge; the app uses its preload. */
   webBridge?: TerminalBridge;
 }) {
@@ -116,6 +120,7 @@ export function TerminalWorkspace({
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [closeTarget, setCloseTarget] = useState<{ id: string; name: string } | null>(null);
+  const [closingPane, setClosingPane] = useState<string | null>(null);
   const [panes, setPanes] = useState<BotPane[]>([]);
   const [pane, setPane] = useState<string | null>(null);
   const [seeded, setSeeded] = useState(false);
@@ -297,6 +302,12 @@ export function TerminalWorkspace({
     };
     void theme();
     fit.fit();
+    let unpainted: { start?: TerminalStart } | null = null;
+    const painted = () => {
+      const open = unpainted;
+      unpainted = null;
+      if (open) noteTerminalShown(pane ?? undefined, undefined, open.start);
+    };
     const receive = (event: OutputEvent) => {
       if (event.id !== id || event.seq <= lastSeq) return;
       if (!replayComplete) {
@@ -304,7 +315,8 @@ export function TerminalWorkspace({
         return;
       }
       lastSeq = event.seq;
-      if (event.done) terminal.write(event.data, event.done);
+      const done = unpainted && showsText(event.data) ? () => { event.done?.(); painted(); } : event.done;
+      if (done) terminal.write(event.data, done);
       else terminal.write(event.data);
     };
     const offData = bridge.onData((event) => {
@@ -453,6 +465,7 @@ export function TerminalWorkspace({
       liveQueue.length = 0;
       replayComplete = true;
       replaying = false;
+      if (unpainted && showsText(snapshot.output)) painted();
       for (const event of queued) receive(event);
       const code = exits.get(snapshot.id) ?? snapshot.exitCode;
       if (code !== null) exits.set(snapshot.id, code);
@@ -534,7 +547,11 @@ export function TerminalWorkspace({
 
     const openShell = (restart: boolean) => {
       if (!alive || opening || !visibleRef.current) return;
-      if (id && !restart) return;
+      if (id && !restart) {
+        noteTerminalFetching(pane ?? undefined);
+        noteTerminalShown(pane ?? undefined, undefined, "mounted");
+        return;
+      }
       // A clicked worker waits for the pane list: a bare open would attach Main first and take its keys.
       const focus = paneFocusRef.current;
       if (!pane && focus?.sessionId && focusedRef.current !== focus && !seededRef.current) {
@@ -558,6 +575,7 @@ export function TerminalWorkspace({
       fit.fit();
       const openInput: Parameters<typeof bridge.open>[0] = { botId: expectedBotId, cols: terminal.cols, rows: terminal.rows, restart, projectCwd: expectedProject };
       if (pane) openInput.sessionId = pane;
+      noteTerminalFetching(pane ?? undefined);
       void Promise.resolve().then(() => bridge.open(openInput)).then(async (result) => {
         opening = false;
         if (!alive) return;
@@ -622,6 +640,7 @@ export function TerminalWorkspace({
         }
         // SAFETY: this branch follows the needsFolder discriminant from the terminal bridge.
         const snapshot = result as TerminalSnapshot;
+        unpainted = { start: snapshot.start };
         id = snapshot.id;
         sessionIdRef.current = snapshot.id;
         lastSeq = snapshot.seq;
@@ -760,15 +779,29 @@ export function TerminalWorkspace({
     }
   };
 
-  const closePane = (id: string) => {
-    setPanes((list) => list.filter((item) => item.id !== id));
-    if (pane === id) setPane(null);
-    void Promise.resolve().then(() => (webBridge ?? window.ogb?.terminal)?.close?.(id)).catch(() => {});
+  const closePane = async (id: string) => {
+    const close = (webBridge ?? window.ogb?.terminal)?.close;
+    if (!close || closingPane === id) return;
+    const targetBotId = bot.id;
+    setClosingPane(id);
+    setError("");
+    try {
+      await close(id);
+      if (botIdRef.current !== targetBotId) return;
+      if (lastViewedPanes.get(targetBotId) === id) lastViewedPanes.set(targetBotId, null);
+      setPanes((list) => list.filter((item) => item.id !== id));
+      setPane((current) => (current === id ? null : current));
+    } catch (cause) {
+      if (botIdRef.current !== targetBotId) return;
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setClosingPane((current) => (current === id ? null : current));
+    }
   };
   const requestClosePane = (id: string) => {
     const target = panes.find((item) => item.id === id);
     if (!target) return;
-    if (target.exited) closePane(id);
+    if (target.exited) void closePane(id);
     else {
       setCloseTarget({ id, name: parseWorkerLabel(target.label).nick ?? id.slice(0, 8) });
       setConfirmClose(true);
@@ -779,9 +812,9 @@ export function TerminalWorkspace({
   const paneOrder = workerPaneOrder(roster, workers);
   useLayoutEffect(() => {
     if (!visible) return;
-    onPaneOrder?.(bot.id, paneOrder);
+    onPaneOrder?.(bot.id, paneOrder, pane);
     return () => onPaneOrder?.(bot.id, null);
-  }, [bot.id, visible, onPaneOrder, paneOrder]);
+  }, [bot.id, visible, onPaneOrder, paneOrder, pane]);
   const watched = pane === null ? null : parseWorkerLabel(panes.find((item) => item.id === pane)?.label).nick ?? pane.slice(0, 8);
   const hotkeyOf = (sessionId: string | null) => {
     if (sessionId === null) return undefined;
@@ -827,7 +860,7 @@ export function TerminalWorkspace({
         </div>
         {bot.busy && <span className="shrink-0 text-[11px] text-accent-text" role="status">{t("terminal.agentWorking")}</span>}
         {pane !== null && !webBridge && (
-          <button type="button" onClick={() => requestClosePane(pane)} aria-label={t("terminal.closePane")} title={t("terminal.closePane")} className={HEADER_ICON}>
+          <button type="button" onClick={() => requestClosePane(pane)} disabled={closingPane === pane} aria-label={t("terminal.closePane")} title={t("terminal.closePane")} className={HEADER_ICON}>
             <SquareX size={18} />
           </button>
         )}
@@ -915,7 +948,7 @@ export function TerminalWorkspace({
             confirmLabel={t("terminal.closePane")}
             onCancel={() => setConfirmClose(false)}
             onConfirm={() => {
-              closePane(closeTarget.id);
+              void closePane(closeTarget.id);
               setConfirmClose(false);
             }}
           />

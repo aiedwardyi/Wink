@@ -8,7 +8,7 @@ import { sidebarWorkerStatus } from "@/lib/worker-status";
 import { workerRuns } from "@/lib/worker-runs";
 import type { Message } from "@/state/store";
 import { saveSidebarSide } from "@/lib/sidebar-preferences";
-import { closeShow, showItem, showMedia, showWorkers, useMediaThread, useShowItem, useToolsThread, useWorkersThread } from "@/lib/show-pane";
+import { closeShow, showItem, showMedia, showTerminal, showWorkers, useMediaThread, useShowItem, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { closeVerifyWatch, openVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { ShowPaneButton } from "./ShowPaneButton";
 import type { WorkerSource } from "./WorkerRows";
@@ -38,6 +38,14 @@ afterEach(() => { workers = undefined; act(() => root.unmount()); host.remove();
 
 const render = (threadId: string) => act(async () => root.render(createElement(Probe, { threadId })));
 const press = () => act(async () => host.querySelector("button")!.click());
+
+it("hints Alt+W only where the button answers it", async () => {
+  await render("b1");
+  expect(host.querySelector("button")!.hasAttribute("data-tip-key")).toBe(false);
+  workers = { name: "Ada", runs: [], onOpenTerminal: () => {} };
+  await render("b1");
+  expect(host.querySelector("button")!.getAttribute("data-tip-key")).toBe("Alt+W");
+});
 
 it.each(["left", "right"] as const)("opens the tool list, then closes, with the bot list on the %s", async (side) => {
   saveSidebarSide(side);
@@ -74,6 +82,17 @@ it("opens Show when this chat has shown a file", async () => {
   await act(async () => closeShow());
   await press();
   expect(state).toEqual(["C:\\w\\a.png", null, false]);
+});
+
+it("shows the close state on the Terminal tab, and a click closes the pane", async () => {
+  await render("b10");
+  await act(async () => showTerminal("b10"));
+  const button = host.querySelector("button")!;
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  expect(button.querySelector(".lucide-panel-right-close")).not.toBeNull();
+  await press();
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+  expect(button.querySelector(".lucide-panel-right-open")).not.toBeNull();
 });
 
 it("closes the checker when it holds the pane", async () => {
@@ -139,6 +158,16 @@ it.each([["BLOCKED", "waiting", "bg-warning text-app"], ["FAIL", "failed", "bg-d
   expect(badge.getAttribute("data-worker-state")).toBe(shown);
   expect(badge.textContent).toBe("2");
   expect(badge.className).toContain(classes);
+});
+
+it.each([["BLOCKED", "waiting"], ["FAIL", "failed"]] as const)("no badge while the only open worker is %s, not running", async (word, shown) => {
+  const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", text: "Launched W1 | Opus 5.5 | high\nSession: 00000001-1" };
+  const note: Message = { id: "n1", at: 10, role: "bot", kind: "note", text: `[pane 00000001] [W1 | Opus 5.5 | high] from Ada (ada): ${word} W1 branch=x sha=y dirty=no\nstuck` };
+  const runs = workerRuns([launch, note]).map((run) => ({ run, state: run.state }));
+  workers = { name: "Ada", runs, livePanes: new Set(["00000001-1"]) };
+  await render("b8");
+  expect(runs[0].state).toBe(shown);
+  expect(host.querySelector("[data-worker-badge]")).toBeNull();
 });
 
 it("reopens on the chat's last tab while no worker is listed, and on Workers once one is", async () => {
