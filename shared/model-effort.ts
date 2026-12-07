@@ -53,6 +53,16 @@ export function refusedSelection(
   return selection.effort && !isEffortOffered(driverKind, selection.model, selection.effort, levels) ? "effort" : null;
 }
 
+/** The selections an account must take to become Main of profile `of`: each visible bot's active and pending one there.
+ * Hidden bots never block Main: the user cannot see them, and resolve() refuses one un-hidden on a missing model. */
+export function mainSelections<B extends { hidden?: boolean; modelSelection: { instanceId: string }; pendingModelSelection?: B["modelSelection"] | null }>(
+  bots: readonly B[],
+  of: string,
+): [B, B["modelSelection"]][] {
+  return bots.flatMap((bot) => bot.hidden ? [] : [bot.modelSelection, bot.pendingModelSelection]
+    .flatMap((selection) => selection?.instanceId === of ? [[bot, selection] as [B, B["modelSelection"]]] : []));
+}
+
 /** Declared levels filtered to what this model actually takes. Non-Grok
  * drivers pass through untouched. */
 export function offeredEffortLevels(

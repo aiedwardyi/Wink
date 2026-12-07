@@ -221,6 +221,7 @@ export function ErrorRow({
   instances,
   engineId,
   selection,
+  bots,
   onSwitch,
 }: {
   message: string;
@@ -241,6 +242,7 @@ export function ErrorRow({
   instances?: InstanceInfo[];
   engineId?: string;
   selection?: ModelSelection;
+  bots?: Bot[];
   onSwitch?: (account?: InstanceInfo) => void;
 }) {
   const { t } = useI18n();
@@ -256,7 +258,7 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} instances={instances} engineId={engineId} selection={selection} onSwitch={onSwitch} />;
+  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} instances={instances} engineId={engineId} selection={selection} bots={bots} onSwitch={onSwitch} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
@@ -889,6 +891,7 @@ const MessagesList = memo(function MessagesList({
                     instances={state.instances}
                     engineId={bot.modelSelection.instanceId}
                     selection={shownModelSelection(bot)}
+                    bots={state.bots}
                     onSwitch={m.id === canonicalLastMessageId && canRetryLast ? onSwitchModel : undefined}
                   />
                 );

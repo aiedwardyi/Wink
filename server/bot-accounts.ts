@@ -1,4 +1,4 @@
-import { refusedSelection } from "../shared/model-effort.ts";
+import { mainSelections, refusedSelection } from "../shared/model-effort.ts";
 import { currentModel } from "../shared/replaced-models.ts";
 import { AccountError, type AccountService } from "./accounts.ts";
 import type { AutomaticCandidate, AutomaticCapability } from "./automatic-selection.ts";
@@ -110,9 +110,7 @@ export class BotAccounts {
     const account = this.accounts.list().find((row) => row.id === id);
     if (!account) throw new AccountError("Unknown account", 404);
     if (!this.available(id)) throw new AccountError("This account is unavailable or draining. Sign in again in Settings > Connections", 409, "main-unavailable");
-    for (const bot of this.visibleBots()) {
-      for (const selection of this.selections(bot)) if (selection.instanceId === account.of) this.validate(id, selection, bot);
-    }
+    for (const [bot, selection] of mainSelections(this.store.bots, account.of)) this.validate(id, selection, bot);
     return this.accounts.setDefault(account.of, id);
   }
 
