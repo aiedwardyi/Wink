@@ -53,7 +53,7 @@ describe("chat header worker badge", () => {
       expect(header.querySelector("[data-worker-strip]")).toBeNull();
       const button = header.querySelector("[data-show-pane-button]")!;
       expect(button.querySelector("[data-worker-badge]")).toBeNull();
-      expect(button.getAttribute("title")).toBe("Show and media");
+      expect(button.getAttribute("title")).toBe("Side pane");
       expect(button.getAttribute("aria-label")).toBe("0 working, 1 waiting, 0 failed, 0 done. Show workers");
       expect(header.querySelector("[data-worker-status]")).toBeNull();
     } finally { await unmount(); }
@@ -83,7 +83,7 @@ describe("chat header worker badge", () => {
     const { header, unmount } = await mount(0, false);
     try {
       expect(header.querySelector("[data-worker-badge]")).toBeNull();
-      expect(header.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Show and media");
+      expect(header.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Side pane");
       expect(header.querySelector("[data-worker-status]")).toBeNull();
     } finally { await unmount(); }
   });

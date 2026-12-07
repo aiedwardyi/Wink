@@ -313,7 +313,7 @@ describe("ChatView worker rows", () => {
       const shown = host.querySelector("[data-orbit-worker]")?.textContent ?? "";
       expect(shown).toBe("Ran in C:\\repoFailedfirst try brokeFinishedAll green.");
       for (const machine of ["Session", "Label", "branch=", "sha=", "dirty=", done]) expect(shown).not.toContain(machine);
-      expect(paneLabel(host)).toBe("Show and media");
+      expect(paneLabel(host)).toBe("Side pane");
     } finally {
       await unmount();
     }
@@ -357,7 +357,7 @@ describe("ChatView worker rows", () => {
     const { host, unmount } = await mountChat(current);
     try {
       expect(states(host)).toEqual(["ended", "ended", "done", "failed"]);
-      expect(paneLabel(host)).toBe("Show and media");
+      expect(paneLabel(host)).toBe("Side pane");
     } finally {
       await unmount();
     }
@@ -387,7 +387,7 @@ describe("ChatView worker rows", () => {
         exit({ id: panes[2]!.sessionId, exitCode: 0 });
       });
       expect(states(host)).toEqual(["ended", "ended", "done"]);
-      expect(paneLabel(host)).toBe("Show and media");
+      expect(paneLabel(host)).toBe("Side pane");
     } finally {
       await unmount();
     }
@@ -538,7 +538,7 @@ describe("ChatView worker rows", () => {
       try {
         await settle();
         expect(states(host)).toEqual(["ended", "done", "failed"]);
-        expect(paneLabel(host)).toBe("Show and media");
+        expect(paneLabel(host)).toBe("Side pane");
       } finally {
         await unmount();
       }
@@ -622,7 +622,7 @@ describe("ChatView worker rows", () => {
       try {
         await settle();
         expect(states(host)).toEqual(["ended", "ended", "ended"]);
-        expect(paneLabel(host)).toBe("Show and media");
+        expect(paneLabel(host)).toBe("Side pane");
         expect(host.querySelector("[data-worker-badge]")).toBeNull();
         expect(calls).toHaveLength(1);
       } finally {

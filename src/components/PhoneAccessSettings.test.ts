@@ -611,6 +611,23 @@ describe("This PC", () => {
     }
   });
 
+  it.each([
+    ["en", "Sign in with Google to turn this on.", "Then you get a code to connect a device without your Google account.", "sign in with this Google account"],
+    ["ko", "Google로 로그인하면 켤 수 있어요.", "켠 뒤 코드를 받아 내 Google 계정 없이 기기를 연결하세요.", "같은 Google 계정으로 로그인하세요"],
+  ])("Get Code asks to turn on in code words, not Google ones, in %s", async (locale, row, body, google) => {
+    localStorage.setItem("omb-locale", locale);
+    vi.stubGlobal("ogb", { googleAccount: { signIn: vi.fn(), finish: vi.fn(async () => {}), cancel: vi.fn(), signOut: vi.fn() } });
+    const onSignIn = vi.fn<(open: (() => void) | null) => void>();
+    serve({ "GET /api/phone-relay/status": () => status({ enabled: false, state: "off", host: null }), "GET /api/google-account": () => ({ state: "signed-out" }) });
+    const { host, root } = await renderView({ onSignIn });
+    expect(host.textContent).toContain(row);
+    await act(async () => onSignIn.mock.lastCall![0]!());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain(body);
+    expect(dialog.textContent).not.toContain(google);
+    await act(async () => root.unmount());
+  });
+
   it("signing in waits for Google, then says why it failed in plain words", async () => {
     let finish: (value: { ok: false; error: string }) => void = () => {};
     const signIn = vi.fn(() => new Promise<{ ok: false; error: string }>((resolve) => (finish = resolve)));

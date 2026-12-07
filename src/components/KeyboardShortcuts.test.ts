@@ -75,17 +75,17 @@ describe("KeyboardShortcuts", () => {
   });
 
   it.each([
-    ["en", "Win32", "Alt", "Switch to bot 1–9", "Toggle worker terminal 1–9"],
-    ["ko", "Win32", "Alt", "1–9번째 봇으로 이동", "1–9번째 작업자 터미널 열기 / 닫기"],
-    ["en", "MacIntel", "Option", "Switch to bot 1–9", "Toggle worker terminal 1–9"],
-    ["ko", "MacIntel", "Option", "1–9번째 봇으로 이동", "1–9번째 작업자 터미널 열기 / 닫기"],
-  ] as const)("lists separate bot and worker keys in %s on %s", (locale, platform, alt, bot, worker) => {
+    ["en", "Win32", "Alt", "Ctrl", "Switch to bot 1–9", "Toggle worker terminal 1–9"],
+    ["ko", "Win32", "Alt", "Ctrl", "1–9번째 봇으로 이동", "1–9번째 작업자 터미널 열기 / 닫기"],
+    ["en", "MacIntel", "Option", "Control", "Switch to bot 1–9", "Toggle worker terminal 1–9"],
+    ["ko", "MacIntel", "Option", "Control", "1–9번째 봇으로 이동", "1–9번째 작업자 터미널 열기 / 닫기"],
+  ] as const)("lists separate bot and worker keys in %s on %s", (locale, platform, alt, ctrl, bot, worker) => {
     persistPreference(locale);
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     const host = document.createElement("div");
     host.innerHTML = renderToStaticMarkup(createElement(I18nProvider, null, createElement(KeyboardShortcuts)));
     const combo = (label: string) => [...host.querySelectorAll("dl > div")].find((row) => row.querySelector("dt")?.textContent === label)?.querySelector("dd")?.getAttribute("aria-label");
-    expect(combo(bot)).toBe("Ctrl + 1–9");
+    expect(combo(bot)).toBe(`${ctrl} + 1–9`);
     expect(combo(worker)).toBe(`${alt} + 1–9`);
   });
 

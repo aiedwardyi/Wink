@@ -116,7 +116,7 @@ describe("worker chip liveness", () => {
     const { host, unmount } = await mountChat(fresh);
     try {
       await vi.waitFor(() => expect(resolvers.has("chip-fresh")).toBe(true));
-      expect(chipLabel(host)).toBe("Show and media");
+      expect(chipLabel(host)).toBe("Side pane");
       await answer(resolvers, "chip-fresh", ["f1ffffff-1"]);
       await vi.waitFor(() => expect(chipLabel(host)).toBe("1 working, 0 waiting, 0 failed, 0 done. Show workers"));
     } finally {
