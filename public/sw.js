@@ -1,6 +1,7 @@
 // Push worker. An open the network has not answered in SHELL_WAIT_MS gets the last app page and its
 // hashed assets; every network answer refreshes that copy. On a relay origin a page load that
-// cannot reach the PC at all gets offline.html.
+// cannot reach the PC at all gets offline.html. Bot and profile pictures the page names are kept
+// for the next open (src/lib/avatar-keep.ts).
 // A new name makes an installed worker update and fetch the current offline page.
 const OFFLINE_CACHE = "wink-offline-v4";
 const OFFLINE_URL = "/offline.html";
@@ -9,13 +10,19 @@ const SHELL_URL = "/";
 const SHELL_WAIT_MS = 500;
 const SHELL_ENTRY = /<script\b[^>]*\bsrc="\/assets\/index-[\w-]+\.js"/;
 const SHELL_ASSET = /\b(?:src|href)="(\/assets\/[^"?#]+)"/g;
+const FACE_CACHE = "wink-faces-v1";
+const FACE_CAP = 25 * 1024 * 1024;
+const FACE_PATH = /^\/(?:avatars|api\/attachments)\//;
 const RELAY_ORIGIN = /^[a-z2-7]{16}\./.test(self.location.hostname) && !self.location.hostname.endsWith(".ts.net");
 
 let keeping = Promise.resolve();
+let facing = Promise.resolve();
+// Bumped on sign-out: names that came before it never write after it.
+let faceEpoch = 0;
 
 async function storeShell(response) {
   if (response.redirected || response.type === "opaqueredirect" || (response.status >= 300 && response.status < 500)) {
-    await caches.delete(SHELL_CACHE);
+    await Promise.all([caches.delete(SHELL_CACHE), dropFaces()]);
     return;
   }
   if (!response.ok) return;
@@ -63,6 +70,42 @@ async function shellAsset(request) {
   return (await (await caches.open(SHELL_CACHE)).match(request.url)) ?? fetch(request);
 }
 
+function dropFaces() {
+  faceEpoch += 1;
+  return caches.delete(FACE_CACHE);
+}
+
+// Only the pictures the page named, so a chat picture is never kept. Each new copy is checked with the PC,
+// so a page still open on a signed-out session keeps nothing.
+async function keepFaces(paths, epoch) {
+  const named = new Set();
+  for (const path of paths) {
+    const url = new URL(path, self.location.origin);
+    if (url.origin === self.location.origin && FACE_PATH.test(url.pathname)) named.add(url.href);
+  }
+  if (epoch !== faceEpoch) return;
+  const cache = await caches.open(FACE_CACHE);
+  let total = 0;
+  for (const key of await cache.keys()) {
+    if (named.delete(key.url)) total += Number((await cache.match(key.url))?.headers.get("content-length")) || 0;
+    else await cache.delete(key);
+  }
+  for (const url of named) {
+    const response = await fetch(url, { cache: "no-cache" }).catch(() => null);
+    if (!response?.ok || response.redirected) continue;
+    const body = await response.blob();
+    if (epoch !== faceEpoch) return;
+    if (total + body.size > FACE_CAP) continue;
+    total += body.size;
+    const type = response.headers.get("content-type");
+    await cache.put(url, new Response(body, { headers: { ...(type && { "content-type": type }), "content-length": String(body.size) } }));
+  }
+}
+
+async function face(request) {
+  return (await caches.match(request.url, { cacheName: FACE_CACHE })) ?? fetch(request);
+}
+
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
@@ -91,7 +134,17 @@ self.addEventListener("fetch", (event) => {
     if (app || RELAY_ORIGIN) event.respondWith(navigate(event, app));
   } else if (request.method === "GET" && url.pathname.startsWith("/assets/")) {
     event.respondWith(shellAsset(request));
+  } else if (request.method === "GET" && request.destination === "image" && FACE_PATH.test(url.pathname)) {
+    event.respondWith(face(request));
   }
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "wink-faces-drop") return event.waitUntil(dropFaces());
+  if (event.data?.type !== "wink-faces" || !Array.isArray(event.data.paths)) return;
+  const epoch = faceEpoch;
+  facing = facing.then(() => keepFaces(event.data.paths, epoch)).catch(() => {});
+  event.waitUntil(facing);
 });
 
 const CALL_CACHE = "wink-calls-v1";

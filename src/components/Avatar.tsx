@@ -11,9 +11,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { avatarRound, subscribeAvatarRound } from "@/lib/avatar-keep";
 import { DEFAULT_MAUS_COLOR, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
 import { mascotLayerMarkup, mascotSvgMarkup, scopeMascotSvgIds } from "@/lib/mascot-art";
 import {
@@ -146,6 +148,8 @@ export type BotAvatarProps = Omit<MausAvatarProps, "color" | "mascotStyle"> & {
   orbitRing?: boolean;
 };
 
+const useAvatarRound = () => useSyncExternalStore(subscribeAvatarRound, avatarRound, avatarRound);
+
 /** Wink logo by color family, for a bot with no stored pick or a lost image. */
 function winkFallback(color: string | null | undefined): BotAvatarId {
   switch (color) {
@@ -170,6 +174,14 @@ function winkFallback(color: string | null | undefined): BotAvatarId {
   }
 }
 
+/** The picture BotAvatar shows while nothing fails: the photo, else the stock icon; none for an old mascot. */
+export function botFace(bot: BotAvatarProps["bot"]): string | undefined {
+  const profile = botAvatarProfile(bot);
+  if (profile.avatarCrop !== "mascot" && profile.avatarUrl) return profile.avatarUrl;
+  if (mascotStyleSchema.safeParse(bot.mascotStyle).success) return undefined;
+  return botAvatarAssetPath(isBotAvatarId(profile.mascotStyle) ? profile.mascotStyle : winkFallback(bot.color));
+}
+
 /**
  * The one renderer for a bot's chosen profile image. Malformed persisted
  * values and images that fail to load both fall back to the Wink logo,
@@ -179,11 +191,17 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   const profile = botAvatarProfile(bot);
   const [imageFailed, setImageFailed] = useState(false);
   const [presetFailed, setPresetFailed] = useState(false);
+  // the logo itself failed: the next round mounts it afresh, since the same src never loads again
+  const logoFailed = useRef(false);
+  const [logoMount, setLogoMount] = useState(0);
+  const round = useAvatarRound();
 
   useEffect(() => {
     setImageFailed(false);
     setPresetFailed(false);
-  }, [profile.avatarUrl, profile.mascotStyle]);
+    if (logoFailed.current) setLogoMount((mount) => mount + 1);
+    logoFailed.current = false;
+  }, [profile.avatarUrl, profile.mascotStyle, round]);
 
   const image = profile.avatarCrop !== "mascot" && Boolean(profile.avatarUrl) && !imageFailed;
   // only a stored legacy pick still draws the old mascot
@@ -204,12 +222,13 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
   } else if (!image) {
     face = (
       <img
+        key={logoMount}
         src={botAvatarAssetPath(icon)}
         alt={label ?? (bot.name ? `${bot.name} avatar` : "Bot avatar")}
         width={size}
         height={size}
         draggable={false}
-        onError={icon === fallback ? undefined : () => setPresetFailed(true)}
+        onError={icon === fallback ? () => void (logoFailed.current = true) : () => setPresetFailed(true)}
         className="block shrink-0"
         style={{ width: size, height: size }}
       />
@@ -286,7 +305,8 @@ export function InitialsAvatar({
   tone?: string;
 }) {
   const [imageFailed, setImageFailed] = useState(false);
-  useEffect(() => setImageFailed(false), [imageUrl]);
+  const round = useAvatarRound();
+  useEffect(() => setImageFailed(false), [imageUrl, round]);
   if (pending) {
     return <div aria-hidden="true" className="shrink-0 animate-pulse rounded-full bg-raised motion-reduce:animate-none" style={{ width: size, height: size }} />;
   }

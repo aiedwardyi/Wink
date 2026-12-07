@@ -40,6 +40,8 @@ import { setSaveStatus } from "./description-save-status";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
+import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
+import { botFace } from "@/components/Avatar";
 import { completedReopenDismissals } from "@/lib/task-recovery";
 import { markUnreadReadAt } from "@/lib/unread";
 import { joinedRoomIdOf, roomFileRefusal } from "@/lib/team-rooms";
@@ -2434,6 +2436,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           queued: snapshot.queued,
           sidebarOrder: loadSidebarOrder(),
         });
+        retryAvatars();
         // Snapshot has busy, not StreamState.signal. Without SSE replay a
         // dispatched turn would otherwise read Preparing for the whole wait.
         // workingThreadId is the thread startTurn actually claimed.
@@ -2982,6 +2985,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => saveSnapshotCache(stateRef.current), 1500);
     return () => clearTimeout(timer);
   }, [state.hydrated, state.selectedId]);
+
+  // A phone keeps these for its next open; the desktop app loads them from its own PC.
+  const faces = [...state.bots.map(botFace), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
+  useEffect(() => {
+    if (!window.ogb && state.hydrated) keepFaces(faces.split("\n"));
+  }, [state.hydrated, faces]);
 
   const flushBotPatches = useCallback(
     (botId: string) => botPatchQueue.flush(botId),
