@@ -45,6 +45,16 @@ function problemFor(value: string): string {
 }
 
 describe("pair page", () => {
+  it("names the collapsed Other ways to connect step wherever it sends people for a code", () => {
+    const catalog = readFileSync(new URL("../src/lib/i18n-catalog.ts", import.meta.url), "utf8");
+    const label = (lang: number, key: string) => [...catalog.matchAll(new RegExp(`"settings\\.devices\\.${key}": "([^"]+)"`, "g"))][lang]![1]!;
+    for (const lang of [0, 1]) {
+      const steps = source.split("\n").filter((line) => line.includes(label(lang, "codeInstead")) || line.includes(label(lang, "getCode")));
+      expect(steps.length).toBeGreaterThan(0);
+      for (const line of steps) expect(line).toContain(label(lang, "otherWays"));
+    }
+  });
+
   it("says how many digits are missing from a short code, and nothing for a full one", () => {
     expect(problemFor("123")).toBe("Enter all 6 digits. 3 missing.");
     expect(problemFor("")).toBe("Enter all 6 digits. 6 missing.");

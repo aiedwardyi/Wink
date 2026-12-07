@@ -18,6 +18,7 @@ vi.mock("@/state/store", async () => {
 import { I18nProvider, translate } from "@/lib/i18n";
 import { ConnectionError } from "@/lib/error-text";
 import { lastViewedPanes } from "@/lib/terminal-panes";
+import * as usageStats from "@/lib/usage-stats";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import { RemoteTerminalView, snapshotText } from "./RemoteTerminalView";
 import { ProviderMark } from "./ProviderIcons";
@@ -93,6 +94,17 @@ const typingSnapshot = async (path: string) =>
   path.endsWith("/send") ? { screenText: "$ sent", sessionId: "s1", generation: 2 } : { screenText: "$", sessionId: "s1", generation: 2 };
 
 describe("RemoteTerminalView", () => {
+  it.each([true, false])("counts remote-terminal only when visible (%s)", async (visible) => {
+    const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+    store.api.mockResolvedValue({ screenText: "$" });
+    const { root } = await renderView(visible);
+    try {
+      expect(track.mock.calls.filter(([name]) => name === "remote-terminal")).toHaveLength(visible ? 1 : 0);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it.each([false, true])("opens at the prompt above trailing blank rows (styled %s)", async (styled) => {
     const lines = ["PS C:\\work> ", ...Array(50).fill("   ")];
     store.api.mockResolvedValue({ screenText: lines.join("\n"), ...(styled ? { screenRuns: lines.map((t) => [{ t }]) } : {}) });

@@ -105,6 +105,13 @@ describe("turn leftovers", () => {
     expect(answeredRows(undefined, (id) => rows.get(id))).toEqual([]);
   });
 
+  it("drops a question one fast reply covered along with a later line of the same busy turn", () => {
+    const color = user("What color is it?", { steered: true });
+    const logo = user("Use the blue logo.", { steered: true });
+    const reply = bot("Blue, like the toolbar, and the blue logo goes in.", { quick: { state: "answer", askId: logo.id, covers: [color.id] } });
+    expect(turnLeftovers([user("Build the page."), bot("Starting on the page."), color, logo, reply, bot("The page is built.")])).toEqual([]);
+  });
+
   it("keeps a question the quick helper handed into the turn as a steer", () => {
     expect(turnLeftovers([user("What font is it?"), user("And the ramp color?", { steered: true, quick: { state: "handoff" } }), bot("The ramp color is blue, like the toolbar.")])).toEqual([{ ask: "What font is it?" }, { ask: "And the ramp color?", held: true }]);
   });
@@ -138,9 +145,14 @@ describe("turn leftovers", () => {
       expect(list.split("\n").slice(1)).toEqual([0, 1, 2].map((i) => `- A${i + 1} open promise unchecked${day}: I'll check step ${i} of the release notes.`).concat(more));
     }
     expect(asksBlock(saved.asks, 10, true)).toContain(`- A60 open promise unchecked: I'll check step 59 of the release notes.`);
-    const started = performance.now();
+    // the typical call once warm: cold JIT, GC and a busy runner's preemption land on a few calls, never on the median
     for (let i = 0; i < 20; i++) fileLeftovers(undefined, turnLeftovers(rows), 9);
-    expect((performance.now() - started) / 20).toBeLessThan(2);
+    const calls = Array.from({ length: 21 }, () => {
+      const started = performance.now();
+      fileLeftovers(undefined, turnLeftovers(rows), 9);
+      return performance.now() - started;
+    }).sort((left, right) => left - right);
+    expect(calls[10]).toBeLessThan(2);
   });
 
   it("keeps each of four promises addressable: past three closed by ID, the fourth still lists (2226G cap)", () => {

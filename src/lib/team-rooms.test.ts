@@ -5,6 +5,8 @@ import { t } from "./i18n";
 
 import type { Group, Message } from "@/state/store-types";
 
+import { ROOM_TEXT_MAX } from "../../shared/room-routing";
+
 import {
   filesProblem,
   hostLines,
@@ -22,6 +24,7 @@ import {
   roomFileRefusal,
   roomMessage,
   roomNoticeText,
+  roomTextProblem,
   sendToRoom,
   type JoinedView,
 } from "./team-rooms";
@@ -165,6 +168,31 @@ describe("sending to a room", () => {
     expect(filesProblem(many)).toEqual({ key: "teamRoom.tooMany" });
     expect(filesProblem([{ name: "huge.png", size: IMAGE_MAX_BYTES + 1, type: "image/png" }])).toEqual({ key: "teamRoom.tooBig", vars: { name: "huge.png" } });
     expect(filesProblem([{ name: "plan.pdf", size: DOCUMENT_MAX_BYTES, type: "application/pdf" }])).toBeNull();
+  });
+
+  it("refuses a line past the room's limit before anything leaves this PC", async () => {
+    const fetch = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    expect(await sendToRoom("/api/joined/rooms/r9", "x".repeat(ROOM_TEXT_MAX + 1), [], "send-0123456789abcdef")).toEqual({ key: "teamRoom.tooLong" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(roomTextProblem("x".repeat(ROOM_TEXT_MAX))).toBeNull();
+    expect(t("teamRoom.tooLong")).toContain("20,000");
+  });
+
+  it.each([4_170, 5_000])("keeps a %i-character line the host cut, and its retry is the same send", async (length) => {
+    const text = "x".repeat(length);
+    const bodies: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_path: string, init: RequestInit) => (bodies.push(String(init.body)), Response.json({ entry: { id: "e1", text: text.slice(0, 4_000) } }))));
+    for (let tries = 0; tries < 2; tries++) expect(await sendToRoom("/api/joined/rooms/r9", text, [], "send-0123456789abcdef")).toEqual({ key: "teamRoom.cut" });
+    expect(bodies[1]).toBe(bodies[0]);
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ entry: { id: "e1", text: "a\nb" } })));
+    expect(await sendToRoom("/api/joined/rooms/r9", " a\r\nb ", [], "send-0123456789abcdef")).toBeNull();
+  });
+
+  it("counts a line as the room stores it", () => {
+    expect(roomTextProblem(` ${"x".repeat(ROOM_TEXT_MAX)}\r\n`)).toBeNull();
+    expect(roomTextProblem("😀".repeat(ROOM_TEXT_MAX / 2))).toBeNull();
+    expect(roomTextProblem(`${"😀".repeat(ROOM_TEXT_MAX / 2)}!`)).toEqual({ key: "teamRoom.tooLong" });
   });
 
   it("uploads each file, then sends one message with their ids", async () => {

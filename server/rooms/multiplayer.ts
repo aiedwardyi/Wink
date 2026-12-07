@@ -77,10 +77,12 @@ export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessa
     if (ask) settleAsk(ask.id, pictured);
     return pictured;
   }
+  const end = rows.at(-1)!.askEnd;
   const entry = appendRoomEntry(group.hosted.roomId, {
     author: { kind: "bot", id: bot.id, name: bot.name },
     text,
     ...(ask ? { replyToId: ask.entryId, askId: ask.id, grant: "work" as const, clean: ask.clean } : { turnRootId }),
+    ...(end ? { askEnd: end } : {}),
   });
   if (ask) settleAsk(ask.id, true);
   broadcastDoorEntry(group.hosted.roomId, entry);

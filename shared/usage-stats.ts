@@ -50,7 +50,7 @@ export const SCREENS = [
   "settings-account", "settings-about-you", "settings-general", "settings-advanced", "settings-connections", "settings-themes", "settings-more-themes",
   "settings-shortcuts", "settings-devices", "settings-usage", "settings-team", "settings-model-index", "settings-sync",
   "palette", "inspector", "watch", "usage-quick", "teams-library", "archived", "call", "live-call", "room-alerts",
-  "message-menu", "attachment-preview", "no-engines", "whats-new",
+  "message-menu", "attachment-preview", "no-engines", "whats-new", "pane-code", "pane-files", "pane-media", "pane-check", "pane-timeline",
 ] as const;
 
 const FLAG = ["on", "off"] as const;
@@ -69,9 +69,11 @@ export const FEATURES = {
   "phone.pair": NONE, "phone.unpair": NONE, "push.on": NONE, "terminal.open": NONE, "terminal.type": NONE,
   "watch.open": ["live", "replay"], "slot.open": ["watch", "details", "inspector"], "palette.run": ["bot", "room", "message", "inspector"],
   "memory.edit": NONE, "memory.clean": NONE, "find.use": NONE, "reaction.add": NONE, "attach.add": ["image", "pdf", "text", "other"],
-  "teams.import": NONE, "skill.install": NONE, "chief.set": NONE, "routine.run": NONE, "sync.on": NONE, "sync.off": NONE, export: NONE,
+  "teams.import": NONE, "chief.set": NONE, "sync.on": NONE, "sync.off": NONE, export: NONE,
   "usage.refresh": NONE, "approval.answer": ["allow", "deny", "always"], "question.answer": NONE,
   "bot.create": NONE, "bot.archive": NONE, "bot.delete": NONE, "engine.connect": ENGINES, "engine.signin": ENGINES, "star.click": NONE,
+  "pane.key": ["workers", "media", "check", "map", "timeline"], "mention.use": NONE, "agentic.on": NONE, "agentic.off": NONE, "memory.import": NONE,
+  "whatsnew.open": NONE, "installtile.open": NONE,
 } as const satisfies Record<string, readonly string[]>;
 
 const ERROR_KINDS = [
@@ -144,6 +146,7 @@ export const statsEventSchema = z.discriminatedUnion("e", [
     ms: ms.optional(), from: z.enum([...ENGINES, ...MODELS, ...EFFORTS]).optional(), to: z.enum([...ENGINES, ...MODELS, ...EFFORTS]).optional(),
   }),
   event("screen", { c: client, name: z.enum(SCREENS), n: count(100_000, 1) }),
+  event("active", { c: client, min: count(60, 1) }),
   // SAFETY: Object.keys of a const object literal is exactly its keys.
   event("setting", {
     c: client, key: z.enum(Object.keys(SETTINGS) as [keyof typeof SETTINGS]), from: word, to: word,
@@ -176,7 +179,7 @@ export type StatsEvent = z.infer<typeof statsEventSchema>;
 
 export const EVENT_NAMES = [
   "state", "launch", "open", "onboard", "first_reply", "turn", "turn_error", "send", "switch",
-  "screen", "setting", "feature", "worker", "crash", "error", "stall", "update",
+  "screen", "active", "setting", "feature", "worker", "crash", "error", "stall", "update",
 ] as const satisfies readonly StatsEvent["e"][];
 
 const envelope = {

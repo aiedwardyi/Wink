@@ -1,23 +1,28 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { warmAllowed, warmViews } from "./warm-views";
+import { warmLoads, warmViews } from "./warm-views";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
+const settings = async () => {};
+const rest = async () => {};
+
 it.each([
-  [{ type: "ethernet" }, false, true],
-  [undefined, false, true],
-  [{ saveData: true }, false, false],
-  [{ type: "wifi" }, true, true],
-  [{ type: "unknown" }, true, true],
-  [{}, true, true],
-  [{ type: "cellular" }, true, false],
-  [{ type: "wifi", saveData: true }, true, false],
-] as const)("warm allowed on %o, phone %s: %s", (connection, phone, allowed) => {
-  expect(warmAllowed(connection, phone)).toBe(allowed);
+  [{ type: "ethernet" }, false, [settings, rest]],
+  [undefined, false, [settings, rest]],
+  [{ saveData: true }, false, []],
+  [{ type: "wifi" }, true, [settings, rest]],
+  [{ type: "unknown" }, true, [settings, rest]],
+  [{}, true, [settings, rest]],
+  [{ type: "cellular" }, true, [settings]],
+  [{ type: "cellular" }, false, [settings, rest]],
+  [{ type: "wifi", saveData: true }, true, []],
+  [{ type: "cellular", saveData: true }, true, []],
+] as const)("warms on %o, phone %s", (connection, phone, loads) => {
+  expect(warmLoads(connection, phone, [settings], [rest])).toEqual(loads);
 });
 
 it("warms each screen in its own idle slot in a window without the desktop bridge", async () => {
@@ -25,7 +30,7 @@ it("warms each screen in its own idle slot in a window without the desktop bridg
   const slots: (() => void)[] = [];
   vi.stubGlobal("requestIdleCallback", (run: () => void) => slots.push(run));
   const loads = [vi.fn(async () => {}), vi.fn(async () => { throw new Error("chunk"); }), vi.fn(async () => {})];
-  warmViews(loads, []);
+  warmViews(loads, [], []);
   for (const [index, load] of loads.entries()) {
     expect(slots).toHaveLength(index + 1);
     slots[index]!();
@@ -40,30 +45,42 @@ it("stops before the next slot once cancelled", () => {
   vi.stubGlobal("requestIdleCallback", (run: () => void) => { slots.push(run); return 42; });
   vi.stubGlobal("cancelIdleCallback", vi.fn());
   const load = vi.fn(async () => {});
-  warmViews([load], [])();
+  warmViews([load], [], [])();
   expect(cancelIdleCallback).toHaveBeenCalledWith(42);
   expect(load).not.toHaveBeenCalled();
 });
 
-it("skips the warm-up when Save-Data is on", () => {
-  vi.stubGlobal("navigator", { ...navigator, connection: { saveData: true } });
-  const idle = vi.fn();
-  vi.stubGlobal("requestIdleCallback", idle);
-  const load = vi.fn(async () => {});
-  warmViews([load], []);
-  expect(idle).not.toHaveBeenCalled();
-  expect(load).not.toHaveBeenCalled();
+it.each([
+  [{ type: "cellular" }, 1],
+  [{ type: "cellular", saveData: true }, 0],
+] as const)("a phone on %o warms Settings %i time and nothing else", async (connection, warmed) => {
+  vi.stubGlobal("navigator", { ...navigator, connection });
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const slots: (() => void)[] = [];
+  vi.stubGlobal("requestIdleCallback", (run: () => void) => slots.push(run));
+  const setting = vi.fn(async () => {});
+  const view = vi.fn(async () => {});
+  const extra = vi.fn(async () => {});
+  warmViews([setting], [view], [extra]);
+  while (slots.length) {
+    slots.shift()!();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  expect(setting).toHaveBeenCalledTimes(warmed);
+  expect(view).not.toHaveBeenCalled();
+  expect(extra).not.toHaveBeenCalled();
 });
 
 it("falls back to a timer without requestIdleCallback, and cancels it", () => {
   vi.useFakeTimers();
   vi.stubGlobal("requestIdleCallback", undefined);
   const first = vi.fn(async () => {});
-  warmViews([first], []);
+  warmViews([first], [], []);
   vi.advanceTimersByTime(1);
   expect(first).toHaveBeenCalledTimes(1);
   const second = vi.fn(async () => {});
-  warmViews([second], [])();
+  warmViews([second], [], [])();
   vi.advanceTimersByTime(1);
   expect(second).not.toHaveBeenCalled();
 });

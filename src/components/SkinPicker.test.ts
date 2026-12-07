@@ -7,6 +7,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
+import * as usageStats from "@/lib/usage-stats";
 import { LIGHT_SKIN_IDS, SKINS, applySkin, nextSkin, type SkinId } from "@/lib/skins";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { SceneModule } from "@/scenes/scene-host";
@@ -106,6 +107,20 @@ describe("featured themes", () => {
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await folded();
     expect(names()).toEqual(shown);
+  });
+
+  it("counts the More themes screen on expand, not on collapse", async () => {
+    const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
+    try {
+      await mount("precision");
+      const more = document.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+      await act(async () => more.click());
+      expect(track.mock.calls).toEqual([["settings-more-themes"]]);
+      await act(async () => more.click());
+      expect(track).toHaveBeenCalledTimes(1);
+    } finally {
+      track.mockRestore();
+    }
   });
 
   it("opens with every new theme ahead of every older one in each section", async () => {
