@@ -8,6 +8,7 @@ import { Store, type GroupRecord } from "../store.ts";
 import { closeRoomsDb } from "./db.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed } from "./guards.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { turnCompletionDisposition } from "../task-recovery-flush.ts";
 
 const SERVER = join(import.meta.dirname, "..");
 const parse = (file: string) => {
@@ -148,6 +149,15 @@ describe("hosted thread seams", () => {
     expect(await resume({}, ["", "bot", hosted.threadId])).toEqual({ status: 409, body: { error: "team rooms don't continue tasks" } });
     expect(startGroupCardContinuation).not.toHaveBeenCalled();
     expect((await resume({}, ["", "bot", plain.threadId])).status).toBe(202);
+  });
+
+  it("reads a turn cut mid-answer as Cancelled only when Stop marked it", () => {
+    const interruptedTurnIds = new Set(["stopped"]);
+    const end = load("stoppedTurnEnd", { turnInterruptedAt: new Map(), turnDispatchedAt: new Map(), liveTurnIdByThread: new Map(), interruptedTurnIds, turnCompletionDisposition });
+    const completed = (turnId: string, ok: boolean, stopReason?: string) => ({ type: "turn.completed", threadId: "t1", turnId, ok, ...(stopReason ? { stopReason } : {}) });
+    // Stop, a crash, a room deadline or stall (interrupted without the Stop mark), a clean finish
+    expect([completed("stopped", false), completed("crashed", false), completed("timed-out", true, "interrupted"), completed("done", true)].map(end))
+      .toEqual(["cancelled", "failed", "failed", undefined]);
   });
 
   it("reports a restored room's missing data on the group", () => {

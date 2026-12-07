@@ -1,8 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { AskUserRecord } from "./AskUserRecord";
+import { ChoiceRows } from "./PendingQuestion";
 import { isOnboardingCard } from "./OptionCard";
 import { applyLocale } from "@/lib/i18n";
 import { pinnedQuestion } from "@/lib/open-question";
@@ -44,6 +45,20 @@ describe("AskUserRecord", () => {
     expect(markup).toContain("Waiting for your answer<");
     expect(markup).toContain(">Staging</button>");
     expect(render(older, [older, ask("q3", { staysOpen: true })])).toContain("Asked again below");
+  });
+
+  it("gives an older waiting question on a phone the pinned card's numbered rows and details", () => {
+    vi.stubGlobal("window", { matchMedia: (query: string) => ({ matches: query.includes("max-width") }) });
+    try {
+      const older = ask("q1", { staysOpen: true, options: ["Today (my pick)", "Wait"], details: ["All users get it.", ""] });
+      const markup = renderToStaticMarkup(createElement(AskUserRecord, { message: older, transcript: [older, ask("q2", { staysOpen: true, subtitle: "Which branch?" })], askerName: "Ada", onPick: () => {} }));
+      const rows = renderToStaticMarkup(createElement(ChoiceRows, { options: older.card!.options, details: older.card!.details, onPick: () => {} }));
+      expect(rows).toContain('data-choice-number="1"');
+      expect(rows).toContain("All users get it.");
+      expect(markup).toContain(rows);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("reads a card the bot closed as answered in chat, with no live choices", () => {

@@ -188,6 +188,21 @@ describe("server account selection paths", () => {
     expect(f.patch).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["pinned", "automatic"] as const)("sends a Grok bot saved on Grok 4.6 as Grok 4.7 with one line for two first sends in %s mode", async (mode) => {
+    const f = fixture(false);
+    f.instances.push({ ...f.instances[3]!, instanceId: "grok", driverKind: "grokAgent" } as ProviderInstance);
+    f.bot.modelSelection = { instanceId: "grok", model: "grok-4.6", mode, effort: "medium" };
+    const results = await Promise.all(["first", "second"].map((threadId) => f.resolvedBotSelection({ ...f.bot }, {
+      threadId, lastInstanceId: "grok", lastModel: "grok-4.7",
+    })));
+    expect(f.bot.modelSelection).toEqual({ instanceId: "grok", model: "grok-4.7", mode, effort: "medium" });
+    expect(results).toEqual([f.bot.modelSelection, f.bot.modelSelection]);
+    expect(f.append).toHaveBeenCalledExactlyOnceWith("first", {
+      role: "bot", kind: "activity", tool: { name: "Grok 4.6 was replaced by Grok 4.7", ok: true },
+    });
+    expect(f.patch).toHaveBeenCalledTimes(1);
+  });
+
   it("returns the same pinned modelSelection object with no default", async () => {
     const f = fixture(false);
     f.bot.modelSelection.mode = "pinned";

@@ -110,10 +110,10 @@ afterAll(async () => {
 
 describe("POST /api/internal/create-bot", () => {
   it("starts the bot on the named model and effort of another engine", async () => {
-    const created = await createBot("Grok Operator", { model: "grok-4.6", effort: "xhigh" });
+    const created = await createBot("Grok Operator", { model: "grok-4.7", effort: "xhigh" });
     expect(created.status).toBe(201);
     expect(await listedBot(created.body.id!)).toMatchObject({
-      modelSelection: { instanceId: "grok", model: "grok-4.6", effort: "xhigh", mode: "pinned" },
+      modelSelection: { instanceId: "grok", model: "grok-4.7", effort: "xhigh", mode: "pinned" },
     });
   });
 
@@ -129,7 +129,7 @@ describe("POST /api/internal/create-bot", () => {
     const created = await createBot("Ghost Operator", { model: "not-a-model" });
     expect(created.status).toBe(400);
     expect(created.body.error).toContain('model "not-a-model" is not offered; valid ids:');
-    expect(created.body.error).toContain("grok-4.6");
+    expect(created.body.error).toContain("grok-4.7");
     expect(created.body.error).toContain("claude-sonnet-5");
   });
 

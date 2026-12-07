@@ -1,13 +1,15 @@
 // The host's people-only room: the shared transcript and a composer; Room details holds People and Bots.
-import { useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { cn } from "@/lib/cn";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useI18n } from "@/lib/i18n";
+import { takeNoteHome } from "@/lib/notes-home";
 import { useOlderMessages } from "@/lib/message-pages";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
+import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
 import { hostLines, hostRoomBase, reactionNames, roomHostSeats, roomMentionPeople, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice, type TeamRoom } from "@/lib/team-rooms";
 import { useStore } from "@/state/store";
 
@@ -21,6 +23,9 @@ import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
 import { TeamRoomTranscript } from "./TeamRoomRow";
+import type { ShownRun } from "./WorkerRows";
+
+const NO_RUNS: ShownRun[] = [];
 
 export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidden?: boolean }) {
   const { t } = useI18n();
@@ -40,21 +45,37 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
   const call = useCallControls(roomCallBot(state.bots), hidden, { id: group.hosted.roomId, kind: "host", name: group.name });
+  const jumpRef = useRef<((id: string) => void) | null>(null);
+  const readJobs = useCallback((): GroupJobsInput => {
+    const room = group.room && "people" in group.room ? group.room : undefined;
+    return {
+      lines: hostJobLines(group.messages, host ?? ""),
+      bots: teamBots,
+      people: room?.people ?? [],
+      host: host ?? "",
+      me: { id: "host", host: true },
+      working: room?.working ?? [],
+      online: room ? room.online ?? [] : undefined,
+    };
+  }, [group, teamBots, host]);
+  const picture = roomPictureUrl(base, group.picture);
+  const workers = useMemo(() => ({ name: group.name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture } : undefined }), [group.name, readJobs, picture]);
   return (
     <main data-team-room="host" data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={Boolean(group.busyBotId || group.botChain)} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}
       <div className={cn("flex items-center justify-between px-5 py-3", sidebarOnRight ? DRAWER_HEADER_RIGHT : DRAWER_HEADER_LEFT)}>
-        <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={roomPictureUrl(base, group.picture)} />} disabled={missing} />
+        <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={picture} />} disabled={missing} />
         {!missing && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
             <RoomAlertsBell chat={group.id} />
-            <ShowPaneButton threadId={group.threadId} />
+            <ShowPaneButton threadId={group.threadId} workers={workers} />
           </div>
         )}
       </div>
       <AppErrorBanner />
       <ReconnectingCue />
-      <TeamRoomTranscript key={base} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
+      <TeamRoomTranscript key={base} jumpRef={jumpRef} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
+        takeHome={(message) => void takeNoteHome(dispatch, group.id, message.id)}
         reactionNames={names}
         onReact={(message, emoji) => dispatch({ type: "toggleReaction", threadId: group.threadId, messageId: message.id, emoji, message })}
         notice={{ entryId: noticeEntry, text: roomNoticeText(group), canUnpin: true, set: (entryId) => void setHostNotice(group.id, entryId).catch(() => {}) }}

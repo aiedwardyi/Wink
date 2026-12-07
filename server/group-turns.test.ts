@@ -169,7 +169,7 @@ describe("a host's line to a person in a shared group", () => {
       mentionedBots,
       roomResponders,
       groupResponders: (_group: unknown, text: string, members: BotRecord[], rule: GroupRecord["defaultResponder"], replyTo?: Parameters<typeof roomResponders>[3], picked?: readonly string[]) =>
-        roomResponders(text, members, rule, replyTo, picked, ["Mina", "Bolt"]),
+        roomResponders(text, members, rule, replyTo, picked, [{ id: "mina", name: "Mina" }, { id: "bolt", name: "Bolt" }]),
       resumePaneWakes: vi.fn(),
       taskPacketForWrite: () => null,
       seedTaskResumePacket: () => ({ instructionId: "i1" }),

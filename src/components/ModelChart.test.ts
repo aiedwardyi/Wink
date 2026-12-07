@@ -38,7 +38,7 @@ async function mount({ view = "chart", grokSignedIn = true, model = "claude-opus
   const instances = [
     engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
     engine("codex", "codex", ["gpt-6.2-sol", "gpt-6-luna"]),
-    engine("grok", "grokAgent", ["grok-4.7", "grok-4.6"], grokSignedIn),
+    engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn),
   ];
   const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Chart", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model, effort: "high", mode: "pinned" } };
   const host = document.createElement("div");
@@ -122,7 +122,7 @@ describe("ModelChart", () => {
     expect(model()).toBe("claude-sonnet-5-5");
     await key("ArrowUp");
     await key("ArrowUp");
-    expect(model()).toBe("grok-4.6");
+    expect(model()).toBe("grok-4.7");
     await key("1");
     expect(model()).toBe("claude-opus-5-5");
     for (let i = 0; i < 4; i++) await key("ArrowRight");
@@ -140,18 +140,18 @@ describe("ModelChart", () => {
   it('shows "-" and a dashed reticle on the nearest scored stop where no score is published', async () => {
     await mount();
     await key("3");
-    await key("ArrowDown");
-    expect(model()).toBe("grok-4.6");
-    expect(effort()).toBe("high");
+    await key("ArrowLeft");
+    expect(model()).toBe("grok-4.7");
+    expect(effort()).toBe("medium");
     expect(stat("intelligence")).toBe("-");
     expect(stat("coding")).toBe("-");
     expect(stat("cost")).toBe("-");
     const reticle = document.querySelector("[data-chart-reticle]");
     expect(reticle?.hasAttribute("data-ghost")).toBe(true);
-    expect(document.querySelector('[data-picker-effort="high"] span')?.textContent).toBe("-");
+    expect(document.querySelector('[data-picker-effort="medium"] span')?.textContent).toBe("-");
     await key("ArrowRight");
-    expect(effort()).toBe("xhigh");
-    expect(stat("intelligence")).toBe("31.0");
+    expect(effort()).toBe("high");
+    expect(stat("intelligence")).toBe("35.2");
     expect(document.querySelector("[data-chart-reticle]")?.hasAttribute("data-ghost")).toBe(false);
   });
 

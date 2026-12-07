@@ -16,6 +16,7 @@ it("requires both child markers and catches child import failures", () => {
   const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   expect(pkg.main).toBe("electron/entry.mjs");
   fs.copyFileSync(new URL("./entry.mjs", import.meta.url), entry);
+  fs.copyFileSync(new URL("./pane-reap.mjs", import.meta.url), path.join(root, "pane-reap.mjs"));
   fs.writeFileSync(path.join(root, "main.mjs"), 'process.stdout.write("main");');
   fs.writeFileSync(path.join(root, "verify-child.mjs"), 'process.stdout.write("child");');
   const nonce = "a".repeat(48);

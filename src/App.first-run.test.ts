@@ -9,6 +9,7 @@ let host: HTMLDivElement;
 let root: Root;
 let fetchMock: ReturnType<typeof vi.fn>;
 let bots: { id: string }[];
+let analytics: { enabled: boolean; chosen?: boolean };
 
 const claude = {
   instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
@@ -24,23 +25,34 @@ const star = () => [...document.querySelectorAll<HTMLAnchorElement>('[role="dial
 const analyticsPuts = () => fetchMock.mock.calls.filter(([url, init]) => url === "/api/analytics" && init?.method === "PUT");
 const sent = () => analyticsPuts().map(([, init]) => JSON.parse(String(init.body)));
 const cover = () => document.querySelector(".orbit-inset-aware.fixed.inset-0.z-50.bg-app");
-const checkbox = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+const checkbox = () => document.querySelector('[role="dialog"] input[type="checkbox"]');
 
-async function toFinalStep() {
-  await act(async () => root.render(createElement(App)));
+async function toFinalStep(app = App) {
+  await act(async () => root.render(createElement(app)));
   const next = await until(() => { const found = button("Continue"); return found && !found.disabled ? found : null; });
   await act(async () => next!.click());
   expect(await until(star)).toBeDefined();
 }
 
+// A fresh App whose stats read the PC's switch at once, as they do after the first paint.
+async function withStats() {
+  vi.resetModules();
+  const [{ default: app }, stats] = await Promise.all([import("./App"), import("@/lib/usage-stats")]);
+  stats.startUsageStats(() => ({}), () => false, {
+    requestIdleCallback(run: () => void) { run(); }, setInterval() {}, addEventListener() {}, document: { addEventListener() {} },
+  } as unknown as Window);
+  return app;
+}
+
 beforeEach(() => {
   localStorage.clear();
   bots = [];
+  analytics = { enabled: false };
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fetchMock = vi.fn((url: string, init?: RequestInit) => {
     if (url.startsWith("/api/instances")) return Promise.resolve(new Response(JSON.stringify({ instances: [claude] })));
     if (url === "/api/bots?messages=0") return Promise.resolve(new Response(JSON.stringify({ bots })));
-    if (url === "/api/analytics") return Promise.resolve(new Response(init?.method === "PUT" ? String(init.body) : JSON.stringify({ enabled: false })));
+    if (url === "/api/analytics") return Promise.resolve(new Response(init?.method === "PUT" ? String(init.body) : JSON.stringify(analytics)));
     return new Promise<Response>(() => {});
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -103,21 +115,33 @@ describe("first run end", () => {
     expect(star()).toBeUndefined();
   });
 
-  it("checks usage stats by default and saves it on Open Wink", async () => {
+  it("lets Tab reach Star on GitHub from Open Wink", async () => {
     await toFinalStep();
-    expect(checkbox().checked).toBe(true);
+    const open = button("Open Wink")!;
+    open.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    open.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(false);
+    open.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(star());
+  });
+
+  it("turns usage stats on at Open Wink with no box to untick", async () => {
+    analytics = { enabled: false, chosen: false };
+    await toFinalStep(await withStats());
+    expect(checkbox()).toBeNull();
     expect(document.activeElement?.getAttribute("role")).toBe("dialog");
     expect(analyticsPuts()).toHaveLength(0);
     await act(async () => button("Open Wink")!.click());
-    expect(sent()).toEqual([{ enabled: true }]);
+    expect(await until(() => analyticsPuts().length)).toBe(1);
+    expect(sent()).toEqual([{ enabled: true, ifUnchosen: true }]);
   });
 
-  it("saves false after one tap to uncheck", async () => {
-    await toFinalStep();
-    await act(async () => checkbox().click());
-    expect(checkbox().checked).toBe(false);
-    expect(analyticsPuts()).toHaveLength(0);
+  it("keeps an Off saved on this PC when setup runs again", async () => {
+    analytics = { enabled: false, chosen: true };
+    await toFinalStep(await withStats());
     await act(async () => button("Open Wink")!.click());
-    expect(sent()).toEqual([{ enabled: false }]);
+    await wait(100);
+    expect(sent()).toEqual([]);
   });
 });
