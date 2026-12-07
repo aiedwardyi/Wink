@@ -152,7 +152,7 @@ it.each(["ready", "error"] as const)("keeps every phone row across the whole gri
   const list = q("[data-phone-columns]")!;
   expect(list).not.toBeNull();
   expect(q("[data-board-status]") !== null).toBe(status === "error");
-  const phone = css.slice(css.indexOf("@media (width < 768px)"), css.indexOf("@media (width >= 768px)")).replace(/\/\*[\s\S]*?\*\//g, "");
+  const phone = css.slice(css.indexOf("\n@media (width < 768px)"), css.indexOf("\n@media (width >= 768px)")).replace(/\/\*[\s\S]*?\*\//g, "");
   const spanning = [...phone.matchAll(/([^{}]+)\{[^}]*grid-column: 1 \/ -1;/g)].flatMap((match) => match[1]!.split(",").map((each) => each.trim()));
   for (const row of list.children) expect(spanning.some((selector) => row.matches(selector)), row.outerHTML.slice(0, 60)).toBe(true);
 });
