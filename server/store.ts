@@ -87,6 +87,8 @@ export interface OptionCardData {
   title: string;
   subtitle: string;
   options: string[];
+  /** an ask_user card: each option's one-line detail, "" for none */
+  details?: string[];
   answered?: string;
   /** a provider question's typed answer; `answered` holds only "answer" */
   answerText?: string;
@@ -490,6 +492,7 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
     // them. The grant "always allow" matches on card.allowKey, not on these.
     if (typeof card.tool === "string") card.tool = redactSecretsInText(card.tool);
     if (Array.isArray(card.options)) card.options = card.options.map(redactSecretsInText);
+    if (Array.isArray(card.details)) card.details = card.details.map(redactSecretsInText);
     // Routine definitions are executable bot-authored text stored behind the
     // visible summary. Scrub the durable payload too so nesting it on a card
     // cannot bypass the transcript's secret-redaction boundary.
