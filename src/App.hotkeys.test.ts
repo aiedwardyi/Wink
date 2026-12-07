@@ -247,7 +247,7 @@ describe("worker list shortcut", () => {
   it("prevents the Window mnemonic in a group with no workers", async () => {
     const { host, press, unmount } = await mount(true, false, false);
     try {
-      expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Show and media");
+      expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Side pane");
       expect((await press()).defaultPrevented).toBe(true);
       expect((await paneList()).textContent).toContain("No bot jobs in Team yet.");
     } finally {

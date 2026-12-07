@@ -396,7 +396,7 @@ describe("paged transcripts", () => {
     await vi.waitFor(() => expect(host.querySelector('[data-mid="old-hit"]')).not.toBeNull());
     expect(readBot).not.toHaveBeenCalled();
     expect(onExit).not.toHaveBeenCalled();
-    expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Show and media");
+    expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Side pane");
     expect(host.querySelector("[data-worker-run]")).not.toBeNull();
   });
 

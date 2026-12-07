@@ -52,7 +52,7 @@ it.each(["left", "right"] as const)("opens the tool list, then closes, with the 
   await render("b1");
   const button = host.querySelector("button")!;
   expect(button.textContent).toBe("");
-  expect(button.title).toBe("Show and media");
+  expect(button.title).toBe("Side pane");
   expect(button.getAttribute("aria-pressed")).toBe("false");
   expect(button.querySelector("svg")!.classList.contains("lucide-panel-right-open")).toBe(true);
   expect(button.querySelector("svg")!.getAttribute("width")).toBe("18");
@@ -131,7 +131,7 @@ it("keeps one worker shortcut when the open pane has its own toggle", async () =
 it("speaks Korean", async () => {
   applyLocale("ko");
   await render("b4");
-  expect(host.querySelector("button")!.title).toBe("보기와 미디어");
+  expect(host.querySelector("button")!.title).toBe("사이드 패널");
 });
 
 it("badge number is every open worker, the same number the sidebar line says", async () => {

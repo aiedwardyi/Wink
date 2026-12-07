@@ -24,10 +24,10 @@ export type ShortcutId = keyof typeof SHORTCUTS;
 /** The gray key chip the Ctrl+K list and the sidebar search share. */
 export const KEY_CHIP = "shrink-0 rounded-md border border-hairline/40 px-1.5 py-0.5 text-[11px] text-ink-secondary";
 
-/** The keys as this computer names them: Option and Cmd on a Mac; `n` fills in a 1–9 key. */
+/** The keys as this computer names them: Option, Cmd and Control on a Mac; `n` fills in a 1–9 key. */
 export function shortcutKeys(id: ShortcutId, n?: number): string[] {
   const mac = /Mac/i.test(globalThis.navigator?.platform ?? "");
-  return SHORTCUTS[id].map((key) => key === "Alt" && mac ? "Option" : key === "Mod" ? (mac ? "Cmd" : "Ctrl") : key === "1–9" && n ? String(n) : key);
+  return SHORTCUTS[id].map((key) => key === "Alt" && mac ? "Option" : key === "Ctrl" && mac ? "Control" : key === "Mod" ? (mac ? "Cmd" : "Ctrl") : key === "1–9" && n ? String(n) : key);
 }
 
 export const shortcutLabel = (id: ShortcutId, n?: number) => shortcutKeys(id, n).join("+");

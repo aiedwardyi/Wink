@@ -115,7 +115,7 @@ export function resetRelay(): void {
   pending = null;
 }
 
-/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in while it shows one, else null. `onPairable` hears whether Wink can issue a pairing code now: connected with a host. */
+/** This PC's relay switch, its link and the devices signed in to it, with `pcs` between. `refresh` reloads that list. With no relay set up, the switch calls `onNoRelay`. `onSignIn` gets this row's sign-in for Get Code while it shows one, else null. `onPairable` hears whether Wink can issue a pairing code now: connected with a host. */
 export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, pcs }: { request?: typeof api; refresh?: number; onPairable?: (ready: boolean) => void; onNoRelay: () => void; onSignIn?: (open: (() => void) | null) => void; pcs?: ReactNode }) {
   const { t, locale } = useI18n();
   const mac = window.ogb?.platform === "darwin";
@@ -125,7 +125,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const [google, setGoogle] = useState<GoogleAccountStatus | null>(() => saved().google);
   const [phones, setPhones] = useState<Phone[] | null>(() => saved().phones);
   const [now, setNow] = useState(() => Date.now());
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<boolean | "code">(false);
   const [invite, setInvite] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -379,7 +379,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   );
   // Already on: keep the switch so turning it off never needs a sign-in.
   const asksSignIn = !enabled && !unavailable && signedOut && Boolean(window.ogb?.googleAccount);
-  useEffect(() => onSignIn?.(asksSignIn ? () => setAsking(true) : null), [asksSignIn, onSignIn]);
+  useEffect(() => onSignIn?.(asksSignIn ? () => setAsking("code") : null), [asksSignIn, onSignIn]);
   const control = !known
     ? <span data-switch-pending="" aria-hidden="true" className="h-6 w-11 shrink-0 animate-pulse rounded-full bg-control motion-reduce:animate-none" />
     : asksSignIn ? (
@@ -498,7 +498,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       {asking ? (
         <ConfirmDialog
           title={t("settings.devices.reachConfirm")}
-          body={onFrontDoor(status) ? t("settings.devices.reachConfirmBody", { door: FRONT_DOOR }) : t("settings.devices.reachConfirmBodyOther")}
+          body={asking === "code" ? t("settings.devices.reachConfirmBodyCode") : onFrontDoor(status) ? t("settings.devices.reachConfirmBody", { door: FRONT_DOOR }) : t("settings.devices.reachConfirmBodyOther")}
           confirmLabel={t("settings.devices.turnOn")}
           cancelLabel={t("settings.phoneAccess.cancel")}
           danger={false}

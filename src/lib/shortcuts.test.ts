@@ -18,11 +18,11 @@ afterEach(() => {
 describe("shortcut labels", () => {
   it.each([
     ["Win32", "Alt+T", "Ctrl+K", "Ctrl+3", "Alt+2"],
-    ["MacIntel", "Option+T", "Cmd+K", "Ctrl+3", "Option+2"],
+    ["MacIntel", "Option+T", "Cmd+K", "Control+3", "Option+2"],
   ])("names keys the way %s does", (platform, themes, palette, jump, worker) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     expect([shortcutLabel("themes"), shortcutLabel("palette"), shortcutLabel("jump", 3), shortcutLabel("workerPane", 2)]).toEqual([themes, palette, jump, worker]);
-    expect(shortcutKeys("jump")).toEqual(["Ctrl", "1–9"]);
+    expect(shortcutKeys("jump")).toEqual([jump.split("+")[0], "1–9"]);
   });
 
   it("gives handlers the physical key each label names", () => {

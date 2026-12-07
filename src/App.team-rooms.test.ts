@@ -410,7 +410,7 @@ describe("Team rooms for the host", () => {
     const main = await found(() => $("main [data-room-notice]")?.closest("main"));
     expect(main.querySelector("[data-room-title] [data-room-picture] img")).not.toBeNull();
     expect(button("Turn off alerts for this group")).toBeTruthy();
-    expect(button("Show and media")).toBeTruthy();
+    expect(button("Side pane")).toBeTruthy();
     await act(async () => { main.querySelector("[data-mid=original] [data-orbit-message-content]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })); });
     await click(button("Unpin notice"));
     expect(asked("PATCH", "/api/groups/g1").map((call) => call.body)).toEqual([{ notice: null }]);
@@ -438,7 +438,7 @@ describe("Team rooms for the host", () => {
     expect(main.querySelector("[data-orbit-composer]")).not.toBeNull();
     expect(main.querySelector("[data-room-transcript]")).toBeNull();
     const labels = [...main.querySelectorAll("button")].map((each) => each.getAttribute("aria-label") ?? each.textContent);
-    expect(labels).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Show and media", "Attach a file"]);
+    expect(labels).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Find in conversation|approve|hold|level/i);
   });
 
@@ -452,14 +452,14 @@ describe("Team rooms for the host", () => {
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("show-media-scroll") ? 600 : 0; });
     await boot({ groups: [teamRoom()], route: (call) => call.path === "/api/rooms/r1/files" ? Response.json({ files: [{ id, name: "map.png", type: "image/png", bytes: 2048, at: 1, sender: "Edward" }], used: 0, capacity: 1, error: null }) : undefined });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-    await click(button("Show and media"));
+    await click(button("Side pane"));
     // the header opens the group's Workers; Media is one pick away
     // ShowPane loads lazily on its first open
     await vi.waitFor(() => expect($("[data-pane-add]")).not.toBeNull(), { timeout: 5_000 });
     await click($("[data-pane-add]"));
     await click(await found(() => $("[data-pane-tool=media]")));
     await vi.waitFor(() => expect($("[data-media-grid] img")?.getAttribute("src")).toBe(`/api/rooms/r1/files/${id}/preview`));
-    await click(button("Show and media"));
+    await click(button("Side pane"));
     await vi.waitFor(() => expect($("[data-show-media]")).toBeNull());
   });
 
@@ -838,7 +838,7 @@ describe("Team rooms for a teammate", () => {
     const main = $('[data-team-room="joined"]')!;
     expect(main.querySelector("[data-orbit-composer]")).not.toBeNull();
     const labels = [...main.querySelectorAll("button")].filter((each) => !each.closest("[data-mid]")).map((each) => each.getAttribute("aria-label") ?? each.textContent);
-    expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Show and media", "Attach a file"]);
+    expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Settings|Manage members|Find in conversation|approve|model/i);
     const details = await openDetails();
     expect(details.textContent).toContain("Edward");
