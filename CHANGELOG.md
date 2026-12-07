@@ -2,6 +2,47 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.322] - 2026-12-07
+
+### Added
+- When a bot asks you a question, its suggested choice shows a Recommended chip, and on a phone the choices appear as full-width rows with a short detail when the bot gives one.
+- In a 1:1 chat, your bot can search your past chats with it before answering questions like "what did we decide", and says so when it finds nothing.
+
+### Changed
+- The side pane has a new look: each worker sits in its own raised slot with its engine, name, model and effort, and the open tab joins a rounded frame that holds Workers, Code, Media, Timeline and Terminal.
+- The Code tab opens with its file list closed.
+- Side pane tabs show a faint arrow at a faded edge when more tabs are hidden, and tools whose tab is already open are grayed out in the + menu.
+
+### Fixed
+- Removing a teammate's bot from a group now asks first, like removing your own bots.
+- Clicking the edge of the x on the first open side pane tab now closes it.
+- The side pane is named Side pane, Mac shortcuts show Control for the Ctrl key, and the Turn On prompt opened from Get Code says to sign in with Google and select Get Code again.
+- On a Korean Mac, the microphone, speech, accessibility, screen recording and terminal permission prompts appear in Korean, and Mac screens say This Mac instead of This PC.
+- A voice call answers once you stop talking, instead of sometimes waiting without a reply.
+- Hanging up a voice call no longer cuts off the last words you said.
+- Inviting someone to a group from a PC that has not set up phone access now sets it up, signing in with Google first when needed.
+- The phone QR code appears only once this PC is connected and can answer a scan.
+- Pasting a six-digit pairing code with a space or dash fills it in, the pairing steps point to Settings, Devices, Other ways to connect, Get Code, and the Choose another PC page follows Wink's language.
+- On the phone, bot and profile pictures stay put when the PC is slow or after a restart, and ones that failed load again once the PC answers.
+- On the phone, Back keeps closing the open sheet, such as Trash or Archived, after you restore a bot from it.
+- On a phone, the Usage list no longer shifts its bars or scrolls sideways when a status line appears.
+- Usage stats count people who leave setup with Skip for now, and a saved Off is still respected.
+- Signing out of a Claude account takes one press, shows Signing out until it finishes, and stays signed out.
+- Installing Claude Code or Codex from Wink says up front that it needs Git first.
+- Installing Gemini from Wink signs you in with Google straight from the install window, without Gemini's arrow-key menu.
+- Instructions over 4,000 characters stay in the field with a hint instead of stopping that bot's settings from syncing.
+- Import Memory reads a Source line written as a bullet, in bold or in Korean, and credits the notes to the right app.
+- The Import Memory prompt box shows the whole prompt with no scrollbar, and Found notes from Claude Code no longer appears once you have dismissed the import offer.
+- A picture a bot writes as a file path, including Windows paths, now shows in chat.
+- In a hosted group chat, the working indicator names the bot that was asked, and a teammate's tagged bot that never answers no longer stays on Preparing.
+- A Not sent row no longer lingers for a message that already reached the PC.
+- Switching to a very long chat is faster.
+- Chats that Wink prepares in the background no longer collide with the chat you are opening.
+- When a bot's worker launch is held and the bot ends its turn quietly, the bot gets one note that the launch was not sent and tries again.
+- Cleaning up an idle worktree keeps ignored files that a build can't remake.
+- Live Verify's pictures show what its first checks measured, so its cursor lands on the right spot.
+- Live Verify problem rows in a narrow chat on a wide window stack instead of breaking one character per line.
+
 ## [1.0.321] - 2026-12-07
 
 ### Changed
