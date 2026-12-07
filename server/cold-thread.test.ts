@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { chatListPage, coldLoad, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
+import { chatListPage, coldLoad, coldLoading, coldPageBefore, coldPaneReason, coldSendIds, coldWriteRows, sentRow, WARM_ROW_CAP, warmChats } from "./cold-thread.ts";
 import { offscreenLimit } from "./chat-tail.ts";
 import { DATA_DIR } from "./config.ts";
 import { applySyncedRows, insertMessage, messageDatabase, messageDbFile, readThread } from "./message-db.ts";
@@ -226,6 +226,69 @@ describe("warm chats", () => {
     await start();
     await vi.waitFor(() => expect(store.loaded(bots[1]!.threadId)).toBe(true));
     expect(read.mock.calls.filter(([threadId]) => threadId === bots[0]!.threadId)).toHaveLength(1);
+  });
+
+  function loading(rows: number) {
+    const setup = fresh();
+    const bot = setup.createBot({}, { seedMessages: false });
+    for (let n = 0; n < rows; n++) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
+    const store = fresh();
+    const read = vi.spyOn(store, "warm");
+    const adopt = vi.spyOn(store, "adopt");
+    let start!: () => Promise<void>;
+    warmChats(store, () => [bot], (begin) => (start = begin));
+    return { bot, store, read, adopt, start: () => start() };
+  }
+
+  it("leaves a chat whose load starts during the warm's turn to that load", async () => {
+    const { bot, store, read, adopt, start } = loading(1);
+    await start();
+    const load = coldLoad(store, bot.threadId);
+    await load;
+    await new Promise(setImmediate);
+    expect({ warms: read.mock.calls.length, adopts: adopt.mock.calls.length, loaded: store.loaded(bot.threadId) }).toEqual({ warms: 0, adopts: 1, loaded: true });
+  });
+
+  it.each([
+    ["a new chat with no head", 0],
+    ["a chat updated past the load's limit", 1],
+  ])("warms %s once its load ends without landing it", async (_, rows) => {
+    const { bot, store, read, adopt, start } = loading(rows);
+    const sync = (text: string) => applySyncedRows(bot.threadId, Array.from({ length: 1025 }, (_, n): Message => ({ id: `sync-${n}`, at: n, role: "user", kind: "text", text })));
+    if (rows) sync("original");
+    const load = coldLoad(store, bot.threadId);
+    await start();
+    if (rows) sync("update");
+    await load;
+    await new Promise(setImmediate);
+    expect(coldLoading(bot.threadId)).toBeUndefined();
+    expect({ warms: read.mock.calls.length, adopts: adopt.mock.calls.length, loaded: store.loaded(bot.threadId) }).toEqual({ warms: 1, adopts: 0, loaded: true });
+  });
+
+  it("warms the chats behind one whose load is still reading", async () => {
+    const setup = fresh();
+    const [a, b] = [setup.createBot({}, { seedMessages: false }), setup.createBot({}, { seedMessages: false })];
+    for (const bot of [a!, b!]) setup.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
+    const post = Worker.prototype.postMessage;
+    let release: (() => void) | undefined;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, request: { threadId?: string; after?: number }, transfer) {
+      if (!release && request.threadId === a!.threadId && request.after === 0) release = () => post.call(this, request, transfer);
+      else post.call(this, request, transfer);
+    });
+    const store = fresh();
+    const read = vi.spyOn(store, "warm");
+    let start!: () => Promise<void>;
+    warmChats(store, () => [a!, b!], (begin) => (start = begin));
+    const load = coldLoad(store, a!.threadId);
+    await start();
+    await vi.waitFor(() => expect(store.loaded(b!.threadId)).toBe(true));
+    expect(coldLoading(a!.threadId)).toBe(load);
+    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([b!.threadId]);
+    release!();
+    await load;
+    await new Promise(setImmediate);
+    expect([store.loaded(a!.threadId), store.loaded(b!.threadId)]).toEqual([true, true]);
+    expect(read.mock.calls.map(([threadId]) => threadId)).toEqual([b!.threadId]);
   });
 });
 

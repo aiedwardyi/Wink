@@ -83,6 +83,7 @@ async function closesWithFade() {
 beforeEach(() => {
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.clear();
+  localStorage.setItem("omb-model-picker-view", "dial");
   // A saved dark skin, so Auto reads the same on a light or a dark PC.
   localStorage.setItem("omb-skin", "precision");
   media();
@@ -90,6 +91,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root?.unmount());
+  savePickerLook("theme");
   document.body.replaceChildren();
   dispatch.mockReset();
   vi.restoreAllMocks();
@@ -119,12 +121,14 @@ describe("Picker style strip", () => {
     expect(live().length).toBeGreaterThan(3);
     await altT();
     expect(live()).toEqual([]);
-    expect([...content.querySelectorAll("[inert]")].every((el) => el.classList.contains("invisible"))).toBe(true);
+    // Dimmed and blurred in view, never blanked: in Chart and Dial a hidden picker left an empty screen behind the strip.
+    expect(content.querySelector(".invisible")).toBeNull();
+    expect([...content.querySelectorAll("[inert]")].every((el) => el.classList.contains("picker-under-strip"))).toBe(true);
     expect(document.querySelector("[data-picker-style-button]")?.closest("[inert]")).toBeNull();
     await press("Escape");
     await wait(PRESENCE_EXIT_MS + 40);
     expect(live().length).toBeGreaterThan(3);
-    expect(content.querySelector("[inert], .invisible")).toBeNull();
+    expect(content.querySelector("[inert], .invisible, .picker-under-strip")).toBeNull();
   });
 
   it.each(["list", "quick"])("%s comes back as it was when the strip closes without a pick", async (view) => {
@@ -142,6 +146,86 @@ describe("Picker style strip", () => {
       await wait(PRESENCE_EXIT_MS + 40);
       expect([strip(), picker()?.querySelector("[inert]") ?? null, document.activeElement === focused, state()]).toEqual([null, null, true, before]);
     }
+  });
+
+  it.each(["dial", "list", "chart"])("%s keeps its model while the strip is open, whatever key lands behind it", async (view) => {
+    for (const keysWhileOpen of [true, false]) {
+      await mount(view);
+      for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
+      await altT();
+      expect(strip()).not.toBeNull();
+      if (keysWhileOpen) {
+        // Shift+Tab out of the strip lands on the Style button; the dialog itself can hold focus too.
+        await press("Tab", { shiftKey: true });
+        for (const target of [document.querySelector("[data-picker-style-button]"), picker()]) {
+          for (const key of ["ArrowDown", "ArrowRight", "Tab", " ", "s", "3", "Enter"]) await press(key, {}, target);
+          await press("Tab", { shiftKey: true }, target);
+        }
+        expect(dispatch.mock.calls.map(([action]) => `${action.selection.model}/${action.selection.effort}`)).toEqual([]);
+        expect([strip()?.hasAttribute("data-closing"), picker() !== null]).toEqual([false, true]);
+      }
+      await press("Escape");
+      await wait(PRESENCE_EXIT_MS + 40);
+      expect(strip()).toBeNull();
+      // Picker keys work again once the strip is closed.
+      if (!keysWhileOpen) await press("ArrowDown", {}, picker());
+      await press("Enter", {}, picker());
+      const selection = dispatch.mock.calls.at(-1)?.[0]?.selection;
+      expect(selection?.model === "claude-opus-5-5" && selection?.effort === "high").toBe(keysWhileOpen);
+      await act(async () => root.unmount());
+      document.body.replaceChildren();
+      dispatch.mockReset();
+    }
+  });
+
+  it.each(["dial", "list", "chart"])("%s keeps Tab and Shift+Tab inside the open strip, whichever look is on", async (view) => {
+    for (const look of ["theme", "light", "atelier"] as const) {
+      savePickerLook(look);
+      await mount(view);
+      for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
+      await altT();
+      // The checked look tile is the last stop and the Style button the first; the inert view and unchecked tiles are no stops at all.
+      const first = document.querySelector("[data-picker-style-button]");
+      const last = document.querySelector(`[data-picker-look="${look}"]`)!;
+      (last as HTMLElement).focus();
+      expect([(await press("Tab")).defaultPrevented, document.activeElement === first]).toEqual([true, true]);
+      expect([(await press("Tab", { shiftKey: true })).defaultPrevented, document.activeElement === last]).toEqual([true, true]);
+      await press("Escape");
+      expect([strip()?.hasAttribute("data-closing"), picker() !== null]).toEqual([true, true]);
+      await act(async () => root.unmount());
+      document.body.replaceChildren();
+    }
+  });
+
+  it.each(["dial", "list", "chart"])("%s keeps Tab and Shift+Tab inside the open strip after arrows leave its stops", async (view) => {
+    for (const shiftKey of [false, true]) {
+      await mount(view);
+      for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
+      await altT();
+      // Auto is on: Down lands on its tile, Left wraps to Atelier, a tile at tabindex -1 the trap has no stop for.
+      await press("ArrowDown");
+      await press("ArrowLeft");
+      expect(document.activeElement?.getAttribute("data-picker-look")).toBe("atelier");
+      expect((await press("Tab", { shiftKey })).defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(document.querySelector(shiftKey ? '[data-picker-look="theme"]' : "[data-picker-style-button]"));
+      await act(async () => root.unmount());
+      document.body.replaceChildren();
+    }
+  });
+
+  it.each(["dial", "list", "chart"])("%s leaves Tab between its stops to the browser with the strip closed", async (view) => {
+    await mount(view);
+    for (let i = 0; i < 50 && !document.querySelector(".model-dial, .model-chart, .model-cross-stage"); i++) await wait(5);
+    const stops = [...picker()!.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]')];
+    expect(stops.length).toBeGreaterThan(2);
+    const middle = stops.find((el, i) => i > 0 && i < stops.length - 1 && el.tabIndex >= 0)!;
+    for (const shiftKey of [false, true]) {
+      middle.focus();
+      expect([(await press("Tab", { shiftKey })).defaultPrevented, document.activeElement === middle]).toEqual([false, true]);
+    }
+    stops.at(-1)!.focus();
+    expect([(await press("Tab")).defaultPrevented, document.activeElement === stops[0]]).toEqual([true, true]);
+    expect([(await press("Tab", { shiftKey: true })).defaultPrevented, document.activeElement === stops.at(-1)]).toEqual([true, true]);
   });
 
   it("opens the strip with Alt+T from the local-model search box", async () => {

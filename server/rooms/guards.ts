@@ -1,5 +1,6 @@
 // Where team rooms fence off today's paths. Every guard reads `group.hosted`.
 import type { GroupRecord, RoomNotice, Store } from "../store.ts";
+import { onlinePeople, teamBotsWorking, type RoomWorking } from "./door-streams.ts";
 import { noticeText, roomById, roomEntry, roomHostSeats, roomPeople, type RoomPerson } from "./db.ts";
 import { barredPeople } from "./invites.ts";
 import { nameClash } from "./names.ts";
@@ -21,10 +22,10 @@ export const sharedTurn = (store: Pick<Store, "groupByThread">, joined: Readonly
 /** The owner's linked files stay open on a shared group's older tasks; only the shared thread is closed. */
 export const linkedFilesClosed = (group: GroupRecord | undefined, threadId: string) => Boolean(group?.hosted) && group!.threadId === threadId;
 
-export type HostedRoomView = { missing: true } | { name: string; people: RoomPerson[]; joins: RoomJoin[]; teamBots: TeamBot[]; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string };
+export type HostedRoomView = { missing: true } | { name: string; host?: string; people: RoomPerson[]; joins: RoomJoin[]; teamBots: TeamBot[]; online?: string[]; working?: RoomWorking[]; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string };
 
 /** A hosted group restored without its rooms.db rows reads as missing, never as an empty room. */
-export function hostedRoomView(hosted: NonNullable<GroupRecord["hosted"]>, notice?: RoomNotice): HostedRoomView {
+export function hostedRoomView(hosted: NonNullable<GroupRecord["hosted"]>, notice?: RoomNotice, host?: string): HostedRoomView {
   try {
     const room = roomById(hosted.roomId);
     if (!room) return { missing: true };
@@ -33,7 +34,9 @@ export function hostedRoomView(hosted: NonNullable<GroupRecord["hosted"]>, notic
     const names = new Map(joins.map((join) => [join.personId, join.name]));
     const removed = barredPeople(room.id).flatMap((id) => (names.has(id) ? [{ id, name: names.get(id)! }] : []));
     const pinned = notice && roomEntry(room.id, notice.entryId)?.text;
-    return { name: room.name, people: roomPeople(room.id), joins, teamBots: teamBots(room.id), ...(hostSeats.length ? { hostSeats } : {}), ...(removed.length ? { removed } : {}), ...(pinned && pinned !== noticeText(pinned) ? { noticeText: pinned } : {}) };
+    const online = onlinePeople(room.id);
+    const working = teamBotsWorking(room.id);
+    return { name: room.name, ...(host ? { host } : {}), people: roomPeople(room.id), joins, teamBots: teamBots(room.id), ...(online.length ? { online } : {}), ...(working.length ? { working } : {}), ...(hostSeats.length ? { hostSeats } : {}), ...(removed.length ? { removed } : {}), ...(pinned && pinned !== noticeText(pinned) ? { noticeText: pinned } : {}) };
   } catch {
     return { missing: true };
   }

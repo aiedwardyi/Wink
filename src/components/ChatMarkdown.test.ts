@@ -74,6 +74,60 @@ describe("web links", () => {
   });
 });
 
+describe("embedded pictures", () => {
+  const img = (props: Record<string, unknown>) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { threadId: "t1", ...props } as Parameters<typeof ChatMarkdown>[0]));
+    return host;
+  };
+
+  it.each([
+    ["![x](<C:\\Users\\me\\pic.png>)", undefined, "C:\\Users\\me\\pic.png"],
+    ["![x](file:///C:/Users/me/pic.png)", undefined, "C:/Users/me/pic.png"],
+    ["![x](/home/me/pic.png)", undefined, "/home/me/pic.png"],
+  ])("draws %s through the linked-file route", (text, baseDir, path) => {
+    expect(img({ text, baseDir }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
+  });
+
+  it("draws only the alt text of a file-path picture where local links are off", () => {
+    const text = "![x](<C:\\Users\\me\\pic.png>)";
+    const host = img({ text, baseDir: "C:\\bot", localLinks: false });
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.textContent).toBe("x");
+  });
+
+  it.each(["./api/attachments/a.png", "assets/icon.svg", "shots/pic.png"])("keeps the relative picture %s as a web one", (src) => {
+    expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
+  });
+
+  it.each(["![x](C:\\Users\\me\\.orbit\\_a\\-b\\pic.png)", "![x](<C:\\Users\\me\\.orbit\\_a\\-b\\pic.png>)"])("keeps every backslash of %s", (text) => {
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent("C:\\Users\\me\\.orbit\\_a\\-b\\pic.png")}`);
+  });
+
+  it.each([
+    ["![x](C:/bot/Export(final)/chart.png)", "C:/bot/Export(final)/chart.png"],
+    ["![x](C:/bot/R&D/chart.png)", "C:/bot/R&D/chart.png"],
+  ])("keeps %s's forward-slash path as written", (text, path) => {
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
+  });
+
+  it("draws the alt text of a local picture while the reply streams and the picture once it settles", () => {
+    const text = "![x](C:\\Users\\me\\pic.png) and more";
+    const live = img({ text, streaming: true });
+    expect(live.querySelector("img")).toBeNull();
+    expect(live.textContent).toBe("x and more");
+    expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent("C:\\Users\\me\\pic.png")}`);
+  });
+
+  it("draws a web picture while the reply streams", () => {
+    expect(img({ text: "![x](https://example.com/a.png)", streaming: true }).querySelector("img")?.getAttribute("src")).toBe("https://example.com/a.png");
+  });
+
+  it.each(["https://example.com/a.png", "//cdn.example.com/a.png", "/api/attachments/a.png", "/app-icon-192.png?v=2", "/avatars/icon-31-wink.png"])("keeps %s as the picture's own address", (src) => {
+    expect(img({ text: `![x](${src})`, baseDir: "C:\\bot" }).querySelector("img")?.getAttribute("src")).toBe(src);
+  });
+});
+
 // warm-views swallows a throw, so a hook in react-markdown would silently undo the warm.
 it("warms the parser outside a render", () => {
   expect(() => warmMarkdown()).not.toThrow();
@@ -166,6 +220,61 @@ describe("ChatMarkdown paragraphs", () => {
       expect(host.innerHTML).toBe(history.innerHTML);
     } finally {
       await act(async () => { root.unmount(); historyRoot.unmount(); });
+    }
+  });
+});
+
+describe("bot reply look", () => {
+  const text = [
+    "Yes, it fits.", "", "## What you get", "", "- **Speed:** fast.", "- **Cost:** low.", "", "1. One", "2. Two", "",
+    "| a | b |", "|---|---|", "| **1** | 2 |", "", "See [**docs**](https://example.com).",
+  ].join("\n");
+  const render = (reply: boolean) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text, reply }));
+    return host;
+  };
+  const classes = (host: HTMLElement, selector: string) => [...host.querySelectorAll(selector)].map((node) => node.className);
+
+  it("spaces blocks, list items and headings apart with accent markers and firm bold", () => {
+    const host = render(true);
+    expect(host.querySelector(".chat-md")!.className).toContain("[&>*+*]:mt-3.5");
+    expect(host.querySelector(".chat-md")!.className).not.toContain("[&>*+*]:mt-2");
+    for (const list of classes(host, "ul, ol")) expect(list.split(" ")).toEqual(expect.arrayContaining(["space-y-2", "leading-[1.65]", "marker:text-accent-text"]));
+    expect(classes(host, "p")).toEqual(["leading-[1.65]", "leading-[1.65]"]);
+    const heading = host.querySelector(".chat-md > div")!.className.split(" ");
+    expect(heading).toEqual(expect.arrayContaining(["font-semibold", "text-ink", "[.chat-md>*+&]:mt-5", "text-[1.18em]"]));
+    for (const bold of classes(host, "strong")) expect(bold).toBe("font-semibold text-ink [a_&]:text-current");
+  });
+
+  it("keeps the compact look off a bot reply, in the terminal skins and for tables", () => {
+    const compact = render(false);
+    expect(compact.querySelector(".chat-md")!.className).toContain("[&>*+*]:mt-2");
+    expect(classes(compact, "ul, ol")).toEqual(["list-disc space-y-1 pl-5", "list-decimal space-y-1 pl-5"]);
+    expect(classes(compact, "p, strong")).toEqual(Array(6).fill(""));
+    expect(compact.querySelector(".chat-md > div")!.className).toBe("mt-2 text-[15.5px] font-semibold");
+    const tables = (host: HTMLElement) => host.querySelector("table")!.parentElement!.outerHTML.replace(/<strong[^>]*>/g, "<strong>");
+    expect(tables(render(true))).toBe(tables(compact));
+    applySkin("terminal");
+    try {
+      expect(render(true).innerHTML).toBe(compact.innerHTML);
+    } finally {
+      applySkin("precision");
+    }
+  });
+
+  it("switches one mounted message between compact and roomy without changing its hook order", () => {
+    const host = document.createElement("div");
+    const root: Root = createRoot(host);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      act(() => root.render(createElement(ChatMarkdown, { text, reply: false })));
+      act(() => root.render(createElement(ChatMarkdown, { text, reply: true })));
+      expect(host.querySelector(".chat-md")!.className).toContain("[&>*+*]:mt-3.5");
+      expect(errors.mock.calls.flat().join(" ")).not.toMatch(/order of Hooks|more hooks/i);
+    } finally {
+      act(() => root.unmount());
+      errors.mockRestore();
     }
   });
 });

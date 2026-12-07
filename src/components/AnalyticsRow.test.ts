@@ -7,7 +7,7 @@ import { usageStatsSwitched } from "@/lib/usage-stats";
 import { AnalyticsRow } from "./AnalyticsRow";
 
 vi.mock("@/lib/usage-stats", async (original) => ({ ...(await original<typeof import("@/lib/usage-stats")>()), usageStatsSwitched: vi.fn() }));
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.mocked(usageStatsSwitched).mockClear(); });
 
 it("starts off, reads the saved choice and writes only on a click", async () => {
   let saved = false;
@@ -38,4 +38,65 @@ it("starts off, reads the saved choice and writes only on a click", async () => 
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+it("waits for a save still on its way before showing the reopened switch", async () => {
+  let server = true;
+  let land = () => {};
+  const request = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      const wanted = JSON.parse(String(init.body)).enabled;
+      await new Promise<void>((resolve) => { land = resolve; });
+      server = wanted;
+    }
+    return Response.json({ enabled: server, capture: server, period: 7 });
+  });
+  vi.stubGlobal("fetch", request);
+  const open = async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(AnalyticsRow))));
+    return { root, toggle: () => host.querySelector<HTMLButtonElement>('[role="switch"]') };
+  };
+  const closed = await open();
+  await act(async () => closed.toggle()!.click());
+  await act(async () => closed.root.unmount());
+  const row = await open();
+  try {
+    expect(row.toggle()).toBeNull();
+    await act(async () => { land(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(row.toggle()?.getAttribute("aria-checked")).toBe("false");
+    expect(request.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+  } finally { await act(async () => row.root.unmount()); }
+});
+
+it.each([false, true])("hides the switch until the PC answers and warns with Retry when a read or save fails (save applied %s)", async (applied) => {
+  const request = vi.fn().mockRejectedValueOnce(new Error("read failed"))
+    .mockResolvedValueOnce(Response.json({ enabled: true, capture: true })).mockRejectedValueOnce(new Error("reply lost"))
+    .mockResolvedValueOnce(Response.json({ enabled: !applied, capture: !applied }));
+  vi.stubGlobal("fetch", request);
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(AnalyticsRow))));
+    const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"]');
+    const refresh = async () => {
+      const retry = host.querySelector<HTMLButtonElement>('[role="alert"] button');
+      expect(retry).toBeTruthy();
+      await act(async () => retry!.click());
+    };
+    expect(toggle()).toBeNull();
+    expect(host.textContent).toContain("Could not read the reporting setting.");
+    await refresh();
+    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+    expect(usageStatsSwitched).not.toHaveBeenCalled();
+    await act(async () => toggle()!.click());
+    expect(toggle()).toBeNull();
+    expect(host.textContent).toContain("Could not confirm the change.");
+    expect(usageStatsSwitched).toHaveBeenCalledExactlyOnceWith(false);
+    await refresh();
+    expect(toggle()?.getAttribute("aria-checked")).toBe(String(!applied));
+    expect(usageStatsSwitched).toHaveBeenCalledOnce();
+    expect(request.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+  } finally { await act(async () => root.unmount()); }
 });

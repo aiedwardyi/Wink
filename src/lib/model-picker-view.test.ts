@@ -4,8 +4,15 @@ import { loadModelPickerView, nextPickerStyle, saveModelPickerView } from "./mod
 afterEach(() => vi.unstubAllGlobals());
 
 describe("model picker view", () => {
-  it("defaults to the dial for missing and invalid preferences", () => {
-    for (const value of [null, "unknown", "dial", "machine"]) {
+  it("opens Quick for missing, empty, invalid and saved Quick preferences", () => {
+    for (const value of [null, "", "unknown", "quick"]) {
+      vi.stubGlobal("localStorage", { getItem: () => value });
+      expect(loadModelPickerView()).toBe("quick");
+    }
+  });
+
+  it("keeps a saved dial, and a saved Machine opens the dial", () => {
+    for (const value of ["dial", "machine"]) {
       vi.stubGlobal("localStorage", { getItem: () => value });
       expect(loadModelPickerView()).toBe("dial");
     }
@@ -25,14 +32,27 @@ describe("model picker view", () => {
     expect(loadModelPickerView()).toBe("dial");
   });
 
-  it("tolerates unavailable storage", () => {
-    vi.stubGlobal("localStorage", {
-      getItem: () => { throw new Error("blocked"); },
-      setItem: () => { throw new Error("blocked"); },
+  describe("with unavailable storage", () => {
+    // The session fallback is module state, so each test loads its own copy.
+    const blocked = async () => {
+      vi.resetModules();
+      vi.stubGlobal("localStorage", {
+        getItem: () => { throw new Error("blocked"); },
+        setItem: () => { throw new Error("blocked"); },
+      });
+      return import("./model-picker-view");
+    };
+
+    it("opens Quick in a fresh session", async () => {
+      const view = await blocked();
+      expect(view.loadModelPickerView()).toBe("quick");
     });
-    expect(loadModelPickerView()).toBe("dial");
-    expect(() => saveModelPickerView("list")).not.toThrow();
-    expect(loadModelPickerView()).toBe("list");
+
+    it("keeps a save for the session", async () => {
+      const view = await blocked();
+      expect(() => view.saveModelPickerView("list")).not.toThrow();
+      expect(view.loadModelPickerView()).toBe("list");
+    });
   });
 });
 

@@ -4,6 +4,7 @@ import type { Message } from "@/state/store";
 import { prefersReducedMotion } from "./arrival-glow";
 import { linkedFileSrc, localLinks, showKind, type ShowKind } from "./chat-media";
 import { SHORTCUTS } from "./shortcuts";
+import { trackScreen } from "./usage-stats";
 
 export { linkedFileSrc, localLinks, showKind, showName, type ShowKind } from "./chat-media";
 
@@ -80,7 +81,7 @@ const openedTab = z.union([z.enum(["workers", "media", "check", "map", "timeline
 export type PaneEntry = z.infer<typeof openedTab> | "terminal";
 export type PaneTool = Exclude<PaneEntry, ShowItem>;
 export const PANE_TOOLS: readonly PaneTool[] = ["workers", "media", "check", "map", "timeline", "terminal"];
-// Alt plus the letter opens the tool. Alt+M, R, T, I and U are taken app-wide; Terminal keeps Ctrl+`.
+// Alt plus the letter opens or shuts the tool. Alt+M, R, T, I and U are taken app-wide and V by Muse's voice input; Terminal keeps Ctrl+`.
 export const PANE_KEY: Record<Exclude<PaneTool, "terminal">, string> = { workers: SHORTCUTS.workers[1], media: SHORTCUTS.media[1], check: SHORTCUTS.check[1], map: SHORTCUTS.map[1], timeline: SHORTCUTS.timeline[1] };
 export const PANE_TABS_KEY = "omb-pane-tabs";
 export const tabKey = (tab: PaneEntry) => typeof tab === "string" ? tab : `file:${tab.src ?? tab.path}`;
@@ -140,7 +141,8 @@ export function moveTab(threadId: string, key: string, before: string | null) {
   emit();
 }
 
-const onTab = (threadId: string): string | null =>
+/** The key of the tab this chat's pane is on; null on the tool list or with no pane. */
+export const onTab = (threadId: string): string | null =>
   terminal === threadId ? "terminal" : working === threadId ? "workers" : mapping === threadId ? "map" : timeline === threadId ? "timeline" : media === threadId ? "media" : checking === threadId ? "check" : tools === threadId ? null : showing?.threadId === threadId ? tabKey(showing) : null;
 
 /** Closes one tab; the open one hands over to `next`, else to the tool list, in one update so the pane never shuts between them. */
@@ -183,6 +185,10 @@ function leaveFile(threadId: string) {
 
 let pulses = 0;
 
+const PANE_SCREENS = { file: "pane-files", map: "pane-code", media: "pane-media", check: "pane-check", timeline: "pane-timeline" } as const;
+/** A tab came to the front, by click, key, link or restore; Workers and Terminal count in their own views. */
+const fronted = (tab: keyof typeof PANE_SCREENS) => trackScreen(PANE_SCREENS[tab]);
+
 /** False when this exact file was already on the Show tab, so nothing changed. */
 function openItem(next: ShowItem): boolean {
   last.set(next.threadId, next);
@@ -199,6 +205,7 @@ function openItem(next: ShowItem): boolean {
   timeline = null;
   tools = null;
   terminal = null;
+  fronted("file");
   emit();
   return true;
 }
@@ -218,6 +225,7 @@ export function usePanePulse(): number {
 function openMedia(threadId: string) {
   addTab(threadId, "media");
   if (media === threadId) return;
+  fronted("media");
   media = threadId;
   leaveFile(threadId);
   checking = null;
@@ -238,6 +246,7 @@ export function showMedia(threadId: string) {
 export function showCheck(threadId: string) {
   addTab(threadId, "check");
   if (checking === threadId) return;
+  fronted("check");
   checking = threadId;
   leaveFile(threadId);
   media = null;
@@ -251,7 +260,8 @@ export function showCheck(threadId: string) {
 
 export const checkThread = () => checking;
 
-let parked: { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null } | null = null;
+type PaneAt = { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null };
+let parked: PaneAt | null = null;
 
 /** Shuts the pane but keeps the tab it was on, for unparkShow. */
 export function parkShow() {
@@ -268,6 +278,28 @@ export function unparkShow(threadId?: string): boolean {
   ({ showing, media, checking, mapping, working, timeline, tools, terminal } = was);
   emit();
   return true;
+}
+
+export type PaneHop = { threadId: string; at: PaneAt; terminalTab: boolean };
+
+/** Where this chat's pane stood before the terminal took it, for endPaneHop; null while it was shut. */
+export function paneHop(threadId: string): PaneHop | null {
+  if (!paneOpen(threadId) && checking !== threadId) return null;
+  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal }, terminalTab: paneTabs(threadId).includes("terminal") };
+}
+
+/** Puts the pane back where paneHop found it, without the Terminal tab the hop added; a tab closed meanwhile falls to another tab, else the tool list. */
+export function endPaneHop(hop: PaneHop) {
+  if (!hop.terminalTab) keepTabs(hop.threadId, paneTabs(hop.threadId).filter((tab) => tab !== "terminal"));
+  const { at, threadId } = hop;
+  const was = at.showing?.threadId === threadId ? tabKey(at.showing) : at.media === threadId ? "media" : at.checking === threadId ? "check" : at.mapping === threadId ? "map" : at.working === threadId ? "workers" : at.timeline === threadId ? "timeline" : null;
+  const tabs = paneTabs(threadId);
+  if (was && !tabs.some((tab) => tabKey(tab) === was)) {
+    openEntry(threadId, tabs.find((tab) => tab !== "terminal") ?? "tools");
+    return;
+  }
+  ({ showing, media, checking, mapping, working, timeline, tools, terminal } = at);
+  emit();
 }
 
 export function closeShow() {
@@ -379,6 +411,7 @@ export function useCheckThread(): string | null {
 function openMap(threadId: string) {
   addTab(threadId, "map");
   if (mapping === threadId) return;
+  fronted("map");
   mapping = threadId;
   leaveFile(threadId);
   checking = null;
@@ -426,6 +459,7 @@ export function useWorkersThread(): string | null {
 function openTimeline(threadId: string) {
   addTab(threadId, "timeline");
   if (timeline === threadId) return;
+  fronted("timeline");
   timeline = threadId;
   leaveFile(threadId);
   checking = null;

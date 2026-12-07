@@ -103,6 +103,16 @@ describe("team manifests", () => {
     expect(manifest.team).not.toHaveProperty("room");
   });
 
+  it("refuses Instructions past what sync carries", () => {
+    const team = (description: string) => ({
+      format: "openmaus.team",
+      version: 2,
+      team: { name: "Engineering", members: [{ key: "lead", name: "Ada", description, appearance: { color: "purple" } }] },
+    });
+    expect(parseTeamManifest(team("D".repeat(4_000))).team.members[0]?.description).toHaveLength(4_000);
+    expect(() => parseTeamManifest(team("D".repeat(4_001)))).toThrow("is too long");
+  });
+
   it("rejects unsupported versions and dangling member references", () => {
     expect(() => parseTeamManifest({ format: "openmaus.team", version: 99 })).toThrow("not supported");
     expect(() =>

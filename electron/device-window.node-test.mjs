@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { createPublicKey, randomBytes, verify } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { request } from "node:http";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -9,9 +11,10 @@ import vm from "node:vm";
 
 import { contextMenuTemplate } from "./context-menu.mjs";
 import { saveImageCopy } from "./open-file.mjs";
+import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 
 const require = createRequire(import.meta.url);
-const { DEVICE_WINDOW_PARTITION, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
+const { DEVICE_WINDOW_PARTITION, PHONE_COOKIE, relayHandOff, relayHandOffReady, deviceLinkPage, deviceLinkedFileName, devicePickTarget, deviceTailnet, deviceUnreachablePage, deviceWindowTitle, deviceWindowUrl, normalizedHost, openOrFocus, readyRelayDeviceUrl, relayDeviceUrl, saveDeviceLinkedFile, selfHostFromStatus, tailnetFromStatus, watchDeviceLoad } = require("./device-window.cjs");
 const { sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
 
 function openDeviceWindowSource(main) {
@@ -26,7 +29,7 @@ function remoteImageMenu({ canceled = false, status = 200 } = {}) {
   const source = openDeviceWindowSource(readFileSync(new URL("./main.mjs", import.meta.url), "utf8"));
   const listener = /win\.webContents\.on\("context-menu", ([\s\S]*?\n    \})\);/.exec(source)?.[1];
   assert.ok(listener, "remote device windows must register a context-menu listener");
-  const copies = [], fetches = [], writes = [], errors = [], popups = [];
+  const copies = [], fetches = [], writes = [], errors = [], popups = [], links = [];
   const bytes = Buffer.from("remote image bytes");
   const devices = {
     async fetch(url) {
@@ -39,13 +42,13 @@ function remoteImageMenu({ canceled = false, status = 200 } = {}) {
   let items;
   const callback = vm.runInNewContext(`(${listener})`, {
     win, devices, contextMenuTemplate, nativeText: (key) => key,
-    clipboard: { writeText: () => {} },
+    clipboard: { writeText: (href) => links.push(href) },
     Menu: { buildFromTemplate: (template) => { items = template; return { popup: (options) => popups.push(options) }; } },
     app: { getPath: () => "downloads" },
     dialog: { showSaveDialog: async () => ({ canceled, filePath: "saved.png" }), showErrorBox: (...args) => errors.push(args) },
     saveImageCopy: (url, options) => saveImageCopy(url, { ...options, fsp: { writeFile: async (...args) => writes.push(args) } }),
   });
-  return { callback, win, copies, fetches, writes, errors, popups, bytes, items: () => items };
+  return { callback, win, copies, fetches, writes, errors, popups, bytes, links, items: () => items };
 }
 
 const remoteImageParams = { mediaType: "image", srcURL: "https://home.tail1234.ts.net/api/attachments/shot.png", x: 32, y: 47, frame: {} };
@@ -90,6 +93,26 @@ test("remote image menu ignores non-image targets", () => {
   menu.callback({}, { mediaType: "none", selectionText: "remote text" });
   assert.equal(menu.items(), undefined);
   assert.deepEqual(menu.popups, []);
+});
+
+test("remote device chat link menu copies the url", () => {
+  const menu = remoteImageMenu();
+  const href = "https://example.com/guide";
+  menu.callback({}, {
+    mediaType: "none",
+    linkURL: href,
+    isEditable: false,
+    misspelledWord: "",
+    selectionText: "",
+    dictionarySuggestions: [],
+    editFlags: { canUndo: false, canRedo: false, canCut: false, canCopy: false, canPaste: false, canSelectAll: true },
+    frame: { id: 1 },
+  });
+  assert.equal(menu.items()[0].label, "native.copyLink");
+  menu.items()[0].click();
+  assert.deepEqual(menu.links, [href]);
+  assert.equal(menu.popups[0].window, menu.win);
+  assert.equal(menu.popups[0].frame.id, 1);
 });
 
 class FakeWindow extends EventEmitter {
@@ -432,11 +455,14 @@ const LABEL = "abcdefghijklmnop";
 const RELAY_PC = `${LABEL}.wink.test`;
 
 // Runs main's real openDeviceWindow with no window, browser or tailscale call.
-function openDevice({ teamRelay = "wink.test", tailnet = "", request, externalError, cookies = [] } = {}) {
+function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, externalError, cookies = [], relayCookies = [] } = {}) {
   const source = openDeviceWindowSource(readFileSync(new URL("./main.mjs", import.meta.url), "utf8"));
-  const external = [], windows = [], pages = [];
-  let listener, closed = false;
+  const external = [], windows = [], pages = [], saved = [];
+  let listener, closed = false, shown = 0;
+  const offline = async () => { throw new TypeError("no network in tests"); };
   const win = {
+    show: () => void shown++,
+    focus: () => {},
     webContents: {
       id: 1,
       session: { webRequest: { onCompleted: (_filter, callback) => { listener = callback; } } },
@@ -445,6 +471,8 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, externalEr
       setWindowOpenHandler: () => {},
     },
     on: () => {},
+    once: () => {},
+    off: () => {},
     close: () => { closed = true; },
     isDestroyed: () => closed,
     loadURL: async (url) => void pages.push(url),
@@ -454,10 +482,17 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, externalEr
     shell: { openExternal: async (url) => {
       if (externalError) throw externalError;
       external.push(url);
+      void browse?.(url);
     } },
     localTailnet: async () => tailnet,
-    session: { fromPartition: (name) => ({ cookies: { get: async ({ url }) => (name === DEVICE_WINDOW_PARTITION && url === "https://home.tail1234.ts.net" ? cookies : []) } }) },
+    session: { fromPartition: (name) => ({ cookies: {
+      get: async ({ url }) => (name !== DEVICE_WINDOW_PARTITION ? [] : url === "https://home.tail1234.ts.net" ? cookies : url === `https://${RELAY_PC}` ? relayCookies : []),
+      set: async (cookie) => void saved.push([name, cookie]),
+    } }) },
     readyRelayDeviceUrl: (host, base) => readyRelayDeviceUrl(host, base, request),
+    relayHandOffReady: (origin) => relayHandOffReady(origin, request ?? offline),
+    relayHandOff: (origin, options) => relayHandOff(origin, { ...options, request: request ?? offline, wait: (ms) => (ms > 60_000 ? new Promise(() => {}) : Promise.resolve()) }),
+    PHONE_COOKIE, os: { hostname: () => "Laptop" }, URL, AbortController,
     relayDeviceUrl,
     deviceWindowUrl,
     openOrFocus: (byOrigin, key, create) => {
@@ -474,13 +509,51 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, externalEr
     WINDOW_ICON: "", verifyProbe: null, DEVICE_WINDOW_PARTITION, nativeText: (key) => key,
     setDevicePermissions: () => {}, deviceOrigin: null, micAllowed: null,
     watchDeviceLoad: () => ({}), slog: () => {}, deviceConnectingPage: () => "",
-    startDeviceWindow: (window, _loading, url) => window.loadURL(url),
+    startDeviceWindow: (window, _loading, url) => window.loadURL(url), uiLocale: () => "ko",
   });
   async function complete(statusCode, url = "https://home.tail1234.ts.net/api/bots") {
     listener?.({ statusCode, url, resourceType: "xhr", webContentsId: 1 });
     await new Promise(setImmediate);
   }
-  return { open, external, windows, pages, complete, closed: () => closed };
+  return { open, external, windows, pages, saved, complete, closed: () => closed, shown: () => shown };
+}
+
+/** Lets a window's background sign-in run until `done`, or a moment when there is nothing to wait on. */
+async function settle(done) {
+  for (let i = 0; i < (done ? 400 : 20) && !done?.(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+const PHONE_TOKEN = `wkd_${"t".repeat(43)}`;
+
+/**
+ * A relay PC whose Wink takes the app hand-off, and the browser that signs in to it: the browser takes a
+ * one-time code to the port in the link, and the PC answers `claimed` to a claim signed by the link's key.
+ */
+function handOffPc({ ready = 204, claimed = () => Response.json({ ok: true, phone: { id: "p1", name: "Laptop" }, token: PHONE_TOKEN }) } = {}) {
+  const calls = [], codes = new Map(), loopback = [];
+  const browse = async (href) => {
+    const link = new URL(href);
+    if (link.pathname !== "/pair" || !link.searchParams.has("app")) return;
+    const code = randomBytes(32).toString("base64url");
+    codes.set(code, link.searchParams.get("app"));
+    const back = `http://127.0.0.1:${link.searchParams.get("port")}/?code=${code}`;
+    const sent = [back, 0, ""];
+    loopback.push(sent);
+    const answer = await fetch(back);
+    sent[2] = await answer.text();
+    sent[1] = answer.status;
+  };
+  const request = async (url, init) => {
+    calls.push({ url: url.href, method: init.method, body: init.body, redirect: init.redirect });
+    if (url.pathname !== "/api/phone/app-claim") return new Response(null, { status: 404 });
+    if (init.method === "HEAD") return new Response(null, { status: ready });
+    const { code, nonce, proof } = JSON.parse(init.body);
+    const key = codes.get(code);
+    const signed = key && verify(null, Buffer.from(`wink-app-claim/1\0${url.host}\0${code}\0${nonce}`), createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: key }, format: "jwk" }), Buffer.from(proof, "base64url"));
+    if (!signed) return Response.json({ error: "no-sign-in" }, { status: 404 });
+    return claimed();
+  };
+  return { request, browse, calls, loopback };
 }
 
 async function assertRefused(hosts) {
@@ -492,11 +565,123 @@ async function assertRefused(hosts) {
   }
 }
 
-test("openDeviceWindow opens a team relay host in the default browser with no tailnet", async () => {
+test("a relay PC whose Wink can't hand a sign-in to the app still opens in the default browser", async () => {
+  for (const ready of [404, 409, 503]) {
+    const pc = handOffPc({ ready });
+    const device = openDevice({ request: pc.request });
+    assert.equal(await device.open(RELAY_PC, "Home"), true);
+    assert.deepEqual(device.external, [`https://${RELAY_PC}/pair?g=1`]);
+    assert.deepEqual(device.windows, []);
+    assert.deepEqual(pc.calls.map((call) => [call.url, call.method]), [[`https://${RELAY_PC}/api/phone/app-claim`, "HEAD"]]);
+  }
   const device = openDevice();
   assert.equal(await device.open(RELAY_PC, "Home"), true);
   assert.deepEqual(device.external, [`https://${RELAY_PC}/pair?g=1`]);
   assert.deepEqual(device.windows, []);
+});
+
+test("a relay-only PC opens in the Wink window, signed in once through the browser", async () => {
+  const pc = handOffPc();
+  const device = openDevice({ request: pc.request, browse: pc.browse });
+  assert.equal(await device.open(RELAY_PC, "Home"), true);
+  await settle(() => device.pages.at(-1) === `https://${RELAY_PC}/` && pc.loopback[0]?.[1]);
+  assert.deepEqual(device.windows, [`https://${RELAY_PC}`]);
+  assert.equal(device.external.length, 1);
+  const opened = new URL(device.external[0]);
+  assert.equal(`${opened.origin}${opened.pathname}`, `https://${RELAY_PC}/pair`);
+  assert.deepEqual([...opened.searchParams.keys()], ["g", "app", "port"]);
+  assert.match(opened.searchParams.get("app"), /^[A-Za-z0-9_-]{43}$/);
+  // The browser's code reached this app's loopback, whose answer tells the tab Wink is open.
+  assert.deepEqual(pc.loopback.map(([url, status]) => [new URL(url).host, status]), [[`127.0.0.1:${opened.searchParams.get("port")}`, 200]]);
+  const done = pc.loopback[0][2];
+  assert.match(done, /<html lang="ko">/);
+  assert.match(done, /<div[^>]*><svg[^>]*aria-label="Wink".*?<\/svg><h2[^>]*><svg[^>]*aria-hidden="true".*?<\/svg>packaged\.deviceTabOpen<\/h2><p[^>]*>packaged\.deviceTabClose<\/p>/);
+  assert.doesNotMatch(done, /google\.failedHint|<script|<button/);
+  const claims = pc.calls.filter((call) => call.method === "POST");
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].url, `https://${RELAY_PC}/api/phone/app-claim`);
+  assert.equal(claims[0].redirect, "error");
+  const body = JSON.parse(claims[0].body);
+  assert.deepEqual(Object.keys(body), ["code", "nonce", "proof", "name"]);
+  assert.equal(body.name, "Laptop");
+  assert.equal(body.code, new URL(pc.loopback[0][0]).searchParams.get("code"));
+  assert.deepEqual(device.saved, [[DEVICE_WINDOW_PARTITION, {
+    url: `https://${RELAY_PC}/`, name: "__Host-wink_phone", value: PHONE_TOKEN, path: "/", secure: true, httpOnly: true, sameSite: "lax",
+    expirationDate: device.saved[0][1].expirationDate,
+  }]]);
+  assert.equal(device.pages.at(-1), `https://${RELAY_PC}/`);
+  assert.ok(device.shown() >= 1);
+});
+
+test("a lost claim body signs the Wink window in without falling back to the browser", async () => {
+  const pc = handOffPc();
+  let claims = 0;
+  const device = openDevice({ browse: pc.browse, request: async (url, init) => {
+    const response = await pc.request(url, init);
+    if (init.method !== "POST" || ++claims !== 1) return response;
+    const body = new ReadableStream({ start: (stream) => stream.error(new TypeError("connection closed")) });
+    return new Response(body, { status: response.status });
+  } });
+  assert.equal(await device.open(RELAY_PC, "Home"), true);
+  await settle(() => device.closed() || device.pages.at(-1) === `https://${RELAY_PC}/`);
+  assert.equal(device.external.length, 1);
+  assert.equal(device.closed(), false);
+  assert.equal(device.pages.at(-1), `https://${RELAY_PC}/`);
+  assert.equal(device.saved.length, 1);
+  assert.equal(claims, 2);
+});
+
+test("Tailscale off: a PC with a tailnet and a relay host opens over the relay, not Settings", async () => {
+  // SIGNIN-HARD M4: a fresh entry keeps both addresses; with no local tailnet the click used to answer false.
+  const pc = handOffPc();
+  const device = openDevice({ request: pc.request, relayCookies: [{ name: PHONE_COOKIE }] });
+  assert.equal(await device.open("home.tail1234.ts.net", "Home", RELAY_PC), true);
+  await settle();
+  assert.deepEqual(device.windows, [`https://${RELAY_PC}`]);
+  // Signed in once already: no browser, no claim, straight to Home.
+  assert.deepEqual(device.external, []);
+  assert.deepEqual(pc.calls, []);
+  assert.deepEqual(device.pages, [`https://${RELAY_PC}/`]);
+});
+
+test("Tailscale off with a relay host Home hasn't signed in yet signs in through the browser", async () => {
+  const pc = handOffPc();
+  const device = openDevice({ request: pc.request, browse: pc.browse });
+  assert.equal(await device.open("home.tail1234.ts.net", "Home", RELAY_PC), true);
+  await settle(() => device.pages.at(-1) === `https://${RELAY_PC}/`);
+  assert.deepEqual(device.windows, [`https://${RELAY_PC}`]);
+  assert.match(device.external[0], new RegExp(`^https://${RELAY_PC}/pair\\?g=1&app=`));
+  assert.equal(device.pages.at(-1), `https://${RELAY_PC}/`);
+});
+
+test("Tailscale off and no relay host still sends the click to Settings", async () => {
+  const device = openDevice();
+  assert.equal(await device.open("home.tail1234.ts.net", "Home"), false);
+  assert.equal(await device.open("home.tail1234.ts.net", "Home", `${LABEL}.other.test`), false);
+  assert.deepEqual(device.external, []);
+  assert.deepEqual(device.windows, []);
+});
+
+test("a refused hand-off falls back to the browser and closes the window", async () => {
+  const pc = handOffPc({ claimed: () => Response.json({ error: "google-unavailable" }, { status: 409 }) });
+  const device = openDevice({ request: pc.request, browse: pc.browse });
+  assert.equal(await device.open(RELAY_PC, "Home"), true);
+  await settle(() => device.closed());
+  assert.equal(device.external.length, 2);
+  assert.equal(device.external[1], `https://${RELAY_PC}/pair?g=1`);
+  assert.equal(device.closed(), true);
+  assert.deepEqual(device.saved, []);
+});
+
+test("a browser that can't open leaves the window on the Can't reach page", async () => {
+  const pc = handOffPc();
+  const device = openDevice({ request: pc.request, externalError: new Error("browser unavailable") });
+  assert.equal(await device.open(RELAY_PC, "Home"), true);
+  await settle();
+  assert.match(device.pages.at(-1), /^data:text\/html/);
+  assert.match(decodeURIComponent(device.pages.at(-1)), /packaged\.deviceRelayUnreachableHelp/);
+  assert.equal(device.closed(), false);
+  assert.deepEqual(device.saved, []);
 });
 
 test("opens a never-pasted PC in the browser before any app window", async () => {
@@ -634,7 +819,7 @@ test("reads the tailnet from tailscale status", () => {
 
 test("this PC's host from ORBIT_REMOTE_HOST is normalized like the tailscale status path", async () => {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  const start = main.indexOf("async function localTailnet()");
+  const start = main.indexOf("async function localTailnet(");
   const end = main.indexOf("\n}", start) + 2;
   assert.ok(start >= 0 && end > start, "localTailnet slice bounds not found");
   const normalized = [];
@@ -651,27 +836,104 @@ test("this PC's host from ORBIT_REMOTE_HOST is normalized like the tailscale sta
   assert.deepEqual(normalized, [" Work.tail1234.ts.net "]);
 });
 
+test("reads no tailnet while Tailscale is not running", () => {
+  const status = (BackendState) => JSON.stringify({ BackendState, Self: { DNSName: "home.tail1234.ts.net." } });
+  assert.equal(tailnetFromStatus(status("Running")), "tail1234.ts.net");
+  for (const state of ["Stopped", "NeedsLogin", "Starting", "NoState"]) assert.equal(tailnetFromStatus(status(state)), "", state);
+});
+
+// Runs main's real tailnet lookup and the route openDeviceWindow picks, with `tailscale status` answering `answer()`.
+function tailnetRoute(answer, env = {}, platform = "win32") {
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const slice = (start, end) => main.slice(main.indexOf(start), main.indexOf(end, main.indexOf(start) + start.length));
+  const calls = { status: 0 };
+  const context = vm.createContext({
+    deviceTailnet, tailnetFromStatus, selfHostFromStatus, normalizedHost, deviceWindowUrl, relayDeviceUrl, tailscaleCommands, URL,
+    process: { platform, env },
+    GOOGLE_CLIENT: { teamRelay: "wink.test" },
+    execFile: (command, _args, _options, done) => {
+      calls.status++;
+      const [error, stdout] = answer(command);
+      done(error, stdout);
+    },
+  });
+  const lookup = vm.runInContext(`${slice("let cachedTailnet", "// The PC's login cookie")}\nlocalTailnet`, context);
+  const route = vm.runInContext(`${slice("async function openDeviceWindow(", "  const url = ")}  return relayPc ? "relay" : "tailnet";\n}\nopenDeviceWindow`, context);
+  return { calls, lookup, route };
+}
+
+test("a PC with both addresses takes its relay once Tailscale stops while Wink runs", async () => {
+  const running = JSON.stringify({ BackendState: "Running", Self: { DNSName: "work.tail1234.ts.net." } });
+  for (const stopped of [[new Error("Tailscale is not running"), ""], [null, JSON.stringify({ BackendState: "Stopped", Self: { DNSName: "work.tail1234.ts.net." } })]]) {
+    let on = true;
+    const pc = tailnetRoute(() => (on ? [null, running] : stopped));
+    assert.equal(await pc.lookup(), "tail1234.ts.net");
+    on = false;
+    assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "relay");
+    on = true;
+    assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
+  }
+});
+
+test("a tailnet-only PC keeps the tailnet found earlier", async () => {
+  const pc = tailnetRoute(() => [null, JSON.stringify({ BackendState: "Running", Self: { DNSName: "work.tail1234.ts.net." } })]);
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home"), "tailnet");
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home"), "tailnet");
+  assert.equal(pc.calls.status, 1);
+});
+
+test("a PC with both addresses checks Tailscale on every open with a configured host", async () => {
+  let BackendState = "Running";
+  const pc = tailnetRoute(() => [null, JSON.stringify({ BackendState })], { ORBIT_REMOTE_HOST: "Work.tail1234.ts.net" });
+  assert.equal(await pc.lookup(), "tail1234.ts.net");
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
+  BackendState = "Stopped";
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "relay");
+  BackendState = "Running";
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
+  assert.equal(pc.calls.status, 4);
+});
+
+test("a Mac with only the bundled Tailscale CLI uses the relay only after Tailscale stops", async () => {
+  let BackendState = "Running";
+  const pc = tailnetRoute((command) => (
+    command === "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+      ? [null, JSON.stringify({ BackendState, Self: { DNSName: "work.tail1234.ts.net." } })]
+      : [new Error("missing executable"), ""]
+  ), { ORBIT_REMOTE_HOST: "work.tail1234.ts.net" }, "darwin");
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "tailnet");
+  BackendState = "Stopped";
+  assert.equal(await pc.route("home.tail1234.ts.net", "Home", RELAY_PC), "relay");
+});
+
 test("reads this PC's own host from tailscale status", () => {
   assert.equal(selfHostFromStatus(JSON.stringify({ Self: { DNSName: "Work.tail1234.ts.net." } })), "work.tail1234.ts.net");
   for (const bad of [JSON.stringify({ Self: { DNSName: "work.example.com." } }), "{not json", undefined]) assert.equal(selfHostFromStatus(bad), "");
 });
 
 // Runs main's real will-navigate handler for Home's window on Work.
-function homeWindowOnWork() {
+function homeWindowOnWork({ relayPc = "", origin = "https://home.tail1234.ts.net/", tailnet = "tail1234.ts.net", ownRelay = "" } = {}) {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const start = main.indexOf('win.webContents.on("will-navigate"');
   const end = main.indexOf('win.webContents.on("will-redirect"', start);
   assert.ok(start >= 0 && end > start, "will-navigate slice bounds not found");
-  const calls = { external: [], opened: [], focused: 0 };
+  const calls = { external: [], opened: [], focused: 0, paired: 0 };
   let navigate;
+  const win = { webContents: { on: (_name, listener) => { navigate = listener; } } };
   vm.runInNewContext(main.slice(start, end), {
-    win: { webContents: { on: (_name, listener) => { navigate = listener; } } },
-    url: new URL("https://home.tail1234.ts.net/"),
-    tailnet: "tail1234.ts.net",
+    win,
+    url: new URL(origin),
+    relayPc,
+    URL,
+    devicePairing: new Map([[win, () => void calls.paired++]]),
+    tailnet,
     cachedSelfHost: "work.tail1234.ts.net",
     linkedFile: () => false,
     sameDesktopViewerOrigin,
     devicePickTarget,
+    relayDeviceUrl,
+    base: "wink.test",
+    ownRelayHost: async () => ownRelay,
     safeExternalUrl: (target) => target,
     shell: { openExternal: async (target) => void calls.external.push(target) },
     activateMainWindow: () => void calls.focused++,
@@ -860,4 +1122,115 @@ test("main process downloads PC linked files instead of opening the browser", ()
   assert.ok(open.includes("handleDeviceLinkedFile(target, url.origin"));
   assert.ok(main.includes("await saveDeviceLinkedFile(response, filePath)"));
   assert.ok(main.includes('nativeText("packaged.deviceFileFailed")'));
+});
+
+test("links in a relay PC's window open outside it, and its Google button signs in through the browser", () => {
+  // A relay window opens only when this PC has no tailnet.
+  const { calls, go } = homeWindowOnWork({ relayPc: RELAY_PC, origin: `https://${RELAY_PC}/`, tailnet: "" });
+  assert.equal(go(`https://${RELAY_PC}/threads`), false);
+  assert.equal(go(`https://${RELAY_PC}/api/phone/google/start`), true);
+  assert.equal(calls.paired, 1);
+  const links = ["https://example.com/", "https://home.tail1234.ts.net/", `https://${LABEL.replace("a", "b")}.wink.test/threads`, `https://${LABEL.replace("a", "b")}.other.test/`];
+  for (const link of links) assert.equal(go(link), true);
+  assert.deepEqual(calls.external, links);
+  assert.deepEqual(calls.opened, []);
+  assert.equal(calls.focused, 0);
+});
+
+test("picking PCs in a relay PC's window follows the PC menu rules, never the browser", async () => {
+  const work = `${LABEL.replace("a", "w")}.wink.test`;
+  const laptop = `${LABEL.replace("a", "l")}.wink.test`;
+  const { calls, go } = homeWindowOnWork({ relayPc: RELAY_PC, origin: `https://${RELAY_PC}/`, tailnet: "", ownRelay: work });
+  assert.equal(go(`https://${work}/`), true);
+  assert.equal(go(`https://${laptop}/`), true);
+  await new Promise(setImmediate);
+  assert.equal(calls.focused, 1);
+  assert.deepEqual(calls.opened, [[laptop, laptop.split(".")[0]]]);
+  assert.deepEqual(calls.external, []);
+});
+
+/** A loopback that hands over `code` at once, or never. */
+const fakeLoopback = (code) => async () => ({ port: 5, code: code ? Promise.resolve(code) : new Promise(() => {}), answer: async () => {}, close: () => {} });
+
+test("relayHandOff gives up when the window closes or the sign-in never finishes", async () => {
+  const stop = new AbortController();
+  const closedEarly = relayHandOff(`https://${RELAY_PC}`, {
+    request: async () => assert.fail("no claim"), openExternal: async () => {}, setCookie: async () => assert.fail("no cookie"),
+    signal: stop.signal, listen: fakeLoopback(null), wait: () => new Promise(() => {}),
+  });
+  stop.abort();
+  assert.equal(await closedEarly, "closed");
+  const closing = new AbortController();
+  const closedMidClaim = await relayHandOff(`https://${RELAY_PC}`, {
+    request: async () => (closing.abort(), Response.json({ ok: true, token: PHONE_TOKEN })), openExternal: async () => {}, setCookie: async () => assert.fail("no cookie"),
+    signal: closing.signal, listen: fakeLoopback("c".repeat(43)), wait: () => new Promise(() => {}),
+  });
+  assert.equal(closedMidClaim, "closed");
+  const waits = [];
+  const timedOut = await relayHandOff(`https://${RELAY_PC}`, {
+    request: async () => assert.fail("no claim"), openExternal: async () => {}, setCookie: async () => assert.fail("no cookie"),
+    listen: fakeLoopback(null), wait: async (ms) => void waits.push(ms),
+  });
+  assert.equal(timedOut, "timeout");
+  assert.deepEqual(waits, [5 * 60_000]);
+  for (const token of ["wkd_short", "not-a-token", 42, null]) {
+    const refused = await relayHandOff(`https://${RELAY_PC}`, {
+      request: async () => Response.json({ ok: true, token }), openExternal: async () => {}, setCookie: async () => assert.fail("no cookie"),
+      listen: fakeLoopback("c".repeat(43)), wait: () => new Promise(() => {}),
+    });
+    assert.equal(refused, "refused", String(token));
+  }
+});
+
+test("relayHandOff asks again with a fresh nonce when a claim's reply is lost, until the PC's hold ends", async () => {
+  for (const lost of [() => { throw new TypeError("reply lost"); }, () => new Response(null, { status: 503 }), () => new Response(null, { status: 429 })]) {
+    const bodies = [], cookies = [];
+    const result = await relayHandOff(`https://${RELAY_PC}`, {
+      request: async (_url, init) => (bodies.push(JSON.parse(init.body)), bodies.length === 1 ? lost() : Response.json({ ok: true, token: PHONE_TOKEN })),
+      openExternal: async () => {}, setCookie: async (cookie) => void cookies.push(cookie.value),
+      listen: fakeLoopback("c".repeat(43)), wait: async () => {},
+    });
+    assert.equal(result, "signed-in");
+    assert.deepEqual(cookies, [PHONE_TOKEN]);
+    assert.equal(bodies.length, 2);
+    assert.notEqual(bodies[0].nonce, bodies[1].nonce);
+  }
+  let clock = 0;
+  const gaveUp = await relayHandOff(`https://${RELAY_PC}`, {
+    request: async () => { throw new TypeError("offline"); }, openExternal: async () => {}, setCookie: async () => assert.fail("no cookie"),
+    listen: fakeLoopback("c".repeat(43)), wait: (ms) => (ms > 60_000 ? new Promise(() => {}) : Promise.resolve(void (clock += ms))), now: () => clock,
+  });
+  assert.equal(gaveUp, "timeout");
+  assert.ok(clock >= 2 * 60_000 && clock < 2 * 60_000 + 2000);
+});
+
+test("the loopback takes one well-formed code from this PC and answers the tab once the claim settles", async () => {
+  const pc = handOffPc();
+  let link;
+  const result = relayHandOff(`https://${RELAY_PC}`, {
+    request: pc.request, openExternal: async (href) => { link = new URL(href); }, setCookie: async () => {}, wait: () => new Promise(() => {}),
+    tab: { lang: "en", open: "Wink is open.", close: "You can close this tab.", failed: "Go back to Wink and try again." },
+  });
+  await settle(() => link);
+  const port = link.searchParams.get("port");
+  const code = "k".repeat(43);
+  // A page elsewhere that renames this address (DNS rebinding) sends its own Host.
+  const get = (path, host, method = "GET") => new Promise((resolve, reject) => {
+    request({ host: "127.0.0.1", port, path, method, headers: host ? { host } : {} }, (res) => resolve(res.resume().statusCode)).on("error", reject).end();
+  });
+  assert.equal(await get(`/?code=${"k".repeat(42)}`), 404);
+  assert.equal(await get(`/other?code=${code}`), 404);
+  assert.equal(await get(`/?code=${code}`, `evil.example:${port}`), 404);
+  assert.equal(await get(`/?code=${code}`, null, "POST"), 404);
+  const back = await fetch(`http://127.0.0.1:${port}/?code=${code}`);
+  assert.equal(back.status, 200);
+  assert.equal(back.headers.get("cache-control"), "no-store");
+  assert.equal(back.headers.get("content-security-policy"), "default-src 'none'; style-src 'unsafe-inline'");
+  // That code claims nothing, so the tab gets one line and no check mark.
+  const failed = await back.text();
+  assert.match(failed, /<div[^>]*><svg[^>]*aria-label="Wink".*?<\/svg><p[^>]*>Go back to Wink and try again\.<\/p><\/div>/);
+  assert.doesNotMatch(failed, /aria-hidden|<h2|Wink is open|<script/);
+  // An unknown code claims nothing, and the listener is gone once the sign-in ends.
+  assert.equal(await result, "refused");
+  await assert.rejects(fetch(`http://127.0.0.1:${port}/?code=${code}`));
 });

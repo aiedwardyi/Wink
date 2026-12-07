@@ -28,7 +28,7 @@ export const KEPT_LIMITS: Limits = {
   "server/auto-review.ts": { MAX_REVIEW_REASON_CHARS: TOKENS, MAX_REVIEW_FIELD_CHARS: TOKENS },
   "server/avatar-image.ts": { MAX_UPSTREAM_RESPONSE_BYTES: FILE },
   "server/bot-directory.ts": { MAX_DIRECTORY_BYTES: FILE, MAX_DIRECTORY_BOTS: FILE },
-  "server/bot-profile.ts": { "name must be at most": BODY, "title must be at most": BODY, "voice must be at most": BODY },
+  "server/bot-profile.ts": { "name must be at most": BODY, "description must be at most": "Data loss: 1.0.312 and older refuse a synced bot op past 4,000 Instructions characters, so that bot's settings stop syncing.", "title must be at most": BODY, "voice must be at most": BODY },
   "server/bot-routes.ts": { "section must be at most": BODY, "prompt must be at most": BODY },
   "server/comms-root.ts": { MAX_IDLE: STATE },
   "server/composio.ts": { MAX_AUTH_CONFIG_PAGES: "Runaway loop: paging a provider list that never ends.", MAX_CONNECTED_ACCOUNT_PAGES: "Runaway loop: paging a provider list that never ends." },
@@ -199,7 +199,7 @@ export const NAMED_GUARDS: Limits = {
   "server/drivers/claude.ts": {
     NATIVE_IMAGE_MAX_COUNT: "Crash: past 20 image blocks the Claude API rejects the request on its many-image dimension limit (vision docs); later images stay path tags the bot can Read.",
   },
-  "server/rooms/db.ts": { ROOM_TEXT_MAX: `${JOINER} A 20,001-character line was dropped for live joiners (measured).` },
+  "shared/room-routing.ts": { ROOM_TEXT_MAX: `${JOINER} A 20,001-character line was dropped for live joiners (measured).` },
   "server/rooms/my-room-bots.ts": { "Room Stop": "The room Stop button: bot lines wake no bot until a person or the host speaks." },
   "server/http-helpers.ts": { "413": BODY },
   "server/uploads.ts": { disk_full: "Data loss: a big upload that would fill the disk." },

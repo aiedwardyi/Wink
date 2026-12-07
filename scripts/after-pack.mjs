@@ -93,6 +93,13 @@ export async function validateNodePtyConpty(resources, platform, required) {
   await requireRegularFile(path.join(conpty, "OpenConsole.exe"));
 }
 
+// macOS reads permission prompt text from each bundle's ko.lproj on a Korean Mac.
+export async function validateMacLocales(resources, platform, required) {
+  if (platform !== "darwin" || !required) return;
+  await requireRegularFile(path.join(resources, "ko.lproj", "InfoPlist.strings"));
+  await requireRegularFile(path.join(resources, "OpenMausBot Speech.app", "Contents", "Resources", "ko.lproj", "InfoPlist.strings"));
+}
+
 // electron-builder normalizes copied resource directories to 0775. That is
 // unsafe for a root-owned executable path after DEB/AppImage installation, so
 // repair and revalidate the exact tree after resources are copied and before
@@ -105,6 +112,7 @@ export default async function afterPack(context) {
   );
   await validateCloudflared(resources, context.electronPlatformName, Boolean(context.packager));
   await validateNodePtyConpty(resources, context.electronPlatformName, Boolean(context.packager));
+  await validateMacLocales(resources, context.electronPlatformName, Boolean(context.packager));
 
   if (context.electronPlatformName !== "linux") return;
 

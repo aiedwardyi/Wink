@@ -301,7 +301,7 @@
             </svg>
             <span id="google-label"></span>
           </button>
-          <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" spellcheck="false" />
+          <input id="code" inputmode="numeric" autocomplete="one-time-code" spellcheck="false" />
           <button id="submit" type="submit"></button>
         </form>
         <p id="status" class="status" role="status" aria-live="polite"></p>
@@ -332,18 +332,18 @@
           en: {
             title: "Pair this phone",
             opening: "Opening {name}…",
-            help: "Enter the 6 digit code from Wink on your PC: Settings, Devices, Code instead of Google.",
+            help: "Enter the 6 digit code from Wink on your PC: Settings, Devices, Other ways to connect, Get Code.",
             code: "6 digit code",
             submit: "Pair",
             pairing: "Pairing...",
             paired: "Paired. Opening Wink...",
             "code-short": "Enter all 6 digits. {n} missing.",
             "wrong-credential": "That code is not right. Check the code on your PC.",
-            "too-many-attempts": "Too many wrong codes. Get a new code on your PC: Settings, Devices, Code instead of Google.",
-            "no-pairing": "That code expired or was already used. Get a new code on your PC: Settings, Devices, Code instead of Google.",
+            "too-many-attempts": "Too many wrong codes. Get a new code on your PC: Settings, Devices, Other ways to connect, Get Code.",
+            "no-pairing": "That code expired or was already used. Get a new code on your PC: Settings, Devices, Other ways to connect, Get Code.",
             "rate-limited": "Too many tries. Wait a minute and try again.",
             network: "Could not reach your PC. Check your connection and try again.",
-            failed: "Pairing did not work. Get a new code on your PC: Settings, Devices, Code instead of Google.",
+            failed: "Pairing did not work. Get a new code on your PC: Settings, Devices, Other ways to connect, Get Code.",
             google: "Continue with Google",
             "google-failed": "Google sign-in did not work. Try again, or enter the 6 digit code.",
             "wrong-account": "Use the Google account this PC is signed in with.",
@@ -354,18 +354,18 @@
           ko: {
             title: "이 휴대폰 연결",
             opening: "{name} 여는 중…",
-            help: "PC의 Wink에서 설정 > 기기 > Google 대신 코드로 연결에 표시된 6자리 코드를 입력하세요.",
+            help: "PC의 Wink에서 설정 > 기기 > 다른 연결 방법 > 코드 받기에 표시된 6자리 코드를 입력하세요.",
             code: "6자리 코드",
             submit: "연결",
             pairing: "연결하는 중...",
             paired: "연결되었습니다. Wink를 여는 중...",
             "code-short": "6자리를 모두 입력하세요. {n}자리 부족합니다.",
             "wrong-credential": "코드가 맞지 않습니다. PC에 표시된 코드를 확인하세요.",
-            "too-many-attempts": "잘못된 코드를 너무 많이 입력했습니다. PC의 설정 > 기기 > Google 대신 코드로 연결에서 새 코드를 받으세요.",
-            "no-pairing": "코드가 만료되었거나 이미 사용되었습니다. PC의 설정 > 기기 > Google 대신 코드로 연결에서 새 코드를 받으세요.",
+            "too-many-attempts": "잘못된 코드를 너무 많이 입력했습니다. PC의 설정 > 기기 > 다른 연결 방법 > 코드 받기에서 새 코드를 받으세요.",
+            "no-pairing": "코드가 만료되었거나 이미 사용되었습니다. PC의 설정 > 기기 > 다른 연결 방법 > 코드 받기에서 새 코드를 받으세요.",
             "rate-limited": "시도가 너무 많습니다. 1분 뒤에 다시 시도하세요.",
             network: "PC에 연결할 수 없습니다. 네트워크를 확인하고 다시 시도하세요.",
-            failed: "연결하지 못했습니다. PC의 설정 > 기기 > Google 대신 코드로 연결에서 새 코드를 받으세요.",
+            failed: "연결하지 못했습니다. PC의 설정 > 기기 > 다른 연결 방법 > 코드 받기에서 새 코드를 받으세요.",
             google: "Google 계정으로 계속하기",
             "google-failed": "Google 로그인이 되지 않았습니다. 다시 시도하거나 6자리 코드를 입력하세요.",
             "wrong-account": "이 PC에 로그인된 Google 계정을 사용하세요.",
@@ -386,7 +386,7 @@
             title: "Pair with Wink",
             text: "Enter the 6-digit code from {pc}",
             pc: "your PC",
-            hint: "Wink on PC › Settings › Devices › Code instead of Google › Get Code",
+            hint: "Wink on PC › Settings › Devices › Other ways to connect › Get Code",
             heard: "heard “{text}”",
             pcCode: "That's the PC code. This step needs the 6 numbers.",
             pair: "Connect",
@@ -397,7 +397,7 @@
             title: "Wink와 연결",
             text: "{pc}에 표시된 6자리 코드를 입력하세요",
             pc: "PC",
-            hint: "PC의 Wink › 설정 › 기기 › Google 대신 코드로 연결 › 코드 받기",
+            hint: "PC의 Wink › 설정 › 기기 › 다른 연결 방법 › 코드 받기",
             heard: "들은 내용 “{text}”",
             pcCode: "PC 코드입니다. 이 단계에는 숫자 6자리가 필요합니다.",
             pair: "연결",
@@ -440,8 +440,21 @@
         const fragment = new URLSearchParams(location.hash.slice(1));
         const qrToken = fragment.get("k");
         const googleToken = fragment.get("g");
-        const pcName = query.get("n") || fragment.get("n") || "Wink";
         if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+        // The Wink app's public key and loopback port: this sign-in opens in its window, not here. The tab keeps
+        // them through Google's round trip, so trying again after a failed return still signs the app in.
+        const APP_SIGN_IN = "wink-app-sign-in";
+        const asked = /^[A-Za-z0-9_-]{43}$/.test(query.get("app") || "") && /^[1-9]\d{0,4}$/.test(query.get("port") || "") ? `?app=${query.get("app")}&port=${query.get("port")}` : "";
+        let app = asked;
+        try {
+          if (asked) sessionStorage.setItem(APP_SIGN_IN, asked);
+          else if (googleToken) {
+            const kept = sessionStorage.getItem(APP_SIGN_IN);
+            if (/^\?app=[A-Za-z0-9_-]{43}&port=[1-9]\d{0,4}$/.test(kept)) app = kept;
+          } else sessionStorage.removeItem(APP_SIGN_IN);
+        } catch {}
+        const googleStartPath = `/api/phone/google/start${app}`;
+        const pcName = query.get("n") || fragment.get("n") || "Wink";
 
         // ?g=1 and a Google return finish on their own, so they show only which PC is opening.
         if (goGoogle || googleToken) {
@@ -491,9 +504,10 @@
                 cache: "no-store",
                 body,
               });
-              if (res.ok) return null;
-              const answer = await res.json().catch(() => ({}));
-              return typeof answer.error === "string" ? answer.error : "failed";
+              const answer = await res.json().catch(() => null);
+              if (!res.ok) return typeof answer?.error === "string" ? answer.error : "failed";
+              if (answer?.app) return { app: answer.app };
+              return answer === null && path === "/api/phone/google" ? "failed" : null;
             } catch {
               if (attempt >= 2) return "network";
               await wait(1000 * (attempt + 1));
@@ -501,12 +515,12 @@
           }
         }
 
-        const startGoogle = () => location.assign("/api/phone/google/start");
+        const startGoogle = () => location.assign(googleStartPath);
 
         /** Whether this PC can take a Google sign-in; `go` says why not after ?g=1. */
         async function googleReady(go) {
           try {
-            const res = await fetch("/api/phone/google/start", { method: "HEAD", credentials: "same-origin", cache: "no-store" });
+            const res = await fetch(googleStartPath, { method: "HEAD", credentials: "same-origin", cache: "no-store" });
             if (go && res.status === 409) say(t("google-not-ready"));
             return res.status === 204;
           } catch {
@@ -540,8 +554,19 @@
         }
 
         async function runGoogle(credential) {
-          const error = await pair("/api/phone/google", JSON.stringify({ credential, name: phoneName() }));
-          if (!error) return finish();
+          const result = await pair("/api/phone/google", JSON.stringify({ credential, name: phoneName() }));
+          // The Wink app that opened this tab takes the code on its own loopback and opens the PC itself.
+          // It answers once its claim settles, with a page saying whether Wink opened.
+          const { port, code } = result?.app ?? {};
+          if (Number.isInteger(port) && port > 0 && port < 65536 && /^[A-Za-z0-9_-]{43}$/.test(code)) {
+            try {
+              sessionStorage.removeItem(APP_SIGN_IN);
+            } catch {}
+            $("title").textContent = t("opening").replace("{name}", () => pcName);
+            return location.assign(`http://127.0.0.1:${port}/?code=${code}`);
+          }
+          const error = result?.app ? "failed" : result;
+          if (!error && !app) return finish();
           say(t(["wrong-account", "rate-limited", "network"].includes(error) ? error : "google-failed"), "error");
           if (glasses) showGlass();
           else showForm();

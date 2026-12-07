@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
+import * as usageStats from "@/lib/usage-stats";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { Bot, Task, TaskResumePacket } from "@/state/store";
 
@@ -499,6 +500,20 @@ describe("SettingsPanel Agentic Mode card", () => {
     const calls = fetchMock.mock.calls.filter(([url]) => url.endsWith("/api/bots/bot-1/keep-going"));
     expect(calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ on: true }]);
     expect(host.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it.each([[null, "agentic.on"], [{ paused: null }, "agentic.off"]] as const)("counts the flip once the POST lands (%j)", async (keepGoing, name) => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ text: "", truncated: false, topics: [] }))));
+    try {
+      await act(async () => {
+        root.render(createElement(I18nProvider, null, createElement(SettingsPanel, { bot: { ...claudeBot, keepGoing } })));
+      });
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-keep-going] [role="switch"]')!.click());
+      expect(track.mock.calls).toEqual([[name]]);
+    } finally {
+      track.mockRestore();
+    }
   });
 });
 

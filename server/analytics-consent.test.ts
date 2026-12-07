@@ -26,21 +26,21 @@ describe("analytics consent", () => {
 
   it("follows the given default with no saved choice, and a saved choice wins", () => {
     expect(loadAnalyticsConsent(root, true)).toBe(true);
-    saveAnalyticsConsent(root, false);
+    saveAnalyticsConsent(root, false, 1);
     expect(loadAnalyticsConsent(root, true)).toBe(false);
   });
 
   it("writes its own file and reads it back", () => {
-    expect(saveAnalyticsConsent(root, true)).toBe(true);
-    expect(JSON.parse(readFileSync(join(root, "analytics.json"), "utf8"))).toEqual({ enabled: true });
+    saveAnalyticsConsent(root, true, 0);
+    expect(JSON.parse(readFileSync(join(root, "analytics.json"), "utf8"))).toEqual({ enabled: true, period: 0 });
     expect(loadAnalyticsConsent(root)).toBe(true);
-    saveAnalyticsConsent(root, false);
+    saveAnalyticsConsent(root, false, 1);
     expect(loadAnalyticsConsent(root)).toBe(false);
   });
 
   it("creates a missing data dir", () => {
     const nested = join(root, "fresh");
-    saveAnalyticsConsent(nested, true);
+    saveAnalyticsConsent(nested, true, 0);
     expect(loadAnalyticsConsent(nested)).toBe(true);
   });
 });

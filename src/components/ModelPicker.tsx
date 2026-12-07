@@ -32,6 +32,7 @@ import { switchHeld } from "../../server/pending-model.ts";
 import { SHORTCUTS, shortcutCode, shortcutKeys, shortcutLabel } from "@/lib/shortcuts";
 
 const EFFORT_EDGE_CLEARANCE = 130 / 2 + 38; // Half the horizontal step plus chevron clearance.
+const SCREENS = { dial: "model-dial", chart: "model-chart", quick: "model-quick", list: "model-picker" } as const;
 
 type ModelPickerProps = {
   bot: Bot;
@@ -83,11 +84,13 @@ export function ModelPickerControl({
   // What's New's Quick tile opens Quick for that open and leaves the saved style as it was.
   const [triedView, setTriedView] = useState<ModelPickerView | null>(null);
   const view = triedView ?? savedView;
-  const dialView = dial && dialFits && view === "dial";
-  const chartView = dial && dialFits && view === "chart";
-  const quickView = dial && dialFits && view === "quick";
-  const styles: ModelPickerView[] = dial && dialFits ? ["dial", "list", "chart", "quick"] : ["list"];
-  const shown: ModelPickerView = dialView ? "dial" : chartView ? "chart" : quickView ? "quick" : "list";
+  // Quick needs no room for the dial, so a landscape phone still gets it.
+  const drawn = (next: ModelPickerView): ModelPickerView => !dial || (!dialFits && next !== "quick") ? "list" : next;
+  const shown = drawn(view);
+  const dialView = shown === "dial";
+  const chartView = shown === "chart";
+  const quickView = shown === "quick";
+  const styles: ModelPickerView[] = !dial ? ["list"] : dialFits ? ["dial", "list", "chart", "quick"] : ["list", "quick"];
   useDialFontWarm(dial, open);
   const warmDial = useDialWarm(dial && dialFits && loadModelPickerView() === "dial", open);
   const warmStageRef = useRef<HTMLDivElement>(null);
@@ -174,7 +177,7 @@ export function ModelPickerControl({
   const show = (switching = false, tryView: ModelPickerView | null = null) => {
     const next = tryView ?? loadModelPickerView();
     setTriedView(tryView);
-    trackScreen(dial && dialFits && next !== "list" ? (next === "chart" ? "model-chart" : next === "quick" ? "model-quick" : "model-dial") : "model-picker");
+    trackScreen(SCREENS[drawn(next)]);
     setDraft(selection);
     setCustomOpen(false);
     setStyleOpen(false);
@@ -469,8 +472,11 @@ export function ModelPickerControl({
             toggleStrip();
             return;
           }
+          const modelKey = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === shortcutCode("model");
+          // The view sits inert under the style menu: only the focus trap's Tab and Alt+M reach past it.
+          if (styleOpen && event.key !== "Tab" && !modelKey) return;
           if ((dialView || chartView) && dialRef.current?.key(event)) return;
-          if (event.key === "Escape" || (event.altKey && !event.ctrlKey && !event.shiftKey && event.code === shortcutCode("model"))) {
+          if (event.key === "Escape" || modelKey) {
             event.preventDefault();
             close();
           } else if (event.key === "Enter") {
@@ -489,7 +495,7 @@ export function ModelPickerControl({
             if (event.target !== event.currentTarget && !(focused && focused.closest("[data-model-cell], [data-picker-effort]"))) return;
             event.preventDefault();
             save(draft, true);
-          } else if (event.key === "Tab") {
+          } else if (event.key === "Tab" && !styleOpen) {
             const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]') ?? []);
             const first = buttons[0];
             const last = buttons[buttons.length - 1];
@@ -500,6 +506,18 @@ export function ModelPickerControl({
               event.preventDefault();
               first?.focus();
             }
+          } else if (event.key === "Tab") {
+            // Tab stops only: the view goes inert under the style menu, and its unchecked tiles sit at tabindex -1.
+            const buttons = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, [tabindex="0"]') ?? [])
+              .filter((el) => el.tabIndex >= 0 && !el.closest("[inert]"));
+            // The trap always moves focus itself: arrows can leave it on a tile that is no stop, where the browser's Tab would leave the picker.
+            event.preventDefault();
+            const active = document.activeElement;
+            const at = buttons.indexOf(active as HTMLElement);
+            // Off the list (the dialog itself, or a tile the arrows reached), it sits after the stops that come before it in the DOM.
+            const next = at >= 0 ? at + (event.shiftKey ? -1 : 1)
+              : buttons.filter((el) => active && el.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING).length - (event.shiftKey ? 1 : 0);
+            buttons[(next + buttons.length) % buttons.length]?.focus();
           } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key) && !(event.target instanceof HTMLInputElement)) {
             event.preventDefault();
             pick(movePicker(rows, draft, event.key));
@@ -509,9 +527,9 @@ export function ModelPickerControl({
         <header className="model-cross-header">
           <h2 className="sr-only">{t("model.choose")}</h2>
           {styleButton}
-          <button data-picker-action type="button" className={cn(styleOpen && "invisible")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
+          <button data-picker-action type="button" className={cn(styleOpen && "picker-under-strip")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
-        <div className={cn("contents", styleOpen && "invisible")} inert={styleOpen}>
+        <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
         {dialView ? <ModelDial rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>

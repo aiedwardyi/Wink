@@ -497,6 +497,38 @@ export function withSystemChanges(
   ].join("\n");
 }
 
+/** What changed since `delivered`, each run of changed lines placed by a kept
+ * neighbour line that occurs once in both texts; null when a run has none. */
+export function anchoredSystemChanges(delivered: string, system: string): string | null {
+  const before = systemLines(delivered);
+  const after = systemLines(system);
+  if (retainedLinesReordered(before, after)) return null;
+  const oldLines = new Set(before);
+  const newLines = new Set(after);
+  const once = (line: string) => [delivered, system].every((text) => text.indexOf(line) === text.lastIndexOf(line));
+  const changes: string[] = [];
+  let anchor: string | undefined;
+  for (let i = 0, j = 0; i < before.length || j < after.length; i++, j++) {
+    const removed: string[] = [];
+    const added: string[] = [];
+    while (i < before.length && !newLines.has(before[i]!)) removed.push(before[i++]!);
+    while (j < after.length && !oldLines.has(after[j]!)) added.push(after[j++]!);
+    const next = after[j];
+    if (removed.length || added.length) {
+      const place = ([[anchor, "below"], [next, "above"]] as const)
+        .filter(([line]) => line !== undefined && once(line))
+        .map(([line, side]) => `${side} the line ${JSON.stringify(line)}`)
+        .sort((a, b) => a.length - b.length)[0];
+      if (!place) return null;
+      if (removed.length) changes.push(`[Removed ${place}:]`, ...removed);
+      if (added.length) changes.push(`[Added ${place}:]`, ...added);
+    }
+    anchor = next;
+  }
+  if (!changes.length) return null;
+  return ["<system-reminder>", SYSTEM_REMINDER_HEADER, ...changes, "</system-reminder>", "", ""].join("\n");
+}
+
 export function systemTurnInput(text: string, updated: string, driverKind: string) {
   return driverKind === "codex"
     ? { text, systemUpdate: updated.slice(0, updated.length - text.length) }

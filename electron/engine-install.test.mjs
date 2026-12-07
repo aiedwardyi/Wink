@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { BUILT_IN_DRIVERS } from "../server/drivers/builtIn.ts";
 import { createFixtureHome } from "../server/testing/test-home.ts";
 import { trustedTerminalSender } from "./terminal-host.mjs";
@@ -109,6 +110,22 @@ describe("engine install IPC", () => {
     expect(await d.call("codex")).toBe("opened");
     expect(await d.call("codex")).toBe("running");
     expect(d.open).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens a window when an install still runs but its window can't be found", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const d = setup();
+      expect(await d.call("claudeAgent")).toBe("running");
+      vi.setSystemTime(Date.now() + 10000);
+      expect(await d.call("claudeAgent")).toBe("running");
+      expect(d.open).toHaveBeenCalledTimes(2);
+      const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+      const at = main.indexOf("registerEngineInstall(ipcMain, {");
+      expect(main.slice(at, main.indexOf("\n});", at))).not.toMatch(/focus|marker/i);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resolves only the id and ignores renderer command arguments", async () => {
@@ -231,6 +248,63 @@ describe("engine install IPC", () => {
   });
 });
 
+// The launcher faked only at spawn: cmd.exe exits with `code` the way `start` does.
+function cmdStart(code = 0) {
+  return vi.fn(() => {
+    const child = new EventEmitter();
+    child.unref = () => {};
+    queueMicrotask(() => { child.emit("spawn"); child.emit("exit", code, null); });
+    return child;
+  });
+}
+const tempDir = mkdtempSync(join(tmpdir(), "wink-install-test-"));
+afterAll(() => rmSync(tempDir, { recursive: true, force: true }));
+// How Node quotes each argument onto the Windows command line cmd.exe reads.
+const commandLine = (file, args) => [file, ...args].map((arg) => !arg ? '""' : /[\s"]/.test(arg) ? `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"` : arg).join(" ");
+
+describe("install window launch line", () => {
+  const where = (hasGit) => ({ pathEnv: "C:\\Program Files\\Git\\cmd", pathExt: ".EXE", existsSync: (file) => hasGit && file.toLowerCase().endsWith("git.exe"), tempDir });
+  const cases = BUILT_IN_DRIVERS.filter((driver) => driver.install?.command?.win32).flatMap((driver) => ["en", "ko"].flatMap((locale) => [false, true].map((hasGit) =>
+    [driver.driverKind, locale, hasGit ? "present" : "missing", { driverKind: driver.driverKind, command: driver.install.command.win32, needsNode: Boolean(driver.install.needsNode), signInCommand: driver.install.signInCommand, locale }, hasGit])));
+
+  it("covers every Windows engine", () => {
+    expect([...new Set(cases.map(([kind]) => kind))].sort()).toEqual(["antigravityAgent", "claudeAgent", "codex", "grokAgent", "museAgent"]);
+  });
+
+  it.each(cases)("%s (%s, Git %s) fits the 8191 characters cmd.exe accepts", async (_kind, _locale, _git, install, hasGit) => {
+    const run = cmdStart();
+    expect(await terminal.openInstallTerminal(install, "win32", run, where(hasGit))).toBe(true);
+    const [file, args] = run.mock.calls[0];
+    expect(commandLine(file, args).length).toBeLessThanOrEqual(8191);
+  });
+
+  it.each([false, true])("hands PowerShell the whole script in a file, not on the line (Git present %s)", async (hasGit) => {
+    const run = cmdStart();
+    const claude = cases.find(([kind]) => kind === "claudeAgent")[3];
+    expect(await terminal.openInstallTerminal(claude, "win32", run, where(hasGit))).toBe(true);
+    const [, args] = run.mock.calls[0];
+    expect(args.slice(0, -1)).toEqual(["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File"]);
+    expect(args.at(-1)).toMatch(/\.ps1$/);
+    expect(readFileSync(args.at(-1), "utf8")).toBe(`\ufeffRemove-Item -LiteralPath $PSCommandPath -ErrorAction SilentlyContinue\n${terminal.buildInstallScript({ ...claude, needsGit: !hasGit }, "win32")}`);
+  });
+
+  it("answers false and leaves no file when cmd.exe refuses the start", async () => {
+    const run = cmdStart(1);
+    const dir = mkdtempSync(join(tempDir, "refused-"));
+    expect(await terminal.openInstallTerminal(descriptor, "win32", run, { ...where(false), tempDir: dir })).toBe(false);
+    expect(run).toHaveBeenCalledOnce();
+    expect(existsSync(run.mock.calls[0][1].at(-1))).toBe(false);
+  });
+
+  it("does not say running when the window never opened", async () => {
+    const d = setup();
+    d.open.mockImplementation((install) => terminal.openInstallTerminal(install, "win32", cmdStart(1), where(false)));
+    expect(await d.call("codex")).toBe("opened");
+    expect(d.copy).toHaveBeenCalledExactlyOnceWith(descriptor.command);
+    expect(d.blank).toHaveBeenCalledOnce();
+  });
+});
+
 describe("install terminal script", () => {
   it("checks npm and bootstraps Node before installing", () => {
     const script = terminal.buildInstallScript(descriptor, "win32");
@@ -244,7 +318,7 @@ describe("install terminal script", () => {
     const winget = lines.findIndex((line) => line.includes("winget install"));
     expect(lines[winget]).toContain("try { winget install -e --id OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements;");
     expect(lines[winget + 1]).toMatch(/^if \(-not \$node\) \{ Write-Host ".*https:\/\/nodejs\.org.*"; return \}$/);
-    const failures = lines.filter((line) => line.includes("return"));
+    const failures = lines.filter((line) => line.endsWith("; return }"));
     expect(failures).toHaveLength(2);
     for (const line of failures) expect(line).toMatch(/Write-Host "[^"]+"; return \}$/);
   });
@@ -266,7 +340,7 @@ describe("install terminal script", () => {
     expect(lines[1]).toMatch(/^Write-Host 'Installing /);
     expect(lines[2]).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn("$ErrorActionPreference='Stop'\nirm https://claude.ai/install.ps1 | iex")}`);
     expect(lines[3]).toMatch(/^if \(\$LASTEXITCODE -ne 0\) \{ Write-Host "[^"]+"; return \}$/);
-    expect(lines.at(-1)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(`$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ${signIn}`)}`);
+    expect(lines.at(-2)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(`$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ${signIn}`)}`);
   });
 
   it("refreshes registry PATH before the npm check", () => {
@@ -305,26 +379,21 @@ describe("install terminal script", () => {
     const plain = terminal.buildInstallScript({ ...descriptor, signInCommand: "official login" }, "win32").split("\n");
     const lines = terminal.buildInstallScript({ ...descriptor, signInCommand }, "win32").split("\n");
     expect(lines).toHaveLength(plain.length);
-    expect(lines.at(-1)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(signInCommand)}`);
+    expect(lines.at(-2)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(signInCommand)}`);
     expect(lines.join("\n")).not.toMatch(/whoami|Remove-Item/);
   });
 
   it.each(["win32", "darwin", "linux"])("launches one script or falls back on %s", async (platform) => {
-    const run = vi.fn(() => {
-      const child = new EventEmitter();
-      child.unref = () => {};
-      queueMicrotask(() => child.emit("spawn"));
-      return child;
-    });
+    const run = cmdStart();
     // A Mac installs inside Wink (mac-install.mjs), never in a Terminal window.
-    expect(await terminal.openInstallTerminal(descriptor, platform, run, { pathEnv: "" })).toBe(platform === "win32");
+    expect(await terminal.openInstallTerminal(descriptor, platform, run, { pathEnv: "", tempDir })).toBe(platform === "win32");
     if (platform !== "win32") expect(run).not.toHaveBeenCalled();
     else {
       expect(run).toHaveBeenCalledOnce();
       const [file, args] = run.mock.calls[0];
       expect(file).toBe("cmd.exe");
-      expect(args.slice(0, -1)).toEqual(["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-EncodedCommand"]);
-      expect(Buffer.from(args.at(-1), "base64").toString("utf16le")).toBe(terminal.buildInstallScript({ ...descriptor, needsGit: true }, platform));
+      expect(args.slice(0, -1)).toEqual(["/c", "start", "", "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File"]);
+      expect(readFileSync(args.at(-1), "utf8")).toContain(terminal.buildInstallScript({ ...descriptor, needsGit: true }, platform));
     }
   });
 
@@ -336,6 +405,13 @@ describe("install terminal script", () => {
     expect(lines[1]).toMatch(/^Write-Host '[^']+'$/);
     expect(lines[1]).toContain(`Installing ${driver.metadata.displayName}`.replace(/^Installing Claude$/, "Installing Claude Code"));
     expect(lines[1]).toContain("This can take 1-2 minutes...");
+  });
+
+  it("signs Gemini in with Google straight from its window and ends on where to go next", () => {
+    const driver = BUILT_IN_DRIVERS.find((entry) => entry.driverKind === "antigravityAgent");
+    const lines = terminal.buildInstallScript({ ...driver.install, command: driver.install.command.win32, driverKind: driver.driverKind }, "win32").split("\n");
+    expect(Buffer.from(lines.at(-2).split(" ").at(-1), "base64").toString("utf16le")).toBe("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy acp --login");
+    expect(lines.at(-1)).toBe('if ($LASTEXITCODE -eq 0) { Write-Host "Signed in. Go back to Wink; you can close this window." }');
   });
 });
 

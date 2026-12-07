@@ -2027,6 +2027,190 @@ test("a worktree with one change the base lacks stays unpushed after a squash of
   assert.deepEqual(f.warnings, []);
 });
 
+function landedWithoutUpstream(f, from, extra = false) {
+  const { main, target: seed } = repo(f, "seed");
+  git(main, "worktree", "remove", seed);
+  const target = path.join(f.worktreeRoot, "worker");
+  git(main, "worktree", "add", "--quiet", "-b", "test-worker", target, from);
+  f.session.cwd = target;
+  fs.writeFileSync(path.join(target, "file"), "worker change");
+  git(target, "commit", "--quiet", "-am", "work");
+  git(main, "merge", "--quiet", "--squash", "test-worker");
+  git(main, "commit", "--quiet", "-m", "squashed");
+  git(main, "update-ref", "refs/remotes/test/main", "HEAD");
+  if (extra) {
+    fs.writeFileSync(path.join(target, "later"), "not landed");
+    git(target, "add", "later");
+    git(target, "commit", "--quiet", "-m", "later");
+  }
+  assert.equal(git(main, "for-each-ref", "--format=%(upstream)", "refs/heads"), "");
+  assert.notEqual(git(target, "rev-list", "HEAD", "--not", "--remotes"), "");
+  return { main, target };
+}
+
+test("a squash-merged worktree with no upstream is swept once the remote default branch holds it", async (t) => {
+  const f = fixture(t);
+  const { main, target } = landedWithoutUpstream(f, "HEAD");
+  git(main, "symbolic-ref", "refs/remotes/test/HEAD", "refs/remotes/test/main");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept"), []);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a squash-merged worktree with no upstream is swept once the remote branch it was made from holds it", async (t) => {
+  const f = fixture(t);
+  const { target } = landedWithoutUpstream(f, "test/main");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept"), []);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a branch with no upstream and a commit its base lacks stays unpushed", async (t) => {
+  const f = fixture(t);
+  const { main, target } = landedWithoutUpstream(f, "test/main", true);
+  git(main, "symbolic-ref", "refs/remotes/test/HEAD", "refs/remotes/test/main");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.readFileSync(path.join(target, "later"), "utf8"), "not landed");
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => line.reason), ["unpushed"]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("the link index lists node_modules packages without walking into them", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const modules = path.join(f.worktreeRoot, "host", "node_modules");
+  for (let index = 0; index < 50; index++) fs.mkdirSync(path.join(modules, ".pnpm", "pkg@1", "node_modules", "pkg", `dir-${index}`), { recursive: true });
+  fs.mkdirSync(path.join(modules, "plain", "lib", "nested"), { recursive: true });
+  const link = path.join(modules, "@scope", "shared");
+  fs.mkdirSync(path.dirname(link));
+  fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  await eligible(f);
+  const promises = await import("node:fs/promises");
+  const readdir = promises.default.readdir;
+  const read = [];
+  t.mock.method(promises.default, "readdir", (dir, ...rest) => {
+    read.push(path.resolve(String(dir)));
+    return readdir(dir, ...rest);
+  });
+  await f.cleanup.sweep();
+  const inside = [path.join(modules, ".pnpm", "pkg@1", "node_modules", "pkg"), path.join(modules, "plain")];
+  assert.deepEqual(read.filter((dir) => inside.some((pkg) => dir.startsWith(pkg))), []);
+  assert.equal(fs.existsSync(path.join(target, "file")), true);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [line.reason, line.link]), [["linked", link]]);
+  assert.deepEqual(f.warnings, []);
+  fs.unlinkSync(link);
+});
+
+test("Clean up removes what the sweep would and says why each other folder stayed", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f, "gone");
+  fs.writeFileSync(path.join(target, "big"), "x".repeat(4096));
+  git(target, "add", "big");
+  git(target, "commit", "--quiet", "-m", "big");
+  git(target, "update-ref", "refs/remotes/test/main", "HEAD");
+  const shared = path.join(f.home, "shared");
+  fs.writeFileSync(shared, "y".repeat(1000));
+  fs.linkSync(shared, path.join(f.scratch, "linked"));
+  const add = (name) => {
+    const dir = path.join(f.worktreeRoot, name);
+    git(main, "worktree", "add", "--quiet", "-b", `test-${name}`, dir);
+    f.cleanup.opened({ ...f.session, id: name, label: "worker", cwd: dir });
+    return dir;
+  };
+  const dirty = add("dirty");
+  fs.writeFileSync(path.join(dirty, "file"), "changed");
+  const local = add("local");
+  fs.writeFileSync(path.join(local, "file"), "local");
+  git(local, "commit", "--quiet", "-am", "local");
+  const pinned = add("pinned");
+  for (const id of ["dirty", "local", "pinned"]) await f.cleanup.closed({ ...f.session, id, label: "worker" });
+  await eligible(f);
+  const recent = add("recent");
+  await f.cleanup.closed({ ...f.session, id: "recent", label: "worker", cwd: recent });
+  const cleanup = createPaneCleanup({ ...f.options, pinned: [pinned] });
+  cleanup.start(() => []);
+  t.after(() => cleanup.dispose());
+  const before = await cleanup.measure();
+  assert.equal(before.measuring, false);
+  assert.deepEqual(before.bots.map((bot) => [bot.botId, bot.folders]), [["bot", 6]]);
+  assert.ok(before.total >= 4096 + 7 && before.total < 4096 + 1000, `${before.total} bytes`);
+  const after = await cleanup.clean();
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.existsSync(f.scratch), false);
+  assert.equal(fs.readFileSync(shared, "utf8"), "y".repeat(1000));
+  for (const dir of [dirty, local, pinned, recent]) assert.equal(fs.existsSync(dir), true, dir);
+  assert.deepEqual(after.cleaned.kept, [
+    { reason: "inUse", count: 1, names: ["recent"] },
+    { reason: "dirty", count: 1, names: ["dirty"] },
+    { reason: "unpushed", count: 1, names: ["local"] },
+    { reason: "pinned", count: 1, names: ["pinned"] },
+  ]);
+  assert.equal(after.cleaned.removed, 2);
+  assert.ok(after.cleaned.freed >= 4096 + 7 && after.cleaned.freed < 4096 + 1000, `${after.cleaned.freed} freed`);
+  assert.deepEqual([after.measuring, after.cleaning, after.bots[0].folders], [false, false, 4]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("Settings reaches the sizes and Clean up through the cleanup worker", async (t) => {
+  const f = fixture(t);
+  const worker = createPaneCleanupWorker({ home: f.home, tempRoot: f.tempRoot, worktreeRoot: f.worktreeRoot, dataDir: path.join(f.home, ".orbit"), instance: "app", warn: (error) => f.warnings.push(error) });
+  t.after(() => worker.dispose());
+  const first = await worker.storage();
+  assert.deepEqual([first.measuring, first.cleaning, first.cleaned], [true, false, null]);
+  const started = await worker.clean();
+  assert.equal(started.cleaning, true);
+  await worker.flush();
+  let done = await worker.storage();
+  while (done.cleaning || done.measuring) done = await worker.storage();
+  assert.deepEqual(done.cleaned.kept, []);
+  assert.equal(done.cleaned.removed, 0);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a node_modules/.bin link into a closed worktree keeps it", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const link = path.join(f.worktreeRoot, "host", "node_modules", ".bin", "tool");
+  fs.mkdirSync(path.dirname(link), { recursive: true });
+  fs.symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(path.join(target, "file")), true);
+  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [line.reason, line.link]), [["linked", link]]);
+  assert.deepEqual(f.warnings, []);
+  fs.unlinkSync(link);
+});
+
+test("Clean up removes a scratch folder two closed rows share", async (t) => {
+  const f = fixture(t);
+  for (const id of ["pane-1", "pane-2"]) {
+    f.cleanup.opened({ ...f.session, id });
+    await f.cleanup.closed({ ...f.session, id }, true);
+  }
+  f.advance(4 * DAY_MS);
+  const after = await f.cleanup.clean();
+  assert.equal(fs.existsSync(f.scratch), false);
+  assert.deepEqual([after.cleaned.removed, after.cleaned.kept], [1, []]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a file whose hard links are all inside the folder counts once", async (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.scratch, "big"), "x".repeat(4096));
+  fs.linkSync(path.join(f.scratch, "big"), path.join(f.scratch, "again"));
+  await eligible(f);
+  assert.equal((await f.cleanup.measure()).total, 4096 + 7);
+  const after = await f.cleanup.clean();
+  assert.equal(fs.existsSync(f.scratch), false);
+  assert.equal(after.cleaned.freed, 4096 + 7);
+  assert.deepEqual(f.warnings, []);
+});
+
 test("a commit made after the first unpushed check keeps the worktree", async (t) => {
   const f = fixture(t);
   const { target } = repo(f);
@@ -2455,4 +2639,59 @@ test("a fresh ignored file deep inside keeps an otherwise idle worktree", async 
   await f.cleanup.sweep();
   assert.equal(fs.readFileSync(deep, "utf8"), "running");
   assert.deepEqual(f.warnings, []);
+});
+
+test("Clean up says why a worktree two closed rows share stayed", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f, "edits");
+  fs.writeFileSync(path.join(target, "file"), "edited, not committed");
+  for (const id of ["pane-1", "pane-2"]) {
+    f.cleanup.opened({ ...f.session, id });
+    await f.cleanup.closed({ ...f.session, id }, true);
+  }
+  f.advance(4 * DAY_MS);
+  const after = await f.cleanup.clean();
+  assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "edited, not committed");
+  assert.deepEqual(after.cleaned.kept.map(({ reason, names }) => [reason, names]), [["dirty", ["edits"]]]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("Clean up measures and removes a nested worktree, not the folder around it", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  git(main, "worktree", "remove", target);
+  const worker = path.join(f.worktreeRoot, "group", "worker");
+  git(main, "worktree", "add", "--quiet", "-b", "test-nested", worker);
+  fs.mkdirSync(path.join(worker, "src"));
+  const sibling = path.join(f.worktreeRoot, "group", "sibling");
+  fs.mkdirSync(sibling);
+  fs.writeFileSync(path.join(sibling, "big"), "x".repeat(65_536));
+  f.session.cwd = path.join(worker, "src");
+  await eligible(f);
+  const before = await f.cleanup.measure();
+  assert.ok(before.total < 65_536, `${before.total} bytes`);
+  const after = await f.cleanup.clean();
+  assert.equal(fs.existsSync(worker), false);
+  assert.equal(fs.readFileSync(path.join(sibling, "big"), "utf8").length, 65_536);
+  assert.deepEqual([after.cleaned.removed, after.cleaned.kept], [2, []]);
+  assert.ok(after.cleaned.freed > 7 && after.cleaned.freed < 65_536, `${after.cleaned.freed} freed`);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a folder the size walk cannot read keeps its last size and warns", async (t) => {
+  const f = fixture(t);
+  const inner = path.join(f.scratch, "inner");
+  fs.mkdirSync(inner);
+  fs.writeFileSync(path.join(inner, "big"), "x".repeat(4096));
+  await eligible(f);
+  assert.equal((await f.cleanup.measure()).total, 4096 + 7);
+  const promises = await import("node:fs/promises");
+  const readdir = promises.default.readdir;
+  const denied = Object.assign(new Error("denied"), { code: "EACCES" });
+  t.mock.method(promises.default, "readdir", async (...args) => {
+    if (path.resolve(String(args[0])) === path.resolve(inner)) throw denied;
+    return readdir(...args);
+  });
+  assert.equal((await f.cleanup.measure()).total, 4096 + 7);
+  assert.deepEqual(f.warnings, [denied]);
 });

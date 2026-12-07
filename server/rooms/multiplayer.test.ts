@@ -9,18 +9,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { autoVerdict } from "../auto-approve.ts";
+import { groupResponders } from "../group-responders.ts";
 import { DATA_DIR } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
-import { _resetSteerQueue, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
-import { Store } from "../store.ts";
-import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
+import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
+import { mentionedBots, roomResponders, Store } from "../store.ts";
+import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
-import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
-import { goLive, openDoorStream } from "./door-streams.ts";
-import { askNote, COLLAB_LINE, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
-import { hostedSend } from "./send.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
+import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
+import { askNote, COLLAB_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
+import { peopleOnlyRoom } from "./people-only.ts";
+import { hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
+import type { RuntimeEvent } from "../contracts.ts";
 import { createWebReader, webReadRoute } from "../web-read.ts";
 import type { Transport } from "../web-read-net.ts";
 
@@ -148,11 +152,11 @@ describe("a teammate's line in a shared bot group", () => {
     expect((deps.dispatch as ReturnType<typeof vi.fn>).mock.calls[0]![0]).toMatchObject({ id: sent.ask!.id });
   });
 
-  it("wakes the only bot on a plain line, never on a line to a person", () => {
+  it("wakes the only bot on a plain line and on @everyone, never on a line to a person", () => {
     expect(hostedSend(group, said(sora), "what's left?").ask).toMatchObject({ botId: wink });
     addPerson(group.hosted.roomId, "Mina", ["Wink"]);
     expect(hostedSend(group, said(sora), "@Mina lunch?").ask).toBeNull();
-    expect(hostedSend(group, said(sora), "@everyone lunch?").ask).toBeNull();
+    expect(hostedSend(group, said(sora), "@everyone lunch?").ask).toMatchObject({ botId: wink });
   });
 
   it("never wakes the bot on a line to the host", () => {
@@ -223,11 +227,216 @@ describe("a teammate's line in a shared bot group", () => {
     expect(askRiders(lead.id)).toEqual([]);
   });
 
-  it("wakes nobody on a plain line once the group has two bots", () => {
+  it("wakes the same bots as the host's line: Who answers, @everyone and every @bot", () => {
+    const hostName = "Hana";
+    deps.hostName = () => hostName;
     const pip = store.patchBot(store.createBot().id, { name: "Pip" })!.id;
-    store.patchGroup(group.id, { memberIds: [wink, pip] });
-    expect(hostedSend(store.group(group.id) as HostedGroup, said(sora), "what's left?").ask).toBeNull();
-    expect(hostedSend(store.group(group.id) as HostedGroup, said(sora), "@Pip what's left?").ask).toMatchObject({ botId: pip });
+    const kit = addTeamBot(group.hosted.roomId, sora.id, "Kit", "teal", ["Wink", "Pip"]);
+    const send = (text: string) => {
+      const shared = store.group(group.id) as HostedGroup;
+      const host = groupResponders(shared, text, [store.bot(wink)!, store.bot(pip)!], shared.defaultResponder, undefined, undefined, hostName).map((bot) => bot.id);
+      const { entry } = hostedSend(shared, said(sora), text);
+      expect(roomAsks(group.hosted.roomId, ["queued"]).filter((ask) => ask.entryId === entry.id).map((ask) => ask.botId)).toEqual(host);
+      return host;
+    };
+    for (const defaultResponder of [{ kind: "everyone" }, { kind: "member", botId: pip }, { kind: "mentions" }] as const) {
+      store.patchGroup(group.id, { memberIds: [wink, pip], defaultResponder });
+      for (const text of ["what's left?", "@everyone what's left?", "@Pip @Wink both of you", "@Kit yours", `@${hostName} lunch?`]) send(text);
+    }
+    store.patchGroup(group.id, { defaultResponder: { kind: "everyone" } });
+    expect(send("what's left?")).toEqual([wink, pip]);
+    expect(send("@Pip @Wink both of you")).toEqual([pip, wink]);
+    expect(send(`@${kit.name} yours`)).toEqual([]);
+    store.patchGroup(group.id, { defaultResponder: { kind: "member", botId: pip } });
+    expect(send("what's left?")).toEqual([pip]);
+    expect(send("@everyone what's left?")).toEqual([wink, pip]);
+  });
+
+  it.each([
+    ["host", "idle"], ["teammate", "idle"], ["host", "busy Lead"], ["teammate", "busy Lead"],
+    ["teammate", "busy Helper"], ["teammate", "no handoff"], ["teammate", "Helper selection fails"],
+  ].flatMap(([sender, scenario]) => ["@Lead @Helper both of you", "@everyone thoughts?", "any thoughts?"]
+    .map((text) => ({ sender, scenario, text }))))("$sender / $scenario / $text publishes one Helper answer", async ({ sender, scenario, text }) => {
+    const lead = store.patchBot(wink, { name: "Lead" })!;
+    const helper = store.patchBot(store.createBot().id, { name: "Helper" })!;
+    group = store.patchGroup(group.id, { memberIds: [lead.id, helper.id], defaultResponder: { kind: "everyone" } }) as HostedGroup;
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+
+    let busy = scenario === "busy Lead" ? lead.id : scenario === "busy Helper" ? helper.id : undefined;
+    const select = vi.fn(async () => { throw new Error("model unavailable"); });
+    const actualClaimed = load("runClaimedGroupMemberTurn", {
+      store, hostedTurnRefused, askById, cfg: {}, currentTurnEpoch: () => 0, roomTurnInstruction: new Map(),
+      roomTurnRoots: new Map(), roomTurnLines: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select,
+    });
+    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
+    const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
+    expect(chain).toContain("await runGroupMemberTurn");
+    const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
+      const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
+      const works = true;
+      const isCancelled = () => false;
+      return (async () => { ${chain} })();
+    `));
+    const runs: Array<[string, number]> = [];
+    const claimed = async (...args: unknown[]) => {
+      const [groupId, threadId, botId, hop, spoken, , , , , dispatchedInstructionId, , rootId, askId, , , chainAsk, turnRootId] = args as [
+        string, string, string, number, Set<string>, ...unknown[],
+      ];
+      if (scenario === "Helper selection fails" && botId === helper.id && hop === 1) return actualClaimed(...args);
+      const bot = store.bot(botId)!;
+      if (typeof askId === "string") expect(startAsk(askId)).toBe(true);
+      runs.push([bot.name, hop]);
+      const since = store.messagesFor(threadId).length;
+      const replyText = botId === lead.id ? scenario === "no handoff" ? "My part is done." : "@Helper can you check?" : "Checked.";
+      store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from: { botId, name: bot.name, color: bot.color } });
+      const published = publishTurnAnswer(store, group, threadId, bot, since, askId as string | undefined, turnRootId as string | undefined);
+      await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, run, {
+        group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked: askId ?? chainAsk,
+      });
+      return true;
+    };
+    const run = load("runGroupMemberTurn", {
+      store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, moveAsk, botHasActiveTurn: (id: string) => id === busy,
+      threadHasLiveTurn: () => true, tryClaimTurnStart: () => true, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
+      runClaimedGroupMemberTurn: claimed, continueQueuedDrainIfIdle: () => {}, drainQueuedSends: vi.fn(),
+      queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: vi.fn(), publicGroupState: (value: HostedGroup) => value }),
+    });
+    const groupQueues = new Map<string, Promise<void>>();
+    const shared = {
+      store, groupQueues, runGroupMemberTurn: run, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+      beginGroupTurnOperation: (_groupId: string, _threadId: string, instructionId?: string) => ({ cancelled: false, instructionId }),
+      finishGroupTurnOperation: vi.fn(),
+    };
+    const writeChatError = vi.fn(() => false);
+    const enqueueDrainedRoomTurn = load("enqueueDrainedRoomTurn", { ...shared, hostedTurnRefused, writeChatError, terminalBridgeAccess: {} });
+    const startGroupTurn = load("startGroupTurn", {
+      ...shared, hostSend, peopleOnlyRoom, groupResponders, mentionedBots, roomResponders, rootForStart: () => null, noteTalked: vi.fn(),
+      resumePaneWakes: vi.fn(), taskPacketForWrite: () => null, seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }), persistTaskPacket: vi.fn(),
+    });
+    const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+      && statement.expression.expression.getText(index) === "configureRoomAsks")!;
+    const configure = (wired: RoomAskDeps) => configureRoomAsks({ ...deps, hostName: () => "Host", dispatch: wired.dispatch });
+    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", js(config.getText(index)))(
+      configure, store, undefined, enqueueDrainedRoomTurn, endAsk,
+    );
+
+    const queued = sender === "host" ? (startGroupTurn(group.id, text), []) : hostedSend(group, said(sora), text).asks;
+    await groupQueues.get(group.id);
+    if (scenario === "busy Helper") {
+      expect(runs).toEqual([["Lead", 0]]);
+      expect(queued.map((ask) => askById(ask.id)?.state)).toEqual(["done", "queued"]);
+    }
+    busy = undefined;
+    for (let i = 0; i < 2; i++) {
+      drainSteeredMessages(store, (bot, thread, _prompt, _user, _exclude, room) => enqueueDrainedRoomTurn(bot, thread, room!));
+      await groupQueues.get(group.id);
+    }
+    expect(queuedRoomBotIds(group.id, group.threadId)).toEqual([]);
+    expect(writeChatError).not.toHaveBeenCalled();
+    expect(botEntries().filter((entry) => entry.author.id === helper.id).map((entry) => entry.text)).toEqual(["Checked."]);
+    if (scenario === "busy Lead") expect(runs).toEqual([["Helper", 0], ["Lead", 0]]);
+    if (scenario === "idle" || scenario === "busy Helper") expect(runs).toEqual([["Lead", 0], ["Helper", 1]]);
+    if (scenario === "no handoff") expect(runs).toEqual([["Lead", 0], ["Helper", 0]]);
+    if (scenario === "Helper selection fails") {
+      expect(select).toHaveBeenCalledOnce();
+      expect(runs).toEqual([["Lead", 0], ["Helper", 0]]);
+    }
+    expect(queued.map((ask) => askById(ask.id)?.state)).toEqual(queued.map(() => "done"));
+  });
+
+  it.each([4, 5])("runs a busy Helper's next question once it frees, after %s handoffs", async (n) => {
+    const lead = store.patchBot(wink, { name: "Lead" })!;
+    const helper = store.patchBot(store.createBot().id, { name: "Helper" })!;
+    const peers = [lead, ...Array.from({ length: n - 1 }, (_, i) => store.patchBot(store.createBot().id, { name: `Lead ${i + 2}` })!)];
+    group = store.patchGroup(group.id, { memberIds: [...peers.map((bot) => bot.id), helper.id], defaultResponder: { kind: "everyone" } }) as HostedGroup;
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+
+    let busy: string | undefined = helper.id;
+    const botHasActiveTurn = (id: string) => id === busy;
+    const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
+    const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
+    const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
+      const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
+      const works = true;
+      const isCancelled = () => false;
+      return (async () => { ${chain} })();
+    `));
+    const listeners: Array<(event: { type: string; threadId: string; turnId: string; ok: boolean }) => void> = [];
+    const completed = (threadId = group.threadId) => {
+      for (const listener of listeners) listener({ type: "turn.completed", threadId, turnId: "turn", ok: true });
+    };
+    const claimed = async (...args: unknown[]) => {
+      const [groupId, threadId, botId, hop, spoken, , , , , dispatchedInstructionId, , rootId, askId, , , chainAsk, turnRootId] = args as [
+        string, string, string, number, Set<string>, ...unknown[],
+      ];
+      const bot = store.bot(botId)!;
+      if (typeof askId === "string") expect(startAsk(askId)).toBe(true);
+      const since = store.messagesFor(threadId).length;
+      const replyText = botId === helper.id ? "Checked." : "@Helper can you check?";
+      store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from: { botId, name: bot.name, color: bot.color } });
+      completed();
+      const published = publishTurnAnswer(store, group, threadId, bot, since, askId as string | undefined, turnRootId as string | undefined);
+      await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, run, {
+        group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked: askId ?? chainAsk,
+      });
+      return true;
+    };
+    let drain = () => {};
+    const run = load("runGroupMemberTurn", {
+      store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, moveAsk, botHasActiveTurn,
+      threadHasLiveTurn: () => true, tryClaimTurnStart: () => true, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
+      runClaimedGroupMemberTurn: claimed, continueQueuedDrainIfIdle, drainQueuedSends: () => drain(), paneWake: { settled() {} },
+      queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: vi.fn(), publicGroupState: (value: HostedGroup) => value }),
+    });
+    const groupQueues = new Map<string, Promise<void>>();
+    const enqueueDrainedRoomTurn = load("enqueueDrainedRoomTurn", {
+      store, groupQueues, runGroupMemberTurn: run, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),
+      beginGroupTurnOperation: (_groupId: string, _threadId: string, instructionId?: string) => ({ cancelled: false, instructionId }),
+      finishGroupTurnOperation: vi.fn(), hostedTurnRefused, writeChatError: vi.fn(() => false), terminalBridgeAccess: {},
+    });
+    const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+      && statement.expression.expression.getText(index) === "configureRoomAsks")!;
+    const configure = (wired: RoomAskDeps) => configureRoomAsks({ ...deps, hostName: () => "Host", dispatch: wired.dispatch });
+    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", js(config.getText(index)))(
+      configure, store, undefined, enqueueDrainedRoomTurn, endAsk,
+    );
+    const noop = () => {};
+    drain = load("drainQueuedSends", {
+      store, drainSteeredMessages, continueQueuedDrainIfIdle, enqueueDrainedRoomTurn, botHasActiveTurn, drainPeerUserReplies: noop,
+      startTurn: noop, terminalBridgeAccess: {}, taskResumes: { settled: noop, blocksQueuedSend: () => false }, roomLanes: { free: () => false },
+      myRoomBotTurns: { drain: noop }, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop,
+    });
+    const side = {
+      bus: { subscribe: (listener: (typeof listeners)[number]) => listeners.push(listener) }, store, drainQueuedSends: drain,
+      peerTurnSource: new Map(), settlePeerUserReplies: noop, settledGroupSpeakers: new Map(), settleMail: () => false, turnRegistry: { settle: noop },
+      importGate: { settled: noop }, usageBoard: { turnSettled: noop }, commsBus: {}, approvalBus: {}, drainDelegations: noop, runDelegatedTurn: noop,
+      drainWaitingOn: noop, providerReload: { settled: noop }, workerTurns: { settled: noop }, heldSpawns: { settled: noop }, paneWake: { settled: noop }, routines: null,
+      followPendingSyncImports: noop, syncMemory: noop, publishSettledTurn: noop,
+    };
+    for (const statement of index.statements) {
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression) || statement.expression.expression.getText(index) !== "bus.subscribe") continue;
+      const code = statement.getText(index);
+      if (code.includes('event.type !== "turn.completed"') && code.includes("drainQueuedSends();")) new Function(...Object.keys(side), js(code))(...Object.values(side));
+    }
+    expect(listeners).toHaveLength(2);
+    const settle = async () => {
+      for (let i = 0; i < 3; i++) {
+        await groupQueues.get(group.id);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    };
+
+    hostedSend(group, said(sora), "@everyone review");
+    await settle();
+    const next = hostedSend(group, said(sora), "@Helper separate question").asks;
+    await settle();
+    expect(askById(next[0]!.id)?.state).toBe("queued");
+    busy = undefined;
+    completed(helper.threadId);
+    await settle();
+    expect(_queuedCount(group.threadId)).toBe(0);
+    expect(askById(next[0]!.id)?.state).toBe("done");
+    expect(botEntries().filter((entry) => entry.author.id === helper.id)).toHaveLength(2);
   });
 
   it("commits the host's own line with no ask, for the normal group turn to answer", () => {
@@ -478,9 +687,10 @@ describe("a teammate's request under the host's setting for the bot", () => {
     };
     walk(runner);
     expect(chains).toHaveLength(1);
-    const chains_ = (works: boolean) => new Function("works", "isCancelled", "replyText", `return Boolean(${chains[0]!.expression.getText(index)});`)(works, undefined, "@Sora-Code take this");
+    const chains_ = (works: boolean, published = true) => new Function("works", "isCancelled", "replyText", "group", "published", `return Boolean(${chains[0]!.expression.getText(index)});`)(works, undefined, "@Sora-Code take this", group, published);
     expect(chains_(true)).toBe(true);
     expect(chains_(false)).toBe(false);
+    expect(chains_(true, false)).toBe(false);
   });
 
   it("marks Board posts from a joined room's task as room posts, and clears no read-only mark it never set", () => {
@@ -584,7 +794,7 @@ describe("the answer", () => {
     const publicGroupState = (value: HostedGroup) => ({ ...value, waitingBotIds: queuedRoomBotIds(value.id, value.threadId) });
     const queueBusyRoomMember = load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast, publicGroupState });
     const run = load("runGroupMemberTurn", {
-      store, cfg: { profile: {} }, hostedTurnRefused, botHasActiveTurn: () => true, tryClaimTurnStart: vi.fn(), queueBusyRoomMember,
+      store, cfg: { profile: {} }, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, botHasActiveTurn: () => true, tryClaimTurnStart: vi.fn(), queueBusyRoomMember,
       threadHasLiveTurn: () => false, roomLanes: { claim: () => false }, laneKey: (id: string) => id, botAccounts: { instance: () => undefined },
       runClaimedGroupMemberTurn: vi.fn(), takeStartingHold: vi.fn(), turnStartClaims: new Map(), continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(), paneWake: {},
     });
@@ -600,7 +810,7 @@ describe("the answer", () => {
   it("keeps the teammate's ask on a chain hop that waits behind a busy bot, apart from the host's own line", async () => {
     const queueBusyRoomMember = load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: vi.fn(), publicGroupState: (value: HostedGroup) => value });
     const run = load("runGroupMemberTurn", {
-      store, cfg: { profile: {} }, hostedTurnRefused, botHasActiveTurn: () => true, tryClaimTurnStart: vi.fn(), queueBusyRoomMember,
+      store, cfg: { profile: {} }, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, botHasActiveTurn: () => true, tryClaimTurnStart: vi.fn(), queueBusyRoomMember,
       threadHasLiveTurn: () => false, roomLanes: { claim: () => false }, laneKey: (id: string) => id, botAccounts: { instance: () => undefined },
       runClaimedGroupMemberTurn: vi.fn(), takeStartingHold: vi.fn(), turnStartClaims: new Map(), continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(), paneWake: {},
     });
@@ -643,12 +853,16 @@ describe("the answer", () => {
   });
 
   it("answers the host's own turn with a bot line and no reply link", () => {
-    hostedSend(group, { kind: "host" }, "@Wink hi");
+    const old = viewer(false);
+    const fresh = viewer(true);
+    const { entry } = hostedSend(group, { kind: "host" }, "@Wink hi");
     const since = store.messagesFor(group.threadId).length;
     botRow("Hi Edward.");
-    publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since);
-    expect(botEntries()).toEqual([expect.objectContaining({ author: { kind: "bot", id: wink, name: "Wink" }, text: "Hi Edward." })]);
+    publishTurnAnswer(store, group, group.threadId, store.bot(wink)!, since, undefined, entry.id);
+    expect(botEntries()).toEqual([expect.objectContaining({ author: { kind: "bot", id: wink, name: "Wink" }, text: "Hi Edward.", turnRootId: entry.id })]);
     expect(botEntries()[0]!.replyToId).toBeUndefined();
+    expect(fresh().at(-1)?.entry).toMatchObject({ turnRootId: entry.id });
+    expect(old().at(-1)?.entry).not.toHaveProperty("turnRootId");
   });
 
   it("keeps an ask's own end line out of the answer that follows it", async () => {
@@ -759,5 +973,47 @@ describe("web_read in a room", () => {
     expect(guestTurn(new Set(["joined-task"]))(wink, "joined-task")).toBe(true);
     expect(guestTurn()(wink, "joined-task")).toBe(false);
     expect(index.text).toContain("if (guest) joinedGuestThreads.add(threadId);\n    else joinedGuestThreads.delete(threadId);");
+  });
+});
+
+describe("a turn cut short mid-answer", () => {
+  const from = () => ({ botId: wink, name: "Wink", color: "blue" });
+  // the stopped row as the server saves it: index.ts hands the turn entry and the end stoppedTurnEnd read
+  const cutTurn = (turn: GroupTurn, end: "failed" | "cancelled") => {
+    const tracker = stoppedReplies((threadId, row) => store.appendMessage(threadId, { role: "bot", kind: "text", ...row, stopped: true }), () => turn);
+    const event = (patch: Record<string, unknown>) => ({ provider: "claudeAgent", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: group.threadId, turnId: "t1", ...patch }) as RuntimeEvent;
+    tracker.observe(event({ type: "content.delta", streamKind: "assistant_text", delta: "Half of the outline" }), () => undefined);
+    tracker.observe(event({ type: "turn.completed", ok: false }), () => end);
+  };
+
+  it("posts a Stop's words with Cancelled, so a teammate's PC reads the same end", () => {
+    const root = appendRoomEntry(group.hosted.roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Wink write the outline" });
+    const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "@Wink write the outline", roomEntryId: root.id });
+    const since = store.messagesFor(group.threadId).length;
+    cutTurn({ from: from(), turnLineId: line.id, ask: false }, "cancelled");
+    expect(publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, undefined, root.id)).toBe(true);
+    expect(doorEntry(botEntries().at(-1)!)).toMatchObject({ text: "Half of the outline", turnRootId: root.id, askEnd: "cancelled" });
+  });
+
+  it("posts a crash's words with Couldn't finish", () => {
+    const root = appendRoomEntry(group.hosted.roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Wink write the outline" });
+    const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "@Wink write the outline", roomEntryId: root.id });
+    const since = store.messagesFor(group.threadId).length;
+    cutTurn({ from: from(), turnLineId: line.id, ask: false }, "failed");
+    publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, undefined, root.id);
+    expect(botEntries().at(-1)).toMatchObject({ askEnd: "failed" });
+  });
+
+  it("ends a teammate's ask once when its deadline cuts the answer: the ask's own line, Couldn't finish", async () => {
+    const ask = hostedSend(group, said(sora), "@Wink write the outline").ask!;
+    expect(startAsk(ask.id)).toBe(true);
+    const asked = store.messagesFor(group.threadId).find((message) => message.roomEntryId === ask.entryId)!;
+    const since = store.messagesFor(group.threadId).length;
+    cutTurn({ from: from(), turnLineId: asked.id, ask: true }, "cancelled");
+    await endAsk(ask.id, "failed");
+    expect(publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, ask.id)).toBe(false);
+    expect(botEntries().map((entry) => [entry.text, entry.askEnd])).toEqual([["Wink couldn't finish this.", "failed"]]);
+    expect(store.messagesFor(group.threadId).filter((message) => message.role === "bot").map((message) => [message.stopped ?? false, message.turnLineId ?? message.replyToId, message.askEnd]))
+      .toEqual([[true, undefined, undefined], [false, asked.id, "failed"]]);
   });
 });

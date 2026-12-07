@@ -164,10 +164,10 @@ async function client() {
   };
 }
 
-async function mount({ phone = false, coarse = phone, locale = "en", reduce = false, layout }: { phone?: boolean; coarse?: boolean; locale?: "en" | "ko"; reduce?: boolean; layout?: "A" | "B" } = {}) {
+async function mount({ phone = false, coarse = phone, locale = "en", reduce = false, layout, email = () => canary.address }: { phone?: boolean; coarse?: boolean; locale?: "en" | "ko"; reduce?: boolean; layout?: "A" | "B"; email?: (id: string) => string | undefined } = {}) {
   setMedia({ phone, coarse, reduce });
   i18n.persistPreference(locale);
-  h.state.instances = instancesFor(server.board);
+  h.state.instances = instancesFor(server.board).map((each) => ({ ...each, snapshot: { ...each.snapshot, account: email(each.instanceId) } }));
   if (layout) vi.doMock("./usage-layout", async (original) => ({ ...await original<typeof import("./usage-layout")>(), USAGE_LAYOUT: layout }));
   const { UsageSection } = await import("./UsageSection");
   host = document.createElement("div");
@@ -280,7 +280,7 @@ describe("Usage desk", () => {
     const scan = (label: string) => {
       scans.push(label);
       const clone = document.body.cloneNode(true) as HTMLElement;
-      clone.querySelectorAll("[data-account-email]").forEach((el) => { el.textContent = ""; });
+      clone.querySelectorAll("[data-account-email], [data-account-email-name]").forEach((el) => { el.textContent = ""; });
       expect(scanForCanary(canary, clone), label).toEqual([]);
     };
     expect(picker() !== null, "engine account selector").toBe(layout === "A");
@@ -331,7 +331,7 @@ describe("Usage desk", () => {
     const claude = engineOf(board, "claude");
     claude.accounts = [claude.accounts[2]!, claude.accounts[0]!, claude.accounts[1]!];
     server.board = board;
-    await mount({ layout: "A" });
+    await mount({ layout: "A", email: () => undefined });
     expect(text(row(CLAUDE_3)?.querySelector("[data-account-name]"))).toBe("Studio");
     expect(text(row(CLAUDE_2)?.querySelector("[data-account-name]"))).toBe("Claude 2");
     expect(text(row("claude")?.querySelector("[data-account-name]"))).toBe("Claude 1");
@@ -346,6 +346,26 @@ describe("Usage desk", () => {
     expect(all).not.toContain("Account 1");
     expect(all).not.toContain(CLAUDE_3);
     expect(all).not.toContain(CLAUDE_2);
+  });
+
+  it.each([false, true])("names a row without a nickname by its email in Settings (phone=%s)", async (phone) => {
+    const board = fresh();
+    engineOf(board, "codex").accounts.push({ ...structuredClone(accountOf(board, CODEX_2)), id: "codex-3", number: 3, name: "Codex 3" });
+    server.board = board;
+    const emails: Record<string, string> = { claude: "wonikyi@example.test", [CLAUDE_2]: "Wonikyi@example.test", [CLAUDE_3]: "studio@example.test", codex: "wonikyi@example.test", "codex-3": "ana@example.test" };
+    await mount({ phone, email: (id) => emails[id] });
+    const name = (id: string) => text(row(id)?.querySelector("[data-account-name]"));
+    expect(name("claude"), "an email part two accounts share carries the slot number").toBe("wonikyi 1");
+    expect(name(CLAUDE_2)).toBe("Wonikyi 2");
+    expect(name(CLAUDE_3), "a nickname wins").toBe("Studio");
+    expect(name("codex"), "each engine names its own rows").toBe("wonikyi");
+    expect(name(CODEX_2), "no email known: the board name").toBe("Codex 2");
+    expect(name("codex-3")).toBe("ana");
+    expect(name("gemini")).toBe("Gemini");
+    expect(text(row("claude")?.querySelector("[data-account-email]"))).toBe("wonikyi@example.test");
+    expect(row("claude")?.querySelector("[data-account-name]")?.hasAttribute("data-account-email-name")).toBe(true);
+    expect(row(CLAUDE_3)?.querySelector("[data-account-email-name]")).toBeNull();
+    expect(row("claude")?.getAttribute("aria-label") ?? "", "labels keep the board name").not.toContain("wonikyi");
   });
 
   it("holds the check until the board confirms the new Main", async () => {
@@ -796,7 +816,7 @@ describe("Usage desk", () => {
     expect(server.calls.filter((call) => call === "POST /api/usage/check/muse")).toHaveLength(1);
     expect(left("muse", "seven_day")).toBe(locale === "ko" ? "39% 남음" : "39% left");
     expect(h.dispatched).toEqual([]);
-    expect(Boolean(q("[role=alert]"))).toBe(status.endsWith("error") || status === "reject");
+    expect(Boolean(q("[role=alert]"))).toBe(status === "auth_error");
     if (status === "auth_error") expect(text(q("[role=alert]"))).toBe(locale === "ko" ? "Muse에서 다시 로그인하세요" : "Sign in again in Muse");
   });
 
@@ -1152,7 +1172,7 @@ describe("Usage desk", () => {
   it.each([
     ["A", false], ["A", true], ["B", false], ["B", true],
   ] as const)("names every shown row first on its head line, Codex 2 too (layout %s, phone=%s)", async (layout, phone) => {
-    await mount({ phone, layout });
+    await mount({ phone, layout, email: () => undefined });
     const named = () => [...host.querySelectorAll("[data-account-row]")].filter(live).map((node) => {
       const id = node.getAttribute("data-account-row") ?? "";
       expect(node.querySelector("[data-tile]"), id).toBeNull();
@@ -1428,7 +1448,6 @@ describe("Usage desk", () => {
     }));
     await rerender();
     for (const id of ids) {
-      if (id === "gemini") { expect(row(id)).toBeNull(); continue; }
       expect(text(row(id))).toContain("new@example.test");
       expect(row(id)?.querySelector("[data-account-bars], [data-window], [data-pace]")).toBeNull();
       expect(text(row(id)?.querySelector("[data-window-empty]"))).toBe(locale === "en" ? "No usage yet" : "아직 사용량 없음");

@@ -1,6 +1,9 @@
 import { execFile } from "node:child_process";
 import { z } from "zod";
+import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
 import type { ExecText } from "./remote-access.ts";
+
+export { tailscaleCommands };
 
 const nodeSchema = z.object({
   DNSName: z.string().optional(), UserID: z.number().optional(),
@@ -13,12 +16,6 @@ export const tailscaleStatusSchema = z.object({
   User: z.record(z.string(), z.object({ LoginName: z.string().optional() })).nullish(),
 });
 export type TailscaleStatus = z.infer<typeof tailscaleStatusSchema>;
-
-export function tailscaleCommands(platform: NodeJS.Platform): string[] {
-  if (platform === "win32") return ["tailscale", "C:\\Program Files\\Tailscale\\tailscale.exe"];
-  // The Mac app puts no tailscale on PATH unless its CLI integration is turned on.
-  return platform === "darwin" ? ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"] : ["tailscale"];
-}
 
 export function tailnetDevices(status: TailscaleStatus) {
   const userId = status.Self?.UserID;

@@ -32,6 +32,15 @@ describe("the safety set", () => {
   });
 });
 
+describe("a repeat", () => {
+  it("folds a note that names a month like any other", () => {
+    for (const month of ["May", "June"]) {
+      const raw = memory(`- Birthday in ${month}. Uses pnpm. (noted 2026-11-01)`, `- Birthday in ${month}. (noted 2026-11-10)`, "- Uses pnpm. (noted 2026-11-10)");
+      expect(planDream(raw, [{ kind: "repeat", at: 2, by: [3, 4] }], "2026-11-26").map(({ at }) => at)).toEqual([2]);
+    }
+  });
+});
+
 describe("agreed", () => {
   const raw = memory("- Uses pnpm (noted 2026-11-01)", "- Uses pnpm (noted 2026-11-10)", "- Dentist on 11-02");
   it("keeps only a line both flag for the same kind", () => {

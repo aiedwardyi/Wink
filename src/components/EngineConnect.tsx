@@ -4,12 +4,12 @@ import type { InstanceInfo } from "@/state/store";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { baseInstances } from "@/lib/cross-model-picker";
 import { useI18n, type MessageKey } from "@/lib/i18n";
-import { useEngineInstall } from "@/lib/use-engine-install";
-import { EngineNameRow, EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installsInWink, needsCli, openEngineInstallOrCopy, signInAccountFor, useFailedInstallsInWink, useInstallsInWink } from "./EngineSetup";
+import { noteInstallSignIn, useEngineInstall } from "@/lib/use-engine-install";
+import { EngineNameRow, EngineSetup, EngineSignIn, engineChecking, engineReady, installCommandFor, installSignsIn, installsInWink, needsCli, openEngineInstallOrCopy, signInAccountFor, useFailedInstallsInWink, useInstallsInWink } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
-import { trackOnboard } from "@/lib/usage-stats";
+import { trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { InstallTilesFold } from "./InstallTilesFold";
 
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
@@ -32,6 +32,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
   const [commands, setCommands] = useState(!canInstall);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [opened, setOpened] = useState<Record<string, boolean>>({});
+  // The install window goes on to sign in, so a row it installed waits on that browser sign-in.
+  const [signing, setSigning] = useState<Record<string, boolean>>({});
   const { attempts, begin, fail } = useEngineInstall(instances, onRefresh, recheckOnFocus);
   const engines = firstLaunchConnectInstances(baseInstances(instances)).map((instance) => instance.pickerSnapshot
     ? { ...instance, snapshot: { ...instance.snapshot, authenticated: engineReady({ ...instance, snapshot: instance.pickerSnapshot }) } }
@@ -52,6 +54,7 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const command = installCommandFor(instance.install, instance.installHost);
     if (!canInstall || !command) { trackOnboard("commands"); setCommands(true); return; }
     trackOnboard("installing", instance.driverKind);
+    trackFeature("engine.connect", { kind: instance.driverKind });
     begin(id);
     setOpened((current) => ({ ...current, [id]: false }));
     setBusy((current) => ({ ...current, [id]: true }));
@@ -60,6 +63,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
       if (result === "copied" || result === "failed") fail(id);
       // Ended inside Wink: check now, so the row turns to its sign-in without waiting for the next poll.
       if (result === "installed" || result === "sign-in") void Promise.resolve().then(onRefresh).catch(() => {});
+      if (result === "running" && installSignsIn(instance.install)) noteInstallSignIn(id);
+      setSigning((current) => ({ ...current, [id]: result === "running" && installSignsIn(instance.install) }));
       if (result === "opened") {
         setOpened((current) => ({ ...current, [id]: true }));
         setCommands(true);
@@ -88,15 +93,15 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const signsIn = installed && !failed;
     const paste = working && opened[instance.instanceId];
     const label = checking ? t("engines.checking") : ready ? t("engineConnect.ready", { name: instance.displayName })
-      : signsIn ? t("engineConnect.signIn", { name: instance.displayName })
-        : working ? t(inWink ? "engineConnect.installing" : "engineConnect.openAgain", { name: instance.displayName })
+      : signsIn ? signing[instance.instanceId] ? t("engines.finishInBrowser") : t("engineConnect.signIn", { name: instance.displayName })
+        : working ? inWink ? t("engineConnect.installing", { name: instance.displayName }) : t("engineConnect.openAgain")
           : failed ? t("engineConnect.tryAgain")
             : t("engineConnect.install", { name: instance.displayName });
     const accountKey = ACCOUNTS[instance.driverKind as keyof typeof ACCOUNTS];
     const buttonClassName = "flex w-full items-center gap-2.5 rounded-lg border border-hairline/60 px-3.5 py-2.5 text-[13px] font-medium text-ink hover:bg-control disabled:cursor-default";
     const mark = <ProviderBrandMark driverKind={instance.driverKind} size={16} />;
     const action = <span className="ml-auto shrink-0 text-[12.5px] font-semibold text-accent">{signsIn ? t("engines.signIn") : working && inWink ? t("engine.installing") : working || failed ? label : t("engines.install")}</span>;
-    const content = featured ? <>{mark}{instance.displayName}{action}</> : <>
+    const content = featured || working || failed ? <>{mark}{instance.displayName}{action}</> : <>
       {mark}{label}
       <span className="ml-auto flex items-center gap-1.5 text-[11.5px] font-normal text-ink-secondary">{accountKey && t(accountKey)}{ready && <Check size={14} strokeWidth={2.5} className="text-success" />}</span>
     </>;

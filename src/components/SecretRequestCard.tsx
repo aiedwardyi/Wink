@@ -5,6 +5,7 @@ import {
   credentialCardTarget,
   credentialResumeOutcome,
   customKeyRecord,
+  isOpenSecret,
   type CredentialId,
 } from "../../shared/credential-request";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
@@ -97,6 +98,7 @@ export function SecretRequestCard({
   const outcome = credentialResumeOutcome(secret);
   const provided = outcome === "provided";
   const declined = outcome === "dismissed";
+  const open = isOpenSecret(secret);
   const description = provided
     ? secret.resumed
       ? t("secret.savedContinuing")
@@ -150,7 +152,7 @@ export function SecretRequestCard({
         const next = value.trim();
         const result: { saved: boolean; config: ConfigStatus } = await api("/api/credentials", {
           method: "POST",
-          body: JSON.stringify({ target: credentialCardTarget(secret), value: service ? JSON.stringify(customKeyRecord(service, next)) : next }),
+          body: JSON.stringify({ target: credentialCardTarget(secret), value: service ? JSON.stringify(customKeyRecord(service, next)) : next, card: { botId, threadId, messageId: message.id } }),
         });
         if (result.saved !== true) throw new Error("credential-save-failed");
         dispatch({ type: "configStatus", config: result.config });
@@ -174,7 +176,7 @@ export function SecretRequestCard({
 
   return (
     <div className="flex w-full justify-start">
-      <div className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm">
+      <div className={cn("w-full max-w-[520px] overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm", secret.retired && "opacity-70")}>
         <div className="flex items-start gap-3 p-4">
           <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-control text-ink">
             <KeyRound size={19} />
@@ -193,7 +195,7 @@ export function SecretRequestCard({
                 {description}
               </p>
             )}
-            {service && !provided && !declined && (
+            {service && open && (
               <div className="mt-2 rounded-lg border border-hairline/60 bg-panel/60 px-3 py-2">
                 <div className="break-all text-[17px] font-semibold text-ink">{service.name}</div>
                 <div className="mt-0.5 break-all text-[15px] font-medium text-ink">
@@ -203,7 +205,7 @@ export function SecretRequestCard({
             )}
             {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
           </div>
-          {!provided && !declined && (
+          {open && (
             <button
               onClick={dismiss}
               aria-label={t("secret.notNow")}
@@ -214,7 +216,7 @@ export function SecretRequestCard({
             </button>
           )}
         </div>
-        {!provided && !declined && (
+        {open && (
           <KeyForm
             target={secret.target}
             label={secret.label}
@@ -228,6 +230,11 @@ export function SecretRequestCard({
             onSubmit={() => void save()}
             className="border-t border-hairline/40 bg-panel/40 px-4 py-3"
           />
+        )}
+        {secret.retired && (
+          <div className="flex items-center gap-1.5 border-t border-hairline/40 bg-panel/40 px-4 py-2.5 text-[11.5px] text-ink-secondary">
+            <X size={12} /> {t("ask.askedAgain")}
+          </div>
         )}
         {(provided || declined) && (
           <div className={cn(

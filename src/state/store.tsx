@@ -40,6 +40,8 @@ import { setSaveStatus } from "./description-save-status";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
+import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
+import { botFace } from "@/components/Avatar";
 import { completedReopenDismissals } from "@/lib/task-recovery";
 import { markUnreadReadAt } from "@/lib/unread";
 import { joinedRoomIdOf, roomFileRefusal } from "@/lib/team-rooms";
@@ -349,6 +351,10 @@ export function reducer(state: AppState, action: Action): AppState {
         : [action.run, ...state.routineRuns];
       return { ...state, routineRuns: runs.sort((a, b) => b.scheduledFor - a.scheduledFor) };
     }
+    case "routineRunSeen":
+      return state.routineRuns.some((run) => run.id === action.runId && !run.seenAt)
+        ? { ...state, routineRuns: state.routineRuns.map((run) => (run.id === action.runId && !run.seenAt ? { ...run, seenAt: action.seenAt } : run)) }
+        : state;
     case "groupPatched": {
       const before = state.groups.find((g) => g.id === action.group.id);
       const groups = before
@@ -664,6 +670,10 @@ export function reducer(state: AppState, action: Action): AppState {
           ? { ...b, pendingModelSelection: sameModelSelection(b.modelSelection, action.selection) ? null : action.selection }
           : { ...b, modelSelection: action.selection, pendingModelSelection: null },
       );
+    case "notice":
+      // a clear takes down only its own notice, never one that came after
+      if (!action.clear) return { ...state, notice: action.notice };
+      return state.notice === action.notice ? { ...state, notice: null } : state;
     case "connected":
       return state.connected === action.value ? state : { ...state, connected: action.value, hasConnected: state.hasConnected || action.value };
     case "error":
@@ -915,6 +925,7 @@ export function reducer(state: AppState, action: Action): AppState {
           waited: action.waited,
           replyToId: action.replyToId,
           answersCard: action.cardId,
+          mentionIds: action.mentionIds,
           posting: true,
         }),
       };
@@ -1244,6 +1255,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
   useMascotMotionExpiry(state.mascotMotion?.nonce, rawDispatch);
   const cancelledSendsRef = useRef(new Set<string>());
+  const seenPostsRef = useRef(new Set<string>());
   const postingBotSends = useRef(new Map<string, { stop?: Promise<{ removed: boolean; returned: boolean }> }>());
   const reorderGeneration = useRef(0);
   const groupReorderGeneration = useRef(0);
@@ -1544,7 +1556,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "markRoutineRunSeen":
-          api(`/api/routine-runs/${action.runId}/seen`, { method: "POST" }).catch(showError);
+          if (seenPostsRef.current.has(action.runId)) break;
+          seenPostsRef.current.add(action.runId);
+          // A run already seen sends no frame; this answer is the only sign it settled.
+          api(`/api/routine-runs/${action.runId}/seen`, { method: "POST" })
+            .then((body) => {
+              const seenAt = body?.run?.seenAt;
+              if (typeof seenAt === "number") rawDispatch({ type: "routineRunSeen", runId: action.runId, seenAt });
+            })
+            .catch(showError)
+            .finally(() => seenPostsRef.current.delete(action.runId));
           break;
         case "sendQueuedNow": {
           const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
@@ -1844,7 +1865,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             avatarUrl: source.avatarUrl,
             avatarCrop: source.avatarCrop,
           };
-          api("/api/bots", { method: "POST" })
+          // the create checks the copy's name and Instructions, so a source the server refuses leaves no blank bot behind
+          api("/api/bots", { method: "POST", body: JSON.stringify({ name: duplicateProfile.name, title: duplicateProfile.title, description: duplicateProfile.description }) })
             .then(({ bot }) =>
               api(`/api/bots/${bot.id}`, {
                 method: "PATCH",
@@ -2417,6 +2439,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           queued: snapshot.queued,
           sidebarOrder: loadSidebarOrder(),
         });
+        retryAvatars();
         // Snapshot has busy, not StreamState.signal. Without SSE replay a
         // dispatched turn would otherwise read Preparing for the whole wait.
         // workingThreadId is the thread startTurn actually claimed.
@@ -2932,10 +2955,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ? (state.bots.find((b) => b.id === state.selectedId) ?? state.groups.find((g) => g.id === state.selectedId))
     : undefined;
   const ringKey = shownChat ? ringingRuns(state.routineRuns, shownChat.threadId).map((run) => run.id).join(",") : "";
+  // A /seen that never answers must not block the next open or refocus; runs before the settle below.
+  useEffect(() => seenPostsRef.current.clear(), [shownChat?.threadId]);
   useEffect(() => {
     if (!ringKey) return;
-    const settle = () => {
+    const settle = (refocus?: Event) => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      if (refocus) seenPostsRef.current.clear();
       for (const runId of ringKey.split(",")) dispatch({ type: "markRoutineRunSeen", runId });
     };
     settle();
@@ -2969,6 +2995,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => saveSnapshotCache(stateRef.current), 1500);
     return () => clearTimeout(timer);
   }, [state.hydrated, state.selectedId]);
+
+  // A phone keeps these for its next open; the desktop app loads them from its own PC.
+  const faces = [...state.bots.map(botFace), (state.config ? state.config.profile : state.cachedProfile)?.avatarUrl].join("\n");
+  useEffect(() => {
+    if (!window.ogb && state.hydrated) keepFaces(faces.split("\n"));
+  }, [state.hydrated, faces]);
 
   const flushBotPatches = useCallback(
     (botId: string) => botPatchQueue.flush(botId),

@@ -203,7 +203,7 @@ it.each(["en", "ko"] as const)("names the account Main's bots move to before sig
   await act(async () => buttons(name)[0]!.click());
   expect(request.mock.calls.some(([path]) => String(path).endsWith("/sign-out"))).toBe(false);
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(locale === "en"
-    ? "Sign out and move bots to account-2@example.com?" : "로그아웃하고 봇을 account-2@example.com(으)로 옮길까요?");
+    ? "Sign out and move bots to account-2@example.com?" : "로그아웃하고 봇을 account-2@example.com 계정으로 옮길까요?");
   await confirmMove(locale === "en" ? "Cancel" : "취소");
   expect(request.mock.calls.some(([path]) => String(path).endsWith("/sign-out"))).toBe(false);
   await act(async () => buttons(name)[0]!.click());

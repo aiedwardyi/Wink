@@ -64,6 +64,16 @@ describe("bot packages", () => {
     });
   });
 
+  it("refuses Instructions past what sync carries", () => {
+    const withDescription = (description: string) => {
+      const copy = structuredClone(validPackage);
+      copy.package.agents[0].description = description;
+      return copy;
+    };
+    expect(parseBotPackage(withDescription("D".repeat(4_000))).package.agents[0]?.description).toHaveLength(4_000);
+    expect(() => parseBotPackage(withDescription("D".repeat(4_001)))).toThrow("is too long");
+  });
+
   it("round-trips one Chief-of-Staff-readable Markdown playbook", () => {
     const markdown = renderBotPackageMarkdown(parseBotPackage(validPackage));
     expect(markdown).toContain("## Activation");

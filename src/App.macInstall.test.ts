@@ -254,7 +254,7 @@ it.each(["first screen", "setup"] as const)("a failed install found early on the
   await act(async () => finish("failed"));
   const scope = () => where === "setup" ? connectRow("codex") : nameScreen() ?? connectRow("codex");
   await settleUntil(() => scope()?.textContent?.includes("Didn't finish?"));
-  const again = enabled(scope(), /^Try Again/);
+  const again = enabled(scope(), /Try Again/);
   expect(again).toBeDefined();
   await act(async () => again!.click());
   expect(bridge).toHaveBeenCalledTimes(2);

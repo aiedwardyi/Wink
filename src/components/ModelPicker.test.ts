@@ -40,9 +40,9 @@ const { mockInstances } = vi.hoisted(() => {
           version: "grok 1.0.13 (5e9a58528b76) [stable]",
         },
         models: {
-          default: "grok-4.6",
+          default: "grok-4.7",
           options: [
-            { id: "grok-4.6", label: "Grok 4.6" },
+            { id: "grok-4.7", label: "Grok 4.7" },
             { id: "grok-4.5", label: "Grok 4.5" },
             { id: "omlx::local", label: "local (oMLX)", custom: true },
           ],
@@ -136,7 +136,7 @@ const bot = {
   notifications: false,
   color: "green",
   unread: false,
-  modelSelection: { instanceId: "grok", model: "grok-4.6", mode: "automatic" },
+  modelSelection: { instanceId: "grok", model: "grok-4.7", mode: "automatic" },
   messages: [],
 } as Bot;
 
@@ -185,19 +185,19 @@ describe("ModelPicker friends chip", () => {
     expect(platformMarkup(platform, true)).toContain(`<kbd>${shortcut}</kbd><kbd>M</kbd>Open/Close`);
   });
 
-  it.each([["MacIntel", "Option"], ["Win32", "Alt"]])("paints Grok 4.6 with the %s shortcut while automatic is the mode", (platform, shortcut) => {
+  it.each([["MacIntel", "Option"], ["Win32", "Alt"]])("paints Grok 4.7 with the %s shortcut while automatic is the mode", (platform, shortcut) => {
     const html = platformMarkup(platform);
-    expect(html).toContain("Grok 4.6");
+    expect(html).toContain("Grok 4.7");
     expect(html).not.toContain("Automatic");
     expect(html).not.toContain("Current model");
     expect(html).not.toContain("Switch engine");
     expect(html).not.toContain("data-model-picker-content");
-    expect(html).toContain(`title="Stay on this engine while it works. Currently Grok 4.6." data-tip-key="${shortcut}+M"`);
+    expect(html).toContain(`title="Stay on this engine while it works. Currently Grok 4.7." data-tip-key="${shortcut}+M"`);
   });
 
   it("shows the full selected model at any width, never the bare engine name", () => {
     const html = markup();
-    expect(html).toMatch(/min-w-0 max-w-\[160px\] truncate">Grok 4\.6</);
+    expect(html).toMatch(/min-w-0 max-w-\[160px\] truncate">Grok 4\.7</);
     expect(html).not.toContain("@max-4xl/chathead:inline");
     expect(html).not.toMatch(/<span[^>]*>Grok<\/span>/);
   });
@@ -244,8 +244,8 @@ describe("ModelPicker friends chip", () => {
   });
 
   it("shows effort beside the model name wearing the family accent", () => {
-    const html = markup({ instanceId: "grok", model: "grok-4.6", mode: "automatic", effort: "high" });
-    expect(chipText(html)).toContain("Grok 4.6 High");
+    const html = markup({ instanceId: "grok", model: "grok-4.7", mode: "automatic", effort: "high" });
+    expect(chipText(html)).toContain("Grok 4.7 High");
     expect(html).toContain("data-model-effort");
     expect(html).not.toContain(">high<");
     expect(html).toContain("#8b929c");
@@ -323,7 +323,7 @@ describe("ModelPicker friends chip", () => {
     ["claude", "claude-fable-5-1", "Fable 5.1 Medium"],
     ["muse", "muse-default", "Meta Muse default Medium"],
     ["antigravity", "antigravity-default", "Gemini (Antigravity) default Medium"],
-    ["grok", "grok-4.6", "Grok 4.6 Medium"],
+    ["grok", "grok-4.7", "Grok 4.7 Medium"],
   ])("shows the %s chip as one-line model + effort", (instanceId, model, chip) => {
     const html = markup({ instanceId, model, mode: "pinned", effort: "medium" });
     expect(chipText(html)).toContain(chip);
@@ -456,7 +456,7 @@ describe("ModelPicker friends chip", () => {
     ["claude", "claude-fable-5-1", "#ed6549"],
     ["muse", "muse-default", "#43ce8b"],
     ["antigravity", "antigravity-default", "#aa7bfa"],
-    ["grok", "grok-4.6", "#8b929c"],
+    ["grok", "grok-4.7", "#8b929c"],
   ])("paints the %s effort marker with %s", (instanceId, model, accent) => {
     const html = markup({ instanceId, model, mode: "pinned", effort: "medium" });
     expect(html).toContain("data-model-effort");
@@ -468,7 +468,7 @@ describe("ModelPicker friends chip", () => {
 
   it("keeps the family dot with name-only text when effort is absent", () => {
     const html = markup();
-    expect(html).toContain("Grok 4.6");
+    expect(html).toContain("Grok 4.7");
     expect(html).not.toContain("data-model-effort");
     // The dot is engine-driven, not effort-driven: effortless selections
     // (wizard bots, muse) still show it.
@@ -512,9 +512,9 @@ describe("ModelPicker friends chip", () => {
   });
 
   it("keeps the full model and effort on one line with no narrow fold", () => {
-    const html = markup({ instanceId: "grok", model: "grok-4.6", mode: "automatic", effort: "high" });
+    const html = markup({ instanceId: "grok", model: "grok-4.7", mode: "automatic", effort: "high" });
     // the label never folds to the engine name below the breakpoint…
-    expect(chipText(html)).toContain("Grok 4.6 High");
+    expect(chipText(html)).toContain("Grok 4.7 High");
     expect(html).not.toContain("@max-4xl/chathead:inline");
     expect(html).not.toMatch(/<span[^>]*>Grok<\/span>/);
     // …and the effort badge never folds away, dot included
@@ -523,13 +523,13 @@ describe("ModelPicker friends chip", () => {
   });
 
   it("keeps the effort label visible on phones", () => {
-    const html = markup({ instanceId: "grok", model: "grok-4.6", mode: "automatic", effort: "high" });
+    const html = markup({ instanceId: "grok", model: "grok-4.7", mode: "automatic", effort: "high" });
     expect(html).not.toMatch(/data-model-effort[^>]*max-md:hidden/);
     expect(html).toContain(`background-color:${modelFamilyAccent("grokAgent")}`);
   });
 
   it("keeps the model label before the effort on the one-line chip", () => {
-    const html = markup({ instanceId: "grok", model: "grok-4.6", mode: "automatic", effort: "high" });
+    const html = markup({ instanceId: "grok", model: "grok-4.7", mode: "automatic", effort: "high" });
     const label = html.indexOf("max-w-[160px]");
     const badge = html.indexOf("data-model-effort");
     expect(label).toBeGreaterThan(-1);
@@ -578,7 +578,7 @@ describe("ModelPicker friends chip", () => {
 
   it("keeps the account card out of the chat chip and the open picker", () => {
     const html = markup(bot.modelSelection, true);
-    expect(html).toContain("Grok 4.6");
+    expect(html).toContain("Grok 4.7");
     expect(html).not.toContain("data-engine-hover");
     expect(html).not.toContain("me@example.com");
   });
@@ -592,9 +592,9 @@ describe("ModelPicker friends chip", () => {
   it("names the current model on the Current model row", () => {
     const html = markup(bot.modelSelection, true);
     expect(html).toContain("Current model");
-    expect(html).toContain("Grok 4.6");
+    expect(html).toContain("Grok 4.7");
     expect(html).not.toContain("stay on this while it works");
-    expect(html).toContain('class="break-all text-ink">grok-4.6<');
+    expect(html).toContain('class="break-all text-ink">grok-4.7<');
   });
 
   it("shows Ready on the open engine pane, not the CLI --version dump", () => {
@@ -610,10 +610,10 @@ describe("ModelPicker friends chip", () => {
   it("keeps the ragged row in catalog order with one selected cell", () => {
     const html = markup({ instanceId: "grok", model: "grok-4.5", mode: "pinned" }, true);
     const list = html.slice(html.indexOf("data-model-picker-content"));
-    const grok46 = list.indexOf("Grok 4.6");
+    const grok47 = list.indexOf("Grok 4.7");
     const grok45 = list.indexOf("Grok 4.5");
-    expect(grok46).toBeGreaterThan(-1);
-    expect(grok45).toBeGreaterThan(grok46);
+    expect(grok47).toBeGreaterThan(-1);
+    expect(grok45).toBeGreaterThan(grok47);
     expect(list.match(/aria-pressed="true"/g)).toHaveLength(1);
     expect(list).toContain('data-model-cell="grok-4.5" aria-pressed="true"');
   });
@@ -648,7 +648,7 @@ describe("ModelPicker friends chip", () => {
     expect(list).toContain("</kbd>Effort");
     expect(list).toContain('aria-label="Models"');
     expect(list).not.toContain(">Cloud<");
-    expect(list).toContain("Grok 4.6");
+    expect(list).toContain("Grok 4.7");
     expect(list).toContain("Current model");
     expect(list).not.toContain("Automatic");
     expect(list).toMatch(/bg-success\/10 text-success[^"]*"[^>]*>Ready</);
@@ -683,7 +683,7 @@ describe("ModelPicker friends chip", () => {
 describe("ModelPicker usage stats", () => {
   it("names the view that is drawn, not the one saved", () => {
     const picker = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "ModelPicker.tsx"), "utf8");
-    expect(picker).toContain('trackScreen(dial && dialFits && next !== "list" ? (next === "chart" ? "model-chart" : next === "quick" ? "model-quick" : "model-dial") : "model-picker");');
+    expect(picker).toContain("trackScreen(SCREENS[drawn(next)]);");
     expect(picker).toContain('if (dialView) switchVia("dial");');
   });
 });

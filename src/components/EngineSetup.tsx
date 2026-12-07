@@ -39,8 +39,8 @@ export function needsSignIn(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state === "available" && instance.snapshot.authenticated === false;
 }
 
-// Claude and Codex report unknown when their auth check times out, so only a confirmed sign-in is ready.
-const CONFIRMED_SIGN_IN = new Set(["claudeAgent", "codex"]);
+// Claude, Codex and Gemini report unknown when their auth check cannot tell, so only a confirmed sign-in is ready.
+const CONFIRMED_SIGN_IN = new Set(["claudeAgent", "codex", "antigravityAgent"]);
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access">): boolean {
   const { state, authenticated } = instance.snapshot;
@@ -210,7 +210,8 @@ export function setupErrorAction(
   signIn?: boolean,
 ): "cli" | "retry" {
   if (instance && needsCli(instance)) return "cli";
-  if (instance && (needsSignIn(instance) || signIn)) return "cli";
+  // Gemini's driver publishes each turn's sign-in answer, so a Gemini sign-in error on an engine that reads signed in by now is ready to retry.
+  if (instance && (needsSignIn(instance) || (signIn && !(instance.driverKind === "antigravityAgent" && accountReady(instance))))) return "cli";
   return "retry";
 }
 
@@ -650,7 +651,7 @@ function SignInView({ signIn, buttonLabel, buttonClassName, forceSignIn = false,
     <div aria-live="polite" data-sign-in-open={waiting || failed ? "" : undefined} data-sign-in-code={browserLine ? "" : undefined} className={`flex min-w-0 flex-col gap-1.5 break-keep text-[12px] text-ink-secondary ${row ? "items-center" : "items-end"}`}>
       {waiting ? <>
         {row?.(<>{openLink}{cancelButton}</>)}
-        {!browserLine && (!row || capture.code) && <span>{capture.code ? t("engines.enterCode") : t("engines.finishInBrowser")}</span>}
+        {!browserLine && <span>{capture.code ? t("engines.enterCode") : t(row && !deviceFlow ? "engines.finishInOpenedBrowser" : "engines.finishInBrowser")}</span>}
         {capture.code && <code className="select-all break-all font-mono text-[14px] text-ink">{capture.code}</code>}
         {capture.inputGeneration && <form className="flex max-w-full flex-wrap justify-end gap-2" onSubmit={(event) => { event.preventDefault(); void submitCode(); }}>
           <input type="password" value={loginCode} onInput={(event) => setLoginCode(event.currentTarget.value)}

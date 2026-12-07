@@ -2,8 +2,9 @@ import "./ProfileFields.test-dom.ts";
 import { act, createElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { persistPreference, I18nProvider } from "@/lib/i18n";
+import { persistPreference, I18nProvider, translate } from "@/lib/i18n";
 import { MOTION_LARGE_MS } from "@/lib/motion";
+import * as usageStats from "@/lib/usage-stats";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { InstanceInfo } from "@/state/store";
 import { Onboarding } from "./Onboarding";
@@ -193,6 +194,14 @@ describe("first engine connection", () => {
     expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
   });
 
+  it("tracks engine.connect with the driver kind when Install is pressed", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature");
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    expect(track).not.toHaveBeenCalled();
+    await click("ClaudeInstall");
+    expect(track).toHaveBeenCalledExactlyOnceWith("engine.connect", { kind: "claudeAgent" });
+  });
+
   it("shows each engine once with four Claude and two Codex accounts", async () => {
     const bases = fleet().map((instance) => ({ ...instance, accountOf: instance.instanceId,
       snapshot: { state: "available" as const, authenticated: true } }));
@@ -303,21 +312,25 @@ describe("first engine connection", () => {
   it.skipIf(process.platform !== "win32")("reaches Sign in on the next check when Open Again's window fails and the first window then installs", async () => {
     const temp = mkdtempSync(join(tmpdir(), "wink-retry-fails-"));
     vi.stubEnv("WINK_TEST_INSTALLED", join(temp, "codex.exe"));
+    instances = instances.map((row) => row.instanceId === "codex" ? { ...row, install: { ...row.install!, signInCommand: undefined } } : row);
     try {
       const handlers = new Map<string, InstallHandler>();
-      const windows: { script: string; env?: NodeJS.ProcessEnv }[] = [];
+      const windows: { file: string; env?: NodeJS.ProcessEnv }[] = [];
       registerEngineInstall({ handle: (channel, fn) => { handlers.set(channel, fn); } }, {
         trusted: () => true, server: () => ({ port: 1 }), copy: vi.fn(), blank: vi.fn(async () => false),
         fetch: async () => ({ ok: true, json: async () => ({ driverKind: "codex", command: "stub" }) }),
         // The first window installs; Open Again's window fails.
         open: (spec) => openInstallTerminal({ ...spec, command: windows.length ? "Write-Output retry-stub-ran; exit 7" : "Set-Content -LiteralPath $env:WINK_TEST_INSTALLED -Value stub" }, "win32", (_file, args, options) => {
-          windows.push({ script: args.at(-1)!, env: options.env });
+          windows.push({ file: args.at(-1)!, env: options.env });
           const child = new EventEmitter();
-          queueMicrotask(() => child.emit("spawn"));
+          queueMicrotask(() => {
+            child.emit("spawn");
+            child.emit("exit", 0, null);
+          });
           return child;
         }),
       });
-      const run = (index: number) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", windows[index]!.script], { encoding: "utf8", windowsHide: true, timeout: 30000, env: windows[index]!.env ?? process.env });
+      const run = (index: number) => spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", windows[index]!.file], { encoding: "utf8", windowsHide: true, timeout: 30000, env: windows[index]!.env ?? process.env });
       Object.assign(window.ogb!, { openEngineInstall: (id: string) => handlers.get("engine:install")!({}, id) });
       fetchMock.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/api/bots?messages=0" ? { bots: [] } : {
         instances: instances.map((row) => row.instanceId === "codex" && existsSync(process.env.WINK_TEST_INSTALLED!) ? { ...row, snapshot: { state: "available", authenticated: false } } : row),
@@ -353,7 +366,7 @@ describe("first engine connection", () => {
     expect(host.querySelector("code")).not.toBeNull();
   });
 
-  it.each(["codex", "antigravity", "grok", "muse"])("installs %s through the existing path and uses the same row states", async (id) => {
+  it.each(["codex", "antigravity", "grok", "muse"])("installs %s through the existing path and waits on the window's browser sign-in", async (id) => {
     await connect();
     const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
     expect(row).not.toBeNull();
@@ -362,7 +375,28 @@ describe("first engine connection", () => {
     expect(row.textContent).toContain("Finish in the window that opened.");
     instances = instances.map((instance) => instance.instanceId === id ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
     await advance(5000);
-    expect(host.querySelector(`[data-engine-connect="${id}"]`)!.textContent).toContain(`Sign in to ${id === "antigravity" ? "Gemini (Antigravity)" : instances.find((item) => item.instanceId === id)!.displayName}`);
+    expect(host.querySelector(`[data-engine-connect="${id}"]`)!.textContent).toContain("Sign in with your browser");
+    expect(host.querySelector(`[data-engine-connect="${id}"]`)!.textContent).not.toContain("Sign in to");
+  });
+
+  it.each([["en", "Sign in with your browser"], ["ko", "브라우저로 로그인하세요"]] as const)("says to finish in the browser while Codex's window signs in, in %s", async (locale, line) => {
+    persistPreference(locale);
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    const row = () => host.querySelector('[data-engine-connect="codex"]')!;
+    await press(row());
+    instances = instances.map((instance) => instance.instanceId === "codex" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    expect(row().textContent).toContain(line);
+    expect(row().textContent).not.toContain(translate(locale, "engineConnect.signIn", { name: "Codex" }));
+  });
+
+  it("keeps Sign in to Codex when its window only installs", async () => {
+    instances = instances.map((instance) => instance.instanceId === "codex" ? { ...instance, install: { ...instance.install!, signInCommand: undefined } } : instance);
+    await connect();
+    await press(host.querySelector('[data-engine-connect="codex"]')!);
+    instances = instances.map((instance) => instance.instanceId === "codex" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await advance(5000);
+    expect(host.querySelector('[data-engine-connect="codex"]')!.textContent).toContain("Sign in to Codex");
   });
 
   it("keeps independent deadlines and stops probing when the last install completes", async () => {
@@ -562,8 +596,8 @@ describe("first engine connection", () => {
     await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
     const row = host.querySelector('[data-engine-connect="claude"]')!;
     expect(row.querySelector("button")!.textContent).toBe(locale === "en" ? "ClaudeSign In" : "Claude로그인");
-    expect(row.textContent).toContain(locale === "en" ? "Claude can answer once you're signed in." : "로그인하면 Claude이(가) 답할 수 있어요.");
-    expect(row.textContent).not.toContain(locale === "en" ? "A window opens and installs Claude." : "창이 열리고 Claude를 설치합니다.");
+    expect(row.textContent).toContain(locale === "en" ? "Claude can answer once you're signed in." : "로그인하면 Claude의 답변을 받을 수 있어요.");
+    expect(row.textContent).not.toContain(translate(locale, "engineConnect.note"));
   });
 
   it.each(["en", "ko"] as const)("shows Claude as its name with one action and no download arrow in %s", async (locale) => {
@@ -592,9 +626,10 @@ describe("first engine connection", () => {
     await press(codex);
     const cancel = locale === "en" ? "Cancel" : "취소";
     const openAgain = locale === "en" ? "Open Again" : "다시 열기";
+    const browser = locale === "en" ? "Finish in the browser that opened." : "열린 브라우저에서 로그인을 마무리하세요.";
     for (const [row, name] of [[claude, "Claude"], [codex, "Codex"]] as const) {
       expect(row.querySelector("[data-sign-in]")).toBeNull();
-      expect(row.textContent).toBe(`${name}${openAgain}${cancel}`);
+      expect(row.textContent).toBe(`${name}${openAgain}${cancel}${browser}`);
       expect(nameRow(row).textContent).toBe(`${name}${openAgain}${cancel}`);
       expect(nameRow(row).querySelector("a")?.textContent).toBe(openAgain);
     }
@@ -602,6 +637,15 @@ describe("first engine connection", () => {
     await advance(2000);
     expect(nameRow(claude).textContent).toBe(`Claude${locale === "en" ? "Connected" : "연결됨"}`);
     expect(nameRow(codex).textContent).toBe(`Codex${openAgain}${cancel}`);
+  });
+
+  it.each(["en", "ko"] as const)("keeps the engine's name on a second AI's row while it installs in %s", async (locale) => {
+    persistPreference(locale);
+    instances[0]!.snapshot = { state: "available", authenticated: true };
+    await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+    const codex = host.querySelector('[data-engine-connect="codex"]')!;
+    await press(codex);
+    expect(codex.querySelector("button")!.textContent).toBe(`Codex${locale === "en" ? "Open Again" : "다시 열기"}`);
   });
 
   it("keeps the browser code form under the signing-in row, not inside it", async () => {
@@ -808,7 +852,8 @@ describe("install on a Mac", () => {
     await loaded();
     expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith(id);
     expect(row(id).querySelector("button")!.disabled).toBe(true);
-    expect(row(id).querySelector("button")!.textContent).toContain(id === "claude" ? "Installing…" : `Installing ${instances.find((instance) => instance.instanceId === id)!.displayName}…`);
+    // The row keeps the engine's name, with Installing as its one action.
+    expect(row(id).querySelector("button")!.textContent).toContain(`${instances.find((instance) => instance.instanceId === id)!.displayName}Installing…`);
     expect(row(id).querySelector("[role=status]")!.textContent).toBe("This can take 1-2 minutes.");
     expect(host.textContent).not.toContain("Finish in the window that opened.");
     expect(host.textContent).not.toContain("Open Again");
