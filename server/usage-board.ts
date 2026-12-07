@@ -64,6 +64,7 @@ export function createUsageBoard(deps: Deps) {
   let frameTimer: ReturnType<typeof setTimeout> | undefined;
   let revision = Math.max(0, now());
   let accountSet = "";
+  let bootChecks = "";
   let epoch = 0;
   let previous = new Map<string, number>();
   let shownFolds = "[]";
@@ -75,6 +76,14 @@ export function createUsageBoard(deps: Deps) {
   // Account id to the generation and time the CLI refused it for a past-due payment. It belongs to the signed-in
   // identity: a sign-out or identity change drops it, and only a good send or a usage reading observed after it clears it.
   const unpaid = new Map<string, { generation: number; at: number }>();
+  // The same for a usage read Google refused until the account is verified, with Google's link and the sign-in it refused.
+  const unverified = new Map<string, { generation: number; login: string; at: number; link: string }>();
+  // The sign-in a Gemini verify link belongs to: the account's generation and the identity its status names. A status that
+  // names no one (signed in without an address, signed out, not checked yet) has none, so no link is stored or kept for it.
+  const signInOf = (row: { generation: number; status?: Parameters<typeof usageIdentity>[0] }) => {
+    const identity = usageIdentity(row.status ?? {});
+    return identity ? `${row.generation}:${identity}` : undefined;
+  };
 
   for (const row of deps.accounts.list()) {
     const report = observedRateLimits(deps.rateLimits.get(row.id));
@@ -99,6 +108,11 @@ export function createUsageBoard(deps: Deps) {
     const rows = deps.accounts.list().filter((row) => engines.has(row.driverKind) && isInstanceId(row.id) && isInstanceId(row.of))
       .map((row) => ({ ...row, codexPromo: row.driverKind === "codex" && Boolean(deps.codexPromo?.(row.id, row.generation)) }));
     for (const row of rows) {
+      // A verify link lives only while the status names the sign-in it was stored for; the next read finds it again.
+      if (unverified.has(row.id) && unverified.get(row.id)!.login !== signInOf(row)) {
+        unverified.delete(row.id);
+        bump();
+      }
       const known = usageIdentity(row.status ?? {});
       const identity = known === undefined && row.status?.authenticated === true ? SIGNED_IN : known;
       if (identity === undefined) continue;
@@ -128,11 +142,18 @@ export function createUsageBoard(deps: Deps) {
         if (current.get(id) !== generation) deps.history.purge(id);
       }
       for (const [id, report] of reports) if (current.get(id) !== report.generation) reports.delete(id);
+      for (const [id, held] of unverified) if (current.get(id) !== held.generation) unverified.delete(id);
       for (const [id, turn] of turns) if (current.get(turn.accountId) !== turn.generation) turns.delete(id);
       for (const id of working) if (!current.has(id)) working.delete(id);
       previous = current;
       accountSet = signature;
       epoch++;
+      bump();
+    }
+    // A check landing (Not Installed, a sign-in confirmed) changes no account, but open pages must read it.
+    const states = JSON.stringify(rows.map((row) => [row.id, row.state, row.existing, row.blocked, row.checking, row.status?.cliMissing, row.status?.authenticated]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+    if (states !== bootChecks) {
+      bootChecks = states;
       bump();
     }
     return rows;
@@ -167,6 +188,7 @@ export function createUsageBoard(deps: Deps) {
     seenReports.add(key);
     if (seenReports.size > 1024) seenReports.delete(seenReports.values().next().value!);
     if (at > (unpaid.get(accountId)?.at ?? Infinity)) unpaid.delete(accountId);
+    if (at > (unverified.get(accountId)?.at ?? Infinity)) unverified.delete(accountId);
     if (!last || at > last.at) {
       for (const window of windows) {
         const before = last?.windows.find((value) => value.id === window.id);
@@ -205,7 +227,10 @@ export function createUsageBoard(deps: Deps) {
   function turnSettled(turnId: string, ok = false) {
     const turn = turns.get(turnId);
     if (!turns.delete(turnId)) return;
-    if (ok) unpaid.delete(turn!.accountId);
+    if (ok) {
+      unpaid.delete(turn!.accountId);
+      unverified.delete(turn!.accountId);
+    }
     bump();
   }
 
@@ -214,6 +239,28 @@ export function createUsageBoard(deps: Deps) {
     if (!row) return;
     unpaid.set(accountId, { generation: row.generation, at: now() });
     bump();
+  }
+
+  // The account's sign-in now. Reading it notices a changed identity first, so a read started after reads the new one.
+  function login(accountId: string) {
+    const row = accounts().find((row) => row.id === accountId);
+    return row && signInOf(row);
+  }
+
+  // `from`: login() when the refused read started. The link is only that sign-in's, so a later one never shows it, and a
+  // sign-in its status does not name gets none.
+  function verify(accountId: string, link: string, from: string | undefined) {
+    const row = accounts().find((row) => row.id === accountId);
+    if (!row || from === undefined || from !== signInOf(row)) return;
+    unverified.set(accountId, { generation: row.generation, login: from, at: now(), link });
+    bump();
+  }
+
+  // Google no longer holds the account: chat moved to an API key, or agy answered for `from` with no plan
+  // (an API key, a Cloud login, signed out). Without `from` it is the user's own switch and always applies.
+  function release(accountId: string, from?: string) {
+    if (from !== undefined && from !== login(accountId)) return;
+    if (unverified.delete(accountId)) bump();
   }
 
   function freeze(cursor?: string) {
@@ -285,11 +332,16 @@ export function createUsageBoard(deps: Deps) {
       else if (row.status?.authenticated === true) signIn = "ready";
       else if (row.status?.authenticated === false) signIn = "signed-out";
       if (signIn === "ready" && unpaid.get(row.id)?.generation === row.generation) signIn = "payment-due";
+      const held = unverified.get(row.id);
+      const verifyUrl = signIn === "ready" && held && held.login === signInOf(row) ? held.link : undefined;
+      if (verifyUrl) signIn = "verify";
       const observedAt = report ? Date.parse(report.observedAt) : NaN;
-      group.accounts.push({ id: row.id, number, nickname, name: nickname ?? text(named?.name ?? fallback, fallback), main: row.id === group.mainId,
+      const account: UsageBoardAccount = { id: row.id, number, nickname, name: nickname ?? text(named?.name ?? fallback, fallback), main: row.id === group.mainId,
         signIn, coverage: "unknown", windows, observedAt: Number.isFinite(observedAt) ? observedAt : null,
         history: points?.generation === row.generation ? { fine: points.fine, coarse: points.coarse } : { fine: [], coarse: [] },
-        bots: accountBots, workers: null, ...(logins.has(row.id) ? { login: logins.get(row.id)! } : {}), ...(row.credit ? { credit: true as const } : {}), ...(row.codexPromo ? { codexPromo: true as const } : {}) });
+        bots: accountBots, workers: null, ...(logins.has(row.id) ? { login: logins.get(row.id)! } : {}), ...(row.credit ? { credit: true as const } : {}), ...(row.codexPromo ? { codexPromo: true as const } : {}) };
+      if (verifyUrl) account.verifyUrl = verifyUrl;
+      group.accounts.push(account);
     }
     return { board, rows: rows.map((row) => ({ id: row.id, generation: row.generation })), bots, text, counter: history.counter, accounts: accountSet, epoch, duplicates };
   }
@@ -351,5 +403,5 @@ export function createUsageBoard(deps: Deps) {
     return () => { listeners.delete(callback); if (!listeners.size) { clearTimeout(frameTimer); frameTimer = undefined; } };
   }
 
-  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, recordReport, recordMain, onFrame };
+  return { read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, login, verify, release, recordReport, recordMain, onFrame };
 }

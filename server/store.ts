@@ -87,6 +87,8 @@ export interface OptionCardData {
   title: string;
   subtitle: string;
   options: string[];
+  /** an ask_user card: each option's one-line detail, "" for none */
+  details?: string[];
   answered?: string;
   /** a provider question's typed answer; `answered` holds only "answer" */
   answerText?: string;
@@ -201,10 +203,12 @@ export interface Message {
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
   steered?: boolean;
-  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. */
-  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; noted?: true; receipt?: true };
+  /** Quick helper rows: an ask sent while the bot worked, its answer, or an ask handed to the bot. A receipt is the fixed line under an order and answers nothing. An answer's covers are earlier lines of the same busy turn it also replies to. */
+  quick?: { state: "asked" | "answer" | "handoff"; askId?: string; covers?: string[]; noted?: true; receipt?: true };
   /** A hidden 1:1 row: what the bot said in a room, carried into its next 1:1 turn once. */
   roomEcho?: { groupId: string; noted?: true };
+  /** A group line its owner took home, kept under its real author. */
+  takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
   /** Hidden: a later text of its turn says the same, so replay skips it. */
@@ -238,6 +242,12 @@ export interface Message {
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
   askedBy?: string;
+  /** group threads: the line the bot's turn that posted this row answers. */
+  turnLineId?: string;
+  /** Team room rows: an ask's line that ended it without an answer. */
+  askEnd?: import("../shared/ask-end.ts").AskEnd;
+  /** group threads: the row its turn ended on, saved as the turn completed; a row before it is never the answer. */
+  turnEnd?: true;
   /** group threads: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
   /** A tapped choice's line: the ask_user card it answers. */
@@ -255,6 +265,8 @@ export interface Message {
   author?: import("./rooms/db.ts").RoomAuthor;
   /** A joined room's row that anyone but this PC's person typed: no replay lets its @ name a file. */
   guest?: boolean;
+  /** A joined room's Reply: who wrote the room line it answers; that line stays in the room. */
+  repliedTo?: string;
   roomEntryId?: string;
   roomFiles?: import("./rooms/db.ts").RoomFile[];
   quiet?: true;
@@ -379,6 +391,8 @@ export interface TaskRecord {
    * taken turns since — so this is what decides an inline replay. Absent
    * on tasks from before the field existed. */
   lastInstanceId?: string;
+  /** A private chat holding lines its owner took home from one group; group turns never read it. */
+  notesFrom?: { id: string; name: string };
   /** model used by the most recent dispatch; absent on older tasks */
   lastModel?: string;
   /** what this task has spent: banked once per turn from turn.completed */
@@ -443,8 +457,9 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
   if (message.role !== "bot" && !message.from) return message;
   const out = { ...message };
   if (typeof out.text === "string") out.text = redactSecretsInText(out.text);
-  const compaction = readContextCompaction({ value: out.compaction });
-  if (compaction.status === "valid") {
+  // an absent field is never valid, and the schema check was most of a long chat's frame build
+  const compaction = out.compaction === undefined ? undefined : readContextCompaction({ value: out.compaction });
+  if (compaction?.status === "valid") {
     out.compaction = { ...compaction.value, summary: redactSecretsInText(compaction.value.summary) };
   }
   if (out.tool) {
@@ -477,6 +492,7 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
     // them. The grant "always allow" matches on card.allowKey, not on these.
     if (typeof card.tool === "string") card.tool = redactSecretsInText(card.tool);
     if (Array.isArray(card.options)) card.options = card.options.map(redactSecretsInText);
+    if (Array.isArray(card.details)) card.details = card.details.map(redactSecretsInText);
     // Routine definitions are executable bot-authored text stored behind the
     // visible summary. Scrub the durable payload too so nesting it on a card
     // cannot bypass the transcript's secret-redaction boundary.
@@ -1422,6 +1438,12 @@ export class Store {
     return t ? t.messages.find((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
   }
 
+  /** A routine run's card: the cached copy when the thread is loaded, else an index read. */
+  routineRunRow(threadId: string, runId: string): Message | undefined {
+    const t = this.threads.peek(threadId);
+    return t ? t.messages.find((m) => m.kind === "routine.run" && m.routineRun?.runId === runId) : mdb.routineRunRow(threadId, runId);
+  }
+
   activeLeaf(threadId: string): string | null {
     const head = this.threads.has(threadId) ? undefined : this.diskHead(threadId);
     return head === undefined ? this.thread(threadId).activeLeafId : head;
@@ -2355,7 +2377,7 @@ export class Store {
 
   /** A fresh context on the same bot: new thread, new session, same
    * persona/tools/computer. Becomes the active task. */
-  createTask(botId: string, title?: string, activate = true): TaskRecord | null {
+  createTask(botId: string, title?: string, activate = true, notesFrom?: TaskRecord["notesFrom"]): TaskRecord | null {
     const bot = this.bot(botId);
     if (!bot) return null;
     const task: TaskRecord = {
@@ -2363,6 +2385,7 @@ export class Store {
       title: title?.trim() || UNTITLED_TASK,
       createdAt: Date.now(),
       resumeCursors: {},
+      ...(notesFrom ? { notesFrom } : {}),
     };
     bot.tasks = [task, ...(bot.tasks ?? [])];
     if (activate) {

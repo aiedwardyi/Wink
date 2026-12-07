@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
+import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { MapWorker } from "../../shared/map-pane";
@@ -88,6 +89,7 @@ it("streams the latest helper's diffs beside its changed files, PR and commits",
   expect([...host.querySelectorAll(".code-rail-file .code-name")].map(name => name.textContent)).toEqual(["a.ts", "b.ts"]);
   expect(host.querySelector('.code-rail-file[title="b.ts"] .code-rail-clash')?.getAttribute("title")).toBe("BETA changed this file too");
   expect(host.querySelector(".code-pr")?.textContent).toBe("#7Passing");
+  expect(host.querySelector(".code-ci .lucide-check")).not.toBeNull();
   expect(host.querySelector(".code-commit-meta")?.textContent).toBe("abc1234 · 2m ago");
   await click(named(".code-commit", "Add the code view" + "abc1234 · 2m ago"));
   expect(asked()).toContain("/api/bots/bot/map/commit?worker=a&sha=abc1234def");
@@ -319,4 +321,8 @@ it("lets Back close the helper picker without closing the pane", async () => {
   await act(async () => layer!.close!());
   expect(document.querySelector(".code-pop")).toBeNull();
   expect(document.activeElement).toBe(host.querySelector(".code-pick"));
+});
+
+it("keeps diff stat counts in the mono font", () => {
+  expect(readFileSync("src/components/CodePane.css", "utf8")).toMatch(/\.code-add, \.code-remove \{[^}]*var\(--font-mono/);
 });

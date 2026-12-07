@@ -15,6 +15,7 @@ import {
   botNotifyIconPath,
   DEFAULT_MASCOT_STYLE,
 } from "../shared/bot-avatar.ts";
+import type { AskEnd } from "../shared/ask-end.ts";
 import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
@@ -52,7 +53,7 @@ import "./avatar-image.ts";
 import "./bot-profile.ts";
 import "./generate-image.ts";
 import { loadKeyUses } from "./key-broker.ts";
-import { loadAnalyticsConsent } from "./analytics-consent.ts";
+import { loadAnalyticsChoice } from "./analytics-consent.ts";
 import { createUsageStats, type TurnFacts } from "./usage-stats.ts";
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
@@ -60,6 +61,7 @@ import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.t
 import { ghRun } from "./map-pr.ts";
 import { mapGit } from "./map-git.ts";
 import { openCallIntro } from "./call-intro.ts";
+import { logReplyClaims } from "./claim-check.ts";
 import { groupTurnCwd } from "./room-cwd.ts";
 import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, laneHandoffNote, laneKey } from "./room-lane.ts";
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
@@ -73,10 +75,10 @@ import { captureHostBotPicture, hostSend, liveBotChain } from "./rooms/send.ts";
 import { keepRoomUploads } from "./rooms/upload-timeouts.ts";
 import { roomNotification, roomPing, type RoomAlert } from "./rooms/alerts.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged } from "./rooms/door.ts";
-import { roomById, ROOM_TEXT_MAX } from "./rooms/db.ts";
+import { roomById, roomEntry, roomPeople, ROOM_TEXT_MAX } from "./rooms/db.ts";
 import { GuestClient } from "./rooms/guest-client.ts";
 import { ownerRoomCode } from "./rooms/invites.ts";
-import { joinedRooms, leftByHand, myRoomBotThreads, roomTaskThreads, seatTaken } from "./rooms/joined.ts";
+import { joinedEntry, joinedRoom, joinedRooms, leftByHand, myRoomBotThreads, roomTaskThreads, seatTaken } from "./rooms/joined.ts";
 import { joinedRoute } from "./rooms/joined-routes.ts";
 import { MyRoomBotTurns } from "./rooms/my-room-bots.ts";
 import { GuestSessions } from "./rooms/guest-sessions.ts";
@@ -322,6 +324,7 @@ import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./tur
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { updateBridgeResponse, updateStateFromMessage } from "./update-proxy.ts";
 import { botClosedPanes, paneLabel, paneOpen, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
+import { storageResponse } from "./storage.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
@@ -351,6 +354,7 @@ import { createMemoryPass } from "./memory-pass.ts";
 import { createMemorySleep } from "./memory-sleep.ts";
 import { createDreamLive } from "./dream-live.ts";
 import { aboutYouPrompt, aboutYouRoutes } from "./about-you.ts";
+import { localNotesFound, markLocalNotesSeen, readLocalNotes } from "./local-memory.ts";
 import { importMemoryPins } from "./import-memory-pin.ts";
 import { importMemoryRoute, importMemoryTool, importTurnGate } from "./memory-import-offer.ts";
 import { goalRoute } from "./goal-route.ts";
@@ -398,8 +402,9 @@ import { refuseVpsJoin, requestCredentials, roomDoorPath } from "./phone-auth.ts
 import { GoogleAccount, applyGoogleAccountMessage, googlePhotoOffered, googleProfileFill, googleProfilePhoto, takeGoogleEnv } from "./google-account.ts";
 import { quorumRoute } from "./quorum-route.ts";
 import { quickAnswersSinceLastUserTurn, quickAnswersTaken, quickAskThreads, recoverQuickAsks } from "./quick-ask.ts";
-import { stoppedReplies, stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
-import { hasOwnerChat, myChatsRoute, ownerChats, ownerTopics, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
+import { stoppedReplies, stoppedRepliesSinceLastUserTurn, turnEndStamp, type GroupTurn } from "./stopped-reply.ts";
+import { activeOwnerTopics, hasOwnerChat, myChatsRoute, notesHomeRoute, ownerChats, ownerSearchListed, ownerSearchOpen, type RoomReads, roomEchoesSinceLastUserTurn, roomEchoesTaken, SEARCH_TOOL, writeRoomEcho } from "./one-mind.ts";
+import { notesThreadIds } from "./notes-thread.ts";
 import { quickAsk, sweepSide } from "./side-chat.ts";
 import { teamRelayBase, teamRoute } from "./team-stats.ts";
 import { effectiveModelDial } from "./model-dial-default.ts";
@@ -1199,7 +1204,7 @@ const teamReports = new TeamReports({
 });
 initializeSteerQueue(store, drainQueuedSends, () => threadSyncGate.enabled && profileSyncSettings.syncChats && !!profileSyncSettings.folder);
 if (store.botsFile === "unreadable") console.warn("bot sync: bots.json is there but did not load; not syncing bots until it does");
-for (const engine of ["claudeAgent", "codex", "antigravityAgent"] as const) {
+for (const engine of ["claudeAgent", "codex", "antigravityAgent", "grokAgent"] as const) {
   const ids = registry.instances().filter((i) => i.driverKind === engine).map((i) => i.instanceId);
   for (const { from, to, resetSession } of replacedModelMoves(engine)) store.renameModel(ids, from, to, resetSession ? { resetSession } : {});
 }
@@ -2207,7 +2212,7 @@ function threadSyncTarget(threadId: string): { botId: string; botSyncId: string 
   if (!bot || !store.taskByThread(bot.id, threadId) || store.groupByThread(threadId)) return null;
   const botSyncId = chatSyncBotId(profileSyncSettings, bot.id);
   // a routine run or a joined room's task is not the user chat; synced, another PC would follow it
-  if (!botSyncId || routineThreadIds().has(threadId) || myRoomBotThreads().has(threadId)) return null;
+  if (!botSyncId || sideThreadIds().has(threadId)) return null;
   return { botId: bot.id, botSyncId };
 }
 
@@ -2216,10 +2221,26 @@ function routineThreadIds(): Set<string> {
 }
 
 function sideThreadIds(): Set<string> {
-  return new Set([...routineThreadIds(), ...myRoomBotThreads()]);
+  return new Set([...routineThreadIds(), ...myRoomBotThreads(), ...notesThreadIds(store.bots)]);
 }
 
+const notesHomeRooms: RoomReads = {
+  people: (roomId) => roomPeople(roomId, true),
+  replyTo: (roomId, entryId) => roomEntry(roomId, entryId)?.replyToId,
+  joined: (roomId) => {
+    const state = joinedRoom(roomId)?.state;
+    return state ? { name: state.roomName, people: state.people, line: (id) => joinedEntry(roomId, id) ?? undefined } : null;
+  },
+};
+
 const notOwnerChats = () => new Set([...routineThreadIds(), ...roomTaskThreads()]);
+
+// per bot and chat, the search_my_chats grant of the turn dispatched there last: one token serves all of a chat's turns
+const searchGrants = new Map<string, { before?: string }>();
+function grantSearch(botId: string, threadId: string, open: boolean, before?: string): void {
+  if (open) searchGrants.set(`${botId} ${threadId}`, { before });
+  else searchGrants.delete(`${botId} ${threadId}`);
+}
 
 const pendingSyncFollows = new Set<string>();
 
@@ -3235,6 +3256,7 @@ const memoryPass = createMemoryPass({
   generate: noteHelper,
   enabled: memoryJobEnabled,
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
+  isRoomTask: (threadId) => roomTaskThreads().has(threadId),
   host: deviceMachine,
 });
 const dreamLive = createDreamLive({
@@ -3356,6 +3378,7 @@ void startupTiming.track("memoryHealth", () => memoryHealthCheck.refreshAll(stor
 // Room thread → the instruction id its running turn was dispatched against.
 const roomTurnInstruction = new Map<string, string>();
 const roomTurnRoots = new Map<string, string>();
+const roomTurnLines = new Map<string, GroupTurn>();
 const interruptedTurnIds = new Set<string>();
 
 function turnOwnsTaskPacket(threadId: string, packet: { instructionId?: string } | null | undefined): boolean {
@@ -3461,7 +3484,12 @@ function releaseInterruptedBot(botId: string, threadId: string, lane = roomLanes
   const speaker = groupSpeakers.get(threadId);
   if (group && group.busyBotId === botId) {
     if (speaker?.botId === botId) groupSpeakers.delete(threadId);
-    const addedMessage = unreadTurns.settle(threadId, undefined, (start) => store.rowsSince(threadId, start));
+    let turnRows: readonly Message[] = [];
+    const addedMessage = unreadTurns.settle(threadId, undefined, (start) => (turnRows = store.rowsSince(threadId, start)));
+    // most engines end a stopped turn after Stop returns, when turn.completed has no rows left to stamp
+    const groupTurn = roomTurnLines.get(threadId);
+    const end = groupTurn?.from.botId === botId && turnEndStamp(turnRows, groupTurn, "cancelled");
+    if (end) store.patchRow(threadId, end.id, end.patch);
     store.patchGroup(group.id, { busyBotId: null, ...(addedMessage ? { unread: true } : {}) });
   }
   if (!lane && store.bot(botId)?.busy) store.setActivity(botId, "idle");
@@ -3555,6 +3583,9 @@ function boardTurnStarted(botId: string, threadId: string, turnId: string | unde
 const refreshUsage = createUsageRefresh({
   accountIdentity: (account, identity) => accountRuntime.observe(account.id, { state: "available", authenticated: true, accountIdentity: identity }, account.generation),
   accountBlocked: (id) => Boolean(accounts.drains[id]) || Boolean(accounts.get(id) && registry.accountBlocked(id)),
+  accountLogin: (id) => usageBoard.login(id),
+  accountVerify: (id, link, login) => usageBoard.verify(id, link, login),
+  accountNoPlan: (id, login) => usageBoard.release(id, login),
 });
 const checkMuseUsage = createMuseCheck();
 const refreshSwappedUsage = createUsageSwapRefresh({ registry, configs: () => instanceConfigs(cfg, accounts.snapshot), refresh: refreshUsage,
@@ -3606,6 +3637,7 @@ const accountRuntime = createAccountRuntime({
   invalidateWaits: (id) => limitWaits.store.all().filter((row) => row.selection.instanceId === id).forEach((row) => limitWaits.cancel(row.botId, row.id)),
   botActive: (id) => botHasActiveTurn(id) || hasQueuedSends(id), terminal: () => terminalBridgeAccess, configBusy: () => providerConfigBusy,
   onMainChanged: (change) => { accountNotices.mainChanged(change); usageBoard.recordMain(change); },
+  number: (id) => accountNames.get(id)?.number,
 });
 const accountRoutes = createAccountRoutes(accountRuntime, registry, {
   names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }, usageOrder: () => cfg.usageOrder?.orders,
@@ -4050,11 +4082,20 @@ watchLoopStalls();
 startupTiming.onDone((spans) => { if (!spans.closed) usageStats.launched(spans); });
 
 startupTiming.mark("boot.events");
+/** How a turn.completed cut its turn short, if it did. Only the Stop route marks a turn; a crash, room deadline or stall did not. */
+function stoppedTurnEnd(event: RuntimeEvent): AskEnd | undefined {
+  if (event.type !== "turn.completed") return undefined;
+  const interruptedAt = turnInterruptedAt.get(event.threadId) ?? 0;
+  const dispatchedAt = turnDispatchedAt.get(event.threadId) ?? 0;
+  if (event.ok && !turnCompletionDisposition({ eventTurnId: event.turnId, liveTurnId: liveTurnIdByThread.get(event.threadId), interruptedTurnIds, interruptedAt, dispatchedAt, stopReason: event.stopReason }).interrupted) return undefined;
+  return (event.turnId ? interruptedTurnIds.has(event.turnId) : interruptedAt > dispatchedAt) ? "cancelled" : "failed";
+}
+
 const stoppedReply = stoppedReplies(
   (threadId, row) => {
     if (store.botByThread(threadId) || store.groupByThread(threadId)) store.appendMessage(threadId, { role: "bot", kind: "text", ...row, stopped: true });
   },
-  (threadId) => (store.botByThread(threadId) ? undefined : groupSpeakers.get(threadId)),
+  (threadId) => (store.botByThread(threadId) ? undefined : roomTurnLines.get(threadId)),
 );
 
 bus.subscribe((event: RuntimeEvent) => {
@@ -4080,7 +4121,7 @@ bus.subscribe((event: RuntimeEvent) => {
   if (quietTurnText(event)) return;
   event = stripStrayUserTags(event);
   // saved before the completion frame goes out, so the window swaps its stream for the row without a gap
-  stoppedReply.observe(event, () => event.type === "turn.completed" && (!event.ok || turnCompletionDisposition({ eventTurnId: event.turnId, liveTurnId: liveTurnIdByThread.get(event.threadId), interruptedTurnIds, interruptedAt: turnInterruptedAt.get(event.threadId) ?? 0, dispatchedAt: turnDispatchedAt.get(event.threadId) ?? 0, stopReason: event.stopReason }).interrupted));
+  stoppedReply.observe(event, () => stoppedTurnEnd(event));
   quietEnd(event);
   quickAnswersTaken(store, event);
   roomEchoesTaken(store, event);
@@ -4127,7 +4168,8 @@ bus.subscribe((event: RuntimeEvent) => {
   }
 
   const pushMessage = (m: Omit<Message, "id" | "at">) => {
-    const message = store.appendMessage(event.threadId, group && m.role === "bot" ? { ...m, from: speaker } : m);
+    const turn = roomTurnLines.get(event.threadId);
+    const message = store.appendMessage(event.threadId, group && m.role === "bot" ? { ...m, from: turn?.from, ...(turn?.turnLineId ? { turnLineId: turn.turnLineId } : {}) } : m);
     return message;
   };
 
@@ -4469,6 +4511,7 @@ bus.subscribe((event: RuntimeEvent) => {
         persistTaskPacket(recordTaskBlocker(packet, {
           kind: permission ? "approval" : "input",
           note: event.summary,
+          request: true,
           now: eventTime(event),
           lastEventId: event.eventId,
         }));
@@ -4591,6 +4634,7 @@ bus.subscribe((event: RuntimeEvent) => {
         });
         persistTaskPacket(clearTaskBlockers(clearedApprovals, {
           kind: "input",
+          request: true,
           now: eventTime(event),
           lastEventId: event.eventId,
         }));
@@ -4645,10 +4689,19 @@ bus.subscribe((event: RuntimeEvent) => {
       for (const id of turnSummary.settle(event.threadId, event.turnId, paneNoteTurnThreads.has(event.threadId))) store.patchRow(event.threadId, id, { summarized: undefined });
       let turnRows: readonly Message[] = [];
       const addedMessage = unreadTurns.settle(event.threadId, event.turnId, (start) => (turnRows = store.rowsSince(event.threadId, start)));
+      const groupTurn = roomTurnLines.get(event.threadId);
+      const end = groupTurn && turnEndStamp(turnRows, groupTurn, stoppedTurnEnd(event));
+      if (end) store.patchRow(event.threadId, end.id, end.patch);
+      // a finished reply's state claims beside this turn's tool rows, log-only
+      if (event.ok && !verifyDisposition.interrupted) {
+        const said = turnRows.filter((row) => row.role === "bot" && row.kind === "text" && !row.summarized && !row.quick && !row.roomEcho && row.text?.trim());
+        if (said.length) logReplyClaims(DATA_DIR, { threadId: event.threadId, messageId: said.at(-1)!.id, botId: bot?.id ?? groupSpeakers.get(event.threadId)?.botId, room: Boolean(store.groupByThread(event.threadId)), text: said.map((row) => row.text).join("\n\n"), rows: turnRows, before: () => store.loaded(event.threadId) ? store.messagesFor(event.threadId) : undefined });
+      }
       const lastReported = turnUsage.get(event.threadId);
       turnUsage.delete(event.threadId);
       roomTurnInstruction.delete(event.threadId);
       roomTurnRoots.delete(event.threadId);
+      roomTurnLines.delete(event.threadId);
       // group turns run on the room's thread - the speaking bot's task
       // tally is not the right home for a shared room's spend, so only
       // 1:1 task turns are tallied for now.
@@ -5298,6 +5351,8 @@ type StartTurnOptions = {
   readOnly?: boolean;
   /** A room this PC joined: true when anyone but this PC's person typed it. Stamped on the user row. */
   guest?: boolean;
+  /** A room this PC joined: who wrote the line this one replies to. Stamped on the user row. */
+  repliedTo?: string;
   /** web_read's borrowed reader: page text steers it, so read-only with no Wink tools. */
   webReader?: boolean;
 };
@@ -5318,7 +5373,7 @@ const SHOW_IMAGE_GUIDANCE =
 const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =
   " When reporting after time away, in a summary or wrap-up, or after helpers finish, list every finished deliverable and every item waiting on the user, each with its picture or clickable link. If any part of what the user asked was skipped, cut, left for them to do by hand, or failed, say so in plain words at the top of that reply. Keep it short and drop nothing." +
   " If the user answers an open card in their own words, close the card." +
-  " Always give a visible reply to a message the user types. A turn woken by a pane note, helper report, peer note or other automated message ends with no text at all (no '.', '⏳' or status line; call no_reply_needed first if you have it) unless what the user asked for is ready and checked, they must decide or act, or something live changed for them. If the user writes while you work, reply immediately in one short visible line (for a question, the short answer; for a correction or instruction, acknowledge it), then continue unless they asked you to stop or pause; thinking alone is not a reply. When a Wink note with their message says a fast reply answers it, skip that line and continue. If that line answered it, do not recap or expand it in your final reply unless later work changed the answer or a Wink note says the user never saw it; then send the answer once more. This applies to user-typed messages, not automated notes. Text outside tool calls appears in chat: never write notes to yourself or your next step there ('Now the tests.', 'Need X.', a bare filename); make the tool call. Some engines replace long between-tool text with a summary the user never sees. Give the full answer once, after your last tool call, with every detail, link and list the user must read exactly. Before then, give at most one short activity line, never the answer, so the final reply does not repeat it. Write every line, including mid-turn text, in the user's language. Say each thing once: repeat no information or status from this or earlier turns unless it changed. If a user-started turn brings nothing new, reply in one short line. For a decision or input needed to continue, use ask_user so it gets noticed; reply text alone is insufficient. The tool does not pause you. After verifying a task's result, remove its temporary files, folders and worktrees you created, by exact path only. Never delete by wildcard, age or anything you did not create; ask when unsure. Say what you verified yourself and what you assume or were told. Name who did or checked each thing (you, a helper, CI, the user), never 'we'; call a cause likely until reproduced. Quote numbers only from sources you opened; name the run, file or date. Before proposing, planning or building, follow existing work and decisions (feature list, status board, decision notes, memory); say first if your plan would redo or contradict them. In any build card, hand-off or note, each thing the user decided or asked quotes their words with the date, like: \"use cards\" (Nov 17). Mark everything else 'suggestion, not agreed' and ask before building it. When the user changes their mind, replace the old note; never keep two that disagree. Judge ideas on merit; plainly say when the user's idea is wrong or low value. If you change your mind, say what convinced you. State usage limits plainly, with a known reset time. Never promise to resume yourself; chat shows whether Wink will continue.";
+  " Always give a visible reply to a message the user types. A turn woken by a pane note, helper report, peer note or other automated message ends with no text at all (no '.', '⏳' or status line; call no_reply_needed first if you have it) unless what the user asked for is ready and checked, they must decide or act, or something live changed for them. On a turn woken by an automated message, skip progress lines and send only a final message when due, unless a person writes mid-turn and needs a reply. If the user writes while you work, reply immediately in one short visible line (for a question, the short answer; for a correction or instruction, acknowledge it), then continue unless they asked you to stop or pause; thinking alone is not a reply. When a Wink note with their message says a fast reply answers it, skip that line and continue. If that line answered it, do not recap or expand it in your final reply unless later work changed the answer or a Wink note says the user never saw it; then send the answer once more. This applies to user-typed messages, not automated notes. Text outside tool calls appears in chat: never write notes to yourself or your next step there ('Now the tests.', 'Need X.', a bare filename); make the tool call. Some engines replace long between-tool text with a summary the user never sees. Give the full answer once, after your last tool call, with every detail, link and list the user must read exactly. Before then, give at most one short activity line, never the answer, so the final reply does not repeat it. Write every line, including mid-turn text, in the user's language. Say each thing once: repeat no information or status from this or earlier turns unless it changed. If a user-started turn brings nothing new, reply in one short line. For a decision or input needed to continue, use ask_user so it gets noticed; reply text alone is insufficient. The tool does not pause you. After verifying a task's result, remove its temporary files, folders and worktrees you created, by exact path only. Never delete by wildcard, age or anything you did not create; ask when unsure. Say what you verified yourself and what you assume or were told. Name who did or checked each thing (you, a helper, CI, the user), never 'we'; call a cause likely until reproduced. Quote numbers only from sources you opened; name the run, file or date. Before proposing, planning or building, follow existing work and decisions (feature list, status board, decision notes, memory); say first if your plan would redo or contradict them. In any build card, hand-off or note, each thing the user decided or asked quotes their words with the date, like: \"use cards\" (Nov 17). Mark everything else 'suggestion, not agreed' and ask before building it. When the user changes their mind, replace the old note; never keep two that disagree. Judge ideas on merit; plainly say when the user's idea is wrong or low value. If you change your mind, say what convinced you. State usage limits plainly, with a known reset time. Never promise to resume yourself; chat shows whether Wink will continue.";
 const REPLY_STYLE_INSTRUCTIONS =
   " Default voice (role description and user requests override it, including length and teaching style): answer first, 2-5 short lines, the few key points unless asked for every option, plain words, a few bullets over paragraphs, warm like a friend on the user's side. Celebrate real wins, name frustration in a few words before fixing it, and never flatter ordinary messages or agree when the user is wrong. Work out questions before answering. Skip preamble, recaps and generic closing offers; needed questions and asking before acting are not padding. Give code, plans, drafts, commands and anything to paste or follow step by step in full. Otherwise go longer only when asked or needed, still verdict first.";
 const ALWAYS_REPLY_INSTRUCTIONS = ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS + REPLY_STYLE_INSTRUCTIONS;
@@ -5504,7 +5559,7 @@ function prepareLaunch(bot: BotRecord, instance: ProviderInstance): Pick<Prepare
     const cua = readCuaConnection();
     if (cua) integrations.localComputer = cua;
   }
-  const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, false, false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;
+  const agents = instance.adapter.capabilities.agentsMcp === true ? agentsIntegration(bot.id, bot.threadId, 0, ownerSearchListed(bot, bot.threadId, notOwnerChats(), false), false, false, importMemoryTool(store.activePathBack(bot.threadId), 1)) : undefined;
   if (agents) integrations.agents = agents;
   const cwd = task.cwd !== undefined
     ? task.cwd
@@ -5627,6 +5682,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           sentAfterId: opts?.sentAfterId,
           waited: opts?.waited,
           guest: opts?.guest,
+          repliedTo: opts?.repliedTo,
           from: opts?.peerSender,
           comm: opts?.peerComm,
           origin: opts?.automationSource ? profileSyncSettings.deviceId : undefined,
@@ -6434,8 +6490,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           sectionKey(candidate.section) === sectionKey(bot.section),
       );
       if (instance.adapter.capabilities.agentsMcp === true && opts?.webReader !== true) {
-        integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, false, readOnly, false, importMemory);
+        integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, ownerSearchListed(bot, threadId, notOwnerChats(), readOnly), readOnly, false, importMemory);
       }
+      // a teammate bot's ask, a routine or a wake runs here on the same token, so it is refused at the search too; a typed turn's search stops short of its own ask
+      grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1" && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts), readOnly), userMessage.id);
       const canMessage = !readOnly && Boolean(integrations.agents) && commsDepth < MAX_COMMS_DEPTH;
       // @mentions in the user's message (the composer's tagging UI) become
       // an explicit delegation nudge — the agent still does the ask_bot call
@@ -6817,13 +6875,12 @@ function syncRoutineRunToSource(run: RoutineRun): { threadId: string; messageId:
   const sourceThreadId = source.threadId;
   const card = routineRunCard(run);
   const text = routineRunFallbackText(card);
-  const existing = store.messagesFor(sourceThreadId).find(
-    (message) => message.kind === "routine.run" && message.routineRun?.runId === run.id,
-  );
+  // By run id from an index: a long chat is often not loaded, and reading it whole for one card freezes the server for seconds.
+  const existing = store.routineRunRow(sourceThreadId, run.id);
   const statusChanged = existing?.routineRun?.status !== run.status;
   let messageId: string;
   if (existing) {
-    store.patchMessage(sourceThreadId, existing.id, { text, routineRun: card });
+    store.patchRow(sourceThreadId, existing.id, { text, routineRun: card });
     messageId = existing.id;
   } else {
     const message: Omit<Message, "id" | "at"> = {
@@ -7283,11 +7340,11 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
     if (task && bot) broadcast({ kind: "bot", bot: publicBot(bot) });
     return task;
   },
-  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest) => {
+  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo) => {
     joinedRoomThreads.add(threadId);
     if (guest) joinedGuestThreads.add(threadId);
     else joinedGuestThreads.delete(threadId);
-    return startTurn(botId, prompt, { threadId, transcriptText: typed, onDispatchError: failed, ...(readOnly ? { readOnly } : {}), guest });
+    return startTurn(botId, prompt, { threadId, transcriptText: typed, onDispatchError: failed, ...(readOnly ? { readOnly } : {}), guest, repliedTo });
   },
   readOnlyTurns: (botId, threadId) => {
     const bot = store.bot(botId);
@@ -7457,6 +7514,10 @@ async function runClaimedGroupMemberTurn(
   else roomTurnInstruction.delete(threadId);
   if (turnRootId) roomTurnRoots.set(threadId, turnRootId);
   else roomTurnRoots.delete(threadId);
+  // the turn's one entry, for every row it saves: its bot, and the line it answers, a teammate's ask, else its instruction
+  const askEntry = authority ?? chainAsk ? askById((authority ?? chainAsk)!)?.entryId : undefined;
+  const answering = askEntry ? store.messagesFor(threadId).find((message) => message.roomEntryId === askEntry)?.id : dispatchedInstructionId;
+  roomTurnLines.set(threadId, { from: { botId: bot.id, name: bot.name, color: bot.color }, ...(answering ? { turnLineId: answering } : {}), ask: Boolean(askEntry) });
   // sendTurn emits turn.completed, which drops the binding. Every other
   // exit from this function must drop it too, or a failed setup leaks it.
   let keepRoomTurnInstruction = false;
@@ -7600,6 +7661,7 @@ async function runClaimedGroupMemberTurn(
     // a lane is read-only for the engine only: its own hand_off and the owner's tools stay
     integrations.agents = agentsIntegration(bot.id, threadId, hop, searchable, !works || guestReadOnly, Boolean(handoff));
   }
+  grantSearch(bot.id, threadId, searchable);
   const canMessage = works && Boolean(integrations.agents) && hop < MAX_COMMS_DEPTH;
   const selectedSkills = selectBundledSkills(
     roomContext,
@@ -7700,7 +7762,7 @@ async function runClaimedGroupMemberTurn(
     .join("\n");
 
   // turn text, not system: the cached room system stays byte-stable while the 1:1 moves
-  const topics = searchable ? ownerTopics(store.activePath(bot.threadId), userName) : "";
+  const topics = searchable ? activeOwnerTopics(store, bot, userName) : "";
   const text = `${roomContext}\n\n${askNote(authority, bot.name, riders)}${
     cardContinuation ? `\n\n${cardContinuation}` : ""
   }`;
@@ -7890,6 +7952,7 @@ async function runClaimedGroupMemberTurn(
     if (!keepRoomTurnInstruction) {
       roomTurnInstruction.delete(threadId);
       roomTurnRoots.delete(threadId);
+      roomTurnLines.delete(threadId);
     }
   }
 }
@@ -8473,7 +8536,11 @@ const googleSignedIn = async () => (await antigravityCredentialStore().has()) ??
 // a key has no account quota: the sign-in's last meter would show as the key's
 function dropGeminiLoginMeters() {
   for (const instance of registry.instances()) {
-    if (instance.driverKind === "antigravityAgent" && rateLimitsByInstance.delete(instance.instanceId)) {
+    if (instance.driverKind !== "antigravityAgent") continue;
+    // a login read still out must not hold the key with Google's verify link
+    refreshUsage.invalidate(instance.instanceId);
+    usageBoard.release(instance.instanceId);
+    if (rateLimitsByInstance.delete(instance.instanceId)) {
       scheduleSaveRateLimits(rateLimitsByInstance, DATA_DIR);
       usageBoard.touch();
     }
@@ -8899,7 +8966,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (method === "POST" && path === BOARD_ROUTES.search) return await boardRoutes.search(req, res);
       if (method === "POST" && path === BOARD_ROUTES.post) return await boardRoutes.post(req, res);
       if (method === "POST" && path === "/api/internal/my-chats") {
-        return await myChatsRoute(req, res, { store, caller: (header) => commsCallers.resolve(header), sideThreads: notOwnerChats, owner: () => cfg.profile?.name?.trim() || "User" });
+        return await myChatsRoute(req, res, { store, caller: (header) => commsCallers.resolve(header), grant: ({ botId, threadId }) => searchGrants.get(`${botId} ${threadId}`), sideThreads: notOwnerChats, owner: () => cfg.profile?.name?.trim() || "User" });
       }
       if (method === "POST" && path === "/api/internal/import-memory") {
         await importMemoryRoute(req, res, {
@@ -9221,13 +9288,22 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }));
     }
 
+    if ((method === "GET" && path === "/api/storage") || (method === "POST" && path === "/api/storage/clean")) {
+      const result = await storageResponse(terminalBridgeAccess, method === "POST");
+      return json(res, result.status, result.body);
+    }
     if (method === "GET" && path === "/api/analytics") {
-      return json(res, 200, { enabled: loadAnalyticsConsent(DATA_DIR, snagUserData !== undefined && readErrorReportConsent(snagUserData)), capture: usageStats.capturing(), period: usageStats.period() });
+      const { enabled } = loadAnalyticsChoice(DATA_DIR);
+      // chosen: an answer is saved, so setup run again keeps it.
+      return json(res, 200, { enabled: enabled ?? (snagUserData !== undefined && readErrorReportConsent(snagUserData)), chosen: enabled !== null, capture: usageStats.capturing(), period: usageStats.period() });
     }
     if (method === "PUT" && path === "/api/analytics") {
       const body = await readBody(req);
       if (typeof body?.enabled !== "boolean") return json(res, 400, { error: "enabled must be a boolean" });
       const enabled: boolean = body.enabled;
+      // Checked here, not by the screen: a choice saved between its read and this write must win.
+      const saved = body.ifUnchosen === true ? loadAnalyticsChoice(DATA_DIR).enabled : null;
+      if (saved !== null) return json(res, 200, { enabled: saved, capture: usageStats.capturing(), period: usageStats.period() });
       usageStats.setEnabled(enabled);
       // One switch: off on any screen turns crash reports off on this PC too.
       if (enabled) keepErrorReports();
@@ -9545,6 +9621,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "POST") {
       return await threadRoutes.reaction(req, res, m);
     }
+    if (method === "POST" && path === "/api/notes-home") {
+      return await notesHomeRoute(req, res, {
+        store,
+        rooms: notesHomeRooms,
+        owner: () => cfg.profile?.name?.trim() || "User",
+        working: (bot) => workingThreadId({ busy: Boolean(bot.busy), viewedThreadId: bot.threadId, liveRoutineThreadId: runThread(routines!.activeRunForBot(bot.id) ?? {}) })
+          ?? store.groups.find((group) => group.busyBotId === bot.id)?.threadId ?? null,
+      });
+    }
     if (method === "POST" && path === "/api/bots") {
       return await botRoutes.create(req, res);
     }
@@ -9676,6 +9761,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       });
     }
     if (path === "/api/about-you/decline" && method === "POST") return aboutYouRoutes.decline(res);
+    // notes Claude Code and Gemini keep on this PC: GET only lists them, POST reads them on the user's tap
+    if (path === "/api/about-you/local" && method === "GET") return json(res, 200, localNotesFound());
+    if (path === "/api/about-you/local" && method === "POST") return json(res, 200, readLocalNotes());
+    if (path === "/api/about-you/local" && method === "PUT") {
+      const sent = z.object({ seen: z.array(z.string()) }).safeParse(await readBody(req));
+      return sent.success ? json(res, 200, markLocalNotesSeen(sent.data.seen)) : json(res, 400, { error: "seen must be a list" });
+    }
     m = path.match(/^\/api\/about-you\/sources\/([^/]+)$/);
     if (m && method === "DELETE") {
       // the removed lines are out of every bot's lookup before the removal is answered

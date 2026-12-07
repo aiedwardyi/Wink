@@ -7,26 +7,37 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { roomPeople, roomTeamBots } from "@/lib/team-rooms";
 import { usePresence } from "@/lib/use-presence";
 import { api, useStore, type Bot, type Group } from "@/state/store";
+import type { TeamBot } from "@/state/store-types";
 
 import { BotAvatar } from "./Avatar";
 import { BotModelLine, useBotModel } from "./BotModelLine";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
 import { BotPickerList } from "./BotPickerList";
-import { NewBotRow, type NewRow } from "./GroupWizard";
+import { NewBotRow, type NameFocus, type NewRow } from "./GroupWizard";
 import { WhoAnswersRow } from "./RoomDetailsRows";
+import { OwnBots, SUB_ROW } from "./RoomRoster";
 import { TeammateBotRows } from "./RoomTeamBots";
 
-export function RoomDetailsBots({ group }: { group: Group }) {
-  const { t } = useI18n();
-  const { state, dispatch, refreshInstances } = useStore();
+/** Add bot's open picker, typed new bots and the name box's focus, held by the panel: the first teammate's join moves the list into People. */
+export function useBotsDraft() {
   const [rows, setRows] = useState<NewRow[]>([]);
   const [addedNew, setAddedNew] = useState(0);
   const [adding, setAdding] = useState(false);
+  const nextRowKey = useRef(1);
+  const nameFocus: NameFocus = useRef(null);
+  return { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus };
+}
+export type BotsDraft = ReturnType<typeof useBotsDraft>;
+
+/** `nested`: the rows under your name in the one roster, with your synced PCs' bots; they fold into the box `id`. */
+export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft: BotsDraft; nested?: { bots: readonly TeamBot[]; id: string; open: boolean } }) {
+  const { t } = useI18n();
+  const { state, dispatch, refreshInstances } = useStore();
+  const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus } = draft;
   const [problem, setProblem] = useState(false);
   const [removing, setRemoving] = useState<Bot | null>(null);
   const confirm = usePresence(removing);
-  const nextRowKey = useRef(1);
   const memberIds = useRef(group.memberIds);
   memberIds.current = group.memberIds;
 
@@ -83,26 +94,40 @@ export function RoomDetailsBots({ group }: { group: Group }) {
     }
   };
 
+  const listed = (
+    <>
+      {inRoom.map((b) => (
+        <li key={b.id} data-room-bot={b.id} className={nested ? SUB_ROW : `${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
+          <BotAvatar bot={b} state="happy" size={nested ? 24 : 28} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[14px] text-ink">{b.name}</span>
+            <BotModelLine bot={b} />
+          </span>
+          <RemoveBotButton bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} onClick={() => setRemoving(b)} />
+        </li>
+      ))}
+      {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={nested?.bots ?? roomTeamBots(group)} people={roomPeople(group)} sub={Boolean(nested)} onProblem={() => setProblem(true)} />}
+    </>
+  );
+  const add = (
+    <button type="button" data-room-add-bot aria-expanded={adding} onClick={() => {
+      const last = rows.at(-1);
+      if (!adding && last) nameFocus.current = { key: last.key, start: last.name.length, end: last.name.length };
+      setAdding(!adding);
+    }} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
+      + {t("groupWizard.addBot")}
+    </button>
+  );
   return (
     <>
-      <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
-        {inRoom.map((b) => (
-          <li key={b.id} data-room-bot={b.id} className={`${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
-            <BotAvatar bot={b} state="happy" size={28} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[14px] text-ink">{b.name}</span>
-              <BotModelLine bot={b} />
-            </span>
-            <RemoveBotButton bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} onClick={() => setRemoving(b)} />
-          </li>
-        ))}
-        {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={roomTeamBots(group)} people={roomPeople(group)} onProblem={() => setProblem(true)} />}
-        <li className={DETAILS_ROW}>
-          <button type="button" data-room-add-bot aria-expanded={adding} onClick={() => setAdding(!adding)} className="w-full text-left text-[14px] font-medium text-accent hover:brightness-110">
-            + {t("groupWizard.addBot")}
-          </button>
-        </li>
-      </ul>
+      {nested ? (
+        <OwnBots id={nested.id} open={nested.open} add={add}>{listed}</OwnBots>
+      ) : (
+        <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
+          {listed}
+          <li className={DETAILS_ROW}>{add}</li>
+        </ul>
+      )}
       {confirm.mounted && confirm.value && (
         <ConfirmDialog
           closing={confirm.closing}
@@ -134,6 +159,7 @@ export function RoomDetailsBots({ group }: { group: Group }) {
               onPatch={(patch) => patchRow(row.key, patch)}
               onAdd={(pick) => void addBot(row, pick)}
               taken={state.bots.filter((bot) => !bot.hidden).map((bot) => bot.name)}
+              focus={nameFocus}
             />
           ))}
           <button
@@ -141,6 +167,7 @@ export function RoomDetailsBots({ group }: { group: Group }) {
             data-manage-create-bot
             onClick={() => {
               const key = nextRowKey.current++;
+              nameFocus.current = { key, start: 0, end: 0 };
               setRows((prev) => [...prev, { key, name: "", instanceId: null, model: null, saving: false, error: null }]);
             }}
             className="mt-1 px-2 py-1 text-[13px] font-medium text-accent hover:brightness-110"
@@ -149,9 +176,15 @@ export function RoomDetailsBots({ group }: { group: Group }) {
           </button>
         </div>
       )}
-      {group.memberIds.length > 0 && <div className={`${DETAILS_BOX} mt-2`}><WhoAnswersRow group={group} bots={inRoom} /></div>}
+      {!nested && <RoomWhoAnswers group={group} />}
     </>
   );
+}
+
+export function RoomWhoAnswers({ group }: { group: Group }) {
+  const { state } = useStore();
+  if (!group.memberIds.length) return null;
+  return <div className={`${DETAILS_BOX} mt-2`}><WhoAnswersRow group={group} bots={state.bots.filter((b) => group.memberIds.includes(b.id))} /></div>;
 }
 
 function RemoveBotButton({ bot, sameName, onClick }: { bot: Bot; sameName: boolean; onClick: () => void }) {

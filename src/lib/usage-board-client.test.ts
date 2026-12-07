@@ -190,6 +190,46 @@ describe("createUsageBoardClient", () => {
     expect(reads[1]!.cursor).toBe("new-3");
   });
 
+  it("shows Not Installed and a finished check once boot checks land, with no reload", async () => {
+    vi.useFakeTimers();
+    try {
+      const { createUsageBoard } = await import("../../server/usage-board");
+      type Row = ReturnType<Parameters<typeof createUsageBoard>[0]["accounts"]["list"]>[number];
+      // Boot: Claude's install check has not landed, and Muse, signed in last time, is being checked again.
+      const signedIn = { state: "available" as const, authenticated: true };
+      const rows: Row[] = [
+        { id: "claude", of: "claude", driverKind: "claudeAgent", generation: 0, existing: true, state: "ready" },
+        { id: "muse", of: "muse", driverKind: "muse", generation: 0, existing: true, state: "ready", checking: true, status: signedIn },
+      ];
+      const empty = () => ({ version: 1 as const, accounts: {}, events: {}, seq: 0, counter: 0 });
+      const server = createUsageBoard({
+        accounts: { list: () => rows, defaultFor: () => undefined, drains: {} },
+        names: { get: () => null }, rateLimits: { get: () => undefined, delete: () => false },
+        history: { snapshot: empty, since: empty, record: () => {}, event: () => undefined, purge: () => {} },
+        runs: async () => ({ known: true, runs: [] }), bots: () => [], now: () => 1_000,
+      });
+      const cached: UsageBoard[] = [];
+      const client = createUsageBoardClient((cursor) => server.read(cursor ?? undefined), async () => {},
+        { read: () => null, write: (board) => cached.push(board) });
+      const signIn = (board: UsageBoard | null | undefined, id: string) => board?.engines.flatMap((engine) => engine.accounts).find((each) => each.id === id)?.signIn;
+      stops.push(server.onFrame((frame) => client.frame(frame.revision)));
+      stops.push(client.subscribe(() => {}));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signIn(client.snapshot().board, "claude")).toBe("unknown");
+      expect(signIn(client.snapshot().board, "muse")).toBe("unknown");
+      // The checks land: Claude is not installed, Muse is still signed in. The server notices them on its next sync.
+      rows[0] = { ...rows[0]!, status: { state: "unavailable", cliMissing: true } };
+      rows[1] = { ...rows[1]!, checking: false };
+      server.sync();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(signIn(client.snapshot().board, "claude")).toBe("cli-missing");
+      expect(signIn(client.snapshot().board, "muse")).toBe("ready");
+      expect(signIn(cached.at(-1), "claude")).toBe("cli-missing");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps asking through a slow boot and on any frame while it shows the last board", async () => {
     vi.useFakeTimers();
     try {

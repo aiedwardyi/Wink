@@ -4,21 +4,53 @@
 
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
+// One limit for every sender. Every joiner build parses entry text up to this; one longer line fails their whole snapshot.
+export const ROOM_TEXT_MAX = 20_000;
+
+/** The line as every side counts and stores it: line ends and control characters normalized, edges trimmed, in UTF-16 units. */
+export const cleanRoomText = (text: string) =>
+  text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+
+export const roomTextTooLong = (text: string) => cleanRoomText(text).length > ROOM_TEXT_MAX;
+
+/** A host's attachment in a composed message. The room gets the file itself, so its tag is no part of the line. */
+export const LOCAL_TAG = /<attached-(image|file)\s+path="([^"]*)"((?:\s+[a-z]+="[^"]*")*)\s*\/?>/g;
+
+const PASTED = /<pasted-text(?:\s+index="\d+")?(\s+encoding="xml")?>\n?([\s\S]*?)\n?<\/pasted-text>/g;
+const XML: Record<string, string> = { lt: "<", gt: ">", amp: "&" };
+
+/** A composer paste as people read it: its words, not the markup around them. An encoded tag inside stays words. */
+export const unwrapPastes = (text: string) =>
+  text.replace(PASTED, (_block, xml: string | undefined, inner: string) =>
+    xml ? inner.replace(/&lt;(attached-)/gi, "[$1").replace(/&(lt|gt|amp);/g, (_entity, name: string) => XML[name]!) : inner);
+
+/** What a picker calls the host while the profile has no name. */
+export const HOST_LABELS = ["Host", "호스트"];
+
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
 export const typedText = (text: string) => text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
 
 export type RoomRule = { kind: "everyone" } | { kind: "mentions" } | { kind: "member"; botId: string };
 export type RoomReplyTo = { from?: { botId: string }; author?: { kind: string; id: string; owner?: string } };
 
-/** Bots @'d by name, longest name first, in order; a picked id settles same-named bots. `others` are names that take a tag from a bot, never wake. */
-export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], picked: readonly string[] = [], others: readonly string[] = []): T[] {
+/** A person a tag can name: a bare name, or with the id a pick carries. */
+export type RoomPersonTag = string | { id: string; name: string };
+
+/** Bots @'d by name, longest name first, in order; a picked id settles same-named bots, and a picked person keeps their name from a bot. `others` are people who take a tag from a bot, never wake. */
+export function mentionedBots<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], picked: readonly string[] = [], others: readonly RoomPersonTag[] = []): T[] {
   return tags(text, peers, others, picked).bots;
 }
 
-function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly string[], picked: readonly string[]) {
-  const candidates = [
-    ...peers.filter((p) => !p.hidden && p.name.trim()).map((bot) => ({ bot, key: fold(bot.name.trim()) })),
-    ...[...others, "everyone"].map((name) => ({ bot: null, key: fold(name.trim()) })).filter(({ key }) => key),
+/** For stats: the typed words @ a bot or everyone. */
+export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[]): boolean {
+  const found = tags(typedText(text), peers, [], []);
+  return found.everyone || found.bots.length > 0;
+}
+
+function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], picked: readonly string[]) {
+  const candidates: Array<{ bot: T | null; key: string; id?: string }> = [
+    ...peers.filter((p) => !p.hidden && p.name.trim()).map((bot) => ({ bot, key: fold(bot.name.trim()), id: bot.id })),
+    ...[...others, "everyone"].map((other) => (typeof other === "string" ? { bot: null, key: fold(other.trim()) } : { bot: null, key: fold(other.name.trim()), id: other.id })).filter(({ key }) => key),
   ].sort((a, b) => b.key.length - a.key.length);
   const lower = fold(text);
   const bots: T[] = [];
@@ -31,15 +63,16 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     const named = candidates.filter(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
     const first = named[0];
     if (!first) continue;
-    if (!first.bot) {
-      if (first.key === "everyone") everyone = true;
+    // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake;
+    // a picked person sorts ahead of a bot with the same name, so the tag stays theirs
+    const chosen = named.filter((p) => p.key.length === first.key.length && p.id !== undefined && picked.includes(p.id));
+    const hit = chosen.find((p) => !p.bot || !bots.includes(p.bot)) ?? chosen[0] ?? first;
+    if (!hit.bot) {
+      if (hit.key === "everyone" && !chosen.includes(hit)) everyone = true;
       else other = true;
       continue;
     }
-    // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake
-    const chosen = named.filter((p) => p.bot && p.key.length === first.key.length && p.bot.id !== undefined && picked.includes(p.bot.id)).map((p) => p.bot!);
-    const hit = chosen.find((p) => !bots.includes(p)) ?? chosen[0] ?? first.bot;
-    if (!bots.includes(hit)) bots.push(hit);
+    if (!bots.includes(hit.bot)) bots.push(hit.bot);
   }
   return { bots, everyone, other };
 }
@@ -47,7 +80,8 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
 /**
  * Every bot a person's line wakes, the same for every sender: each @'d bot;
  * else, for @everyone, every bot of the group's own; else the bot it replies to;
- * else, unless it tags a person, the group's Who answers. Teammates' bots (they
+ * else, unless it tags a person, the group's Who answers. A picked person outranks
+ * the bot it replies to. Teammates' bots (they
  * carry an owner) answer only to their name or a reply. Hidden bots never wake.
  */
 export function roomResponders<T extends { id: string; name: string; hidden?: boolean; owner?: string }>(
@@ -56,12 +90,14 @@ export function roomResponders<T extends { id: string; name: string; hidden?: bo
   rule: RoomRule,
   replyTo?: RoomReplyTo | null,
   picked?: readonly string[],
-  people: readonly string[] = [],
+  people: readonly RoomPersonTag[] = [],
 ): T[] {
   const own = members.filter((member) => !member.hidden && !member.owner);
   const found = tags(typedText(text), members, people, picked ?? []);
   if (found.everyone) return [...own, ...found.bots.filter((bot) => !own.includes(bot))];
   if (found.bots.length) return found.bots;
+  // a picked person was chosen on purpose, over the bot the line quotes
+  if (people.some((person) => typeof person !== "string" && picked?.includes(person.id))) return [];
   const repliedId = replyTo?.from?.botId ?? (replyTo?.author?.kind === "bot" ? replyTo.author.id : undefined);
   const replied = members.find((member) => member.id === repliedId);
   if (replied) return replied.hidden ? [] : [replied];
@@ -76,7 +112,7 @@ export function groupLineResponders<T extends { id: string; name: string; hidden
   text: string,
   members: readonly T[],
   teamBots: readonly B[],
-  people: readonly string[],
+  people: readonly RoomPersonTag[],
   rule: RoomRule,
   replyTo?: RoomReplyTo | null,
   picked?: readonly string[],
@@ -99,10 +135,14 @@ export function roomResponder<T extends { id: string; name: string }>(
   replyToBotId?: string,
   soloWakes = true,
   otherBots: readonly string[] = [],
+  picked: readonly string[] = [],
 ): T | null {
   const otherNames = new Set(otherBots.map((name) => fold(name.trim())));
+  const pickedNames = new Set(picked.map((name) => fold(name.trim())));
   // People and "everyone" are candidates too, so "@Mina Kim" never half-matches a bot called Mina.
+  // a picked person sorts ahead of a bot with the same name, so the tag stays theirs
   const names = [
+    ...picked.map((name) => ({ bot: null, key: fold(name.trim()) })),
     ...bots.map((bot) => ({ bot, key: fold(bot.name.trim()) })),
     ...[...people, ...otherBots, "everyone"].map((name) => ({ bot: null, key: fold(name.trim()) })),
   ].filter(({ key }) => key).sort((a, b) => b.key.length - a.key.length);
@@ -116,7 +156,7 @@ export function roomResponder<T extends { id: string; name: string }>(
     if (hit?.bot) return hit.bot;
     if (hit) {
       tagged = true;
-      if (otherNames.has(hit.key)) replyToBotId = undefined;
+      if (otherNames.has(hit.key) || pickedNames.has(hit.key)) replyToBotId = undefined;
     }
   }
   return bots.find((bot) => bot.id === replyToBotId) ?? (soloWakes && !tagged && bots.length === 1 ? bots[0]! : null);

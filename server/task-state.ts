@@ -52,6 +52,8 @@ const artifactItemSchema = z.object({
 const blockerItemSchema = z.object({
   kind: z.enum(["approval", "login", "input", "engine"]),
   note: z.string().min(1).max(LIMITS.note),
+  /** raised by the running turn, not saved by the bot; the turn's end clears it */
+  request: z.literal(true).optional(),
 }).strict();
 
 const taskResumePacketSchema = z.object({
@@ -140,7 +142,10 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
     }),
     blockers: packet.blockers.slice(-LIMITS.blockers).flatMap((item) => {
       const note = clean(item.note, LIMITS.note);
-      return note ? [{ kind: item.kind, note }] : [];
+      if (!note) return [];
+      const entry: TaskResumePacket["blockers"][number] = { kind: item.kind, note };
+      if (item.request) entry.request = true;
+      return [entry];
     }),
     nextAction: clean(packet.nextAction, LIMITS.nextAction),
     updatedAt: Math.max(0, Math.trunc(packet.updatedAt)),

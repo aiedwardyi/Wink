@@ -393,6 +393,20 @@ describe("Usage auto refresh", () => {
       expect(mockState.instances[0]!.rateLimits).toBeDefined();
     });
   });
+  describe("quick view footer", () => {
+    const board = structuredClone(usageBoardFixture);
+    let anchor: HTMLButtonElement;
+    beforeEach(() => { anchor = document.body.appendChild(document.createElement("button")); });
+    afterEach(() => anchor.remove());
+
+    it.each([["MacIntel", "Option U"], ["Win32", "Alt U"]])("names the All usage keys as %s does", async (platform, keys) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      await open(createElement(UsageQuickView, { engine: board.engines[0]!, account: board.engines[0]!.accounts[0]!, board,
+        state: { board, status: "ready", pending: {}, failed: new Set<string>() }, anchor: { current: anchor }, onClose: () => {} }));
+      expect(document.body.querySelector("[data-all-usage] kbd")?.textContent).toBe(keys);
+    });
+  });
+
 
   it("checks again when accounts hydrate late and when the tab becomes visible, never while hidden", async () => {
     const real = mockState.instances;

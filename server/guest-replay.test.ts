@@ -55,7 +55,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const runDispatch = new Function(`${javascript}\nreturn run;`)();
 // The joined room's startTurn and the user row it appends
-const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest) => {", "\n  readOnlyTurns:");
+const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo) => {", "\n  readOnlyTurns:");
 const append = section("  let userMessage = opts?.userMessage;", "\n  let rootId =");
 const rowJavascript = ts.transpileModule(`function row(scope) { with (scope) {
   const opts = ({ ${joined} }).startTurn(bot.id, threadId, text, typed, () => {}, readOnly, guest);
