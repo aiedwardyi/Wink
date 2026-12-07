@@ -257,8 +257,9 @@ export function runHiddenVerify(input) {
       // Pages often fill in after the opening shot; picture what the rules just measured.
       if (stops.length) { shots.delete(`${tile}:${y}`); await shot(tile, y); }
       // Content can move between measuring and that picture (a banner loads and pushes an image down), so measure again from the layout it shows.
+      // An element that is no longer drawn (a carousel hid it) has an empty box, so its stop keeps the box it was measured at.
       const wheres = [...new Set(stops.filter(stop => stop.element.at && stop.element.box).map(stop => stop.element.where))];
-      const now = wheres.length && await race(cdp.ev(`((wheres, locate) => ({ at: wheres.map(where => { const node = locate(where); if (!node) return null; const r = node.getBoundingClientRect(); return [r.x, r.y + scrollY]; }), maxScroll: Math.max(0, document.documentElement.scrollHeight - innerHeight) }))(${JSON.stringify(wheres)}, ${locate})`)).catch(error => {
+      const now = wheres.length && await race(cdp.ev(`((wheres, locate) => ({ at: wheres.map(where => { const node = locate(where); if (!node) return null; const r = node.getBoundingClientRect(); return r.width && r.height ? [r.x, r.y + scrollY] : null; }), maxScroll: Math.max(0, document.documentElement.scrollHeight - innerHeight) }))(${JSON.stringify(wheres)}, ${locate})`)).catch(error => {
         if (runFailure || fatal.has(error.code)) throw fault(runFailure ?? error.code);
         return null;
       });

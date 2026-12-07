@@ -22,7 +22,7 @@ vi.mock("./verify-cdp.mjs", () => ({ attach: page => ({
     if (expression.includes("!!document.querySelector")) return true;
     if (expression.includes("const { all, visible, where }")) return f.targets;
     if (expression.includes("const n = globalThis.lvWatchTargets")) return { x: 20, y: 30, scrollY: 40 };
-    if (expression.startsWith("((wheres, locate)")) return f.remeasure?.(page.tile, JSON.parse(/^\(\(wheres, locate\) => .*\)\((\[.*?\]), where =>/s.exec(expression)[1])) ?? null;
+    if (expression.startsWith("((wheres, locate)")) return f.remeasure?.(page.tile, JSON.parse(/^\(\(wheres, locate\) => .*\)\((\[.*?\]), where =>/s.exec(expression)[1]), expression) ?? null;
     if (expression.startsWith("({ height: innerHeight")) return f.viewport ?? [...f.values.values()].find(v => v.viewport)?.viewport;
     if (expression.includes("scrollTo({ top:") && f.scrollFails-- > 0) throw new Error("Scroll failed");
     if (expression.includes("scrollTo({ top:")) return Number(/top: (\d+)/.exec(expression)[1]);
@@ -359,6 +359,25 @@ it("points at where content moved to when it moves between measuring and the pic
   });
   expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
   expect(atCheck).toEqual({ desktop: { picture: 370, cursor: 370 }, phone: { picture: 370, cursor: 370 } });
+});
+
+it("keeps the measured box when a carousel hides that image before the picture", async () => {
+  // The measured slide is hidden with display:none and the next slide shows in the same slot; a hidden element has an empty box.
+  f.values.set("errors", { images: [{ where: "img#first", src: "http://127.0.0.1:1234/first.png", pending: false, broken: false, box: [70, 150, 144, 64], scrollY: 0, at: [70, 150] }], viewport: { y: 0, height: 720, maxScroll: 0 } });
+  f.remeasure = async (tile, wheres, expression) => {
+    const window = new Window();
+    f.windows.set(tile, window);
+    window.document.body.innerHTML = '<img id="first" style="display:none"><img id="next">';
+    window.HTMLElement.prototype.getBoundingClientRect = function () { return this.style.display === "none" ? new window.DOMRect(0, 0, 0, 0) : new window.DOMRect(70, 150, 144, 64); };
+    return window.eval(expression);
+  };
+  const i = input(), atCheck = {};
+  i.emit.mockImplementation(event => {
+    if (event.kind !== "checks") return;
+    for (const row of event.checks) if (row.where === "img#first") atCheck[row.tile] ??= row.box;
+  });
+  expect((await runHiddenVerify(i).done).errorCode).toBeUndefined();
+  expect(atCheck).toEqual({ desktop: [70, 150, 144, 64], phone: [70, 150, 144, 64] });
 });
 
 it("checks every rule in one pass down the page, so the live view never climbs back up", async () => {
