@@ -104,7 +104,7 @@ function WorkerLine({ run, state, nickFirst = false, pane = false }: ShownRun & 
       {/* The pane's slot sets the model under the nick, so the nick gets the slot's width. */}
       <span className={cn("flex min-w-0 flex-1 items-baseline gap-2", pane && "flex-col items-stretch gap-0")}>
         <span className={cn("truncate font-medium text-ink", pane && "text-[14px] font-semibold")}>{run.nick}</span>
-        {pane && model ? <span className="flex min-w-0 items-baseline gap-2">{model}</span> : model}
+        {pane && model ? <span className="show-workers-model flex min-w-0 items-baseline gap-2">{model}</span> : model}
       </span>
       <WorkerStatus state={state} tag={pane} />
     </>
