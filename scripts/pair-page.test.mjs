@@ -61,6 +61,45 @@ describe("pair page", () => {
     expect(page.form.hidden).toBe(false);
   });
 
+  it("walks a Korean phone to the code the same way Settings names it", () => {
+    localStorage.setItem("omb-locale", "ko");
+    const page = open("/pair");
+    expect(page.help.textContent).toContain(`${ko["settings.title"]} > ${ko["settings.section.devices"]} > ${ko["settings.devices.otherWays"]} > ${ko["settings.devices.getCode"]}`);
+  });
+
+  // The browser applies maxlength to a paste before the page's input handler sees it.
+  const paste = (field, text) => {
+    field.value = field.hasAttribute("maxlength") ? text.slice(0, field.maxLength) : text;
+    field.dispatchEvent(new Event("input"));
+  };
+  const type = (field, text) => {
+    for (const key of text) {
+      if (field.hasAttribute("maxlength") && field.value.length >= field.maxLength) continue;
+      field.value += key;
+      field.dispatchEvent(new Event("input"));
+    }
+  };
+
+  it.each(["123 456", "123-456", "123 - 456", " 123456 ", "1 2 3 4 5 6"])("fills all 6 digits from a pasted %j and pairs with them", async (text) => {
+    const posted = [];
+    const page = open("/pair", async (url, init = {}) => {
+      if (url === "/api/phone/pair") return (posted.push(JSON.parse(init.body)), new Response("{}", { status: 200 }));
+      return new Promise(() => {});
+    });
+    vi.spyOn(location, "replace").mockImplementation(() => {});
+    paste(page.code, text);
+    expect(page.code.value).toBe("123456");
+    page.form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0].credential).toBe("123456");
+  });
+
+  it("still stops typing at 6 digits", () => {
+    const page = open("/pair");
+    type(page.code, "1234567");
+    expect(page.code.value).toBe("123456");
+  });
+
   it.each([
     // Named as Settings names them, so the page cannot point at a place Settings no longer has.
     ["en", en, `Get a new code on your PC: Settings, ${en["settings.section.devices"]}, ${en["settings.devices.otherWays"]}, ${en["settings.devices.getCode"]}.`],
