@@ -863,7 +863,7 @@ export function recallHitsOn(handle: DatabaseSync, threadId: string, { phrase, t
       break;
     }
     const lower = text.toLowerCase();
-    const score = lower.includes(phrase) ? whole : terms.length > 1 ? terms.filter((term) => lower.includes(term)).length : 0;
+    const score = lower.includes(phrase) ? whole : terms.filter((term) => lower.includes(term)).length;
     if (!score || (best.length === limit && score <= best.at(-1)!.score)) continue;
     // SAFETY: This SELECT list is id and summarized.
     const found = read.get(row) as { id: string; summarized: number };

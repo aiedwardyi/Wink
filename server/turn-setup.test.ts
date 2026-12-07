@@ -58,6 +58,17 @@ describe("turn setup", () => {
     expect(integrations.agents?.env.OMB_READ_ONLY_TURN === "1").toBe(readOnly);
   });
 
+  it("stops a typed turn's search short of its own ask when a second send folds in first", () => {
+    const grant = nodes(ts.isExpressionStatement).find((node) => node.getText(source).startsWith("grantSearch(bot.id, threadId, integrations.agents"))!;
+    const ask = { id: "ask", role: "user" };
+    const grantSearch = vi.fn();
+    new Function("grantSearch", "bot", "threadId", "integrations", "ownerSearchOpen", "notOwnerChats", "turnStartedByUser", "opts", "readOnly", "store", "userMessage", grant.getText(source))(
+      grantSearch, { id: "b" }, "t", { agents: { env: { OMB_OWNER_CHATS: "1" } } }, () => true, () => new Set(), () => true, {}, false,
+      { activePath: () => [ask, { id: "folded", role: "user" }] }, ask,
+    );
+    expect(grantSearch).toHaveBeenCalledWith("b", "t", true, "ask");
+  });
+
   it("mounts no agents for web_read's borrowed reader", () => {
     const mount = nodes(ts.isIfStatement).find((node) => node.thenStatement.getText(source).includes("integrations.agents = agentsIntegration(bot.id, threadId, commsDepth"))!;
     const integrations: Record<string, unknown> = {};

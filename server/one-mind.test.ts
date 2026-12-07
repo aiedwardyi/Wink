@@ -85,6 +85,11 @@ describe("search_my_chats", () => {
     expect(await searchOwnerChats(store, ownerChats(rando, new Set()), "starzum launch plan", "Edward")).toContain("Plan for starzum.com");
   });
 
+  it("finds a line when one word of the ask is too short to rank", async () => {
+    const { store, rando } = starzum();
+    expect(await searchOwnerChats(store, ownerChats(rando, new Set()), "my starzum", "Edward")).toContain("Edward: Plan for starzum.com");
+  });
+
   it("sees a 1:1 line the moment it is written, and a miss says only what this PC searched", async () => {
     const { store, rando, say } = world();
     const threads = ownerChats(rando, new Set());
