@@ -22,6 +22,7 @@ import { ProviderRegistry } from "./harness/registry.ts";
 import { ProviderReload } from "./harness/provider-reload.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { Store, type BotRecord } from "./store.ts";
+import { readGrokModelCatalog } from "./drivers/acp/grok.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 
@@ -384,6 +385,19 @@ describe("engine default account routing", () => {
     await f.accounts.stop(f.added[1].id);
     expect((await f.useDefault(f.added[1].id)).body.code).toBe("main-unavailable");
     expect(f.accounts.defaultFor("claude")).toBeUndefined();
+  });
+
+  it("lets a new Grok bot made under a legacy grok-4.6 config switch Main", async () => {
+    const f = await fixture(false, "grok");
+    const home = join(f.root, "grok-home");
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(join(home, ".grok", "config.toml"), '[models]\ndefault = "grok-4.6"\n\n[model."grok-4.6"]\nname = "Grok 4.6"\n');
+    const legacy = readGrokModelCatalog({ HOME: home });
+    Object.assign(f.registry.get("grok")!.models, legacy);
+    f.registry.get(f.added[0].id)!.models.options.push({ id: "grok-4.7", label: "Grok 4.7" });
+    const bot = f.store.createBot({ name: "New Grok", modelSelection: { instanceId: "grok", model: legacy.default, mode: "automatic" } });
+    expect(bot.modelSelection.model).toBe("grok-4.7");
+    expect((await f.useDefault(f.added[0].id)).status).toBe(200);
   });
 
   it("does not let a hidden bot block a Main switch or removal, and refuses its send once un-hidden", async () => {
