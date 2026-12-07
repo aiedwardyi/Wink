@@ -38,7 +38,9 @@
 .show-pane .show-pane-tab[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
 .show-pane .show-pane-tab[data-selected]::before { inset: 0 3px -1px; border-color: var(--tray-edge); border-radius: 10px 10px 0 0; background: var(--tray-face); box-shadow: inset 0 1px 0 var(--tray-hi); }
 .show-pane .show-pane-tab[data-selected]::after { --l: 8px; --r: 8px; content: ""; position: absolute; z-index: -1; right: calc(3px - var(--r)); bottom: -1px; left: calc(3px - var(--l)); height: 9px; background: radial-gradient(circle at .5px .5px, transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--tray-face) calc(var(--l) + .8px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--r) + .5px) .5px, transparent calc(var(--r) - .8px), var(--tray-edge) calc(var(--r) - .3px) calc(var(--r) + .3px), var(--tray-face) calc(var(--r) + .8px)) 100% 100% / calc(var(--r) + 1px) calc(var(--r) + 1px) no-repeat; pointer-events: none; }
-.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 7px; }
+.show-pane .show-pane-tab[data-selected]:first-child::before { left: 8px; }
+.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 10px; left: calc(8px - var(--l)); height: calc(var(--l) + 1px); }
+.show-pane:has(.show-pane-tab[data-selected]:first-child) > .verify-watch-frame { border-top-left-radius: 12px; }
 .show-pane .show-pane-tab[data-selected]:last-child::after { --r: 5px; }
 .show-pane-holder [data-worker-badge] { --tw-ring-color: var(--tray-bay-top); }
 @media (min-width: 768px) {
