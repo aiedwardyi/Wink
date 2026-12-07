@@ -66,9 +66,10 @@
 .show-workers-slot > :first-child svg { width: 20px; height: 20px; }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
-.show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 26px; padding: 0 9px; border-radius: 8px; background: color-mix(in oklab, currentColor 13%, light-dark(var(--color-card), transparent)); box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
+[data-skin="steel-gray"] .show-workers { --tray-tag-surface: var(--color-app); }
+.show-workers [data-tag-fit] { display: grid; grid-template-columns: 1fr auto auto 1fr; align-content: center; align-items: center; gap: 0; height: 26px; padding: 0 9px; border-radius: 8px; background: color-mix(in oklab, currentColor 13%, var(--tray-tag-surface, light-dark(var(--color-card), transparent))); box-shadow: inset 0 0 0 1px color-mix(in oklab, currentColor 25%, transparent); font-weight: 550; }
 .show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 18px; overflow: hidden; white-space: pre; visibility: hidden; }
-.show-workers [data-tag-fit][data-worker-state="ended"] { background: color-mix(in oklab, currentColor 8%, transparent); box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
+.show-workers [data-tag-fit][data-worker-state="ended"] { background: color-mix(in oklab, currentColor 8%, var(--tray-tag-surface, transparent)); box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
 .show-workers [data-tag-fit] > [data-worker-mark] { grid-column: 2; margin-right: 6px; }
 .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] { position: relative; isolation: isolate; }
 .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark]::before { content: ""; position: absolute; z-index: -1; inset: -1px; border-radius: 50%; background: currentColor; opacity: .24; animation: worker-breathe 2.4s ease-in-out infinite; }
