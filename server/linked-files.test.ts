@@ -955,25 +955,27 @@ describe("linked files", () => {
     }
   });
 
-  it("serves a path under a dot folder exactly as linked", async () => {
+  it("serves a path under a dot folder exactly as linked or pictured", async () => {
     const root = join(temp("linked-dot-"), ".orbit");
     mkdirSync(root);
     const clip = Buffer.from("dot-folder-bytes");
     const plainPath = join(root, "clip.mp4");
     const anglePath = join(root, "look.mp4");
+    const picPath = join(root, "pic.png");
     writeFileSync(plainPath, clip);
     writeFileSync(anglePath, clip);
+    writeFileSync(picPath, clip);
     const server = await listen((req, res) => serveLinkedFile(req, res, {
       bearerOk: true,
       remoteKey: undefined,
       threadId: "t1",
-      messages: () => [{ id: "m1", text: `[clip](${plainPath}) [look](<${anglePath}>)` }],
+      messages: () => [{ id: "m1", text: `[clip](${plainPath}) [look](<${anglePath}>) ![pic](${picPath})` }],
       deviceId: "this-pc",
       writerDeviceId: () => null,
       rootsFor: () => [root],
     }));
     try {
-      for (const filePath of [plainPath, anglePath]) {
+      for (const filePath of [plainPath, anglePath, picPath]) {
         const res = await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(filePath)}`);
         expect(res.status).toBe(200);
         expect(Buffer.from(await res.arrayBuffer()).equals(clip)).toBe(true);
