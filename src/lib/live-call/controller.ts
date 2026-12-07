@@ -363,6 +363,7 @@ export class LiveCall {
   private closed: string[] = [];
   private answer_ = "";
   private echoed = "";
+  private heardHis = false;
   private checkAsk = false;
   // The newest bot message in the chat, and the turn already answering a read-back ask from memory, which is thrown away.
   private newest?: string;
@@ -664,6 +665,7 @@ export class LiveCall {
           return;
         }
         this.echoed = "";
+        this.heardHis = echo === "no";
         // His words can arrive after the voice starts answering them.
         // A late bare yes is the answer already acked, so the second ack stays held.
         if (spokenText(this.heardBuf) && !(this.ackEcho && bareYes(spokenText(this.heardBuf)))) {
@@ -1227,6 +1229,7 @@ export class LiveCall {
     const text = spokenText(this.heardBuf);
     this.heardBuf = "";
     this.echoed = "";
+    this.heardHis = false;
     this.talkedOver = false;
     this.lineIds.user = 0;
     if (!text) return;
@@ -1846,8 +1849,8 @@ export class LiveCall {
       // A matching start can belong to the caller once the rest of the words arrive.
       if (this.lateHeard) {
         const heard = this.heardBuf + this.lateHeard;
-        // Punctuation alone cannot turn a caller's caption into echo.
-        this.heardBuf = spokenText(this.lateHeard) && this.heardEcho(this.echoed + heard) === "echo" ? "" : heard;
+        // Words already taken as the caller's keep their late end, and punctuation alone cannot turn his caption into echo.
+        this.heardBuf = !(this.heardHis && spokenText(this.heardBuf)) && spokenText(this.lateHeard) && this.heardEcho(this.echoed + heard) === "echo" ? "" : heard;
         this.lateHeard = "";
       }
       finish(engine);

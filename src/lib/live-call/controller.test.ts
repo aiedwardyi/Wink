@@ -1345,6 +1345,28 @@ describe("LiveCall", () => {
     expect(messagesOf(posts).map((p) => p.body.text)).toEqual(["Save it privately."]);
   });
 
+  it("a last word heard after End keeps the caller's captioned order the voice reads back", async () => {
+    vi.useFakeTimers();
+    let frame!: (pcm: ArrayBuffer) => void;
+    const audio = {
+      ...fakeAudio(),
+      async capture(fn: (pcm: ArrayBuffer) => void) { frame = fn; },
+      close() { this.playing = false; },
+    };
+    const { call, engine, posts } = await started({ "/messages": { status: 202, data: { ok: true } } }, audio);
+    engine().events.answering();
+    engine().events.said("You can save it privately today.");
+    frame(new Int16Array([5_000]).buffer);
+    engine().events.heard("Save it privately");
+    expect(call.state().caption).toMatchObject({ who: "user", text: "Save it privately" });
+    engine().events.audio(new Int16Array([500]));
+    audio.playing = true;
+    call.end();
+    engine().events.heard(" today.");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(messagesOf(posts).map((p) => p.body.text)).toEqual(["Save it privately today."]);
+  });
+
   it("ends the call only after its last lines are saved", async () => {
     let save!: () => void;
     const { call, engine, posts } = await started({ "/call/lines": () => new Promise((resolve) => { save = () => resolve({ status: 200, data: {} }); }) });
