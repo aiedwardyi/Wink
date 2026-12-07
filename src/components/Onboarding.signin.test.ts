@@ -156,6 +156,17 @@ describe("Onboarding engine check", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it.each([[undefined, false], [true, true]] as const)("Continue with Gemini signed in %s skips the accounts step: %s", async (authenticated, skips) => {
+    localStorage.setItem("omb-locale", "en");
+    vi.stubGlobal("ogb", { platform: "win32" });
+    const gemini = { instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini", snapshot: { state: "available", authChecked: true, authenticated }, models: { default: "", options: [] }, install: { docsUrl: "https://example.com/gemini" } };
+    const host = await renderWith(200, vi.fn(), { instances: [gemini], bots: [] });
+    await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!.click());
+    expect(host.textContent!.includes("You're all set")).toBe(skips);
+    expect(host.textContent!.includes("Your AI accounts")).toBe(!skips);
+    expect(host.querySelector('[data-engine-connect="antigravity"] [data-sign-in]') !== null).toBe(!skips);
+  });
+
   it("updates the ready row and grays Continue again when the last engine signs out", async () => {
     let authenticated = false;
     const instance = {

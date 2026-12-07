@@ -12,6 +12,8 @@
 #   - relay setup smoke        -> 1.0.146 could not load the lazily imported
 #                                 relay client while /api/health stayed green
 #   - What's New check         -> 1.0.275 showed the 1.0.273 notes again
+#   - stats relay schema check -> 1.0.303-1.0.316 Quick picker stats dropped
+#                                 by a relay deployed before #2194
 #   - staple, THEN hash        -> stapling rewrites bytes; stale feeds make
 #                                 electron-updater reject every update
 #   - blockmap regeneration    -> stale differential maps waste every updater's
@@ -48,7 +50,7 @@ jobs:
   prepare:
     name: Pin the release commit
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       sha: ${{ steps.pin.outputs.sha }}
       version: ${{ steps.pin.outputs.version }}
@@ -68,6 +70,16 @@ jobs:
           exit 1
       - name: Refuse a release whose What's New is older
         run: node scripts/check-whats-new.mjs
+      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Refuse a release whose stats the prod relay would drop
+        env:
+          WINK_STATS_URL: ${{ vars.WINK_STATS_URL }}
+        run: node scripts/check-stats-relay.mjs
       - name: Refuse to overwrite a published release
         env:
           GH_TOKEN: ${{ secrets.RELEASES_PAT }}

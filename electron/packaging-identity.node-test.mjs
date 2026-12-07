@@ -119,4 +119,24 @@ describe("packaging identity", () => {
     assert.match(linuxVerify, /"Maintainer: Edward Yi"/);
     assert.doesNotMatch(linuxVerify, /Maintainer: Milind Soni/);
   });
+
+  it("asks the macOS permission prompts in Korean on a Korean Mac", () => {
+    const builder = read("electron-builder.yml");
+    const mac = builder.match(/^mac:\n((?:  .*\n|\n)*)/m)?.[1] ?? "";
+    assert.match(mac, /^    - from: build\/mac\/ko\.lproj\n      to: ko\.lproj$/m);
+    const strings = (file) => Object.fromEntries(read(file).trim().split("\n").map((line) => {
+      const match = line.match(/^"(\w+)" = "([^"]+)";$/);
+      assert.ok(match, `${file}: ${line}`);
+      return [match[1], match[2]];
+    }));
+    for (const [keys, file] of [
+      [[...mac.matchAll(/^    (NS\w+UsageDescription):/gm)].map(([, key]) => key), "build/mac/ko.lproj/InfoPlist.strings"],
+      [[...read("electron/resources/speech-helper-Info.plist").matchAll(/<key>(NS\w+UsageDescription)<\/key>/g)].map(([, key]) => key), "electron/resources/speech-helper-ko.strings"],
+    ]) {
+      const ko = strings(file);
+      assert.ok(keys.length > 0, file);
+      assert.deepEqual(Object.keys(ko).sort(), [...keys].sort(), file);
+      for (const text of Object.values(ko)) assert.match(text, /[가-힣]/, file);
+    }
+  });
 });

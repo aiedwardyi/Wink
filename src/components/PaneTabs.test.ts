@@ -235,3 +235,10 @@ it("leaves keyboard shortcuts out of the + menu on a touch screen", async () => 
   expect(chips).toHaveLength(2);
   for (const chip of chips) expect(chip.className).toContain("pointer-coarse:hidden");
 });
+
+it.each([["MacIntel", "Option+W"], ["Win32", "Alt+W"]])("names a tool's keys in the + menu as %s does", async (platform, keys) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  await act(async () => root.render(createElement(PaneToolMenu, { rows: [{ tool: "workers" }], onPick() {} })));
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-add]")!.click());
+  expect(document.querySelector("[data-pane-tools-menu] kbd")?.textContent).toBe(keys);
+});

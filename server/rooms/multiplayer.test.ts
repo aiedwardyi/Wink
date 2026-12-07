@@ -16,13 +16,15 @@ import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteered
 import { mentionedBots, roomResponders, Store } from "../store.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
-import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
-import { goLive, openDoorStream } from "./door-streams.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
+import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
 import { askNote, COLLAB_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
+import type { RuntimeEvent } from "../contracts.ts";
 import { createWebReader, webReadRoute } from "../web-read.ts";
 import type { Transport } from "../web-read-net.ts";
 
@@ -263,8 +265,8 @@ describe("a teammate's line in a shared bot group", () => {
     let busy = scenario === "busy Lead" ? lead.id : scenario === "busy Helper" ? helper.id : undefined;
     const select = vi.fn(async () => { throw new Error("model unavailable"); });
     const actualClaimed = load("runClaimedGroupMemberTurn", {
-      store, hostedTurnRefused, cfg: {}, currentTurnEpoch: () => 0, roomTurnInstruction: new Map(),
-      roomTurnRoots: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select,
+      store, hostedTurnRefused, askById, cfg: {}, currentTurnEpoch: () => 0, roomTurnInstruction: new Map(),
+      roomTurnRoots: new Map(), roomTurnLines: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select,
     });
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
     const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
@@ -971,5 +973,47 @@ describe("web_read in a room", () => {
     expect(guestTurn(new Set(["joined-task"]))(wink, "joined-task")).toBe(true);
     expect(guestTurn()(wink, "joined-task")).toBe(false);
     expect(index.text).toContain("if (guest) joinedGuestThreads.add(threadId);\n    else joinedGuestThreads.delete(threadId);");
+  });
+});
+
+describe("a turn cut short mid-answer", () => {
+  const from = () => ({ botId: wink, name: "Wink", color: "blue" });
+  // the stopped row as the server saves it: index.ts hands the turn entry and the end stoppedTurnEnd read
+  const cutTurn = (turn: GroupTurn, end: "failed" | "cancelled") => {
+    const tracker = stoppedReplies((threadId, row) => store.appendMessage(threadId, { role: "bot", kind: "text", ...row, stopped: true }), () => turn);
+    const event = (patch: Record<string, unknown>) => ({ provider: "claudeAgent", eventId: crypto.randomUUID(), createdAt: new Date().toISOString(), threadId: group.threadId, turnId: "t1", ...patch }) as RuntimeEvent;
+    tracker.observe(event({ type: "content.delta", streamKind: "assistant_text", delta: "Half of the outline" }), () => undefined);
+    tracker.observe(event({ type: "turn.completed", ok: false }), () => end);
+  };
+
+  it("posts a Stop's words with Cancelled, so a teammate's PC reads the same end", () => {
+    const root = appendRoomEntry(group.hosted.roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Wink write the outline" });
+    const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "@Wink write the outline", roomEntryId: root.id });
+    const since = store.messagesFor(group.threadId).length;
+    cutTurn({ from: from(), turnLineId: line.id, ask: false }, "cancelled");
+    expect(publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, undefined, root.id)).toBe(true);
+    expect(doorEntry(botEntries().at(-1)!)).toMatchObject({ text: "Half of the outline", turnRootId: root.id, askEnd: "cancelled" });
+  });
+
+  it("posts a crash's words with Couldn't finish", () => {
+    const root = appendRoomEntry(group.hosted.roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@Wink write the outline" });
+    const line = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "@Wink write the outline", roomEntryId: root.id });
+    const since = store.messagesFor(group.threadId).length;
+    cutTurn({ from: from(), turnLineId: line.id, ask: false }, "failed");
+    publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, undefined, root.id);
+    expect(botEntries().at(-1)).toMatchObject({ askEnd: "failed" });
+  });
+
+  it("ends a teammate's ask once when its deadline cuts the answer: the ask's own line, Couldn't finish", async () => {
+    const ask = hostedSend(group, said(sora), "@Wink write the outline").ask!;
+    expect(startAsk(ask.id)).toBe(true);
+    const asked = store.messagesFor(group.threadId).find((message) => message.roomEntryId === ask.entryId)!;
+    const since = store.messagesFor(group.threadId).length;
+    cutTurn({ from: from(), turnLineId: asked.id, ask: true }, "cancelled");
+    await endAsk(ask.id, "failed");
+    expect(publishTurnAnswer(store, group, group.threadId, { id: wink, name: "Wink" }, since, ask.id)).toBe(false);
+    expect(botEntries().map((entry) => [entry.text, entry.askEnd])).toEqual([["Wink couldn't finish this.", "failed"]]);
+    expect(store.messagesFor(group.threadId).filter((message) => message.role === "bot").map((message) => [message.stopped ?? false, message.turnLineId ?? message.replyToId, message.askEnd]))
+      .toEqual([[true, undefined, undefined], [false, asked.id, "failed"]]);
   });
 });

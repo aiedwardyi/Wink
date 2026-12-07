@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { googleSyncRoute, type GoogleSyncStatus } from "../../server/google-sync.ts";
 import { requestCredentials } from "../../server/phone-auth.ts";
 import { I18nProvider } from "@/lib/i18n";
+import * as usageStats from "@/lib/usage-stats";
 import { SyncPanel } from "./SyncPanel";
 
 type Reply = object | Promise<object>;
@@ -398,6 +399,14 @@ describe("SyncPanel folder view", () => {
     await click(button(host, "Drive Folder"));
     expect(buttons(host)).toEqual(["Choose Drive Folder", "Back"]);
   });
+
+  it("says computers, not PCs, when sync is off on a Mac", async () => {
+    ogbStub().ogb.platform = "darwin";
+    routes.set(GOOGLE, () => google("signed-out", { email: null }));
+    const host = await mount();
+    expect(host.textContent).toContain("Syncing across your computers is off.");
+    expect(host.textContent).not.toContain("PC");
+  });
 });
 
 describe("SyncPanel move to Google", () => {
@@ -605,5 +614,67 @@ describe("SyncPanel on a phone", () => {
     const host = await mount();
     expect(line(host)).toBe("Up to date · Wink Sync");
     expect(buttons(host)).toEqual([]);
+  });
+});
+
+describe("SyncPanel usage stats", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("counts Google Start as sync.on", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    ogbStub();
+    routes.set(GOOGLE, () => google("ready"));
+    routes.set("POST /api/google-sync/start", () => google("syncing"));
+    await click(button(await mount(), "Start"));
+    expect(track).toHaveBeenCalledWith("sync.on");
+  });
+
+  it("does not count a refused Start", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    ogbStub();
+    routes.set(GOOGLE, () => google("ready"));
+    routes.set("POST /api/google-sync/start", () => {
+      throw new Error("Sync is not ready to start.");
+    });
+    await click(button(await mount(), "Start"));
+    expect(track).not.toHaveBeenCalled();
+  });
+
+  it("counts a first folder choice as sync.on", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    ogbStub();
+    routes.set(GOOGLE, () => google("unavailable"));
+    routes.set(FOLDER, () => folderStatus({ configured: false, folder: null, status: "disconnected" }));
+    routes.set("PUT /api/profile-sync", () => folderStatus());
+    routes.set("PUT /api/profile-sync/chats", () => folderStatus({ syncChats: true }));
+    await click(button(await mount(), "Choose Drive Folder"));
+    expect(track).toHaveBeenCalledWith("sync.on");
+  });
+
+  it("does not count changing an existing folder", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    ogbStub();
+    routes.set(GOOGLE, () => google("folder"));
+    routes.set("PUT /api/profile-sync", () => folderStatus());
+    routes.set("PUT /api/profile-sync/chats", () => folderStatus({ syncChats: true }));
+    await click(button(await mount(), "Change Folder"));
+    expect(track).not.toHaveBeenCalled();
+  });
+
+  it("counts Disconnect as sync.off", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    ogbStub();
+    routes.set(GOOGLE, () => google("folder"));
+    routes.set("DELETE /api/profile-sync", () => folderStatus({ configured: false, folder: null, status: "disconnected" }));
+    await click(button(await mount(), "Disconnect"));
+    expect(track).toHaveBeenCalledWith("sync.off");
+  });
+
+  it("counts Google sign out while syncing as sync.off", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    ogbStub();
+    routes.set(GOOGLE, () => google("up-to-date"));
+    await click(button(await mount(), "Sign Out"));
+    expect(track).toHaveBeenCalledWith("sync.off");
   });
 });

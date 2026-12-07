@@ -3,6 +3,7 @@
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import type { AskEnd } from "../../shared/ask-end.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import type { RoomNotice } from "../store.ts";
 import type { RoomAuthor, RoomEntry, RoomFile } from "./db.ts";
@@ -24,6 +25,7 @@ export interface DoorEntry {
   turnRootId?: string;
   files?: RoomFile[];
   typed?: string;
+  askEnd?: AskEnd;
 }
 
 export interface DoorState {
@@ -58,7 +60,7 @@ export interface RoomWorking {
 
 /** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. `status` is who is on now and which bots are answering. */
 export type DoorFrame =
-  | { kind: "status"; working: RoomWorking[]; online: string[] }
+  | { kind: "status"; working: RoomWorking[]; online: string[]; waiting?: string[] }
   | { kind: "entry"; entry: DoorEntry }
   | { kind: "state"; state: DoorState }
   | { kind: "reactions"; reset?: true; lines: LineReactions[] }
@@ -105,6 +107,7 @@ export const doorEntry = (entry: RoomEntry, bots = true): DoorEntry => ({
   ...(bots && entry.turnRootId ? { turnRootId: entry.turnRootId } : {}),
   ...(entry.files ? { files: entry.files } : {}),
   ...(entry.typed === undefined ? {} : { typed: entry.typed }),
+  ...(entry.askEnd ? { askEnd: entry.askEnd } : {}),
 });
 
 /** The only types builds before video and audio parse; any other fails their whole line or snapshot. */
@@ -223,7 +226,7 @@ export function sendDoorState(roomId: string, stateFor: (personId: string) => Do
   }
 }
 
-export function broadcastDoorStatus(roomId: string, status: { working: RoomWorking[]; online: string[] }): void {
+export function broadcastDoorStatus(roomId: string, status: { working: RoomWorking[]; online: string[]; waiting?: string[] }): void {
   for (const stream of roomStreams(roomId)) deliver(stream, { kind: "status", ...status });
 }
 

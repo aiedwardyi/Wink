@@ -481,13 +481,14 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
 }
 
 /** A room send's text left the box at send. Success drops its chips; failure puts the text back ahead of anything typed since. */
-export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<string>, failed: boolean): void {
+export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<string>, failed: boolean, picks?: readonly string[]): void {
   const store = getStore();
   const typed = getDraft(store, id);
   const attachments = getDraftAttachments(store, id);
-  restoreComposerDraft(id, failed
-    ? { text: [text, typed].filter((part) => part.trim()).join("\n\n"), attachments }
-    : { text: typed, attachments: attachments.filter((attachment) => !chipIds.has(attachment.id)) });
+  if (!failed) return restoreComposerDraft(id, { text: typed, attachments: attachments.filter((attachment) => !chipIds.has(attachment.id)) });
+  const restored = [text, typed].filter((part) => part.trim()).join("\n\n");
+  restoreComposerDraft(id, { text: restored, attachments });
+  setMentionPicks(id, [...(picks ?? []), ...(mentionPicks(id) ?? [])], restored);
 }
 
 function subscribeToDraftRestores(id: string, listener: DraftRestoreListener): () => void {
@@ -630,7 +631,8 @@ export function forgetFailedComposerSend(id: string, failedId: string): void {
   publishFailedSends(id);
 }
 
-export function useFailedComposerSends(id: string): FailedComposerSend[] {
+/** A failed POST can still have reached the PC, so a row whose send landed in `messages` is dropped, never shown. */
+export function useFailedComposerSends(id: string, messages: readonly { role: string; sendId?: string }[] | undefined): FailedComposerSend[] {
   const [sends, setSends] = useState(() => failedComposerSends(id));
   useEffect(() => {
     setSends(failedComposerSends(id));
@@ -642,6 +644,15 @@ export function useFailedComposerSends(id: string): FailedComposerSend[] {
       if (listeners.size === 0) failedSendListeners.delete(id);
     };
   }, [id]);
+  const landed = sends.length && messages?.length
+    ? new Set(messages.flatMap((message) => (message.role === "user" && message.sendId ? [message.sendId] : [])))
+    : undefined;
+  const delivered = landed ? sends.filter((send) => landed.has(send.sendId)) : [];
+  const deliveredIds = delivered.map((send) => send.id).join(" ");
+  useEffect(() => {
+    for (const failedId of deliveredIds ? deliveredIds.split(" ") : []) forgetFailedComposerSend(id, failedId);
+  }, [id, deliveredIds]);
+  if (delivered.length) return sends.filter((send) => !delivered.includes(send));
   return sends;
 }
 

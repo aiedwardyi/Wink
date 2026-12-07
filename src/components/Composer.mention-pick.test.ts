@@ -3,9 +3,11 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { getRoomHolds } from "@/lib/drafts";
+import { fileAttachment, pasteAttachment } from "@/lib/composer-attachments";
+import { getRoomHolds, setDraftAttachments } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
 
+import * as usageStats from "@/lib/usage-stats";
 import { Composer } from "./Composer";
 
 class FakeEventSource {
@@ -85,10 +87,10 @@ async function mount(members: Bot[], group: Group) {
   };
   const sent = () => posts.filter((post) => post.path === `/api/groups/${group.id}/messages`).map((post) => post.body);
   const holds = () => getRoomHolds(localStorage, `group:${group.id}:${group.threadId}`);
-  const pick = async (label: string) => {
+  const pick = async (label: string, typed = "@Mi") => {
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "@Mi");
-      box.setSelectionRange(3, 3);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, typed);
+      box.setSelectionRange(typed.length, typed.length);
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const options = [...host.querySelectorAll<HTMLElement>('[role="option"]')];
@@ -153,5 +155,86 @@ describe("two bots with one name", () => {
     await act(async () => rows[1]!.click());
     await ui.send("@Mira after this", { ctrlKey: true });
     expect(ui.holds()).toEqual([expect.objectContaining({ requestText: "@Mira after this", mentionIds: [muse.id] })]);
+  });
+});
+
+describe("a shared group", () => {
+  const shared = { ...idle([codex.id]), hosted: { roomId: "r1" }, room: { name: "Team", people: [], joins: [], hostSeats: ["second-pc"] } };
+
+  it("sends the picked owner's id with the line", async () => {
+    const ui = await mount([codex], shared);
+    await ui.pick("Host", "@Ho");
+    await ui.send("@Host meeting today?");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Host meeting today?", mentionIds: ["host"] })]);
+  });
+
+  it("sends the picked teammate bot's id when two share a name", async () => {
+    const team = { ...shared, room: { ...shared.room, people: [{ id: "p-jj", name: "JJ" }], teamBots: [{ id: "tb-mina-1", name: "Mina", owner: "p-jj", color: "blue" }, { id: "tb-mina-2", name: "Mina", owner: "p-jj", color: "blue" }] } };
+    const ui = await mount([codex], team);
+    await ui.type("@Min");
+    const rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    await ui.send("@Mina hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mina hi", mentionIds: ["tb-mina-2"] })]);
+  });
+
+  it("swaps a person's pick for the teammate bot picked in its place", async () => {
+    const team = { ...shared, room: { ...shared.room, people: [{ id: "p-mina", name: "Mina" }, { id: "p-jj", name: "JJ" }], teamBots: [{ id: "tb-mina", name: "Mina", owner: "p-jj", color: "blue" }] } };
+    const ui = await mount([codex], team);
+    await ui.type("@Min");
+    let rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[1]!.click());
+    expect(ui.box.value).toBe("@Mina ");
+    await ui.type("@Mina");
+    rows = [...ui.host.querySelectorAll<HTMLElement>('[role="option"]')];
+    await act(async () => rows[0]!.click());
+    await ui.send("@Mina hi");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: "@Mina hi", mentionIds: ["tb-mina"] })]);
+  });
+
+  it("posts a pasted note at the limit once", async () => {
+    const note = `${"x".repeat(19_965)} BOOK`;
+    setDraftAttachments(localStorage, `group:${shared.id}:${shared.threadId}`, [pasteAttachment(note)]);
+    const ui = await mount([codex], shared);
+    await ui.send("");
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: expect.stringContaining(note) })]);
+  });
+
+  it("sends a note at the limit with a PDF, and holds one past it", async () => {
+    setDraftAttachments(localStorage, `group:${shared.id}:${shared.threadId}`, [fileAttachment("agenda.pdf", "C:/meeting/agenda.pdf", 16, "application/pdf")]);
+    const ui = await mount([codex], shared);
+    const note = `${"가".repeat(19_996)}끝입니다`;
+    await ui.send(`${note}!`);
+    expect(ui.sent()).toEqual([]);
+    expect(ui.host.textContent).toContain("20,000");
+    await ui.send(`${note}`);
+    expect(ui.sent()).toEqual([expect.objectContaining({ text: expect.stringContaining(note) })]);
+  });
+});
+
+describe("group send stats", () => {
+  it("counts mention.use for a line that names a member, not for one that does not", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    await ui.send("hi all");
+    expect(track).not.toHaveBeenCalled();
+    await ui.send("@Mira hi");
+    expect(track.mock.calls).toEqual([["mention.use"]]);
+  });
+
+  it("counts @everyone, not a bot named only in pasted text", async () => {
+    const track = vi.spyOn(usageStats, "trackFeature").mockImplementation(() => {});
+    const ui = await mount([codex, muse], idle([codex.id, muse.id]));
+    const lines = ["@Mira hi", ...Array.from({ length: 20 }, (_, i) => `line ${i + 1}`)].join("\n");
+    await act(async () => {
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [], getData: () => lines } });
+      ui.box.dispatchEvent(event);
+    });
+    await ui.send("Summarize this");
+    expect(ui.sent()[0]!.text).toContain("<pasted-text");
+    expect(track).not.toHaveBeenCalled();
+    await ui.send("@everyone hi");
+    expect(track.mock.calls).toEqual([["mention.use"]]);
   });
 });
