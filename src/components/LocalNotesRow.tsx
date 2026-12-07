@@ -11,7 +11,7 @@ type Found = { sources: string[]; notes: number };
 type Review = { groups: { source: string; facts: string[] }[]; seen: string[] };
 export type LocalNotesSaved = { sources: Source[]; note: { text: string; ok: boolean } | null };
 
-/** Import Memory's offer of the notes another AI tool keeps on this PC (Claude Code's auto memory). Finding them offers only notes with a fact not yet imported;
+/** Import Memory's offer of the notes another AI tool keeps on this PC (Claude Code's auto memory). Finding them opens no file;
  * Import reads them for review, and Add to Memory saves each tool's lines the way a paste is saved;
  * then the row is gone until a note is new or changed. */
 export function LocalNotesRow({ onSaved }: { onSaved: (saved: LocalNotesSaved) => void }) {

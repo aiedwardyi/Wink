@@ -85,35 +85,18 @@ describe("notes already on this PC", () => {
     expect(localNotes(createFixtureHome("omb-local-notes-empty-"))).toEqual([]);
   });
 
-  it("finding reads only the found notes, never a credential file", () => {
+  it("reads no file before the tap: finding them only lists and counts", () => {
     expect(onThisPc(() => localNotesFound())).toEqual({ sources: ["Claude Code"], notes: 2 });
-    expect(opened.sort()).toEqual([".claude/projects/C--work-app/memory/MEMORY.md", ".claude/projects/C--work-app/memory/user_role.md"]);
-  });
-
-  it("offers nothing when every fact of the notes is already in Import Memory", () => {
-    for (const group of tap().groups) addToAboutYou(pasteOf(group), "2026-12-06");
-    expect(onThisPc(() => localNotesFound())).toEqual({ sources: [], notes: 0 });
+    expect(opened).toEqual([]);
   });
 
   it("is not offered once the import offer was dismissed, even with new facts, and finding opens nothing", () => {
     const found = () => onThisPc(() => localNotesFound());
     expect(found()).toEqual({ sources: ["Claude Code"], notes: 2 });
     declineImport();
-    opened = [];
     put(".claude/projects/C--new/memory/MEMORY.md", "- The user moved to Busan.", 9_000);
     expect(found()).toEqual({ sources: [], notes: 0 });
     expect(opened).toEqual([]);
-  });
-
-  it("keeps a note rewritten without a new fact imported, and offers it once an edit adds one", () => {
-    const first = tap();
-    for (const group of first.groups) addToAboutYou(pasteOf(group), "2026-12-06");
-    markLocalNotesSeen(first.seen, home);
-    const found = () => onThisPc(() => localNotesFound());
-    put(".claude/projects/C--work-app/memory/user_role.md", "# About the user\n- Prefers short answers.\n\nThe user is a data scientist.\n", 9_000);
-    expect(found()).toEqual({ sources: [], notes: 0 });
-    put(".claude/projects/C--work-app/memory/user_role.md", "- Prefers short answers.\n- The user moved to Busan.\n", 10_000);
-    expect(found()).toEqual({ sources: ["Claude Code"], notes: 1 });
   });
 
   it("on the tap reads only the found notes, through the paste's password filter", () => {
@@ -191,7 +174,7 @@ describe("notes already on this PC", () => {
     expect(first.left).toBe(53);
   });
 
-  it("is not offered again once imported, until a note is added or changed, and finding opens only those", () => {
+  it("is not offered again once imported, until a note is added or changed, and finding still opens no note", () => {
     const first = tap();
     for (const group of first.groups) addToAboutYou(pasteOf(group), "2026-12-06");
     expect(markLocalNotesSeen(first.seen, home)).toEqual({ sources: [], notes: 0 });
@@ -202,7 +185,7 @@ describe("notes already on this PC", () => {
     expect(found()).toEqual({ sources: ["Claude Code"], notes: 1 });
     put(".claude/projects/C--new/memory/MEMORY.md", "- A new project.", 9_000);
     expect(found()).toEqual({ sources: ["Claude Code"], notes: 2 });
-    expect([...new Set(opened)].sort()).toEqual([".claude/projects/C--new/memory/MEMORY.md", ".claude/projects/C--work-app/memory/user_role.md"]);
+    expect(opened).toEqual([]);
   });
 
   it("counts a note changed after the tap as new, and a tap with nothing new as imported", () => {
