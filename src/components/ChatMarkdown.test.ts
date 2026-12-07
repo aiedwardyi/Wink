@@ -105,11 +105,9 @@ describe("embedded pictures", () => {
   });
 
   it.each([
-    ["![x](C:/bot/Export\\(final\\)/chart.png)", "C:/bot/Export(final)/chart.png"],
     ["![x](C:/bot/Export(final)/chart.png)", "C:/bot/Export(final)/chart.png"],
-    ["![x](C:/bot/R&amp;D/chart.png)", "C:/bot/R&D/chart.png"],
     ["![x](C:/bot/R&D/chart.png)", "C:/bot/R&D/chart.png"],
-  ])("reads %s's forward-slash path as Markdown", (text, path) => {
+  ])("keeps %s's forward-slash path as written", (text, path) => {
     expect(img({ text }).querySelector("img")?.getAttribute("src")).toBe(`/api/threads/t1/linked-file?path=${encodeURIComponent(path)}`);
   });
 
@@ -663,7 +661,7 @@ describe("relative file links", () => {
     };
 
     it("opens every backslash and punctuation pair with encoded URL delimiters, plain and in angle brackets", async () => {
-      const files = [..."._-[]#~!$&'+,;=@^`{}"].map((mark) => `C:\\Users\\me\\.orbit\\${mark}x\\clip.mp4`).concat("C:\\.hidden\\x.txt");
+      const files = [..."._-()[]#~!$&'+,;=@^`{}"].map((mark) => `C:\\Users\\me\\.orbit\\${mark}x\\clip.mp4`).concat("C:\\.hidden\\x.txt");
       const text = files.map((file) => {
         const href = file.replaceAll("#", "%23");
         return `[a](${href}) [b](<${href}>)`;

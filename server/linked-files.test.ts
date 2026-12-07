@@ -985,59 +985,6 @@ describe("linked files", () => {
     }
   });
 
-  it("serves a forward-slash picture path written with Markdown escapes or character references", async () => {
-    const root = temp("linked-escaped-");
-    const pic = Buffer.from("escaped-picture-bytes");
-    const parenPath = join(root, "Export(final)", "chart.png").replaceAll("\\", "/");
-    const ampPath = join(root, "R&D", "chart.png").replaceAll("\\", "/");
-    for (const filePath of [parenPath, ampPath]) {
-      mkdirSync(dirname(filePath), { recursive: true });
-      writeFileSync(filePath, pic);
-    }
-    const written = [parenPath.replace("(final)", "\\(final\\)"), ampPath.replace("R&D", "R&amp;D")];
-    for (const text of [written.map((p) => `![chart](${p})`).join(" "), `![chart](${parenPath}) ![chart](${ampPath})`]) {
-      const server = await listen((req, res) => serveLinkedFile(req, res, {
-        bearerOk: true,
-        remoteKey: undefined,
-        threadId: "t1",
-        messages: () => [{ id: "m1", text }],
-        deviceId: "this-pc",
-        writerDeviceId: () => null,
-        rootsFor: () => [root],
-      }));
-      try {
-        for (const filePath of [parenPath, ampPath]) {
-          const res = await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(filePath)}`);
-          expect(res.status).toBe(200);
-          expect(Buffer.from(await res.arrayBuffer()).equals(pic)).toBe(true);
-        }
-      } finally {
-        await server.close();
-      }
-    }
-  });
-
-  it("serves a picture whose file name holds an escape or character reference, and not one it does not link", async () => {
-    const root = temp("linked-escaped-name-").replaceAll("\\", "/");
-    const pic = Buffer.from("escaped-name-bytes");
-    for (const name of ["plot(1).png", "A&B.png", "plot(2).png"]) writeFileSync(join(root, name), pic);
-    const server = await listen((req, res) => serveLinkedFile(req, res, {
-      bearerOk: true,
-      remoteKey: undefined,
-      threadId: "t1",
-      messages: () => [{ id: "m1", text: `![preview](${root}/plot\\(1\\).png)\n![preview](${root}/A&amp;B.png)` }],
-      deviceId: "this-pc",
-      writerDeviceId: () => null,
-      rootsFor: () => [root],
-    }));
-    try {
-      const status = async (name: string) => (await fetch(`${server.url}/api/threads/t1/linked-file?path=${encodeURIComponent(`${root}/${name}`)}`)).status;
-      expect([await status("plot(1).png"), await status("A&B.png"), await status("plot(2).png")]).toEqual([200, 200, 404]);
-    } finally {
-      await server.close();
-    }
-  });
-
   it("still refuses a path the message names but does not link", async () => {
     const root = join(temp("linked-named-"), ".orbit");
     mkdirSync(root);
