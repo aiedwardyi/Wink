@@ -393,6 +393,8 @@ export interface TaskRecord {
   notesFrom?: { id: string; name: string };
   /** model used by the most recent dispatch; absent on older tasks */
   lastModel?: string;
+  /** effort used by the most recent dispatch; absent when it set none */
+  lastEffort?: string;
   /** what this task has spent: banked once per turn from turn.completed */
   usage?: TaskUsage;
   /** the folder this task's turns run in, pinned on its first turn from
@@ -2111,11 +2113,13 @@ export class Store {
   /** Record which instance just took a turn on this task. Called at
    * dispatch, not at cursor time — transcript-replay engines never
    * produce a cursor, and they still count as having run last. */
-  markTaskDispatched(botId: string, threadId: string, instanceId: string, model: string) {
+  markTaskDispatched(botId: string, threadId: string, instanceId: string, model: string, effort?: string) {
     const task = this.taskByThread(botId, threadId);
-    if (!task || (task.lastInstanceId === instanceId && task.lastModel === model)) return;
+    if (!task || (task.lastInstanceId === instanceId && task.lastModel === model && task.lastEffort === effort)) return;
     task.lastInstanceId = instanceId;
     task.lastModel = model;
+    if (effort) task.lastEffort = effort;
+    else delete task.lastEffort;
     this.saveBotsSoon();
   }
 

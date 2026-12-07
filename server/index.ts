@@ -317,6 +317,8 @@ import {
 import { stallErrorActivity } from "./room-error-attribution.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
 import { foldContinuationStart, joinRunningTurn } from "./continuation-turn.ts";
+import { ChatOwners } from "./chat-owner.ts";
+import { exhaustedWindow } from "./drivers/rate-limits.ts";
 import "./pending-model.ts";
 import { botClears, groupClears } from "./wire-clears.ts";
 import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
@@ -1376,6 +1378,7 @@ const wireTask = ({
   resumeCursors: _resumeCursors,
   lastInstanceId: _lastInstanceId,
   lastModel: _lastModel,
+  lastEffort: _lastEffort,
   providerSessionBoundId: _providerSessionBoundId,
   resumeSeed: _resumeSeed,
   paneNotesDeliveredId: _paneNotesDeliveredId,
@@ -3835,11 +3838,26 @@ bus.subscribe((event: RuntimeEvent) => {
 // without touching the bot, which is busy on another thread.
 const disownedTurnIds = new Set<string>();
 const runningTurnIdByThread = new Map<string, string>();
+const chatOwners = new ChatOwners({
+  instance: (id) => registry.get(id),
+  // a pending reload replaces the instance, so holding the chat there only waits for that
+  canTake: (id) => registry.accountAvailable(id) && !accounts.drains[id] && !exhaustedWindow(rateLimitsByInstance.get(id)?.windows) && !providerReload.reloading(id),
+  retire: (id, threadId) => void registry.get(id)?.adapter.endSession?.(threadId, { afterWork: true }).catch(() => {}),
+});
+// A retired session's finished task reaches the chat once, as a note the owner reads with its next turn.
+bus.subscribe((event: RuntimeEvent) => {
+  if (event.type !== "task.handoff" || chatOwners.owns(event.threadId, event.providerInstanceId)) return;
+  const bot = store.botByThread(event.threadId);
+  if (!bot) return;
+  const from = registry.get(event.providerInstanceId ?? "")?.displayName ?? event.providerInstanceId ?? "another account";
+  const result = [`Background task ${event.taskId} ${event.status ?? "ended"}${event.summary ? `: ${event.summary}` : ""}`, ...(event.outputFile ? [`Output: ${event.outputFile}`] : [])].join("\n");
+  // no wake of its own: the moved-off session's wake already ran, so the owner reads it on its next turn
+  store.appendMessage(event.threadId, { role: "bot", kind: "note", text: `[pane earlier session on ${from}] ${result}`, origin: profileSyncSettings.deviceId });
+});
 bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed" && runningTurnIdByThread.get(event.threadId) === event.turnId) runningTurnIdByThread.delete(event.threadId);
   if (event.type !== "turn.started") return;
-  if (event.turnId) runningTurnIdByThread.set(event.threadId, event.turnId);
-  foldContinuationStart(event, {
+  const fold = foldContinuationStart(event, {
     botByThread: (threadId) => store.botByThread(threadId),
     claimed: (botId) => turnStartClaims.has(botId),
     adopt: (botId, threadId, turnId) => {
@@ -3856,7 +3874,13 @@ bus.subscribe((event: RuntimeEvent) => {
       paneNoteTurnThreads.delete(threadId);
     },
     disown: (turnId) => disownedTurnIds.add(turnId),
+    owns: (threadId, instanceId) => chatOwners.owns(threadId, instanceId),
+    refuse: (turnId, instanceId) => {
+      disownedTurnIds.add(turnId);
+      void registry.get(instanceId ?? "")?.adapter.interruptTurn(event.threadId).catch(() => {});
+    },
   });
+  if (event.turnId && fold !== "refused") runningTurnIdByThread.set(event.threadId, event.turnId);
 });
 
 // A stopped process can still print its init after the turn that replaced
@@ -4181,7 +4205,7 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       break;
     case "session.started":
-      if (bot && event.sessionId && event.providerInstanceId && !staleTurnEvent(event.threadId, event.turnId)) {
+      if (bot && event.sessionId && event.providerInstanceId && !staleTurnEvent(event.threadId, event.turnId) && chatOwners.owns(event.threadId, event.providerInstanceId)) {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
         const seed = turnSeeds.get(event.threadId);
         if (seed?.instanceId === event.providerInstanceId) seed.cursor = event.sessionId;
@@ -5302,6 +5326,8 @@ type StartTurnOptions = {
   transcriptText?: string;
   /** Extra transcript ids to omit (every drained queued line, not just the last). */
   excludeMessageIds?: string[];
+  /** Sends an earlier start of this turn folded in before its held account drained; they follow its message again. */
+  carriedFolds?: { prompt: string; message: Message }[];
   /** Routines run in detached tasks; pin the destination for the whole turn. */
   threadId?: string;
   /** Cloud routines run the whole agent inside the bot's Box VM instead
@@ -5617,7 +5643,12 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     store.titleTaskFromFirstMessage(bot.id, text, threadId);
   }
 
-  const selection = opts?.runOn === "cloud" ? bot.modelSelection : await resolvedBotSelection(bot, task);
+  const chosen = opts?.runOn === "cloud" ? bot.modelSelection : await resolvedBotSelection(bot, task);
+  // The previous account keeps the chat while it still runs this chat's job, so no second session starts beside it.
+  const heldOwner = opts?.runOn !== "cloud" && task.lastInstanceId !== undefined && task.lastModel !== undefined &&
+    chatOwners.pick(threadId, chosen.instanceId, task.lastInstanceId) !== chosen.instanceId;
+  // a held turn runs as the old account last ran it: its model and its effort, never the new selection's
+  const selection = heldOwner ? { ...chosen, instanceId: task.lastInstanceId!, model: task.lastModel!, effort: isEffortLevel(task.lastEffort) ? task.lastEffort : undefined } : chosen;
   // A nested turn's caller holds its instance until the reply lands, so
   // waiting here would deadlock a pending reload (ask_bot times out at 4m).
   if (opts?.runOn !== "cloud" && !commsDepth) await providerReload.wait(selection.instanceId);
@@ -5635,6 +5666,13 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
     );
   }
   const instanceId = instance.instanceId;
+  if (opts?.runOn !== "cloud") {
+    chatOwners.claim(threadId, instanceId, task.lastInstanceId);
+    if (heldOwner && chatOwners.firstHold(threadId)) {
+      const name = (id: string) => registry.get(id)?.displayName ?? id;
+      store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `${name(instanceId)} keeps this chat until its running job ends, then it moves to ${name(chosen.instanceId)}`, ok: true } });
+    }
+  }
   startingHolds.set(bot.id, accountRuntime.holdStarting(instanceId, instance.account?.generation ?? 0));
   const model = opts?.runOn === "cloud" ? instance.models.default : selection.model;
   // a cloud routine borrows the instance default model, so it borrows no
@@ -6045,11 +6083,14 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // turn's replies. Synchronous through the busy flip, so nothing slips past.
   // a failed check rides again wherever the record does, so a new session hears it
   const askNotes = closes.notes(rewound || fresh || recycled || compactedThisTurn || resumeSessionUnseeded(seedInputs) || recovering || Boolean(unsettled));
-  const folded = currentTurnEpoch(bot.id) === epoch && !(opts?.sendId && isSendCancelled(opts.sendId))
+  const foldedNow = currentTurnEpoch(bot.id) === epoch && !(opts?.sendId && isSendCancelled(opts.sendId))
     ? foldPeerQueuedSends(store, bot.id, threadId, claimMark, instance.adapter.capabilities.queueing === true)
     : [];
+  const foldedRows = foldedNow.length ? store.activePath(threadId).slice(-foldedNow.length) : [];
+  const folds = [...(opts?.carriedFolds ?? []), ...foldedNow.map((prompt, i) => ({ prompt, message: foldedRows[i]! }))];
+  const folded = folds.map((fold) => fold.prompt);
   if (folded.length) {
-    for (const message of store.activePath(threadId).slice(-folded.length)) rootId = adoptHumanRoot(threadId, message.sendId ?? message.id);
+    for (const { message } of folds) rootId = adoptHumanRoot(threadId, message.sendId ?? message.id);
     clearUnattended(bot.id);
     resumePaneWakes(bot.id);
   }
@@ -6540,6 +6581,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         if (currentTurnEpoch(bot.id) !== epoch) {
           return Promise.reject(Object.assign(new Error("turn cancelled before dispatch"), { cancelled: true }));
         }
+        // the held account's job and wake may have drained during setup; then the chat moves before anything is sent
+        if (heldOwner && chatOwners.pick(threadId, chosen.instanceId, instanceId) !== instanceId) {
+          return Promise.reject(Object.assign(new Error("held account drained before dispatch"), { holdEnded: true }));
+        }
         const live = providerReload.started(threadId, instanceId);
         if (!live) return Promise.reject(new Error(`provider instance "${instanceId}" is unavailable`));
         workerTurns.capture(bot.id, threadId, live);
@@ -6754,7 +6799,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       // dispatched: the rewind is spent
       if (rewound) store.patchBot(bot.id, { rewound: false });
       // and this engine now owns the thread's most recent turn
-      store.markTaskDispatched(bot.id, threadId, instanceId, model);
+      store.markTaskDispatched(bot.id, threadId, instanceId, model, effort);
       // a turn can settle before dispatch returns, and a poller started
       // after its own turn.completed would never be torn down — it would
       // keep polling the box forever, carrying dead per-turn state. busy
@@ -6780,6 +6825,23 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         store.setActivity(bot.id, "idle");
         clearSendRunning(bot.id);
         drainQueuedSends();
+        paneWake.settled();
+        return;
+      }
+      if ((e as { holdEnded?: boolean }).holdEnded) {
+        // nothing reached an engine: the same message starts again, and this time the chat moves to the selection
+        store.setActivity(bot.id, "idle");
+        clearSendRunning(bot.id);
+        // what this start folded in rides again behind the message, never ahead of it as history
+        const excludeMessageIds = [...(opts?.excludeMessageIds ?? []), ...folds.map((fold) => fold.message.id)];
+        // its reservation was already settled with this start
+        const again: StartTurnOptions = { ...opts, userMessage, reservation: undefined, excludeMessageIds, carriedFolds: folds };
+        void startTurn(bot.id, text, again).catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          if (writeChatError(message, terminalBridgeAccess)) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `error: ${message}`, ok: false } });
+          opts?.onDispatchError?.(message);
+          drainQueuedSends();
+        });
         paneWake.settled();
         return;
       }

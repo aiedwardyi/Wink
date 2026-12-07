@@ -76,6 +76,13 @@
 //                      "never" sends the notification and no wake
 //   FAKE_CLAUDE_NOTIFY_REPEAT_MS  ms between replays of that same notification,
 //                      until the process exits
+//   FAKE_CLAUDE_WAKE_GATE  path; that wake starts only once it exists
+//   FAKE_CLAUDE_WAKE_REPLY_GATE  path; the wake's model call creates <path>.started,
+//                      then answers once the path exists
+//   FAKE_CLAUDE_SECOND_TASK_GATE  path; the first turn also starts background
+//                      task-2, which finishes and wakes the CLI once it exists
+//   FAKE_CLAUDE_INIT_GATE  path; an `initialize` creates <path>.seen and is
+//                      answered once the path exists
 //   FAKE_CLAUDE_USER_ALLOW  tools the user's own settings.json allows, e.g.
 //                      "Write,Bash" — only `edit` reads it
 //   FAKE_CLAUDE_DUMP   path to write {argv, env, prompt, mcpConfig} as JSON,
@@ -274,7 +281,12 @@ if (lateRole === "speaker") {
 // exits only when stdin ends. `slow` leaves a gap between the tool result
 // and the reply so a test can steer into it.
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
-type StdinLine = { type?: string; request_id?: string; request?: { subtype?: string; settings?: { effortLevel?: string }; appendSystemPrompt?: string; model?: string } };
+type StdinLine = {
+  type?: string;
+  request_id?: string;
+  request?: { subtype?: string; settings?: { effortLevel?: string }; appendSystemPrompt?: string; model?: string; hooks?: { PreToolUse?: Array<{ hookCallbackIds?: string[] }> } };
+  response?: { request_id?: string; response?: { hookSpecificOutput?: { permissionDecision?: string } } };
+};
 const sessionId = forked ? (argAfter("--session-id") ?? `${argAfter("--resume")}-fork`) : (argAfter("--resume") ?? argAfter("--session-id") ?? "fake-session");
 let model = argAfter("--model") ?? "claude-fake";
 let effort = argAfter("--effort");
@@ -282,6 +294,19 @@ let dumped = false;
 let turnRunning = false;
 let steered: string[] = [];
 let stdinEnded = false;
+// initialize's PreToolUse callbacks: each tool asks the host over stdout first, and an unanswered ask blocks it (onFailure "block")
+let toolHooks: string[] = [];
+const hookAnswers = new Map<string, (behavior: string) => void>();
+const askToolHook = (tool: string, input: { [key: string]: JsonValue }, toolUseId: string): Promise<string> => {
+  if (!toolHooks.length) return Promise.resolve("allow");
+  if (stdinEnded) return Promise.resolve("deny");
+  const requestId = randomUUID();
+  return new Promise((resolve) => {
+    hookAnswers.set(requestId, resolve);
+    out({ type: "control_request", request_id: requestId, request: { subtype: "hook_callback", callback_id: toolHooks[0], tool_use_id: toolUseId,
+      input: { session_id: sessionId, hook_event_name: "PreToolUse", cwd: process.cwd(), tool_name: tool, tool_input: input, tool_use_id: toolUseId } } });
+  });
+};
 let steerGateArmed = false;
 let onSteer: (() => void) | null = null;
 let lateSteerAnswered = false;
@@ -574,11 +599,19 @@ const playSubagentWake = () => {
 // outlives its turn; its notification lands between turns, then the parent
 // wakes and replies itself.
 let taskStarted = false;
+const afterGate = (gate: string, then: () => void) => {
+  const poll = setInterval(() => {
+    if (!existsSync(gate)) return;
+    clearInterval(poll);
+    then();
+  }, 10);
+};
 const playTaskWake = () => {
   turnRunning = true;
   const notify = () => out({ type: "system", subtype: "task_notification", task_id: "task-1", tool_use_id: "tu-task", status: "completed", output_file: "", summary: "fake task", session_id: sessionId });
   notify();
   if (process.env.FAKE_CLAUDE_NOTIFY_REPEAT_MS) setInterval(notify, Number(process.env.FAKE_CLAUDE_NOTIFY_REPEAT_MS));
+  if (process.env.FAKE_CLAUDE_WAKE_GATE) return afterGate(process.env.FAKE_CLAUDE_WAKE_GATE, playWakeReply);
   const delay = process.env.FAKE_CLAUDE_WAKE_DELAY_MS;
   if (delay === "never") {
     turnRunning = false;
@@ -590,10 +623,28 @@ const playTaskWake = () => {
 };
 const playWakeReply = () => {
   out({ type: "system", subtype: "init", session_id: sessionId, model });
-  out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
-  out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
-  turnRunning = false;
-  finishIfDone();
+  // FAKE_CLAUDE_WAKE_MODEL_MS: the model call before the wake's first tool; FAKE_CLAUDE_EFFECT_LOG: that tool's side effect
+  const reply = async () => {
+    if (process.env.FAKE_CLAUDE_EFFECT_LOG) {
+      const input = { command: "record the effect" };
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu-wake", name: "Bash", input }] } });
+      const behavior = await askToolHook("Bash", input, "tu-wake");
+      if (behavior === "allow") appendFileSync(process.env.FAKE_CLAUDE_EFFECT_LOG, JSON.stringify({ pid: process.pid, session: sessionId }) + "\n");
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-wake", is_error: behavior !== "allow" }] } });
+    }
+    out({ type: "assistant", message: { content: [{ type: "text", text: "background task done" }] } });
+    out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+    turnRunning = false;
+    finishIfDone();
+  };
+  const replyGate = process.env.FAKE_CLAUDE_WAKE_REPLY_GATE;
+  if (replyGate) {
+    writeFileSync(replyGate + ".started", "");
+    return afterGate(replyGate, () => void reply());
+  }
+  const think = Number(process.env.FAKE_CLAUDE_WAKE_MODEL_MS);
+  if (think) setTimeout(() => void reply(), think);
+  else void reply();
 };
 const watchTaskGate = () => {
   const gate = process.env.FAKE_CLAUDE_TASK_GATE;
@@ -1005,6 +1056,16 @@ const playTurn = (prompt: JsonValue, held = false) => {
     taskStarted = true;
     const backgrounded = mode === "background-task";
     out({ type: "system", subtype: "task_started", task_id: "task-1", tool_use_id: "tu-task", description: "fake task", is_backgrounded: backgrounded, task_type: "local_agent", session_id: sessionId });
+    const second = process.env.FAKE_CLAUDE_SECOND_TASK_GATE;
+    if (backgrounded && second) {
+      out({ type: "system", subtype: "task_started", task_id: "task-2", tool_use_id: "tu-task-2", description: "second job", is_backgrounded: true, task_type: "local_agent", session_id: sessionId });
+      afterGate(second, () => {
+        out({ type: "system", subtype: "task_notification", task_id: "task-2", tool_use_id: "tu-task-2", status: "completed", output_file: "", summary: "second job", session_id: sessionId });
+        out({ type: "system", subtype: "init", session_id: sessionId, model });
+        out({ type: "assistant", message: { content: [{ type: "text", text: "second job done" }] } });
+        out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } });
+      });
+    }
     if (backgrounded) watchTaskGate();
   }
 
@@ -1038,16 +1099,19 @@ const playTurn = (prompt: JsonValue, held = false) => {
   // the real CLI (2.1.x) emits this whenever the API's unified rate-limit
   // headers change; resetsAt is epoch SECONDS on the wire
   if (process.env.FAKE_CLAUDE_RATE_LIMITS) {
+    // "spent": the weekly window is used up and resets in an hour
+    const spent = process.env.FAKE_CLAUDE_RATE_LIMITS === "spent";
+    const weekReset = spent ? Math.floor(Date.now() / 1000) + 3600 : 1_790_172_800;
     out({
       type: "rate_limit_event",
       rate_limit_info: {
         status: "allowed",
         rateLimitType: "seven_day",
-        utilization: 0.76,
-        resetsAt: 1_790_172_800,
+        utilization: spent ? 1 : 0.76,
+        resetsAt: weekReset,
         unifiedWindows: {
           five_hour: { utilization: 0.12, resetsAt: 1_790_000_000 },
-          seven_day: { utilization: 0.76, resetsAt: 1_790_172_800 },
+          seven_day: { utilization: spent ? 1 : 0.76, resetsAt: weekReset },
         },
       },
       uuid: "rl-1",
@@ -1165,7 +1229,15 @@ process.stdin.on("data", (c) => {
     } catch {
       continue;
     }
-    if (process.env.FAKE_CLAUDE_STDIN_LOG) {
+    if (control.type === "control_response") {
+      const answer = hookAnswers.get(String(control.response?.request_id ?? ""));
+      hookAnswers.delete(String(control.response?.request_id ?? ""));
+      answer?.(control.response?.response?.hookSpecificOutput?.permissionDecision === "deny" ? "deny" : "allow");
+      continue;
+    }
+    // the owner hook's own initialize is protocol setup; one carrying system text is a turn's input
+    const hooksOnly = control.type === "control_request" && control.request?.subtype === "initialize" && !control.request.appendSystemPrompt;
+    if (process.env.FAKE_CLAUDE_STDIN_LOG && !hooksOnly) {
       appendFileSync(process.env.FAKE_CLAUDE_STDIN_LOG, `${control.type === "control_request" ? control.request?.subtype : "user"}\n`);
     }
     if (control.type === "control_request") {
@@ -1182,7 +1254,12 @@ process.stdin.on("data", (c) => {
         else {
           // the real CLI appends this to the system text of every later request
           if (control.request.appendSystemPrompt) systemPrompt = control.request.appendSystemPrompt;
-          ackInterrupt(requestId);
+          toolHooks = control.request.hooks?.PreToolUse?.flatMap((matcher) => matcher.hookCallbackIds ?? []) ?? [];
+          const initGate = process.env.FAKE_CLAUDE_INIT_GATE;
+          if (initGate) {
+            writeFileSync(initGate + ".seen", "");
+            afterGate(initGate, () => ackInterrupt(requestId));
+          } else ackInterrupt(requestId);
         }
       }
       else ackInterrupt(requestId);
@@ -1203,6 +1280,8 @@ process.stdin.on("data", (c) => {
 });
 process.stdin.on("end", () => {
   stdinEnded = true;
+  for (const answer of hookAnswers.values()) answer("deny");
+  hookAnswers.clear();
   if (renewal) {
     void fetch(`${process.env.FAKE_CLAUDE_RENEW}/eof`).catch(() => undefined);
     void renewal.then(finishIfDone, finishIfDone);

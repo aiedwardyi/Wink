@@ -33,9 +33,10 @@ function fakeBot(busy = false): BotRecord {
   };
 }
 
-function rig(bot: BotRecord, claimed = false) {
+function rig(bot: BotRecord, claimed = false, owner?: string) {
   const watchdog = new TurnWatchdog({ stallMs: 10_000, checkMs: 60_000, onStall: () => {}, onQuiet: () => {} });
   const disowned: string[] = [];
+  const refused: string[] = [];
   const deps: ContinuationDeps = {
     botByThread: (threadId) => (threadId === bot.threadId ? bot : null),
     claimed: () => claimed,
@@ -45,8 +46,10 @@ function rig(bot: BotRecord, claimed = false) {
       watchdog.watch(threadId, botId);
     },
     disown: (turnId) => disowned.push(turnId),
+    owns: (_threadId, instanceId) => owner === undefined || owner === instanceId,
+    refuse: (turnId, instanceId) => refused.push(turnId + "@" + instanceId),
   };
-  return { watchdog, disowned, deps };
+  return { watchdog, disowned, refused, deps };
 }
 
 describe("foldContinuationStart", () => {
@@ -78,6 +81,16 @@ describe("foldContinuationStart", () => {
 
     const second = rig(fakeBot(), true);
     expect(foldContinuationStart({ threadId: "thread-a", turnId: "turn-late" }, second.deps)).toBe("disowned");
+  });
+
+  it("refuses a wake from an account the chat moved away from", () => {
+    const bot = fakeBot();
+    const { watchdog, refused, deps } = rig(bot, false, "main");
+    expect(foldContinuationStart({ threadId: "thread-a", turnId: "turn-late", providerInstanceId: "old", continuation: true }, deps)).toBe("refused");
+    expect(refused).toEqual(["turn-late@old"]);
+    expect(bot.busy).toBe(false);
+    expect(watchdog.watching("thread-a")).toBe(false);
+    expect(foldContinuationStart({ threadId: "thread-a", turnId: "turn-wake", providerInstanceId: "main", continuation: true }, deps)).toBe("adopted");
   });
 
   it("ignores room and unknown threads", () => {

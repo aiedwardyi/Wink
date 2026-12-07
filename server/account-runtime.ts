@@ -1,6 +1,7 @@
 import { AccountError, type AccountService } from "./accounts.ts";
 import { AccountLifecycle, type MainChange } from "./account-lifecycle.ts";
 import { BotAccounts } from "./bot-accounts.ts";
+import { threadBusyOn } from "./chat-owner.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { ProviderReload } from "./harness/provider-reload.ts";
 import type { Store } from "./store.ts";
@@ -42,7 +43,7 @@ export function createAccountRuntime(deps: {
         const of = deps.accounts.get(id)?.of ?? id;
         // A dispatch claim may still be setting up its captured instance.
         if (activeOnly && !captured && deps.botActive(bot.id) && [bot.modelSelection, bot.pendingModelSelection].some((selection) => selection?.instanceId === of)) return true;
-        if ((bot.tasks ?? []).some((task) => deps.registry.get(id)?.adapter.hasSession(task.threadId) || deps.registry.get(id)?.adapter.hasBackgroundWork?.(task.threadId))) return true;
+        if ((bot.tasks ?? []).some((task) => threadBusyOn(deps.registry.get(id), task.threadId))) return true;
       }
       return activeOnly ? false : accountPanesBusy(deps.terminal(), id);
     },
