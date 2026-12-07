@@ -189,6 +189,8 @@ export interface Message {
     accountId?: string;
     folder?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
+    /** the engine instance a usage limit row was made on */
+    engineId?: string;
     usageWait?: UsageWaitView;
     /** an auto-approval chip; the model replay skips it */
     approval?: boolean;

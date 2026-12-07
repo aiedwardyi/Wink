@@ -1,13 +1,15 @@
 // The quota subview of a chat error row: today's wait states and the engine's own words, cleaned, then a link to Usage.
 import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import type { UsageWaitView } from "../../server/limit-wait-store";
-import { api, useOptionalStoreDispatch } from "@/state/store";
+import { usageAccount } from "@/lib/accounts";
+import { api, useOptionalStoreDispatch, type InstanceInfo } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
+import { engineName } from "@/lib/no-reply";
 import { safeProviderText } from "@/lib/safe-provider-text";
 import { usageLimitReset } from "@/lib/usage";
 import { useNow } from "./PlanUsageBar";
 
-export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, retryDisabled, identities = [] }: {
+export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, retryDisabled, identities = [], instances = [], engineId }: {
   message: string;
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
   identities?: readonly (string | undefined)[];
@@ -16,6 +18,9 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   usageWait?: UsageWaitView;
   onRetry?: () => void;
   retryDisabled?: boolean;
+  instances?: InstanceInfo[];
+  /** The engine the limit row was made on, which the Korean lead line names. */
+  engineId?: string;
 }) {
   const { t, locale } = useI18n();
   const dispatch = useOptionalStoreDispatch();
@@ -23,19 +28,36 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, onRetry, 
   const reset = !usageWait ? usageLimitReset(usageLimit.resetsAt, now) : null;
   const waiting = usageWait?.state === "waiting";
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
-  const details = safeProviderText(message, identities);
+  // A wrapped link drops its parentheses; a bare one leaves the sentence's own trailing punctuation.
+  const details = safeProviderText(message, identities).replace(/\s*(?:\((?:https?:\/\/|www\.)[^\s)]*\)|(?:https?:\/\/|www\.)[^\s)]*[^\s).,;:!?])/gi, "");
+  const engine = engineName(usageAccount(instances, engineId ?? "")?.driverKind);
+  // The engine's words are English: Korean leads with Wink's own line and keeps them below it. A waiting card keeps its own waiting line.
+  // A row saved before rows named their engine gets the generic line only where the card would otherwise say nothing of its own.
+  const lead = locale !== "ko" || usageLimit.model || waiting ? null
+    : engine ? t("chat.usageLimitLead", { engine })
+      : usageWait && !waiting && usageWait.state !== "manual" ? t("chat.usageLimitLeadAny")
+        : null;
+  const cancel = waiting && usageWait.cancelable && <> · <button className="underline" onClick={() => void api(`/api/bots/${botId}/usage-wait/${usageWait.id}/cancel`, { method: "POST" }).catch(() => {})}>{t("chat.cancelQueuedAction")}</button></>;
   return (
     <div className="animate-fade-in flex justify-start">
       <div data-usage-wait="" className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink">
         <div className="flex items-start gap-2">
           <Gauge size={15} className="mt-0.5 shrink-0 text-warning" />
-          <span className="min-w-0 break-words">
-            {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{t(usageLimit.model ? "chat.usageLimitModelBody" : "chat.usageLimitBody")}{reset && <> {t(reset.key, reset.vars)}</>}</>
-              : waiting ? <span>{t(!time ? "chat.usageWaitUnknown" : usageWait.weekly ? "chat.usageWaitWeekly" : "chat.usageWaitAt", { time })}</span>
-                : usageWait.state === "manual" ? <span>{t("chat.usageWaitManual")}</span> : null}
-            {waiting && usageWait.cancelable && <> · <button className="underline" onClick={() => void api(`/api/bots/${botId}/usage-wait/${usageWait.id}/cancel`, { method: "POST" }).catch(() => {})}>{t("chat.cancelQueuedAction")}</button></>}
-            {details && <span data-engine-details-body="" className="mt-1 block break-words text-[12px] text-ink-secondary">{details}</span>}
-          </span>
+          {lead ? (
+            <span data-usage-lead="" className="min-w-0 break-words break-keep">
+              {lead}
+              {usageWait?.state === "manual" && <span className="mt-1 block text-[12px] text-ink-secondary">{t("chat.usageWaitAfter")}</span>}
+              {details && <span data-engine-details-body="" className="mt-1 block break-words text-[12px] text-ink-secondary">{details}</span>}
+            </span>
+          ) : (
+            <span className="min-w-0 break-words">
+              {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{t(usageLimit.model ? "chat.usageLimitModelBody" : "chat.usageLimitBody")}{reset && <> {t(reset.key, reset.vars)}</>}</>
+                : waiting ? <span>{t(!time ? "chat.usageWaitUnknown" : usageWait.weekly ? "chat.usageWaitWeekly" : "chat.usageWaitAt", { time })}</span>
+                  : usageWait.state === "manual" ? <span>{t("chat.usageWaitManual")}</span> : null}
+              {cancel}
+              {details && <span data-engine-details-body="" className="mt-1 block break-words text-[12px] text-ink-secondary">{details}</span>}
+            </span>
+          )}
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-[23px] text-[12.5px] text-ink-secondary">
           {!usageWait && onRetry && (
