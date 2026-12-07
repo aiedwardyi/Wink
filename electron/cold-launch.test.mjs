@@ -1,7 +1,12 @@
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it, vi } from "vitest";
+
+import { createCloseGuard } from "./close-guard.mjs";
+import { createServerRevival } from "./server-revival.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const main = readFileSync(join(here, "main.mjs"), "utf8");
@@ -44,7 +49,26 @@ describe("packaged cold launch does not hide the window behind the harness", () 
     const adopted = sourceBetween(startOn, "if (serverProc === proc) {", "slog(`exited code=");
     expect(adopted).toContain("reviveServer()");
     expect(main).toContain('connectingPageHref(undefined, "packaged.restarting")');
-    expect(main).toMatch(/app\.on\("before-quit", \(e\) => \{\s+quitting = true;/);
+    // Nothing unsaved: the quit goes on with no prompt, and the server exiting under its cleanup is not restarted.
+    const app = new EventEmitter();
+    app.quit = () => {};
+    const confirm = vi.fn();
+    const start = vi.fn();
+    const revived = [];
+    const context = {
+      app, process: { once() {} }, quitting: false, keepDownloadedUpdate() {}, googleAccount: { cancel() {} }, errorReports: { stop() {} }, keepAwake: { stop() {} }, nativeActions: {},
+      closeGuard: createCloseGuard({ platform: "win32", workerCount: () => 0, botBusy: () => false, unsaved: () => false, confirm }),
+      stopUtilityChild: async () => { revived.push(revive()); },
+      BrowserWindow: { getAllWindows: () => [] }, mainWindow: null, hideWindowsForQuit() {}, isUpdateInstallPending: () => false, terminalHost: { dispose: async () => {} },
+      serverProc: null, stopCua: async () => {}, terminalBridge: { close: async () => {} }, stopDesktopCompanion: async () => {},
+      consumePendingUpdateInstall: () => false, completeQuitAfterCleanup() {}, setTimeout: () => ({ unref() {} }),
+    };
+    const revive = createServerRevival({ quitting: () => context.quitting, start, show() {} });
+    runInNewContext(main.slice(main.indexOf("const CUA_STOP_TIMEOUT_MS =")), context);
+    app.emit("before-quit", { preventDefault() {} });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(revived).toEqual([null]);
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("creates and shows the window before awaiting startServerPackaged", () => {

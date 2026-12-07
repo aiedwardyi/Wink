@@ -4,6 +4,7 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createCloseGuard } from "./close-guard.mjs";
 import { applyStartFresh, requestStartFresh, resetMarkerPath } from "./start-fresh.mjs";
 
 const roots = [];
@@ -177,26 +178,30 @@ describe("start fresh", () => {
     expect(fs.existsSync(resetMarkerPath(input.dataDir))).toBe(false);
   });
 
-  it("requests one relaunch through normal quit and handles the marker before boot work", () => {
+  it("requests one relaunch through normal quit and handles the marker before boot work", async () => {
     const source = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
     const handler = source.match(/let startFreshRequested = false;[\s\S]*?\n\}\);/)?.[0];
     expect(handler).toBeTruthy();
     const calls = [];
     let invoke;
     let trusted = false;
+    const confirm = vi.fn();
     runInNewContext(handler, {
       ipcMain: { handle: (_name, callback) => { invoke = callback; } },
       app: { isPackaged: true, getPath: () => "home", relaunch: () => calls.push("relaunch"), quit: () => calls.push("quit") },
       mainWindow: { webContents: {} }, rendererOrigin: () => "http://localhost",
       trustedTerminalSender: () => trusted,
       requestStartFresh: () => calls.push("marker"), process: { env: {} }, path,
+      closeGuard: createCloseGuard({ platform: "win32", workerCount: () => 0, botBusy: () => false, unsaved: () => false, confirm }),
     });
-    expect(() => invoke({})).toThrow("installed main window");
+    await expect(invoke({})).rejects.toThrow("installed main window");
     expect(calls).toEqual([]);
     trusted = true;
-    invoke({});
-    invoke({});
+    // Nothing unsaved: no prompt, and a second request adds nothing.
+    await invoke({});
+    await invoke({});
     expect(calls).toEqual(["marker", "relaunch", "quit"]);
+    expect(confirm).not.toHaveBeenCalled();
     const boot = source.slice(source.indexOf("app.whenReady().then(async () => {"));
     expect(boot.indexOf("await applyStartFresh(")).toBeGreaterThan(0);
     for (const operation of ["loadSecureCredentials()", "createWindow()", "startServerPackaged()", "ensureCompanionAccountService()"]) {

@@ -20,7 +20,14 @@ const LIFT_SHADOW = "0 8px 24px rgb(0 0 0 / .35)";
 
 /** off: why the tool has nothing yet; open: its tab is already up, so the + menu cannot add another. */
 export interface ToolRow { tool: PaneTool; off?: string; open?: boolean }
-export interface TabView { key: string; entry: PaneEntry; name: string; icon: LucideIcon }
+export interface TabView {
+  key: string;
+  entry: PaneEntry;
+  name: string;
+  icon: LucideIcon;
+  /** the file here holds text not saved yet */
+  unsaved?: string;
+}
 
 function ToolRows({ rows, onPick }: { rows: readonly ToolRow[]; onPick: (tool: PaneTool) => void }) {
   const { t } = useI18n();
@@ -119,7 +126,7 @@ interface Drag { key: string; id: number; x0: number; y0: number; hold?: ReturnT
 interface Landing { key: string; at: Map<string, number>; look: { scale: string; boxShadow: string; backgroundColor: string; color: string } }
 
 /** The open tabs. A pressed tab follows the pointer from the first pixel; past 4 px it lifts (a copy, so the row's scroll clip never cuts its shadow) and its neighbors slide aside to open its spot. A finger lifts it by holding still instead, so a swipe still scrolls the row. */
-export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }: { row: RefObject<HTMLDivElement | null>; threadId: string; tabs: readonly TabView[]; active: string | null; onOpen: (entry: PaneEntry) => void; onClose: (tab: TabView, index: number) => void; onSay: (said: string) => void }) {
+export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }: { row: RefObject<HTMLDivElement | null>; threadId: string; tabs: readonly TabView[]; active: string | null; onOpen: (entry: PaneEntry) => void; onClose: (tab: TabView) => void; onSay: (said: string) => void }) {
   const { t } = useI18n();
   const drag = useRef<Drag | null>(null);
   const settle = useRef<Landing | null>(null);
@@ -284,11 +291,11 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
         const on = tab.key === active;
         return (
           <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className="show-pane-tab" onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
-            <button type="button" role="tab" aria-selected={on} title={typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
+            <button type="button" role="tab" aria-selected={on} title={typeof tab.entry === "string" ? tab.name : tab.unsaved ? `${tab.entry.path} - ${t("code.unsaved")}` : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={13} aria-hidden className="shrink-0" />
               <span>{tab.name}</span>
             </button>
-            <button type="button" data-tab-close className="show-pane-tab-close" aria-label={t("show.closeTab", { name: tab.name })} title={t("show.closeTab", { name: tab.name })} onClick={() => onClose(tab, index)}><X size={12} /></button>
+            <button type="button" data-tab-close data-unsaved={tab.unsaved && ""} className="show-pane-tab-close" aria-label={t("show.closeTab", { name: tab.name })} title={t("show.closeTab", { name: tab.name })} onClick={() => onClose(tab)}><X size={12} /></button>
           </div>
         );
       })}

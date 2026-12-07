@@ -167,6 +167,8 @@ contextBridge.exposeInMainWorld("ogb", {
   setUnreadCount: (count) => ipcRenderer.send("desktop:unread-count", count),
   /** Windows taskbar progress: indeterminate while any bot turn is running. */
   setTaskbarBusy: (busy) => ipcRenderer.send("desktop:taskbar-busy", busy === true),
+  /** A Code tab draft lives only in this window: closing asks first. */
+  setUnsaved: (unsaved) => ipcRenderer.send("desktop:unsaved", unsaved === true),
   /** Window zoom (Ctrl/Cmd +/-), which devicePixelRatio folds in with the display scale. */
   zoomFactor: () => webFrame.getZoomFactor(),
   /** Open image preview takes Ctrl/Cmd +/-/0 until it closes. */
@@ -215,6 +217,8 @@ contextBridge.exposeInMainWorld("ogb", {
   /** Reveals a local file in its folder. */
   showInFolder: (filePath, base) =>
     invoke("desktop:show-file", filePath, base),
+  hasVsCode: () => invoke("desktop:has-vscode"),
+  openInVsCode: (filePath) => invoke("desktop:open-vscode", filePath),
   localMediaFile: (file) => invoke("desktop:local-media-file", file),
   readMediaImage: (src) => invoke("desktop:read-media-image", src),
   saveMediaImage: (src, name) => invoke("desktop:save-media-image", src, name),

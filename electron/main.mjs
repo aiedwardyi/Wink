@@ -29,7 +29,7 @@ import { createCredentialWriter } from "./credential-writer.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { readTerminalAppearance } from "./terminal-appearance.mjs";
-import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge } from "./updater.mjs";
+import { applyPendingUpdateInstall, consumePendingUpdateInstall, isUpdateInstallPending, keepDownloadedUpdate, onUpdaterFailure, onUpdaterState, registerUpdaterIpc, retargetUpdater, startUpdater, switchUpdateChannel, updaterBridge } from "./updater.mjs";
 import { channelFromCommandLine } from "./update-channel.mjs";
 import { appendUpdateTrace } from "./update-trace.mjs";
 import { completeQuitAfterCleanup, hideWindowsForQuit } from "./app-quit.mjs";
@@ -78,6 +78,7 @@ import { WINDOWS_CAPTION_HEIGHT, applyWindowsTitleBarOverlay, windowChromeOption
 import { restoreWindowZoom, routeZoomShortcut, setImageZoomOwned } from "./window-zoom.mjs";
 import { contextMenuTemplate } from "./context-menu.mjs";
 import { fileMenuFor, imageFetchFor, openLocalFile, saveImageCopy, saveLocalFile, showLocalFile } from "./open-file.mjs";
+import { openInVsCode, vsCodePath } from "./vscode.mjs";
 import { readClipboardImage } from "./clipboard-image.mjs";
 import {
   ensureManagedComposioCredentials,
@@ -1542,28 +1543,44 @@ ipcMain.on("desktop:taskbar-busy", (event, value) => {
   sender.setProgressBar(progress, { mode });
 });
 
+// A Code tab file holds typed text not saved yet.
+let unsaved = false;
+ipcMain.on("desktop:unsaved", (event, value) => {
+  const sender = BrowserWindow.fromWebContents(event.sender);
+  if (!sender || sender !== mainWindow || sender.isDestroyed()) return;
+  unsaved = value === true;
+});
+
 const closeGuard = createCloseGuard({
   platform: process.platform,
   workerCount: () => terminalHost.liveWorkerCount({ closing: true }),
   botBusy: () => botBusy,
+  unsaved: () => unsaved,
   reveal() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
   },
-  async confirm({ key, vars }) {
-    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-    const { response } = await dialog.showMessageBox(parent, {
-      type: "none",
-      message: nativeText("close.title"),
-      detail: nativeText(key, vars),
-      buttons: [nativeText("close.confirm"), nativeText("close.cancel")],
-      defaultId: 1,
-      cancelId: 1,
-    });
+  async confirm(prompt) {
+    const { response } = await dialog.showMessageBox(...closeDialog(prompt));
     return response === 0;
   },
+  // a page about to unload waits on the answer
+  confirmNow: (prompt) => dialog.showMessageBoxSync(...closeDialog(prompt)) === 0,
 });
+
+/** The close prompt's parent window and options. Reload names its own title and button. */
+function closeDialog({ key, vars, title = "close.title", button = "close.confirm" }) {
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  return [parent, {
+    type: "none",
+    message: nativeText(title),
+    detail: nativeText(key, vars),
+    buttons: [nativeText(button), nativeText("close.cancel")],
+    defaultId: 1,
+    cancelId: 1,
+  }];
+}
 
 function createWindow() {
   const persistedSkin = startSkin();
@@ -1607,13 +1624,25 @@ function createWindow() {
   installWindowStatePersistence(win);
   applyUnreadBadge(win);
   if (restored.maximized) win.maximize();
+  // a closed or reloaded page takes its typed text with it, and never takes its flag back
   win.once("closed", () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow !== win) return;
+    mainWindow = null;
+    unsaved = false;
   });
+  win.webContents.on("did-navigate", () => {
+    if (mainWindow === win) unsaved = false;
+  });
+  let closeConfirmed = false;
   win.on("close", (event) => {
     void closeGuard.handleClose(event, () => {
+      closeConfirmed = true;
       if (!win.isDestroyed()) win.close();
     });
+  });
+  // the page holds typed text: Reload asks, and a close or quit the guard let go unloads
+  win.webContents.on("will-prevent-unload", (event) => {
+    if (closeGuard.allowUnload(closeConfirmed)) event.preventDefault();
   });
   win.on("query-session-end", () => closeGuard.leaveBriefly());
   win.on("query-session-end", () => errorReports.leaveBriefly());
@@ -1949,6 +1978,15 @@ ipcMain.handle("desktop:show-file", async (_event, rawPath, rawBase) => {
   await showLocalFile(rawPath, { base: rawBase, shell });
 });
 
+ipcMain.handle("desktop:has-vscode", async (event) => {
+  if (!trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())) throw new Error("Untrusted file caller");
+  return Boolean(await vsCodePath(app));
+});
+ipcMain.handle("desktop:open-vscode", async (event, rawPath) => {
+  if (!trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())) throw new Error("Untrusted file caller");
+  await openInVsCode(rawPath, { app });
+});
+
 ipcMain.handle("desktop:local-media-file", (event, file) => {
   if (!trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())) throw new Error("Untrusted file caller");
   return localMediaFile(file, { dataDir: process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit") });
@@ -1989,13 +2027,16 @@ ipcMain.handle("desktop:locale-preference", (_event, preference) => {
 });
 ipcMain.handle("desktop:app-version", () => app.getVersion());
 let startFreshRequested = false;
-ipcMain.handle("desktop:start-fresh", (event) => {
+ipcMain.handle("desktop:start-fresh", async (event) => {
   if (!app.isPackaged || !trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())) {
     throw new Error("Start fresh requires the installed main window");
   }
   if (startFreshRequested) return;
+  // typed text asks before the reset is queued, so Cancel leaves nothing to run at the next start
+  if (!(await closeGuard.confirmQuit())) return false;
   requestStartFresh({ dataDir: process.env.OMB_DATA_DIR || path.join(app.getPath("home"), ".orbit") });
   startFreshRequested = true;
+  closeGuard.leave();
   app.relaunch();
   app.quit();
 });
@@ -2405,16 +2446,16 @@ let signalQuitRequested = false;
 const requestSignalQuit = () => {
   if (signalQuitRequested) return;
   signalQuitRequested = true;
+  closeGuard.leave();
   app.quit();
 };
 process.once("SIGINT", requestSignalQuit);
 process.once("SIGTERM", requestSignalQuit);
 
-// app.quit() emits this before any window close, so every in-app quit skips the prompt.
-app.on("before-quit", () => closeGuard.leave());
-app.on("before-quit", () => googleAccount.cancel());
-
+// app.quit() emits this before any window close: typed text asks first, and every quit that goes on skips the close prompt.
 app.on("before-quit", (e) => {
+  if (closeGuard.holdQuit(e, () => app.quit(), keepDownloadedUpdate)) return;
+  googleAccount.cancel();
   quitting = true;
   if (cuaCleanedUp) return;
   errorReports.stop();

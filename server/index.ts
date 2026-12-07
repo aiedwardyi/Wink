@@ -9735,7 +9735,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     m = path.match(MAP_ROUTE);
     if (m) {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
-      return await workerMap.handle(req, res, m[1], m[2], url);
+      return await workerMap.handle(req, res, m[1], m[2], url, credentials.bearerOk);
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/terminal-cwd$/);
     if (m && method === "GET") {

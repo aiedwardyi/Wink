@@ -31,6 +31,8 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 20_000,
     hookTimeout: 30_000,
+    // the editor's modules import their CSS, which Node cannot load
+    server: { deps: { inline: ["monaco-editor-core"] } },
   },
   resolve: {
     alias: {
