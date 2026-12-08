@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronRight, History, Paperclip, Pencil, Search } from "lucide-react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
@@ -273,7 +273,7 @@ function drawInk(sheet: HTMLElement, ink: SVGSVGElement) {
   ink.innerHTML = paths.join("");
 }
 
-type PaneProps = { botId: string; threadId: string; maximized: boolean; closing: boolean; profileName?: string; kept?: boolean };
+type PaneProps = { botId: string; threadId: string; maximized: boolean; closing: boolean; profileName?: string; kept?: boolean; preloading?: boolean };
 
 export function TimelinePane(props: PaneProps) {
   const [viewing, setViewing] = useState<PreviewImage | null>(null);
@@ -298,11 +298,17 @@ export function TimelinePane(props: PaneProps) {
   );
 }
 
-function Picks({ botId, threadId, maximized, closing, profileName, kept }: PaneProps) {
+function Picks({ botId, threadId, maximized, closing, profileName, kept, preloading }: PaneProps) {
   const { t } = useI18n();
   const [entries, setEntries] = useState<Entry[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failedRead, setFailedRead] = useState<{ save: number; preloaded: boolean } | null>(null);
   const [saves, setSaves] = useState(0);
+  const [reloadOnOpen, setReloadOnOpen] = useState(false);
+  const failed = failedRead?.save === saves;
+  if (!preloading && failed && failedRead.preloaded && !reloadOnOpen) {
+    setReloadOnOpen(true);
+    setFailedRead(null);
+  }
   const [query, setTyped] = useState(() => queries.get(botId) ?? "");
   const setQuery = (next: string) => {
     queries.set(botId, next);
@@ -311,27 +317,29 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept }: PaneP
 
   useEffect(() => watchMemorySave(botId, () => setSaves((count) => count + 1)), [botId]);
 
+  const isPreloading = useEffectEvent(() => Boolean(preloading));
   useEffect(() => {
     let alive = true;
+    const preloaded = isPreloading();
     request(`/api/bots/${encodeURIComponent(botId)}/memory/topics/decisions.md`).then(
       (body) => {
         if (!alive) return;
         const parsed = topic.safeParse(body);
         if (parsed.success) {
           setEntries(parsed.data.entries);
-          setFailed(false);
-        } else setFailed(true);
+          setFailedRead(null);
+        } else setFailedRead({ save: saves, preloaded });
       },
       (error: { status?: number }) => {
         if (!alive) return;
         if (error.status === 404) {
           setEntries((shown) => shown ?? []);
-          setFailed(false);
-        } else setFailed(true);
+          setFailedRead(null);
+        } else setFailedRead({ save: saves, preloaded });
       },
     );
     return () => { alive = false; };
-  }, [botId, saves]);
+  }, [botId, saves, reloadOnOpen]);
 
   const sample = entries?.length === 0;
   const days = useMemo(() => (entries?.length === 0 ? sampleDays(t) : timelineDays(entries ?? [])), [entries, t]);
@@ -339,10 +347,11 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept }: PaneP
   const shown = useMemo(() => (needle ? days.map((day) => ({ ...day, rows: day.rows.filter((row) => row.hay.includes(needle)) })).filter((day) => day.rows.length > 0) : days), [days, needle]);
   const you = profileName || t("chrome.you");
 
+  if (preloading) return null;
   return (
     <div className="verify-watch-frame timeline-pane" data-maximized={maximized || undefined} data-kept={kept} aria-busy={(!entries && !failed) || undefined} data-sample={sample || undefined}>
-      {failed && !entries
-        ? <p role="status" className="show-media-empty">{t("errors.request")}</p>
+      {!entries
+        ? <p role="status" className="show-media-empty">{t(failed ? "errors.request" : "show.loading")}</p>
         : sample
           ? (
             <>
@@ -353,7 +362,7 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept }: PaneP
               <Canvas key="sample" days={days} needle="" botId={botId} threadId={threadId} you={you} closing={closing} />
             </>
           )
-          : entries && (
+          : (
             <>
               <label className="timeline-search">
                 <Search size={14} aria-hidden="true" />

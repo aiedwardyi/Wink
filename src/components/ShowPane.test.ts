@@ -516,7 +516,7 @@ it("keeps Check behind the other tabs like any kept tab, never display: none, wh
   await act(async () => tab("a.png").click());
   await render({ item: shown, watch: { card, threadId: "t1", live: false }, source, botId: "b1", hidden: false });
   expect(open()).toEqual(["a.png"]);
-  for (const css of ["ShowPane", "PaneTray"]) expect(readFileSync(`src/components/${css}.css`, "utf8")).not.toMatch(/\.show-pane[^{}]*>[^{}]*\{[^}]*display:\s*none/);
+  for (const css of ["ShowPane", "PaneTray"]) expect(readFileSync(`src/components/${css}.css`, "utf8")).not.toMatch(/\.show-pane\s*>[^{}]*\{[^}]*display:\s*none/);
 });
 
 it("a kept site check stops drawing until its tab is open again", async () => {
@@ -539,18 +539,15 @@ it("a phone tap near an unselected tab's x opens the tab: its x takes no tap and
   expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\]::after \{[^}]*inset: -6px -24px -6px 0/);
 });
 
-it("phone tabs keep even room around the open tab's icon, word and x", () => {
+it("phone tabs show full names on one line at a fixed height", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
-  const tray = readFileSync("src/components/PaneTray.css", "utf8").split("@media (max-width: 767px)")[1]!;
-  const inset = Number(phone.match(/\.show-pane-tab \{ --tab-label-inset: (\d+)px;/)![1]);
-  const margin = Number(phone.match(/\.show-pane-tab-close \{[^}]*margin-right: (\d+)px/)![1]);
-  expect([inset, margin]).toEqual([11, 6]);
-  // Behind a 3px face inset, the icon's ink starts half a px into its box and the x's ink ends 5.5px before its button's edge.
-  expect(inset - 3 + 0.5).toBe(margin + 5.5 - 3);
-  // The label's tap area reaches the tab's right edge, past the 18px x and its margin.
-  expect(phone).toMatch(new RegExp(`::after \\{[^}]*inset: -6px -${18 + margin}px -6px 0`));
-  expect(tray).toMatch(new RegExp(`--tab-shift: calc\\(\\(var\\(--tray-tab-left\\) \\+ ${margin + 2}px - var\\(--tab-label-inset\\)\\) / 2\\)`));
-  expect(tray).toMatch(new RegExp(`--label-center: calc\\(\\(${17 + margin}px \\+ var\\(--tray-tab-left\\) - var\\(--tab-label-inset\\)\\) / 2\\)`));
+  expect(phone).toMatch(/\.show-pane-tab \{[^}]*; height: 40px;/);
+  expect(phone).not.toMatch(/\.show-pane-tab \{[^}]*max-width:/);
+  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*overflow: visible[^}]*text-overflow: clip/);
+  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*white-space: nowrap/);
+  expect(phone).not.toMatch(/\[role="tab"\][^{}]*> span \{[^}]*display:\s*none/);
+  expect(phone).toMatch(/\[role="tab"\] > svg \{ display: none; \}/);
+  expect(phone).toMatch(/\.show-pane-tab\[data-selected\] \{ --tab-close-visible: 1; \}/);
 });
 
 it("the open tab's x takes clicks across its whole box: the label moved toward it takes none", () => {
@@ -733,7 +730,7 @@ it("pulses the pane once when its file is clicked again, and not when a click on
 });
 
 const timeline = readFileSync("test/fixtures/decision-timeline/decisions.md", "utf8");
-const picks = (reply: () => Response) => vi.mocked(fetch).mockImplementation(async (url) => (String(url).endsWith("/memory/topics/decisions.md") ? reply() : new Response(null, { status: 404 })));
+const picks = (reply: () => Response | Promise<Response>) => vi.mocked(fetch).mockImplementation(async (url) => (String(url).endsWith("/memory/topics/decisions.md") ? reply() : new Response(null, { status: 404 })));
 // each test names its own bot: a replaced pick's fold and the search are kept for the session, per bot
 const openTimeline = (botId = "b1", closing = false) => render({ timeline: true, profileName: "Edward", botId, source: { threadId: "t1", messages: [] }, hidden: false, closing });
 const picked = () => [...host.querySelectorAll<HTMLElement>(".timeline-pane:not([data-sample]) [data-timeline-pick]:not([data-old])")];
@@ -1434,7 +1431,76 @@ it("keeps the demo on yesterday and today when opened just after midnight", asyn
   }
 });
 
-it("never flashes the demo while a bot's picks are still loading", async () => {
+it("starts loading a saved Timeline tab while another phone tab is open", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
+  const response = vi.fn(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries })));
+  picks(response);
+  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  const props = { source: { threadId: "t1", messages: [] }, botId: "b-saved-timeline", hidden: false };
+  await render({ ...props, media: true });
+  expect(response).toHaveBeenCalledTimes(1);
+  expect(document.body.querySelector(".timeline-canvas")).toBeNull();
+  await render({ ...props, timeline: true });
+  expect(document.body.querySelectorAll(".timeline-pane:not([data-kept]) [data-timeline-pick]")).toHaveLength(5);
+  expect(response).toHaveBeenCalledTimes(1);
+});
+
+it("loads Timeline again on first activation after a failed phone preload", async () => {
+  phoneMotion();
+  const response = vi.fn()
+    .mockReturnValueOnce(new Response(null, { status: 503 }))
+    .mockImplementation(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries })));
+  picks(response);
+  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  const props = { source, botId: "b-failed-preload", hidden: false };
+  await render({ ...props, media: true });
+  expect(response).toHaveBeenCalledTimes(1);
+  await render({ ...props, timeline: true });
+  expect(response).toHaveBeenCalledTimes(2);
+  expect(document.body.querySelectorAll(".timeline-pane:not([data-kept]) [data-timeline-pick]")).toHaveLength(5);
+});
+
+it("keeps the pending phone Timeline preload when first activated", async () => {
+  phoneMotion();
+  let reply!: (response: Response) => void;
+  const load = vi.fn(() => new Promise<Response>((resolve) => { reply = resolve; }));
+  vi.mocked(fetch).mockImplementation((url) => String(url).endsWith("/memory/topics/decisions.md") ? load() : Promise.resolve(new Response(null, { status: 404 })));
+  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  const props = { source, botId: "b-pending-preload", hidden: false };
+  await render({ ...props, media: true });
+  expect(load).toHaveBeenCalledTimes(1);
+  await render({ ...props, timeline: true });
+  expect(document.body.querySelector(".timeline-pane")?.getAttribute("aria-busy")).toBe("true");
+  expect(load).toHaveBeenCalledTimes(1);
+  await act(async () => reply(new Response(JSON.stringify({ entries: parseTimeline(timeline).entries }))));
+  expect(document.body.querySelectorAll(".timeline-pane:not([data-kept]) [data-timeline-pick]")).toHaveLength(5);
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+it.each([200, 503])("reads Timeline once in the foreground after a late preload failure (%i)", async (status) => {
+  phoneMotion();
+  let reply!: (response: Response) => void;
+  const load = vi.fn<() => Response | Promise<Response>>(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries }), { status }))
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => { reply = resolve; }));
+  picks(load);
+  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  const props = { source, botId: `b-late-preload-${status}`, hidden: false };
+  await render({ ...props, media: true });
+  expect(load).toHaveBeenCalledTimes(1);
+  await render({ ...props, timeline: true });
+  expect(document.body.querySelector(".timeline-pane")?.getAttribute("aria-busy")).toBe("true");
+  expect(load).toHaveBeenCalledTimes(1);
+  await act(async () => reply(new Response(null, { status: 503 })));
+  expect(load).toHaveBeenCalledTimes(2);
+  await render({ ...props, media: true });
+  await render({ ...props, timeline: true });
+  expect(load).toHaveBeenCalledTimes(2);
+  const pane = document.body.querySelector(".timeline-pane:not([data-kept])");
+  expect(pane?.querySelectorAll("[data-timeline-pick]")).toHaveLength(status === 200 ? 5 : 0);
+  expect(pane?.querySelector("[role=status]")?.textContent).toBe(status === 503 ? "Wink couldn't finish that. Try again." : undefined);
+});
+
+it("shows a loading status without flashing the demo while a bot's picks are loading", async () => {
   let reply!: (response: Response) => void;
   vi.mocked(fetch).mockImplementation((url) => (String(url).endsWith("/memory/topics/decisions.md") ? new Promise<Response>((resolve) => { reply = resolve; }) : Promise.resolve(new Response(null, { status: 404 }))));
   let flashed = false;
@@ -1442,6 +1508,7 @@ it("never flashes the demo while a bot's picks are still loading", async () => {
   watch.observe(host, { childList: true, subtree: true });
   await openTimeline("b-no-flash");
   expect(host.querySelector(".timeline-pane")?.getAttribute("aria-busy")).toBe("true");
+  expect(host.querySelector(".timeline-pane [role=status]")?.textContent).toBeTruthy();
   await act(async () => reply(new Response(JSON.stringify({ name: "decisions.md", text: timeline, entries: parseTimeline(timeline).entries }), { status: 200 })));
   await until(() => picked().length === 5);
   watch.disconnect();
@@ -1512,7 +1579,7 @@ const layTabs = (width: number, scrollWidth = 404) => {
   const style = Object.assign(document.createElement("style"), { textContent: readFileSync("src/components/ShowPane.css", "utf8") });
   document.head.append(style);
   onTestFinished(() => style.remove());
-  const row = host.querySelector<HTMLElement>(".show-pane-tabs")!;
+  const row = document.querySelector<HTMLElement>(".show-pane-tabs")!;
   Object.defineProperties(row, { scrollWidth: { value: scrollWidth, configurable: true }, clientWidth: { value: width, configurable: true } });
   const left = (el: Element) => 2 + 100 * [...row.querySelectorAll("[data-pane-tab]")].indexOf(el.closest("[data-pane-tab]")!) - row.scrollLeft;
   const box = (el: Element) => el === row ? new DOMRect(0, 0, width, 30)
@@ -1603,15 +1670,42 @@ it("the end keeps its hint while the last tab's x is cut off", async () => {
   expect(host.querySelector('[data-tab-edge="right"]')).toBeNull();
 });
 
-it("a phone gets no edge hint: its row only swipes", async () => {
+it("a phone strip swipes without fading labels or showing an edge hint", async () => {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
   const row = document.querySelector<HTMLElement>(".show-pane-tabs")!;
   Object.defineProperties(row, { scrollWidth: { value: 600, configurable: true }, clientWidth: { value: 200, configurable: true } });
   await act(async () => { row.dispatchEvent(new Event("scroll")); });
-  expect(row.style.maskImage).not.toBe("");
+  expect(row.style.maskImage).toBe("");
   expect(document.querySelector("[data-tab-edge]")).toBeNull();
+});
+
+it("scrolls the whole selected phone tab into view, including its x", async () => {
+  phoneMotion();
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(200);
+  const scroll = vi.spyOn(lay.row, "scrollBy");
+  await lay.scrolled(186);
+  await render({ timeline: true, source, botId: "b1", hidden: false });
+  expect(scroll).toHaveBeenCalledWith({ left: 66, behavior: "instant" });
+});
+
+it("starts at the beginning of a selected phone tab wider than the strip", async () => {
+  phoneMotion();
+  await openTabs();
+  await render({ media: true, source, botId: "b1", hidden: false });
+  const lay = layTabs(80);
+  const scroll = vi.spyOn(lay.row, "scrollBy");
+  await lay.scrolled(186);
+  await render({ timeline: true, source, botId: "b1", hidden: false });
+  expect(scroll).toHaveBeenCalledWith({ left: 116, behavior: "instant" });
+});
+
+it("keeps the selected phone tab's close button at the visible end of the scroll strip", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  expect(phone).toMatch(/\[data-selected\]\) > \.show-pane-tab-close \{[^}]*position: sticky;[^}]*inset-inline-end: -2px;/);
 });
 
 it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {

@@ -126,6 +126,8 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   if (activeEntry && !keep.some((entry) => tabKey(entry) === active)) keep = [...keep, activeEntry];
   if (kept.threadId !== threadId || keep.map(tabKey).join("\n") !== kept.entries.map(tabKey).join("\n")) setKept({ threadId, entries: keep });
   const hides = (entry: PaneEntry) => tabKey(entry) !== active || undefined;
+  const hasTimeline = keep.includes("timeline");
+  const preloadTimeline = phone && !hidden && !closing && shown.includes("timeline");
   const [said, setSaid] = useState("");
   const [paneWidth, setPaneWidth] = usePaneWidth();
   const order = views.map((view) => view.key).join("\n");
@@ -143,7 +145,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   if (!closing) dock.current = undefined;
   else dock.current ??= ref.current?.getBoundingClientRect().width;
 
-  // The row scrolls when its tabs do not fit: the open tab glides to the middle, clear of the edge fade, and the edge with more tabs fades.
+  // Keep the open tab in view on phones, with its starting edge shown if it is too wide.
   useLayoutEffect(() => {
     const row = strip.current;
     if (!row) return;
@@ -151,10 +153,12 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       const on = row.querySelector<HTMLElement>('[aria-selected="true"]');
       if (on && row.scrollWidth > row.clientWidth) {
         const box = row.getBoundingClientRect();
-        const pick = on.getBoundingClientRect();
-        if (pick.left < box.left + TAB_FADE || pick.right > box.right - TAB_FADE) {
-          const glide = placed.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-          row.scrollBy({ left: (pick.left + pick.right - box.left - box.right) / 2, behavior: glide ? "smooth" : "instant" });
+        const pick = (phone ? on.parentElement ?? on : on).getBoundingClientRect();
+        const inset = phone ? 0 : TAB_FADE;
+        if (pick.left < box.left + inset || pick.right > box.right - inset) {
+          const glide = !phone && placed.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+          const left = phone && pick.width > box.width ? pick.left - box.left : (pick.left + pick.right - box.left - box.right) / 2;
+          row.scrollBy({ left, behavior: glide ? "smooth" : "instant" });
         }
       }
       placed.current = true;
@@ -167,11 +171,11 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     observer?.observe(row);
     for (const button of row.querySelectorAll("button")) observer?.observe(button);
     return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
-  }, [tab, order]);
+  }, [tab, order, phone]);
 
   // An edge that has more tabs past it fades; a resting pointer keeps its hint only while the row still points that way under it.
   const faded = (row: HTMLDivElement) => {
-    setFade(edgeFade(row, TAB_FADE));
+    setFade(phone ? undefined : edgeFade(row, TAB_FADE));
     const [start, end] = beyond(row);
     setEnds((was) => was[0] === start && was[1] === end ? was : [start, end]);
     const at = pointer.current;
@@ -264,7 +268,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
       {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !hidden && !closing} kept={hides("map")} /></Suspense>}
-      {keep.includes("timeline") && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} />}
+      {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
     </aside>
   );
