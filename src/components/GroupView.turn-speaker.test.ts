@@ -139,6 +139,18 @@ describe("GroupView working indicator before the room names who answers", () => 
     }
   });
 
+  it("shows the room, not a first member busy in its own chat, until the room names who answers", async () => {
+    const roster = [{ ...bots[0]!, busy: true, workingThreadId: "t-b1" }, bots[1]!];
+    await mount({ ...room, defaultResponder: { kind: "everyone" } }, roster);
+    await send("Check the dates");
+    await frame({ kind: "message", threadId: room.threadId, message: line("u2", "Check the dates", `s${sends}`) });
+    record();
+    expect(faces).toEqual(["Room avatar"]);
+    await frame({ kind: "group", group: { id: room.id, busyBotId: "b2", working: true } });
+    record();
+    expect(faces).toEqual(["Room avatar", "NBS avatar"]);
+  });
+
   it("keeps the asker on the working row when the server echoes the answer", async () => {
     const question: Message = {
       id: "question", at: 95_000, role: "bot", kind: "options",

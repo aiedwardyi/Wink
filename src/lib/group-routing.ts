@@ -66,7 +66,7 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   return roomResponders(text, [...members, ...teamBots], rule, replyTo, picked, people).filter((member): member is T => members.includes(member as T));
 }
 
-export function groupPresenceResponder<T extends { id: string; name: string; hidden?: boolean }>(
+export function groupPresenceResponder<T extends { id: string; name: string; hidden?: boolean; busy?: boolean; workingThreadId?: string | null }>(
   send: Pick<AcceptedSend, "sendId" | "text" | "replyToId" | "answersCard" | "mentionIds"> | undefined,
   group: Group,
   members: T[],
@@ -87,5 +87,8 @@ export function groupPresenceResponder<T extends { id: string; name: string; hid
   const unresolved = Boolean(send.replyToId) && !replyTo;
   const rule = unresolved ? { kind: "mentions" as const } : asker ? { kind: "member" as const, botId: asker.id } : effectiveDefaultResponder(group, members);
   const responders = groupLineResponders(send.text, members, teamBots, people, rule, replyTo, send.mentionIds);
-  return responders.find((bot) => members.some((member) => member === bot)) ?? responders[0];
+  const first = responders.find((bot) => members.some((member) => member === bot)) ?? responders[0];
+  // the server queues a member busy elsewhere and starts the next one, unless its engine takes a room lane the client can't see
+  const queued = responders.length > 1 && members.some((member) => member === first && member.busy && member.workingThreadId !== group.threadId);
+  return queued ? undefined : first;
 }
