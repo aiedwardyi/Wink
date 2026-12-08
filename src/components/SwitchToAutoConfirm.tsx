@@ -1,5 +1,5 @@
 // "Can make bots work" just went on: my bots there still on Ask skip steps that need approval while I'm away, so one tap turns them to Auto. Nothing changes mode without that tap.
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
 import { usePresence } from "@/lib/use-presence";
@@ -7,15 +7,17 @@ import { useStore } from "@/state/store";
 
 import { ConfirmDialog } from "./ConfirmDialog";
 
-/** `offer` takes the group's bot ids; `state.bots` holds only this PC's bots, so a teammate's bot never switches. */
+/** `flipped` when a switch moves, `offer` once its On is saved; a switch turned back off meanwhile asks nothing. `state.bots` holds only this PC's bots, so a teammate's bot never switches. */
 export function useSwitchToAutoConfirm() {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const [asking, setAsking] = useState<readonly string[] | null>(null);
   const confirm = usePresence(asking);
+  const latest = useRef(new Map<string, boolean>());
+  const flipped = (key: string, on: boolean) => void latest.current.set(key, on);
   const onAsk = (ids: readonly string[]) => state.bots.filter((bot) => ids.includes(bot.id) && !bot.autoApprove);
-  const offer = (ids: readonly string[]) => {
-    if (onAsk(ids).length > 0) setAsking(ids);
+  const offer = (key: string, ids: readonly string[]) => {
+    if (latest.current.get(key) && onAsk(ids).length > 0) setAsking(ids);
   };
   const dialog = confirm.mounted && confirm.value && (
     <ConfirmDialog
@@ -32,5 +34,5 @@ export function useSwitchToAutoConfirm() {
       }}
     />
   );
-  return { offer, dialog };
+  return { flipped, offer, dialog };
 }

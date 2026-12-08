@@ -126,13 +126,14 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
     if (!group.hosted) return;
     const on = !person.works;
     patchPeople(person.id, on);
+    autoAsk.flipped(person.id, on);
     try {
       await setCanWork(group.hosted.roomId, person.id, on);
     } catch {
       patchPeople(person.id, !on);
       return setProblem("errors.request");
     }
-    if (on) autoAsk.offer(group.memberIds);
+    if (on) autoAsk.offer(person.id, group.memberIds);
   };
 
   const letBack = async (personId: string) => {
@@ -267,6 +268,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
       return next;
     });
     flip(on);
+    autoAsk.flipped(id, on);
     setProblem(false);
     try {
       await setJoinedCanWork(room.roomId, id, on);
@@ -274,7 +276,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
       flip(!on);
       return setProblem(true);
     }
-    if (on) autoAsk.offer(room.myBots?.map((bot) => bot.botId) ?? []);
+    if (on) autoAsk.offer(id, room.myBots?.map((bot) => bot.botId) ?? []);
   };
   const roster = nested ? joinedRoster(room) : null;
   const { rows, hold } = useHeldOrder(roster?.rows ?? []);

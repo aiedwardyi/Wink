@@ -118,6 +118,17 @@ for (const [where, panel] of Object.entries(panels)) {
   });
 }
 
+it("joined: no popup when the switch goes back off before On is saved", async () => {
+  let saved!: () => void;
+  vi.mocked(setJoinedCanWork).mockImplementationOnce(() => new Promise((resolve) => (saved = () => resolve({}))));
+  await render(panels.joined(["ask"]));
+  await flipMina();
+  await flipMina();
+  await act(async () => saved());
+  expect(dialog()).toBeNull();
+  expect(modes()).toEqual([]);
+});
+
 it("joined: Not now leaves the switch on", async () => {
   await render(panels.joined(["ask"]));
   const toggle = await flipMina();
