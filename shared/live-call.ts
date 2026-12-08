@@ -39,6 +39,9 @@ export function liveGeneration(voice: LiveVoice = LIVE_VOICE) {
   return { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } };
 }
 export const LIVE_URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
+export const CALL_READOUTS_MAX = 64;
+export const SAME_BOT_SEND_PREFIX = "same-bot-";
+export type CallReadout = { messageId: string; queuedMs: number; readSentMs?: number; firstAudioMs?: number };
 
 export const CALL_ID = /^c-[0-9a-f]{12}$/;
 

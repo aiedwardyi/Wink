@@ -21,7 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { sameModelSelection } from "../../shared/model-selection";
-import { isVoiceLine } from "../../shared/live-call";
+import { SAME_BOT_SEND_PREFIX, isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
 import { canAnswerCard } from "@/lib/open-question";
 import { usageInstances, usageReport } from "./usage-instances";
@@ -1349,6 +1349,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   const streamTails = useRef<Record<string, string>>({});
   const liveTurns = useRef<Record<string, string>>({});
+  const sameBotReplyThreads = useRef(new Set<string>());
   const [origins, updateOrigin] = useReducer(nextTurnOrigins, {});
   // a finished turn's origin is not the next send's; that one counts from its own dispatch
   const turnOrigin = useCallback((threadId: string) => origins[threadId]?.active ? origins[threadId].origin?.originMs : undefined, [origins]);
@@ -1364,6 +1365,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     streamTails.current = rememberStreamTail(streamTails.current, threadId, messageId);
   };
   const appendStreamRow = (threadId: string, message: Message) => {
+    // The call owns readout for these sends, even if the reply lands after End.
+    if (message.role === "user" && message.kind === "text" && !message.queued && !message.placeholder && !isVoiceLine(message)) {
+      if (message.sendId?.startsWith(SAME_BOT_SEND_PREFIX)) sameBotReplyThreads.current.add(threadId);
+      else if (!message.steered) sameBotReplyThreads.current.delete(threadId);
+    }
     const carriesStream = message.kind === "launch" || message.quick?.state === "answer" ||
       (message.role === "user" && (message.steered || message.quick?.state === "asked"));
     const fromTail = carriesStream ? lastMessageIdFor(threadId) : undefined;
@@ -2449,8 +2455,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           noteStreamTail(bot.threadId, last);
           const threadId = hydrationTurnThread(bot, groups ?? []);
           if (threadId) {
+            const row = threadId === bot.threadId ? turnOriginRow(messages) : undefined;
+            if (row?.sendId?.startsWith(SAME_BOT_SEND_PREFIX)) sameBotReplyThreads.current.add(threadId);
             markTurnSignal(threadId, "hydrated");
-            updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row: threadId === bot.threadId ? turnOriginRow(messages) : undefined, now: Date.now() } });
+            updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row, now: Date.now() } });
           } else updateOrigin({ threadId: bot.threadId, event: { type: "completed" } });
         }
         for (const group of groups ?? []) {
@@ -2584,7 +2592,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // Auto-speak is disabled during any call. Call mode owns both the
             // singleton speaker and microphone ordering for its whole lifetime.
             const owner = stateRef.current.bots.find((b) => b.threadId === frame.threadId);
-            if (owner?.speakReplies && currentCall() === null && autoSpeaks(frame)) {
+            if (owner?.speakReplies && currentCall() === null && !sameBotReplyThreads.current.has(frame.threadId) && autoSpeaks(frame)) {
               void speaker.speak(frame.message.text, {
                 botId: owner.id,
                 messageId: frame.message.id,
@@ -2717,6 +2725,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // flush any buffered tail before clearing so no tokens are lost
             flushDeltas();
             clearStream(event.threadId, "completed", event.ok !== false);
+            sameBotReplyThreads.current.delete(event.threadId);
             turnCompleted(event.threadId);
           } else if (event.type === "turn.started" || event.type === "turn.retrying") {
             if (!isReplacementTurnStart(liveTurns.current, event.threadId, event.turnId, event.createdAt)) break;

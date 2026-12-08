@@ -946,6 +946,16 @@ describe("call lines and end", () => {
     expect(JSON.parse(readFileSync(join(h.dir, LIVE_CALL_FILE), "utf8").trim()).start).toEqual(start);
   });
 
+  it("keeps per-reply readout steps and drops the text", async () => {
+    const h = harness();
+    const readouts = [
+      { messageId: "r1", queuedMs: 100, readSentMs: 110, firstAudioMs: 300 },
+      { messageId: "r2", queuedMs: 200 },
+    ];
+    await h.post("end", { callId: "c-0123456789ab", stats: { readouts: [{ ...readouts[0], text: "private" }, readouts[1]] } });
+    expect(JSON.parse(readFileSync(join(h.dir, LIVE_CALL_FILE), "utf8").trim()).readouts).toEqual(readouts);
+  });
+
   it("keeps the stats when the live voice is one this build does not list", async () => {
     const h = harness();
     expect((await h.post("end", { callId: "c-0123456789ab", stats: { ms: 9_000, start: { voiceLive: "Nova" } } })).data).toEqual({ ok: true });

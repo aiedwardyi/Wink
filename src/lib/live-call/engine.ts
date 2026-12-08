@@ -13,6 +13,8 @@ export type LiveEvents = {
   said(text: string): void;
   /** The user's line ended: the model started its answer. */
   answering(): void;
+  /** True if generation completion also closes the turn for this caller. */
+  generationDone?(): boolean;
   turnDone(): void;
   interrupted(): void;
   toolCall(calls: LiveToolCall[]): void;
@@ -28,7 +30,7 @@ export interface LiveEngine {
   /** 16 kHz PCM16 mono. */
   sendAudio(pcm: ArrayBuffer): void;
   audioPaused(): void;
-  sendText(text: string): void;
+  sendText(text: string): boolean | void;
   /** Adds to the conversation without asking for a reply. */
   sendContext(text: string): void;
   sendToolResult(ids: string[], name: string, result: unknown): void;
