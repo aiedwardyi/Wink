@@ -9,7 +9,7 @@ import { asIs, inert, PromptText } from "../replies.ts";
 import type { Message } from "../store.ts";
 import type { GuestClient } from "./guest-client.ts";
 import { joinedBotReplies, joinedEntries, joinedEntry, joinedRoom, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
-import { collabLine, REACH_LINE } from "./multiplayer.ts";
+import { collabLine, GROUP_REPLY_LINE, REACH_LINE } from "./multiplayer.ts";
 import { roomTurnRoot } from "./turn-root.ts";
 import { WINDOW_CHARS, WINDOW_ENTRIES } from "./windows.ts";
 
@@ -268,6 +268,7 @@ export class MyRoomBotTurns {
         ...(quote ? [inert`They replied to: ${said(quote, lineOf(quote))}`] : []),
         ...(files.length ? [inert`Files on these lines, saved on this PC:`, ...files] : []),
         inert`${asker} asked you: ${said(entry, entry.text)}`,
+        asIs(GROUP_REPLY_LINE),
       ];
       const prompt = lines.map((line) => line.text).join("\n");
       this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, pictureAbort: new AbortController() }));

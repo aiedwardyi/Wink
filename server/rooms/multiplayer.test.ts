@@ -18,7 +18,7 @@ import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, 
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
-import { askNote, COLLAB_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
+import { askNote, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
@@ -141,6 +141,45 @@ describe("the host bot's room prompt", () => {
     expect(prompt()).not.toContain('"Other"');
     expect(prompt()).not.toContain("Absent");
     expect(prompt()).not.toContain("departed-owner");
+  });
+});
+
+describe("a group turn's reply line", () => {
+  const find = <T extends ts.Node>(node: ts.Node, match: (node: ts.Node) => node is T): T | undefined => (match(node) ? node : ts.forEachChild(node, (child) => find(child, match)));
+  const run = find(index, (node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
+  const textStatement = find(run, (node): node is ts.VariableStatement => ts.isVariableStatement(node) && node.declarationList.declarations[0]!.name.getText(index) === "text")!;
+  const sent = find(run, (node): node is ts.PropertyAssignment => ts.isPropertyAssignment(node) && node.name.getText(index) === "text" && node.initializer.getText(index).includes("accountNote.text"))!;
+  // the text a room member's turn sends, from runClaimedGroupMemberTurn itself
+  function turnText(authority?: string): string {
+    const deps = { roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE };
+    return new Function(...Object.keys(deps), `${js(textStatement.getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
+  }
+
+  it("ends a local group's turn", () => {
+    expect(turnText()).toBe(`Edward: hi\n\n(Reply to the conversation above as "Wink".)\n\n${GROUP_REPLY_LINE}`);
+  });
+
+  it("ends a hosted group's turn after the teammate's ask", () => {
+    const { ask } = hostedSend(group, said(sora), "@Wink what's left?");
+    expect(turnText(ask!.id)).toBe(`Edward: hi\n\n("Sora" asked you: "@\u200BWink what's left?". Reply to them as "Wink".)\n\n${GROUP_REPLY_LINE}`);
+  });
+
+  it("asks for a chat-sized answer but keeps code, paths and asked-for outputs whole", () => {
+    expect(GROUP_REPLY_LINE).toContain("lead with the answer or result, keep it to a few short lines");
+    expect(GROUP_REPLY_LINE).toContain("no headings or long lists unless someone asks for detail");
+    expect(GROUP_REPLY_LINE).toContain("say nothing extra when another bot already answered");
+    expect(GROUP_REPLY_LINE).toContain("Code, file paths and a full output someone asked for, like a draft or a plan, stay complete.");
+  });
+
+  it("keeps a 1:1 turn's text as it was", () => {
+    const uses: string[] = [];
+    const walk = (node: ts.Node, owner?: string): void => {
+      const name = ts.isFunctionDeclaration(node) && node.parent === index ? node.name?.text : owner;
+      if (ts.isIdentifier(node) && node.text === "GROUP_REPLY_LINE" && !ts.isImportSpecifier(node.parent)) uses.push(name ?? "top level");
+      ts.forEachChild(node, (child) => walk(child, name));
+    };
+    walk(index);
+    expect(uses).toEqual(["runClaimedGroupMemberTurn"]);
   });
 });
 

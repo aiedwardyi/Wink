@@ -67,7 +67,7 @@ import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, la
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed, sharedTurn } from "./rooms/guards.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, handOffRefused, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAskDeps, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
-import { askNote, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
+import { askNote, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
 import { roomTurnMessages } from "./rooms/turn-images.ts";
 import { dropOwnJoins, ownRoomGroup } from "./rooms/own-room.ts";
 import { peopleOnlyRoom } from "./rooms/people-only.ts";
@@ -7873,7 +7873,7 @@ async function runClaimedGroupMemberTurn(
       else turnCwdByThread.delete(threadId);
       return live.adapter.sendTurn(guestTurnInput({
         threadId,
-        text: [accountNote.text, topics, text].filter(Boolean).join("\n\n"),
+        text: [accountNote.text, topics, text, GROUP_REPLY_LINE].filter(Boolean).join("\n\n"),
         system: roomSystem,
         hosted: true,
         ...access,
