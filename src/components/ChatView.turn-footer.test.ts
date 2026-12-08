@@ -59,11 +59,11 @@ const userB: Message = { id: "user-b", sendId: "send-b", parentId: "launch", at:
 const act2: Message = { id: "act-2", parentId: "user-b", at: atReally - 4_000, role: "bot", kind: "activity", tool: { name: "Read", ok: true } };
 const really: Message = { id: "really", parentId: "act-2", at: atReally, role: "bot", kind: "text", text: "Really. It's small" };
 
-const turn = (streaming?: string, tail?: string): TurnStreamState => ({
+const turn = (streaming?: string, replyId?: string): TurnStreamState => ({
   streaming: streaming ? { [thread]: streaming } : {},
   reasoning: {},
   signal: { [thread]: "started" },
-  turn: streaming && tail ? { [thread]: `0:${tail}` } : {},
+  turn: replyId ? { [thread]: replyId } : {},
 });
 
 const bot = (messages: Message[]): Bot => ({ ...baseBot, messages, activeLeafId: messages.at(-1)?.id });

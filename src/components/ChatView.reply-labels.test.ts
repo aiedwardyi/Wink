@@ -57,7 +57,7 @@ afterEach(async () => {
   applySkin("precision");
 });
 
-async function mount(current: Bot, others: Bot[] = []) {
+async function mount(current: Bot, others: Bot[] = [], followMessages = false) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/bots?messages=200"
     ? Response.json({ bots: [current, ...others], groups: [], computerControl: {} })
@@ -71,9 +71,13 @@ async function mount(current: Bot, others: Bot[] = []) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
+  function LiveChat() {
+    const { state } = useStore();
+    return createElement(ChatView, { bot: state.bots.find((candidate) => candidate.id === current.id) ?? current });
+  }
   const render = async (next: Bot) => {
     await act(async () => root.render(createElement(I18nProvider, null,
-      createElement(StoreProvider, null, createElement(ChatView, { bot: next }), createElement(Selection)),
+      createElement(StoreProvider, null, followMessages ? createElement(LiveChat) : createElement(ChatView, { bot: next }), createElement(Selection)),
     )));
   };
   unmount = async () => {
@@ -284,7 +288,7 @@ describe("ChatView peer reply labels", () => {
 
   it("keeps the label and bubble when a streamed peer reply settles", async () => {
     const current = bot([inbound], true);
-    const { host, render } = await mount(current);
+    const { host } = await mount(current, [], true);
     await act(async () => {
       for (const event of [
         { type: "turn.started", threadId: current.threadId, turnId: "peer", createdAt: 3 },
@@ -298,13 +302,12 @@ describe("ChatView peer reply labels", () => {
     const bubble = host.querySelector('[data-orbit-message="bot"]');
     expect(chips(host)).toHaveLength(1);
     const reply = { ...text("Answer"), parentId: inbound.id };
-    await render(bot([inbound, reply]));
     await act(async () => {
       FakeEventSource.last?.onmessage?.({ data: JSON.stringify({ kind: "message", threadId: current.threadId, message: reply }), lastEventId: "" });
     });
     expect(chips(host)).toHaveLength(1);
     expect(chips(host)[0]).toBe(chip);
-    expect(host.querySelector('[data-orbit-message="bot"]')).toBe(bubble);
+    expect(host.querySelector('[data-mid="Answer"] [data-orbit-message="bot"]')).toBe(bubble);
   });
 
   it("does not relabel later bubbles when the first reply is outside the mounted window", async () => {
