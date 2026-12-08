@@ -709,6 +709,27 @@ it("offers Open when the file can't be shown", async () => {
   }
 });
 
+it("drops Open from a Code file on the desktop, where the browser can't sign in, and keeps it in a browser", async () => {
+  const code: ShowItem = { threadId: "t1", path: ".github/workflows/ci.yml", kind: "text", src: "/api/bots/b1/map/raw?worker=w1&path=.github%2Fworkflows%2Fci.yml" };
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const saved: (string | null)[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push(this.getAttribute("href")); });
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile: vi.fn() } });
+  try {
+    await render({ item: code, hidden: false });
+    await until(() => Boolean(host.querySelector('[role="status"]')));
+    expect(button("Open")).toBeNull();
+    expect(host.querySelector("[data-show-fallback]")).toBeNull();
+    await act(async () => button("Save a copy")!.click());
+    expect(saved).toEqual([code.src]);
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+  await render({ item: code, hidden: false });
+  await act(async () => button("Open")!.click());
+  expect(open).toHaveBeenCalledWith(code.src, "_blank", "noopener,noreferrer");
+});
+
 const settle = (name: string) => act(async () => { host.querySelector("aside")!.dispatchEvent(Object.assign(new Event("animationend", { bubbles: true }), { animationName: name })); });
 const lit = () => host.querySelector("aside")!.classList.contains("arrival-glow");
 
