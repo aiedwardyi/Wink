@@ -730,7 +730,7 @@ it("pulses the pane once when its file is clicked again, and not when a click on
 });
 
 const timeline = readFileSync("test/fixtures/decision-timeline/decisions.md", "utf8");
-const picks = (reply: () => Response) => vi.mocked(fetch).mockImplementation(async (url) => (String(url).endsWith("/memory/topics/decisions.md") ? reply() : new Response(null, { status: 404 })));
+const picks = (reply: () => Response | Promise<Response>) => vi.mocked(fetch).mockImplementation(async (url) => (String(url).endsWith("/memory/topics/decisions.md") ? reply() : new Response(null, { status: 404 })));
 // each test names its own bot: a replaced pick's fold and the search are kept for the session, per bot
 const openTimeline = (botId = "b1", closing = false) => render({ timeline: true, profileName: "Edward", botId, source: { threadId: "t1", messages: [] }, hidden: false, closing });
 const picked = () => [...host.querySelectorAll<HTMLElement>(".timeline-pane:not([data-sample]) [data-timeline-pick]:not([data-old])")];
@@ -1475,6 +1475,29 @@ it("keeps the pending phone Timeline preload when first activated", async () => 
   await act(async () => reply(new Response(JSON.stringify({ entries: parseTimeline(timeline).entries }))));
   expect(document.body.querySelectorAll(".timeline-pane:not([data-kept]) [data-timeline-pick]")).toHaveLength(5);
   expect(load).toHaveBeenCalledTimes(1);
+});
+
+it.each([200, 503])("reads Timeline once in the foreground after a late preload failure (%i)", async (status) => {
+  phoneMotion();
+  let reply!: (response: Response) => void;
+  const load = vi.fn<() => Response | Promise<Response>>(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries }), { status }))
+    .mockImplementationOnce(() => new Promise<Response>((resolve) => { reply = resolve; }));
+  picks(load);
+  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  const props = { source, botId: `b-late-preload-${status}`, hidden: false };
+  await render({ ...props, media: true });
+  expect(load).toHaveBeenCalledTimes(1);
+  await render({ ...props, timeline: true });
+  expect(document.body.querySelector(".timeline-pane")?.getAttribute("aria-busy")).toBe("true");
+  expect(load).toHaveBeenCalledTimes(1);
+  await act(async () => reply(new Response(null, { status: 503 })));
+  expect(load).toHaveBeenCalledTimes(2);
+  await render({ ...props, media: true });
+  await render({ ...props, timeline: true });
+  expect(load).toHaveBeenCalledTimes(2);
+  const pane = document.body.querySelector(".timeline-pane:not([data-kept])");
+  expect(pane?.querySelectorAll("[data-timeline-pick]")).toHaveLength(status === 200 ? 5 : 0);
+  expect(pane?.querySelector("[role=status]")?.textContent).toBe(status === 503 ? "Wink couldn't finish that. Try again." : undefined);
 });
 
 it("shows a loading status without flashing the demo while a bot's picks are loading", async () => {

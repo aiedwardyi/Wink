@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronRight, History, Paperclip, Pencil, Search } from "lucide-react";
 import { flushSync } from "react-dom";
 import { z } from "zod";
@@ -301,14 +301,13 @@ export function TimelinePane(props: PaneProps) {
 function Picks({ botId, threadId, maximized, closing, profileName, kept, preloading }: PaneProps) {
   const { t } = useI18n();
   const [entries, setEntries] = useState<Entry[] | null>(null);
-  const [failedSave, setFailedSave] = useState<number | null>(null);
+  const [failedRead, setFailedRead] = useState<{ save: number; preloaded: boolean } | null>(null);
   const [saves, setSaves] = useState(0);
-  const [activation, setActivation] = useState<"waiting" | "opened" | "reload">(preloading ? "waiting" : "opened");
-  const failed = failedSave === saves;
-  const reloadOnOpen = activation === "reload";
-  if (activation === "waiting" && !preloading) {
-    setActivation(failed ? "reload" : "opened");
-    if (failed) setFailedSave(null);
+  const [reloadOnOpen, setReloadOnOpen] = useState(false);
+  const failed = failedRead?.save === saves;
+  if (!preloading && failed && failedRead.preloaded && !reloadOnOpen) {
+    setReloadOnOpen(true);
+    setFailedRead(null);
   }
   const [query, setTyped] = useState(() => queries.get(botId) ?? "");
   const setQuery = (next: string) => {
@@ -318,23 +317,25 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
 
   useEffect(() => watchMemorySave(botId, () => setSaves((count) => count + 1)), [botId]);
 
+  const isPreloading = useEffectEvent(() => Boolean(preloading));
   useEffect(() => {
     let alive = true;
+    const preloaded = isPreloading();
     request(`/api/bots/${encodeURIComponent(botId)}/memory/topics/decisions.md`).then(
       (body) => {
         if (!alive) return;
         const parsed = topic.safeParse(body);
         if (parsed.success) {
           setEntries(parsed.data.entries);
-          setFailedSave(null);
-        } else setFailedSave(saves);
+          setFailedRead(null);
+        } else setFailedRead({ save: saves, preloaded });
       },
       (error: { status?: number }) => {
         if (!alive) return;
         if (error.status === 404) {
           setEntries((shown) => shown ?? []);
-          setFailedSave(null);
-        } else setFailedSave(saves);
+          setFailedRead(null);
+        } else setFailedRead({ save: saves, preloaded });
       },
     );
     return () => { alive = false; };
