@@ -87,9 +87,9 @@
 @media (max-width: 767px) {
   .verify-watch.show-pane { position: fixed; inset: 0; z-index: 50; width: 100%; margin: 0; padding-top: env(safe-area-inset-top); border-left-width: 0; box-shadow: none; }
   .show-pane-head { height: auto; padding: 6px 0 0 12px; }
-  .show-pane-row { margin: 2px -4px -2px 4px; }
+  .show-pane-row { margin: 2px 0 -2px 4px; }
   /* Phone tabs keep 11px before the icon and 6px after the x, so the open tab's icon, word and x sit centered with room on both sides. */
-  .show-pane-tab { --tab-label-inset: 11px; height: 40px; }
+  .show-pane-tab { --tab-label-inset: 11px; flex-shrink: 1; min-width: 54px; height: 40px; }
   .show-media-kinds button { height: 32px; }
   .show-pane-tab > [role="tab"] { position: relative; max-width: 170px; }
   /* The label's tap area runs under its hidden x, so a tap there opens the tab. */
@@ -100,6 +100,11 @@
   .show-pane-tab:not([data-selected]) .show-pane-tab-close { pointer-events: none; }
   .show-pane-tab-close { position: relative; margin-right: 6px; }
   .show-pane-tab-close::after { content: ""; position: absolute; inset: -7px -4px; }
+  .show-pane-tab:is([data-selected], :has(.show-pane-tab-close:focus-visible)) { min-width: 73px; }
+  /* On narrow strips a closed tab gives the label the space reserved for its hidden x. */
+  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] { padding-inline: 9px; }
+  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"]::after { inset-inline-end: 0; }
+  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) .show-pane-tab-close { position: absolute; inset-inline-end: 0; opacity: 0; }
   .show-pane > .verify-watch-frame { margin: 0 4px; max-height: none; min-height: 0; flex: 1; border-bottom-width: 0; }
   /* The sheet also covers a narrow desktop window, where the native buttons sit over its top right. */
   html[data-orbit-caption="win32"] .verify-watch.show-pane { top: var(--orbit-caption-height); }

@@ -126,6 +126,8 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   if (activeEntry && !keep.some((entry) => tabKey(entry) === active)) keep = [...keep, activeEntry];
   if (kept.threadId !== threadId || keep.map(tabKey).join("\n") !== kept.entries.map(tabKey).join("\n")) setKept({ threadId, entries: keep });
   const hides = (entry: PaneEntry) => tabKey(entry) !== active || undefined;
+  const hasTimeline = keep.includes("timeline");
+  const preloadTimeline = phone && !hidden && !closing && shown.includes("timeline");
   const [said, setSaid] = useState("");
   const [paneWidth, setPaneWidth] = usePaneWidth();
   const order = views.map((view) => view.key).join("\n");
@@ -264,7 +266,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
       {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !hidden && !closing} kept={hides("map")} /></Suspense>}
-      {keep.includes("timeline") && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} />}
+      {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
     </aside>
   );

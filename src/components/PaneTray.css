@@ -46,6 +46,7 @@
   /* Phone tabs leave room for the x on both sides, so a shown x keeps the label in place; a face cut short on the left moves the label and the x by half the cut. */
   .show-pane .show-pane-tab { --tab-shift: calc((var(--tray-tab-left) + 8px - var(--tab-label-inset)) / 2); }
   .show-pane .show-pane-tab > [role="tab"] > * { --label-center: calc((23px + var(--tray-tab-left) - var(--tab-label-inset)) / 2); --label-with-close: var(--tab-shift); }
+  .show-pane .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] > * { translate: none; }
   .show-pane .show-pane-tab-close { translate: var(--tab-shift); }
 }
 .show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }

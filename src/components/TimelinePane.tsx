@@ -273,7 +273,7 @@ function drawInk(sheet: HTMLElement, ink: SVGSVGElement) {
   ink.innerHTML = paths.join("");
 }
 
-type PaneProps = { botId: string; threadId: string; maximized: boolean; closing: boolean; profileName?: string; kept?: boolean };
+type PaneProps = { botId: string; threadId: string; maximized: boolean; closing: boolean; profileName?: string; kept?: boolean; preloading?: boolean };
 
 export function TimelinePane(props: PaneProps) {
   const [viewing, setViewing] = useState<PreviewImage | null>(null);
@@ -298,7 +298,7 @@ export function TimelinePane(props: PaneProps) {
   );
 }
 
-function Picks({ botId, threadId, maximized, closing, profileName, kept }: PaneProps) {
+function Picks({ botId, threadId, maximized, closing, profileName, kept, preloading }: PaneProps) {
   const { t } = useI18n();
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -339,10 +339,11 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept }: PaneP
   const shown = useMemo(() => (needle ? days.map((day) => ({ ...day, rows: day.rows.filter((row) => row.hay.includes(needle)) })).filter((day) => day.rows.length > 0) : days), [days, needle]);
   const you = profileName || t("chrome.you");
 
+  if (preloading) return null;
   return (
     <div className="verify-watch-frame timeline-pane" data-maximized={maximized || undefined} data-kept={kept} aria-busy={(!entries && !failed) || undefined} data-sample={sample || undefined}>
-      {failed && !entries
-        ? <p role="status" className="show-media-empty">{t("errors.request")}</p>
+      {!entries
+        ? <p role="status" className="show-media-empty">{t(failed ? "errors.request" : "show.loading")}</p>
         : sample
           ? (
             <>
@@ -353,7 +354,7 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept }: PaneP
               <Canvas key="sample" days={days} needle="" botId={botId} threadId={threadId} you={you} closing={closing} />
             </>
           )
-          : entries && (
+          : (
             <>
               <label className="timeline-search">
                 <Search size={14} aria-hidden="true" />

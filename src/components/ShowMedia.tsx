@@ -53,15 +53,20 @@ function useMediaFiles({ threadId, messages, roomId, hostedRoomId }: MediaSource
     return () => { alive = false; };
   }, [threadId, roomId, latest, removed]);
 
-  const files = useMemo(() => roomId || !index ? index?.files ?? null : withLive(index.files, chatMedia(threadId, messages, hostedRoomId)), [threadId, roomId, hostedRoomId, index, messages]);
+  const files = useMemo(() => {
+    if (roomId) return index?.files ?? null;
+    const recent = chatMedia(threadId, messages, hostedRoomId);
+    return index ? withLive(index.files, recent) : recent.length ? recent : null;
+  }, [threadId, roomId, hostedRoomId, index, messages]);
   return { files, room: index?.list ?? null };
 }
 
 export const ShowMedia = memo(function ShowMedia({ source, maximized, kept }: { source: MediaSource; maximized: boolean; kept?: boolean }) {
+  const { t } = useI18n();
   const { files, room } = useMediaFiles(source);
   return (
     <div className="verify-watch-frame show-media" data-show-media data-maximized={maximized || undefined} data-kept={kept} aria-busy={!files || undefined}>
-      <MediaFiles files={files} room={room} pickFor={source.threadId} roomId={source.roomId} />
+      {files ? <MediaFiles files={files} room={room} pickFor={source.threadId} roomId={source.roomId} /> : <p role="status" className="show-media-empty">{t("show.loading")}</p>}
     </div>
   );
 });

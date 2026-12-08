@@ -169,6 +169,25 @@ it("lists a chat's images and files newest first, the ones since it loaded on to
   expect(names()).toEqual(["deck.pdf", "data.zip", "notes.docx"]);
 });
 
+it("shows recent images on first open while the older media is being fetched", async () => {
+  let answer!: (response: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/media")
+    ? new Promise<Response>((resolve) => { answer = resolve; })
+    : new Response(null, { status: 206 })));
+  await act(async () => showMedia("t1"));
+  await render(chat);
+  expect(tiles()).toEqual(["chart.png", "abc-1.png"]);
+  await act(async () => { answer(Response.json(wire([["old", 0, "u", "old.png", "/old.png"]]))); });
+  expect(tiles()).toEqual(["chart.png", "abc-1.png", "old.png"]);
+});
+
+it("shows a loading status when the open chat has no recent media to draw", async () => {
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  await act(async () => showMedia("t1"));
+  await render({ threadId: "t1", messages: [] });
+  expect(host.querySelector("[data-show-media] [role=status]")?.textContent).toBeTruthy();
+});
+
 it("keeps an audio row playing when a photo arrives", async () => {
   media.t1 = wire([["b1", 1000, "l", "audio.mp3", "C:\\w\\audio.mp3"]]);
   await act(async () => showMedia("t1"));

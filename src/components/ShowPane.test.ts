@@ -1434,7 +1434,21 @@ it("keeps the demo on yesterday and today when opened just after midnight", asyn
   }
 });
 
-it("never flashes the demo while a bot's picks are still loading", async () => {
+it("starts loading a saved Timeline tab while another phone tab is open", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
+  const response = vi.fn(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries })));
+  picks(response);
+  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  const props = { source: { threadId: "t1", messages: [] }, botId: "b-saved-timeline", hidden: false };
+  await render({ ...props, media: true });
+  expect(response).toHaveBeenCalledTimes(1);
+  expect(document.body.querySelector(".timeline-canvas")).toBeNull();
+  await render({ ...props, timeline: true });
+  expect(document.body.querySelectorAll(".timeline-pane:not([data-kept]) [data-timeline-pick]")).toHaveLength(5);
+  expect(response).toHaveBeenCalledTimes(1);
+});
+
+it("shows a loading status without flashing the demo while a bot's picks are loading", async () => {
   let reply!: (response: Response) => void;
   vi.mocked(fetch).mockImplementation((url) => (String(url).endsWith("/memory/topics/decisions.md") ? new Promise<Response>((resolve) => { reply = resolve; }) : Promise.resolve(new Response(null, { status: 404 }))));
   let flashed = false;
@@ -1442,6 +1456,7 @@ it("never flashes the demo while a bot's picks are still loading", async () => {
   watch.observe(host, { childList: true, subtree: true });
   await openTimeline("b-no-flash");
   expect(host.querySelector(".timeline-pane")?.getAttribute("aria-busy")).toBe("true");
+  expect(host.querySelector(".timeline-pane [role=status]")?.textContent).toBeTruthy();
   await act(async () => reply(new Response(JSON.stringify({ name: "decisions.md", text: timeline, entries: parseTimeline(timeline).entries }), { status: 200 })));
   await until(() => picked().length === 5);
   watch.disconnect();
