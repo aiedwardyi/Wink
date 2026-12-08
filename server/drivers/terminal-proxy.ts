@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { quoteWindows } from "../../electron/worker-session.mjs";
+import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
 import { TERMINAL_KEYS, type TerminalKey } from "../terminal-keys.ts";
@@ -160,7 +161,8 @@ export const TOOLS = [
     description:
       "Open a labeled pane (a terminal-view tab) in cwd and type command plus Enter if given. Returns sessionId and generation. Max 128 live panes per bot; a new one needs up to 0.6 GB free. " +
       "Panes with host run claude on that PC: up to 64 per host, memory permitting. The shell is PowerShell on Windows. " +
-      "To run a worker, call terminal_playbook first: it returns each engine's launch command, the model ids and the card rules. A worker launch is held until this session has read it.",
+      "To run a worker, call terminal_playbook first: it returns each engine's launch command, the model ids and the card rules. A worker launch is held until this session has read it.\n" +
+      CARD_RULES_TEXT,
     inputSchema: {
       type: "object",
       properties: {
@@ -451,7 +453,7 @@ async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): 
   const text = payload && typeof payload === "object" ? (payload as { text?: unknown }).text : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The field is checked as a string before the model sees it.
   if (!response.ok || typeof text !== "string" || !text) throw new Error(`worker playbook: HTTP ${response.status}`);
-  return `${text}\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}`;
+  return `${text}\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}\n\n${CARD_RULES_TEXT}`;
 }
 
 const TOOL_NAMES = new Set<string>(TOOLS.map((tool) => tool.name));

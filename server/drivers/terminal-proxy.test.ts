@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { DATA_DIR } from "../config.ts";
+import { createPlaybookGate } from "../harness-playbook.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { STATIC_GROK_MODELS } from "./acp/grok.ts";
 import { STATIC_CLAUDE_MODELS } from "./claude.ts";
@@ -298,13 +299,49 @@ describe("terminal proxy", () => {
     expect(TOOLS[2].description).not.toContain("--dangerously-skip-permissions");
     expect(TOOLS[2].description).not.toContain(workerModelsText());
     expect(TOOLS.map((tool) => tool.description).join("\n")).not.toContain("muse-ember-1.0");
-    expect(TOOLS[2].description.length).toBeLessThan(500);
+    expect(TOOLS[2].description.split("\n")[0].length).toBeLessThan(500);
+  });
+
+  it("publishes the same card rules the launch gate enforces", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ text: "## Cards" })));
+    const result = await callTool("terminal_playbook", fetchImpl, { ...CONFIG, harness: "http://fixture", commsToken: "comms" });
+    const rules = TOOLS[2].description.split("\n").slice(1).join("\n");
+    expect(rules).toContain("Every card is checked before launch, including reviews and votes");
+    expect(result.content[0].text?.endsWith(rules)).toBe(true);
+
+    const built = /## Already built.*?`(none found \(searched: [^)]+\))`/.exec(rules)?.[1];
+    const undo = /## Undo first.*?`([^`]+)`.*?`([^`]+)`.*?`([^`]+)`/.exec(rules)?.slice(1);
+    expect(built).toBeDefined();
+    expect(undo).toHaveLength(3);
+    const launch = String.raw`codex "Read C:\cards\TASK.md and do it."`;
+    const held = (purpose: string, sections = "", title = "TASK | FRESH") => {
+      const gate = createPlaybookGate("BODY", () => `# ${title}\n## Purpose\n${purpose}\n${sections}`, undefined, () => false);
+      gate.read("s1");
+      return gate.hold("s1", launch);
+    };
+    const prior = `## Already built\n${built}`;
+    for (const purpose of ["Read-only review of the fix.", "Read-only vote on the fix."]) {
+      expect(await held(purpose)).toContain("Fill ## Already built");
+      expect(await held(purpose, prior)).toBeUndefined();
+    }
+    expect(rules).toContain('Purpose opens with "Read-only review"');
+    expect(rules).toContain("title after its first |");
+    expect(await held("Review the bug.", prior, "TASK | read-only | FRESH")).toBeUndefined();
+    for (const word of ["fix", "bug", "broke", "regression"]) {
+      expect(rules).toContain(word);
+      expect(await held(`Check what ${word} means.`, prior)).toContain("Fill ## Undo first");
+    }
+    for (const form of undo ?? []) {
+      const evidence = form.replace("<sha or PR>", "PR #123").replace("<terms>", "header").replace("<user's words>", "Build the header").replace("<date>", "12-08");
+      expect(await held("Fix the header.", `${prior}\n## Undo first\n${evidence}`), form).toBeUndefined();
+    }
   });
 
   it("fetches the on-demand playbook from the harness as this bot", async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ text: "## Cards" }), { status: 200 }));
     const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
-    expect(await callTool("terminal_playbook", fetchImpl, config, {})).toEqual({ content: [{ type: "text", text: `## Cards\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}` }] });
+    const result = await callTool("terminal_playbook", fetchImpl, config, {});
+    expect(result.content[0].text?.startsWith(`## Cards\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}\n\n`)).toBe(true);
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe("http://127.0.0.1:2/api/internal/worker-playbook");
     expect(init?.headers).toMatchObject({ authorization: "Bearer comms" });

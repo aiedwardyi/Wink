@@ -14,6 +14,7 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { redactSecretsInText } from "./redact.ts";
 
 const DESTRUCTIVE = [
   /\brm\s+(-[a-z]*\s+)*-[a-z]*[rf]/i, // rm -rf, rm -fr, rm -r -f
@@ -433,6 +434,7 @@ export interface AutoVerdict {
    * the granted key (always-allow, and unattended-block over one). Auto
    * mode has no narrower identity than the mode itself, so it carries none. */
   rule?: string;
+  note?: string;
 }
 
 /** The verdict AND its provenance. The decision itself is unchanged from
@@ -480,7 +482,12 @@ export function autoVerdict(
     // no folder (an API engine, a cloud run): only the destructive rule applies
     const { outside, rest } = context.workspace ? checkDeletes(tool, summary, context.workspace) : { outside: null, rest: summary };
     const rule = (runs ? (rest === summary ? destructive : (matchDestructive(rest) ?? matchDestructive(tool))) : null) ?? outside;
-    if (rule) return { approve: null, source: "unattended-deny", rule };
+    if (rule) {
+      if (!outside) return { approve: null, source: "unattended-deny", rule };
+      const target = redactSecretsInText(outside).slice(0, 240);
+      const note = `Wink: skipped the delete of "${target}" outside the project folder. Run the remaining safe steps without it and leave that delete for a turn the user starts.`;
+      return { approve: null, source: "unattended-deny", rule, note };
+    }
   }
   if (context?.unattended && !bot.autoApprove) {
     // Auto mode covers a turn nobody started, but an Ask bot's grants wait

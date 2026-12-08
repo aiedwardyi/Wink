@@ -4339,7 +4339,7 @@ bus.subscribe((event: RuntimeEvent) => {
         : verdict?.source === "unchecked-desktop-deny" && event.actionRefused
           ? UNCHECKED_DESKTOP_DENY_NOTE[event.actionRefused]
           : verdict?.source === "unattended-deny"
-            ? UNATTENDED_DENY_NOTE
+            ? verdict.note ?? UNATTENDED_DENY_NOTE
             : null;
       if (skipNote && verdict && asker && event.requestId) {
         const instance = event.providerInstanceId

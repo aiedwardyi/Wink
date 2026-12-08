@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { currentModel } from "../shared/replaced-models.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
@@ -205,10 +205,15 @@ export function createWorkerLaunch(options: {
     let selected: AccountContext | undefined;
     if (command.home) {
       const value = command.home.value;
-      const matches = candidates().filter((account) => deps.available(account.id, account.generation)
-        && (canonicalAccountHome(account.home) === canonicalAccountHome(value)
-          || deps.nameOf?.(account.id, command.name).normalize("NFC").toLowerCase() === value.trim().normalize("NFC").toLowerCase()));
-      if (matches.length !== 1) throw new Error(`Unknown or unavailable worker account; choose ${candidates().filter((account) => deps.available(account.id, account.generation)).map((account) => deps.nameOf?.(account.id, command.name) ?? command.name).join(", ") || "a signed-in account in Usage"}`);
+      const selector = value.trim().normalize("NFC").toLowerCase();
+      const home = canonicalAccountHome(value);
+      const accounts = candidates();
+      const available = accounts.filter((account) => deps.available(account.id, account.generation));
+      const exact = available.filter((account) => canonicalAccountHome(account.home) === home
+        || deps.nameOf?.(account.id, command.name).normalize("NFC").toLowerCase() === selector);
+      const matches = exact.length || !selector ? exact : accounts.filter((account) =>
+        account.id.toLowerCase().startsWith(selector) || basename(account.home).normalize("NFC").toLowerCase().startsWith(selector));
+      if (matches.length !== 1 || !available.includes(matches[0])) throw new Error(`Unknown or unavailable worker account; choose ${available.map((account) => deps.nameOf?.(account.id, command.name) ?? command.name).join(", ") || "a signed-in account in Usage"}`);
       selected = matches[0];
     }
     const baseId = selected?.of ?? (sameEngine ? turn.account?.of ?? turn.instanceId : command.base);

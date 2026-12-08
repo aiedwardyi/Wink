@@ -127,6 +127,22 @@ describe("trusted worker accounts", () => {
     expect(f.refresh).not.toHaveBeenCalled();
   });
 
+  it("accepts unique worker account id and folder prefixes and refuses ambiguous ones", async () => {
+    const f = await fixture();
+    const selected = { ...f.third, id: "acct_fixture_one", home: join(DATA_DIR, "worker-prefix-first") };
+    const other = { ...f.third, id: "acct_fixture_two", home: join(DATA_DIR, "worker-prefix-second") };
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: f.available, usage: vi.fn(async () => ({})), accounts: () => [selected, other],
+      nameOf: (id) => id === selected.id ? "Codex 3" : id === other.id ? "Codex 4" : "Codex 1" });
+    const launch = (value: string) => prepare({ ...f.input, command: `$env:CODEX_HOME='${value}'; codex 'task'` });
+    for (const value of ["acct_fixture_o", "worker-prefix-fi"]) {
+      expect(await launch(value)).toMatchObject({ account: { id: selected.id }, environment: { CODEX_HOME: selected.home } });
+    }
+    for (const value of ["acct_fixture_", "worker-prefix-"]) {
+      await expect(launch(value)).rejects.toThrow("Unknown or unavailable worker account; choose Codex 1, Codex 3, Codex 4");
+    }
+  });
+
   it("uses a renamed Usage account through the private worker route", async () => {
     const f = await fixture();
     const names = createAccountNames(join(DATA_DIR, `names-${++serial}`));
