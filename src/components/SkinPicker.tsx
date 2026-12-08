@@ -20,7 +20,7 @@ import { Fold } from "./Fold";
 
 // Newest release first: the grid opens on these, ahead of the older featured themes. Precision Dimmed stays under More themes.
 const NEW_SKIN_IDS: readonly SkinId[] = ["samurai-ink", "night-rain", "warp", "circuit", "neon-grid", "lagoon", "lagoon-night", "snow", "snow-night", "precision-dimmed", "bronze", "dim-sand"];
-const FEATURED_SKIN_IDS: readonly SkinId[] = [...NEW_SKIN_IDS.filter((id) => id !== "precision-dimmed"), "precision", "github-dimmed", "tokyo-night", "terminal", "inkwell", "graphite", "merlot", "wink-day", "notebook", "messenger"];
+const FEATURED_SKIN_IDS: readonly SkinId[] = [...NEW_SKIN_IDS.filter((id) => id !== "precision-dimmed"), "precision-arcade", "precision-arcade-light", "precision", "github-dimmed", "tokyo-night", "terminal", "inkwell", "graphite", "merlot", "wink-day", "notebook", "messenger"];
 
 const STILLS = import.meta.glob<string>("../scenes/tiles/*-tall.{jpg,png}", { query: "?no-inline", import: "default", eager: true });
 

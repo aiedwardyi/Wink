@@ -5,7 +5,7 @@ import { Fold } from "./Fold";
 import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref } from "react";
 import {
   AlertTriangle,
   Check,
@@ -88,6 +88,7 @@ import { CallOverlay } from "./CallView";
 import { useCallControls } from "./CallControls";
 import { CallCard } from "./CallCard";
 import { ChatScene, sceneOf } from "./ChatScene";
+import { PromptBanner } from "./PromptBanner";
 import { CHAT_IMAGE } from "@/lib/chat-image";
 import { cn } from "@/lib/cn";
 import { usePresence } from "@/lib/use-presence";
@@ -616,6 +617,7 @@ const MessagesList = memo(function MessagesList({
   onCall,
   hidden,
   queuedActions,
+  emptyIntroRef,
 }: {
   bot: Bot;
   messages: Message[];
@@ -642,6 +644,7 @@ const MessagesList = memo(function MessagesList({
   onCall: boolean;
   hidden: boolean;
   queuedActions: (queueId: string) => MessageMenuTarget["queued"];
+  emptyIntroRef?: Ref<HTMLDivElement>;
 }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
@@ -758,7 +761,7 @@ const MessagesList = memo(function MessagesList({
         </div>
       )}
       {idleAfterOnboarding && !bot.busy && importRow.offer === false && (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
+        <div ref={emptyIntroRef} className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
           <BotAvatar bot={bot} state="idle" size={64} motion="none" motionKey={0} />
           <RenameTitle
             value={bot.name}
@@ -1002,6 +1005,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const [emptyIntro, setEmptyIntro] = useState<HTMLDivElement | null>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const phoneClusterRef = useRef<HTMLDivElement>(null);
@@ -1635,6 +1639,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const keepGoingLabel = keepGoing ? t(keepGoing === "on" ? "bot.keepGoingOnMarkHint" : "bot.keepGoingPausedMarkHint") : undefined;
   const keepGoingIgnite = useKeepGoingIgnite(bot.id, keepGoing);
   const keepGoingAccent = useBotModel(bot)?.accent;
+  const arcadeBanner = (skin === "precision-arcade" || skin === "precision-arcade-light")
+    && !preview && !bot.hasMore && !streamingMessage && shown.every(shouldHideOnboardingCard);
 
   return (
     <MediaViewerProvider threadId={bot.threadId} messages={shown}>
@@ -1841,6 +1847,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
       {/* Overlay chrome + composer stack in-flow so 600x480 cannot cover chat. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
+      {arcadeBanner && (
+        <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} transcriptRef={scrollRef} intro={emptyIntro} />
+      )}
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div
         ref={scrollRef}
@@ -1941,6 +1950,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             onCall={onLiveCall}
             queuedActions={queuedActions}
             hidden={hidden}
+            emptyIntroRef={arcadeBanner ? setEmptyIntro : undefined}
           />
           {!whatsNewAnchor && <WhatsNewSlot hidden={hidden} last={lastMessage?.id} thread={bot.threadId} />}
           {jump.forwardFailed && (

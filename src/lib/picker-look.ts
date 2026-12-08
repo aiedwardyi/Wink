@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { DEFAULT_SKIN, HUD_SKIN_IDS, LIGHT_SKIN_IDS, type SkinId } from "./skins";
+import { HUD_SKIN_IDS, LIGHT_SKIN_IDS, type SkinId } from "./skins";
 import { trackSetting } from "./usage-stats";
 
 export type PickerLook = "dark" | "light" | "atelier";
@@ -28,7 +28,7 @@ export function pickerLook(skin: SkinId): PickerLook {
 export function pickerLookSkin(skin: SkinId, look: PickerLook): SkinId | undefined {
   if (look === "atelier") return skin === "atelier" ? undefined : "atelier";
   if (look === "light") return LIGHT_SKIN_IDS.has(skin) && skin !== "atelier" ? undefined : "wink-day";
-  return LIGHT_SKIN_IDS.has(skin) ? "wink-black" : HUD_SKIN_IDS.has(skin) ? DEFAULT_SKIN : undefined;
+  return LIGHT_SKIN_IDS.has(skin) ? "wink-black" : HUD_SKIN_IDS.has(skin) ? "precision" : undefined;
 }
 
 export function shownPickerLook(choice: PickerLookChoice, skin: SkinId): PickerLook {

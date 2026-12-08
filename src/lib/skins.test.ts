@@ -25,7 +25,7 @@ function cssToken(id: string, name: string): string | null {
 
 // A shared list (`[data-skin="a"],\n[data-skin="b"] {`) gives every listed skin its tokens.
 function sharedBodies(id: string): string[] {
-  return [...css.matchAll(/((?:\[data-skin="[a-z-]+"\],\s*)+\[data-skin="[a-z-]+"\](?::not\(:lang\(ko\)\))?)\s*\{([^}]*)\}/g)]
+  return [...css.matchAll(/((?:\[data-skin="[a-z-]+"\](?::not\(:lang\(ko\)\))?,\s*)+\[data-skin="[a-z-]+"\](?::not\(:lang\(ko\)\))?)\s*\{([^}]*)\}/g)]
     .filter(([, selectors]) => selectors.includes(`[data-skin="${id}"]`))
     .map(([, , body]) => body);
 }
@@ -109,7 +109,7 @@ describe("skins", () => {
     const boxy = css.match(
       /:root\[data-shape="boxy"\]:is\(([\s\S]*?)\)\s*\[data-orbit-message="bot"\][^{]+\{([^}]*)\}/,
     )?.[0] ?? "";
-    const ids = ["precision", "notebook", "messenger", "community", "community-light", "code-review", "blueprint", "blueprint-gray", "blueprint-charcoal"];
+    const ids = ["precision", "precision-arcade", "precision-arcade-light", "notebook", "messenger", "community", "community-light", "code-review", "blueprint", "blueprint-gray", "blueprint-charcoal"];
     for (const id of ids) {
       expect(boxy).toContain(`[data-skin="${id}"]`);
     }
@@ -160,6 +160,7 @@ describe("skins", () => {
       "vscode-dark",
       "notebook",
       "messenger",
+      "precision-arcade-light",
       "community-light",
       "code-review",
       "blueprint",
@@ -180,7 +181,7 @@ describe("skins", () => {
   it("drives native input color-scheme from the skin, not a hardcoded dark utility", () => {
     const rootBody = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(rootBody).toMatch(/color-scheme:\s*dark\s*;/);
-    const light = ["atelier", "lagoon", "ledger", "notebook", "messenger", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand"];
+    const light = ["atelier", "lagoon", "ledger", "notebook", "messenger", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand"];
     for (const id of light) {
       const body = css.match(new RegExp(`\\[data-skin="${id}"\\]\\s*\\{([^}]*)\\}`))?.[1] ?? "";
       expect(body).toMatch(/color-scheme:\s*light\s*;/);
@@ -210,22 +211,29 @@ describe("skins", () => {
     expect(check).not.toContain("SYNTAX_ROLES");
   });
 
-  it("defaults a fresh install to Precision and does not rename Atelier", () => {
-    expect(DEFAULT_SKIN).toBe("precision");
+  it("registers both Precision Arcade variants and keeps Atelier", () => {
+    expect(SKINS.filter((skin) => skin.id.startsWith("precision-arcade"))).toEqual([
+      { id: "precision-arcade", name: "Precision Arcade", nameKey: "settings.skin.precisionArcade" },
+      { id: "precision-arcade-light", name: "Precision Arcade Light", nameKey: "settings.skin.precisionArcadeLight" },
+    ]);
+    expect(LIGHT_SKIN_IDS.has("precision-arcade")).toBe(false);
+    expect(LIGHT_SKIN_IDS.has("precision-arcade-light")).toBe(true);
+    expect(DEFAULT_SKIN).toBe("precision-arcade");
     expect(SKINS.some((s) => s.id === "atelier" && s.name === "Atelier")).toBe(true);
     expect(SKIN_IDS).not.toContain("letelier");
   });
 
   it("sets Precision in Messenger's font, apart from its Space Grotesk twin, with bubbles on both sides, wide, and no side line", () => {
     // The override after the shared block changes the font and nothing else.
-    expect(css.match(/\[data-skin="messenger"\],\s*\[data-skin="precision"\]:not\(:lang\(ko\)\)\s*\{([^}]*)\}/)![1]).toMatch(/^\s*--font-sans:\s*"Segoe UI Variable"[^;]*;\s*$/);
-    expect(css.match(/\[data-skin="snow-night"\],\s*\[data-skin="precision"\]\s*\{([^}]*)\}/)![1]).toMatch(/--font-sans:\s*"Space Grotesk"/);
+    expect(css).toMatch(/\[data-skin="precision"\]:not\(:lang\(ko\)\)\s*\{\s*--font-sans:\s*"Segoe UI Variable"[^;]*;\s*\}/);
+    expect(sharedBodies("snow-night").find((body) => body.includes("--color-app"))).toMatch(/--font-sans:\s*"Space Grotesk"/);
     expect(css).toMatch(/\[data-skin="precision"\]:lang\(ko\) \{\s*--font-sans: "Inter"/);
-    const own = css.match(/@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{([\s\S]*?)\n\}/)![1];
+    const scope = '@scope ([data-skin="precision"], [data-skin="precision-arcade"], [data-skin="precision-arcade-light"], [data-skin="snow-night"], [data-skin="precision-dimmed"]) to ([data-skin]) {';
+    const own = css.slice(css.indexOf(scope), css.indexOf("\n}", css.indexOf(scope)));
     expect(own).toContain("max-width: min(54rem, 94%);");
     expect(own).toMatch(/\[data-orbit-message="bot"\] \[data-orbit-message-content\] \{\s*background: var\(--color-card\);/);
     expect(own).toMatch(/\[data-orbit-message="user"\] \[data-orbit-message-content\] \{\s*box-shadow: none;/);
-    expect(css).toMatch(/@media \(max-width: 767px\) \{\s*@scope \(\[data-skin="precision"\], \[data-skin="snow-night"\], \[data-skin="precision-dimmed"\]\) to \(\[data-skin\]\) \{\s*\[data-orbit-message-body\] \{\s*max-width: 96%;/);
+    expect(css).toContain(`@media (max-width: 767px) {\n  ${scope}\n    [data-orbit-message-body] {\n      max-width: 96%;`);
   });
 
   it("gives Precision's English text exactly Messenger's font stack", () => {
@@ -241,6 +249,27 @@ describe("skins", () => {
     };
     expect(stack("messenger")).toMatch(/^"Segoe UI Variable"/);
     expect(stack("precision")).toBe(stack("messenger"));
+    expect(stack("precision-arcade")).toBe(stack("precision"));
+    expect(stack("precision-arcade-light")).toBe(stack("precision"));
+  });
+
+  it("shares Precision's dark palette and keeps both light banner marks readable", () => {
+    expect(sharedBodies("precision-arcade")).toEqual(sharedBodies("precision"));
+    const banner = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../skins/precision-arcade.css"), "utf8");
+    const light = banner.match(/\[data-skin="precision-arcade-light"\] \[data-prompt-banner\] \{([^}]*)\}/)![1];
+    const app = cssToken("precision-arcade-light", "--color-app")!;
+    const strength = Number(light.match(/--prompt-strength:\s*([\d.]+)/)![1]);
+    expect(light).toMatch(/--prompt-grid-opacity:\s*0\.065;/);
+    for (const [mark, color] of [["chevron", "#59217e"], ["cursor", "#9a4e00"]]) {
+      const fill = light.match(new RegExp(`--prompt-${mark}:\\s*(#[a-f0-9]{6})`))![1];
+      expect(fill).toBe(color);
+      expect(contrast(blend(fill, app, strength), app)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("uses the shared mark size and weight for the light banner strokes", () => {
+    const banner = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../skins/precision-arcade.css"), "utf8");
+    expect(banner).not.toMatch(/\[data-skin="precision-arcade-light"\][^{}]*\.prompt-banner-stroke[^{}]*\{[^}]*(?:font-size|font-weight)\s*:/);
   });
 
   it("keeps Precision's periwinkle signal and its accent-filled limit bars", () => {
@@ -796,7 +825,7 @@ describe("Inkwell, Graphite and Merlot", () => {
       expect(LIGHT_SKIN_IDS.has(skin.id)).toBe(false);
     }
     for (const id of ["wink-violet", "wink-black", "pewter"]) expect(SKIN_IDS).toContain(id);
-    expect(DEFAULT_SKIN).toBe("precision");
+    expect(DEFAULT_SKIN).toBe("precision-arcade");
   });
 
   it("keeps the picked bot text, user text and bubble contrast", () => {
@@ -896,7 +925,7 @@ describe("Precision Dimmed, Bronze, Dim Sand and the Light and Atelier fixes", (
 });
 
 describe("Bot name on wide bubbles", () => {
-  const WIDE = ["precision", "inkwell", "graphite", "merlot", "precision-dimmed", "bronze", "dim-sand", "snow-night"];
+  const WIDE = ["precision", "precision-arcade", "precision-arcade-light", "inkwell", "graphite", "merlot", "precision-dimmed", "bronze", "dim-sand", "snow-night"];
   const NAMED_ALREADY = [
     "wink", "wink-cyber", "wink-violet", "wink-black", "wink-day", "community", "community-light", "code-review",
     "instrument", "carbon", "pewter", "pewter-dusk", "pewter-night", "coal", "folio", "snow",
@@ -956,7 +985,7 @@ describe("Wink family", () => {
   it("leads the picker without changing the default", () => {
     expect(SKIN_IDS.slice(0, 5)).toEqual(WINK_SKINS.map((s) => s.id));
     expect(SKINS.slice(0, 5).map((s) => s.name)).toEqual(WINK_SKINS.map((s) => s.name));
-    expect(DEFAULT_SKIN).toBe("precision");
+    expect(DEFAULT_SKIN).toBe("precision-arcade");
   });
 
   it("sets each in its own bundled face with its lead and caret", () => {
@@ -1680,10 +1709,10 @@ describe("skin persistence", () => {
     }
   });
 
-  it("falls back to the default skin for removed Haxor and Seaglass", () => {
+  it("falls back to Precision for removed Haxor and Seaglass", () => {
     for (const id of ["haxor-blue", "seaglass"]) {
       store.set("omb-skin", id);
-      expect(readSkin()).toBe(DEFAULT_SKIN);
+      expect(readSkin()).toBe("precision");
     }
   });
 
@@ -1708,11 +1737,10 @@ describe("skin persistence", () => {
   it("falls back to Precision for an unknown stored value", () => {
     store.set("omb-skin", "boreal");
     expect(readSkin()).toBe("precision");
-    expect(readSkin()).toBe(DEFAULT_SKIN);
   });
 
-  it("uses Precision when nothing is saved and the system setting is unknown", () => {
-    expect(readSkin()).toBe("precision");
+  it("uses Precision Arcade when nothing is saved and the system setting is unknown", () => {
+    expect(readSkin()).toBe("precision-arcade");
     expect(readSkin()).toBe(DEFAULT_SKIN);
   });
 
@@ -1720,14 +1748,14 @@ describe("skin persistence", () => {
     const scheme = (light: boolean) =>
       vi.stubGlobal("window", { matchMedia: (query: string) => ({ matches: query === "(prefers-color-scheme: light)" && light }) });
 
-    it("gives Messenger when nothing is saved and the system is light", () => {
+    it("gives Precision Arcade Light when nothing is saved and the system is light", () => {
       scheme(true);
-      expect(readSkin()).toBe("messenger");
+      expect(readSkin()).toBe("precision-arcade-light");
     });
 
-    it("gives Precision when nothing is saved and the system is dark", () => {
+    it("gives Precision Arcade when nothing is saved and the system is dark", () => {
       scheme(false);
-      expect(readSkin()).toBe("precision");
+      expect(readSkin()).toBe("precision-arcade");
     });
 
     it("lets a saved skin win in both", () => {
@@ -1741,6 +1769,14 @@ describe("skin persistence", () => {
       expect(readSkin()).toBe("precision");
     });
 
+    it.each(["precision", "messenger"] as const)("keeps the old first-run pick %s across startup", (id) => {
+      store.set("omb-skin", id);
+      scheme(id === "precision");
+      applySkin(readSkin());
+      expect(store.get("omb-skin")).toBe(id);
+      expect(dataset.skin).toBe(id);
+    });
+
     it("keeps a removed skin on Precision rather than the system pick", () => {
       store.set("omb-skin", "boreal");
       scheme(true);
@@ -1750,7 +1786,7 @@ describe("skin persistence", () => {
     it("saves the pick, so picking another skin later still saves as before", () => {
       scheme(true);
       applySkin(readSkin());
-      expect(store.get("omb-skin")).toBe("messenger");
+      expect(store.get("omb-skin")).toBe("precision-arcade-light");
       applySkin("ledger");
       expect(readSkin()).toBe("ledger");
     });
@@ -1857,9 +1893,8 @@ describe("Lagoon and Snow scene themes", () => {
 
   it("dresses Snow in Wink Day's palette and Snow Night in Precision's, everywhere those skins are styled", () => {
     // Precision alone reads in Messenger's font; Snow Night keeps Space Grotesk.
-    const own = '[data-skin="messenger"],\n[data-skin="precision"]:not(:lang(ko)) {';
     for (const [twin, base] of [["snow", "wink-day"], ["snow-night", "precision"]] as const) {
-      const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && selector.replace(/\/\*[\s\S]*?\*\//g, "").trim() !== own);
+      const lists = [...css.matchAll(/[^{}]*\{/g)].map(([selector]) => selector).filter((selector) => selector.includes(`[data-skin="${base}"]`) && !selector.includes('[data-skin="precision"]:not(:lang(ko))'));
       expect(lists.length).toBeGreaterThan(2);
       for (const selector of lists) expect(selector, selector.trim()).toContain(`[data-skin="${twin}"]`);
       expect(tokensOf(twin)).toEqual(tokensOf(base));

@@ -1,0 +1,47 @@
+[data-prompt-banner] {
+  --prompt-chevron: #ff4d9d;
+  --prompt-cursor: #ffd447;
+  --prompt-strength: 0.55;
+  --prompt-grid: var(--color-ink-secondary);
+  --prompt-grid-opacity: 0.2;
+}
+
+[data-skin="precision-arcade-light"] [data-prompt-banner] {
+  --prompt-chevron: #59217e;
+  --prompt-cursor: #9a4e00;
+  --prompt-strength: 0.96;
+  --prompt-grid: #51539a;
+  --prompt-grid-opacity: 0.065;
+}
+
+.prompt-banner-grid,
+.prompt-banner-mark {
+  opacity: var(--prompt-strength);
+}
+
+.prompt-banner-grid {
+  fill: var(--prompt-grid);
+  fill-opacity: var(--prompt-grid-opacity);
+}
+
+:has(> [data-prompt-banner]) [data-day-separator] {
+  width: fit-content;
+  margin: 10px auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--color-app);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .prompt-banner-mark {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: prompt-banner-twinkle calc(var(--motion-large) + var(--motion-moderate)) var(--ease-standard) backwards;
+  }
+}
+
+@keyframes prompt-banner-twinkle {
+  0% { opacity: 0; transform: scale(0.65); }
+  32% { opacity: 1; transform: scale(1.7); }
+  100% { opacity: var(--prompt-strength); transform: none; }
+}

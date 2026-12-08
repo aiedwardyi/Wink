@@ -1,0 +1,114 @@
+import { useId, useLayoutEffect, useRef, type RefObject } from "react";
+import "@/skins/precision-arcade.css";
+
+// Cell coordinates trace the Wink header art at a 17px pitch.
+const COLS = 89;
+const ROWS = 30;
+// [row, first col, last col]
+const CHEVRON = [[5,47,50],[6,47,51],[7,47,52],[8,47,53],[9,48,55],[10,49,56],[11,50,57],[12,51,58],[13,52,59],[14,54,60],[15,53,59],[16,52,59],[17,51,58],[18,50,57],[19,49,55],[20,47,54],[21,47,53],[22,47,53],[23,47,51],[24,48,49]];
+const CURSOR = [[20,63,70],[21,63,71],[22,62,71],[23,63,70],[24,63,70]];
+// [row, col]
+const STARS = [[0,49],[1,60],[2,45],[2,54],[2,63],[3,66],[5,59],[6,39],[6,55],[6,59],[8,42],[9,62],[10,38],[10,45],[10,60],[10,70],[12,46],[13,39],[15,51],[15,64],[17,47],[18,65],[21,55],[21,57],[22,60],[25,63],[28,56],[29,54],[29,58]];
+const SOFT_STARS = [[0,70],[1,23],[2,20],[2,33],[2,85],[3,86],[4,28],[4,30],[5,36],[5,40],[5,71],[9,29],[12,25],[12,80],[13,21],[13,69],[14,24],[16,22],[16,78],[18,33],[18,70],[18,76],[19,28],[20,31],[20,80],[21,35],[22,22],[22,24],[24,30],[25,33],[25,87],[26,69],[26,84],[27,80],[28,33],[28,69],[28,72],[29,80]];
+// The middle of the chevron and cursor: the banner centers here.
+const FOCUS = [59.5, 15];
+const STROKE_TOP = 5.5;
+const STROKE_BOTTOM = 25;
+const STROKE_COLS = 26;
+const MIN_CELL = 6;
+
+export function PromptBanner({ cell, transcriptRef, intro }: {
+  cell: number;
+  transcriptRef: RefObject<HTMLDivElement | null>;
+  intro: HTMLDivElement | null;
+}) {
+  const clipRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => {
+    const transcript = transcriptRef.current;
+    const clip = clipRef.current;
+    const svg = svgRef.current;
+    if (!transcript || !clip || !svg) return;
+
+    const fit = () => {
+      const box = transcript.getBoundingClientRect();
+      const introEnd = intro?.lastElementChild?.getBoundingClientRect().bottom;
+      const top = introEnd === undefined ? 0 : Math.max(0, introEnd - box.top + transcript.scrollTop);
+      const height = Math.max(0, box.height - top);
+      const pitch = Math.min(cell, height / (STROKE_BOTTOM - STROKE_TOP), box.width / STROKE_COLS);
+      clip.style.top = `${top}px`;
+      clip.style.height = `${height}px`;
+      clip.style.visibility = pitch < MIN_CELL ? "hidden" : "";
+      if (pitch < MIN_CELL) return;
+
+      // Keep the original center until the chevron or cursor needs more room.
+      const centered = box.height / 2 - FOCUS[1] * pitch - top;
+      const y = Math.min(height - STROKE_BOTTOM * pitch, Math.max(-STROKE_TOP * pitch, centered));
+      svg.style.top = `${y}px`;
+      svg.style.left = `calc(50% - ${FOCUS[0] * pitch}px)`;
+      svg.style.width = `${COLS * pitch}px`;
+      svg.style.height = `${ROWS * pitch}px`;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(transcript);
+    if (intro) observer.observe(intro);
+    return () => observer.disconnect();
+  }, [cell, intro, transcriptRef]);
+
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const size = cell * 0.56;
+  // JetBrains Mono advances 0.6em, so the dot sits right after its chevron.
+  const xs = (from: number, to: number) => {
+    const out: number[] = [];
+    for (let col = from; col <= to; col++) out.push(col * cell, col * cell + size * 0.6);
+    return out.join(" ");
+  };
+  const run = (row: number, from: number, to: number) => (
+    <text key={`${row}:${from}`} x={xs(from, to)} y={row * cell + cell * 0.72}>{">.".repeat(to - from + 1)}</text>
+  );
+  const mark = (row: number, col: number) => {
+    const delay = Math.max(0, Math.min(1120, (col - 42) * 32 + row * 6));
+    return (
+      <text key={`${row}:${col}`} className="prompt-banner-mark" x={xs(col, col)} y={row * cell + cell * 0.72} style={{ animationDelay: `${delay}ms` }}>{">."}</text>
+    );
+  };
+  const stroke = ([row, from, to]: number[]) => Array.from({ length: to - from + 1 }, (_, offset) => mark(row, from + offset));
+  const w = COLS * cell;
+  const h = ROWS * cell;
+  return (
+    <div ref={clipRef} aria-hidden data-prompt-banner className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
+      <svg
+        ref={svgRef}
+        width={w}
+        height={h}
+        viewBox={`0 0 ${w} ${h}`}
+        className="absolute"
+        fontFamily='"JetBrains Mono", "Cascadia Mono", Consolas, monospace'
+        fontWeight={700}
+        fontSize={size}
+      >
+        <defs>
+          {/* The grid thins out toward the banner's edges, as in the art; the glyphs stay sharp. */}
+          <radialGradient id={`${id}-fade`} cx="0.5" cy="0.5" r="0.5">
+            <stop offset="0" stopColor="#fff" />
+            <stop offset="0.55" stopColor="#fff" stopOpacity="0.7" />
+            <stop offset="1" stopColor="#fff" stopOpacity="0" />
+          </radialGradient>
+          <mask id={`${id}-grid`} maskUnits="userSpaceOnUse" x="0" y="0" width={w} height={h}>
+            <rect width={w} height={h} fill={`url(#${id}-fade)`} />
+          </mask>
+        </defs>
+        <g className="prompt-banner-grid" mask={`url(#${id}-grid)`}>
+          {Array.from({ length: ROWS }, (_, row) => run(row, 0, COLS - 1))}
+        </g>
+        <g fill="var(--prompt-chevron)">
+          <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => mark(row, col))}</g>
+          <g>{STARS.map(([row, col]) => mark(row, col))}</g>
+          <g className="prompt-banner-stroke">{CHEVRON.flatMap(stroke)}</g>
+        </g>
+        <g className="prompt-banner-stroke" fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>
+      </svg>
+    </div>
+  );
+}

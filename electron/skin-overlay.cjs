@@ -53,6 +53,8 @@ const SKIN_CHROME = Object.freeze({
   "steel-gray": Object.freeze({ color: "#2b3038", symbolColor: "#b9c3d0" }),
   claude: Object.freeze({ color: "#171615", symbolColor: "#b8b0a6" }),
   precision: Object.freeze({ color: "#121316", symbolColor: "#a3a7b3" }),
+  "precision-arcade": Object.freeze({ color: "#121316", symbolColor: "#a3a7b3" }),
+  "precision-arcade-light": Object.freeze({ color: "#ffffff", symbolColor: "#555d70" }),
   "mono-hud": Object.freeze({ color: "#08090b", symbolColor: "#a3a7b1" }),
   "servo-gray": Object.freeze({ color: "#353a42", symbolColor: "#c4cbd3" }),
   notebook: Object.freeze({ color: "#ffffff", symbolColor: "#686862" }),
@@ -88,18 +90,17 @@ const SKIN_CHROME = Object.freeze({
 });
 
 const DEFAULT_SKIN = "ledger";
-/** The skin a first run gets when nothing is saved: the system's own setting,
- * light -> Messenger, dark -> Precision. Mirrors systemSkin() in src/lib/skins.ts. */
+// Mirrors the first-run system pick in src/lib/skins.ts.
 function systemSkin(dark) {
-  return dark === false ? "messenger" : "precision";
+  return dark === false ? "precision-arcade-light" : "precision-arcade";
 }
 
-const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow"]);
+const LIGHT_SKINS = new Set(["atelier", "lagoon", "ledger", "notebook", "messenger", "precision-arcade-light", "community-light", "code-review", "blueprint", "wink-day", "paper-tape", "dim-sand", "snow"]);
 const SKIN_PREFERENCE_FILE = "skin-preference.json";
 const LOCAL_STORAGE_DIR = path.join("Local Storage", "leveldb");
 const OMB_SKIN_MARKER = Buffer.from("omb-skin");
 const KNOWN_SKIN_RE =
-  /^(wink-cyber|wink-violet|wink-black|wink-day|wink|midnight|atelier|foundry|lagoon-night|lagoon|ledger|catppuccin-frappe|catppuccin-mocha|tokyo-night|vesper|onyx|peach|coral|dracula|cobalt|gruvbox|kanagawa|hurtado|rose-pine|nord|github-dimmed|tui-black|tui-amber|tui-ice|tui-slate|tui-smoke|tui|terminal-dracula|terminal-ice|terminal|paper-tape|logfile|multiplexer|modal|vscode-dark|studio-gray|steel-gray|claude|precision-dimmed|precision|mono-hud|servo-gray|notebook|messenger|community-light|community|code-review|blueprint|blueprint-gray|blueprint-charcoal|instrument|matte|carbon|pewter|pewter-dusk|pewter-night|coal|folio|inkwell|graphite|merlot|moss|bronze|dim-sand|snow-night|snow|neon-grid|samurai-ink|night-rain|warp|circuit)(?![A-Za-z0-9_-])/;
+  /^(wink-cyber|wink-violet|wink-black|wink-day|wink|midnight|atelier|foundry|lagoon-night|lagoon|ledger|catppuccin-frappe|catppuccin-mocha|tokyo-night|vesper|onyx|peach|coral|dracula|cobalt|gruvbox|kanagawa|hurtado|rose-pine|nord|github-dimmed|tui-black|tui-amber|tui-ice|tui-slate|tui-smoke|tui|terminal-dracula|terminal-ice|terminal|paper-tape|logfile|multiplexer|modal|vscode-dark|studio-gray|steel-gray|claude|precision-arcade-light|precision-arcade|precision-dimmed|precision|mono-hud|servo-gray|notebook|messenger|community-light|community|code-review|blueprint|blueprint-gray|blueprint-charcoal|instrument|matte|carbon|pewter|pewter-dusk|pewter-night|coal|folio|inkwell|graphite|merlot|moss|bronze|dim-sand|snow-night|snow|neon-grid|samurai-ink|night-rain|warp|circuit)(?![A-Za-z0-9_-])/;
 const MAX_SKIN_ID_LEN = Math.max(...Object.keys(SKIN_CHROME).map((id) => id.length));
 
 function migrateSkin(skin) {
