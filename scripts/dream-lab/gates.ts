@@ -14,7 +14,7 @@ import { addUsage, ask, jsonOf, type Usage, zero } from "./cli.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { secretGate } from "./secrets.ts";
-import { isRule, parseLines, sha, type Files, writeTree } from "./notes.ts";
+import { isRule, parseLines, sha, size, type Files, writeTree } from "./notes.ts";
 import { filedKind, type Change, type Gate, type Proposal, type Variant } from "./engines.ts";
 import { rulesKept } from "./rewrite.ts";
 
@@ -37,6 +37,97 @@ export function givesAway(question: string, answer: string): boolean {
 export const BLIND_QUIZ = "Ask each the way the owner asks when they do not remember the answer: never put into a question a number, date, version, file name or other value its answer gives.";
 
 export const touchedBy = (q: Question, changes: readonly Change[]) => q.evidence.some((e) => e.file === "MEMORY.md" && changes.some((change) => change.lines.includes(e.at)));
+
+// ---- move guards: Pokkey's night-3 review as zero-token checks (DREAM-CHECKS-C) -------------------------------
+// A pointer longer than the line it replaces, a rule filed out of the loaded notes, a pointer naming topics its
+// side file does not hold, a trigger missing the moved line: each is held here, before any model gate runs.
+/** c1: a pointer line must be shorter than the line it replaces, or the night grows. */
+export function pointerGrows(pointer: string, replaced: string): boolean {
+  return size(pointer) >= size(replaced);
+}
+
+/** c2: "every <scope> = <rule>" states a rule, like the never/always/must words isRule knows. Lowercase "only"
+ * alone states a fact ("old nfc-plushie only redirects"); uppercase ONLY states a rule (RULE_CAPS). */
+export const EVERY_EQUALS = /\bevery\b[^=\n]*=/i;
+export function statesRule(text: string, headings: readonly string[]): boolean {
+  return isRule(text, headings) || EVERY_EQUALS.test(text);
+}
+/** c2: the sentence holding the rule, split the way notes write them. */
+function ruleSentence(text: string): string {
+  return text.split(/[.!?;\n]+/).find((seg) => EVERY_EQUALS.test(seg) || isRule(seg, [])) ?? text;
+}
+const ruleWords = (text: string) => new Set((ruleSentence(text).toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []).filter((word) => word.length >= 4));
+/** c2: every content word of the rule's sentence still in the loaded notes. */
+export function ruleKeptIn(moved: string, memory: string): boolean {
+  const keys = ruleWords(moved);
+  if (!keys.size) return true;
+  const kept = new Set(memory.toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []);
+  return [...keys].every((word) => kept.has(word));
+}
+
+/** c3: the about-part of a pointer: what sits before the side file it names. */
+export function pointerAbout(pointer: string): string {
+  const at = pointer.search(/memory[\\/][^\s,;)"']+\.md/i);
+  return (at < 0 ? pointer : pointer.slice(0, at)).replace(/^\s*[-*+]\s+/, "").replace(/[\s:,;]+$/, "");
+}
+const topicWords = (text: string) => new Set((text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((word) => word.length >= 4));
+/** c3: each comma/and item of the about-part must hold every content word in the side file. */
+export function topicsMissing(pointer: string, side: string): string[] {
+  const have = topicWords(side);
+  return pointerAbout(pointer).split(/[,;]|\s+and\s+|\s*&\s*/).map((item) => item.trim()).filter(Boolean)
+    .filter((item) => {
+      const keys = topicWords(item);
+      return keys.size > 0 && ![...keys].every((word) => have.has(word));
+    });
+}
+
+/** c4: the trigger of a pointer: what sits after the side file it names. */
+export function pointerTrigger(pointer: string): string {
+  const match = pointer.match(/memory[\\/][^\s,;)"']+\.md/i);
+  return match ? pointer.slice(pointer.indexOf(match[0]) + match[0].length) : "";
+}
+// "read"/"before"/"when" open every trigger, so they carry no signal about what the trigger covers.
+const TRIGGER_STOP = new Set(["read", "before", "when"]);
+const coverWords = (text: string) => new Set((text.toLowerCase().match(/[a-z0-9]+(?:-[a-z0-9]+)*/g) ?? []).filter((word) => word.length >= 4 && !TRIGGER_STOP.has(word) && !/^\d+$/.test(word)));
+/** c4: the moved line shares at least two content words with the trigger (one when it names fewer). */
+export function triggerCovers(trigger: string, moved: string): boolean {
+  const keys = coverWords(moved);
+  if (!keys.size) return true;
+  const has = coverWords(trigger);
+  return [...keys].filter((word) => has.has(word)).length >= Math.min(2, keys.size);
+}
+
+/** The pointer line in MEMORY.md that already files to this topic, if any. */
+function pointerLineFor(memory: string, topic: string): string | null {
+  const base = topic.replace(/^memory[\\/]/i, "").toLowerCase();
+  return memory.split("\n").find((line) => line.toLowerCase().replaceAll("\\", "/").includes(`memory/${base}`)) ?? null;
+}
+
+const headingsOf = (before: Files, lines: readonly number[]): string[] => {
+  const parsed = parseLines(before["MEMORY.md"] ?? "");
+  return parsed[lines[0] ?? -1]?.headings ?? [];
+};
+
+/** DREAM-CHECKS-C: hold a move that grows its line, files a rule out of the loaded notes, or names topics its
+ * trigger or side file does not cover. Null passes. */
+export function moveHold(before: Files, candidate: Files, change: Change): string | null {
+  const memory = candidate["MEMORY.md"] ?? "";
+  if (change.kind === "file_note" && change.pointer) {
+    if (pointerGrows(change.pointer, change.text)) return "pointer grows the line it replaces";
+    if (statesRule(change.text, headingsOf(before, change.lines)) && !ruleKeptIn(change.text, memory)) return "a moved rule must keep its rule text in MEMORY.md";
+    const missing = topicsMissing(change.pointer, candidate[change.topic!] ?? "");
+    if (missing.length) return `pointer names topics the side file does not hold: ${missing.join("; ")}`;
+    if (!triggerCovers(pointerTrigger(change.pointer), change.text)) return "pointer trigger does not cover the moved line";
+  } else if (change.kind === "file_note") {
+    if (statesRule(change.text, headingsOf(before, change.lines)) && !ruleKeptIn(change.text, memory)) return "a moved rule must keep its rule text in MEMORY.md";
+    const line = change.topic ? pointerLineFor(before["MEMORY.md"] ?? "", change.topic) : null;
+    if (!line || !triggerCovers(pointerTrigger(line), change.text)) return "pointer trigger does not cover the moved line";
+  } else if (change.kind === "file_clause" && change.next) {
+    if (size(change.next) >= size(change.text)) return "kept line grows the line it replaces";
+    if (statesRule(change.text, headingsOf(before, change.lines)) && !ruleKeptIn(change.text, memory)) return "a moved rule must keep its rule text in MEMORY.md";
+  }
+  return null;
+}
 
 let ruleQuizDir: string | null = null;
 export function useRuleQuiz(dir: string) {
@@ -115,6 +206,15 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
   };
   const failAll = (why: string) => hold([...keep], why);
   if (!keep.size) return { keep, held, usage, log, proofs: [] };
+  // DREAM-CHECKS-C: Pokkey's night-3 review as zero-token guards; a move that grows, hides a rule or mislabels
+  // a pointer is held before any model gate runs.
+  {
+    const candidate = o.prop.apply(new Set(keep));
+    for (const change of o.prop.changes.filter((each) => keep.has(each.id))) {
+      const why = moveHold(o.before, candidate, change);
+      if (why) hold([change.id], why);
+    }
+  }
   let now = place();
   // a whole rewrite is one all-or-nothing unit: its cheap checks first (rule meaning, the owner's own questions), the quiz last
   const order: readonly Gate[] = o.v.engine === "rewrite" ? ["meaning", "owner", "quiz"] : ["recall", "situation", "quiz", "owner", "rules"];

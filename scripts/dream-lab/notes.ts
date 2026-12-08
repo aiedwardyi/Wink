@@ -6,6 +6,8 @@ import { dirname, join, resolve, sep } from "node:path";
 
 export const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 export const size = (text: string) => Buffer.byteLength(text, "utf8");
+/** A text's line-ending style: CRLF when it holds any, else LF. */
+export const eolOf = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
 /** "MEMORY.md", "memory/a.md", "memory/sub/b.md" -> text */
 export type Files = Record<string, string>;
 

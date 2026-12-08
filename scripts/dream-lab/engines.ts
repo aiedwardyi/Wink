@@ -8,7 +8,7 @@ import { sha8 } from "../../server/memory-clean.ts";
 import { isMemoryTopicName, loadedMemory, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, PARKED_COPY } from "../../server/workspace.ts";
 import { DREAMED_FILE, DREAMED_HEAD } from "../../server/dream-archive.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
-import { atoms, isPointer, isRule, keepsAtoms, parseLines, SAYS_WHEN, size, staysLoaded, subsequence, type Files } from "./notes.ts";
+import { atoms, eolOf, isPointer, isRule, keepsAtoms, parseLines, SAYS_WHEN, size, staysLoaded, subsequence, type Files } from "./notes.ts";
 
 export type Kind = "file_note" | "file_clause" | "slim_pointer" | "merge" | "trim" | "fix" | "rewrite";
 /** Changes that move words out of MEMORY.md into a side file: recall must still find them there. */
@@ -581,8 +581,11 @@ export function applyEdits(files: Files, changes: readonly Change[], runId: stri
   }
   const out: Files = { ...files, "MEMORY.md": lines.flatMap((line, index) => (replace.has(index) ? replace.get(index)! : [line])).join("\n") };
   for (const [topic, added] of append) {
-    const have = (files[topic] ?? "").replaceAll("\r", "");
-    out[topic] = `${have}${have && !have.endsWith("\n") ? "\n" : ""}${added.map((line) => line.replace(/\r$/, "")).join("\n")}\n`;
+    // DREAM-CHECKS-C c5: an appended side file keeps its line endings; a new one takes MEMORY.md's.
+    const eol = eolOf(files[topic] ?? raw);
+    const toEol = (text: string) => text.replaceAll("\r\n", "\n").replaceAll("\r", "\n").replaceAll("\n", eol);
+    const have = toEol(files[topic] ?? "");
+    out[topic] = `${have}${have && !have.endsWith(eol) ? eol : ""}${added.map((line) => toEol(line)).join(eol)}${eol}`;
   }
   if (archive.length) {
     const have = files[DREAMED_FILE] ?? DREAMED_HEAD;

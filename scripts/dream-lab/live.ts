@@ -7,7 +7,7 @@ import { dirname, join, resolve, sep } from "node:path";
 
 import { writeFileAtomic } from "../../server/atomic.ts";
 import { appendedLines, appendLines, swapNoteFile } from "../../server/note-file-write.ts";
-import { journalOf, readTree, sha, size, undoAfterEdit, undoJournal, type Files, type Journal } from "./notes.ts";
+import { eolOf, journalOf, readTree, sha, size, undoAfterEdit, undoJournal, type Files, type Journal } from "./notes.ts";
 
 export const LIVE_BOTS: Readonly<Record<string, string>> = {
   "61902933-8564-4a3a-9128-fe3a125fea68": "Wink",
@@ -203,6 +203,9 @@ export function land(o: { root: string; bot: string; read: Files; after: Files; 
   if (!(o.bot in LIVE_BOTS)) throw refuseBot(o.bot);
   if (o.backup.bot !== o.bot) throw new Error(`backup of ${o.backup.bot}, not ${o.bot}`);
   const paths = Object.keys(journalOf(o.read, o.after)).sort();
+  // DREAM-CHECKS-C c5: a night keeps each file's line endings; a flip (night-3's machines.md CRLF -> LF) is refused.
+  const eolFlipped = paths.filter((path) => o.read[path] !== undefined && o.after[path] !== undefined && eolOf(o.read[path]!) !== eolOf(o.after[path]!));
+  if (eolFlipped.length) throw new Error(`line endings changed: ${eolFlipped.join(", ")}`);
   const targets = new Map(paths.map((path) => [path, liveFile(o.root, o.bot, path)]));
   const ws = resolve(o.root, "workspaces", o.bot);
   const changed = [...new Set([
