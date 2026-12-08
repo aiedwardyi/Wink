@@ -52,6 +52,12 @@ export function PaneToolMenu({ rows, onPick }: { rows: readonly ToolRow[]; onPic
     if (!at || !box) return;
     const over = box.getBoundingClientRect().right - (window.innerWidth - 8);
     if (over > 0) box.style.left = `${at.left - over}px`;
+    // Below space can run out on a short window: open above the opener, clamped on screen.
+    const below = box.getBoundingClientRect().bottom - (window.innerHeight - 8);
+    if (below > 0) {
+      const openerTop = opener.current?.getBoundingClientRect().top ?? at.top;
+      box.style.top = `${Math.max(8, openerTop - box.getBoundingClientRect().height - 6)}px`;
+    }
     box.querySelector<HTMLElement>("button:not([aria-disabled])")?.focus();
   }, [at]);
   useBackLayer(Boolean(at), () => {
@@ -115,26 +121,40 @@ export function PaneToolList({ rows, onPick }: { rows: readonly ToolRow[]; onPic
   );
 }
 
-interface Drag { key: string; id: number; x0: number; y0: number; hold?: ReturnType<typeof setTimeout>; x: number; from: number; to: number; els: HTMLElement[]; lefts: number[]; widths: number[]; view: [number, number]; left: number; ghost?: HTMLElement }
+interface Drag { key: string; id: number; x0: number; y0: number; hold?: ReturnType<typeof setTimeout>; at: number; from: number; to: number; els: HTMLElement[]; starts: number[]; sizes: number[]; gap: number; view: [number, number]; start: number; ghost?: HTMLElement }
 interface Landing { key: string; at: Map<string, number>; look: { scale: string; boxShadow: string; backgroundColor: string; color: string } }
 
-/** The open tabs. A pressed tab follows the pointer from the first pixel; past 4 px it lifts (a copy, so the row's scroll clip never cuts its shadow) and its neighbors slide aside to open its spot. A finger lifts it by holding still instead, so a swipe still scrolls the row. */
-export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }: { row: RefObject<HTMLDivElement | null>; threadId: string; tabs: readonly TabView[]; active: string | null; onOpen: (entry: PaneEntry) => void; onClose: (tab: TabView, index: number) => void; onSay: (said: string) => void }) {
+/** Up and Down walk the rail's tabs, Home and End jump to its ends; Enter opens one, so walking past a tab never loads it. */
+export function railKeyDown(event: KeyboardEvent<HTMLElement>) {
+  const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+  if ((!step && event.key !== "Home" && event.key !== "End") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'));
+  const at = items.findIndex((item) => item === event.target);
+  if (at < 0) return;
+  event.preventDefault();
+  items[event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (at + step + items.length) % items.length]!.focus();
+}
+
+/** The open tabs, across the phone's strip or down the desktop rail. A pressed tab follows the pointer from the first pixel; past 4 px it lifts (a copy, so the row's scroll clip never cuts its shadow) and its neighbors slide aside to open its spot. A finger lifts it by holding still instead, so a swipe still scrolls the row. */
+export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, onClose, onSay }: { row: RefObject<HTMLDivElement | null>; threadId: string; tabs: readonly TabView[]; active: string | null; rail?: boolean; onOpen: (entry: PaneEntry) => void; onClose: (tab: TabView, index: number) => void; onSay: (said: string) => void }) {
   const { t } = useI18n();
   const drag = useRef<Drag | null>(null);
   const settle = useRef<Landing | null>(null);
   const escape = useRef<(event: globalThis.KeyboardEvent) => void>(undefined);
   const order = tabs.map((tab) => tab.key).join("\n");
   const spring = () => ({ duration: reducedMotion() ? 0 : SWIPE_MOTION_MS, easing: SWIPE_SPRING });
+  const along = (point: { clientX: number; clientY: number }) => rail ? point.clientY : point.clientX;
+  const near = (box: DOMRect) => rail ? box.top : box.left;
+  const by = (px: number) => rail ? `0 ${px}px` : `${px}px 0`;
 
   // Every tab glides from where it was drawn to its place, and the dropped one comes down from its lift.
   const land = ({ key, at, look }: Landing) => {
     for (const el of row.current?.querySelectorAll<HTMLElement>("[data-pane-tab]") ?? []) {
-      const left = el.getBoundingClientRect().left;
-      const dx = (at.get(el.dataset.paneTab!) ?? left) - left;
-      const translate = [`${dx}px 0`, "0 0"];
+      const start = near(el.getBoundingClientRect());
+      const shift = (at.get(el.dataset.paneTab!) ?? start) - start;
+      const translate = [by(shift), "0 0"];
       if (el.dataset.paneTab !== key) {
-        if (dx) el.animate({ translate }, spring());
+        if (shift) el.animate({ translate }, spring());
         continue;
       }
       const rest = getComputedStyle(el);
@@ -170,12 +190,12 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
     const el = d.els[d.from]!;
     if (!d.ghost) {
       el.style.translate = "";
-      if (d.x) el.animate({ translate: [`${d.x}px 0`, "0 0"] }, spring());
+      if (d.at) el.animate({ translate: [by(d.at), "0 0"] }, spring());
       return;
     }
     const lifted = getComputedStyle(d.ghost);
-    const landing: Landing = { key: d.key, at: new Map(d.els.map((tab) => [tab.dataset.paneTab!, tab.getBoundingClientRect().left])), look: { scale: lifted.scale, boxShadow: lifted.boxShadow, backgroundColor: lifted.backgroundColor, color: lifted.color } };
-    landing.at.set(d.key, d.left + d.x);
+    const landing: Landing = { key: d.key, at: new Map(d.els.map((tab) => [tab.dataset.paneTab!, near(tab.getBoundingClientRect())])), look: { scale: lifted.scale, boxShadow: lifted.boxShadow, backgroundColor: lifted.backgroundColor, color: lifted.color } };
+    landing.at.set(d.key, d.start + d.at);
     d.ghost.remove();
     for (const tab of d.els) Object.assign(tab.style, { translate: "", transition: "" });
     delete el.dataset.slot;
@@ -198,14 +218,14 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
     ghost.setAttribute("aria-hidden", "true");
     ghost.setAttribute("inert", "");
     ghost.dataset.ghost = "";
-    Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, translate: `${d.x}px 0` });
+    Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, translate: by(d.at) });
     // The label keeps the press dip of the tab it copies, so neither the lift nor the drop resizes it.
     ghost.querySelector<HTMLElement>('[role="tab"]')!.style.scale = getComputedStyle(el.querySelector('[role="tab"]')!).scale;
     document.body.append(ghost);
     const up = getComputedStyle(ghost);
     ghost.animate({ scale: ["1", String(LIFT_SCALE)], boxShadow: [from.boxShadow, LIFT_SHADOW], backgroundColor: [from.backgroundColor, up.backgroundColor], color: [from.color, up.color] }, { duration: reducedMotion() ? 0 : MOTION_MODERATE_MS, easing: EASE_STANDARD });
     d.ghost = ghost;
-    d.left = box.left;
+    d.start = near(box);
     el.dataset.slot = "";
     for (const tab of d.els) if (tab !== el) tab.style.transition = reducedMotion() ? "none" : `translate ${SWIPE_MOTION_MS}ms ${SWIPE_SPRING}`;
     document.documentElement.dataset.paneDragging = "";
@@ -224,8 +244,13 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
     if (drag.current) return finish(false);
     const els = Array.from(row.current.querySelectorAll<HTMLElement>("[data-pane-tab]"));
     const from = els.findIndex((el) => el.dataset.paneTab === tab.key);
-    const { scrollLeft, clientWidth } = row.current;
-    const d: Drag = { key: tab.key, id: event.pointerId, x0: event.clientX, y0: event.clientY, x: 0, from, to: from, els, lefts: els.map((el) => el.offsetLeft), widths: els.map((el) => el.offsetWidth), view: [scrollLeft, scrollLeft + clientWidth], left: 0 };
+    const { scrollLeft, scrollTop, clientWidth, clientHeight } = row.current;
+    const starts = els.map((el) => rail ? el.offsetTop : el.offsetLeft);
+    const sizes = els.map((el) => rail ? el.offsetHeight : el.offsetWidth);
+    const scrolled = rail ? scrollTop : scrollLeft;
+    // Rail tabs stand apart, so a neighbor makes way by the tab and the space after it.
+    const gap = rail && els.length > 1 ? starts[1]! - starts[0]! - sizes[0]! : 0;
+    const d: Drag = { key: tab.key, id: event.pointerId, x0: event.clientX, y0: event.clientY, at: 0, from, to: from, els, starts, sizes, gap, view: [scrolled, scrolled + (rail ? clientHeight : clientWidth)], start: 0 };
     drag.current = d;
     if (event.pointerType === "touch") d.hold = setTimeout(() => {
       d.hold = undefined;
@@ -242,32 +267,34 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
       return;
     }
     const last = d.els.length - 1;
-    const w = d.widths[d.from]!;
-    const home = d.lefts[d.from]!;
+    const w = d.sizes[d.from]!;
+    const home = d.starts[d.from]!;
+    const moved = along(event) - (rail ? d.y0 : d.x0);
     // A row that scrolls ends where it is cut off, not where its hidden tabs end.
-    d.x = soften(event.clientX - d.x0, [Math.max(d.lefts[0]!, d.view[0]) - home - 8, Math.min(d.lefts[last]! + d.widths[last]!, d.view[1]) - w - home + 8]);
+    d.at = soften(moved, [Math.max(d.starts[0]!, d.view[0]) - home - 8, Math.min(d.starts[last]! + d.sizes[last]!, d.view[1]) - w - home + 8]);
     if (!d.ghost) {
-      if (Math.abs(event.clientX - d.x0) < 4) {
-        d.els[d.from]!.style.translate = `${d.x}px 0`;
+      if (Math.abs(moved) < 4) {
+        d.els[d.from]!.style.translate = by(d.at);
         return;
       }
       event.currentTarget.setPointerCapture(event.pointerId);
       lift(d);
     }
-    d.ghost!.style.translate = `${d.x}px 0`;
+    d.ghost!.style.translate = by(d.at);
     // A neighbor gives way once the tab's leading edge passes its middle, not once the tab covers it.
-    const lead = home + d.x;
-    const to = d.lefts.filter((left, i) => i !== d.from && (i < d.from ? lead : lead + w) > left + d.widths[i]! / 2).length;
+    const lead = home + d.at;
+    const to = d.starts.filter((start, i) => i !== d.from && (i < d.from ? lead : lead + w) > start + d.sizes[i]! / 2).length;
     if (to === d.to) return;
     d.to = to;
+    const step = w + d.gap;
     d.els.forEach((el, i) => {
-      const shift = d.from < to && i > d.from && i <= to ? -w : to < d.from && i >= to && i < d.from ? w : 0;
-      if (i !== d.from) el.style.translate = shift ? `${shift}px 0` : "";
+      const shift = d.from < to && i > d.from && i <= to ? -step : to < d.from && i >= to && i < d.from ? step : 0;
+      if (i !== d.from) el.style.translate = shift ? by(shift) : "";
     });
   };
 
   const nudge = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+    const step = event.key === (rail ? "ArrowUp" : "ArrowLeft") ? -1 : event.key === (rail ? "ArrowDown" : "ArrowRight") ? 1 : 0;
     if (!event.altKey || !event.shiftKey || !step) return;
     event.preventDefault();
     const at = index + step;
@@ -283,12 +310,12 @@ export function PaneTabs({ row, threadId, tabs, active, onOpen, onClose, onSay }
         const Icon = tab.icon;
         const on = tab.key === active;
         return (
-          <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className="show-pane-tab" onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
-            <button type="button" role="tab" aria-selected={on} title={typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
-              <Icon size={13} aria-hidden className="shrink-0" />
-              <span>{tab.name}</span>
+          <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className={rail ? "pane-rail-item" : "show-pane-tab"} onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
+            <button type="button" role="tab" aria-selected={on} title={rail || typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
+              <Icon size={rail ? 17 : 13} aria-hidden className="shrink-0" />
+              <span className={rail ? "sr-only" : undefined}>{tab.name}</span>
             </button>
-            <button type="button" data-tab-close className="show-pane-tab-close" aria-label={t("show.closeTab", { name: tab.name })} title={t("show.closeTab", { name: tab.name })} onClick={() => onClose(tab, index)}><X size={12} /></button>
+            <button type="button" data-tab-close className="show-pane-tab-close" aria-label={t("show.closeTab", { name: tab.name })} title={t("show.closeTab", { name: tab.name })} onClick={() => onClose(tab, index)}><X size={rail ? 10 : 12} /></button>
           </div>
         );
       })}

@@ -8,18 +8,18 @@ import { useI18n } from "@/lib/i18n";
 import { PANE_WIDTH_KEY, usePaneWidth } from "@/lib/pane-width";
 import { closeShow, paneTabs, showCheck, showMap, showMedia, showTimeline, showWorkers, usePaneTabs, type PaneTool } from "@/lib/show-pane";
 import { PaneEdge } from "./PaneEdge";
-import { PaneTabs, PaneToolMenu, TOOL_ICON, TOOL_LABEL, type TabView } from "./PaneTabs";
+import { PaneTabs, PaneToolMenu, railKeyDown, TOOL_ICON, TOOL_LABEL, type TabView } from "./PaneTabs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;
 
-function Strip({ threadId, onSay }: { threadId: string; onSay: (said: string) => void }) {
+function Strip({ threadId, onSay, rail = false, onOpen = () => {} }: { threadId: string; onSay: (said: string) => void; rail?: boolean; onOpen?: () => void }) {
   const { t } = useI18n();
   const row = useRef<HTMLDivElement>(null);
   const tabs = usePaneTabs(threadId).filter((entry): entry is PaneTool => typeof entry === "string").map((entry): TabView => ({ key: entry, entry, name: t(TOOL_LABEL[entry]), icon: TOOL_ICON[entry] }));
-  return createElement("div", { ref: row, role: "tablist" }, createElement(PaneTabs, { row, threadId, tabs, active: tabs[0]?.key ?? null, onOpen() {}, onClose() {}, onSay }));
+  return createElement("div", { ref: row, role: "tablist", onKeyDown: rail ? railKeyDown : undefined }, createElement(PaneTabs, { row, threadId, tabs, active: tabs[0]?.key ?? null, rail, onOpen, onClose() {}, onSay }));
 }
 
 function Edge() {
@@ -95,6 +95,53 @@ it.each([[-1000, -108], [1000, 8]])("a dragged tab in a row that scrolls stays i
   expect(Math.abs(x)).toBeLessThanOrEqual(Math.abs(end));
   expect(Math.abs(x)).toBeGreaterThan(Math.abs(end) - 8);
   await point(label("map"), "pointerup", 350 + to);
+});
+
+// The rail stacks 34 px tabs 4 px apart in a column the height it scrolls in.
+const layDown = (clientHeight: number) => {
+  tabs().forEach((tab, i) => Object.defineProperties(tab, { offsetTop: { configurable: true, value: i * 38 }, offsetHeight: { configurable: true, value: 34 } }));
+  Object.defineProperties(host.querySelector("[role=tablist]")!, { scrollTop: { configurable: true, value: 0 }, clientHeight: { configurable: true, value: clientHeight } });
+};
+const pointY = (el: Element, type: string, clientY: number) => act(async () => { el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: "mouse", clientY })); });
+
+it("a released drag down the rail moves the tab past the neighbour it crossed, and the one it passed makes way by its height and the gap", async () => {
+  const said = vi.fn();
+  await act(async () => { showMedia("rail-drag"); showMap("rail-drag"); showTimeline("rail-drag"); });
+  await act(async () => root.render(createElement(Strip, { threadId: "rail-drag", onSay: said, rail: true })));
+  layDown(300);
+  await pointY(label("media"), "pointerdown", 17);
+  await pointY(label("media"), "pointermove", 70);
+  expect(document.querySelector("[data-ghost]")).not.toBeNull();
+  expect(tabs().map((tab) => tab.style.translate)).toEqual(["", "0 -38px", ""]);
+  await pointY(label("media"), "pointerup", 70);
+  expect(document.querySelector("[data-ghost]")).toBeNull();
+  expect(paneTabs("rail-drag")).toEqual(["map", "media", "timeline"]);
+  expect(said).toHaveBeenCalledWith("Media moved to position 2 of 3");
+});
+
+it("Up and Down walk the rail's tabs and wrap, Home and End jump to its ends, and walking opens none", async () => {
+  const onOpen = vi.fn();
+  await act(async () => { showMedia("rail-keys"); showMap("rail-keys"); showTimeline("rail-keys"); });
+  await act(async () => root.render(createElement(Strip, { threadId: "rail-keys", onSay() {}, rail: true, onOpen })));
+  const focused = () => document.activeElement?.closest("[data-pane-tab]")?.getAttribute("data-pane-tab");
+  await act(async () => host.querySelector<HTMLElement>('[data-pane-tab="media"] [role="tab"]')!.focus());
+  for (const [key, to] of [["ArrowDown", "map"], ["ArrowDown", "timeline"], ["ArrowDown", "media"], ["ArrowUp", "timeline"], ["Home", "media"], ["End", "timeline"]] as const) {
+    await press(document.activeElement!, key);
+    expect(focused(), key).toBe(to);
+  }
+  expect(onOpen).not.toHaveBeenCalled();
+});
+
+it("Alt+Shift+Down and Up move a rail tab one place, and Left and Right leave it", async () => {
+  await act(async () => { showMedia("rail-nudge"); showMap("rail-nudge"); showTimeline("rail-nudge"); });
+  await act(async () => root.render(createElement(Strip, { threadId: "rail-nudge", onSay() {}, rail: true })));
+  const nudge = (key: string) => act(async () => { label("media").dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, shiftKey: true, bubbles: true, cancelable: true })); });
+  await nudge("ArrowDown");
+  expect(paneTabs("rail-nudge")).toEqual(["map", "media", "timeline"]);
+  await nudge("ArrowUp");
+  expect(paneTabs("rail-nudge")).toEqual(["media", "map", "timeline"]);
+  await nudge("ArrowRight");
+  expect(paneTabs("rail-nudge")).toEqual(["media", "map", "timeline"]);
 });
 
 it("a held finger lifts a tab, drags it past its neighbour and drops it there, while a swipe still scrolls the row", async () => {

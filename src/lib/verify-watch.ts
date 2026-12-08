@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { VERIFY_ROUTES, verifyCardStale, type VerifyCardData, type VerifyCounts, type VerifyIssue, type VerifyTile } from "../../shared/live-verify";
 import { request } from "@/lib/api-request";
-import { checkThread, closeShow, followPane, onTab, parkShow, showCheck, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
+import { checkThread, closeShow, followPane, onTab, parkShow, peopleThread, showCheck, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
 import type { Message } from "@/state/store";
 import { trackFeature, trackScreen } from "./usage-stats";
 
@@ -80,6 +80,8 @@ export function openPaneTool(tool: PaneTool, threadId: string, card: VerifyCardD
 
 /** Every tab's Alt key: shuts the pane from that tab, else opens or fronts it. */
 export function togglePaneTool(tool: PaneTool, threadId: string, card: VerifyCardData | undefined) {
+  // From People the pane is on no tool, so the key opens that tool instead of shutting the pane.
+  if (peopleThread() === threadId) return openPaneTool(tool, threadId, card);
   // A checker that shut itself leaves its tab picked with no pane on screen.
   if (onTab(threadId) !== tool || tool === "check" && open?.threadId !== threadId) return openPaneTool(tool, threadId, card);
   window.dispatchEvent(new Event("orbit:pane-key-close"));
