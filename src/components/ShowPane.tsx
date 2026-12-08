@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
-import { openOutside, saveFile } from "@/lib/open-file";
+import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
 import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, tabKey, takeFolder, usePanePulse, usePaneTabs, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
@@ -298,6 +298,7 @@ function TerminalSlot({ shell, maximized, kept }: { shell: { box: HTMLElement; p
 function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
   const { t } = useI18n();
   const src = item.src ?? linkedFileSrc(item.threadId, item.path);
+  const opens = !openLosesSignIn(src, item.src ? undefined : item.path);
   const name = showName(item.path);
   const Icon = FILE_ICON[item.kind];
   const [loads, setLoads] = useState(0);
@@ -372,12 +373,12 @@ function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boole
         <span className="show-frame-name" title={item.path}>{name}</span>
         {item.kind === "page" && <button type="button" className="verify-watch-icon" onClick={reload} aria-label={t("show.reload")} title={t("show.reload")}><RefreshCw size={14} /></button>}
         <button type="button" className="verify-watch-icon" onClick={save} aria-label={t(item.kind === "page" ? "show.saveHtml" : "show.save")} title={t(item.kind === "page" ? "show.saveHtml" : "show.save")}><Download size={14} /></button>
-        <button type="button" className="verify-watch-icon" onClick={open} aria-label={t("show.open")} title={t("show.open")}><ExternalLink size={14} /></button>
+        {opens && <button type="button" className="verify-watch-icon" onClick={open} aria-label={t("show.open")} title={t("show.open")}><ExternalLink size={14} /></button>}
       </div>
       {actionError && <p role="alert" data-show-action-error className="shrink-0 border-b border-danger/30 bg-danger/10 px-3 py-1.5 text-[12px] text-danger">{actionError}</p>}
       <div className="show-stage" data-ready={ready || undefined}>
         {failed
-          ? <div className="verify-watch-banner" role="status">{t("show.failed")} <button type="button" data-show-fallback className="ml-1 underline" onClick={open}>{t("show.open")}</button></div>
+          ? <div className="verify-watch-banner" role="status">{t("show.failed")} {opens && <button type="button" data-show-fallback className="ml-1 underline" onClick={open}>{t("show.open")}</button>}</div>
           : item.kind === "image"
             ? <img src={src} alt={name} onLoad={() => setReady(true)} onError={() => setFailed(true)} />
             : item.kind === "pdf"
