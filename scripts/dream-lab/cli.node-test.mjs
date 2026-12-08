@@ -63,3 +63,13 @@ test("a provider quota rejection fails the round before dispatching queued calls
   assert.equal(rows.length, 2);
   assert.ok(rows.every((row) => /weekly limit/.test(row.error)));
 });
+
+test("child CLI runs on the account named by LAB_CLAUDE_CONFIG_DIR, never the session's", async () => {
+  const { childEnv } = await import("./cli.ts");
+  process.env.CLAUDE_CONFIG_DIR = "C:/session-account";
+  assert.equal(childEnv().CLAUDE_CONFIG_DIR, undefined);
+  process.env.LAB_CLAUDE_CONFIG_DIR = "C:/lab-account";
+  assert.equal(childEnv().CLAUDE_CONFIG_DIR, "C:/lab-account");
+  delete process.env.LAB_CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+});

@@ -26,6 +26,8 @@ export function childEnv(): NodeJS.ProcessEnv {
   // lab.ts points HOME at a throwaway folder for the server modules; the CLI needs the real one for its login
   if (process.env.LAB_REAL_HOME) env.HOME = process.env.LAB_REAL_HOME;
   if (process.env.LAB_REAL_USERPROFILE) env.USERPROFILE = process.env.LAB_REAL_USERPROFILE;
+  // the default login can be a spent account; LAB_CLAUDE_CONFIG_DIR names the one to bill
+  if (process.env.LAB_CLAUDE_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = process.env.LAB_CLAUDE_CONFIG_DIR;
   return env;
 }
 
