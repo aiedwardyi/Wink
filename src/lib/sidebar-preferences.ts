@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { UNASSIGNED_SECTION_ID, type SidebarOrder } from "./sidebar-order";
 import { trackSetting } from "./usage-stats";
+import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../../shared/section-names";
 
 export type SidebarDensity = "comfortable" | "compact" | "icons";
 export type SidebarSide = "left" | "right";
@@ -20,6 +21,7 @@ export const SIDEBAR_SIDE_KEY = "openmausbot.sidebarSide";
 export const SIDEBAR_SIDE_EVENT = "orbit-sidebar-side";
 export const SIDEBAR_SECTION_ORDER_KEY = "openmausbot.sidebarSectionOrder.v1";
 export const SIDEBAR_ORDER_KEY = "openmausbot.sidebarOrder.v1";
+export const SIDEBAR_EXTRA_SECTIONS_KEY = "openmausbot.sidebarExtraSections.v1";
 export const SIDEBAR_MIN_WIDTH = 220;
 export const SIDEBAR_MAX_WIDTH = 480;
 export const SIDEBAR_DEFAULT_WIDTH = 320;
@@ -165,6 +167,28 @@ export function saveCollapsedSections(
   }
 }
 
+export function loadExtraSections(storage?: Pick<Storage, "getItem"> | null): string[] {
+  try {
+    const target = storage === undefined ? (globalThis.localStorage ?? null) : storage;
+    return parseSectionNames(target?.getItem(SIDEBAR_EXTRA_SECTIONS_KEY) ?? null);
+  } catch {
+    return [];
+  }
+}
+
+export function saveExtraSections(
+  names: string[],
+  storage?: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    const target = storage === undefined ? (globalThis.localStorage ?? null) : storage;
+    const safe = [...new Set(names.map((name) => name.trim()).filter((name) => !isUnassignedSection(name)))].slice(0, CREATED_SECTION_LIMIT);
+    target?.setItem(SIDEBAR_EXTRA_SECTIONS_KEY, JSON.stringify(safe));
+  } catch {
+    // Same localStorage failure mode as collapsed - sections still show this session.
+  }
+}
+
 export function parseSidebarSide(value: string | null): SidebarSide {
   return value === "right" ? "right" : "left";
 }
@@ -209,6 +233,16 @@ function parseStringList(raw: string | null): string[] {
   try {
     const parsed = z.array(z.string().min(1).max(240)).safeParse(JSON.parse(raw));
     return parsed.success ? [...new Set(parsed.data)].slice(0, 100) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parseSectionNames(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = z.array(z.string().min(1).max(60)).safeParse(JSON.parse(raw));
+    return parsed.success ? [...new Set(parsed.data.map((name) => name.trim()).filter((name) => !isUnassignedSection(name)))].slice(0, CREATED_SECTION_LIMIT) : [];
   } catch {
     return [];
   }
