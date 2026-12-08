@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef, type RefObject } from "react";
 import "@/skins/precision-arcade.css";
 
 // Cell coordinates trace the Wink header art at a 17px pitch.
@@ -12,8 +12,50 @@ const STARS = [[0,49],[1,60],[2,45],[2,54],[2,63],[3,66],[5,59],[6,39],[6,55],[6
 const SOFT_STARS = [[0,70],[1,23],[2,20],[2,33],[2,85],[3,86],[4,28],[4,30],[5,36],[5,40],[5,71],[9,29],[12,25],[12,80],[13,21],[13,69],[14,24],[16,22],[16,78],[18,33],[18,70],[18,76],[19,28],[20,31],[20,80],[21,35],[22,22],[22,24],[24,30],[25,33],[25,87],[26,69],[26,84],[27,80],[28,33],[28,69],[28,72],[29,80]];
 // The middle of the chevron and cursor: the banner centers here.
 const FOCUS = [59.5, 15];
+const STROKE_TOP = 5.5;
+const STROKE_BOTTOM = 25;
+const STROKE_COLS = 26;
+const MIN_CELL = 6;
 
-export function PromptBanner({ cell, bottom }: { cell: number; bottom: number }) {
+export function PromptBanner({ cell, transcriptRef, intro }: {
+  cell: number;
+  transcriptRef: RefObject<HTMLDivElement | null>;
+  intro: HTMLDivElement | null;
+}) {
+  const clipRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => {
+    const transcript = transcriptRef.current;
+    const clip = clipRef.current;
+    const svg = svgRef.current;
+    if (!transcript || !clip || !svg) return;
+
+    const fit = () => {
+      const box = transcript.getBoundingClientRect();
+      const introEnd = intro?.lastElementChild?.getBoundingClientRect().bottom;
+      const top = introEnd === undefined ? 0 : Math.max(0, introEnd - box.top + transcript.scrollTop);
+      const height = Math.max(0, box.height - top);
+      const pitch = Math.min(cell, height / (STROKE_BOTTOM - STROKE_TOP), box.width / STROKE_COLS);
+      clip.style.top = `${top}px`;
+      clip.style.height = `${height}px`;
+      clip.style.visibility = pitch < MIN_CELL ? "hidden" : "";
+      if (pitch < MIN_CELL) return;
+
+      // Keep the original center until the chevron or cursor needs more room.
+      const centered = box.height / 2 - FOCUS[1] * pitch - top;
+      const y = Math.min(height - STROKE_BOTTOM * pitch, Math.max(-STROKE_TOP * pitch, centered));
+      svg.style.top = `${y}px`;
+      svg.style.left = `calc(50% - ${FOCUS[0] * pitch}px)`;
+      svg.style.width = `${COLS * pitch}px`;
+      svg.style.height = `${ROWS * pitch}px`;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(transcript);
+    if (intro) observer.observe(intro);
+    return () => observer.disconnect();
+  }, [cell, intro, transcriptRef]);
+
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const size = cell * 0.56;
   // JetBrains Mono advances 0.6em, so the dot sits right after its chevron.
@@ -35,12 +77,13 @@ export function PromptBanner({ cell, bottom }: { cell: number; bottom: number })
   const w = COLS * cell;
   const h = ROWS * cell;
   return (
-    <div aria-hidden data-prompt-banner className="pointer-events-none absolute inset-0 overflow-hidden" style={{ bottom }}>
+    <div ref={clipRef} aria-hidden data-prompt-banner className="pointer-events-none absolute inset-x-0 overflow-hidden" style={{ visibility: "hidden" }}>
       <svg
+        ref={svgRef}
         width={w}
         height={h}
+        viewBox={`0 0 ${w} ${h}`}
         className="absolute"
-        style={{ left: `calc(50% - ${FOCUS[0] * cell}px)`, top: `calc(50% - ${FOCUS[1] * cell}px)` }}
         fontFamily='"JetBrains Mono", "Cascadia Mono", Consolas, monospace'
         fontWeight={700}
         fontSize={size}
