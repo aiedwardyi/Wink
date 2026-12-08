@@ -21,14 +21,12 @@ import type { Accounts } from "./accounts.ts";
 import { TICKET_TTL_SEC } from "./enroll.ts";
 import type { RelayLimits } from "./limits.ts";
 
-/** @public */
-export const GOOGLE_ENROLL_CONTEXT = "wink-relay-enroll-google/1";
+const GOOGLE_ENROLL_CONTEXT = "wink-relay-enroll-google/1";
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 
 /** Bytes the enrollment signature covers. */
-/** @public */
-export function googleEnrollPayload(idToken: string, pk: string): Buffer {
+function googleEnrollPayload(idToken: string, pk: string): Buffer {
   return Buffer.from(JSON.stringify([GOOGLE_ENROLL_CONTEXT, idToken, pk]), "utf8");
 }
 

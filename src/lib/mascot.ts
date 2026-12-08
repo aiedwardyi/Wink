@@ -66,9 +66,9 @@ export type MausColor = (typeof MAUS_COLOR_NAMES)[number];
 
 // Compile-time guard: client MAUS_COLOR_NAMES and server MausColor must match exactly.
 type AssertSubset<T, U extends T> = [T, U];
-/** @public */
+/** @public - compile-time guard: the declaration itself enforces the color match. */
 export type _ServerColorGuard = AssertSubset<ServerMausColor, MausColor>;
-/** @public */
+/** @public - compile-time guard: the declaration itself enforces the color match. */
 export type _ClientColorGuard = AssertSubset<MausColor, ServerMausColor>;
 
 export const MAUS_COLORS = {

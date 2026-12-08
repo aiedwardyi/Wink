@@ -4,22 +4,18 @@ import { basename, join } from "node:path";
 import { z } from "zod";
 
 export const NIGHT_CAP = 350_000;
-/** @public */
-export const WEEK_CAP = 2_450_000;
+const WEEK_CAP = 2_450_000;
 // the largest fresh check turn in all 111 rot-check-2 rows, turn and grade
 export const RESERVE_SEED = 66_000;
 // the mean fresh check turn in rot-check-2 (DESIGN-v4 2.1)
-/** @public */
-export const TURN_SEED = 35_700;
-/** @public */
-export const CALL_KINDS = ["tidy", "plan", "item", "check", "grade", "rewrite"] as const;
+const TURN_SEED = 35_700;
+const CALL_KINDS = ["tidy", "plan", "item", "check", "grade", "rewrite"] as const;
 export type CallKind = (typeof CALL_KINDS)[number];
 export type Usage = { fresh: number; processed: number };
 
 const count = z.number().int().nonnegative();
 const tally = z.object({ calls: count, fresh: count, processed: count }).strict();
-/** @public */
-export const ledgerSchema = z.object({
+const ledgerSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   reserve: count,
   turns: z.object({ count, fresh: count }).strict(),

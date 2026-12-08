@@ -8,10 +8,8 @@ import { z } from "zod";
 import { CLOCK_SKEW_SEC, ED25519_SIG_BYTES, publicKeyFromRaw, rawPublicKey, verifyTicket } from "../../shared/relay-protocol.ts";
 import type { Logger } from "./log.ts";
 
-/** @public */
-export const EAB_CONTEXT = "wink-relay-eab/1";
-/** @public */
-export const GTS_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+const EAB_CONTEXT = "wink-relay-eab/1";
+const GTS_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 const PUBLICCA = "https://publicca.googleapis.com/v1";
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -54,8 +52,7 @@ export interface GtsOptions {
 }
 
 /** Bytes the EAB request signature covers. */
-/** @public */
-export function eabPayload(ticket: string, pk: string, iat: number): Buffer {
+function eabPayload(ticket: string, pk: string, iat: number): Buffer {
   return Buffer.from(JSON.stringify([EAB_CONTEXT, ticket, pk, iat]), "utf8");
 }
 

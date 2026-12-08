@@ -5,8 +5,7 @@ import { fileURLToPath } from "node:url";
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 export const sourcesDir = join(root, "shared/model-index-sources");
-/** @public */
-export const cacheDir = join(root, ".model-index-cache");
+const cacheDir = join(root, ".model-index-cache");
 
 const USER_AGENT = "Wink-model-index-refresh/1.0 (weekly, one request per page)";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max", "all"];

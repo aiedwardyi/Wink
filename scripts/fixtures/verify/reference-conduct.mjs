@@ -1,9 +1,7 @@
 // Conductor: quantizes this run's real checks onto the 174 BPM grid. Order and values come from the checks; only timing is the beat's.
 // Live hops (clicks, typing) are planned here and stamped when their real result lands in the show.
-/** @public */
-export const BPM = 174, B = 60000 / BPM, E = B / 2, S = B / 4, BAR = 4 * B;
-/** @public */
-export const at = (bar, beat = 0, s16 = 0) => (bar - 1) * BAR + beat * B + s16 * S;
+const BPM = 174, B = 60000 / BPM, E = B / 2, S = B / 4, BAR = 4 * B;
+const at = (bar, beat = 0, s16 = 0) => (bar - 1) * BAR + beat * B + s16 * S;
 const up16 = (t) => Math.ceil(t / S - 1e-6) * S;
 const META = new Set(["MAP", "PLAN", "VIEW"]);
 

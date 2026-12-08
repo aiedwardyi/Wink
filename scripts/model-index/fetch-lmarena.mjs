@@ -61,8 +61,7 @@ export function buildSnapshot({ rows, models, retrievedAt, previous }) {
   return { snapshot: keepFilledRows(previous, { ...previous, version: date, updated: date, rows: sortRows(out, models) }, models), unmapped: unmapped.sort() };
 }
 
-/** @public */
-export async function fetchSnapshot() {
+async function fetchSnapshot() {
   const rows = [];
   let retrievedAt;
   for (let offset = 0, total = 1; offset < total; offset += PAGE_SIZE) {
