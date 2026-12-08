@@ -21,30 +21,47 @@ import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 
 const require = createRequire(import.meta.url);
 const OUTPUT_LIMIT = 256 * 1024;
+// Short writes are grouped into blocks; one string per progress line costs more than the text itself.
+const OUTPUT_BLOCK = 4 * 1024;
 function createOutputHistory() {
-  let chunks = [];
+  let blocks = [];
   let first = 0;
   let length = 0;
+  let tail = [];
+  let tailLength = 0;
+  const seal = () => {
+    if (!tail.length) return;
+    blocks.push(tail.length === 1 ? tail[0] : tail.join(""));
+    tail = [];
+    tailLength = 0;
+  };
   return {
     append(data) {
       if (!data.length) return false;
       const truncated = length + data.length > OUTPUT_LIMIT;
       const chunk = data.length > OUTPUT_LIMIT ? data.slice(-OUTPUT_LIMIT) : data;
-      chunks.push(chunk);
       length += chunk.length;
-      while (length - chunks[first].length >= OUTPUT_LIMIT) {
-        length -= chunks[first].length;
-        chunks[first++] = undefined;
+      if (chunk.length >= OUTPUT_BLOCK) {
+        seal();
+        blocks.push(chunk);
+      } else {
+        tail.push(chunk);
+        tailLength += chunk.length;
+        if (tailLength >= OUTPUT_BLOCK) seal();
       }
-      if (first * 2 >= chunks.length) {
-        chunks = chunks.slice(first);
+      while (first < blocks.length && length - blocks[first].length >= OUTPUT_LIMIT) {
+        length -= blocks[first].length;
+        blocks[first++] = undefined;
+      }
+      if (first && first * 2 >= blocks.length) {
+        blocks = blocks.slice(first);
         first = 0;
       }
       return truncated;
     },
     // Reads are rare (open, watch, bot send); keeping the joined copy would hold history twice.
     read() {
-      const parts = chunks.slice(first);
+      const parts = blocks.slice(first).concat(tail);
       if (length > OUTPUT_LIMIT) parts[0] = parts[0].slice(length - OUTPUT_LIMIT);
       return parts.join("");
     },
