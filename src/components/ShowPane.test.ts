@@ -1445,6 +1445,38 @@ it("starts loading a saved Timeline tab while another phone tab is open", async 
   expect(response).toHaveBeenCalledTimes(1);
 });
 
+it("loads Timeline again on first activation after a failed phone preload", async () => {
+  phoneMotion();
+  const response = vi.fn()
+    .mockReturnValueOnce(new Response(null, { status: 503 }))
+    .mockImplementation(() => new Response(JSON.stringify({ entries: parseTimeline(timeline).entries })));
+  picks(response);
+  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  const props = { source, botId: "b-failed-preload", hidden: false };
+  await render({ ...props, media: true });
+  expect(response).toHaveBeenCalledTimes(1);
+  await render({ ...props, timeline: true });
+  expect(response).toHaveBeenCalledTimes(2);
+  expect(document.body.querySelectorAll(".timeline-pane:not([data-kept]) [data-timeline-pick]")).toHaveLength(5);
+});
+
+it("keeps the pending phone Timeline preload when first activated", async () => {
+  phoneMotion();
+  let reply!: (response: Response) => void;
+  const load = vi.fn(() => new Promise<Response>((resolve) => { reply = resolve; }));
+  vi.mocked(fetch).mockImplementation((url) => String(url).endsWith("/memory/topics/decisions.md") ? load() : Promise.resolve(new Response(null, { status: 404 })));
+  await act(async () => { showTimeline("t1"); showMedia("t1"); });
+  const props = { source, botId: "b-pending-preload", hidden: false };
+  await render({ ...props, media: true });
+  expect(load).toHaveBeenCalledTimes(1);
+  await render({ ...props, timeline: true });
+  expect(document.body.querySelector(".timeline-pane")?.getAttribute("aria-busy")).toBe("true");
+  expect(load).toHaveBeenCalledTimes(1);
+  await act(async () => reply(new Response(JSON.stringify({ entries: parseTimeline(timeline).entries }))));
+  expect(document.body.querySelectorAll(".timeline-pane:not([data-kept]) [data-timeline-pick]")).toHaveLength(5);
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
 it("shows a loading status without flashing the demo while a bot's picks are loading", async () => {
   let reply!: (response: Response) => void;
   vi.mocked(fetch).mockImplementation((url) => (String(url).endsWith("/memory/topics/decisions.md") ? new Promise<Response>((resolve) => { reply = resolve; }) : Promise.resolve(new Response(null, { status: 404 }))));
@@ -1646,6 +1678,11 @@ it("starts at the beginning of a selected phone tab wider than the strip", async
   await lay.scrolled(186);
   await render({ timeline: true, source, botId: "b1", hidden: false });
   expect(scroll).toHaveBeenCalledWith({ left: 116, behavior: "instant" });
+});
+
+it("keeps the selected phone tab's close button at the visible end of the scroll strip", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  expect(phone).toMatch(/\[data-selected\]\) > \.show-pane-tab-close \{[^}]*position: sticky;[^}]*inset-inline-end: -2px;/);
 });
 
 it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {

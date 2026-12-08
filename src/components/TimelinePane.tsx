@@ -301,8 +301,15 @@ export function TimelinePane(props: PaneProps) {
 function Picks({ botId, threadId, maximized, closing, profileName, kept, preloading }: PaneProps) {
   const { t } = useI18n();
   const [entries, setEntries] = useState<Entry[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failedSave, setFailedSave] = useState<number | null>(null);
   const [saves, setSaves] = useState(0);
+  const [activation, setActivation] = useState<"waiting" | "opened" | "reload">(preloading ? "waiting" : "opened");
+  const failed = failedSave === saves;
+  const reloadOnOpen = activation === "reload";
+  if (activation === "waiting" && !preloading) {
+    setActivation(failed ? "reload" : "opened");
+    if (failed) setFailedSave(null);
+  }
   const [query, setTyped] = useState(() => queries.get(botId) ?? "");
   const setQuery = (next: string) => {
     queries.set(botId, next);
@@ -319,19 +326,19 @@ function Picks({ botId, threadId, maximized, closing, profileName, kept, preload
         const parsed = topic.safeParse(body);
         if (parsed.success) {
           setEntries(parsed.data.entries);
-          setFailed(false);
-        } else setFailed(true);
+          setFailedSave(null);
+        } else setFailedSave(saves);
       },
       (error: { status?: number }) => {
         if (!alive) return;
         if (error.status === 404) {
           setEntries((shown) => shown ?? []);
-          setFailed(false);
-        } else setFailed(true);
+          setFailedSave(null);
+        } else setFailedSave(saves);
       },
     );
     return () => { alive = false; };
-  }, [botId, saves]);
+  }, [botId, saves, reloadOnOpen]);
 
   const sample = entries?.length === 0;
   const days = useMemo(() => (entries?.length === 0 ? sampleDays(t) : timelineDays(entries ?? [])), [entries, t]);
