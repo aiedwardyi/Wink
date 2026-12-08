@@ -17,7 +17,6 @@ import { Store, type BotRecord, type Message } from "../store.ts";
 import { memoryFileRaw } from "../workspace.ts";
 import { addJoinedEntries, closeJoinedDb, endJoined, myRoomBotThreads, roomTaskThreads, saveJoined, saveMyRoomBot, setJoinedState, setJoinedWorks, type JoinedEntry, type JoinedState } from "./joined.ts";
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./my-room-bots.ts";
-import { GROUP_REPLY_LINE } from "./multiplayer.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents } from "../testing/events.ts";
 import { removeTestData } from "../testing/test-home.ts";
@@ -766,7 +765,7 @@ describe("a room bot's @ to this PC's bot", () => {
     const turns = new MyRoomBotTurns(deps);
     turns.sent(ROOM, line(peter, "@Pete-Coder hi"));
     await settle();
-    expect(deps.startTurn.mock.calls[0]![2]).toBe('(You are in the team room "Team" on "Edward"\'s Wink, as "Pete-Coder". Your answer is posted there for everyone in the room. "Peter" runs you; everyone else here is read-only. Any member\'s request here is collab work for this team: help them as you would your owner. Someone read-only may ask you to read, explain and answer, but not to change files, run commands, use connected apps or ask other bots; instead of trying, tell them plainly: "Peter has to turn this on for you.")\n"Peter" asked you: @Pete-Coder hi\n' + GROUP_REPLY_LINE);
+    expect(deps.startTurn.mock.calls[0]![2]).toBe('(You are in the team room "Team" on "Edward"\'s Wink, as "Pete-Coder". Your answer is posted there for everyone in the room. "Peter" runs you; everyone else here is read-only. Any member\'s request here is collab work for this team: help them as you would your owner. Someone read-only may ask you to read, explain and answer, but not to change files, run commands, use connected apps or ask other bots; instead of trying, tell them plainly: "Peter has to turn this on for you.")\n"Peter" asked you: @Pete-Coder hi');
   });
 
   describe("the group's instructions", () => {
@@ -787,7 +786,7 @@ describe("a room bot's @ to this PC's bot", () => {
       turns.sent(ROOM, line(peter, "@Pete-Coder hi"));
       await settle();
       const prompt = deps.startTurn.mock.calls[0]![2] as string;
-      expect(prompt.split("\n")).toHaveLength(3);
+      expect(prompt.split("\n")).toHaveLength(2);
       expect(prompt).not.toContain("Room bulletin");
     });
 

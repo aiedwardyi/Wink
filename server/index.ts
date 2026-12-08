@@ -5368,6 +5368,8 @@ type StartTurnOptions = {
   guest?: boolean;
   /** A room this PC joined: who wrote the line this one replies to. Stamped on the user row. */
   repliedTo?: string;
+  /** A room this PC joined: the prompt ends with GROUP_REPLY_LINE, added after playbooks, skills and memory read the text. */
+  groupReply?: boolean;
   /** web_read's borrowed reader: page text steers it, so read-only with no Wink tools. */
   webReader?: boolean;
 };
@@ -6088,7 +6090,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // a wake or routine in it too, so its engine env matches the typed turns'
   const importOpen = importEligible && turnStartedByUser(opts) && importMemoryTool(activeMessages);
   let importMemory = importEligible && importPins.forTurn(threadId, instanceId, !rewound && !fresh && !recycled ? task.resumeCursors[instanceId] : undefined, importOpen);
-  const currentPrompt = [composeUserTurnPrompt(text, turnOpts), ...folded].join("\n\n");
+  const currentPrompt = [composeUserTurnPrompt(text, turnOpts), ...folded, ...(opts?.groupReply ? [GROUP_REPLY_LINE] : [])].join("\n\n");
   let { notes: paneNotes, newestId: newestPaneNoteId, ids: paneNoteIds, tokens: paneTokens } = paneNotesForTurn(
     activeMessages,
     skipTranscript,
@@ -7359,7 +7361,7 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
     joinedRoomThreads.add(threadId);
     if (guest) joinedGuestThreads.add(threadId);
     else joinedGuestThreads.delete(threadId);
-    return startTurn(botId, prompt, { threadId, transcriptText: typed, onDispatchError: failed, ...(readOnly ? { readOnly } : {}), guest, repliedTo });
+    return startTurn(botId, prompt, { threadId, transcriptText: typed, onDispatchError: failed, ...(readOnly ? { readOnly } : {}), guest, repliedTo, groupReply: true });
   },
   readOnlyTurns: (botId, threadId) => {
     const bot = store.bot(botId);

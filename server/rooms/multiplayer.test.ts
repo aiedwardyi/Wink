@@ -12,6 +12,7 @@ import { autoVerdict } from "../auto-approve.ts";
 import { groupResponders } from "../group-responders.ts";
 import { DATA_DIR } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
+import { composeUserTurnPrompt } from "../replies.ts";
 import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
 import { mentionedBots, roomResponders, Store } from "../store.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
@@ -145,33 +146,49 @@ describe("the host bot's room prompt", () => {
 });
 
 describe("a group turn's reply line", () => {
+  type StartOpts = { groupReply?: boolean; threadId?: string; commsDepth?: number };
   const find = <T extends ts.Node>(node: ts.Node, match: (node: ts.Node) => node is T): T | undefined => (match(node) ? node : ts.forEachChild(node, (child) => find(child, match)));
-  const run = find(index, (node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
-  const textStatement = find(run, (node): node is ts.VariableStatement => ts.isVariableStatement(node) && node.declarationList.declarations[0]!.name.getText(index) === "text")!;
-  const sent = find(run, (node): node is ts.PropertyAssignment => ts.isPropertyAssignment(node) && node.name.getText(index) === "text" && node.initializer.getText(index).includes("accountNote.text"))!;
-  // the text a room member's turn sends, from runClaimedGroupMemberTurn itself
-  function turnText(authority?: string): string {
+  const fn = (name: string) => find(index, (node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name)!;
+  const declared = (scope: ts.Node, name: string) => find(scope, (node): node is ts.VariableStatement => ts.isVariableStatement(node) && node.declarationList.declarations[0]!.name.getText(index) === name)!;
+  const property = (name: string, has: string) => find(index, (node): node is ts.PropertyAssignment => ts.isPropertyAssignment(node) && node.name.getText(index) === name && node.initializer.getText(index).includes(has))!;
+  const room = fn("runClaimedGroupMemberTurn");
+  const sent = property("text", "accountNote.text");
+  // the text a local or hosted room member's turn sends, from runClaimedGroupMemberTurn itself
+  function roomTurnText(authority?: string): string {
     const deps = { roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE };
-    return new Function(...Object.keys(deps), `${js(textStatement.getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
+    return new Function(...Object.keys(deps), `${js(declared(room, "text").getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
+  }
+  // the current message a 1:1-engine turn sends, from startClaimedTurn itself
+  function currentPrompt(opts: StartOpts): string {
+    const deps = { composeUserTurnPrompt, text: "hi", turnOpts: { userName: "Edward", messages: [] }, folded: [], opts, GROUP_REPLY_LINE };
+    return new Function(...Object.keys(deps), `${js(declared(fn("startClaimedTurn"), "currentPrompt").getText(index))}\nreturn currentPrompt;`)(...Object.values(deps));
+  }
+  // what a room this PC joined hands startTurn
+  function joinedOpts(): StartOpts {
+    const started: StartOpts[] = [];
+    const deps = { joinedRoomThreads: new Set(), joinedGuestThreads: new Set(), startTurn: (_botId: string, _prompt: string, opts: StartOpts) => started.push(opts) };
+    const wiring = property("startTurn", "joinedRoomThreads.add");
+    new Function(...Object.keys(deps), `return ${js(`(${wiring.initializer.getText(index)})`).trim().replace(/;$/, "")};`)(...Object.values(deps))("bot", "task-1", "prompt", "typed", () => {}, false, false);
+    return started[0]!;
   }
 
   it("ends a local group's turn", () => {
-    expect(turnText()).toBe(`Edward: hi\n\n(Reply to the conversation above as "Wink".)\n\n${GROUP_REPLY_LINE}`);
+    expect(roomTurnText()).toBe(`Edward: hi\n\n(Reply to the conversation above as "Wink".)\n\n${GROUP_REPLY_LINE}`);
   });
 
   it("ends a hosted group's turn after the teammate's ask", () => {
     const { ask } = hostedSend(group, said(sora), "@Wink what's left?");
-    expect(turnText(ask!.id)).toBe(`Edward: hi\n\n("Sora" asked you: "@\u200BWink what's left?". Reply to them as "Wink".)\n\n${GROUP_REPLY_LINE}`);
+    expect(roomTurnText(ask!.id)).toBe(`Edward: hi\n\n("Sora" asked you: "@\u200BWink what's left?". Reply to them as "Wink".)\n\n${GROUP_REPLY_LINE}`);
   });
 
-  it("asks for a chat-sized answer but keeps code, paths and asked-for outputs whole", () => {
-    expect(GROUP_REPLY_LINE).toContain("lead with the answer or result, keep it to a few short lines");
-    expect(GROUP_REPLY_LINE).toContain("no headings or long lists unless someone asks for detail");
-    expect(GROUP_REPLY_LINE).toContain("say nothing extra when another bot already answered");
-    expect(GROUP_REPLY_LINE).toContain("Code, file paths and a full output someone asked for, like a draft or a plan, stay complete.");
+  it("ends a joined room's turn", () => {
+    expect(joinedOpts()).toMatchObject({ groupReply: true });
+    expect(currentPrompt(joinedOpts())).toBe(`hi\n\n${GROUP_REPLY_LINE}`);
   });
 
   it("keeps a 1:1 turn's text as it was", () => {
+    expect(currentPrompt({})).toBe(composeUserTurnPrompt("hi", { userName: "Edward", messages: [] }));
+    expect(currentPrompt({ threadId: "t1", commsDepth: 1 })).toBe("hi");
     const uses: string[] = [];
     const walk = (node: ts.Node, owner?: string): void => {
       const name = ts.isFunctionDeclaration(node) && node.parent === index ? node.name?.text : owner;
@@ -179,7 +196,14 @@ describe("a group turn's reply line", () => {
       ts.forEachChild(node, (child) => walk(child, name));
     };
     walk(index);
-    expect(uses).toEqual(["runClaimedGroupMemberTurn"]);
+    expect(uses).toEqual(["startClaimedTurn", "runClaimedGroupMemberTurn"]);
+  });
+
+  it("asks for a chat-sized answer but keeps code, paths and asked-for outputs whole", () => {
+    expect(GROUP_REPLY_LINE).toContain("lead with the answer or result, keep it to a few short lines");
+    expect(GROUP_REPLY_LINE).toContain("no headings or long lists unless someone asks for detail");
+    expect(GROUP_REPLY_LINE).toContain("say nothing extra when another bot already answered");
+    expect(GROUP_REPLY_LINE).toContain("Code, file paths and a full output someone asked for, like a draft or a plan, stay complete.");
   });
 });
 
