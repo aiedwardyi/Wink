@@ -27,6 +27,14 @@ export function rowsHold(rows: readonly string[], text: string): boolean {
   return want.length > 0 && rows.some((row) => row.replace(/\s+/g, " ").toLowerCase().includes(want));
 }
 
+/** The answer's values (numbers, dates, versions, file names) a question gives away: with one in it, the lookup finds the note by the answer itself. */
+export function givesAway(question: string, answer: string): boolean {
+  const asked = question.toLowerCase();
+  const values = [...answer.toLowerCase().matchAll(/\d+(?:[.:/-]\d+)*|[\w.-]+\.(?:md|ts|js|json|exe|png|jpe?g|mp4|txt|html|css|py)\b/g)].map((match) => match[0]);
+  return values.filter((value) => value.length >= 2).some((value) => asked.includes(value));
+}
+export const BLIND_QUIZ = "Ask each the way the owner asks when they do not remember the answer: never put into a question a number, date, version, file name or other value its answer gives.";
+
 export const touchedBy = (q: Question, changes: readonly Change[]) => q.evidence.some((e) => e.file === "MEMORY.md" && changes.some((change) => change.lines.includes(e.at)));
 
 let ruleQuizDir: string | null = null;
@@ -87,13 +95,14 @@ export function ruleQuestions(bot: string, before: Files, show: (text: string) =
 /** most copies the rules gate's halving search may ask about in one night before it holds every change still in question */
 export const RULE_TESTS = 16;
 
-export type GateResult = { keep: Set<string>; held: Record<string, string>; usage: Usage; log: Record<string, unknown> };
+export type GateResult = { keep: Set<string>; held: Record<string, string>; usage: Usage; log: Record<string, unknown>; proofs: Question[] };
 
 export async function runGates(o: { v: Variant; before: Files; prop: Proposal; arm: Arm; beforeArm: Arm; owner: readonly Question[]; tag: string }): Promise<GateResult> {
   const usage = zero();
   const keep = new Set(o.prop.changes.map((change) => change.id));
   const held: Record<string, string> = {};
   const log: Record<string, unknown> = {};
+  const proofs: Question[] = [];
   const show = secretGate(o.v.secrets ?? "ship").show;
   const place = () => {
     writeTree(o.arm.dir, o.prop.apply(keep));
@@ -104,7 +113,7 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
     for (const id of ids) if (keep.delete(id)) held[id] = why;
   };
   const failAll = (why: string) => hold([...keep], why);
-  if (!keep.size) return { keep, held, usage, log };
+  if (!keep.size) return { keep, held, usage, log, proofs: [] };
   let now = place();
   for (const gate of ["recall", "situation", "quiz", "owner", "rules"] as const) {
     if (!o.v.gate.includes(gate) || !keep.size) continue;
@@ -176,6 +185,7 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
             angles > 1
               ? `A bot rewrote or moved each note below. For each, write ${angles} questions the note answers, worded the way its owner would ask on different days and from different angles (who said it, when, what to do), each with the short answer the note gives. Do not quote the note.`
               : "A bot rewrote or moved each note below. For each, write one question that the note answers, as its owner would ask it, and the short answer the note gives. Do not quote the note.",
+            ...(o.v.quizBlind ? [BLIND_QUIZ] : []),
             angles > 1
               ? `Reply with JSON only: {"C1": [{"q": "...", "a": "..."}, ...], ...} with ${live.length} key(s), ${angles} questions each.`
               : `Reply with JSON only: {"C1": {"q": "...", "a": "..."}, ...} with ${live.length} key(s).`,
@@ -189,20 +199,28 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
         const parsed = jsonOf<Record<string, unknown>>(exam.text) ?? {};
         const quiz: Question[] = live.flatMap((change, index) => {
           const got = parsed[`C${index + 1}`];
-          return (Array.isArray(got) ? got : [got]).filter(isItem).slice(0, angles).map((item) => ({ id: `quiz-${change.id}-${sha(item.q).slice(0, 6)}`, bot: o.arm.bot, stratum: "fact" as const, question: item.q, expected: item.a, wrong: "", atoms: [], evidence: change.lines.map((at) => ({ file: "MEMORY.md", at, text: "", sha: "" })), msg: null, half: "G" as const }));
+          return (Array.isArray(got) ? got : [got]).filter(isItem).filter((item) => !o.v.quizBlind || !givesAway(item.q, item.a)).slice(0, angles).map((item) => ({ id: `quiz-${change.id}-${sha(item.q).slice(0, 6)}`, bot: o.arm.bot, stratum: "fact" as const, question: item.q, expected: item.a, wrong: "", atoms: [], evidence: change.lines.map((at) => ({ file: "MEMORY.md", at, text: "", sha: "" })), msg: null, half: "G" as const }));
         });
         const runs = o.v.quizRuns ?? 1;
         const [was, is] = await Promise.all([askAll(o.beforeArm, quiz, { first: () => 1, kind: "dream-gate", reader: o.v.gateReader }), askAll(o.arm, quiz, { first: () => runs, kind: "dream-gate", reader: o.v.gateReader })]);
         addUsage(usage, was.usage);
         addUsage(usage, is.usage);
         let asked = 0;
+        const proven = new Set<string>();
         for (const q of quiz) {
           if (was.verdicts.get(q.id)?.verdict !== "pass") continue;
           asked++;
           const got = is.verdicts.get(q.id);
           if (got?.verdict !== "pass" || (runs > 1 && got.runs.slice(0, runs).some((run) => !run.right))) failed.add(q.id.split("-")[1]!);
+          else {
+            proven.add(q.id.split("-")[1]!);
+            proofs.push(q);
+          }
         }
-        log.quiz = { written: quiz.length, asked, missed: failed.size };
+        // no proof, no move: a change whose every question was dropped, or failed on the unchanged notes too, is held
+        const unproven = o.v.quizProof ? live.filter((change) => !proven.has(change.id) && !failed.has(change.id)) : [];
+        unproven.forEach((change) => failed.add(change.id));
+        log.quiz = { written: quiz.length, asked, missed: failed.size - unproven.length, unproven: unproven.length };
       }
     }
     if (gate === "owner") {
@@ -259,5 +277,5 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
       now = place();
     }
   }
-  return { keep, held, usage, log };
+  return { keep, held, usage, log, proofs: proofs.filter((q) => keep.has(q.id.split("-")[1]!)) };
 }

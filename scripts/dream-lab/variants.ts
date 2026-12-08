@@ -89,6 +89,19 @@ export const VARIANTS: Variant[] = [
   { name: "r9-subject-cut30-gs-a", why: "r4-cut25-gs at a 30% goal; new side files named for their subject; Wink slims first; 4 refill passes", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
   { name: "r9-subject-cut30-gs-b", why: "the same settings again: a second night, to show the spread", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
   { name: "r9-subject-cut25-gs", why: "r9-subject-cut30-gs with a 25% goal", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.25 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
+  // ---- round 10: Wink's pointer slims were refused for lab-side reasons (probe): file names the secret mask hides came back as «masked» in
+  // the writer's slimmed line, and a full stop after a cut word counted as a new word. Both fixed in the edit check; r9-subject-cut30-gs
+  // runs again twice (a, b) with the fix.
+  { name: "r10-subject-cut30-gs-a", why: "r9-subject-cut30-gs with masked words put back in the writer's reply", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
+  { name: "r10-subject-cut30-gs-b", why: "the same settings again: a second night", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
+  // ---- round 11: the quiz passed moved notes the owner's own question cannot reach. On r9's Marketing loss a quiz question that named
+  // the answer's version number found the note 3/3 and one without it 0/3: the lookup finds a note by the answer's own values. So: quiz
+  // questions blind to their answer's values, no move without a checked question, a later pass leaves tonight's lines and the pointers
+  // of side files that took notes tonight alone, and an end-of-night check (gate half strictly, every proved quiz answer again)
+  // takes back passes from the last.
+  { name: "r11-blind-cut30-gs-a", why: "r10-subject-cut30-gs with answer-blind quiz questions, no unproven move, tonight's lines locked, end check", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, goal: { kind: "cut", pct: 0.3 }, refill: 4 },
+  { name: "r11-blind-cut30-gs-b", why: "the same settings again: a second night", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, goal: { kind: "cut", pct: 0.3 }, refill: 4 },
+  { name: "r11-blind-cut35-gs", why: "r11-blind-cut30-gs with a 35% goal and 5 refill passes: room for what the stricter gate holds", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, goal: { kind: "cut", pct: 0.35 }, refill: 5 },
 ];
 
 export const byName = new Map(VARIANTS.map((v) => [v.name, v]));
@@ -104,6 +117,8 @@ export const ROUNDS: Record<string, string[]> = {
   r7: VARIANTS.filter((v) => v.name.startsWith("r7-")).map((v) => v.name),
   r8: VARIANTS.filter((v) => v.name.startsWith("r8-")).map((v) => v.name),
   r9: VARIANTS.filter((v) => v.name.startsWith("r9-")).map((v) => v.name),
+  r10: VARIANTS.filter((v) => v.name.startsWith("r10-")).map((v) => v.name),
+  r11: VARIANTS.filter((v) => v.name.startsWith("r11-")).map((v) => v.name),
 };
 /** Joint slice 1's qualification set: the 4 bots over 80% and two holdouts (bot names). */
 export const QUALIFY = ["Wink", "Pokkey", "Marketing", "SOM", "Jennovar", "NBS"];

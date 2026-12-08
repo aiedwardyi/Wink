@@ -214,3 +214,31 @@ test("specificTopics refuses new side files named for age or kind; slimming firs
   assert.equal(slimsFirst(rules + "\n## Notes\n- The cabin key is under the third stone by the back door, left there in May.\n- The bakery on Elm Street opens at 7 and closes at 3 on Sundays.", v), false);
   assert.equal(slimsFirst("- a plain note", { ...v, slimAllAt: undefined, slimAll: true }), true);
 });
+
+test("a masked word in the writer's reply gets the original back; a full stop after a cut word is no new word", async () => {
+  const { unmask, MASKED } = await import("./engines.ts");
+  const { subsequence } = await import("./notes.ts");
+  const original = "- Router notes live in memory/router-ab12cd34ef56.md, read it before touching the router.";
+  const show = (text) => text.replace("ab12cd34ef56", MASKED);
+  const keep = unmask(`- Router notes: memory/router-${MASKED}.md`, [original], show);
+  assert.equal(keep, "- Router notes: memory/router-ab12cd34ef56.md");
+  assert.ok(subsequence(keep, original));
+  assert.equal(unmask("- no mask here", [original], show), "- no mask here");
+  assert.ok(subsequence("- Router notes live in memory/router-ab12cd34ef56.md.", original));
+  assert.ok(!subsequence("- Router notes live elsewhere.", original));
+});
+
+test("answer-blind quiz: a question holding its answer's number, version or file name gives it away", async () => {
+  const { givesAway } = await import("./gates.ts");
+  assert.ok(givesAway("Did the Mac build of v1.0.313 ship, and when?", "Yes, v1.0.313 shipped 11-30"));
+  assert.ok(givesAway("Is it in memory/launch-notes.md?", "See launch-notes.md"));
+  assert.ok(!givesAway("Has the Mac app shipped yet, and which version?", "Yes, v1.0.313 shipped 11-30"));
+  assert.ok(!givesAway("What did we pick for episode 2?", "EP2 keeps 3 worlds"));
+});
+
+test("night lock: a later pass leaves tonight's new lines and the pointers of side files that took notes tonight alone", async () => {
+  const { nightLocked } = await import("./engines.ts");
+  const start = { "MEMORY.md": "# Notes\n- Launch plan: memory/launch.md\n- Colors: memory/colors.md\n- A plain note\n", "memory/launch.md": "# Launch\n", "memory/colors.md": "# Colors\n" };
+  const now = { ...start, "MEMORY.md": "# Notes\n- Launch plan: memory/launch.md\n- Colors: memory/colors.md\n- Pets: memory/pets.md\n", "memory/launch.md": "# Launch\n- A plain note\n", "memory/pets.md": "# Pets\n- x\n" };
+  assert.deepEqual(nightLocked(start, now), ["- Launch plan: memory/launch.md", "- Pets: memory/pets.md"]);
+});

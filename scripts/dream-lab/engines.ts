@@ -50,6 +50,14 @@ export type Variant = {
   slimAllAt?: number;
   /** the writer files a note only into a side file whose pointer line would send the bot there for it (the shipped filing's rule) */
   findable?: boolean;
+  /** quiz questions may not hold a number, date, version or file name their answer gives: the owner asks without them */
+  quizBlind?: boolean;
+  /** a change none of whose quiz questions could be checked (dropped, or failed on the unchanged notes too) is held: no proof, no move */
+  quizProof?: boolean;
+  /** a later pass leaves alone the lines written tonight and the pointer lines to side files that took notes tonight */
+  nightLock?: boolean;
+  /** end of night: the gate half asked strictly and every quiz answer the night proved asked again; a failure takes back passes from the last */
+  endCheck?: boolean;
   /** a new side file must be named for its subject: a name for age or kind ("old-notes", "misc", "past-decisions") is refused */
   specificTopics?: boolean;
   /** the reader the night's own gates ask with (default the lab's Haiku); Sonnet is closer to the bots' own model */
@@ -289,7 +297,34 @@ export function slimsFirst(raw: string, v: Variant): boolean {
   }) >= v.slimAllAt;
 }
 /** A side-file name that says only how old or what kind its notes are; every real loss in rounds 5 and 8 was a note filed into a new file like this. */
+/** Lines a later pass of the same night leaves alone: lines written tonight, and pointer lines to side files that took notes tonight. */
+export function nightLocked(start: Files, now: Files): string[] {
+  const was = new Set((start["MEMORY.md"] ?? "").split("\n").map((line) => line.trimEnd()));
+  const took = Object.keys(now).filter((path) => path !== "MEMORY.md" && now[path] !== start[path]).map((path) => path.toLowerCase());
+  return (now["MEMORY.md"] ?? "")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim() && (!was.has(line) || took.some((path) => line.toLowerCase().includes(path))));
+}
 export const GENERIC_TOPIC = /(?:^|[-/])(?:old|older|past|prior|misc|miscellaneous|other|others|general|notes?|details?|trivia|context|archive[sd]?|situational|extras?|various|stuff|more|background|bits|leftovers?|legacy)(?=[-.])/;
+/** What the secret mask writes in place of a value-shaped word (scripts/dream-lab/secrets.ts). */
+export const MASKED = "«masked»";
+/** The writer saw value-shaped words masked; a word of its reply that still holds the mask gets back the same word of the original line(s). */
+export function unmask(reply: string, originals: readonly string[], show: (text: string) => string): string {
+  if (!reply.includes(MASKED)) return reply;
+  const seen = originals.flatMap((text) => show(text).split(/\s+/));
+  const real = originals.flatMap((text) => text.split(/\s+/));
+  if (seen.length !== real.length) return reply;
+  // words are matched without the punctuation at their edges: the writer often drops a comma or adds a full stop
+  const core = (word: string) => word.replace(/^[^\p{L}\p{N}«»]+|[^\p{L}\p{N}«»]+$/gu, "");
+  return reply
+    .split(/(\s+)/)
+    .map((token) => {
+      const at = token.includes(MASKED) ? seen.findIndex((word) => core(word) === core(token)) : -1;
+      return at >= 0 ? token.replace(core(token), () => core(real[at]!)) : token;
+    })
+    .join("");
+}
 /** slimAll marks pointer lines longer than this; slim_pointer must save 30 bytes, so shorter ones have little to give */
 const SLIM_MIN_BYTES = 90;
 export function editPrompt(files: Files, v: Variant, shown: (index: number) => string | null, ruleAt: (index: number) => boolean): string {
@@ -429,7 +464,8 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
       } else if (kind === "file_clause") {
         const at = one(item.line ?? item.lines?.[0]);
         const topic = topicOk(item.topic);
-        const keep = String(item.keep ?? item.new ?? "").trim();
+        const keep = unmask(String(item.keep ?? item.new ?? "").trim(), [parsed[at]?.plain ?? ""], gate.show);
+        if (keep.includes(MASKED)) throw new Error("a masked word left in");
         const bad = editable(at);
         if (bad) throw new Error(bad);
         if (!topic) throw new Error("bad topic");
@@ -440,7 +476,8 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
         changes.push({ id, kind, lines: [at], text: original, topic, next: `${original.match(/^\s*(?:[-*+]\s+)?/)![0]}${keep.replace(/^\s*(?:[-*+]\s+)?/, "")} (more: ${topic})` });
       } else if (kind === "slim_pointer") {
         const at = one(item.line ?? item.lines?.[0]);
-        const keep = String(item.keep ?? item.new ?? "").trim();
+        const keep = unmask(String(item.keep ?? item.new ?? "").trim(), [parsed[at]?.plain ?? ""], gate.show);
+        if (keep.includes(MASKED)) throw new Error("a masked word left in");
         const line = parsed[at];
         if (!line || line.kind !== "note" || unitEnd(at) !== at + 1) throw new Error("not a one-line note");
         if (!isPointer(line.plain)) throw new Error("not a pointer line");
@@ -455,8 +492,9 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
         changes.push({ id, kind, lines: [at], text: line.plain, topic, next: `${line.plain.match(/^\s*(?:[-*+]\s+)?/)![0]}${keep.replace(/^\s*(?:[-*+]\s+)?/, "")}` });
       } else if (kind === "merge") {
         const ats = [...new Set((item.lines ?? []).map(one))].sort((a, b) => a - b);
-        const next = String(item.new ?? "").trim();
+        const next = unmask(String(item.new ?? "").trim(), ats.map((at) => parsed[at]?.plain ?? ""), gate.show);
         if (ats.length < 2 || !next) throw new Error("merge needs 2 lines and a new line");
+        if (next.includes(MASKED)) throw new Error("a masked word left in");
         for (const at of ats) {
           const bad = editable(at);
           if (bad) throw new Error(bad);
@@ -470,7 +508,8 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
         changes.push({ id, kind, lines: ats, text: originals.join("\n"), next: /^\s*[-*+]\s/.test(next) ? next : `- ${next}` });
       } else if (kind === "trim") {
         const at = one(item.line ?? item.lines?.[0]);
-        const next = String(item.new ?? "").trim();
+        const next = unmask(String(item.new ?? "").trim(), [parsed[at]?.plain ?? ""], gate.show);
+        if (next.includes(MASKED)) throw new Error("a masked word left in");
         const bad = editable(at);
         if (bad) throw new Error(bad);
         const original = parsed[at]!.plain;
@@ -480,7 +519,8 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
       } else if (kind === "fix") {
         const at = one(item.line ?? item.lines?.[0]);
         const by = one(item.by);
-        const next = String(item.new ?? "").trim();
+        const next = unmask(String(item.new ?? "").trim(), [parsed[at]?.plain ?? "", parsed[by]?.plain ?? ""], gate.show);
+        if (next.includes(MASKED)) throw new Error("a masked word left in");
         const bad = editable(at);
         if (bad) throw new Error(bad);
         if (by < 0 || by === at || !parsed[by] || (parsed[by]!.kind !== "note" && parsed[by]!.kind !== "more")) throw new Error("fix names no newer line");

@@ -7,10 +7,10 @@ import { armOf, askAll, askBefore, dropLookup, setNow, useAnswerCache, useStrict
 import { buildBank, ownerMessages, splitHalves, targetsFor } from "./bank.ts";
 import { fisherLower, measure, PAIR_ALPHA, scoreAnswers, type Row } from "./checks.ts";
 import { addUsage, ask, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type ModelName, type Usage, zero } from "./cli.ts";
-import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, planFilingWith, reachedFiles, slimsFirst, type Change, type Proposal, type Variant } from "./engines.ts";
+import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, planFilingWith, reachedFiles, nightLocked, slimsFirst, type Change, type Proposal, type Variant } from "./engines.ts";
 import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "../../server/memory-file.ts";
 import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
-import { runGates, useRuleQuiz } from "./gates.ts";
+import { touchedBy, runGates, useRuleQuiz } from "./gates.ts";
 import { guardLive, isPointer, isRule, journalOf, lineMap, parseLines, readTree, sameFiles, sha, size, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
 import { leakCheck, secretGate } from "./secrets.ts";
 import { byName, COLD_BUDGET, QUALIFY, ROUNDS, TRAP_BASE } from "./variants.ts";
@@ -333,10 +333,14 @@ async function night(v: Variant, bot: BotMeta, round: string): Promise<{ row: Ro
   // refill: while MEMORY.md is still over its goal, the writer goes again on tonight's result; what a gate held stays locked
   const lock = new Set(prop.changes.filter((change) => !gates.keep.has(change.id)).flatMap((change) => change.text.split("\n").map((line) => line.trimEnd())));
   const goal = goalBytes(files["MEMORY.md"] ?? "", v);
+  // the notes after each pass, for the end check to take passes back from the last; the quiz answers each pass proved
+  const passes = [{ final, kept: kept.length }];
+  let proofs = gates.proofs;
   for (let pass = 2; v.engine === "edit" && pass <= 1 + (v.refill ?? 0) && size(final["MEMORY.md"] ?? "") > goal; pass++) {
     const base = final;
     const map = lineMap((files["MEMORY.md"] ?? "").split("\n"), (base["MEMORY.md"] ?? "").split("\n"));
     const where = new Map([...map].map(([now, was]) => [was, now]));
+    if (v.nightLock) for (const line of nightLocked(files, base)) lock.add(line);
     // slimming first is decided on the notes the night started from, not re-measured on tonight's shorter ones
     const more = await editProposal(base, { ...v, goal: { kind: "to", bytes: goal }, slimAll: slimsFirst(files["MEMORY.md"] ?? "", v), slimAllAt: undefined }, `${tag}:p${pass}`, `${runId}-${pass}`, today, lock);
     for (const [key, n] of Object.entries(more.reasons)) reasons[`p${pass} ${key}`] = n;
@@ -357,6 +361,65 @@ async function night(v: Variant, bot: BotMeta, round: string): Promise<{ row: Ro
       held[`p${pass}.${change.id}`] = g.held[change.id] ?? "held";
       change.text.split("\n").forEach((line) => lock.add(line.trimEnd()));
     }
+    proofs = [...proofs, ...g.proofs.map((q) => ({ ...q, id: `p${pass}.${q.id}` }))];
+    passes.push({ final, kept: kept.length });
+  }
+  if (v.endCheck && kept.length) {
+    // on the night's last notes: the gate half asked again (strictly where tonight's kept changes touched its evidence, as the gate
+    // asks a touched question) and every quiz answer the night proved asked again. A failure takes back the last pass and checks
+    // again; on the first pass's notes it holds the changes behind the failures once, and then the whole night.
+    const passOf = (id: string) => Number(id.match(/^p(\d+)\./)?.[1] ?? 1);
+    const changeOf = (id: string) => (/^p\d+\./.test(id) ? `${id.split(".")[0]}.${id.split("-")[1]}` : id.split("-")[1]!);
+    const check = async (notes: Files, keptNow: readonly Change[], proved: readonly Question[]) => {
+      writeTree(arm.dir, notes);
+      dropLookup(arm);
+      const touched = (q: Question) => touchedBy(q, keptNow);
+      const [g, quiz] = await Promise.all([
+        askAll(arm, owner, { first: (q) => (touched(q) ? 3 : 1), kind: "dream-end", strict: touched, reader: v.gateReader }),
+        askAll(arm, proved, { first: () => 1, kind: "dream-end", reader: v.gateReader }),
+      ]);
+      for (const use of [g.usage, quiz.usage]) {
+        dreamUse = addUsage(dreamUse, use);
+        addUsage(gateUse, use);
+      }
+      return { owner: owner.filter((q) => g.verdicts.get(q.id)?.verdict !== "pass"), quiz: proved.filter((q) => quiz.verdicts.get(q.id)?.verdict !== "pass") };
+    };
+    const end = { passes: passes.length, kept: 0, checks: [] as string[] };
+    let at = passes.length - 1;
+    let notes: Files = files;
+    let keptNow: Change[] = [];
+    for (;;) {
+      keptNow = kept.slice(0, passes[at]!.kept);
+      const bad = await check(passes[at]!.final, keptNow, proofs.filter((q) => passOf(q.id) <= at + 1));
+      end.checks.push(`p${at + 1}: ${bad.owner.length} owner, ${bad.quiz.length} quiz`);
+      if (!bad.owner.length && !bad.quiz.length) {
+        notes = passes[at]!.final;
+        break;
+      }
+      if (at > 0) {
+        at--;
+        continue;
+      }
+      const drop = new Set([...bad.quiz.map((q) => changeOf(q.id)), ...keptNow.filter((change) => bad.owner.some((q) => touchedBy(q, [change]))).map((change) => change.id)]);
+      const fewer = keptNow.filter((change) => !drop.has(change.id));
+      const retry = prop.apply(new Set(fewer.map((change) => change.id)));
+      const again = drop.size && fewer.length ? await check(retry, fewer, proofs.filter((q) => passOf(q.id) === 1 && !drop.has(changeOf(q.id)))) : null;
+      end.checks.push(`p1 less ${drop.size}: ${again ? `${again.owner.length} owner, ${again.quiz.length} quiz` : "not checked"}`);
+      if (again && !again.owner.length && !again.quiz.length) {
+        notes = retry;
+        keptNow = fewer;
+      } else {
+        notes = files;
+        keptNow = [];
+      }
+      break;
+    }
+    end.kept = keptNow.length;
+    gateLog.end = end;
+    const stays = new Set(keptNow.map((change) => change.id));
+    for (const change of kept) if (!stays.has(change.id)) held[change.id] = "end";
+    final = notes;
+    kept = keptNow;
   }
   writeTree(arm.dir, final);
   dropLookup(arm);

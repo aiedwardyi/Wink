@@ -128,11 +128,12 @@ export function atoms(text: string): string[] {
 const squash = (text: string) => text.toLowerCase().replace("’", "'");
 export const keepsAtoms = (from: string, to: string) => atoms(from).filter((atom) => !squash(to).includes(atom));
 export const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'’_.-]*/gu) ?? [];
-/** True when every word of `part` appears in `whole` in the same order: only words were taken out. */
+/** True when every word of `part` appears in `whole` in the same order: only words were taken out (a full stop a cut puts after a word is no new word). */
 export function subsequence(part: string, whole: string): boolean {
-  const have = words(whole);
+  const bare = (word: string) => word.replace(/[.-]+$/, "");
+  const have = words(whole).map(bare);
   let at = 0;
-  for (const word of words(part)) {
+  for (const word of words(part).map(bare)) {
     while (at < have.length && have[at] !== word) at++;
     if (at++ >= have.length) return false;
   }
