@@ -355,13 +355,23 @@ export function reducer(state: AppState, action: Action): AppState {
         : state;
     case "groupPatched": {
       const before = state.groups.find((g) => g.id === action.group.id);
+      let { messages } = action.group;
+      if (messages && before && (action.group.threadId ?? before.threadId) === before.threadId) {
+        const priorReplies = new Map(before.messages.filter((message) => message.streamId !== undefined).map((message) => [message.id, message]));
+        if (priorReplies.size) {
+          messages = messages.map((message) => {
+            const prior = priorReplies.get(message.id);
+            return prior ? retainReplyIdentity(prior, message) : message;
+          });
+        }
+      }
       const groups = before
         ? state.groups.map((g) =>
             g.id === action.group.id
-              ? { ...g, ...action.group, messages: action.group.messages ?? g.messages, hasMore: action.group.messages ? action.group.hasMore : g.hasMore }
+              ? { ...g, ...action.group, messages: messages ?? g.messages, hasMore: messages ? action.group.hasMore : g.hasMore }
               : g,
           )
-        : [{ ...(action.group as Group), messages: action.group.messages ?? [] }, ...state.groups];
+        : [{ ...(action.group as Group), messages: messages ?? [] }, ...state.groups];
       const patchedGroup = groups.find((group) => group.id === action.group.id);
       if (before && before.threadId !== patchedGroup?.threadId) state = consumeFocus(state, before.threadId);
       // a turn that fails before any member starts ends without a busyBotId frame
@@ -2429,12 +2439,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               const visible = room ? messages : visibleMessages(chat);
               // A snapshot can page in older replies that happen to start with the same text.
               const tail = visible.findLastIndex((message) => known.has(message.id));
-              saved = visible.slice(tail + 1).find((message) => {
+              const candidates = visible.slice(tail + 1);
+              const matches = (message: Message) => {
                 if (message.kind !== "text" || streamResetFor(message) !== "stream") return false;
                 if (room && (active.botId === undefined || message.from?.botId !== active.botId)) return false;
                 const text = message.text?.trim();
-                return text?.startsWith(streamed) || (active.joinedMidTurn && text?.endsWith(streamed));
-              });
+                return active.joinedMidTurn ? text?.includes(streamed) : text?.startsWith(streamed);
+              };
+              if (active.joinedMidTurn) {
+                const matching = candidates.filter(matches);
+                if (matching.length === 1) {
+                  const text = matching[0].text?.trim();
+                  if (idle || text?.startsWith(streamed) || text?.endsWith(streamed)) saved = matching[0];
+                }
+              } else saved = candidates.find(matches);
             }
             if (idle || saved) clearStream(threadId, idle ? "completed" : "settled-message");
           }

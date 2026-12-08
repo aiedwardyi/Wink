@@ -293,24 +293,71 @@ describe("paragraph reply reveal", () => {
     expect(document.activeElement).toBe(link);
   });
 
-  it.each([false, true])("keeps focus when reconnect saves a reply received only as a suffix, room=%s", async (room) => {
+  it.each([
+    ["suffix", false, ""],
+    ["suffix", true, ""],
+    ["middle", false, " More follows."],
+    ["middle", true, " More follows."],
+  ])("keeps focus when reconnect saves a reply received only as a %s fragment, room=%s", async (_position, room, tail) => {
     localStorage.setItem(REPLY_STYLE_KEY, "live");
     const host = await mount(room);
-    const suffix = "See [the guide](https://example.com/guide).";
-    await delta(suffix);
+    const fragment = "See [the guide](https://example.com/guide).";
+    await delta(fragment);
     const live = host.querySelector('[data-mid^="stream:"]');
     const link = live?.querySelector<HTMLAnchorElement>(".chat-md a");
     expect(link?.textContent).toBe("the guide");
     link?.focus();
     expect(document.activeElement).toBe(link);
 
-    await reconnect(room, [user, reply(`First part. ${suffix}`)]);
+    await reconnect(room, [user, reply(`First part. ${fragment}${tail}`)]);
     const row = host.querySelector('[data-mid="a1"]');
-    expect(row?.querySelector(".chat-md")?.textContent).toBe("First part. See the guide.");
+    expect(row?.querySelector(".chat-md")?.textContent).toBe(`First part. See the guide.${tail}`);
     expect(row).toBe(live);
     expect(row?.querySelector(".chat-md a")).toBe(link);
     expect(document.activeElement).toBe(link);
     expect(host.querySelectorAll(".chat-md")).toHaveLength(1);
+  });
+
+  it.each([false, true])("does not reuse the live reply when two saved replies contain the fragment, room=%s", async (room) => {
+    localStorage.setItem(REPLY_STYLE_KEY, "live");
+    const host = await mount(room);
+    const fragment = "See [the guide](https://example.com/guide).";
+    await delta(fragment);
+    const live = host.querySelector('[data-mid^="stream:"]');
+    const link = live?.querySelector<HTMLAnchorElement>(".chat-md a");
+    expect(link?.textContent).toBe("the guide");
+    link?.focus();
+    expect(document.activeElement).toBe(link);
+
+    const first = reply(`First part. ${fragment} More follows.`);
+    const second = { ...reply(`${fragment} Another answer.`), id: "a2", parentId: first.id, at: first.at + 1 };
+    await reconnect(room, [user, first, second]);
+    expect(host.querySelectorAll(".chat-md a")).toHaveLength(2);
+    expect(live?.isConnected).toBe(false);
+    expect(document.activeElement).not.toBe(link);
+  });
+
+  it("keeps focus on a settled room reply when another task is deleted", async () => {
+    const host = await mount(true);
+    const activeTask = { threadId: "t1", title: "Current task", createdAt: user.at };
+    const otherTask = { ...activeTask, threadId: "t2", title: "Other task" };
+    await emit({ kind: "group", group: { ...group, tasks: [activeTask, otherTask] } });
+    const saved = reply("See [the guide](https://example.com/guide).");
+    await emit(started);
+    await delta(saved.text ?? "");
+    await emit({ kind: "message", threadId: "t1", message: saved });
+    await emit({ kind: "runtime", event: { type: "turn.completed", threadId: "t1", turnId: "turn1" } });
+    const row = host.querySelector('[data-mid="a1"]');
+    const link = row?.querySelector<HTMLAnchorElement>(".chat-md a");
+    expect(link?.textContent).toBe("the guide");
+    link?.focus();
+    expect(document.activeElement).toBe(link);
+
+    await emit({ kind: "group", group: { ...group, busyBotId: null, tasks: [activeTask], messages: [user, saved] } });
+    expect(store.state.groups[0].tasks).toEqual([activeTask]);
+    expect(host.querySelector('[data-mid="a1"]')).toBe(row);
+    expect(row?.querySelector(".chat-md a")).toBe(link);
+    expect(document.activeElement).toBe(link);
   });
 
   it.each([false, true])("keeps the live reply node when reconnect delivers its saved row, room=%s", async (room) => {
