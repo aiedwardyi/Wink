@@ -10,7 +10,7 @@ import { typedByHost } from "./replies.ts";
 import type { Message } from "./store.ts";
 import type { TurnRegistry } from "./turn-registry.ts";
 
-export const IMPORT_MEMORY_TOOL = "import_memory";
+const IMPORT_MEMORY_TOOL = "import_memory";
 // the paste can come a message or two into the chat
 const TOOL_TURNS = 3;
 

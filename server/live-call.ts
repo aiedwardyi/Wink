@@ -24,7 +24,7 @@ import type { TaskResumePacket } from "./task-state.ts";
 import { loadMemory, readMemoryTopic, shownMemory } from "./workspace.ts";
 
 export const LIVE_CALL_FILE = join("diag", "live-call.jsonl");
-export const LIVE_CALL_KEEP = 500;
+const LIVE_CALL_KEEP = 500;
 export const NOTES_MAX_BYTES = 16 * 1024;
 // room for shownMemory's "[n older lines ... were cut here]" line, so the cap never cuts the newest notes
 const CUT_LINE_BYTES = 80;
@@ -41,7 +41,7 @@ const CALL_PICKS_KEPT = 50;
 const picksFileSchema = z.record(z.string(), z.object({ botId: z.string(), picks: callPrefsSchema }));
 const LINES_MAX = 50;
 const LINE_MAX_CHARS = 4_000;
-export const SUMMARY_MODEL = "gemini-3.5-flash-lite";
+const SUMMARY_MODEL = "gemini-3.5-flash-lite";
 const SUMMARY_URL = `https://generativelanguage.googleapis.com/v1beta/models/${SUMMARY_MODEL}:generateContent`;
 const SUMMARY_MAX_CHARS = 280;
 const TRANSCRIPT_MAX_CHARS = 12_000;
@@ -109,7 +109,7 @@ export function isCallKeyCard(secret: Pick<SecretRequestCardData, "requestKey">)
   return secret.requestKey.startsWith(KEY_CARD);
 }
 
-export function newCallId(): string {
+function newCallId(): string {
   return `c-${randomBytes(6).toString("hex")}`;
 }
 
@@ -180,7 +180,7 @@ export async function buildBrief(bot: BotRecord, messages: Message[], userName: 
 }
 
 /** Two short sentences from the person's side, or undefined when Google gives nothing usable. */
-export async function summarizeCall(lines: CallLine[], names: { bot: string; user: string }, key: string, fetchFn: typeof fetch): Promise<string | undefined> {
+async function summarizeCall(lines: CallLine[], names: { bot: string; user: string }, key: string, fetchFn: typeof fetch): Promise<string | undefined> {
   const transcript = lines.map((line) => `${line.who === "user" ? names.user : names.bot}: ${line.text}`).join("\n").slice(-TRANSCRIPT_MAX_CHARS);
   const prompt = [
     `Summarize this voice call between ${names.user} and ${names.bot} in at most two short sentences, written to ${names.user} as "you".`,
@@ -225,7 +225,7 @@ export function callLinesSinceLastUserTurn(messages: Message[], excludeIds: Read
   return lines.length ? [[CALL_LINES_HEAD, ...lines].join("\n")] : [];
 }
 
-export function liveSetup(brief: string, locale = "en", voice: LiveVoice = LIVE_VOICE, style: CallStyle = "normal") {
+function liveSetup(brief: string, locale = "en", voice: LiveVoice = LIVE_VOICE, style: CallStyle = "normal") {
   const app = locale === "ko" ? "ko" : "en";
   return {
     model: `models/${LIVE_MODEL}`,

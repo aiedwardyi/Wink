@@ -176,7 +176,7 @@ function VoiceCard({ id, picked, compact, onPick, playing, preview, badge }: {
 }
 
 /** Scrollable grid of voice cards with bottom fade while more voices sit below. */
-export function VoiceGrid({ label, voices = LIVE_VOICES, embedded, value, onPick, playing, preview, badge }: {
+function VoiceGrid({ label, voices = LIVE_VOICES, embedded, value, onPick, playing, preview, badge }: {
   label?: string;
   voices?: readonly LiveVoice[];
   embedded?: boolean;

@@ -17,7 +17,7 @@ import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { replayEngineTag } from "./turn-context.ts";
 
 export const SEARCH_TOOL = "search_my_chats";
-export const SEARCH_CHIP = "Searched your 1:1: ";
+const SEARCH_CHIP = "Searched your 1:1: ";
 const QUERY_CHARS = 200;
 const HITS = 3;
 const TERMS = 6;
@@ -229,7 +229,7 @@ function lineAuthor(line: GroupLine, owner: string, people: People): string {
 }
 
 /** A group line as this PC holds it: the group's name, who wrote it and who it replied to; null when either is not here. */
-export function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms: RoomReads, groupId: string, messageId: string, owner: string) {
+function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms: RoomReads, groupId: string, messageId: string, owner: string) {
   const group = store.group(groupId);
   const source = !group ? rooms.joined(groupId) : group.dm ? null : {
     name: group.name,

@@ -13,7 +13,7 @@ const SLANT = 0.3;
 /** Engines that report a 5h and a 7d window; the rest show their own windows (Gemini its daily one). */
 const SESSION_WEEK = new Set(["claude", "codex", "grok"]);
 
-export function windowLabel(window: Pick<UsageBoardWindow, "id" | "kind" | "windowMinutes">, t: Translate) {
+function windowLabel(window: Pick<UsageBoardWindow, "id" | "kind" | "windowMinutes">, t: Translate) {
   const minutes = window.windowMinutes;
   const base = window.kind === "session" ? t("usage.limits.sessionShort")
     : minutes === 10080 || (window.kind === "week" && minutes === null) ? t("usage.limits.weeklyShort")

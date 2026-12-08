@@ -546,4 +546,3 @@ export function createUsageStats(options: UsageStatsOptions) {
   };
 }
 
-export type UsageStats = ReturnType<typeof createUsageStats>;

@@ -94,7 +94,7 @@ export function sshFailure(target, error, stderr) {
 }
 
 /** Runs a PowerShell script on the host over ssh with `input` on its stdin. */
-export function runSsh(target, script, input = "", timeout = OPEN_MS) {
+function runSsh(target, script, input = "", timeout = OPEN_MS) {
   return new Promise((resolve, reject) => {
     const child = execFile("ssh", remoteSshArgs(target, script), { windowsHide: true, timeout, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(sshFailure(target, error, stderr));

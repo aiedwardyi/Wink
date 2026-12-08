@@ -28,10 +28,10 @@ const WINDOWS_READY_TIMEOUT_MS = 15_000;
 const SHUTDOWN_TIMEOUT_MS = 500;
 const QUIT_PANE_MS = 1_000;
 const KEEP_IDLE_MS = 2 * 60_000;
-export const TERMINAL_ACTIVITY_COALESCE_MS = 750;
-export const TERMINAL_ACTIVITY_ACK_COOLDOWN_MS = 3_000;
-export const TERMINAL_STALL_MS = 120_000;
-export const TERMINAL_TURN_END_MS = 90_000;
+const TERMINAL_ACTIVITY_COALESCE_MS = 750;
+const TERMINAL_ACTIVITY_ACK_COOLDOWN_MS = 3_000;
+const TERMINAL_STALL_MS = 120_000;
+const TERMINAL_TURN_END_MS = 90_000;
 // A final report can leave the spinner up while the worker signs off.
 const REPORT_WRAP_MS = 60_000;
 // A worker idle on its own background jobs keeps its turn-end note this long at most.
@@ -85,8 +85,8 @@ const WAIT_POLL_MS = 100;
 const READ_WAIT_DEFAULT_MS = 15_000;
 const READ_WAIT_MAX_MS = 60_000;
 // Pre-started main shells nobody has shown yet: at most this many, each for this long.
-export const PRESTART_LIMIT = 3;
-export const PRESTART_IDLE_MS = 10 * 60_000;
+const PRESTART_LIMIT = 3;
+const PRESTART_IDLE_MS = 10 * 60_000;
 // A stray Enter on an empty Claude prompt submits its suggestion as a real turn.
 const BOT_PANE_ENV = { CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false" };
 // conpty.dll asks once at start and holds the shell about 3 s for the answer; a panel only replays it, so the host answers as xterm.js would.
@@ -455,14 +455,14 @@ const ZSH_MARKS = {
 };
 
 /** Args and env that load the user's own startup files and then the prompt marks; null for a shell without them. */
-export function unixShellMarks(shell, dir, login, env) {
+function unixShellMarks(shell, dir, login, env) {
   const name = path.basename(shell).replace(/\.exe$/i, "");
   if (name === "bash") return { args: ["--rcfile", path.join(dir, "orbit.bash")], env: login ? { ORBIT_SHELL_LOGIN: "1" } : {} };
   if (name === "zsh") return { args: login ? ["-l"] : [], env: { ZDOTDIR: path.join(dir, "zsh"), ORBIT_USER_ZDOTDIR: env.ZDOTDIR || env.HOME || "" } };
   return null;
 }
 
-export function writeShellMarks(root = os.tmpdir()) {
+function writeShellMarks(root = os.tmpdir()) {
   const dir = fs.mkdtempSync(path.join(root, "orbit-shell-"));
   fs.writeFileSync(path.join(dir, "orbit.bash"), BASH_MARKS + "\n", { mode: 0o600 });
   fs.mkdirSync(path.join(dir, "zsh"), { mode: 0o700 });
@@ -547,7 +547,7 @@ const execText = (file, args, options) => new Promise((resolve, reject) => {
 });
 
 /** Every process as { pid, ppid, created } in epoch ms; POSIX creation times are whole seconds. */
-export async function listProcesses(platform = process.platform, env = process.env) {
+async function listProcesses(platform = process.platform, env = process.env) {
   if (platform === "win32") {
     const script = "Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } }";
     const shell = path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");

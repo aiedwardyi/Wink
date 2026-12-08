@@ -227,6 +227,4 @@ module.exports = {
   readPersistedSkin,
   savedOrSystemSkin,
   writePersistedSkin,
-  preferencePath,
-  migrateSkin,
 };

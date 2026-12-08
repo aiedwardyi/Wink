@@ -19,7 +19,7 @@ import { removeRotatingLog } from "./rotating-log.ts";
 import { isOwnerRoomCode, isSeatKey, openSeat, sealSeat, seatKey } from "./rooms/seat-key.ts";
 import { UNTITLED_TASK, type GroupDefaultResponder, type GroupRecord, type Store } from "./store.ts";
 
-export const ROOM_SYNC_FILE = "room-sync.json";
+const ROOM_SYNC_FILE = "room-sync.json";
 
 export interface RoomSyncHost {
   dataDir: string;

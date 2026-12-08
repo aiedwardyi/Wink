@@ -20,7 +20,7 @@ export function errorReportEndpoint(dsn) {
 }
 
 // Sentry store: ID/hour/code/build map to event_id/timestamp/message/release; remaining facts use tags/extra.
-export function errorReportBytes(report) {
+function errorReportBytes(report) {
   return JSON.stringify({
     event_id: report.reportId, timestamp: report.utcHour * 3600, message: report.code, release: report.build,
     tags: { platform: report.platform, arch: report.arch, process: report.process, site: String(report.site), ...report.errorName && { errorName: report.errorName }, ...report.frame && { frame: report.frame } },

@@ -18,7 +18,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { resolveLocalFile } from "./attachments.ts";
 import { generatedImagesDir } from "./generate-image.ts";
 
-export const CALL_API_TIMEOUT_MS = 60_000;
+const CALL_API_TIMEOUT_MS = 60_000;
 export const CALL_API_TEXT_CHARS = 20_000;
 const MAX_RESPONSE_BYTES = 15 * 1024 * 1024;
 const KEY_USES_FILE = "key-uses.json";
@@ -82,7 +82,7 @@ export const missingKeyMessage = (id: BrokeredCredentialId | CustomCredentialId)
     ? `No key saved for ${id.slice(7)}. Call request_credential with credential_id "custom" and service { name, host: "${id.slice(7)}" }, end the turn, then retry call_api.`
     : `No ${CREDENTIAL_TARGETS[id].label} saved. If a signed-in engine can do the job as a worker pane or teammate bot, use that instead. Otherwise call request_credential with ${id}, end the turn, then retry call_api.`;
 
-export function redactKey(text: string, key: string): string {
+function redactKey(text: string, key: string): string {
   return (key ? text.split(key).join("[key]") : text).replace(/\b(?:sk|xai)-[\w*.-]{8,}/g, "[key]");
 }
 

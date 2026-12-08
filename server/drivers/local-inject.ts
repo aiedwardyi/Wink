@@ -26,7 +26,7 @@ export const LOCAL_HOSTS: LocalHost[] = [
   { id: "unsloth_api", label: "Unsloth", baseUrl: "http://127.0.0.1:8888/v1", apiKeyEnv: "UNSLOTH_STUDIO_AUTH_TOKEN" },
 ];
 
-export const INJECT_SEP = "::";
+const INJECT_SEP = "::";
 
 const HOST_BY_ID = new Map(LOCAL_HOSTS.map((host) => [host.id, host]));
 const MODEL_ID = /^[\w][\w./:+-]*$/;

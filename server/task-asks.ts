@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
-export const ASK_STATUSES = ["open", "building", "waiting-for-user", "done", "declined"] as const;
+const ASK_STATUSES = ["open", "building", "waiting-for-user", "done", "declined"] as const;
 // parked is saved as open with until, so the user's screen shows it as before
 export const ASK_UPDATE_STATUSES = [...ASK_STATUSES, "parked"] as const;
 export const ASK_VERDICT_MS = 3 * 24 * 60 * 60 * 1000;

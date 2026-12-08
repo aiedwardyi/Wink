@@ -14,7 +14,7 @@ export function anchorForTip(
 }
 
 /** Bottom of the Windows caption strip, which paints over any tip under it. */
-export function captionInset() {
+function captionInset() {
   if (typeof document === "undefined") return 0;
   return document.querySelector(".orbit-windows-caption")?.getBoundingClientRect().bottom ?? 0;
 }

@@ -63,7 +63,7 @@ const DEVICES_FILE = join(DATA_DIR, "devices.json");
 export const PAIRING_TTL_MS = 120_000;
 export const MAX_PAIRING_ATTEMPTS = 5;
 /** Bounds the file, and a fleet of 20 phones is already an odd story. */
-export const MAX_DEVICES = 20;
+const MAX_DEVICES = 20;
 /** lastSeen is a UI nicety, not an audit log — don't write on every request. */
 const LAST_SEEN_WRITE_MS = 60_000;
 

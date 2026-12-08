@@ -11,7 +11,7 @@ import { en } from "./i18n-catalog";
 import type { Message } from "@/state/store";
 import { termVerb } from "@/lib/terminal-skin";
 
-export type ApprovalLabel = "auto" | "always" | "review";
+type ApprovalLabel = "auto" | "always" | "review";
 
 export type ServerNotice =
   | { kind: "approval"; label: ApprovalLabel; tool: string; summary: string }
@@ -254,7 +254,7 @@ export function isServerLine(name: string): boolean {
   return SERVER_LINES.some((line) => line.re.test(body));
 }
 
-export function isApprovalNotice(message: Message): boolean {
+function isApprovalNotice(message: Message): boolean {
   return classifyServerNotice(message.tool?.name ?? "")?.kind === "approval";
 }
 

@@ -12,7 +12,7 @@ import { replyExcerpt } from "./replies.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import { addQuestionAsk, answerQuestionAsk, isOpenAsk, lastAskIdOf, type AskBook, type SavedAsks, type TaskAsk } from "./task-asks.ts";
 
-export const ASK_USER_TITLE = "Your bot has a question";
+const ASK_USER_TITLE = "Your bot has a question";
 export const ASK_USER_QUESTION_MAX = 2_000;
 const CHOICE_MAX = 200;
 const CLOSED_QUESTION_CHARS = 200;
@@ -50,7 +50,7 @@ export function askUserChoices(raw: readonly AskChoice[]): string[] {
 }
 
 /** The choices' labels, and each one's one-line detail ("" for none) when any has one. */
-export function askUserOptions(raw: readonly AskChoice[]): { options: string[]; details?: string[] } {
+function askUserOptions(raw: readonly AskChoice[]): { options: string[]; details?: string[] } {
   const options: string[] = [];
   const details: string[] = [];
   for (const value of raw) {

@@ -1,4 +1,4 @@
-export type ScreenPreviewFailurePhase = "cancelled" | "unavailable" | "error";
+type ScreenPreviewFailurePhase = "cancelled" | "unavailable" | "error";
 
 export type ScreenPreviewStartResult =
   | { ok: true; stream: MediaStream }

@@ -14,7 +14,7 @@ const askLimit = () => {
 };
 
 /** The model reads the id from the text too, so an older proxy still shows it. */
-export const askTimeoutText = (botName: string, taskId: string) =>
+const askTimeoutText = (botName: string, taskId: string) =>
   `@${botName} is still working (over ${askLimit()}). Task id: ${taskId}. Collect the reply with wait_delegation; do not ask again.`;
 
 export interface AskReply {

@@ -52,9 +52,8 @@ const postSchema = z.object({
   author: authorSchema.optional(),
 });
 
-export type BoardAuthor = z.infer<typeof authorSchema>;
+type BoardAuthor = z.infer<typeof authorSchema>;
 export type BoardPost = z.infer<typeof postSchema>;
-export type BoardKind = BoardPost["kind"];
 export type NewBoardPost = Pick<BoardPost, "author_bot_id" | "kind" | "title" | "body" | "source_ref"> & Partial<Pick<BoardPost, "parent_id" | "project_id" | "error_sig" | "status" | "fix">>;
 
 const clean = (text: string, max: number) => redactSecretsInText(text.trim()).slice(0, max);
@@ -76,7 +75,7 @@ export function errorSig(text: string): string {
 
 const STOP = new Set("the and for are but not you your with this that from have has had was were will can could would should into onto about when then than there their they them our out off its it's isn't can't don't didn't won't been being which what who how why all any some just also only very more most need needs".split(" "));
 
-export function boardWords(text: string): string[] {
+function boardWords(text: string): string[] {
   const words = text.toLowerCase().normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((word) => word.length >= 3 && !STOP.has(word) && !/^\d+$/.test(word));
   return [...new Set(words)];
 }
@@ -273,7 +272,6 @@ export function createBoard(options: BoardOptions) {
     writeFileAtomic(join(options.dir, `${post.id}.json`), `${JSON.stringify(post, null, 2)}\n`);
     posts().set(post.id, post);
   };
-
 
   // copied chat stays on disk but is never read back, nor the fix it wrote into its parent
   const readable = (): Map<string, BoardPost> => {

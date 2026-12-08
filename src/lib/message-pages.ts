@@ -58,7 +58,7 @@ export function createEarlierWindow(messages: Message[], {
   return { start, end };
 }
 
-export async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
+async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
   const page = await api(`/api/threads/${threadId}/messages?limit=${MESSAGE_PAGE}&before=${encodeURIComponent(before)}${pages > 1 ? `&pages=${pages}` : ""}`);
   return { messages: Array.isArray(page?.messages) ? page.messages : [], hasMore: page?.hasMore === true };
 }

@@ -125,9 +125,9 @@ const routineRequestCardDataSchema = z.object({
   resultId: z.string().min(1).max(128).optional(),
 }).strict();
 
-export type RoutineToolScheduleInput = z.infer<typeof routineToolScheduleSchema>;
+type RoutineToolScheduleInput = z.infer<typeof routineToolScheduleSchema>;
 export type RoutineToolDefinitionInput = z.infer<typeof routineToolDefinitionSchema>;
-export type RoutineToolChangesInput = z.infer<typeof routineToolChangesSchema>;
+type RoutineToolChangesInput = z.infer<typeof routineToolChangesSchema>;
 export type RoutineProposalInput = z.input<typeof routineProposalSchema>;
 type ParsedRoutineProposal = z.output<typeof routineProposalSchema>;
 
@@ -223,7 +223,7 @@ export type ResolveRoutineRequestResult =
       resultId: string;
     };
 
-export class RoutineRequestError extends Error {
+class RoutineRequestError extends Error {
   readonly status: number;
 
   constructor(message: string, status = 400) {

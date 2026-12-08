@@ -10,7 +10,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { sectionKey, type Message, type Store } from "./store.ts";
 import { teamIdToken, teamOwnerHash, teamRelayBase, teamRelayOrigin, type TeamTokenSource } from "./team-stats.ts";
 
-export const TEAM_SNAG_POLL_MS = 10 * 60_000;
+const TEAM_SNAG_POLL_MS = 10 * 60_000;
 const NOTE_MAX = 8000;
 const TAILS_WHEN_LONG = 2;
 const FILED_KEEP_MS = 15 * 24 * 60 * 60_000;

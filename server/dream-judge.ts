@@ -5,7 +5,7 @@ import type { NoteGenerator, NoteOut } from "./memory-pass.ts";
 import { loadWindow, negates, noteLines, planTidy, replaces, tokens, twinKey, type Move, type NoteLine } from "./memory-sleep.ts";
 import { hiddenFromRecall } from "./recall-row.ts";
 
-export const DREAM_MOVES_MAX = 20;
+const DREAM_MOVES_MAX = 20;
 export const DREAM_GEMINI = "gemini-4-hydrogen-low";
 /** Why a judge cannot run here: not set up on this PC, its account not ready, out of usage or signed out. */
 export type JudgeOut = NoteOut | { why: "off" | "unavailable" };
@@ -39,7 +39,7 @@ const ref = (line: NoteLine) => `L${line.at + 1}`;
 const withoutStamp = (text: string) => text.replace(STAMP, " ");
 
 /** Every day the note itself names, not its Auto Notes stamp; a day with no year is in today's year. */
-export function writtenDays(text: string, today: string): string[] {
+function writtenDays(text: string, today: string): string[] {
   const body = withoutStamp(text);
   const days = [...body.matchAll(FULL_DATE)].map(([, y, m, d]) => `${y}-${m}-${d}`);
   const rest = body.replace(FULL_DATE, " ");
@@ -139,13 +139,13 @@ const facts = (text: string) => [
 ];
 
 /** Every fact of the dropped line is in the lines that keep it. */
-export function factsSurvive(drop: string, by: readonly string[]): boolean {
+function factsSurvive(drop: string, by: readonly string[]): boolean {
   const kept = by.join("\n").toLowerCase();
   return facts(drop).every((fact) => kept.includes(fact.toLowerCase()));
 }
 
 /** Every word of the dropped line is in the lines that keep it, and they add no word that turns it. */
-export function covers(drop: string, by: readonly string[]): boolean {
+function covers(drop: string, by: readonly string[]): boolean {
   const need = lower(drop);
   const have = by.flatMap(lower);
   return need.length > 0 && need.every((word) => have.includes(word)) && !have.filter((word) => !need.includes(word)).some(negates);

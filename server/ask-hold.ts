@@ -7,7 +7,7 @@ import type { BotRecord, Store } from "./store.ts";
 export const ASK_HOLD_CAP_MS = 30_000;
 
 /** The asker's turn in this thread is still running. */
-export function turnRunsIn(bot: Pick<BotRecord, "busy" | "activeThreadId"> | null | undefined, threadId: string): boolean {
+function turnRunsIn(bot: Pick<BotRecord, "busy" | "activeThreadId"> | null | undefined, threadId: string): boolean {
   return Boolean(bot?.busy) && bot?.activeThreadId === threadId;
 }
 

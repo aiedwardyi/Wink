@@ -9,19 +9,19 @@ import { linkedFileGrant, PC_HOLDER } from "./linked-files.ts";
 
 export const PHONE_COOKIE = "__Host-wink_phone";
 /** 400 days, the browser cap; the server re-sets it weekly and expires idle phones itself. */
-export const PHONE_COOKIE_MAX_AGE_S = 34_560_000;
+const PHONE_COOKIE_MAX_AGE_S = 34_560_000;
 
 /** Routes that only the PC itself may use. */
 const LOCAL_ONLY_EXACT = new Set(["/api/mailbox", "/remote", "/api/remote-link"]);
 const LOCAL_ONLY_PREFIXES = ["/api/internal/", "/api/phone-relay/", "/api/phone/"];
 /** The Wink app claiming a browser's Google sign-in for its own PC window. */
-export const APP_CLAIM_PATH = "/api/phone/app-claim";
+const APP_CLAIM_PATH = "/api/phone/app-claim";
 /** Pre-auth phone routes under /api/phone/. */
 const PHONE_PUBLIC = new Set(["/api/phone/pair", "/api/phone/google/start", "/api/phone/google", APP_CLAIM_PATH]);
 /** A relay browser signing itself out. */
 const SIGN_OUT_PATH = "/api/phone/sign-out";
 /** Whether a short code is still this PC's, for the sign-in page. */
-export const OPEN_CODE_PATH = "/api/phone/open-code";
+const OPEN_CODE_PATH = "/api/phone/open-code";
 
 export interface RelayRequestLine {
   method?: string;

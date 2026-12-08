@@ -5,7 +5,7 @@ import type { MessageKey } from "./i18n-catalog";
 import type { Translate } from "./i18n";
 import type { Bot, TaskUsage } from "@/state/store";
 
-export const EMPTY_USAGE: TaskUsage = { input: 0, output: 0, costUsd: null, turns: 0 };
+const EMPTY_USAGE: TaskUsage = { input: 0, output: 0, costUsd: null, turns: 0 };
 
 /** True when a stored cost is a real number (not null, NaN, or Infinity). */
 export function hasFiniteCost(value: unknown): value is number {
@@ -214,10 +214,10 @@ export function planMeterWindows(
   );
 }
 
-export const STALE_READING_MS = 60 * 60_000;
+const STALE_READING_MS = 60 * 60_000;
 
 /** How old a limits reading is, as `5m` / `2h` / `3d`. */
-export function readingAge(observedAt: string, now = Date.now()): { key: MessageKey; vars: Record<string, number> } {
+function readingAge(observedAt: string, now = Date.now()): { key: MessageKey; vars: Record<string, number> } {
   const minutes = Math.max(0, Math.floor((now - Date.parse(observedAt)) / 60_000));
   return minutes < 60
     ? { key: "usage.limits.refreshAgeMinutes", vars: { minutes } }

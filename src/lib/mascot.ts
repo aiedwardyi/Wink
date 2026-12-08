@@ -44,7 +44,7 @@ const CURSOR_STATES = [
 
 type CursorState = (typeof CURSOR_STATES)[number];
 export type MausState = CursorState;
-export const MAUS_STATES = CURSOR_STATES;
+const MAUS_STATES = CURSOR_STATES;
 
 export const MAUS_COLOR_NAMES = [
   "green",
@@ -97,7 +97,7 @@ export function mausColorHex(color: string | null | undefined): string {
   return MAUS_COLORS[DEFAULT_MAUS_COLOR];
 }
 
-export const MAUS_MOTIONS = [
+const MAUS_MOTIONS = [
   "arrive",
   "switch",
   "customize",

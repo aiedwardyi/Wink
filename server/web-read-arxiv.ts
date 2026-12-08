@@ -1,7 +1,7 @@
 // arXiv papers: the HTML full text first, then the page the link named, then the other one.
 const ID = /^(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?$/i;
 
-export type ArxivKind = "HTML" | "abstract" | "PDF";
+type ArxivKind = "HTML" | "abstract" | "PDF";
 export type ArxivRoute = { reads: Array<[ArxivKind, URL]>; pdf: URL };
 
 /** The reads for an arxiv.org/abs or /pdf link; null for anything else. */

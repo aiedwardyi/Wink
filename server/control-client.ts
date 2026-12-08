@@ -16,7 +16,7 @@
 // The state is cached briefly so a computer_batch of two dozen actions
 // doesn't turn into two dozen loopback round trips.
 
-export interface ControlState {
+interface ControlState {
   /** The person is driving; actions must be refused, not queued. */
   held: boolean;
   /** A help request the person has neither answered nor dismissed. */

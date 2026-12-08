@@ -21,7 +21,7 @@ const prefixKey = (messages: Message[]) => JSON.stringify(messages.map((message)
 type BuildInstance = Pick<ProviderInstance, "driverKind" | "generateText" | "textModel" | "textTimeoutMs">;
 
 /** What the next send would hand prepareModelContext for this path. */
-export interface SendInputs {
+interface SendInputs {
   instance: BuildInstance;
   contextWindow: number;
   taskRecordText: string;

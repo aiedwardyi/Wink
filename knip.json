@@ -1,0 +1,78 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "include": [
+    "files",
+    "exports",
+    "types"
+  ],
+  "entry": [
+    "src/main.tsx",
+    "electron/main.mjs",
+    "electron/verify-child.mjs",
+    "electron/preload.cjs",
+    "scripts/**/*.{mjs,cjs,mts,ts}",
+    "tools/**/*",
+    "test/**/*",
+    "**/*.node-test.mjs",
+    "**/*.test.{ts,tsx,mts,js,mjs}",
+    "electron/verify-stub-run.mjs",
+    "scripts/fixtures/verify-host/*.js",
+    ".claude/skills/**/*.{mjs,cjs}",
+    "server/computer-proxy.ts",
+    "server/connector-proxy.ts",
+    "server/permission-proxy.ts",
+    "server/drivers/antigravity-auth-cli.ts",
+    "server/drivers/dweb-proxy.ts",
+    "server/drivers/side-hook.cjs",
+    "server/testing/clock-hook.ts",
+    "server/testing/cold-turn-hook.ts",
+    "server/testing/fake-acp-cli.ts",
+    "server/testing/fake-agy-cli.ts",
+    "server/testing/fake-codex-app-server.ts",
+    "server/testing/fake-msp-cli.ts",
+    "server/testing/folder-check-hook.ts",
+    "server/testing/golden-hook.ts",
+    "server/testing/main-sql-spy.ts",
+    "server/testing/roomy-host.cjs",
+    "server/testing/slow-version-cli.ts",
+    "server/testing/spawn-log-hook.ts"
+  ],
+  "project": [
+    "**/*.{ts,tsx,mts,cts,js,mjs,cjs}"
+  ],
+  "ignore": [
+    "relay/**",
+    "site/**"
+  ],
+  "ignoreFiles": [
+    "**/*.d.mts"
+  ],
+  "ignoreIssues": {
+    "server/rooms/translate.ts": [
+      "exports"
+    ],
+    "src/lib/room-translate.ts": [
+      "exports"
+    ],
+    "companion/src/control.ts": [
+      "exports"
+    ],
+    "electron/codex-promo.mjs": [
+      "exports"
+    ],
+    "electron/verify-protocol.mjs": [
+      "exports"
+    ],
+    "shared/claude-launch-env.mjs": [
+      "exports"
+    ],
+    "src/lib/mascot.ts": [
+      "types"
+    ]
+  },
+  "paths": {
+    "@/*": [
+      "src/*"
+    ]
+  }
+}

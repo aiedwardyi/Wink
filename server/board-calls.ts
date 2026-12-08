@@ -13,7 +13,7 @@ export type ForumHold = { kind: "ask" | "call" | "recall" | "helped" | "missed";
 export const FORUM_HOLDS_FILE = "forum-holds.ndjson";
 
 /** At most this many posts ride back to a held call (~200 tokens). */
-export const BOARD_HITS = 2;
+const BOARD_HITS = 2;
 const HIT_CHARS = 240;
 const MIN_SHARE = 0.6;
 const ASK_MIN_HITS = 3;

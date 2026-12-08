@@ -18,7 +18,7 @@ export function effectiveDefaultResponder(
   return members[0] ? { kind: "member", botId: members[0].id } : { kind: "mentions" };
 }
 
-export function defaultResponderName(group: Pick<Group, "defaultResponder">, members: Array<Pick<Bot, "id" | "name">>): string | null {
+function defaultResponderName(group: Pick<Group, "defaultResponder">, members: Array<Pick<Bot, "id" | "name">>): string | null {
   const value = effectiveDefaultResponder(group, members);
   if (value.kind !== "member") return null;
   return members.find((member) => member.id === value.botId)?.name ?? null;

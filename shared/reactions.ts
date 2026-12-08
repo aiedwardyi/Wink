@@ -8,7 +8,7 @@ export const EXTENDED_REACTIONS = [
   "💀", "🎉",
 ] as const;
 
-export interface ReactionMark {
+interface ReactionMark {
   emoji: string;
   by: string;
 }
@@ -54,7 +54,7 @@ const TONE: Record<string, string> = {
 const MAX_REACTION_MESSAGES = 12;
 const MAX_REACTION_EXCERPT = 80;
 /** Wrapper-owned first line. Idempotency looks only at this prefix, not mid-text. */
-export const REACTION_PROMPT_PREFIX =
+const REACTION_PROMPT_PREFIX =
   "The following message reactions are conversation feedback.";
 
 export function reactionTone(emoji: string): string {

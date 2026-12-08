@@ -7,14 +7,14 @@ import { BUILT_REMINDER, parsePaneNote } from "../shared/pane-note.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
-export const MAILBOX_GRANT_PREFIX = "orbit-mailbox-v1";
-export const PANE_WEB_GRANT_PREFIX = "orbit-web-v1";
+const MAILBOX_GRANT_PREFIX = "orbit-mailbox-v1";
+const PANE_WEB_GRANT_PREFIX = "orbit-web-v1";
 export const MAILBOX_SECRET_FILE = "mailbox-secret";
 export const MAILBOX_STALE_GRANT = "stale grant: Wink's mailbox key changed, restart this pane";
 const MAILBOX_SECRET_RE = /^[a-f0-9]{64}$/;
 export const MAILBOX_NOTE_MAX_CHARS = 8000;
-export const MAILBOX_BODY_MAX_BYTES = 16 * 1024;
-export const MAILBOX_BODY_TIMEOUT_MS = 10_000;
+const MAILBOX_BODY_MAX_BYTES = 16 * 1024;
+const MAILBOX_BODY_TIMEOUT_MS = 10_000;
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 
@@ -70,7 +70,7 @@ export function mailboxSecretFor(userData: string | undefined, warn: (line: stri
 }
 
 /** Leads the grant so a key change reads as "stale", not "forged". */
-export function mailboxKeyId(secret: string): string {
+function mailboxKeyId(secret: string): string {
   return createHash("sha256").update(`${MAILBOX_GRANT_PREFIX}:key:${secret}`).digest("hex").slice(0, 8);
 }
 
@@ -83,7 +83,7 @@ export const mailboxGrant = paneGrant(MAILBOX_GRANT_PREFIX);
 /** orbit-web's grant: same key and scope as the mailbox's, never valid there. */
 export const paneWebGrant = paneGrant(PANE_WEB_GRANT_PREFIX);
 
-export function mailboxGrantMatches(header: string | string[] | undefined, token: string, pane: string, bot: string, teacher: string, grant: PaneGrant = mailboxGrant): boolean {
+function mailboxGrantMatches(header: string | string[] | undefined, token: string, pane: string, bot: string, teacher: string, grant: PaneGrant = mailboxGrant): boolean {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- HTTP authorization is untyped request input.
   if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
   const got = Buffer.from(header.slice(7));

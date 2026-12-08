@@ -54,7 +54,7 @@ interface PendingDelegationItem extends DelegationItem {
   approved?: boolean;
 }
 
-export type DelegationOutcome = "done" | "failed" | "denied" | "busy_gave_up" | "dropped" | "error" | "queued" | "running";
+type DelegationOutcome = "done" | "failed" | "denied" | "busy_gave_up" | "dropped" | "error" | "queued" | "running";
 
 export interface DelegationReceipt {
   id: string;

@@ -33,7 +33,7 @@ function settledApproval(card: OptionCardData, translate: Translate): string {
 }
 
 /** A seeded quiz nobody answered: nothing to show. Choosing sets answered. */
-export function isIgnoredOnboardingCard(message: PreviewBot["messages"][number]): boolean {
+function isIgnoredOnboardingCard(message: PreviewBot["messages"][number]): boolean {
   return isOnboardingCard(message) && !message.card?.answered;
 }
 

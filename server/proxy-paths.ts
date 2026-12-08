@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 export const SERVER_ROOT = dirname(fileURLToPath(import.meta.url));
 
 /** .ts in dev, where node strips types; the compiled sibling once packaged. */
-export function resolveProxy(relative: string): string {
+function resolveProxy(relative: string): string {
   const source = join(SERVER_ROOT, `${relative}.ts`);
   return existsSync(source) ? source : join(SERVER_ROOT, `${relative}.js`);
 }

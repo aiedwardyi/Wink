@@ -4,8 +4,8 @@ import { watchMemoryChange } from "./memory-clean-events";
 import { forgetMemory } from "./memory-last";
 import type { Message } from "@/state/store";
 
-export type CleanFile = "MEMORY.md" | `memory/${string}.md`;
-export type MemoryCleanSummary = { run: MemoryCleanRun | null };
+type CleanFile = "MEMORY.md" | `memory/${string}.md`;
+type MemoryCleanSummary = { run: MemoryCleanRun | null };
 export type MemoryCleanRun = {
   runId: string;
   at: number;
@@ -38,7 +38,7 @@ export type DreamRun = {
   runUntil: number;
   dropUntil: number;
 };
-export type MemoryCleanUndoResult =
+type MemoryCleanUndoResult =
   | { ok: true; revision: string; restored: number; skipped: number }
   | { ok: false; error: "no-run" | "not-newest" | "undone" | "busy" };
 

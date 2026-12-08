@@ -633,10 +633,10 @@ interface QueueReceiptSnapshot {
 
 export type BotAnnouncement = Omit<Bot, "messages"> & { messages?: Message[] };
 
-export type MemoryTarget = { line: string } | { cleanup: true };
+type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
-export interface KeptSend {
+interface KeptSend {
   draftId: string;
   text: string;
 }

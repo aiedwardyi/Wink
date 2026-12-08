@@ -1,5 +1,5 @@
 export const TERMINAL_OPENED_KEY = "openmausbot.terminalOpened.v1";
-export const PRESTART_DELAY_MS = 1_500;
+const PRESTART_DELAY_MS = 1_500;
 // TerminalWorkspace's 13px font at 1.25 line height, inside its header and footer.
 // A guess is enough: the panel resizes the shell when it is shown.
 const CELL_WIDTH = 7.8;

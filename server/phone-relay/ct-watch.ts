@@ -15,9 +15,9 @@ import { readKeyHistory, spkiFingerprint } from "./store.ts";
 
 export const CT_FIRST_CHECK_MS = 10 * 60_000;
 export const CT_INTERVAL_MS = 24 * 60 * 60_000;
-export const CT_TIMEOUT_MS = 20_000;
-export const CT_LIST_MAX_BYTES = 2 * 1024 * 1024;
-export const CT_CERT_MAX_BYTES = 64 * 1024;
+const CT_TIMEOUT_MS = 20_000;
+const CT_LIST_MAX_BYTES = 2 * 1024 * 1024;
+const CT_CERT_MAX_BYTES = 64 * 1024;
 export const CT_MAX_CERTS_PER_RUN = 20;
 
 export interface CtSource {

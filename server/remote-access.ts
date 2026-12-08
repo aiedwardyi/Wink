@@ -21,8 +21,8 @@ import { writeFileAtomic } from "./atomic.ts";
 import { parseJson, type JsonValue } from "./schema.ts";
 import { loginText, signInTailscale, tailnetDevices, tailscaleCommands, tailscaleStatusSchema, winkPeers } from "./tailscale-setup.ts";
 
-export const REMOTE_KEY_FILE = "remote-key.json";
-export const REMOTE_COOKIE = "orbit_remote";
+const REMOTE_KEY_FILE = "remote-key.json";
+const REMOTE_COOKIE = "orbit_remote";
 const REMOTE_KEY_RE = /^[a-f0-9]{64}$/;
 const remoteKeyFileSchema = z.object({ key: z.string().regex(REMOTE_KEY_RE) });
 // Anything a DNS hostname cannot contain; such a value fails closed to off.
@@ -89,7 +89,7 @@ export function remoteKeyMatches(provided: string | undefined | null, expected: 
 }
 
 /** Value of the remote cookie in a Cookie header, if present. */
-export function remoteCookieValue(cookieHeader: string | undefined): string | undefined {
+function remoteCookieValue(cookieHeader: string | undefined): string | undefined {
   if (!cookieHeader) return undefined;
   for (const part of cookieHeader.split(";")) {
     const eq = part.indexOf("=");
@@ -99,7 +99,7 @@ export function remoteCookieValue(cookieHeader: string | undefined): string | un
   return undefined;
 }
 
-export const REMOTE_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
+const REMOTE_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
 
 /** Set-Cookie value minting remote access. Max-Age so it outlives the phone browser. */
 export function buildRemoteSetCookie(key: string): string {

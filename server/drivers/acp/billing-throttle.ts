@@ -2,7 +2,7 @@
  * Post-turn billing reads, at most one per account per minute. A turn that
  * skips the read never touches the pipe, so the next prompt cannot race it.
  */
-export const BILLING_READ_EVERY_MS = 60_000;
+const BILLING_READ_EVERY_MS = 60_000;
 
 export function billingThrottle() {
   let last: { account: string; at: number } | null = null;

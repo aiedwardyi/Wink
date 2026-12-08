@@ -112,7 +112,7 @@ export function phoneSetupReducer(
   }
 }
 
-export type PhoneSetupAccountStatus = CompanionAccountState["status"] | "unavailable";
+type PhoneSetupAccountStatus = CompanionAccountState["status"] | "unavailable";
 
 export interface PhoneSetupSnapshot {
   accountStatus: PhoneSetupAccountStatus;
@@ -121,8 +121,6 @@ export interface PhoneSetupSnapshot {
   provisioningTimedOut?: boolean;
   pairingOpen: boolean;
 }
-
-export const PHONE_SETUP_PROVISIONING_TIMEOUT_MS = 30_000;
 
 export function derivePhoneSetupPhase(
   flow: PhoneSetupFlowState,
@@ -141,7 +139,7 @@ export function derivePhoneSetupPhase(
   return "verifying";
 }
 
-export type CompanionPairingMode =
+type CompanionPairingMode =
   | "local-only"
   | "hosted-startable"
   | "hosted-connecting"
@@ -155,7 +153,7 @@ export interface PhoneSetupCompanionSnapshot {
 /** Automatic setup is hosted-HTTPS only. Tailscale and plain local pairing
  * remain explicit user choices, so a tailnet route cannot silently replace
  * hosted access while the account connection is still being prepared. */
-export const companionPairingMode = (
+const companionPairingMode = (
   account: CompanionAccountState | null,
   companion: PhoneSetupCompanionSnapshot | null,
 ): CompanionPairingMode => {

@@ -90,8 +90,6 @@ function normalizeUnreadCount(value) {
 }
 
 module.exports = {
-  DEFAULT_BOUNDS,
-  MIN_BOUNDS,
   normalizeUnreadCount,
   parseWindowState,
   resolveWindowState,

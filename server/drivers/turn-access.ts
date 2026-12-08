@@ -2,7 +2,7 @@ import type { SendTurnInput } from "../contracts.ts";
 import { inertMentions } from "../replies.ts";
 
 /** free: never asks. auto: Wink answers the engine's asks, except risky ones. ask: the user answers. own: the engine's own config decides. off: blocked. */
-export type Grant = "free" | "auto" | "ask" | "own" | "off";
+type Grant = "free" | "auto" | "ask" | "own" | "off";
 export interface TurnAccess {
   edits: Grant;
   commands: Grant;

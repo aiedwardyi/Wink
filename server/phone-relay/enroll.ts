@@ -11,7 +11,7 @@ import type { PhoneRelayEnrollOptions } from "./index.ts";
 import { relayHostFor, relayMode } from "./mode.ts";
 import { loadOrCreateIdentity, ticketProblem, writeTicket } from "./store.ts";
 
-export const ENROLL_CONTEXT = "wink-relay-enroll/1";
+const ENROLL_CONTEXT = "wink-relay-enroll/1";
 export const ENROLL_TIMEOUT_MS = 15_000;
 export const ENROLL_MAX_BYTES = 32 * 1024;
 const MAX_INVITE_LENGTH = 16 * 1024;

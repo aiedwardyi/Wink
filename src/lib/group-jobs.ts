@@ -21,10 +21,10 @@ export interface JobLine {
   why?: string;
 }
 
-export interface JobBot { id: string; name: string; owner?: string; hidden?: boolean }
+interface JobBot { id: string; name: string; owner?: string; hidden?: boolean }
 
 /** A bot the frame lists as answering now; a newer host says whose ask ("host" or "person:<id>") and its step. */
-export interface LiveBot { id: string; since?: number; asker?: string; step?: ToolStep }
+interface LiveBot { id: string; since?: number; asker?: string; step?: ToolStep }
 
 export interface GroupJobsInput {
   lines: readonly JobLine[];

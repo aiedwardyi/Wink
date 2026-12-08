@@ -10,9 +10,9 @@ import { httpsRequest, type HttpsDeps } from "./https.ts";
 import { relayHostFor } from "./mode.ts";
 import type { Identity } from "./store.ts";
 
-export const EAB_CONTEXT = "wink-relay-eab/1";
-export const EAB_TIMEOUT_MS = 15_000;
-export const EAB_MAX_BYTES = 4 * 1024;
+const EAB_CONTEXT = "wink-relay-eab/1";
+const EAB_TIMEOUT_MS = 15_000;
+const EAB_MAX_BYTES = 4 * 1024;
 
 const eabResponseSchema = z.object({
   kid: z.string().min(1).max(512),

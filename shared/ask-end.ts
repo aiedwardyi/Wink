@@ -4,7 +4,7 @@ export type AskEnd = "failed" | "cancelled";
 export const askEndLine = (end: AskEnd, bot: string) => (end === "cancelled" ? "Cancelled." : `${bot} couldn't finish this.`);
 
 /** Failures the host can name. */
-export const ASK_FAIL_REASONS = ["stalled", "timeout", "start"] as const;
+const ASK_FAIL_REASONS = ["stalled", "timeout", "start"] as const;
 export type AskFailReason = (typeof ASK_FAIL_REASONS)[number];
 
 /** Beside `askEnd`, from a newer host: who pressed Stop ("host" or "person:<id>"), or why it failed. Each PC words the line from it; with none, the line's own text stands. */

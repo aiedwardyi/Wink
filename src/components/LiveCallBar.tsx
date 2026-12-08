@@ -134,7 +134,7 @@ export function clock(ms: number): string {
 }
 
 /** What the call's bar, box and widget drive: a same-bot call has no orders or room posts, and only it can be stopped mid-reply. */
-export type CallHandle = Pick<LiveCall, "subscribe" | "state" | "resume" | "mute" | "end"> & Partial<Pick<LiveCall, "answer" | "answerPost">> & { interrupt?: () => void };
+type CallHandle = Pick<LiveCall, "subscribe" | "state" | "resume" | "mute" | "end"> & Partial<Pick<LiveCall, "answer" | "answerPost">> & { interrupt?: () => void };
 export type Live = { call: CallHandle; level: (mic: boolean) => number };
 const SameBotSession = lazyView(() => import("./SameBotSession").then((m) => ({ default: m.SameBotSession })));
 

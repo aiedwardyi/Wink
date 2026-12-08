@@ -5,7 +5,7 @@ import { useI18n } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { useBarTip } from "./BarTip";
 
-export interface TeamPerson {
+interface TeamPerson {
   id: string;
   name: string;
   online: boolean;

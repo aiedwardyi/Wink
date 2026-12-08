@@ -5,8 +5,8 @@ import type { AutoVerdictSource } from "./auto-approve.ts";
 
 export type AutoReviewMode = "off" | "shadow" | "enforce";
 
-export const AUTO_REVIEW_TIMEOUT_MS = 8_000;
-export const MAX_REVIEW_REASON_CHARS = 200;
+const AUTO_REVIEW_TIMEOUT_MS = 8_000;
+const MAX_REVIEW_REASON_CHARS = 200;
 
 export interface ReviewRequest {
   tool: string;

@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { fileMenuTemplate } from "./context-menu.mjs";
 
 // Unlisted types are revealed in their folder, never launched.
-export const OPENABLE_EXTENSIONS = new Set([
+const OPENABLE_EXTENSIONS = new Set([
   "docx", "doc", "xlsx", "xls", "pptx", "ppt", "pdf", "txt", "md", "csv", "json", "rtf", "odt", "ods", "odp", "html", "htm",
   "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "mp3", "wav", "m4a", "mp4", "mov", "webm",
 ]);
@@ -80,7 +80,7 @@ export async function showLocalFile(rawPath, { shell, ...options }) {
 
 // The save dialog confirms before overwriting. Picking the file itself copies
 // nothing; realpath catches it under another case or a short 8.3 name too.
-export async function saveFileCopy(filePath, { dialog, downloads, window, copy, fsp = fs.promises }) {
+async function saveFileCopy(filePath, { dialog, downloads, window, copy, fsp = fs.promises }) {
   const { canceled, filePath: dest } = await dialog.showSaveDialog(window, { defaultPath: path.join(downloads, path.basename(filePath)) });
   if (canceled || !dest || (await fsp.realpath(dest).catch(() => null)) === filePath) return false;
   // A kit page's copy is the page with its kit styles inlined, which the server made; the file itself has none.

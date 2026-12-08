@@ -1,5 +1,5 @@
 export const KEY_STEP = 1.25;
-export const WHEEL_SENSITIVITY = 0.0025;
+const WHEEL_SENSITIVITY = 0.0025;
 
 export interface ZoomFrame {
   viewW: number;
@@ -33,7 +33,7 @@ export function clampScale(scale: number, fit: number): number {
   return Math.min(8, Math.max(fit, scale));
 }
 
-export function clampPan(panX: number, panY: number, sw: number, sh: number, viewW: number, viewH: number) {
+function clampPan(panX: number, panY: number, sw: number, sh: number, viewW: number, viewH: number) {
   const limitX = Math.max(0, (sw - viewW) / 2);
   const limitY = Math.max(0, (sh - viewH) / 2);
   return {

@@ -28,7 +28,7 @@ export interface DriveChange {
   parents: string[];
   file?: DriveFile;
 }
-export interface DriveChangePage { changes: DriveChange[]; newStartPageToken: string }
+interface DriveChangePage { changes: DriveChange[]; newStartPageToken: string }
 export interface DriveClient {
   listRoots(): Promise<DriveFile[]>;
   findOrCreateRoot(): Promise<DriveFile>;
@@ -58,7 +58,7 @@ export class DriveClientError extends Error {
   }
 }
 
-export class DriveIncompleteSearchError extends Error {
+class DriveIncompleteSearchError extends Error {
   constructor() {
     super("Drive search is incomplete");
     this.name = "DriveIncompleteSearchError";

@@ -37,7 +37,7 @@ export function isPackagedAppUrl(url, port) {
   }
 }
 
-export function bootPagePhase(url) {
+function bootPagePhase(url) {
   const html = dataHtml(url);
   if (html.includes(BOOT_MARKER(BOOT_CONNECTING))) return BOOT_CONNECTING;
   if (html.includes(BOOT_MARKER(BOOT_FAILED))) return BOOT_FAILED;

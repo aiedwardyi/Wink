@@ -3,7 +3,7 @@ import { restoreBot, trashBot, type TrashSyncHost } from "./bot-trash-sync.ts";
 import type { BotRecord } from "./store.ts";
 
 const DAY = 86_400_000;
-export const TRASH_KEEP_MS = 30 * DAY;
+const TRASH_KEEP_MS = 30 * DAY;
 
 export interface TrashedBot extends Pick<BotRecord, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop"> {
   daysLeft: number;
@@ -56,4 +56,3 @@ export function createBotTrashActions(deps: {
   };
 }
 
-export type BotTrashActions = ReturnType<typeof createBotTrashActions>;

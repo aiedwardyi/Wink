@@ -29,22 +29,21 @@ import {
   type StoredCert,
 } from "./store.ts";
 
-export const DEFAULT_ACME_DIRECTORY = acme.directory.letsencrypt.production;
+const DEFAULT_ACME_DIRECTORY = acme.directory.letsencrypt.production;
 /** Google Trust Services: the second CA, tried when Let's Encrypt says rate-limited. */
 export const SECOND_ACME_DIRECTORY = "https://dv.acme-v02.api.pki.goog/directory";
 export const RENEW_CHECK_MS = 12 * 60 * 60_000;
 /** Let's Encrypt's asked-for backoff after a failed order: 1 min, 10 min, 100 min, then once a day. */
-export const RETRY_SCHEDULE_MS = [60_000, 10 * 60_000, 100 * 60_000, 24 * 60 * 60_000] as const;
+const RETRY_SCHEDULE_MS = [60_000, 10 * 60_000, 100 * 60_000, 24 * 60 * 60_000] as const;
 export const RETRY_BASE_MS = RETRY_SCHEDULE_MS[0];
-export const RETRY_CAP_MS = RETRY_SCHEDULE_MS[3];
 export const FALLBACK_AFTER_MS = 3 * 24 * 60 * 60_000;
-export const POLL_MS = 2_000;
-export const MAX_POLLS = 30;
+const POLL_MS = 2_000;
+const MAX_POLLS = 30;
 /** Per CA call; covers acme-client's own bounded 5xx/429 retries. */
 export const STEP_TIMEOUT_MS = 120_000;
 /** Per HTTP request to a CA. */
-export const REQUEST_TIMEOUT_MS = 30_000;
-export const MAX_RESPONSE_BYTES = 256 * 1024;
+const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_RESPONSE_BYTES = 256 * 1024;
 
 /**
  * acme-client 5.4.0 sends everything through one shared axios instance with no
@@ -191,7 +190,7 @@ async function createChallengeCert(host: string, keyAuthorization: string, now: 
 }
 
 /** Checks the RFC 8737 challenge certificate before it is served. */
-export function challengeCertProblem(certPem: string, host: string, keyAuthorization: string): string | null {
+function challengeCertProblem(certPem: string, host: string, keyAuthorization: string): string | null {
   try {
     const cert = new X509Certificate(certPem);
     if (cert.subjectAltName !== `DNS:${host}`) return "challenge certificate SAN is not exactly the host";
@@ -239,7 +238,7 @@ function derChildren(buf: Buffer, parent: Der): Der[] {
 const AKI_OID = Buffer.from([0x55, 0x1d, 0x23]);
 
 /** RFC 9773 certID: base64url(AKI keyIdentifier) "." base64url(serial DER content), or null without an AKI. */
-export function ariCertId(certPem: string): string | null {
+function ariCertId(certPem: string): string | null {
   try {
     const raw = new X509Certificate(certPem).raw;
     const cert = derAt(raw, 0, raw.length);

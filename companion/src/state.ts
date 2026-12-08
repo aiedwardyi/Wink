@@ -43,7 +43,7 @@ export const DATA_DIR = process.env.OMB_COMPANION_DIR ?? join(homedir(), ".openm
  * owns to every other account on the machine. This process is the only reader
  * there has ever been. */
 const DIR_MODE = 0o700;
-export const FILE_MODE = 0o600;
+const FILE_MODE = 0o600;
 
 export function ensureDataDir(): void {
   mkdirSync(DATA_DIR, { recursive: true, mode: DIR_MODE });

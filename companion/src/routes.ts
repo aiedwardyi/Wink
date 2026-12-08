@@ -35,7 +35,7 @@ export interface RouteRequest {
 /** The one companion route that crosses into full interactive desktop
  * control. Both the allowlist and capability gate consume this classifier so
  * their security decisions cannot drift apart. */
-export const CLOUD_DESKTOP_JOIN_ROUTE = {
+const CLOUD_DESKTOP_JOIN_ROUTE = {
   method: "POST",
   path: /^\/api\/bots\/[\w-]+\/computer\/join$/,
 } as const;

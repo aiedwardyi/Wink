@@ -75,7 +75,7 @@ export async function rig(options: { enroll?: boolean } = {}): Promise<Rig> {
 }
 
 /** What a CA does for TLS-ALPN-01: connect with acme-tls/1 and read the certificate. */
-export async function validateThroughRelay(relay: FakeRelay, host: string, keyAuthorization: string): Promise<boolean> {
+async function validateThroughRelay(relay: FakeRelay, host: string, keyAuthorization: string): Promise<boolean> {
   const socket = relay.phone(host, ["acme-tls/1"], false);
   try {
     await once(socket, "secureConnect");

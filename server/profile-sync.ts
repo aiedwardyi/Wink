@@ -102,7 +102,7 @@ export interface ProfileSyncOperation {
   deleted?: boolean;
 }
 
-export interface SyncConflict {
+interface SyncConflict {
   id: string;
   entity: SyncEntity;
   entityId: string;
@@ -116,7 +116,7 @@ export interface SyncedBot {
   [key: string]: unknown;
 }
 
-export interface SyncedSection {
+interface SyncedSection {
   id: string;
   [key: string]: unknown;
 }
@@ -126,7 +126,7 @@ export interface SyncedRoom {
   [key: string]: unknown;
 }
 
-export interface SyncOrder {
+interface SyncOrder {
   sectionOrder: string[];
   itemOrder: Record<string, string[]>;
 }
@@ -189,14 +189,6 @@ export function bindSyncId(map: Record<string, string>, localId: string, syncId:
   map[localId] = syncId;
 }
 
-export function flattenReviewedResolutions(
-  reviewed: Record<string, Record<string, string>>,
-): Record<string, string> {
-  const flat: Record<string, string> = {};
-  for (const group of Object.values(reviewed)) Object.assign(flat, group);
-  return flat;
-}
-
 const workspaceSchema = z.object({
   format: z.literal(PROFILE_SYNC_FORMAT),
   version: z.literal(PROFILE_SYNC_VERSION),
@@ -250,7 +242,7 @@ function validateChanges(operation: ProfileSyncOperation): Record<string, unknow
   return parsed.data as Record<string, unknown>;
 }
 
-export function parseSyncOperation(value: unknown): ProfileSyncOperation {
+function parseSyncOperation(value: unknown): ProfileSyncOperation {
   const parsed = operationSchema.safeParse(value);
   if (!parsed.success) throw new Error("Invalid profile sync operation");
   const operation = parsed.data as ProfileSyncOperation;
@@ -555,12 +547,12 @@ export function validateSyncFolder(folder: string): string {
 }
 
 export const PROFILE_SYNC_ASSETS_DIR = "assets";
-export const PROFILE_SYNC_MAX_AVATAR_BYTES = 10 * 1024 * 1024;
+const PROFILE_SYNC_MAX_AVATAR_BYTES = 10 * 1024 * 1024;
 
 const SYNC_AVATAR_EXTS = ["png", "jpg", "gif", "webp"] as const;
 const SYNC_AVATAR_NAME = /^assets\/[A-Za-z0-9_-]{1,128}\.(png|jpg|jpeg|gif|webp)$/;
 
-export interface SyncBotMatchCandidate {
+interface SyncBotMatchCandidate {
   id: string;
   name: string;
   section?: string | null;
@@ -647,7 +639,7 @@ export function syncAvatarMatches(folder: string, avatarAsset: unknown, bytes: B
 }
 
 /** The asset this PC last synced for a bot's picture, found by the hash it kept; null when the folder no longer holds it. */
-export function lastSyncedAvatarAsset(folder: string, synced: Record<string, string>, entityId: string): string | null {
+function lastSyncedAvatarAsset(folder: string, synced: Record<string, string>, entityId: string): string | null {
   const base = synced[syncedKey("bot", entityId, "avatarAsset")];
   if (!base) return null;
   let names: string[];

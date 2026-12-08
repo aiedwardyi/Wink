@@ -1,6 +1,6 @@
 import type { z } from "zod";
 
-export type JsonPrimitive = string | number | boolean | null;
+type JsonPrimitive = string | number | boolean | null;
 export interface JsonObject {
   [key: string]: JsonValue;
 }

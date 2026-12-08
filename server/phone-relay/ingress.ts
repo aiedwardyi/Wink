@@ -22,14 +22,14 @@ const { HTTPParser } = createRequire(import.meta.url)("node:_http_common") as {
   HTTPParser: { kOnMessageBegin: number };
 };
 
-export const ALPN_HTTP1 = "http/1.1";
-export const PEEK_TIMEOUT_MS = 10_000;
-export const HANDSHAKE_TIMEOUT_MS = 10_000;
+const ALPN_HTTP1 = "http/1.1";
+const PEEK_TIMEOUT_MS = 10_000;
+const HANDSHAKE_TIMEOUT_MS = 10_000;
 /** Matches the relay's idle timeout; SSE heartbeats every 15 s keep streams alive. */
-export const IDLE_TIMEOUT_MS = 10 * 60_000;
-export const KEEP_ALIVE_TIMEOUT_MS = 310_000;
+const IDLE_TIMEOUT_MS = 10 * 60_000;
+const KEEP_ALIVE_TIMEOUT_MS = 310_000;
 /** Connections per relay-reported peer that have not yet sent a complete request head. */
-export const MAX_PENDING_PER_PEER = 8;
+const MAX_PENDING_PER_PEER = 8;
 const MAX_PEER_LENGTH = 64;
 
 const relayPeers = new WeakMap<Duplex, string>();

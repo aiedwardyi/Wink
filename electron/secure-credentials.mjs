@@ -15,7 +15,7 @@
 // is merely busy at that instant, which is exactly what happens when the app
 // asks a few hundred milliseconds too early. So we try again, briefly, before
 // admitting ignorance.
-export const CREDENTIAL_READ_DELAYS_MS = [100, 200, 400, 800];
+const CREDENTIAL_READ_DELAYS_MS = [100, 200, 400, 800];
 
 const message = (error) => (error instanceof Error ? error.message : String(error));
 

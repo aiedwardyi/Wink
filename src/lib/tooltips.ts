@@ -2,7 +2,7 @@ import { anchorForTip, placeTooltip } from "./tooltip-position";
 
 /** Delay before a tip shows, and the window after a hide that skips it. */
 export const TOOLTIP_SHOW_MS = 400;
-export const TOOLTIP_SKIP_MS = 300;
+const TOOLTIP_SKIP_MS = 300;
 
 /** Every plain tip shares this: the global layer and the timestamp tip. */
 export const PLAIN_TOOLTIP_CLASS =

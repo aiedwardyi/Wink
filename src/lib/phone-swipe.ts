@@ -4,7 +4,7 @@ import { trackSetting } from "./usage-stats";
 
 export const SWIPE_SLOP = 10;
 export const SWIPE_EDGE = 24;
-export const SWIPE_DISTANCE = 0.3;
+const SWIPE_DISTANCE = 0.3;
 export const SWIPE_VELOCITY = 0.4;
 export const SWIPE_MOTION_MS = 260;
 // critically damped spring: fast start, no overshoot

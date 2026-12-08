@@ -7,8 +7,8 @@ import type { MausColor } from "./store.ts";
 
 export const TEAM_MANIFEST_FORMAT = "openmaus.team" as const;
 export const TEAM_MANIFEST_VERSION = 2 as const;
-export const LEGACY_TEAM_MANIFEST_VERSION = 1 as const;
-export const MAX_TEAM_MEMBERS = 200;
+const LEGACY_TEAM_MANIFEST_VERSION = 1 as const;
+const MAX_TEAM_MEMBERS = 200;
 
 const COLORS = [
   "green",
@@ -99,12 +99,12 @@ export interface TeamManifestMember {
   };
 }
 
-export type TeamManifestResponder =
+type TeamManifestResponder =
   | { kind: "member"; member: string }
   | { kind: "everyone" }
   | { kind: "mentions" };
 
-export interface TeamManifestRoom {
+interface TeamManifestRoom {
   name: string;
   bulletin: string;
   defaultResponder: TeamManifestResponder;

@@ -9,7 +9,7 @@ export const BOARD_SORTS = ["hot", "new", "top"] as const;
 export type BoardSort = (typeof BOARD_SORTS)[number];
 
 /** The bot as it looked when it posted; absent on the user's posts and on posts from before it was kept. */
-export interface BoardAuthor {
+interface BoardAuthor {
   name: string;
   model: string;
   color: string;

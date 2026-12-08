@@ -167,4 +167,3 @@ export function acpConnection(
   return connection;
 }
 
-export type AcpConnection = ReturnType<typeof acpConnection>;

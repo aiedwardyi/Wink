@@ -21,29 +21,29 @@ import {
 import type { Cancel, Clock } from "./clock.ts";
 import type { Identity } from "./store.ts";
 
-export const RELAY_PORT = 443;
-export const CONNECT_TIMEOUT_MS = 15_000;
+const RELAY_PORT = 443;
+const CONNECT_TIMEOUT_MS = 15_000;
 export const HEARTBEAT_MS = 30_000;
 /** Two missed heartbeats, plus slack for one round trip. */
-export const DEAD_AFTER_MS = 2 * HEARTBEAT_MS + 5_000;
-export const BACKOFF_BASE_MS = 1_000;
+const DEAD_AFTER_MS = 2 * HEARTBEAT_MS + 5_000;
+const BACKOFF_BASE_MS = 1_000;
 export const BACKOFF_CAP_MS = 60_000;
 export const BACKOFF_LONG_CAP_MS = 15 * 60_000;
-export const LONG_FAILURE_MS = 60 * 60_000;
-export const STABLE_AFTER_MS = 60_000;
+const LONG_FAILURE_MS = 60 * 60_000;
+const STABLE_AFTER_MS = 60_000;
 export const TICK_MS = 10_000;
-export const SLEEP_GAP_MS = 30_000;
+const SLEEP_GAP_MS = 30_000;
 export const DRAIN_MIN_MS = 500;
 export const DRAIN_MAX_MS = 2_000;
-export const BURST_MS = 60_000;
-export const MAX_POOL = 16;
-export const MAX_PARALLEL_OPENS = 4;
-export const REFILL_RETRY_BASE_MS = 1_000;
-export const REFILL_RETRY_CAP_MS = 30_000;
-export const SNAG_TIMEOUT_MS = 30_000;
-export const ROOM_CODE_TIMEOUT_MS = 5_000;
+const BURST_MS = 60_000;
+const MAX_POOL = 16;
+const MAX_PARALLEL_OPENS = 4;
+const REFILL_RETRY_BASE_MS = 1_000;
+const REFILL_RETRY_CAP_MS = 30_000;
+const SNAG_TIMEOUT_MS = 30_000;
+const ROOM_CODE_TIMEOUT_MS = 5_000;
 /** Activity from while the relay was down is sent on the next ready if it is this fresh. */
-export const ACTIVE_HOLD_MS = 5 * 60_000;
+const ACTIVE_HOLD_MS = 5 * 60_000;
 /** A data channel that closes sooner than this counts as a failed open. */
 const SHORT_LIVED_MS = 5_000;
 

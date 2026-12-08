@@ -21,7 +21,7 @@ export function shippedChunks(uiDir) {
   }
 }
 
-export function rendererFrame(error, origin, chunks) {
+function rendererFrame(error, origin, chunks) {
   for (const line of (framesOf(error) ?? "").split("\n")) {
     const match = /^\s+at (?:.*\()?(\S+):(\d+):(\d+)\)?$/.exec(line);
     if (!match) continue;

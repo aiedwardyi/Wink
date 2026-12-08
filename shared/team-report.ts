@@ -8,7 +8,7 @@ export const REPORT_OWNER = /^[a-f0-9]{64}$/;
 const id = z.string().min(1).max(128);
 const text = z.string().max(12_000);
 
-export const reportImageSchema = z.strictObject({
+const reportImageSchema = z.strictObject({
   messageId: id,
   mime: z.enum(["image/png", "image/jpeg", "image/gif", "image/webp"]),
   base64: z.string().min(4).max(Math.ceil(REPORT_IMAGE_BYTES / 3) * 4).regex(/^[A-Za-z0-9+/]+={0,2}$/),
