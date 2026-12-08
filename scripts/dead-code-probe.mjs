@@ -39,7 +39,7 @@ try {
   let exit = 0;
   try {
     output = execFileSync(`node ${JSON.stringify(join(root, "node_modules", "knip", "bin", "knip.js"))} --no-progress`, {
-      cwd: scratch, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+      cwd: scratch, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"], shell: true,
     });
   } catch (error) {
     exit = error.status ?? 1;
