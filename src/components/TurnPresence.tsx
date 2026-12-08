@@ -7,7 +7,7 @@ import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { termElapsed } from "@/lib/terminal-skin";
 import { SwitchModelAction } from "@/lib/no-reply-switch";
 import type { Message } from "@/state/store";
-import { BotAvatar, type BotAvatarProps } from "./Avatar";
+import { BotAvatar, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { OrbitMark } from "./OrbitRing";
 
 /** One bad markdown node must not white-screen the app — the bubble
@@ -159,7 +159,7 @@ export function DockedPresence({ avatar, label, live, since, quiet, wrap, onSwit
 }
 
 function ringFace(avatar: ReactNode, on: boolean): ReactNode {
-  if (isValidElement<BotAvatarProps>(avatar) && avatar.type === BotAvatar) {
+  if (isValidElement<BotAvatarProps>(avatar) && (avatar.type === BotAvatar || avatar.type === RoomBotAvatar)) {
     return cloneElement(avatar, { orbitRing: on });
   }
   if (!on) return avatar;
