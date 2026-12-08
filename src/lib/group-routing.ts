@@ -83,7 +83,9 @@ export function groupPresenceResponder<T extends { id: string; name: string; hid
   const replyTo = send.replyToId ? beforeSend.find((row) => row.id === send.replyToId) : undefined;
   const question = send.answersCard ? beforeSend.find((row) => row.id === send.answersCard && row.card?.askUser) : openQuestion(beforeSend);
   const asker = members.find((member) => !member.hidden && member.id === question?.from?.botId);
-  const rule = asker ? { kind: "member" as const, botId: asker.id } : effectiveDefaultResponder(group, members);
+  // a reply outside the loaded page routes to its author on the server: only a tag can name the responder here
+  const unresolved = Boolean(send.replyToId) && !replyTo;
+  const rule = unresolved ? { kind: "mentions" as const } : asker ? { kind: "member" as const, botId: asker.id } : effectiveDefaultResponder(group, members);
   const responders = groupLineResponders(send.text, members, teamBots, people, rule, replyTo, send.mentionIds);
   return responders.find((bot) => members.some((member) => member === bot)) ?? responders[0];
 }
