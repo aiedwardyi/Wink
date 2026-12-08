@@ -10,6 +10,8 @@ export interface ReplayMessage {
   text: string;
   engine?: string;
   speaker?: { botId: string; name: string };
+  /** the day line the replay put at the start of text */
+  day?: string;
 }
 
 // Voice-call provenance is not a chat engine switch.
@@ -28,18 +30,25 @@ export function replayEngineTag(engine?: string, driverKind?: string, model?: st
   return name && currentEngine && engine !== currentEngine ? ` (on ${name})` : "";
 }
 
-const DAY_LINE = /^-- [^\n]+ --\n/;
-
 const DAY_FORMAT = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 
-export const replayDayLine = (at: number) => `-- ${DAY_FORMAT.format(at)} --\n`;
+// A finite number can still be past the Date range, so the Date itself is checked.
+export function replayDayLine(at: number | undefined): string | undefined {
+  const date = new Date(at ?? Number.NaN);
+  return Number.isFinite(at) && !Number.isNaN(date.getTime()) ? `-- ${DAY_FORMAT.format(date)} --\n` : undefined;
+}
+
+export function replayLabeled(message: { text: string; day?: string }, label: string): string {
+  const day = message.day ?? "";
+  return `${day}${label}${message.text.slice(day.length)}`;
+}
 
 export function replayMessageText(message: ReplayMessage, driverKind: string, botId?: string, model?: string): string {
   if (message.role !== "assistant" || (botId && message.speaker?.botId !== botId)) return message.text;
   const tag = replayEngineTag(message.engine, driverKind, model);
   if (!tag) return message.text;
   const speaker = message.speaker?.name;
-  const day = DAY_LINE.exec(message.text)?.[0] ?? "";
+  const day = message.day ?? "";
   const text = message.text.slice(day.length);
   const prefix = speaker ? `${speaker}: ` : "";
   return speaker && text.startsWith(prefix)
@@ -48,8 +57,7 @@ export function replayMessageText(message: ReplayMessage, driverKind: string, bo
 }
 
 function replayLine(message: ReplayMessage, driverKind?: string, model?: string): string {
-  const day = DAY_LINE.exec(message.text)?.[0] ?? "";
-  return `${day}${message.role === "user" ? "User" : `Assistant${replayEngineTag(message.engine, driverKind, model)}`}: ${message.text.slice(day.length)}`;
+  return replayLabeled(message, `${message.role === "user" ? "User" : `Assistant${replayEngineTag(message.engine, driverKind, model)}`}: `);
 }
 
 // Building the text a driver actually receives. Three situations force an

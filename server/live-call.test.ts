@@ -12,7 +12,7 @@ import { credentialSaveResponse } from "./credential-save.ts";
 import { CALL_ID, CALL_STYLES, LIVE_MODEL, LIVE_TOOLS, LIVE_URL, VOICE_SAID } from "../shared/live-call.ts";
 import type { AppConfig } from "./config.ts";
 import { buildBrief, callLinesSinceLastUserTurn, capNotes, chatTail, CHAT_TAIL_TOKENS, createLiveCallRoutes, isCallKeyCard, CALL_PICKS_FILE, LIVE_CALL_FILE, NOTES_MAX_BYTES, parseCallTag, plainNames } from "./live-call.ts";
-import { estimateContextTokens } from "./context-compaction.ts";
+import { estimateContextTokens, prepareModelContext } from "./context-compaction.ts";
 import { queueSteeredMessage, _resetSteerQueue } from "./steer-queue.ts";
 import { Store } from "./store.ts";
 import { addQuestionAsk, answerQuestionAsk, mergeTaskAsks } from "./task-asks.ts";
@@ -708,6 +708,13 @@ describe("brief caps", () => {
     expect(estimateContextTokens([{ text: tail }])).toBeLessThanOrEqual(CHAT_TAIL_TOKENS + 10);
     expect(tail.endsWith(`You: line 299 ${"word ".repeat(20)}`)).toBe(true);
     expect(tail).not.toContain("line 0 ");
+  });
+
+  it("puts the day line before the speaker", async () => {
+    const at = new Date(2026, 2, 2, 9).getTime();
+    const ready = await prepareModelContext({ messages: [{ id: "u1", at, role: "user", kind: "text", text: "Can you help me plan the bookstore event?" }], contextWindow: 8_192, taskRecordText: "" });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    expect(chatTail(ready.transcript, "Ed")).toBe("-- Mon, Mar 2, 2026 --\nEd: Can you help me plan the bookstore event?");
   });
 
   it("T3 one reply longer than the budget is clipped, not dropped", () => {

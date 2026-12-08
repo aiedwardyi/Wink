@@ -157,7 +157,7 @@ describe("native send path", () => {
     expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
     const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
     const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
-    expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"76a4a411901addd1022093162b1d42d65bf1a109e31f0d56a4c33bb1bcc5975a"`);
+    expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"28d9e5756b97a563398b5a5d82206ed0b99a4cfc4fb2549ed15e7329efe4f557"`);
   });
 
   it.each([false, true])("shares a projection per send revision (mid-send edit: %s)", async (edit) => {

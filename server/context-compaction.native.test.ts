@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
-import { codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay } from "./context-compaction.ts";
+import { buildCompaction, codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay } from "./context-compaction.ts";
 import { ownerTopics } from "./one-mind.ts";
 import type { Message } from "./store.ts";
 import { buildTurnContext, replayDayLine, reportedWindow } from "./turn-context.ts";
@@ -168,6 +168,23 @@ describe("native compaction plan", () => {
       expect(ids(plan.tail)).toEqual(["fill-u", "fill-b"]);
     });
 
+    it("fits a last turn that fits without its day line", async () => {
+      const tuesday = new Date(2026, 2, 3, 9).getTime();
+      const rows = [
+        message("u1", "start the harbor log", { at: tuesday - 86_400_000 }),
+        message("u2", "here is the log", { at: tuesday }),
+        message("b2", "x".repeat(242_764), { role: "bot", at: tuesday + 1 }),
+      ];
+      const summarize = async () => "SUMMARY\nThe user started a harbor log.";
+      const input = { messages: rows, contextWindow: 1_000_000, nativeAt: 90_000, nativePrompt: { last: 200_000 }, taskRecordText: "" };
+      const plan = planCompaction(input);
+      if (!plan.needed) throw new Error("expected a plan");
+      expect(plan.budgetTokens).toBe(81_000);
+      expect(ids(plan.tail)).toEqual(["u2", "b2"]);
+      expect(await prepareModelContext({ ...input, plan, summarize })).toMatchObject({ status: "ready", estimatedTokens: 80_997 });
+      expect(await buildCompaction({ plan, messages: rows, taskRecordText: "", summarize })).toMatchObject({ status: "ready" });
+    });
+
     it("leaves only the turn cap once the cycle has its summary", () => {
       expect(planCompaction({ messages, ...native, nativePrompt, nativeCycleBuilt: true })).toMatchObject({ needed: false });
       expect(planCompaction({ messages: longThread(), ...native, nativePrompt, nativeCycleBuilt: true })).toMatchObject({ needed: true });
@@ -234,7 +251,7 @@ describe("native compaction plan", () => {
     const plan = planCompaction({ ...input, resumeNativeReplay: { compactionId: "saved", budgetTokens: 90_000 } });
     expect(plan).toMatchObject({ needed: false, status: "fits", nativeReplay: true });
     expect(await prepareModelContext({ ...input, plan, taskRecordText: "Goal: keep going" })).toMatchObject({
-      status: "ready", transcript: expect.arrayContaining([{ role: "user", text: `${replayDayLine(1_000)}request 0`, at: 1_000 }]),
+      status: "ready", transcript: expect.arrayContaining([{ role: "user", text: `${replayDayLine(1_000)}request 0`, day: replayDayLine(1_000) }]),
     });
     expect(planCompaction({ ...input, resumeNativeReplay: { compactionId: "stale", budgetTokens: 90_000 } }).needed).toBe(true);
   });

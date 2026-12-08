@@ -85,7 +85,7 @@ it("carries two delegation ids and bounded reply gists without changing other ro
 
 it("keeps a queued id when tool detail capture is disabled", async () => {
   const task = delegate();
-  expect(await replay()).toEqual([{ role: "assistant", text: `${firstDay()}[1 tool call: delegate_bot 1 (task ${task.id.slice(0, 8)} -> @Pokkey)]` }]);
+  expect(await replay()).toEqual([{ role: "assistant", text: `${firstDay()}[1 tool call: delegate_bot 1 (task ${task.id.slice(0, 8)} -> @Pokkey)]`, day: firstDay() }]);
 });
 
 it("keeps only the five newest delegations in a tool rollup", async () => {

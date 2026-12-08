@@ -1265,12 +1265,12 @@ describe("replay engine provenance", () => {
   });
 
   it("tags a room line after its day line", () => {
-    const message = { role: "assistant" as const, text: "-- Mon, Mar 2, 2026 --\nScout: Generated a dog image", engine: "codex", speaker: { botId: "scout", name: "Scout" } };
+    const message = { role: "assistant" as const, text: "-- Mon, Mar 2, 2026 --\nScout: Generated a dog image", day: "-- Mon, Mar 2, 2026 --\n", engine: "codex", speaker: { botId: "scout", name: "Scout" } };
     expect(replayMessageText(message, "claudeAgent", "scout")).toBe("-- Mon, Mar 2, 2026 --\nScout (on Codex): Generated a dog image");
   });
 
   it("puts the day line ahead of the role in an inline replay", () => {
-    const transcript = [{ role: "user" as const, text: "-- Mon, Mar 2, 2026 --\nmy dog is named Biscuit" }];
+    const transcript = [{ role: "user" as const, text: "-- Mon, Mar 2, 2026 --\nmy dog is named Biscuit", day: "-- Mon, Mar 2, 2026 --\n" }];
     const input = { text: "Continue", transcript, driverKind: "claudeAgent", rewound: false, fresh: true, replaysNatively: false };
     expect(buildTurnContext(input).turnText).toContain("-- Mon, Mar 2, 2026 --\nUser: my dog is named Biscuit");
     expect(buildResumeFallback(input)).toContain("-- Mon, Mar 2, 2026 --\nUser: my dog is named Biscuit");

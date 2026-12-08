@@ -1584,7 +1584,7 @@ describe("Store", () => {
     expect(prepared.status).toBe("ready");
     if (prepared.status !== "ready") return;
     expect(prepared.transcript).toEqual([
-      { role: "user", text: `${replayDayLine(store.activePath(bot.threadId)[0]!.at)}Prepare the release` },
+      { role: "user", text: `${replayDayLine(store.activePath(bot.threadId)[0]!.at)}Prepare the release`, day: replayDayLine(store.activePath(bot.threadId)[0]!.at) },
       { role: "assistant", text: "[Question card] Use staging or production for the release? [choices: Staging | Production]" },
       { role: "user", text: "Staging" },
     ]);

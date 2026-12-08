@@ -85,11 +85,6 @@ interface ReplayUnit extends ReplayMessage {
 
 type ModelContextMessage = ReplayMessage;
 
-interface TailSelection {
-  old: ReplayUnit[];
-  tail: ReplayUnit[];
-}
-
 export interface ApplicableCompaction {
   messageId: string;
   pathIndex: number;
@@ -674,10 +669,11 @@ function replayUnits(
   return units.map((unit) => (host.has(unit.id) ? unit : { ...unit, text: inertMentions(unit.text) }));
 }
 
-/** One line per run of one speaker's tool chips, ending at the run's last chip. */
-function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit[] {
+/** One line per run of one speaker's tool chips on one local day, ending at the run's last chip. */
+function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean, messages: Message[]): ReplayUnit[] {
   const folded: ReplayUnit[] = [];
   let run: ReplayUnit[] = [];
+  let runDay: string | undefined;
   const flush = () => {
     if (!run.length) return;
     const counts = new Map<string, number>();
@@ -693,32 +689,42 @@ function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit
     const { chip, ...last } = run.at(-1)!;
     folded.push({ ...last, text: redactSecretsInText(includeSpeakers ? `${chip!.speaker}: ${tool}` : tool) });
     run = [];
+    runDay = undefined;
   };
   for (const unit of units) {
-    if (!unit.chip || (run.length && run[0]!.chip!.speakerId !== unit.chip.speakerId)) flush();
-    if (unit.chip) run.push(unit);
-    else folded.push(unit);
+    const day = unit.chip ? replayDayLine(messages[unit.pathIndex]?.at) : undefined;
+    if (!unit.chip || (run.length && (run[0]!.chip!.speakerId !== unit.chip.speakerId || (day && runDay && day !== runDay)))) flush();
+    if (unit.chip) {
+      run.push(unit);
+      runDay ??= day;
+    } else folded.push(unit);
   }
   flush();
   return folded;
 }
 
-function replayMessage({ role, text, engine, speaker }: ReplayUnit): ReplayMessage {
+function replayMessage({ role, text, engine, speaker, day }: ReplayUnit): ReplayMessage {
   const message: ReplayMessage = { role, text };
   if (engine) message.engine = engine;
   if (speaker) message.speaker = speaker;
+  if (day) message.day = day;
   return message;
 }
 
 function withDays(units: ReplayUnit[], messages: Message[]): ReplayUnit[] {
   let day = "";
   return units.map((unit) => {
-    const at = messages[unit.pathIndex]?.at;
-    const line = Number.isFinite(at) ? replayDayLine(at!) : day;
-    if (line === day) return unit;
+    const line = replayDayLine(messages[unit.pathIndex]?.at);
+    if (!line || line === day) return unit;
     day = line;
-    return { ...unit, text: line + unit.text };
+    return { ...unit, text: line + unit.text, day: line };
   });
+}
+
+// Day lines never fail a tail that fits without them; the last turn is kept even past the tail budget.
+function tailTranscript(summary: ModelContextMessage, tail: ReplayUnit[], messages: Message[], budgetTokens: number): ModelContextMessage[] {
+  const dated = [summary, ...withDays(tail, messages).map(replayMessage)];
+  return estimateContextTokens(dated) <= budgetTokens ? dated : [summary, ...tail.map(replayMessage)];
 }
 
 function compactionAt(
@@ -839,6 +845,7 @@ function spanUnits(input: {
       throughMail,
     ).filter((unit) => unit.pathIndex <= endIndex),
     input.includeSpeakers ?? false,
+    input.messages,
   );
 }
 
@@ -855,31 +862,31 @@ function summaryMessage(summary: string, coveredAt: number, group = false): Mode
 }
 
 /** The estimate misses the CLI's own prompt, so scale the tail by the transcript's real share. */
-function nativeTailBudget(units: ReplayUnit[], tailBudget: number, estimate: number, prompt: NativePromptSize): number {
-  const lastTurn = estimateContextTokens(units.slice(units.findLastIndex((unit) => unit.turn)));
+function nativeTailBudget(units: ReplayUnit[], messages: Message[], tailBudget: number, estimate: number, prompt: NativePromptSize): number {
+  const lastTurn = estimateContextTokens(withDays(units.slice(units.findLastIndex((unit) => unit.turn)), messages));
   return Math.max(lastTurn, Math.floor(tailBudget * Math.min(1, estimate / nextPromptSize(prompt))));
 }
 
-function selectTail(units: ReplayUnit[], budgetTokens: number): TailSelection {
+/** Where the tail starts in dated units; the tail is replayed with withDays, so its first dated row opens with its day line. */
+function selectTail(units: ReplayUnit[], budgetTokens: number, messages: Message[]): number {
   let used = 0;
+  let opening = 0;
   let kept = 0;
   let start = units.length;
   while (start > 0 && kept < MAX_TAIL_MESSAGES) {
     const candidate = units[start - 1]!;
     const tokens = messageTokens(candidate);
-    if (used + tokens > budgetTokens) {
-      if (start === units.length) {
-        return { old: units, tail: [] };
-      }
-      break;
-    }
+    const line = candidate.day ? undefined : replayDayLine(messages[candidate.pathIndex]?.at);
+    const opens = candidate.day ? 0 : line ? messageTokens({ text: line + candidate.text }) - tokens : opening;
+    if (used + tokens + opens > budgetTokens) break;
     used += tokens;
+    opening = opens;
     if (candidate.turn) kept++;
     start--;
   }
   // A reply is never split from its question.
   while (start < units.length && !units[start]!.turn) start++;
-  return { old: units.slice(0, start), tail: units.slice(start) };
+  return start;
 }
 
 function summaryBatches(units: ReplayUnit[], contextWindow: number): ReplayUnit[][] {
@@ -1150,10 +1157,12 @@ export function planCompaction(input: {
   const units = foldToolRuns(
     tailUnits,
     input.includeSpeakers ?? false,
+    input.messages,
   );
+  const dated = withDays(units, input.messages);
   const currentTranscript = [
     ...(previous ? [summaryMessage(storedSummary, input.messages[previous.coveredIndex]!.at, input.includeSpeakers)] : []),
-    ...withDays(units, input.messages).map(replayMessage),
+    ...dated.map(replayMessage),
   ];
   const currentTokens = estimateContextTokens(currentTranscript);
   // Counting bot bubbles made compaction a function of the bot's chattiness;
@@ -1177,7 +1186,10 @@ export function planCompaction(input: {
   );
   const valuesRoom = valuesRoomFor(typedLines, budgetTokens);
   const tailBudget = budgetTokens - summaryBudget - valuesRoom;
-  let { old, tail } = selectTail(units, near ? nativeTailBudget(units, tailBudget, currentTokens, near) : Math.floor(tailBudget * TAIL_FILL_SHARE));
+  const tailStart = selectTail(dated, near ? nativeTailBudget(units, input.messages, tailBudget, currentTokens, near) : Math.floor(tailBudget * TAIL_FILL_SHARE), input.messages);
+  // The summarizer reads undated rows.
+  let old = units.slice(0, tailStart);
+  let tail = units.slice(tailStart);
   if (near && !old.length) return fits;
   if (!old.length && !previous && units.length) {
     old = units;
@@ -1185,7 +1197,7 @@ export function planCompaction(input: {
   }
   const coveredThroughIndex = Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1);
   const coveredLines = typedLines.filter((line) => line.index <= coveredThroughIndex);
-  const tailFree = tailBudget - tail.reduce((sum, unit) => sum + messageTokens(unit), 0);
+  const tailFree = tailBudget - estimateContextTokens(withDays(tail, input.messages));
   const wordsRoom = coveredLines.some((line) => line.words) ? Math.max(0, Math.min(WORDS_ROOM_TOKENS, Math.floor(budgetTokens * WORDS_ROOM_SHARE), tailFree)) : 0;
   if (coveredThroughIndex < 0) {
     return { needed: false, status: "failed", error: "Context summarization found no durable message boundary." };
@@ -1492,7 +1504,7 @@ export async function prepareModelContext(input: {
   }
 
   const record = compactionRecord(plan, summary, input.goals);
-  const transcript = [summaryMessage(record.summary, coveredThrough.at, input.includeSpeakers), ...withDays(tail, input.messages).map(replayMessage)];
+  const transcript = tailTranscript(summaryMessage(record.summary, coveredThrough.at, input.includeSpeakers), tail, input.messages, budgetTokens);
   const estimatedTokens = estimateContextTokens(transcript);
   if (estimatedTokens > budgetTokens) {
     return failedContext("Context summarization could not fit the selected model window.", previous);
@@ -1541,7 +1553,7 @@ export async function buildCompaction(input: {
   if (segment.status === "too-large") return { status: "failed", result: "error" };
   if (segment.status === "error") return { status: "failed", result: segment.result };
   const record = compactionRecord(plan, segment.summary, input.goals);
-  const transcript = [summaryMessage(record.summary, plan.coveredThrough.at), ...withDays(plan.tail, input.messages).map(replayMessage)];
+  const transcript = tailTranscript(summaryMessage(record.summary, plan.coveredThrough.at), plan.tail, input.messages, plan.budgetTokens);
   if (estimateContextTokens(transcript) > plan.budgetTokens) return { status: "failed", result: "over-budget" };
   const validated = readContextCompaction({ value: record });
   return validated.status === "valid" ? { status: "ready", compaction: validated.value } : { status: "failed", result: "error" };

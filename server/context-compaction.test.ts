@@ -212,6 +212,51 @@ describe("provider-neutral context compaction", () => {
     expect(ready.transcript.slice(2).filter((row) => row.text.startsWith("-- "))).toEqual([]);
   });
 
+  it("leaves a time past the Date range undated", async () => {
+    expect(replayDayLine(8_640_000_000_000_001)).toBeUndefined();
+    const ready = await prepareModelContext({
+      messages: [message("u1", "first", { at: 8_640_000_000_000_001 }), message("u2", "second", { at: 8_640_000_000_000_001 })],
+      contextWindow: 8_192,
+      taskRecordText: "",
+    });
+    expect(ready).toMatchObject({ status: "ready", transcript: [{ role: "user", text: "first" }, { role: "user", text: "second" }] });
+  });
+
+  it("keeps the speaker on a user line that starts like a day line", async () => {
+    const monday = new Date(2026, 2, 2, 9).getTime();
+    const ready = await prepareModelContext({
+      messages: [message("u1", "Agenda next", { at: monday }), message("u2", "-- Agenda --\nReading first, then signing.", { at: monday + 60_000 })],
+      contextWindow: 8_192,
+      taskRecordText: "",
+    });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    expect(buildResumeFallback({ text: "Go on", transcript: ready.transcript })).toContain("\nUser: -- Agenda --\nReading first, then signing.");
+  });
+
+  it("keeps each tool run under its own day", async () => {
+    const scout = { botId: "scout", name: "Scout", color: "blue" };
+    const tuesday = new Date(2026, 2, 3).getTime();
+    const ready = await prepareModelContext({
+      messages: [
+        message("u1", "tidy the docs", { at: tuesday - 120_000 }),
+        message("s1", "", { role: "bot", kind: "activity", from: scout, tool: { name: "Read", ok: true }, at: tuesday - 1_000 }),
+        message("s2", "", { role: "bot", kind: "activity", from: scout, tool: { name: "Edit", ok: true }, at: tuesday }),
+      ],
+      contextWindow: 8_192,
+      taskRecordText: "Room: docs",
+      userName: "Eddie",
+      includeSpeakers: true,
+    });
+    expect(ready).toMatchObject({
+      status: "ready",
+      transcript: [
+        { text: "-- Mon, Mar 2, 2026 --\nEddie: tidy the docs" },
+        { text: "Scout: [1 tool call: Read 1]" },
+        { text: "-- Tue, Mar 3, 2026 --\nScout: [1 tool call: Edit 1]" },
+      ],
+    });
+  });
+
   const engineSummary = "[Engine summary of a mid-turn note, not shown to the user; the exact words were not kept] ";
 
   it("prefixes a summarized note in the 1:1 replay and compaction prompt", async () => {
@@ -525,7 +570,7 @@ describe("provider-neutral context compaction", () => {
     expect(result.compactionId).toBe("c1");
     expect(result.transcript).toHaveLength(2);
     expect(result.transcript[0]?.text).toContain(new Date(count).toISOString());
-    expect(result.transcript[1]).toEqual({ role: "user", text: `${epochDay}recent work` });
+    expect(result.transcript[1]).toEqual({ role: "user", text: `${epochDay}recent work`, day: epochDay });
     expect(reads).toBe(0);
   });
 
@@ -2087,7 +2132,7 @@ describe("routine cards in replay", () => {
     ]);
 
     expect(transcript.slice(0, 6)).toEqual([
-      { role: "user", text: `${epochDay}morning` },
+      { role: "user", text: `${epochDay}morning`, day: epochDay },
       { role: "user", text: fired },
       { role: "assistant", text: "Try Raycast today." },
       { role: "user", text: "[Routine card] Daily 20-min tool to try missed 2026-10-15 12:30: Send Eddie one tool to try" },
@@ -2109,7 +2154,7 @@ describe("routine cards in replay", () => {
     ]);
 
     expect(transcript).toEqual([
-      { role: "user", text: `${epochDay}morning` },
+      { role: "user", text: `${epochDay}morning`, day: epochDay },
       { role: "user", text: `${fired} [failed: provider crashed]` },
     ]);
   });
@@ -2636,7 +2681,7 @@ describe("summary grace context", () => {
     expect(result.compaction).toBeUndefined();
     expect(result.transcript[0]!.text).toContain("earlier accepted decisions");
     expect(result.transcript.slice(1)).toEqual(messages.filter((item) => item.kind === "text" && item.id !== "current").slice(2).map((item, index) => ({
-      role: item.role === "bot" ? "assistant" : "user", text: index ? item.text : `${epochDay}${item.text}`,
+      role: item.role === "bot" ? "assistant" : "user", ...(index ? { text: item.text } : { text: `${epochDay}${item.text}`, day: epochDay }),
     })));
     expect(result.estimatedTokens).toBe(estimateContextTokens(result.transcript));
     expect(result.estimatedTokens).toBeLessThanOrEqual(result.budgetTokens);
