@@ -16,6 +16,7 @@ import { useRemoveBotConfirm } from "./RemoveBotConfirm";
 import { RoomCode } from "./RoomCode";
 import { RoomDetailsBots, type BotsDraft } from "./RoomDetailsBots";
 import { RoomOwnName } from "./RoomOwnName";
+import { useSwitchToAutoConfirm } from "./SwitchToAutoConfirm";
 import { BotsToggle, RosterBots, StrayBots, useFolds, useHeldOrder } from "./RoomRoster";
 import { BotRow, JoinedBots } from "./RoomTeamBots";
 
@@ -50,6 +51,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
   const yourFaces = nested ? [...state.bots.filter((bot) => group.memberIds.includes(bot.id)), ...yours] : [];
   const yourName = state.config?.profile?.name || t("teamRoom.host");
   const botRemove = useRemoveBotConfirm();
+  const autoAsk = useSwitchToAutoConfirm();
   const removeBot = (bot: TeamBot) => botRemove.ask(bot.name, () => void (group.hosted && removeTeamBot(group.hosted.roomId, bot.id).catch(() => setProblem("errors.request"))));
 
   const fetchCode = async (): Promise<Coded> => {
@@ -128,8 +130,9 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
       await setCanWork(group.hosted.roomId, person.id, on);
     } catch {
       patchPeople(person.id, !on);
-      setProblem("errors.request");
+      return setProblem("errors.request");
     }
+    if (on) autoAsk.offer(group.memberIds);
   };
 
   const letBack = async (personId: string) => {
@@ -239,6 +242,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
         />
       )}
       {botRemove.dialog}
+      {autoAsk.dialog}
     </>
   );
 }
@@ -250,6 +254,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
   const people = room.state?.people ?? [];
   const [works, setWorks] = useState(() => new Set(room.works));
   const [problem, setProblem] = useState(false);
+  const autoAsk = useSwitchToAutoConfirm();
   useEffect(() => setWorks(new Set(room.works)), [room.works]);
   // only this PC's bots are switched, so the switch shows once one of them is in the room
   const mine = room.status === "joined" && Boolean(room.myBots?.length);
@@ -267,8 +272,9 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
       await setJoinedCanWork(room.roomId, id, on);
     } catch {
       flip(!on);
-      setProblem(true);
+      return setProblem(true);
     }
+    if (on) autoAsk.offer(room.myBots?.map((bot) => bot.botId) ?? []);
   };
   const roster = nested ? joinedRoster(room) : null;
   const { rows, hold } = useHeldOrder(roster?.rows ?? []);
@@ -305,6 +311,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
           {roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}</StrayBots>}
         </ul>
         {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
+        {autoAsk.dialog}
       </>
     );
   }
@@ -317,6 +324,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
         {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} online={room.online?.includes(person.id)} below={canWork(person.id, person.name)} />)}
       </ul>
       {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
+      {autoAsk.dialog}
     </>
   );
 }

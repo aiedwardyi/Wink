@@ -1,0 +1,126 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { I18nProvider } from "@/lib/i18n";
+import { setCanWork, setJoinedCanWork, type JoinedView } from "@/lib/team-rooms";
+import type { Bot, Group } from "@/state/store";
+
+const mock = vi.hoisted(() => ({ bots: [] as unknown[], dispatch: vi.fn() }));
+vi.mock("@/state/store", async (original) => ({
+  ...await original<typeof import("@/state/store")>(),
+  useStore: () => ({ state: { config: { profile: { name: "Me" } }, bots: mock.bots }, dispatch: mock.dispatch }),
+}));
+vi.mock("@/lib/team-rooms", async (original) => ({
+  ...await original<typeof import("@/lib/team-rooms")>(),
+  setCanWork: vi.fn(async () => ({ ok: true })),
+  setJoinedCanWork: vi.fn(async () => ({})),
+  shareGroup: vi.fn(() => new Promise(() => {})),
+  inviteToRoom: vi.fn(() => new Promise(() => {})),
+}));
+
+import { HostPeople, JoinedPeople } from "./RoomDetailsPeople";
+
+const bot = (id: string, extra: Partial<Bot>) => ({ id, name: id, ...extra }) as Bot;
+const ask = bot("ask", { autoApprove: false, computer: "cloud" });
+const askLocal = bot("ask-local", { computer: "local" });
+const auto = bot("auto", { autoApprove: true, computer: "local" });
+const elsewhere = bot("elsewhere", { autoApprove: false });
+
+const hosted = (memberIds: string[], works = false): Group => ({
+  id: "g1", threadId: "gt1", name: "Studio", memberIds, defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages: [],
+  hosted: { roomId: "r1" },
+  room: { name: "Studio", people: [{ id: "p2", name: "Mina", works }], joins: [], teamBots: [{ id: "t1", name: "Pete", color: "teal", owner: "p2" }] },
+});
+const joined = (botIds: string[], works: string[] = []): JoinedView => ({
+  roomId: "r2", status: "joined", link: "live", me: { id: "me", name: "Me" }, works,
+  state: { roomName: "Team", host: "Edward", people: [{ id: "me", name: "Me" }, { id: "p2", name: "Mina" }] },
+  myBots: botIds.map((botId, index) => ({ id: `h${index}`, botId })),
+});
+
+let root: Root;
+let host: HTMLDivElement;
+const render = async (element: ReturnType<typeof createElement>) => {
+  await act(async () => root.render(createElement(I18nProvider, null, element)));
+};
+const flipMina = async () => {
+  const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Mina can make bots work"]')!;
+  await act(async () => toggle.click());
+  return toggle;
+};
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const tap = async (label: string) => {
+  const button = [...dialog()!.querySelectorAll("button")].find((each) => each.textContent === label)!;
+  await act(async () => button.click());
+};
+const modes = () => mock.dispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "updateBot");
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mock.bots = [ask, askLocal, auto, elsewhere];
+  mock.dispatch.mockClear();
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+const panels = {
+  hosted: (ids: string[], on = false) => createElement(HostPeople, { group: hosted(ids, on) }),
+  joined: (ids: string[], on = false) => createElement(JoinedPeople, { room: joined(ids, on ? ["p2"] : []) }),
+};
+
+for (const [where, panel] of Object.entries(panels)) {
+  it(`${where}: turning Can make bots work on asks to switch my Ask bots there, and the tap makes exactly them Auto`, async () => {
+    await render(panel(["ask", "ask-local", "auto"]));
+    await flipMina();
+    expect(dialog()?.textContent).toContain("Some of your bots here are on Ask, so they'll skip steps that need approval while you're away.");
+    expect(dialog()?.textContent).toContain("Not now");
+    expect(modes()).toEqual([]);
+    await tap("Switch to Auto");
+    expect(modes()).toEqual([
+      { type: "updateBot", botId: "ask", patch: { autoApprove: true } },
+      { type: "updateBot", botId: "ask-local", patch: { autoApprove: true, acknowledgeLocalAuto: true } },
+    ]);
+    expect(dialog()).toBeNull();
+  });
+
+  it(`${where}: Not now and Escape close it and change no mode`, async () => {
+    await render(panel(["ask"]));
+    await flipMina();
+    await tap("Not now");
+    expect(dialog()).toBeNull();
+    await render(panel(["ask"], true));
+    await render(panel(["ask"]));
+    await flipMina();
+    expect(dialog()).not.toBeNull();
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(dialog()).toBeNull();
+    expect(modes()).toEqual([]);
+  });
+
+  it(`${where}: no popup when my bots there are all Auto, or only other bots are on Ask`, async () => {
+    await render(panel(["auto"]));
+    await flipMina();
+    expect(dialog()).toBeNull();
+    expect(modes()).toEqual([]);
+  });
+
+  it(`${where}: turning it off asks nothing and changes no mode`, async () => {
+    await render(panel(["ask"], true));
+    await flipMina();
+    expect(vi.mocked(where === "hosted" ? setCanWork : setJoinedCanWork).mock.lastCall).toEqual([where === "hosted" ? "r1" : "r2", "p2", false]);
+    expect(dialog()).toBeNull();
+    expect(modes()).toEqual([]);
+  });
+}
+
+it("joined: Not now leaves the switch on", async () => {
+  await render(panels.joined(["ask"]));
+  const toggle = await flipMina();
+  await tap("Not now");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+});
