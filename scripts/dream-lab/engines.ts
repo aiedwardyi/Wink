@@ -10,15 +10,15 @@ import { DREAMED_FILE, DREAMED_HEAD } from "../../server/dream-archive.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
 import { atoms, isPointer, isRule, keepsAtoms, parseLines, size, subsequence, type Files } from "./notes.ts";
 
-export type Kind = "file_note" | "file_clause" | "slim_pointer" | "merge" | "trim" | "fix";
+export type Kind = "file_note" | "file_clause" | "slim_pointer" | "merge" | "trim" | "fix" | "rewrite";
 /** Changes that move words out of MEMORY.md into a side file: recall must still find them there. */
 export const filedKind = (kind: Kind) => kind === "file_note" || kind === "file_clause" || kind === "slim_pointer";
 export type Goal = { kind: "ship" } | { kind: "share"; of: number } | { kind: "cut"; pct: number } | { kind: "to"; bytes: number };
-export type Gate = "quiz" | "owner" | "situation" | "recall" | "rules";
+export type Gate = "quiz" | "owner" | "situation" | "recall" | "rules" | "meaning";
 export type Variant = {
   name: string;
   why: string;
-  engine: "file" | "edit";
+  engine: "file" | "edit" | "rewrite";
   writer: ModelName;
   effort?: "low";
   kinds?: readonly Kind[];
@@ -50,6 +50,8 @@ export type Variant = {
   slimAllAt?: number;
   /** the writer files a note only into a side file whose pointer line would send the bot there for it (the shipped filing's rule) */
   findable?: boolean;
+  /** a second night: start from this round's copy of the bot (its night's result) instead of the snapshot; answers are still scored against the snapshot */
+  after?: { round: string; variant: string };
   /** quiz questions may not hold a number, date, version or file name their answer gives: the owner asks without them */
   quizBlind?: boolean;
   /** a change none of whose quiz questions could be checked (dropped, or failed on the unchanged notes too) is held: no proof, no move */
@@ -334,6 +336,7 @@ export function editPrompt(files: Files, v: Variant, shown: (index: number) => s
   const side = reachedFiles(files);
   const slim = Boolean(v.slimAll || (v.slimAllAt !== undefined && ruleShare(raw, ruleAt) >= v.slimAllAt));
   const help: Record<Kind, string> = {
+    rewrite: "rewrite: the whole MEMORY.md written anew (round 13); not an edit kind",
     file_note: 'file_note: move whole notes (a line and its indented lines) word for word into a side file. Give "lines" (each note\'s first line number) and "topic" (memory/<name>.md, lowercase letters, digits, dashes). For a topic no line points to yet also give "pointer": one line "- <what it holds>: read memory/<name>.md when <the situation>."' +
       (v.specificTopics ? ' A new side file is named for its subject (launch-decisions.md), never for how old or what kind its notes are (old-notes.md, misc.md, past-decisions.md, profile-trivia.md): such names are refused.' : "") +
       (v.findable ? ' File a note only where the bot will look for it: into a side file whose pointer line, read alone, would send the bot there for that note\'s subject; otherwise give a new topic whose pointer names the subject. A file named for age or kind ("old notes", "past decisions", "misc") sends the bot nowhere.' : ""),

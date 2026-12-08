@@ -15,7 +15,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { secretGate } from "./secrets.ts";
 import { isRule, parseLines, sha, type Files, writeTree } from "./notes.ts";
-import { filedKind, type Change, type Proposal, type Variant } from "./engines.ts";
+import { filedKind, type Change, type Gate, type Proposal, type Variant } from "./engines.ts";
+import { rulesKept } from "./rewrite.ts";
 
 const loaded = (raw: string) => loadedMemory(raw).text;
 const side = (files: Files) => Object.fromEntries(Object.entries(files).filter(([path]) => path !== "MEMORY.md"));
@@ -115,10 +116,19 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
   const failAll = (why: string) => hold([...keep], why);
   if (!keep.size) return { keep, held, usage, log, proofs: [] };
   let now = place();
-  for (const gate of ["recall", "situation", "quiz", "owner", "rules"] as const) {
+  // a whole rewrite is one all-or-nothing unit: its cheap checks first (rule meaning, the owner's own questions), the quiz last
+  const order: readonly Gate[] = o.v.engine === "rewrite" ? ["meaning", "owner", "quiz"] : ["recall", "situation", "quiz", "owner", "rules"];
+  for (const gate of order) {
     if (!o.v.gate.includes(gate) || !keep.size) continue;
     const live = o.prop.changes.filter((change) => keep.has(change.id));
     const failed = new Set<string>();
+    if (gate === "meaning") {
+      // NOTE-3: a rewritten standing rule keeps its meaning and strength in MEMORY.md; one weakened or dropped rule holds the night
+      const check = await rulesKept({ before: o.before["MEMORY.md"] ?? "", after: now["MEMORY.md"] ?? "", show, tag: o.tag, usage, model: o.v.gateReader ?? "sonnet" });
+      const lost = new Set(check.lost);
+      live.filter((change) => lost.has(change.lines[0]! + 1)).forEach((change) => failed.add(change.id));
+      log.meaning = check;
+    }
     if (gate === "recall") {
       for (const change of live.filter((each) => filedKind(each.kind))) {
         const rows = await recallRows(o.arm, change.text.slice(0, 400), `gate-recall-${change.id}`);
@@ -178,29 +188,34 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
       } else {
         // examiner writes one question per change from the old text; the student is the bot's own loader on both copies
         const angles = o.v.quizAngles ?? 1;
-        const exam = await ask({
-          model: "haiku",
-          system: "You write test questions. Reply with JSON only.",
-          prompt: [
-            angles > 1
-              ? `A bot rewrote or moved each note below. For each, write ${angles} questions the note answers, worded the way its owner would ask on different days and from different angles (who said it, when, what to do), each with the short answer the note gives. Do not quote the note.`
-              : "A bot rewrote or moved each note below. For each, write one question that the note answers, as its owner would ask it, and the short answer the note gives. Do not quote the note.",
-            ...(o.v.quizBlind ? [BLIND_QUIZ] : []),
-            angles > 1
-              ? `Reply with JSON only: {"C1": [{"q": "...", "a": "..."}, ...], ...} with ${live.length} key(s), ${angles} questions each.`
-              : `Reply with JSON only: {"C1": {"q": "...", "a": "..."}, ...} with ${live.length} key(s).`,
-            "",
-            ...live.map((change, index) => `C${index + 1}: ${show(change.text).replace(/\s*\n\s*/g, " / ")}`),
-          ].join("\n"),
-          kind: "dream-gate",
-          tag: o.tag,
-        });
-        addUsage(usage, exam.usage);
-        const parsed = jsonOf<Record<string, unknown>>(exam.text) ?? {};
-        const quiz: Question[] = live.flatMap((change, index) => {
-          const got = parsed[`C${index + 1}`];
-          return (Array.isArray(got) ? got : [got]).filter(isItem).filter((item) => !o.v.quizBlind || !givesAway(item.q, item.a)).slice(0, angles).map((item) => ({ id: `quiz-${change.id}-${sha(item.q).slice(0, 6)}`, bot: o.arm.bot, stratum: "fact" as const, question: item.q, expected: item.a, wrong: "", atoms: [], evidence: change.lines.map((at) => ({ file: "MEMORY.md", at, text: "", sha: "" })), msg: null, half: "G" as const }));
-        });
+        // a whole rewrite changes 100+ notes: its examiner takes them 30 at a time (an edit night stays one call)
+        const per = o.v.engine === "rewrite" ? 30 : Math.max(1, live.length);
+        const groups = Array.from({ length: Math.ceil(live.length / per) }, (_, at) => live.slice(at * per, (at + 1) * per));
+        const quiz: Question[] = (await Promise.all(groups.map(async (group) => {
+          const exam = await ask({
+            model: "haiku",
+            system: "You write test questions. Reply with JSON only.",
+            prompt: [
+              angles > 1
+                ? `A bot rewrote or moved each note below. For each, write ${angles} questions the note answers, worded the way its owner would ask on different days and from different angles (who said it, when, what to do), each with the short answer the note gives. Do not quote the note.`
+                : "A bot rewrote or moved each note below. For each, write one question that the note answers, as its owner would ask it, and the short answer the note gives. Do not quote the note.",
+              ...(o.v.quizBlind ? [BLIND_QUIZ] : []),
+              angles > 1
+                ? `Reply with JSON only: {"C1": [{"q": "...", "a": "..."}, ...], ...} with ${group.length} key(s), ${angles} questions each.`
+                : `Reply with JSON only: {"C1": {"q": "...", "a": "..."}, ...} with ${group.length} key(s).`,
+              "",
+              ...group.map((change, index) => `C${index + 1}: ${show(change.text).replace(/\s*\n\s*/g, " / ")}`),
+            ].join("\n"),
+            kind: "dream-gate",
+            tag: o.tag,
+          });
+          addUsage(usage, exam.usage);
+          const parsed = jsonOf<Record<string, unknown>>(exam.text) ?? {};
+          return group.flatMap((change, index) => {
+            const got = parsed[`C${index + 1}`];
+            return (Array.isArray(got) ? got : [got]).filter(isItem).filter((item) => !o.v.quizBlind || !givesAway(item.q, item.a)).slice(0, angles).map((item) => ({ id: `quiz-${change.id}-${sha(item.q).slice(0, 6)}`, bot: o.arm.bot, stratum: "fact" as const, question: item.q, expected: item.a, wrong: "", atoms: [], evidence: change.lines.map((at) => ({ file: "MEMORY.md", at, text: "", sha: "" })), msg: null, half: "G" as const }));
+          });
+        }))).flat();
         const runs = o.v.quizRuns ?? 1;
         const [was, is] = await Promise.all([askAll(o.beforeArm, quiz, { first: () => 1, kind: "dream-gate", reader: o.v.gateReader }), askAll(o.arm, quiz, { first: () => runs, kind: "dream-gate", reader: o.v.gateReader })]);
         addUsage(usage, was.usage);

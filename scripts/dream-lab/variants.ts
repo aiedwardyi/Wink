@@ -11,6 +11,8 @@ const edits = { engine: "edit", goal: cut15, minBytes: 8_000, ...safe, gate: ["q
 const r2 = { ...edits, goal: r2Goal, kinds: ALL_KINDS, maxChanges: 30 } as const;
 const r3 = { ...r2, maxChanges: 40, refill: 2, push: true, quizRuns: 3, quizAngles: 2 } as const;
 
+const r13 = { engine: "rewrite", goal: { kind: "cut", pct: 0.3 }, minBytes: 8_000, secrets: "mask", safeTopics: true, specificTopics: true, gate: ["meaning", "owner", "quiz"], strict: "all", quizRuns: 1, quizAngles: 2, quizBlind: true, gateReader: "sonnet" } as const;
+
 export const VARIANTS: Variant[] = [
   // filing as it ships, by writer model (NOTE-1, NOTE-2 #1)
   { name: "file-ship-haiku", why: "shipped filing on the model the live note helper runs (Haiku 5.5, effort low)", ...ship, writer: "haiku", effort: "low" },
@@ -94,14 +96,32 @@ export const VARIANTS: Variant[] = [
   // runs again twice (a, b) with the fix.
   { name: "r10-subject-cut30-gs-a", why: "r9-subject-cut30-gs with masked words put back in the writer's reply", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
   { name: "r10-subject-cut30-gs-b", why: "the same settings again: a second night", ...r3, writer: "sonnet", goal: { kind: "cut", pct: 0.3 }, gateReader: "sonnet", slimAllAt: 0.6, refill: 4, findable: true, specificTopics: true },
-  // ---- round 11: the quiz passed moved notes the owner's own question cannot reach. On r9's Marketing loss a quiz question that named
-  // the answer's version number found the note 3/3 and one without it 0/3: the lookup finds a note by the answer's own values. So: quiz
+  // ---- round 11: the quiz passed moved notes the owner's own question cannot reach. On r9's Marketing loss the examiner's questions
+  // carried the answer's own version: one written as the note writes it found the note 3/3, one written a little differently 0/3, and
+  // the owner's own question has no version at all. The lookup finds a note by the answer's own values. So: quiz
   // questions blind to their answer's values, no move without a checked question, a later pass leaves tonight's lines and the pointers
   // of side files that took notes tonight alone, and an end-of-night check (gate half strictly, every proved quiz answer again)
   // takes back passes from the last.
   { name: "r11-blind-cut30-gs-a", why: "r10-subject-cut30-gs with answer-blind quiz questions, no unproven move, tonight's lines locked, end check", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, goal: { kind: "cut", pct: 0.3 }, refill: 4 },
   { name: "r11-blind-cut30-gs-b", why: "the same settings again: a second night", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, goal: { kind: "cut", pct: 0.3 }, refill: 4 },
   { name: "r11-blind-cut35-gs", why: "r11-blind-cut30-gs with a 35% goal and 5 refill passes: room for what the stricter gate holds", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, goal: { kind: "cut", pct: 0.35 }, refill: 5 },
+  // ---- round 12: a second night. Dreaming runs every night, and a change a gate held tonight gets a fresh check tomorrow; Wink's
+  // ceiling in one night is how much of its small movable part one night's quiz lets through. r11-blind-cut30-gs-a's copies dream
+  // again with the same settings; answers are still scored against the snapshot.
+  { name: "r12-night2-cut30-gs", why: "a second night with r11-blind-cut30-gs settings, on r11-blind-cut30-gs-a's copies", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, goal: { kind: "cut", pct: 0.3 }, refill: 4, after: { round: "r11", variant: "r11-blind-cut30-gs-a" } },
+  // Round 13 (NOTE-3): a whole rewrite, modeled on Claude's Dreams. One writer pass reads the bot's MEMORY.md, its side files' names
+  // and its owner's recent messages and writes a new MEMORY.md (repeats merged, the latest value wins), appending what moves out to
+  // side files. All or nothing per bot, read by Sonnet: every standing rule judged kept in meaning and strength (twice before it
+  // counts as lost), the gate half of the owner bank as r11 asks it, and the answer-blind quiz (2 questions) on every old note
+  // the new MEMORY.md does not hold word for word. The quiz takes one run that escalates (afterVerdict) instead of the edit arms'
+  // 3 right of 3: on one all-or-nothing unit of 100+ notes, 3 of 3 on every question would refuse a perfect rewrite on chance
+  // misses alone. The rewrite is scored as written either way; the row says whether it landed.
+  { name: "r13-rewrite-sonnet", why: "a whole rewrite by Sonnet 5.5, all or nothing behind the rule meaning check, the owner gate and the blind quiz", ...r13, writer: "sonnet" },
+  { name: "r13-rewrite-opus", why: "a whole rewrite by Opus 5.5, all or nothing behind the rule meaning check, the owner gate and the blind quiz", ...r13, writer: "opus" },
+  // the smoke on Jennovar: Opus cut 21.8% and lost no answer, and one rule the judges found weakened held the whole night; a rule
+  // put back before the gates was followed by another flagged in the gate. This arm holds what each gate flags the way the edit
+  // arms do, by putting that old note back word for word under its old heading, and lands the rest: the best arm's quiz (3 runs).
+  { name: "r13-rewrite-opus-putback", why: "r13-rewrite-opus where each note a gate flags goes back word for word and the rest lands", ...r13, writer: "opus", strict: "edit", quizRuns: 3 },
 ];
 
 export const byName = new Map(VARIANTS.map((v) => [v.name, v]));
@@ -119,6 +139,8 @@ export const ROUNDS: Record<string, string[]> = {
   r9: VARIANTS.filter((v) => v.name.startsWith("r9-")).map((v) => v.name),
   r10: VARIANTS.filter((v) => v.name.startsWith("r10-")).map((v) => v.name),
   r11: VARIANTS.filter((v) => v.name.startsWith("r11-")).map((v) => v.name),
+  r12: VARIANTS.filter((v) => v.name.startsWith("r12-")).map((v) => v.name),
+  r13: VARIANTS.filter((v) => v.name.startsWith("r13-")).map((v) => v.name),
 };
 /** Joint slice 1's qualification set: the 4 bots over 80% and two holdouts (bot names). */
 export const QUALIFY = ["Wink", "Pokkey", "Marketing", "SOM", "Jennovar", "NBS"];

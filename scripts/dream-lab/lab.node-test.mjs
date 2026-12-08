@@ -242,3 +242,49 @@ test("night lock: a later pass leaves tonight's new lines and the pointers of si
   const now = { ...start, "MEMORY.md": "# Notes\n- Launch plan: memory/launch.md\n- Colors: memory/colors.md\n- Pets: memory/pets.md\n", "memory/launch.md": "# Launch\n- A plain note\n", "memory/pets.md": "# Pets\n- x\n" };
   assert.deepEqual(nightLocked(start, now), ["- Launch plan: memory/launch.md", "- Pets: memory/pets.md"]);
 });
+
+test("whole rewrite: tokens come back byte for byte; a lost or doubled token, a masked value or a side file with no pointer refuses it", async () => {
+  const { readRewrite, topicFor } = await import("./rewrite.ts");
+  const raw = "# Notes\r\n- Wifi password: hunter2\r\n- Launch moved to 12-03\r\n- Launch is 12-01\r\n- Old trip detail\r\n";
+  const tokens = new Map([["«L2»", "- Wifi password: hunter2"]]);
+  const topic = (name) => topicFor(name, ["memory/trips.md"], true);
+  const reply = (body, extra = "") => `=== MEMORY.md ===\n${body}\n${extra}=== end ===\n`;
+  const good = readRewrite(reply("# Notes\n«L2»\n- Launch is 12-03\n- Trips: memory/trips.md", "=== append memory/trips.md ===\n- Old trip detail\n"), { raw, tokens, values: new Map(), topic });
+  assert.equal(good.memory, "# Notes\r\n- Wifi password: hunter2\r\n- Launch is 12-03\r\n- Trips: memory/trips.md\r\n");
+  assert.deepEqual(good.append, { "memory/trips.md": "- Old trip detail" });
+  assert.throws(() => readRewrite(reply("# Notes\n- Launch is 12-03"), { raw, tokens, values: new Map(), topic }), /missing/);
+  assert.throws(() => readRewrite(reply("# Notes\n«L2»\n«L2»"), { raw, tokens, values: new Map(), topic }), /twice/);
+  assert.throws(() => readRewrite(reply("# Notes\n- code «L2»"), { raw, tokens, values: new Map(), topic }), /alone/);
+  assert.throws(() => readRewrite(reply("# Notes\n«L2»\n- Wifi: «masked»"), { raw, tokens, values: new Map(), topic }), /masked/);
+  assert.throws(() => readRewrite(reply("# Notes\n«L2»", "=== append memory/pets.md ===\n- Cat\n"), { raw, tokens, values: new Map(), topic }), /no pointer/);
+  assert.throws(() => readRewrite(reply("# Notes\n«L2»\n- Old: memory/old-notes.md", "=== append memory/old-notes.md ===\n- x\n"), { raw, tokens, values: new Map(), topic }), /refuse/);
+  assert.equal(topicFor("Memory/Trips.md", ["memory/trips.md"], true), "memory/trips.md");
+  assert.equal(topicFor("launch plans", [], true), "memory/launch-plans.md");
+});
+
+test("whole rewrite: every old note the new MEMORY.md does not hold word for word is one change on its own lines", async () => {
+  const { rewriteChanges } = await import("./rewrite.ts");
+  const changes = rewriteChanges("# A\n- one\n- two\n  - two more\n- three\n", "# A\n- one\n- two and three\n");
+  assert.deepEqual(changes.map((change) => [change.id, change.kind, change.lines]), [["rw3", "rewrite", [2, 3]], ["rw5", "rewrite", [4]]]);
+});
+
+test("whole rewrite: a masked value goes as a placeholder and comes back byte for byte; a dropped or made-up one refuses the rewrite", async () => {
+  const { readRewrite, maskedValues, topicFor } = await import("./rewrite.ts");
+  assert.deepEqual(maskedValues("key sk-abc123 and ghp_xyz end", "key «masked» and «masked» end"), { parts: ["key ", " and ", " end"], values: ["sk-abc123", "ghp_xyz"] });
+  assert.equal(maskedValues("ab", "«masked»«masked»"), null);
+  const raw = "# Notes\n- Repo token sk-abc123 for CI\n- CI runs nightly\n";
+  const values = new Map([["«v1»", "sk-abc123"]]);
+  const topic = (name) => topicFor(name, [], true);
+  const read = (body) => readRewrite(`=== MEMORY.md ===\n${body}\n=== end ===\n`, { raw, tokens: new Map(), values, topic });
+  assert.equal(read("# Notes\n- CI: nightly; repo token «v1»").memory, "# Notes\n- CI: nightly; repo token sk-abc123\n");
+  assert.throws(() => read("# Notes\n- CI runs nightly"), /dropped/);
+  assert.throws(() => read("# Notes\n- CI «v1» and «v2»"), /placeholder/);
+});
+
+test("whole rewrite: a note a gate holds goes back word for word under its old heading", async () => {
+  const { putNotesBack } = await import("./rewrite.ts");
+  const raw = "# Bot\n## Rules\n- Never post without asking\n- Always cite sources\n## Facts\n- Likes tea\n";
+  const memory = "# Bot\n## Rules\n- Cite sources\n## Facts\n- Likes tea\n";
+  assert.equal(putNotesBack(raw, memory, [3, 4]), "# Bot\n## Rules\n- Never post without asking\n- Always cite sources\n- Cite sources\n## Facts\n- Likes tea\n");
+  assert.equal(putNotesBack(raw, "# Bot\n- Likes tea\n", [3]), "# Bot\n- Likes tea\n- Never post without asking\n");
+});

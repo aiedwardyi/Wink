@@ -11,6 +11,7 @@ import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, p
 import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "../../server/memory-file.ts";
 import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
 import { touchedBy, runGates, useRuleQuiz } from "./gates.ts";
+import { rewriteProposal } from "./rewrite.ts";
 import { guardLive, isPointer, isRule, journalOf, lineMap, parseLines, readTree, sameFiles, sha, size, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
 import { leakCheck, secretGate } from "./secrets.ts";
 import { byName, COLD_BUDGET, QUALIFY, ROUNDS, TRAP_BASE } from "./variants.ts";
@@ -309,7 +310,11 @@ const tokens = (u: Usage) => ({ fresh: fresh(u), processed: processed(u), calls:
 
 async function night(v: Variant, bot: BotMeta, round: string): Promise<{ row: Row; prop: Proposal; gateUsage: Usage }> {
   const started = Date.now();
-  const files = readTree(join(SNAP, bot.id));
+  const snap = readTree(join(SNAP, bot.id));
+  // a second night starts from an earlier round's copy of this bot; answers are still scored against the snapshot's
+  const from = v.after ? armOf(bot.id, bot.name, `${bot.id}__${v.after.variant}__${v.after.round}`) : null;
+  const files = from && existsSync(join(from.dir, "MEMORY.md")) ? readTree(from.dir) : snap;
+  const shifted = files === snap ? null : new Map([...lineMap((snap["MEMORY.md"] ?? "").split("\n"), (files["MEMORY.md"] ?? "").split("\n"))].map(([now, was]) => [was, now]));
   const bArm = beforeArm(bot);
   const arm = armOf(bot.id, bot.name, `${bot.id}__${v.name}__${round}`);
   writeTree(arm.dir, files);
@@ -317,9 +322,13 @@ async function night(v: Variant, bot: BotMeta, round: string): Promise<{ row: Ro
   const tag = `${round}:${v.name}:${bot.id}`;
   const runId = sha(tag).slice(0, 8);
   const today = new Date(manifest().at).toISOString().slice(0, 10);
-  const prop = v.engine === "file" ? await fileProposal(files, v, tag) : await editProposal(files, v, tag, runId, today);
+  const prop =
+    v.engine === "file" ? await fileProposal(files, v, tag)
+    : v.engine === "rewrite" ? await rewriteProposal(files, v, tag, ownerMessages(join(ORBIT, "messages.db"), bot.threads))
+    : await editProposal(files, v, tag, runId, today);
   const admitted = admittedOf(bot.id);
-  const all = questionsOf(bot.id);
+  // on a second night the bank's answering lines are found again in the notes the night starts from
+  const all = questionsOf(bot.id).map((q) => (shifted ? { ...q, evidence: q.evidence.map((e) => (e.file === "MEMORY.md" ? { ...e, at: shifted.get(e.at) ?? -1 } : e)) } : q));
   const owner = all.filter((q) => admitted.has(q.id) && q.half === "G");
   const gates = await runGates({ v, before: files, prop, arm, beforeArm: bArm, owner, tag });
   let final = prop.apply(gates.keep);
@@ -421,10 +430,24 @@ async function night(v: Variant, bot: BotMeta, round: string): Promise<{ row: Ro
     final = notes;
     kept = keptNow;
   }
+  // a whole rewrite is scored as written, landed or not, so the board shows what it loses; whether it lands is the gates' all-or-nothing verdict
+  const landed = v.strict === "all" ? kept.length > 0 && kept.length === prop.changes.length : kept.length > 0;
+  if (v.engine === "rewrite" && v.strict === "all") {
+    final = prop.apply(new Set(prop.changes.map((change) => change.id)));
+    kept = prop.changes;
+  }
   writeTree(arm.dir, final);
   dropLookup(arm);
   const m = await measure({ bot: bot.id, name: bot.name, top6: bot.top6, engine: v.engine, before: files, final, kept, beforeArm: bArm, finalArm: arm, bank: all, admitted, sessionAnswers: round !== "r1" });
   const row: Row = { round, variant: v.name, ...m.row, due: prop.due, proposed, held: Object.keys(held).length, heldBy: Object.values(held).reduce<Record<string, number>>((acc, why) => ((acc[why] = (acc[why] ?? 0) + 1), acc), {}), reasons, gateLog, dream: tokens(dreamUse), score: tokens(m.usage), wallMs: Date.now() - started };
+  if (v.engine === "rewrite") {
+    // NOTE-3: a standing rule the meaning check found weakened or dropped counts as moved out; the exact-text count stays beside it
+    const meaning = gateLog.meaning as { lost?: number[] } | undefined;
+    // with notes put back (strict "edit") every flagged rule is back word for word, so none is lost in what lands
+    const lostRules = v.strict === "all" ? meaning?.lost?.length : meaning ? 0 : undefined;
+    Object.assign(row, { landed, putBack: prop.changes.length - kept.length, rewrite: prop.detail, rulesTextMoved: (row as { rulesMoved?: number }).rulesMoved, rulesMoved: lostRules ?? (row as { rulesMoved?: number }).rulesMoved });
+  }
+  if (files !== snap) Object.assign(row, { after: v.after, snapBytes: size(snap["MEMORY.md"] ?? ""), shrinkTotalPct: Math.round(1000 * (1 - size(final["MEMORY.md"] ?? "") / Math.max(1, size(snap["MEMORY.md"] ?? "")))) / 10 });
   dropLookup(arm);
   return { row, prop, gateUsage: gateUse };
 }
