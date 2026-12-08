@@ -5,7 +5,7 @@ import { BACKUP_TOPIC, maskText, secretGate, type SecretMode } from "./secrets.t
 import { pointedTopics } from "../dream-check.ts";
 import { applyMove, FILE_NIGHT_BYTES, FILE_TO_BYTES, FILE_TO_LINES, fileableNotes, filingBytes, filingDue, filingPrompt, misrouted, movePlan, openFiles, parseFiling, planFiling, routePrompt, TOPICS_MAX, type FileNote, type Filing, type FilingOptions, type SideFile } from "../../server/memory-file.ts";
 import { sha8 } from "../../server/memory-clean.ts";
-import { isMemoryTopicName, loadedMemory, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, PARKED_COPY } from "../../server/workspace.ts";
+import { isMemoryTopicName, loadedMemory, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, PARKED_COPY } from "../../server/workspace.ts";
 import { DREAMED_FILE, DREAMED_HEAD } from "../../server/dream-archive.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
 import { atoms, isPointer, isRule, keepsAtoms, parseLines, size, subsequence, type Files } from "./notes.ts";
@@ -24,6 +24,8 @@ export type Variant = {
   kinds?: readonly Kind[];
   goal: Goal;
   minBytes?: number;
+  /** 10 trigger, 7 target (NOTE-4): a night is due only when MEMORY.md is over this share of the cap, in bytes or lines; the goal is where it cuts to */
+  trigger?: number;
   router?: boolean;
   topics?: number;
   nightBytes?: number | null;
@@ -80,6 +82,7 @@ export function goalBytes(raw: string, v: Variant): number {
 }
 export function due(raw: string, v: Variant): boolean {
   if (v.minBytes && size(raw) < v.minBytes) return false;
+  if (v.trigger && size(raw) <= MEMORY_MAX_BYTES * v.trigger && raw.split("\n").length <= MEMORY_MAX_LINES * v.trigger) return false;
   if (v.goal.kind === "ship") return filingDue(raw, false);
   return size(raw) > goalBytes(raw, v);
 }

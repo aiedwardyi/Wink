@@ -288,3 +288,30 @@ test("whole rewrite: a note a gate holds goes back word for word under its old h
   assert.equal(putNotesBack(raw, memory, [3, 4]), "# Bot\n## Rules\n- Never post without asking\n- Always cite sources\n- Cite sources\n## Facts\n- Likes tea\n");
   assert.equal(putNotesBack(raw, "# Bot\n- Likes tea\n", [3]), "# Bot\n- Likes tea\n- Never post without asking\n");
 });
+
+const { archived, liveOnly, bucketOf, high } = await import("./note4.ts");
+const { due } = await import("./engines.ts");
+test("NOTE-4: archives hidden, buckets set from where the answering lines went", () => {
+  for (const path of ["memory/dreamed.md", "memory/archive/old.md", "memory/MEMORY-pre-trim-2026-01-01.md", "memory/pre-drift-fix-2026-01-01/notes.md", "memory/launch-history.md", "memory/notes.conflict-0a1b2c3d.md"]) assert.equal(archived(path), true, path);
+  for (const path of ["MEMORY.md", "memory/billing.md", "memory/archive-plan.md"]) assert.equal(archived(path), false, path);
+  const after = { "MEMORY.md": "# Notes\n- stays here\n- see memory/billing.md\n", "memory/billing.md": "- moved line\n", "memory/dreamed.md": "- closed line\n" };
+  assert.deepEqual(Object.keys(liveOnly(after)).sort(), ["MEMORY.md", "memory/billing.md"]);
+  const q = (texts, stratum = "fact") => ({ id: "q", bot: "b", stratum, question: "?", expected: "x", wrong: "", atoms: [], evidence: texts.map((text) => ({ file: "MEMORY.md", at: 1, text, sha: "" })), msg: null, half: "G" });
+  assert.equal(bucketOf(q(["- stays here"]), after), "stayed");
+  assert.equal(bucketOf(q(["- moved line"]), after), "moved");
+  assert.equal(bucketOf(q(["- closed line"]), after), "archived");
+  assert.equal(bucketOf(q(["- reworded line"]), after), "rewritten");
+  assert.equal(bucketOf(q(["- stays here", "- closed line"]), after), "archived");
+  assert.equal(bucketOf(q(["- moved line", "- closed line"]), after), "moved");
+  assert.equal(bucketOf(q(["- stays here"], "rule"), after), "control");
+  const run = (right, reads = []) => ({ right, answer: "", from: "", reads });
+  assert.equal(high([run(true), run(true), run(true)]), true);
+  assert.equal(high([run(true, ["memory/x.md"]), run(true), run(true)]), false);
+  assert.equal(high([run(true), run(false), run(true)]), false);
+});
+test("NOTE-4 rule 3: a hysteresis night is due only over the cap, and then cuts to 70% of it", () => {
+  const v = { name: "t", why: "", goal: { kind: "share", of: 0.7 }, trigger: 1 };
+  assert.equal(due("x".repeat(23_900), v), false);
+  assert.equal(due("x".repeat(24_100), v), true);
+  assert.equal(due("x".repeat(23_900), { ...v, trigger: undefined }), true);
+});

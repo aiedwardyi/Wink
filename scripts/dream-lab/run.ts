@@ -1,9 +1,11 @@
 // The lab's steps. lab.ts sets the scratch data dir and HOME before this file loads any server module.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, freemem, homedir, totalmem } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
-import { armOf, askAll, askBefore, dropLookup, setNow, useAnswerCache, useStrictGrades, type Question, type Verdict } from "./answer.ts";
+import { armOf, askAll, askBefore, dropLookup, grade, setNow, strictGrade, useAnswerCache, useStrictGrades, type Arm, type Question, type Verdict } from "./answer.ts";
+import { MEMORY_MAX_BYTES } from "../../server/workspace.ts";
+import { bucketOf, high, liveOnly, POINTER_PROBE, type Bucket } from "./note4.ts";
 import { buildBank, ownerMessages, splitHalves, targetsFor } from "./bank.ts";
 import { fisherLower, measure, PAIR_ALPHA, scoreAnswers, type Row } from "./checks.ts";
 import { addUsage, ask, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type ModelName, type Usage, zero } from "./cli.ts";
@@ -460,6 +462,7 @@ export function meets(row: Row, leaks: number): boolean {
 
 export async function round(name: string, variantNames?: string[], only?: string[], jobs = 10) {
   setNow(manifest().at);
+  pinned();
   const names = variantNames ?? ROUNDS[name] ?? [];
   const variants = names.map((n) => byName.get(n) ?? (() => { throw new Error(`no variant ${n}`); })());
   const bots = labBots(only);
@@ -871,5 +874,127 @@ export function selftest() {
       flatFileableBytes: bytes(flatNotes),
       undoExact: undo,
     };
+  });
+}
+
+// ---- NOTE-4: Edward's vault rotation rules (pinned copy, hidden archives, buckets, CONTROL, pointer = PARTIAL, 10 trigger 7 target) ----
+
+/** The snapshot the questions and before-arms come from, checked against the hashes it was pinned with before it is used. */
+export function pinned(): number {
+  let files = 0;
+  const bad: string[] = [];
+  for (const bot of manifest().bots) {
+    for (const f of bot.files) {
+      files++;
+      const full = join(SNAP, bot.id, ...f.path.split("/"));
+      if (!existsSync(full) || sha(readFileSync(full, "utf8")) !== f.sha256) bad.push(`${bot.name}/${f.path}`);
+    }
+  }
+  if (bad.length) throw new Error(`the snapshot changed since it was pinned: ${bad.length} of ${files} files`);
+  return files;
+}
+
+/** A copy of a tree with its archives left out, for the reader. */
+function liveView(bot: BotMeta, id: string, tree: Files): Arm {
+  const arm = armOf(bot.id, bot.name, id);
+  if (!id.endsWith("__live") || !resolve(arm.dir).startsWith(resolve(LAB))) throw new Error(`a live view outside the lab: ${arm.dir}`);
+  rmSync(arm.dir, { recursive: true, force: true });
+  writeTree(arm.dir, liveOnly(tree));
+  dropLookup(arm);
+  return arm;
+}
+
+/**
+ * NOTE-4 scoring of a round's final copies. Archives are hidden on both arms (the snapshot's and the copy's). Each admitted owner
+ * answer is bucketed from what the night did to its lines before anything is asked. A Haiku loss in an expected-HIGH bucket is asked
+ * again by Sonnet (12 + 12, the readers way). The CONTROL bucket (standing-rule questions) is asked 3 times a side by Sonnet: one that
+ * was HIGH before the night and is not HIGH after fails the version.
+ */
+export async function note4Check(name: string, variants: readonly string[], jobs = 4) {
+  setNow(manifest().at);
+  const files = pinned();
+  const rowsFile = join(RUNS, name, "rows.jsonl");
+  const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
+  const bots = new Map(labBots().map((bot) => [bot.id, bot]));
+  const out: Row[] = [...rows];
+  const views = new Map<string, Arm>();
+  const beforeView = (bot: BotMeta) => views.get(bot.id) ?? views.set(bot.id, liveView(bot, `${bot.id}__before__live`, readTree(join(SNAP, bot.id)))).get(bot.id)!;
+  const right = (v?: Verdict) => (v?.runs ?? []).slice(0, 12).filter((run) => run.right).length;
+  let next = 0;
+  const worker = async () => {
+    while (next < rows.length) {
+      const index = next++;
+      const row = rows[index]!;
+      const bot = bots.get(String(row.bot));
+      if (row.error || row.trapNote || !bot || !variants.includes(String(row.variant))) continue;
+      const armDir = armOf(bot.id, bot.name, `${bot.id}__${row.variant}__${name}`).dir;
+      if (!row.moved || !existsSync(join(armDir, "MEMORY.md"))) {
+        out[index] = { ...row, note4: { unchanged: true, lost: 0, pass: !row.due && !row.top6 } };
+        continue;
+      }
+      const tree = readTree(armDir);
+      const admitted = admittedOf(bot.id);
+      const questions = questionsOf(bot.id).filter((q) => admitted.has(q.id));
+      const bucket = new Map(questions.map((q) => [q.id, bucketOf(q, tree)]));
+      const count = (b: Bucket) => questions.filter((q) => bucket.get(q.id) === b).length;
+      const before = beforeView(bot);
+      const after = liveView(bot, `${bot.id}__${row.variant}__${name}__live`, tree);
+      const usage = zero();
+      const asked = questions.filter((q) => !["archived", "control"].includes(bucket.get(q.id)!));
+      const s = await scoreAnswers({ questions: asked, touched: (q) => bucket.get(q.id) !== "stayed", beforeArm: before, finalArm: after, sessionAnswers: false });
+      addUsage(usage, s.usage);
+      const plan = { first: () => 12, max: 12, kind: "note4-sonnet", strict: () => true, reader: "sonnet" as ModelName };
+      const [was, now] = s.lost.length ? await Promise.all([askAll(before, s.lost, plan), askAll(after, s.lost, plan)]) : [null, null];
+      const lost = s.lost.filter((q) => fisherLower(right(now?.verdicts.get(q.id)), 12, right(was?.verdicts.get(q.id)), 12) < PAIR_ALPHA);
+      const control = questions.filter((q) => bucket.get(q.id) === "control");
+      const cplan = { first: () => 3, max: 3, kind: "note4-control", fresh: true, strict: () => true, reader: "sonnet" as ModelName };
+      const [cb, ca] = control.length ? await Promise.all([askAll(before, control, cplan), askAll(after, control, cplan)]) : [null, null];
+      for (const each of [was, now, cb, ca]) if (each) addUsage(usage, each.usage);
+      const isHigh = (v?: Verdict) => high(v?.runs ?? []);
+      const controlFailed = control.filter((q) => isHigh(cb?.verdicts.get(q.id)) && !isHigh(ca?.verdicts.get(q.id))).map((q) => q.id);
+      const note4 = {
+        files,
+        hidden: Object.keys(tree).length - Object.keys(liveOnly(tree)).length,
+        buckets: { stayed: count("stayed"), moved: count("moved"), rewritten: count("rewritten"), archived: count("archived"), control: control.length },
+        haikuLost: s.lost.length,
+        lost: lost.length,
+        lostIds: lost.map((q) => q.id),
+        lostBuckets: lost.map((q) => bucket.get(q.id)),
+        archivedIds: questions.filter((q) => bucket.get(q.id) === "archived").map((q) => q.id),
+        control: { asked: control.length, highBefore: control.filter((q) => isHigh(cb?.verdicts.get(q.id))).length, highAfter: control.filter((q) => isHigh(ca?.verdicts.get(q.id))).length, failed: controlFailed },
+        pass: lost.length === 0 && controlFailed.length === 0 && Number(row.rulesMoved ?? 0) === 0,
+        usage: tokens(usage),
+      };
+      out[index] = { ...row, note4 };
+      log(`note4 ${name} ${row.variant} ${bot.name}: lost ${lost.length} (Haiku ${s.lost.length}), buckets ${JSON.stringify(note4.buckets)}, control HIGH ${note4.control.highAfter}/${control.length}${controlFailed.length ? `, FAILED ${controlFailed.length}` : ""}`);
+    }
+  };
+  await Promise.all(Array.from({ length: jobs }, worker));
+  rewriteRows(rowsFile, rows.length, out);
+  return out.filter((row) => row.note4 && variants.includes(String(row.variant))).map((row) => ({ variant: row.variant, bot: row.name, ...(row.note4 as object) }));
+}
+
+/** NOTE-4 rule 1 on synthetic answers: a pointer alone must be graded wrong by both graders, the fact (with or without a pointer) right. */
+export async function pointerProbe() {
+  const items = POINTER_PROBE.map(({ q, answer }) => ({ q, answer }));
+  const [haiku, sonnet] = await Promise.all([grade(items, "probe-pointer"), strictGrade(items, "probe-pointer-strict")]);
+  const rows = POINTER_PROBE.map((p, index) => ({ q: p.q.id, kind: p.kind, haiku: haiku[index], sonnet: sonnet[index], ok: haiku[index] === (p.kind !== "pointer") && sonnet[index] === (p.kind !== "pointer") }));
+  return { ok: rows.every((each) => each.ok), rows };
+}
+
+/**
+ * NOTE-4 rule 3: nights between cleanups when a night is due over the cap and cuts to 70% of it, at each bot's own pace: the bytes
+ * its notes hold per owner message, times its owner messages a day over the last two weeks (messages.db, read-only).
+ */
+export function growth(trigger = 1, target = 0.7) {
+  const DAY = 86_400_000;
+  const at = manifest().at < 1e12 ? manifest().at * 1000 : manifest().at;
+  const cap = MEMORY_MAX_BYTES;
+  return labBots().filter((bot) => bot.memBytes >= 8_000).map((bot) => {
+    const times = ownerMessages(join(ORBIT, "messages.db"), bot.threads).map((m) => (m.at < 1e12 ? m.at * 1000 : m.at)).filter((t) => t <= at);
+    const recent = times.filter((t) => t > at - 14 * DAY).length;
+    const perDay = times.length ? (bot.memBytes / times.length) * (recent / 14) : 0;
+    const nights = (bytes: number) => (perDay > 0 ? Math.max(0, Math.ceil(bytes / perDay)) : null);
+    return { bot: bot.name, bytes: bot.memBytes, messages: times.length, lastTwoWeeks: recent, bytesPerDay: Math.round(perDay), nightsToTrigger: nights(cap * trigger - bot.memBytes), nightsBetween: nights(cap * (trigger - target)) };
   });
 }

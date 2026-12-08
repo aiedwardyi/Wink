@@ -122,6 +122,11 @@ export const VARIANTS: Variant[] = [
   // put back before the gates was followed by another flagged in the gate. This arm holds what each gate flags the way the edit
   // arms do, by putting that old note back word for word under its old heading, and lands the rest: the best arm's quiz (3 runs).
   { name: "r13-rewrite-opus-putback", why: "r13-rewrite-opus where each note a gate flags goes back word for word and the rest lands", ...r13, writer: "opus", strict: "edit", quizRuns: 3 },
+  // ---- round 14 (NOTE-4 rule 3, 10 trigger, 7 target): r11-blind-cut30-gs-a's settings, due only when MEMORY.md is over the cap
+  // (24,000 B or 200 lines), then cut to 70% of it (16,800 B), so cleanups come every few nights in batches. No bot is over the cap on
+  // this snapshot, so the "fired" arm runs the batch cut the trigger starts, on every bot over the target.
+  { name: "r14-hysteresis", why: "10 trigger, 7 target: due only over the cap, then cut to 70% of it", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, refill: 4, goal: { kind: "share", of: 0.7 }, trigger: 1 },
+  { name: "r14-hysteresis-fired", why: "the batch cut r14-hysteresis makes the night it fires: down to 70% of the cap", ...r3, writer: "sonnet", gateReader: "sonnet", slimAllAt: 0.6, findable: true, specificTopics: true, quizBlind: true, quizProof: true, nightLock: true, endCheck: true, refill: 4, goal: { kind: "share", of: 0.7 } },
 ];
 
 export const byName = new Map(VARIANTS.map((v) => [v.name, v]));
@@ -141,6 +146,7 @@ export const ROUNDS: Record<string, string[]> = {
   r11: VARIANTS.filter((v) => v.name.startsWith("r11-")).map((v) => v.name),
   r12: VARIANTS.filter((v) => v.name.startsWith("r12-")).map((v) => v.name),
   r13: VARIANTS.filter((v) => v.name.startsWith("r13-")).map((v) => v.name),
+  r14: VARIANTS.filter((v) => v.name.startsWith("r14-")).map((v) => v.name),
 };
 /** Joint slice 1's qualification set: the 4 bots over 80% and two holdouts (bot names). */
 export const QUALIFY = ["Wink", "Pokkey", "Marketing", "SOM", "Jennovar", "NBS"];
