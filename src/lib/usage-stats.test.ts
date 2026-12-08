@@ -608,7 +608,7 @@ describe("the look sent with usage stats", () => {
       counts: { bots: 0, rooms: 0, joinedRooms: 0, archived: 0, routines: 0, skills: 0, mcp: 0, phones: 0, pcs: 1 },
       on: { tailscale: false, relay: false, push: false, sync: false, syncChats: false, team: false, chief: false }, keys: [],
     };
-    expect(statsUi()).toMatchObject({ skin: "precision", shape: "soft", pickerLook: "follow", usageMode: "remaining", skinsTried: 0 });
+    expect(statsUi()).toMatchObject({ skin: "precision-arcade", shape: "soft", pickerLook: "follow", usageMode: "remaining", skinsTried: 0 });
     expect(statsEventSchema.safeParse({ ...state, ui: statsUi() }).error?.message).toBeUndefined();
   });
 });

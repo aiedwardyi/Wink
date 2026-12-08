@@ -1,0 +1,47 @@
+[data-prompt-banner] {
+  --prompt-chevron: #ff4d9d;
+  --prompt-cursor: #ffd447;
+  --prompt-strength: 0.55;
+  --prompt-grid-opacity: 0.2;
+}
+
+[data-skin="precision-arcade-light"] [data-prompt-banner] {
+  --prompt-chevron: #aa185e;
+  --prompt-cursor: #795000;
+  --prompt-strength: 1;
+  --prompt-grid-opacity: 0.16;
+}
+
+[data-prompt-banner] svg {
+  opacity: var(--prompt-strength);
+}
+
+.prompt-banner-grid {
+  fill: var(--color-ink-secondary);
+  fill-opacity: var(--prompt-grid-opacity);
+}
+
+:has(> [data-prompt-banner]) [data-day-separator] {
+  width: fit-content;
+  margin: 10px auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--color-app);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .prompt-banner-stars {
+    animation: prompt-banner-twinkle 900ms ease-out backwards;
+  }
+
+  .prompt-banner-stars + .prompt-banner-stars {
+    animation-delay: 100ms;
+  }
+}
+
+@keyframes prompt-banner-twinkle {
+  0% { opacity: 0; }
+  40% { opacity: 0.9; }
+  60% { opacity: 0.55; }
+  100% { opacity: 1; }
+}

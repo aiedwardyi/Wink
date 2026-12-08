@@ -52,6 +52,8 @@ export const SKIN_IDS = [
   "steel-gray",
   "claude",
   "precision",
+  "precision-arcade",
+  "precision-arcade-light",
   "mono-hud",
   "servo-gray",
   "notebook",
@@ -139,6 +141,8 @@ export const SKINS: readonly Skin[] = [
   { id: "steel-gray", name: "Steel Gray" },
   { id: "claude", name: "Claude" },
   { id: "precision", name: "Precision" },
+  { id: "precision-arcade", name: "Precision Arcade", nameKey: "settings.skin.precisionArcade" },
+  { id: "precision-arcade-light", name: "Precision Arcade Light", nameKey: "settings.skin.precisionArcadeLight" },
   { id: "mono-hud", name: "Servo" },
   { id: "servo-gray", name: "Servo Gray" },
   { id: "notebook", name: "Notebook" },
@@ -180,6 +184,7 @@ export const LIGHT_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>([
   "ledger",
   "notebook",
   "messenger",
+  "precision-arcade-light",
   "community-light",
   "code-review",
   "blueprint",
@@ -200,7 +205,7 @@ export const isTerminalToolSkin = (id: SkinId): boolean => isTerminalSkin(id) ||
 const TOOL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["logfile", "multiplexer", "modal"]);
 export const HUD_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["mono-hud", "servo-gray"]);
 
-export const DEFAULT_SKIN: SkinId = "precision";
+export const DEFAULT_SKIN: SkinId = "precision-arcade";
 
 // Fired after applySkin() so anything showing the current skin elsewhere
 // (SkinPicker's checkmark) can re-read dataset.skin instead of going stale.
@@ -240,12 +245,10 @@ export function nextSkin(current: SkinId): SkinId {
   return order[(i + 1) % order.length].id;
 }
 
-// No saved choice yet: follow the PC / phone. Light gets Messenger, dark (or an
-// unreadable setting) keeps Precision. Only a first run gets here — applySkin
-// saves whatever this returns, and a saved skin always wins.
+// First launch follows the system. applySkin saves this even if the picker never opens.
 export function systemSkin(): SkinId {
   try {
-    return globalThis.window?.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "messenger" : DEFAULT_SKIN;
+    return globalThis.window?.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "precision-arcade-light" : DEFAULT_SKIN;
   } catch {
     return DEFAULT_SKIN;
   }
@@ -259,7 +262,7 @@ export function readSkin(): SkinId {
     if (stored === "tui-commander") return "tui-slate";
     if (stored === "tui-vga") return "tui-smoke";
     if (stored === "moss") return "merlot";
-    return isSkinId(stored) ? stored : DEFAULT_SKIN;
+    return isSkinId(stored) ? stored : "precision";
   } catch {
     return systemSkin();
   }

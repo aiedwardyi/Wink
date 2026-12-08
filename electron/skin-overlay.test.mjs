@@ -110,23 +110,25 @@ describe("skin overlay chrome", () => {
     expect(create).not.toContain("5_000");
   });
 
-  it("starts a first run on Messenger in a light system and Precision in a dark one", () => {
-    expect(systemSkin(false)).toBe("messenger");
-    expect(systemSkin(true)).toBe("precision");
-    expect(systemSkin(undefined)).toBe("precision");
+  it("starts a first run on the matching Precision Arcade variant", () => {
+    expect(systemSkin(false)).toBe("precision-arcade-light");
+    expect(systemSkin(true)).toBe("precision-arcade");
+    expect(systemSkin(undefined)).toBe("precision-arcade");
     expect(skinThemeSource(systemSkin(false))).toBe("light");
     expect(skinThemeSource(systemSkin(true))).toBe("dark");
-    expect(skinChrome(systemSkin(false)).color).toBe("#f8f9fb");
+    expect(skinChrome(systemSkin(false)).color).toBe("#ffffff");
     expect(skinChrome(systemSkin(true)).color).toBe("#121316");
   });
 
   it("lets a saved skin win over the system setting at start", () => {
     const dir = scratch();
-    expect(savedOrSystemSkin(dir, false)).toBe("messenger");
-    expect(savedOrSystemSkin(dir, true)).toBe("precision");
-    writePersistedSkin(dir, "ledger");
-    expect(savedOrSystemSkin(dir, false)).toBe("ledger");
-    expect(savedOrSystemSkin(dir, true)).toBe("ledger");
+    expect(savedOrSystemSkin(dir, false)).toBe("precision-arcade-light");
+    expect(savedOrSystemSkin(dir, true)).toBe("precision-arcade");
+    for (const id of ["ledger", "precision", "messenger", "precision-arcade", "precision-arcade-light"]) {
+      writePersistedSkin(dir, id);
+      expect(savedOrSystemSkin(dir, false)).toBe(id);
+      expect(savedOrSystemSkin(dir, true)).toBe(id);
+    }
   });
 
   it("falls back to the default skin for anything unknown, never throwing", () => {

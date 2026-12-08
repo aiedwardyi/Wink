@@ -88,6 +88,7 @@ import { CallOverlay } from "./CallView";
 import { useCallControls } from "./CallControls";
 import { CallCard } from "./CallCard";
 import { ChatScene, sceneOf } from "./ChatScene";
+import { PromptBanner } from "./PromptBanner";
 import { CHAT_IMAGE } from "@/lib/chat-image";
 import { cn } from "@/lib/cn";
 import { usePresence } from "@/lib/use-presence";
@@ -1841,6 +1842,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
       {/* Overlay chrome + composer stack in-flow so 600x480 cannot cover chat. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
+      {(skin === "precision-arcade" || skin === "precision-arcade-light") && !preview && !bot.hasMore && !streamingMessage && shown.every(shouldHideOnboardingCard) && (
+        <PromptBanner key={transcriptKey} cell={phone ? 12 : 14} bottom={composerDock.height} />
+      )}
       {/* isolate: the rows' own z-indices (action bars are z-20) stay under the timeline card */}
       <div
         ref={scrollRef}
