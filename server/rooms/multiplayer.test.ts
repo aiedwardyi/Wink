@@ -29,6 +29,8 @@ import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
 import type { RuntimeEvent } from "../contracts.ts";
 import { createWebReader, webReadRoute } from "../web-read.ts";
 import type { Transport } from "../web-read-net.ts";
+import { sharesScanRoot } from "../verify-auto.ts";
+import { workspaceDir } from "../workspace.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
 const js = (code: string) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
@@ -399,6 +401,7 @@ describe("a teammate's line in a shared bot group", () => {
     const startGroupTurn = load("startGroupTurn", {
       ...shared, hostSend, peopleOnlyRoom, groupResponders, mentionedBots, roomResponders, rootForStart: () => null, noteTalked: vi.fn(),
       explicitlyTaggedMembers, memberRuns, runParallelReplies,
+      roomOutputRootsOverlap: load("roomOutputRootsOverlap", { store, sharesScanRoot, botOutputRoots: load("botOutputRoots", { store, workspaceDir }) }),
       resumePaneWakes: vi.fn(), taskPacketForWrite: () => null, seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }), persistTaskPacket: vi.fn(),
     });
     const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
