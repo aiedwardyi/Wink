@@ -51,6 +51,7 @@ else if (step === "fragile") show(await run.settleFragile(args[1]!));
 else if (step === "readers") show(await run.readerCheck(args[1]!, (flag("reader") ?? "sonnet") as "haiku" | "sonnet" | "opus"));
 else if (step === "fullreader") show(await run.fullReader(args[1]!, variants ?? [], (flag("reader") ?? "sonnet") as "haiku" | "sonnet" | "opus", jobs));
 else if (step === "note4") show(await run.note4Check(args[1]!, variants ?? ROUNDS[args[1]!] ?? [], jobs));
+else if (step === "control12") show(await run.controlConfirm(args[1]!, args.includes("--again")));
 else if (step === "pointer-probe") show(await run.pointerProbe());
 else if (step === "growth") show(run.growth());
 else if (step === "pinned") show(run.pinned());
@@ -67,6 +68,9 @@ else if (step === "all") {
   show(await run.round(name, variants ?? ROUNDS.final ?? ROUNDS.r1, bots, jobs));
   // every lost answer asked again with Sonnet, nearer the bots' own model: the board's "stronger reader" columns
   show(await run.readerCheck(name, "sonnet"));
+  // NOTE-4: archives hidden, buckets, standing-rule answers must come back HIGH (a miss asked 12 more times)
+  show(await run.note4Check(name, variants ?? ROUNDS.final ?? ROUNDS.r1, jobs));
+  show(await run.controlConfirm(name));
 } else {
   console.error(`unknown step ${step}`);
   process.exitCode = 2;

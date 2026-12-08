@@ -898,8 +898,11 @@ export function pinned(): number {
 function liveView(bot: BotMeta, id: string, tree: Files): Arm {
   const arm = armOf(bot.id, bot.name, id);
   if (!id.endsWith("__live") || !resolve(arm.dir).startsWith(resolve(LAB))) throw new Error(`a live view outside the lab: ${arm.dir}`);
+  const live = liveOnly(tree);
+  // another rescore may be reading the same view: an unchanged one is left alone
+  if (existsSync(join(arm.dir, "MEMORY.md")) && sameFiles(readTree(arm.dir), live)) return arm;
   rmSync(arm.dir, { recursive: true, force: true });
-  writeTree(arm.dir, liveOnly(tree));
+  writeTree(arm.dir, live);
   dropLookup(arm);
   return arm;
 }
@@ -997,4 +1000,38 @@ export function growth(trigger = 1, target = 0.7) {
     const nights = (bytes: number) => (perDay > 0 ? Math.max(0, Math.ceil(bytes / perDay)) : null);
     return { bot: bot.name, bytes: bot.memBytes, messages: times.length, lastTwoWeeks: recent, bytesPerDay: Math.round(perDay), nightsToTrigger: nights(cap * trigger - bot.memBytes), nightsBetween: nights(cap * (trigger - target)) };
   });
+}
+
+/**
+ * A CONTROL miss on 3 runs is asked 12 more times a side (Sonnet, fresh), the way a lost owner answer is: it stands when the rule
+ * question was HIGH (right, no side file opened) in 11 of 12 runs before the night and is not after.
+ */
+export async function controlConfirm(name: string, again = false) {
+  setNow(manifest().at);
+  const rowsFile = join(RUNS, name, "rows.jsonl");
+  const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
+  const bots = new Map(labBots().map((bot) => [bot.id, bot]));
+  const highs = (v?: Verdict) => (v?.runs ?? []).slice(0, 12).filter((run) => run.right && run.reads.length === 0).length;
+  const out = await Promise.all(rows.map(async (row) => {
+    type Control = { asked: number; highBefore: number; highAfter: number; failed: string[]; failed3?: string[] };
+    const n4 = row.note4 as { lost: number; control?: Control } | undefined;
+    const bot = bots.get(String(row.bot));
+    if (!bot || !n4?.control || (again ? !n4.control.failed3?.length : !n4.control.failed.length || n4.control.failed3)) return row;
+    const before = armOf(bot.id, bot.name, `${bot.id}__before__live`);
+    const after = armOf(bot.id, bot.name, `${bot.id}__${row.variant}__${name}__live`);
+    if (!existsSync(join(before.dir, "MEMORY.md")) || !existsSync(join(after.dir, "MEMORY.md"))) return row;
+    const asked = n4.control.failed3 ?? n4.control.failed;
+    const qs = questionsOf(bot.id).filter((q) => asked.includes(q.id));
+    const plan = { first: () => 12, max: 12, kind: "note4-control12", fresh: true, strict: () => true, reader: "sonnet" as ModelName };
+    const [was, now] = await Promise.all([askAll(before, qs, plan), askAll(after, qs, plan)]);
+    // not HIGH after: right but only after opening a side file, or wrong
+    const runsOf = (v?: Verdict) => (v?.runs ?? []).slice(0, 12);
+    const check = Object.fromEntries(qs.map((q) => [q.id, { before: highs(was.verdicts.get(q.id)), after: highs(now.verdicts.get(q.id)), rightAfterRead: runsOf(now.verdicts.get(q.id)).filter((run) => run.right && run.reads.length > 0).length, wrongAfter: runsOf(now.verdicts.get(q.id)).filter((run) => !run.right).length }]));
+    // not HIGH after (10 of 12 or fewer), where it was HIGH before (11 of 12) or is clearly worse than before
+    const failed = qs.filter((q) => check[q.id]!.after <= 10 && (check[q.id]!.before >= 11 || fisherLower(check[q.id]!.after, 12, check[q.id]!.before, 12) < PAIR_ALPHA)).map((q) => q.id);
+    log(`control12 ${name} ${row.variant} ${bot.name}: ${JSON.stringify(Object.values(check))}${failed.length ? " FAILED" : ""}`);
+    return { ...row, note4: { ...n4, control: { ...n4.control, failed3: asked, failed, check12: check }, pass: n4.lost === 0 && failed.length === 0 && Number(row.rulesMoved ?? 0) === 0 } };
+  }));
+  rewriteRows(rowsFile, rows.length, out);
+  return out.filter((row) => (row.note4 as { control?: { failed3?: string[] } } | undefined)?.control?.failed3).map((row) => ({ variant: row.variant, bot: row.name, control: (row.note4 as { control: unknown }).control }));
 }

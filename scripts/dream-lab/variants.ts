@@ -147,6 +147,8 @@ export const ROUNDS: Record<string, string[]> = {
   r12: VARIANTS.filter((v) => v.name.startsWith("r12-")).map((v) => v.name),
   r13: VARIANTS.filter((v) => v.name.startsWith("r13-")).map((v) => v.name),
   r14: VARIANTS.filter((v) => v.name.startsWith("r14-")).map((v) => v.name),
+  // the closest setting (no variant met the whole bar; see DREAM-LAB.result.md): what `lab.ts all` reruns
+  final: ["r11-blind-cut30-gs-a"],
 };
 /** Joint slice 1's qualification set: the 4 bots over 80% and two holdouts (bot names). */
 export const QUALIFY = ["Wink", "Pokkey", "Marketing", "SOM", "Jennovar", "NBS"];
