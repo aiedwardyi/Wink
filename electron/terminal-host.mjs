@@ -25,11 +25,9 @@ function createOutputHistory() {
   let chunks = [];
   let first = 0;
   let length = 0;
-  let cached = "";
   return {
     append(data) {
       if (!data.length) return false;
-      cached = undefined;
       const truncated = length + data.length > OUTPUT_LIMIT;
       const chunk = data.length > OUTPUT_LIMIT ? data.slice(-OUTPUT_LIMIT) : data;
       chunks.push(chunk);
@@ -44,15 +42,11 @@ function createOutputHistory() {
       }
       return truncated;
     },
+    // Reads are rare (open, watch, bot send); keeping the joined copy would hold history twice.
     read() {
-      if (cached === undefined) {
-        // The joined replay becomes the only chunk so a read never keeps a second copy.
-        cached = chunks.slice(first).join("").slice(-OUTPUT_LIMIT);
-        chunks = cached ? [cached] : [];
-        first = 0;
-        length = cached.length;
-      }
-      return cached;
+      const parts = chunks.slice(first);
+      if (length > OUTPUT_LIMIT) parts[0] = parts[0].slice(length - OUTPUT_LIMIT);
+      return parts.join("");
     },
   };
 }

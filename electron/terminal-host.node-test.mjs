@@ -8,6 +8,8 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import net from "node:net";
+import v8 from "node:v8";
+import vm from "node:vm";
 import { createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
@@ -371,32 +373,29 @@ test("streaming bounded history avoids copying the retained output on every chun
   assert.equal(trims, 0);
 });
 
-test("replay read keeps one copy of the history", async (t) => {
+test("replay reads leave no extra history behind", async (t) => {
   const f = fixture();
   t.after(() => f.host.dispose());
-  const { id } = await f.host.open(f.event, f.input);
-  const read = () => {
-    const { snapshot, stop } = f.host.watchBot(f.input.botId, id, {});
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc");
+  const heap = () => { gc(); gc(); return process.memoryUsage().heapUsed; };
+  const panes = 8;
+  const ids = [];
+  for (let i = 0; i < panes; i += 1) ids.push((await f.host.open(f.event, { ...f.input, botId: `bot-${i}` })).id);
+  const write = (pane, step) => f.children[pane].data(String.fromCharCode(65 + (step % 26)).repeat(4096));
+  const readAll = () => ids.forEach((id, i) => {
+    const { snapshot, stop } = f.host.watchBot(`bot-${i}`, id, {});
     stop();
-    return snapshot.output;
-  };
-  for (let i = 0; i < 64; i += 1) f.children[0].data("x".repeat(4096));
-  read();
-  f.children[0].data("y");
-  const join = Array.prototype.join;
-  let parts = 0;
-  Array.prototype.join = function (...args) {
-    if (this[this.length - 1] === "y") parts = this.length;
-    return join.apply(this, args);
-  };
-  let output;
-  try {
-    output = read();
-  } finally {
-    Array.prototype.join = join;
-  }
-  assert.equal(output, "x".repeat(256 * 1024 - 1) + "y");
-  assert.equal(parts, 2);
+    assert.equal(snapshot.output.length, 256 * 1024);
+  });
+  for (let i = 0; i < panes; i += 1) for (let step = 0; step < 66; step += 1) write(i, step);
+  readAll();
+  for (let i = 0; i < panes; i += 1) for (let step = 66; step < 129; step += 1) write(i, step);
+  const before = heap();
+  readAll();
+  readAll();
+  const kept = heap() - before;
+  assert.ok(kept < 512 * 1024, `reads kept ${kept} bytes across ${panes} panes`);
 });
 
 test("reads the parsed screen with a stable generation and no side effects", async () => {
