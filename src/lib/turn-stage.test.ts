@@ -463,7 +463,7 @@ describe("wiring", () => {
     expect(roomPinDeps).toContain("group.busyBotId");
     // live text pins from the transcript that draws it, so the room skips those frames
     expect(groupView).toContain("onLiveText={followTail}");
-    expect(groupView).toContain("useEffect(() => onLiveText?.(), [streamingMessage?.text, onLiveText]);");
+    expect(groupView).toContain("useEffect(() => onLiveText?.(), [streamingMessage?.text, streams, onLiveText]);");
     expect(roomPinDeps).not.toMatch(/\bfollow\b/);
   });
 

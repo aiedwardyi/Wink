@@ -342,7 +342,7 @@ describe("system text on a resumed session", () => {
 
     // the warm app-server still holds the thread, so the change rides in before the next turn/start
     const second = await send("which city?", system("- City: Busan"));
-    expect(second.methods).toEqual(["initialize", "initialized", "thread/start", "turn/start", "thread/inject_items", "turn/start"]);
+    expect(second.methods).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/start", "turn/start", "thread/inject_items", "turn/start"]);
     expect(second.injected).toBe(reminder("[Removed:]", "- City: Seoul", "[Added:]", "- City: Busan").join("\n"));
     expect(second.text).toBe("which city?");
   });

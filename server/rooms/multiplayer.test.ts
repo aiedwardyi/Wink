@@ -11,15 +11,16 @@ import { z } from "zod";
 import { autoVerdict } from "../auto-approve.ts";
 import { groupResponders } from "../group-responders.ts";
 import { explicitlyTaggedMembers, MemberRuns, runParallelReplies, type MemberRunTurn } from "./member-runs.ts";
-import { DATA_DIR } from "../config.ts";
+import { DATA_DIR, detailedRepliesEnabled } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
+import { composeUserTurnPrompt } from "../replies.ts";
 import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
 import { mentionedBots, roomResponders, Store } from "../store.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
-import { askNote, COLLAB_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
+import { askNote, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
@@ -156,6 +157,80 @@ describe("the host bot's room prompt", () => {
     expect(prompt()).not.toContain('"Other"');
     expect(prompt()).not.toContain("Absent");
     expect(prompt()).not.toContain("departed-owner");
+  });
+});
+
+describe("a group turn's reply line", () => {
+  type StartOpts = { groupReply?: boolean; threadId?: string; commsDepth?: number };
+  const find = <T extends ts.Node>(node: ts.Node, match: (node: ts.Node) => node is T): T | undefined => (match(node) ? node : ts.forEachChild(node, (child) => find(child, match)));
+  const fn = (name: string) => find(index, (node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === name)!;
+  const declared = (scope: ts.Node, name: string) => find(scope, (node): node is ts.VariableStatement => ts.isVariableStatement(node) && node.declarationList.declarations[0]!.name.getText(index) === name)!;
+  const property = (name: string, has: string) => find(index, (node): node is ts.PropertyAssignment => ts.isPropertyAssignment(node) && node.name.getText(index) === name && node.initializer.getText(index).includes(has))!;
+  const room = fn("runClaimedGroupMemberTurn");
+  const sent = property("text", "accountNote.text");
+  // the text a local or hosted room member's turn sends, from runClaimedGroupMemberTurn itself
+  function roomTurnText(authority?: string, cfg: object = {}, run?: { peers: string[] }): string {
+    const deps = { roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled, run };
+    return new Function(...Object.keys(deps), `${js(declared(room, "peers").getText(index))}\n${js(declared(room, "text").getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
+  }
+  // the current message a 1:1-engine turn sends, from startClaimedTurn itself
+  function currentPrompt(opts: StartOpts, cfg: object = {}): string {
+    const deps = { composeUserTurnPrompt, text: "hi", turnOpts: { userName: "Edward", messages: [] }, folded: [], opts, GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
+    return new Function(...Object.keys(deps), `${js(declared(fn("startClaimedTurn"), "currentPrompt").getText(index))}\nreturn currentPrompt;`)(...Object.values(deps));
+  }
+  // what a room this PC joined hands startTurn
+  function joinedOpts(): StartOpts {
+    const started: StartOpts[] = [];
+    const deps = { joinedRoomThreads: new Set(), joinedGuestThreads: new Set(), startTurn: (_botId: string, _prompt: string, opts: StartOpts) => started.push(opts) };
+    const wiring = property("startTurn", "joinedRoomThreads.add");
+    new Function(...Object.keys(deps), `return ${js(`(${wiring.initializer.getText(index)})`).trim().replace(/;$/, "")};`)(...Object.values(deps))("bot", "task-1", "prompt", "typed", () => {}, false, false);
+    return started[0]!;
+  }
+
+  it("ends a local group's turn", () => {
+    expect(roomTurnText()).toBe(`Edward: hi\n\n(Reply to the conversation above as "Wink".)\n\n${GROUP_REPLY_LINE}`);
+  });
+
+  it("ends a parallel run's turn", () => {
+    expect(roomTurnText(undefined, {}, { peers: ["Sora"] })).toBe(`Edward: hi\n\nAlso answering now: Sora. Give your own take; skip what they would obviously say.\n\n(Reply to the conversation above as "Wink".)\n\n${GROUP_REPLY_LINE}`);
+  });
+
+  it("ends a hosted group's turn after the teammate's ask", () => {
+    const { ask } = hostedSend(group, said(sora), "@Wink what's left?");
+    expect(roomTurnText(ask!.id)).toBe(`Edward: hi\n\n("Sora" asked you: "@\u200BWink what's left?". Reply to them as "Wink".)\n\n${GROUP_REPLY_LINE}`);
+  });
+
+  it("ends a joined room's turn", () => {
+    expect(joinedOpts()).toMatchObject({ groupReply: true });
+    expect(currentPrompt(joinedOpts())).toBe(`hi\n\n${GROUP_REPLY_LINE}`);
+  });
+
+  it("leaves the line off every group turn when Longer Replies is on", () => {
+    const longer = { features: { detailedReplies: true } };
+    expect(roomTurnText(undefined, longer)).toBe('Edward: hi\n\n(Reply to the conversation above as "Wink".)');
+    const { ask } = hostedSend(group, said(sora), "@Wink what's left?");
+    expect(roomTurnText(ask!.id, longer)).toBe('Edward: hi\n\n("Sora" asked you: "@\u200BWink what\'s left?". Reply to them as "Wink".)');
+    expect(currentPrompt(joinedOpts(), longer)).toBe("hi");
+  });
+
+  it("keeps a 1:1 turn's text as it was", () => {
+    expect(currentPrompt({})).toBe(composeUserTurnPrompt("hi", { userName: "Edward", messages: [] }));
+    expect(currentPrompt({ threadId: "t1", commsDepth: 1 })).toBe("hi");
+    const uses: string[] = [];
+    const walk = (node: ts.Node, owner?: string): void => {
+      const name = ts.isFunctionDeclaration(node) && node.parent === index ? node.name?.text : owner;
+      if (ts.isIdentifier(node) && node.text === "GROUP_REPLY_LINE" && !ts.isImportSpecifier(node.parent)) uses.push(name ?? "top level");
+      ts.forEachChild(node, (child) => walk(child, name));
+    };
+    walk(index);
+    expect(uses).toEqual(["startClaimedTurn", "runClaimedGroupMemberTurn"]);
+  });
+
+  it("asks for a chat-sized answer but keeps code, paths and asked-for outputs whole", () => {
+    expect(GROUP_REPLY_LINE).toContain("lead with the answer or result, keep it to a few short lines");
+    expect(GROUP_REPLY_LINE).toContain("no headings or long lists unless someone asks for detail");
+    expect(GROUP_REPLY_LINE).toContain("don't repeat what another bot already said");
+    expect(GROUP_REPLY_LINE).toContain("Code, file paths and a full output someone asked for, like a draft or a plan, stay complete.");
   });
 });
 

@@ -42,6 +42,10 @@ export const collabLine = (refusal: string) =>
 
 export const COLLAB_LINE = collabLine("The host has to turn this on for you.");
 
+/** Every group turn's last line: a reply in a group reads like a chat message, not a report. */
+export const GROUP_REPLY_LINE =
+  "(Answer like a chat message in a group: lead with the answer or result, keep it to a few short lines, no headings or long lists unless someone asks for detail, and don't repeat what another bot already said. Code, file paths and a full output someone asked for, like a draft or a plan, stay complete.)";
+
 export const REACH_LINE = "Each is on its owner's PC; only @ here reaches it.";
 
 export function teammatesLine(group: { hosted?: { roomId: string } }): string {
