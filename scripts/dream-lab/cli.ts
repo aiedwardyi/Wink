@@ -74,19 +74,32 @@ export function useScratch(dir: string) {
 }
 
 const TRANSIENT = /\b(?:429|5\d\d)\b|overloaded|rate.?limit|timed? ?out|ECONNRESET|socket hang up|exited null/i;
+const ACCOUNT_LIMIT = /\b(?:weekly|session) (?:usage )?limit\b/i;
+
+export class EngineQuotaError extends Error {
+  override name = "EngineQuotaError";
+}
+let quotaError: EngineQuotaError | undefined;
 
 /** One fresh headless session: no tools, no settings, no MCP, no session file. kind tags the ledger row. */
 export async function ask(o: { model: ModelName; system: string; prompt: string; kind: string; tag?: string; timeoutMs?: number; effort?: string }): Promise<Reply> {
   if (!scratch) throw new Error("useScratch first");
+  if (quotaError) throw quotaError;
   let last: Reply = { text: "", usage: zero(), error: "not run" };
   for (let attempt = 0; attempt < 4; attempt++) {
-    last = await pool.run(() => once(o));
-    if (!last.error || !TRANSIENT.test(last.error)) break;
+    last = await pool.run(async () => {
+      if (quotaError) throw quotaError;
+      const reply = await once(o);
+      if (reply.error && ACCOUNT_LIMIT.test(reply.error)) quotaError ??= new EngineQuotaError(reply.error);
+      return reply;
+    });
+    if (quotaError || !last.error || !TRANSIENT.test(last.error)) break;
     await new Promise((done) => setTimeout(done, 3_000 * 2 ** attempt));
   }
   const row = totals.get(o.kind) ?? zero();
   totals.set(o.kind, addUsage(row, last.usage));
   if (ledgerFile) appendFileSync(ledgerFile, `${JSON.stringify({ at: Date.now(), kind: o.kind, tag: o.tag ?? null, model: o.model, ...last.usage, error: last.error ? last.error.slice(0, 80) : null })}\n`);
+  if (quotaError) throw quotaError;
   return last;
 }
 

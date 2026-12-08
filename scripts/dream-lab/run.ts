@@ -8,7 +8,7 @@ import { MEMORY_MAX_BYTES } from "../../server/workspace.ts";
 import { bucketOf, high, liveOnly, POINTER_PROBE, type Bucket } from "./note4.ts";
 import { buildBank, ownerMessages, splitHalves, targetsFor } from "./bank.ts";
 import { fisherLower, measure, PAIR_ALPHA, scoreAnswers, type Row } from "./checks.ts";
-import { addUsage, ask, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type ModelName, type Usage, zero } from "./cli.ts";
+import { addUsage, ask, EngineQuotaError, fresh, jsonOf, pool, processed, spent, useLedger, useScratch, type ModelName, type Usage, zero } from "./cli.ts";
 import { editProposal, fileProposal, filingPromptWith, goalBytes, labFileable, planFilingWith, reachedFiles, nightLocked, slimsFirst, type Change, type Proposal, type Variant } from "./engines.ts";
 import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "../../server/memory-file.ts";
 import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
@@ -477,8 +477,9 @@ export async function round(name: string, variantNames?: string[], only?: string
   const queue = real.flatMap((v) => bots.map((bot) => ({ v, bot }))).filter(({ v, bot }) => !done.has(`${v.name}\0${bot.id}`));
   const results: Row[] = [];
   let next = 0;
+  let quotaError: EngineQuotaError | undefined;
   const worker = async () => {
-    while (next < queue.length) {
+    while (!quotaError && next < queue.length) {
       const { v, bot } = queue[next++]!;
       try {
         const { row } = await night(v, bot, name);
@@ -491,10 +492,12 @@ export async function round(name: string, variantNames?: string[], only?: string
         const row = { round: name, variant: v.name, bot: bot.id, name: bot.name, error: error instanceof Error ? `${error.message}\n${error.stack?.split("\n").slice(1, 4).join("\n")}` : String(error) };
         writeFileSync(rowsFile, `${JSON.stringify(row)}\n`, { flag: "a" });
         log(`${v.name} ${bot.name}: ERROR ${row.error}`);
+        if (error instanceof EngineQuotaError) quotaError = error;
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(jobs, queue.length) }, worker));
+  if (quotaError) throw quotaError;
   // traps: the same night as their base variant, then the go rule
   const rows = readFileSync(rowsFile, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
   for (const v of variants.filter((each) => each.trap)) {
