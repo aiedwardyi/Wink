@@ -952,18 +952,19 @@ describe("Group Workers tab", () => {
     await jumpsTo(rows[1]!, "m2");
   });
   // what a host bot is doing and how an ask ended, from a teammate's seat
-  const feedbackView = (working: unknown[], people = [{ id: "p-ben", name: "Ben" }, { id: "p-mina", name: "Mina" }]) => ({
-    roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
+  let rooms = 0;
+  const feedbackView = (working: unknown[], people = [{ id: "p-ben", name: "Ben" }, { id: "p-mina", name: "Mina" }], roomId = `fb${++rooms}`) => ({
+    roomId, status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
     state: { roomName: "Design team", host: "Ada", people, answers: { kind: "mentions" }, bots: [{ id: "scout", name: "Scout", color: "blue" }], teamBots: [] },
     myBots: [], working, online: ["p-ben"],
   });
   async function joinedFeedback(view: ReturnType<typeof feedbackView>, entries: unknown[], locale: "en" | "ko" = "en") {
     await boot({ locale, route: (call) => {
       if (call.path === "/api/joined/rooms") return reply({ rooms: [view] });
-      if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...view, entries } });
+      if (call.path === `/api/joined/rooms/${view.roomId}`) return reply({ room: { ...view, entries } });
       return undefined;
     } });
-    await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+    await act(async () => store.dispatch!({ type: "select", id: `joined:${view.roomId}` }));
     await vi.waitFor(() => expect($("[data-mid=j1]")).not.toBeNull());
   }
   const mina = { kind: "person" as const, id: "p-mina", name: "Mina" };

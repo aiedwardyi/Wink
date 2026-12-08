@@ -1092,7 +1092,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
   const presenceSpeaker = speaker ?? taggedResponder(messages.at(-1), group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
-  const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : hostAskEnds(jump.messages ?? messages, group)) as Message[], [hosted, jump.messages, messages, group]);
+  const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
   const workers = useMemo(() => workerRuns(group.messages).map((run) => ({ run, state: shownState(run, null) })), [group.messages]);
   const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
@@ -1159,6 +1159,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       : transcriptWindow.start, windowSize, transcriptWindow.end),
     [shown, follow, jump.messages, renders, transcriptWindow, windowSize],
   );
+  // SAFETY: hostAskEnds returns the rows it was given, only with an end line's text reworded.
+  const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group) as Message[] : windowedMessages), [hosted, windowedMessages, group]);
 
   const setBottomFollow = useCallback((next: boolean) => {
     followRef.current = next;
@@ -1571,7 +1573,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             key={`${transcriptKey}:${jump.messages ? `jump:${jump.messages.at(-1)?.id}` : "live"}`}
             group={group}
             members={members}
-            messages={windowedMessages}
+            messages={windowRows}
             transcript={shown}
             streamingMessage={listedStreaming}
             onLiveText={followTail}
