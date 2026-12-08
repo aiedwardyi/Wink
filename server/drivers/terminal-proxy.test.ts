@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { DATA_DIR } from "../config.ts";
+import { createPlaybookGate } from "../harness-playbook.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { STATIC_GROK_MODELS } from "./acp/grok.ts";
 import { STATIC_CLAUDE_MODELS } from "./claude.ts";
@@ -298,13 +299,76 @@ describe("terminal proxy", () => {
     expect(TOOLS[2].description).not.toContain("--dangerously-skip-permissions");
     expect(TOOLS[2].description).not.toContain(workerModelsText());
     expect(TOOLS.map((tool) => tool.description).join("\n")).not.toContain("muse-ember-1.0");
-    expect(TOOLS[2].description.length).toBeLessThan(500);
+    expect(TOOLS[2].description.split("\n")[0].length).toBeLessThan(500);
+  });
+
+  it("publishes the same card rules the launch gate enforces", async () => {
+    let card = "";
+    const gate = createPlaybookGate("## Cards", () => card, undefined, () => false);
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
+      if (path.endsWith("/spawn-usage")) {
+        const { fromBotId, command } = JSON.parse(String(init?.body));
+        return Response.json({ hold: await gate.hold(fromBotId, command) });
+      }
+      return Response.json({ sessionId: "p1", generation: 1 });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const result = await callTool("terminal_playbook", fetchImpl, config);
+    const rules = TOOLS[2].description.split("\n").slice(1).join("\n");
+    expect(result.content[0].text?.endsWith(rules)).toBe(true);
+
+    const launch = async (purpose: string, sections = "", title = "TASK | FRESH", instruction = "Read <path>.md and do it.") => {
+      card = `# ${title}\n## Purpose\n${purpose}\n${sections}`;
+      const command = `codex "${instruction.replace("<path>.md", "C:/cards/TASK.md")}"`;
+      return (await callTool("terminal_spawn", fetchImpl, config, { label: "worker", command })).content[0].text;
+    };
+    expect(await launch("Fix the header.", "", "TASK | FRESH", "CARD: Fix the header.")).toContain("Opened pane");
+    expect(await launch("Fix the header.")).toContain("Fill ## Already built");
+
+    const quoted = (line: string) => [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+    const lines = rules.split("\n");
+    const [scope, fixes, reviews] = lines.map(quoted);
+    const [instruction, built] = scope;
+    const words = fixes.slice(0, -3);
+    const undo = fixes.slice(-3);
+    const openings = reviews.slice(0, 4);
+    const exemptions = reviews.slice(4);
+    expect(scope).toEqual(["Read <path>.md and do it.", "none found (searched: <terms>)"]);
+    expect(words).toEqual(["fix", "fixed", "fixes", "fixing", "bug", "bugs", "broke", "broken", "regression", "regressed"]);
+    expect(openings).toEqual(["read-only", "read only", "review-only", "review only"]);
+    expect(exemptions).toEqual(["audit", "gate", "review", "vote", "triage", "take", "check", "critique", "consult", "opinion", "talk"]);
+
+    const priorHeading = lines[0].match(/\bfill (## .+?) with /i)?.[1];
+    const undoHeading = lines[1].match(/\bfill (## .+?) with /i)?.[1];
+    const prior = `${priorHeading}\n${built}`;
+    expect(await launch("Read-only review of the fix.", "", "TASK", instruction)).toContain("Fill ## Already built");
+    for (const opening of openings) {
+      expect(await launch("Review the bug.", prior, `TASK | ${opening}`)).toContain("Opened pane");
+      for (const noun of exemptions) {
+        for (const suffix of ["", "s"]) {
+          const purpose = `${opening} ${noun}${suffix} of the fix.`;
+          expect(await launch(purpose, prior), purpose).toContain("Opened pane");
+        }
+      }
+    }
+    for (const word of words) {
+      expect(await launch(`Check what ${word} means.`, prior), word).toContain("Fill ## Undo first");
+    }
+    expect(await launch("Prevent regressions.", prior)).toContain("Opened pane");
+    expect(await launch("Read-only. Review the fix.", prior, "Read-only | TASK")).toContain("Fill ## Undo first");
+    for (const form of undo) {
+      const evidence = form.replace("<sha or PR>", "PR #123").replace("<terms>", "header").replace("<user's words>", "Build the header").replace("<date>", "12-08");
+      expect(await launch("Fix the header.", `${prior}\n${undoHeading}\n${evidence}`), form).toContain("Opened pane");
+    }
   });
 
   it("fetches the on-demand playbook from the harness as this bot", async () => {
     const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ text: "## Cards" }), { status: 200 }));
     const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
-    expect(await callTool("terminal_playbook", fetchImpl, config, {})).toEqual({ content: [{ type: "text", text: `## Cards\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}` }] });
+    const result = await callTool("terminal_playbook", fetchImpl, config, {});
+    expect(result.content[0].text?.startsWith(`## Cards\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}\n\n`)).toBe(true);
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe("http://127.0.0.1:2/api/internal/worker-playbook");
     expect(init?.headers).toMatchObject({ authorization: "Bearer comms" });

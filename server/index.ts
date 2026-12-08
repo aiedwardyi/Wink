@@ -3634,7 +3634,7 @@ const workerLaunch = createWorkerLaunch({
   resumeAccount: createResumeAccount(registry, accounts, () => instanceConfigs(cfg)), mainAccount: (of) => botAccounts.mainAccount(of),
   enabled: () => accounts.snapshot.length > 0, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
-  accounts: () => accounts.snapshot.filter((account) => account.state === "ready"), credit: codexCreditFor,
+  accounts: () => accounts.snapshot, credit: codexCreditFor,
   available: (id, generation) => !registry.accountBlocked(id) && Boolean(registry.get(id))
     && (generation === 0 ? !registry.get(id)?.account : accounts.get(id)?.state === "ready" && registry.get(id)?.account?.generation === generation),
 });
@@ -4339,7 +4339,7 @@ bus.subscribe((event: RuntimeEvent) => {
         : verdict?.source === "unchecked-desktop-deny" && event.actionRefused
           ? UNCHECKED_DESKTOP_DENY_NOTE[event.actionRefused]
           : verdict?.source === "unattended-deny"
-            ? UNATTENDED_DENY_NOTE
+            ? verdict.note ?? UNATTENDED_DENY_NOTE
             : null;
       if (skipNote && verdict && asker && event.requestId) {
         const instance = event.providerInstanceId

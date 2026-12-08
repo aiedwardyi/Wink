@@ -274,6 +274,30 @@ describe("unattended turns", () => {
   const workspace = mkdtempSync(join(process.env.ORBIT_SCRATCH ?? tmpdir(), "unattended-"));
   const away = { unattended: true, workspace };
 
+  it("names the blocked delete and lets the bot continue the rest of the batch", () => {
+    for (const command of ["rm ../blocked-fixture.txt", "rm -rf ../blocked-fixture.txt", "rm $TEMP/../blocked-fixture.txt"]) {
+      const verdict = autoVerdict(bot, "Bash", `git status; ${command}; git diff`, away);
+      expect(verdict).toMatchObject({ approve: null, source: "unattended-deny" });
+      expect(verdict.note).toContain("../blocked-fixture.txt");
+      expect(verdict.note).toContain("Run the remaining safe steps without it");
+      expect(verdict.note).toContain("leave that delete for a turn the user starts");
+      expect(verdict.note).not.toContain("git status");
+    }
+    expect(autoVerdict(bot, "Bash", "rm ../blocked-fixture.txt", { ...away, unattended: false }).approve).toBeTruthy();
+  });
+
+  it("distinguishes missing delete targets from confirmed outside paths", () => {
+    const missing = autoVerdict(bot, "Bash", "rm optional.log", away);
+    expect(missing).toMatchObject({ approve: null, source: "unattended-deny", rule: "optional.log" });
+    expect(missing.note).toContain('"optional.log"');
+    expect(missing.note).toContain("couldn't resolve this path");
+    expect(missing.note).not.toContain("outside the project");
+
+    const outside = autoVerdict(bot, "Bash", "rm ..", away);
+    expect(outside).toMatchObject({ approve: null, source: "unattended-deny", rule: ".." });
+    expect(outside.note).toContain('".." outside the project folder');
+  });
+
   beforeAll(() => {
     for (const path of ["build/output.js", "tmp/out.log", "build/out.js", "my notes/old.md", "src/old.ts", "notes.md", "sub/deeper/keep"]) {
       const file = join(workspace, path);

@@ -14,6 +14,7 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { redactSecretsInText } from "./redact.ts";
 
 const DESTRUCTIVE = [
   /\brm\s+(-[a-z]*\s+)*-[a-z]*[rf]/i, // rm -rf, rm -fr, rm -r -f
@@ -235,13 +236,10 @@ function cleanable(path: string, workspace: string): boolean {
   return (!!root && real !== root && within(root, real)) || inOwnedWorktree(stat?.isDirectory() ? real : dirname(real), live);
 }
 
-/**
- * Checks an unattended request's deletes against `workspace`, following cd
- * across the command. `outside` is the first path removed outside it that
- * is not a cleanable worktree; `rest` is the request without the deletes
- * that only clear worktrees, for the destructive rule.
- */
-function checkDeletes(tool: string, summary: string, workspace: string): { outside: string | null; rest: string } {
+type BlockedDelete = { target: string; outside: boolean };
+
+/** Follows cd across a request and strips deletes that only clear worktrees before the destructive check. */
+function checkDeletes(tool: string, summary: string, workspace: string): { blocked: BlockedDelete | null; rest: string } {
   const root = resolve(workspace);
   const real = (path: string | null) => {
     try {
@@ -324,17 +322,22 @@ function checkDeletes(tool: string, summary: string, workspace: string): { outsi
       if (/[\n\r]/.test(after)) comment = false;
     }
   } else {
-    return { outside: null, rest: summary };
+    return { blocked: null, rest: summary };
   }
-  let outside: string | null = null;
+  let blocked: BlockedDelete | null = null;
   const rest: string[] = [];
   for (const { text, paths: lexical } of segments) {
     const paths = lexical.map(({ word, at }) => ({ word, at: real(at) }));
     const clears = live !== null && paths.length > 0 && paths.every(({ at }, i) => at !== null && cleanable(lexical[i].at!, live));
-    if (!clears) rest.push(text);
-    outside ??= clears ? null : (paths.find(({ at }) => live === null || at === null || !within(live, at))?.word ?? null);
+    if (!clears) {
+      rest.push(text);
+      if (!blocked) {
+        const path = paths.find(({ at }) => live === null || at === null || !within(live, at));
+        if (path) blocked = { target: path.word, outside: live !== null && path.at !== null };
+      }
+    }
   }
-  return { outside, rest: rest.length === segments.length ? summary : rest.join(" ; ") };
+  return { blocked, rest: rest.length === segments.length ? summary : rest.join(" ; ") };
 }
 
 export function approvalKey(tool: string, summary: string, scope?: "local-computer"): string | null {
@@ -433,6 +436,7 @@ export interface AutoVerdict {
    * the granted key (always-allow, and unattended-block over one). Auto
    * mode has no narrower identity than the mode itself, so it carries none. */
   rule?: string;
+  note?: string;
 }
 
 /** The verdict AND its provenance. The decision itself is unchanged from
@@ -478,9 +482,15 @@ export function autoVerdict(
     // a file tool's summary carries the file's text, which runs nothing
     const runs = !FILE_TOOLS.has(tool.replace(/^mcp__[^_]+__/, "").toLowerCase());
     // no folder (an API engine, a cloud run): only the destructive rule applies
-    const { outside, rest } = context.workspace ? checkDeletes(tool, summary, context.workspace) : { outside: null, rest: summary };
-    const rule = (runs ? (rest === summary ? destructive : (matchDestructive(rest) ?? matchDestructive(tool))) : null) ?? outside;
-    if (rule) return { approve: null, source: "unattended-deny", rule };
+    const { blocked, rest } = context.workspace ? checkDeletes(tool, summary, context.workspace) : { blocked: null, rest: summary };
+    const rule = (runs ? (rest === summary ? destructive : (matchDestructive(rest) ?? matchDestructive(tool))) : null) ?? blocked?.target;
+    if (rule) {
+      if (!blocked?.target) return { approve: null, source: "unattended-deny", rule };
+      const target = redactSecretsInText(blocked.target).slice(0, 240);
+      const reason = blocked.outside ? "outside the project folder" : "because Wink couldn't resolve this path against the project folder";
+      const note = `Wink: skipped the delete of "${target}" ${reason}. Run the remaining safe steps without it and leave that delete for a turn the user starts.`;
+      return { approve: null, source: "unattended-deny", rule, note };
+    }
   }
   if (context?.unattended && !bot.autoApprove) {
     // Auto mode covers a turn nobody started, but an Ask bot's grants wait
