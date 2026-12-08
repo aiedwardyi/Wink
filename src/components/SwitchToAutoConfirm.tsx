@@ -34,6 +34,10 @@ export function useSwitchToAutoConfirm(ids: readonly string[], onFailed: (messag
   const names = (list: string[]) => new Intl.ListFormat(localeTag(locale), { type: "conjunction" }).format(list);
   const title = t("teamRoom.askBotsTitle");
   const cut = title.lastIndexOf(" ") + 1;
+  let infoText = t("teamRoom.askBotsInfo");
+  if (confirm.mounted && onAsk().some((bot) => bot.computer === "local")) {
+    infoText += ` ${t("teamRoom.askBotsLocalInfo")}`;
+  }
   const dialog = confirm.mounted && (
     <ConfirmDialog
       closing={confirm.closing}
@@ -46,7 +50,7 @@ export function useSwitchToAutoConfirm(ids: readonly string[], onFailed: (messag
               type="button"
               aria-label={t("teamRoom.askBotsInfoLabel")}
               aria-expanded={phone ? info : undefined}
-              title={phone ? undefined : t("teamRoom.askBotsInfo")}
+              title={phone ? undefined : infoText}
               onClick={() => { if (phone) setInfo((open) => !open); }}
               className="relative ml-1.5 rounded p-0.5 align-middle text-ink-secondary hover:text-ink pointer-coarse:after:absolute pointer-coarse:after:-inset-3"
             >
@@ -74,7 +78,7 @@ export function useSwitchToAutoConfirm(ids: readonly string[], onFailed: (messag
         setAsking(false);
       }}
     >
-      {phone && info && <p data-ask-bots-info className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{t("teamRoom.askBotsInfo")}</p>}
+      {phone && info && <p data-ask-bots-info className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{infoText}</p>}
     </ConfirmDialog>
   );
   return { flipped, dialog };

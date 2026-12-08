@@ -144,23 +144,39 @@ it("joined: Not now leaves the switch on", async () => {
 it("phone: the info icon toggles one short line; desktop shows it as the hover tip", async () => {
   const line = "Bots with Approval set to Ask skip steps that need your OK while you're away. Auto lets them finish. It changes the bot everywhere.";
   const info = () => dialog()!.querySelector<HTMLButtonElement>('button[aria-label="What Auto changes"]')!;
-  await render(panels.joined(["ask"]));
+  await render(panels.joined(["ask", "auto"]));
   await flipMina();
   expect(info().getAttribute("title")).toBe(line);
   expect(dialog()?.textContent).not.toContain(line);
   await tap("Not now");
   mock.phone = true;
-  await render(panels.joined(["ask"], true));
-  await render(panels.joined(["ask"]));
+  await render(panels.joined(["ask", "auto"], true));
+  await render(panels.joined(["ask", "auto"]));
   await flipMina();
   expect(info().hasAttribute("title")).toBe(false);
   expect(info().getAttribute("aria-expanded")).toBe("false");
   expect(dialog()?.textContent).not.toContain(line);
   await act(async () => info().click());
   expect(info().getAttribute("aria-expanded")).toBe("true");
-  expect(dialog()?.textContent).toContain(line);
+  expect(dialog()?.querySelector("[data-ask-bots-info]")?.textContent).toBe(line);
   await act(async () => info().click());
   expect(dialog()?.textContent).not.toContain(line);
+});
+
+it.each(["desktop", "phone"])("%s: shows what local Auto can do before its one confirmation", async (device) => {
+  mock.phone = device === "phone";
+  await render(panels.joined(["ask-local"]));
+  await flipMina();
+  const info = dialog()!.querySelector<HTMLButtonElement>('button[aria-label="What Auto changes"]')!;
+  if (mock.phone) await act(async () => info.click());
+  const tip = mock.phone ? dialog()!.querySelector("[data-ask-bots-info]")?.textContent : info.title;
+  expect(tip).toContain("Bots on this computer can then click, type and run tools without asking.");
+  expect(modes()).toEqual([]);
+  await tap("Set to Auto");
+  expect(modes()).toEqual([
+    { type: "updateBot", botId: "ask-local", patch: { autoApprove: true, acknowledgeLocalAuto: true } },
+  ]);
+  expect(dialog()).toBeNull();
 });
 
 for (const [where, panel] of Object.entries(panels)) {
