@@ -2,11 +2,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
+import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
+
+import { SKIN_IDS } from "./skins";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const html = readFileSync(join(root, "index.html"), "utf8");
-const css = ["src/styles.css", "src/skins/fresh-dark.css"].map((file) => readFileSync(join(root, file), "utf8")).join("\n");
+const css = readFileSync(join(root, "src/styles.css"), "utf8").replace(
+  '@import "./skins/fresh-dark.css";',
+  () => readFileSync(join(root, "src/skins/fresh-dark.css"), "utf8"),
+);
 
 function paethPredictor(a: number, b: number, c: number): number {
   const p = a + b - c;
@@ -129,18 +135,28 @@ describe("home-screen app shell", () => {
     }
   });
 
-  it("preloads the webfont of every skin whose UI text uses one", () => {
+  it("preloads the webfont of every skin whose effective UI font stack starts with one", async () => {
     const bundled = new Map(
       [...css.matchAll(/@font-face \{\s*font-family: "([^"]+)";\s*src: url\("\/fonts\/([^"]+)-Variable\.woff2"\)/g)].map((m) => [m[1], m[2]]),
     );
+    const browser = new Window({ settings: { disableCSSFileLoading: true } });
+    const { document } = browser;
+    const page = document.documentElement;
+    page.lang = "en";
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+
     const expected: Record<string, string> = {};
-    for (const [, selectors, first] of css.matchAll(/((?:\[data-skin="[\w-]+"\],\s*)*\[data-skin="[\w-]+"\])(?::not\(:lang\(ko\)\))? \{[^}]*?--font-sans: (var\(--font-geist\)|"[^"]+")/g)) {
-      const file = bundled.get(first.startsWith("var(") ? "Geist" : first.slice(1, -1));
-      for (const [, skin] of selectors.matchAll(/\[data-skin="([\w-]+)"\]/g)) {
-        if (file) expected[skin] = file;
-        else delete expected[skin];
-      }
+    for (const skin of SKIN_IDS) {
+      page.dataset.skin = skin;
+      const stack = browser.getComputedStyle(page).getPropertyValue("--font-sans");
+      const first = stack.split(",")[0].trim().replace(/^(['"])(.*)\1$/, "$2");
+      const file = bundled.get(first);
+      if (file) expected[skin] = file;
     }
+    await browser.close();
+
     const preloads = JSON.parse(`{${html.match(/var font = \{([^}]*)\}/)![1].replace(/(\w+):/g, '"$1":')}}`);
     expect(preloads).toEqual(expected);
     for (const file of Object.values(preloads)) expect(existsSync(join(root, `public/fonts/${file}-Variable.woff2`))).toBe(true);
