@@ -392,7 +392,7 @@ describe("trashing a bot that is answering in a room", () => {
         return { botId };
       }
     }
-    const ServerBotTrash = load("ServerBotTrash", { BotTrash, store, groupRoutes: { stopMember }, stopBotWork: async () => {}, turnEpochByBot, currentTurnEpoch: (id: string) => turnEpochByBot.get(id) ?? 0 });
+    const ServerBotTrash = load("ServerBotTrash", { BotTrash, store, memberRuns: { of: () => [] }, groupRoutes: { stopMember }, stopBotWork: async () => {}, turnEpochByBot, currentTurnEpoch: (id: string) => turnEpochByBot.get(id) ?? 0 });
     new ServerBotTrash().trash(kai.id);
     expect(stopMember).toHaveBeenCalledWith(group.threadId, kai.id);
     expect(order).toEqual(["stop", "trash"]);

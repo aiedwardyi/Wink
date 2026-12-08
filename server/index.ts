@@ -2007,6 +2007,7 @@ async function stopBotWork(bot: BotRecord): Promise<void> {
   // a running turn dies with its bot, including one on a room's thread
   const instance = botAccounts.instance(bot);
   for (const group of store.groups.filter((g) => g.busyBotId === bot.id)) await botAccounts.instance(bot, group.threadId)?.adapter.interruptTurn(group.threadId).catch(() => {});
+  for (const run of memberRuns.of(bot.id)) await botAccounts.instance(bot, run.threadId)?.adapter.interruptTurn(run.threadId).catch(() => {});
   await instance?.adapter.interruptTurn(bot.threadId).catch(() => {});
   // a warm child from an engine the bot has left is not the current engine's to stop
   warmPool.retire({ threadId: bot.threadId }, "bot deleted");
@@ -5101,16 +5102,19 @@ bus.subscribe((event: RuntimeEvent) => {
   if (event.type !== "turn.completed") return;
   peerTurnSource.delete(event.threadId);
   settlePeerUserReplies(event.threadId, event.turnId);
-  const sourceBotId = store.botByThread(event.threadId)?.id ?? settledGroupSpeakers.get(event.threadId);
+  // a member's run lands after this, so it still names its room: the handoffs and mail its turn took are the room's
+  const run = memberRuns.get(event.threadId);
+  const sourceThreadId = run?.roomThreadId ?? event.threadId;
+  const sourceBotId = store.botByThread(event.threadId)?.id ?? settledGroupSpeakers.get(event.threadId) ?? run?.botId;
   if (event.turnId) {
-    if (settleMail(store, event.threadId, event.turnId, event.ok, event.stopReason ?? undefined)) paneWake.noteArrived(sourceBotId ?? "", event.threadId);
+    if (settleMail(store, sourceThreadId, event.turnId, event.ok, event.stopReason ?? undefined)) paneWake.noteArrived(sourceBotId ?? "", sourceThreadId);
     turnRegistry.settle(event.turnId);
     importGate.settled(event.threadId, event.turnId);
     usageBoard.turnSettled(event.turnId, event.ok);
   }
   drainQueuedSends();
-  if (!event.ok || event.stopReason === "cancelled" || event.stopReason === "interrupted") discardDelegations(commsBus, event.threadId, sourceBotId, event.turnId);
-  else drainDelegations(commsBus, approvalBus, event.threadId, runDelegatedTurn, sourceBotId);
+  if (!event.ok || event.stopReason === "cancelled" || event.stopReason === "interrupted") discardDelegations(commsBus, sourceThreadId, sourceBotId, event.turnId);
+  else drainDelegations(commsBus, approvalBus, sourceThreadId, runDelegatedTurn, sourceBotId);
   settledGroupSpeakers.delete(event.threadId);
   // A settling bot frees itself as a delegation TARGET too: handoffs that
   // found it busy remain ready on their source threads.
@@ -7075,13 +7079,16 @@ class ServerBotTrash extends BotTrash {
   // stopping switches routines off, so it runs after the entry has listed the ones a Restore turns back on
   override trash(botId: string, opts?: { syncId?: string; deletedAt?: number }): TrashEntry {
     const bot = store.bot(botId);
+    // a run answering beside other members stops on its own thread, while the bot is still there to name its engine
+    const runs = memberRuns.of(botId);
+    for (const run of runs) void groupRoutes.stopMember(run.roomThreadId, botId, undefined, run.threadId).catch((error) => console.warn("bot trash: room run stop failed", error));
     // leaving its rooms clears busyBotId, so a room turn has to be stopped while the room still names it
-    const rooms = store.groups.filter((group) => group.busyBotId === botId);
+    const rooms = store.groups.filter((group) => group.busyBotId === botId && !runs.some((run) => run.roomThreadId === group.threadId));
     for (const group of rooms) void groupRoutes.stopMember(group.threadId, botId).catch((error) => console.warn("bot trash: room stop failed", error));
     const epoch = currentTurnEpoch(botId);
     const entry = super.trash(botId, opts);
     // bot.deleted forgets the epoch; a room dispatch still waiting has to keep seeing that stop
-    if (rooms.length) turnEpochByBot.set(botId, epoch);
+    if (rooms.length || runs.length) turnEpochByBot.set(botId, epoch);
     if (bot) void stopBotWork(bot).catch((error) => console.warn("bot trash: stop failed", error));
     return entry;
   }

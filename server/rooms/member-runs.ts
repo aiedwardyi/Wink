@@ -169,6 +169,11 @@ export class MemberRuns {
     return this.runs.has(threadId) ? threadId : undefined;
   }
 
+  /** The bot's open runs in every room, for when the bot goes. */
+  of(botId: string): Array<{ threadId: string; roomThreadId: string }> {
+    return [...this.runs].filter(([, run]) => run.botId === botId).map(([threadId, { roomThreadId }]) => ({ threadId, roomThreadId }));
+  }
+
   /** The room's open runs, for Stop. */
   in(roomThreadId: string): Array<{ threadId: string; botId: string; since: number }> {
     return [...this.runs].filter(([, run]) => run.roomThreadId === roomThreadId).map(([threadId, { botId, since }]) => ({ threadId, botId, since }));

@@ -416,7 +416,7 @@ describe("a teammate's line in a shared bot group", () => {
     });
     const side = {
       bus: { subscribe: (listener: (typeof listeners)[number]) => listeners.push(listener) }, store, drainQueuedSends: drain,
-      peerTurnSource: new Map(), settlePeerUserReplies: noop, settledGroupSpeakers: new Map(), settleMail: () => false, turnRegistry: { settle: noop },
+      peerTurnSource: new Map(), settlePeerUserReplies: noop, settledGroupSpeakers: new Map(), memberRuns: { get: () => undefined }, settleMail: () => false, turnRegistry: { settle: noop },
       importGate: { settled: noop }, usageBoard: { turnSettled: noop }, commsBus: {}, approvalBus: {}, drainDelegations: noop, runDelegatedTurn: noop,
       drainWaitingOn: noop, providerReload: { settled: noop }, workerTurns: { settled: noop }, heldSpawns: { settled: noop }, paneWake: { settled: noop }, routines: null,
       followPendingSyncImports: noop, syncMemory: noop, publishSettledTurn: noop,
