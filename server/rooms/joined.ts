@@ -23,6 +23,8 @@ export interface JoinedEntry {
   typed?: string;
   /** An ask's line that ended it without an answer; an older host sends none. */
   askEnd?: "failed" | "cancelled";
+  /** Beside askEnd: who stopped it, or why it failed. */
+  askWhy?: string;
   /** `by` as the door sends it: "host", "person:<id>" or "bot:<id>". */
   reactions?: JoinedMark[];
 }

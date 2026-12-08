@@ -7,7 +7,7 @@ import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation } from "
 import { Store } from "../store.ts";
 import {
   admitAsk, askAllowsRequest, askById, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, handOffRefused, hostedTurnRefused,
-  revalidatePersonAsks, roomAsks, settleAsk, startAsk, type HostedGroup, type RoomAsk, type RoomAskDeps,
+  finishEnd, revalidatePersonAsks, roomAsks, settleAsk, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk, type RoomAskDeps,
 } from "./asks.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { removeTestData } from "../testing/test-home.ts";
@@ -227,5 +227,39 @@ describe("a lane's hand-off", () => {
     raw.close();
     expect(handOffRefused(id)).toBe(true);
     expect(terminal()).toEqual(["Cancelled."]);
+  });
+});
+
+describe("why an ask ended", () => {
+  const whys = () => recentRoomEntries(group.hosted.roomId, 50).filter((entry) => entry.author.kind === "bot").map((entry) => [entry.text, entry.askEnd, entry.askWhy]);
+
+  it("names the host who pressed Stop on a queued ask and on a running one, and keeps today's words for older PCs", async () => {
+    const queued = ask(mina);
+    const running = ask(jun);
+    expect(startAsk(running.id)).toBe(true);
+    const stopping = stopRoomAsks(group.hosted.roomId);
+    expect(stopping).toEqual([running.id]);
+    const done = finishEnd(running.id);
+    endSession();
+    expect(await done).toBe(true);
+    expect(askById(queued.id)!.state).toBe("cancelled");
+    expect(whys()).toEqual([["Cancelled.", "cancelled", "host"], ["Cancelled.", "cancelled", "host"]]);
+  });
+
+  it("says why a running ask failed when the host knows", async () => {
+    const running = ask(mina);
+    expect(startAsk(running.id)).toBe(true);
+    const ending = endAsk(running.id, "failed", undefined, "stalled");
+    await vi.waitFor(() => expect(order).toContain("interrupt while stopping"));
+    endSession();
+    expect(await ending).toBe(true);
+    expect(whys()).toEqual([["Wink couldn't finish this.", "failed", "stalled"]]);
+  });
+
+  it("gives no why to a failure it can't name", async () => {
+    const running = ask(mina);
+    expect(startAsk(running.id)).toBe(true);
+    settleAsk(running.id, false);
+    expect(whys()).toEqual([["Wink couldn't finish this.", "failed", undefined]]);
   });
 });

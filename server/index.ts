@@ -7338,13 +7338,13 @@ configureRoomAsks({
     groupId: store.groupByThread(ask.threadId)?.id ?? "",
     hop: 0,
     askId: ask.id,
-    onDispatchError: () => void endAsk(ask.id, "failed"),
+    onDispatchError: () => void endAsk(ask.id, "failed", undefined, "start"),
   }),
   stopTurn: (ask, ended) => groupRoutes.stopMember(ask.threadId, ask.botId, ended),
   endSession: async (ask) => { const bot = store.bot(ask.botId); await (bot && botAccounts.instance(bot, ask.threadId)?.adapter.endSession?.(ask.threadId)); },
   alert: roomAlert,
 });
-configureRoomDoor({ store, hostName: () => cfg.profile?.name?.trim() || "The host", onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
+configureRoomDoor({ store, hostName: () => cfg.profile?.name?.trim() || "The host", turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
 sweepRoomFiles(store.groups);
 const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
   client: { botSend: (...args) => guestClient.botSend(...args), botPicture: (...args) => guestClient.botPicture(...args), file: (...args) => guestClient.file(...args) },
@@ -7823,7 +7823,7 @@ async function runClaimedGroupMemberTurn(
     let unsub = () => {};
     let unregisterStall = () => {};
     const deadline = new RoomTurnDeadline(timeoutMinutes, () => {
-      if (authority) void endAsk(authority, "failed");
+      if (authority) void endAsk(authority, "failed", undefined, "timeout");
       else void instance.adapter.interruptTurn(threadId).catch(() => {});
       store.appendMessage(threadId, {
         role: "bot",
@@ -7923,7 +7923,7 @@ async function runClaimedGroupMemberTurn(
   // A timed-out provider still owns the room thread until its interrupt
   // produces turn.completed (or the stall watchdog's grace fallback runs).
   // Do not clear busy or start the next member on that same thread early.
-  if (outcome === "stalled" && authority) void endAsk(authority, "failed");
+  if (outcome === "stalled" && authority) void endAsk(authority, "failed", undefined, "stalled");
   if (outcome === "stalled" || outcome === "timed_out") return false;
   const published = outcome === "settled" && group.hosted && publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId);
   if (outcome === "settled" && !group.dm) writeRoomEcho(store, store.bot(bot.id) ?? bot, group, threadId, messagesAtStart, userName, dispatchedInstructionId);

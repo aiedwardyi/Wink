@@ -951,4 +951,137 @@ describe("Group Workers tab", () => {
     expect(shown(rows)).toEqual([["Mochi", "On Ada's PC", "Working"], ["Mochi", "for you · On Ada's PC", "Done"]]);
     await jumpsTo(rows[1]!, "m2");
   });
+  // what a host bot is doing and how an ask ended, from a teammate's seat
+  let rooms = 0;
+  const feedbackView = (working: unknown[], people = [{ id: "p-ben", name: "Ben" }, { id: "p-mina", name: "Mina" }], roomId = `fb${++rooms}`) => ({
+    roomId, status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
+    state: { roomName: "Design team", host: "Ada", people, answers: { kind: "mentions" }, bots: [{ id: "scout", name: "Scout", color: "blue" }], teamBots: [] },
+    myBots: [], working, online: ["p-ben"],
+  });
+  async function joinedFeedback(view: ReturnType<typeof feedbackView>, entries: unknown[], locale: "en" | "ko" = "en") {
+    await boot({ locale, route: (call) => {
+      if (call.path === "/api/joined/rooms") return reply({ rooms: [view] });
+      if (call.path === `/api/joined/rooms/${view.roomId}`) return reply({ room: { ...view, entries } });
+      return undefined;
+    } });
+    await act(async () => store.dispatch!({ type: "select", id: `joined:${view.roomId}` }));
+    await vi.waitFor(() => expect($("[data-mid=j1]")).not.toBeNull());
+  }
+  const mina = { kind: "person" as const, id: "p-mina", name: "Mina" };
+  const scout = { kind: "bot" as const, id: "scout", name: "Scout" };
+  const presence = () => $(".turn-presence")?.textContent ?? "";
+
+  it("says on a joined PC whose ask a host bot works on and its step, in the chat line and the Workers row", async () => {
+    await joinedFeedback(feedbackView([{ id: "scout", since: Date.now() - 96_000, asker: "person:p-mina", step: "readingFile" }]), [{ seq: 1, id: "j1", at: minute, author: mina, text: "@Scout check the deploy logs" }]);
+    await vi.waitFor(() => expect(presence()).toContain("Scout is working on Mina's ask · Reading a file"));
+    expect(shown(await openWorkers())).toEqual([["Scout", "for Mina · On Ada's PC · Reading a file", "Working"]]);
+  });
+
+  it("says your ask, and the line alone before the first step", async () => {
+    await joinedFeedback(feedbackView([{ id: "scout", since: Date.now() - 2_000, asker: "person:p-ben" }]), [{ seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the deploy logs" }]);
+    await vi.waitFor(() => expect(presence()).toContain("Scout is working on your ask…"));
+    expect(shown(await openWorkers())).toEqual([["Scout", "for you · On Ada's PC", "Working"]]);
+  });
+
+  it("keeps today's working line from an older host that sends neither whose ask nor a step", async () => {
+    await joinedFeedback(feedbackView([{ id: "scout", since: Date.now() - 2_000 }]), [{ seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the deploy logs" }]);
+    await vi.waitFor(() => expect(presence()).toContain("Scout is working…"));
+    expect(presence()).not.toMatch(/undefined|ask/);
+    expect(shown(await openWorkers())).toEqual([["Scout", "On Ada's PC", "Working"]]);
+  });
+
+  it("names who stopped an ask and why one failed, on its line and its Workers row; an older host's line stands", async () => {
+    const end = (id: string, seq: number, ask: string, text: string, askEnd: string, askWhy?: string) => ({ seq, id, at: minute + seq * 1_000, author: scout, text, replyToId: ask, askEnd, ...(askWhy ? { askWhy } : {}) });
+    await joinedFeedback(feedbackView([]), [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout open a PR that restores the pool size" },
+      end("j2", 2, "j1", "Scout couldn't finish this.", "failed", "stalled"),
+      { seq: 3, id: "j3", at: minute + 3_000, author: mina, text: "@Scout try again with the gh CLI" },
+      end("j4", 4, "j3", "Cancelled.", "cancelled", "host"),
+      { seq: 5, id: "j5", at: minute + 5_000, author: ben, text: "@Scout one more time" },
+      end("j6", 6, "j5", "Cancelled.", "cancelled", "person:p-ben"),
+      { seq: 7, id: "j7", at: minute + 7_000, author: mina, text: "@Scout and the docs" },
+      end("j8", 8, "j7", "Cancelled.", "cancelled", "person:p-mina"),
+      { seq: 9, id: "j9", at: minute + 9_000, author: mina, text: "@Scout last try" },
+      end("j10", 10, "j9", "Cancelled.", "cancelled"),
+      { seq: 11, id: "j11", at: minute + 11_000, author: ben, text: "@Scout read it" },
+      end("j12", 12, "j11", "Scout couldn't finish this.", "failed", "C:\\Users\\ada\\plan.md"),
+    ]);
+    const said = (id: string) => $(`[data-mid=${id}]`)!.textContent;
+    expect(said("j2")).toContain("Scout couldn't finish: it stopped responding. Ask again to retry.");
+    expect(said("j4")).toContain("Ada stopped this.");
+    expect(said("j6")).toContain("You stopped this.");
+    expect(said("j8")).toContain("Mina stopped this.");
+    expect(said("j10")).toContain("Cancelled.");
+    expect(said("j12")).toContain("Scout couldn't finish this.");
+    expect($("main")!.textContent).not.toMatch(/plan\.md|undefined/);
+    expect(shown(await openWorkers())).toEqual([
+      ["Scout", "for you · On Ada's PC", "Couldn't finish"],
+      ["Scout", "for Mina · On Ada's PC", "Cancelled"],
+      ["Scout", "for Mina · On Ada's PC · Mina stopped this.", "Cancelled"],
+      ["Scout", "for you · On Ada's PC · You stopped this.", "Cancelled"],
+      ["Scout", "for Mina · On Ada's PC · Ada stopped this.", "Cancelled"],
+      ["Scout", "for you · On Ada's PC · it stopped responding", "Couldn't finish"],
+    ]);
+  });
+
+  it("words the new lines in Korean", async () => {
+    await joinedFeedback(feedbackView([{ id: "scout", since: Date.now() - 2_000, asker: "person:p-mina", step: "runningCommand" }]), [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout open a PR" },
+      { seq: 2, id: "j2", at: minute + 1_000, author: scout, text: "Cancelled.", replyToId: "j1", askEnd: "cancelled", askWhy: "host" },
+      { seq: 3, id: "j3", at: minute + 2_000, author: ben, text: "@Scout again" },
+      { seq: 4, id: "j4", at: minute + 3_000, author: scout, text: "Scout couldn't finish this.", replyToId: "j3", askEnd: "failed", askWhy: "timeout" },
+    ], "ko");
+    await vi.waitFor(() => expect(presence()).toContain("Mina 님 요청으로 Scout 작업 중 · 명령 실행 중"));
+    expect($("[data-mid=j2]")!.textContent).toContain("Ada 님이 멈췄어요.");
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout 끝내지 못함: 시간이 다 됐어요. 다시 요청하면 다시 시도해요.");
+  });
+
+  async function switchToEnglish() {
+    await click(button("앱 설정"));
+    await click(await found(() => button("일반")));
+    await click(await found(() => button("English")));
+    expect($("[role=radiogroup][aria-label=Language] [aria-checked=true]")?.textContent).toBe("English");
+    await click(button("Close Settings"));
+  }
+
+  it("joined shows an English stop line after switching from Korean to English", async () => {
+    await joinedFeedback(feedbackView([]), [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the notes" },
+      { seq: 2, id: "j2", at: minute + 1_000, author: scout, text: "Cancelled.", replyToId: "j1", askEnd: "cancelled", askWhy: "host" },
+      { seq: 3, id: "j3", at: minute + 2_000, author: ben, text: "@Scout try again" },
+      { seq: 4, id: "j4", at: minute + 3_000, author: scout, text: "Scout couldn't finish this.", replyToId: "j3", askEnd: "failed", askWhy: "timeout" },
+    ], "ko");
+    expect($("[data-mid=j2]")!.textContent).toContain("Ada 님이 멈췄어요.");
+    expect($("[data-mid=j4]")!.textContent).toContain("시간이 다 됐어요.");
+    await switchToEnglish();
+    expect($("[data-mid=j2]")!.textContent).toContain("Ada stopped this.");
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout couldn't finish: it ran out of time. Ask again to retry.");
+  });
+
+  it("host shows an English stop line after switching from Korean to English", async () => {
+    const ask = line("m1", mina, "@Scout check the notes");
+    const stopped = { ...line("m2", scout as never, "Cancelled."), role: "bot" as const, replyToId: "m1", askEnd: "cancelled" as const, askWhy: "host", at: minute + 1_000 };
+    const retry = { ...line("m3", mina, "@Scout try again"), at: minute + 2_000 };
+    const failed = { ...line("m4", scout as never, "Scout couldn't finish this."), role: "bot" as const, replyToId: "m3", askEnd: "failed" as const, askWhy: "timeout", at: minute + 3_000 };
+    await boot({ groups: [{ ...teamRoom([{ id: "p-mina", name: "Mina" }], [ask, stopped, retry, failed]), memberIds: ["nova"] }], locale: "ko" });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    await found(() => $("[data-mid=m4]"));
+    expect($("[data-mid=m2]")!.textContent).toContain("내가 멈췄어요.");
+    expect($("[data-mid=m4]")!.textContent).toContain("시간이 다 됐어요.");
+    await switchToEnglish();
+    expect($("[data-mid=m2]")!.textContent).toContain("You stopped this.");
+    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish: it ran out of time. Ask again to retry.");
+  });
+
+  it("tells the host who stopped an ask in the host's own words", async () => {
+    const ask = line("m1", { kind: "person", id: "p-ada", name: "Ada" }, "@Scout open a PR");
+    const stopped = { ...line("m2", scout as never, "Cancelled."), role: "bot" as const, replyToId: "m1", askEnd: "cancelled" as const, askWhy: "host", at: minute + 1_000 };
+    const theirs = { ...line("m3", { kind: "person", id: "p-ada", name: "Ada" }, "@Scout try again"), at: minute + 2_000 };
+    const failed = { ...line("m4", scout as never, "Scout couldn't finish this."), role: "bot" as const, replyToId: "m3", askEnd: "failed" as const, askWhy: "start", at: minute + 3_000 };
+    await boot({ groups: [{ ...teamRoom([{ id: "p-ada", name: "Ada" }], [ask, stopped, theirs, failed]), memberIds: ["nova"] } as Group] });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    await vi.waitFor(() => expect($("[data-mid=m4]")).not.toBeNull());
+    expect($("[data-mid=m2]")!.textContent).toContain("You stopped this.");
+    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish: it couldn't start. Ask again to retry.");
+  });
 });

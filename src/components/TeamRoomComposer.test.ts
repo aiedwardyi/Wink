@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { applyLocale } from "@/lib/i18n";
+import { applyLocale, useI18n, type Translate } from "@/lib/i18n";
 import { uploadAttachment } from "@/lib/composer-attachments";
 import { clearReplyDraft, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
@@ -67,6 +67,24 @@ async function render(side = "host", missing = false) {
     ? createElement(TeamRoomView, { group: missing ? { ...group, room: { missing: true } } as TeamRoom : group })
     : createElement(JoinedRoomView, { roomId: "r9" })));
 }
+
+it("keeps the room translator stable until the language changes", async () => {
+  const translators: Translate[] = [];
+  function RoomTranslator() {
+    translators.push(useI18n().t);
+    return null;
+  }
+
+  await act(async () => root.render(createElement(RoomTranslator)));
+  await act(async () => root.render(createElement(RoomTranslator)));
+  expect(translators[1]).toBe(translators[0]);
+  expect(translators[1]("teamRoom.botWorking", { name: "Scout" })).toBe("Scout is working…");
+
+  applyLocale("ko");
+  await act(async () => root.render(createElement(RoomTranslator)));
+  expect(translators[2]).not.toBe(translators[1]);
+  expect(translators[2]("teamRoom.botWorking", { name: "Scout" })).toBe("Scout 작업 중…");
+});
 
 it.each([
   ["en", "스타줌 is finishing another task, then answers here."],

@@ -1,12 +1,15 @@
 // People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
 import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
+import type { AskEnd } from "../../shared/ask-end";
 import type { RoomRule } from "../../shared/room-routing";
+import type { ToolStep } from "../../shared/tool-step";
 
 import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 
 import { fetchResponse, request, responseBody } from "./api-request";
 import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
-import { t, type MessageKey } from "./i18n";
+import { askEndWhy, type roomByName } from "./group-jobs";
+import { t, type MessageKey, type Translate } from "./i18n";
 import { phoneAccessSignInAccount } from "./phone-access-sign-in";
 
 export type RoomFile = NonNullable<Message["roomFiles"]>[number];
@@ -36,6 +39,17 @@ export const isTeamRoom = (group: Group | undefined): group is TeamRoom => Boole
 export const roomPeople = (group: Group) => (group.room && "people" in group.room ? group.room.people : []);
 export const roomHost = (group: Group) => (group.room && "people" in group.room ? group.room.host : undefined);
 export const roomHostSeats = (group: Group) => (group.room && "people" in group.room ? group.room.hostSeats : undefined);
+
+/** The host's thread with each ask's end line in the host's words: "You stopped this." */
+export function hostAskEnds(messages: readonly Message[], group: Group, translate: Translate): readonly Message[] {
+  if (!messages.some((message) => message.askWhy)) return messages;
+  const names = { me: { id: "", host: true }, people: roomPeople(group), hostSeats: roomHostSeats(group) };
+  return messages.map((message) => {
+    if (!message.askWhy || message.role !== "bot" || !message.text) return message;
+    const text = askEndText(message.text, message.from?.name ?? message.author?.name ?? "", message.askEnd, message.askWhy, names, translate);
+    return text === message.text ? message : { ...message, text };
+  });
+}
 
 export const roomMentionPeople = (people: JoinedPerson[], host?: string): JoinedPerson[] => host ? [{ id: "host", name: host }, ...people] : people;
 
@@ -89,8 +103,8 @@ export interface JoinedView {
   myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: "failed" }>;
   /** Bot lines in a live handoff, for the strip. */
   botChain?: number;
-  /** Other bots answering now, on the host's PC or a teammate's. */
-  working?: Array<{ id: string; since: number }>;
+  /** Other bots answering now, on the host's PC or a teammate's; a newer host says whose ask and the step. */
+  working?: Array<{ id: string; since: number; asker?: string; step?: ToolStep }>;
   /** People with the room open now. */
   online?: string[];
   /** Host bots waiting on a person's answer or approval. */
@@ -118,7 +132,27 @@ export interface JoinedEntry {
   turnRootId?: string;
   /** An ask's line that ended it without an answer. */
   askEnd?: "failed" | "cancelled";
+  /** Beside askEnd, from a newer host: who stopped it, or why it failed. */
+  askWhy?: string;
   reactions?: ReactionMark[];
+}
+
+type Names = Parameters<typeof roomByName>[1];
+
+/** "Scout is working on Mina's ask · Running a command": a newer host says whose ask and the step; an older one, neither. */
+export function workingLine(name: string, asker: string | null | undefined, step?: ToolStep): string {
+  if (asker === undefined) return t("teamRoom.botWorking", { name });
+  const on = asker === null ? t("teamRoom.botWorkingOnYours", { name }) : t("teamRoom.botWorkingOn", { name, asker });
+  return step ? `${on} · ${t(`activity.${step}`)}` : `${on}…`;
+}
+
+/** An ask's end line in this reader's words: who stopped it, or why it failed. An older host sends neither, and its line stands. */
+export function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names, translate: Translate = t): string {
+  if (!end) return text;
+  const { stoppedBy, failReason } = askEndWhy(end, why, names);
+  if (failReason) return translate("askEnd.failedWhy", { name: bot, reason: translate(`askEnd.reason.${failReason}`) });
+  if (stoppedBy === undefined) return text;
+  return stoppedBy === null ? translate("askEnd.youStopped") : translate("askEnd.stoppedBy", { name: stoppedBy });
 }
 
 export type JoinedPhase = "connecting" | "live" | "offline" | "removed" | "left";
@@ -127,11 +161,12 @@ export const joinedPhase = (view: JoinedView): JoinedPhase =>
   view.status !== "joined" ? view.status : view.link === "live" ? "live" : view.link === "offline" ? "offline" : "connecting";
 
 /** Own marks read as "user", like the bot chat's. */
-export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly JoinedBot[] = [], meId?: string, host = false): RoomLine[] =>
+export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly JoinedBot[] = [], meId?: string, host = false, names: Omit<Names, "me"> = {}, translate: Translate = t): RoomLine[] =>
   entries.map((entry) => {
     const bot = entry.author.kind === "bot" ? bots.find((candidate) => candidate.id === entry.author.id) : undefined;
     const reactions = entry.reactions?.map((mark) => (mark.by === (host ? "host" : `person:${meId}`) ? { ...mark, by: "user" } : mark));
-    return { id: entry.id, at: entry.at, author: entry.author, text: entry.text, files: entry.files ?? [], replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}) };
+    const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }, translate) : entry.text;
+    return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}) };
   });
 
 /** Reactor names by mark `by`, for chip hovers. */

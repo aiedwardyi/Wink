@@ -5,7 +5,7 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import type { AskEnd } from "../../shared/ask-end.ts";
+import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
 import { cleanRoomText, ROOM_TEXT_MAX, roomTextTooLong } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
@@ -59,6 +59,8 @@ export interface RoomEntry {
   askId?: string;
   /** An ask's line that ended it without an answer. */
   askEnd?: AskEnd;
+  /** Who stopped it, or why it failed. */
+  askWhy?: AskWhy;
   grant?: RoomGrant;
   clean?: boolean;
   files?: RoomFile[];
@@ -155,6 +157,7 @@ function open(): DatabaseSync {
   if (!columns.includes("author_seat")) db.exec("ALTER TABLE log ADD COLUMN author_seat TEXT");
   if (!columns.includes("typed")) db.exec("ALTER TABLE log ADD COLUMN typed TEXT");
   if (!columns.includes("ask_end")) db.exec("ALTER TABLE log ADD COLUMN ask_end TEXT");
+  if (!columns.includes("ask_why")) db.exec("ALTER TABLE log ADD COLUMN ask_why TEXT");
   // DEFAULT 1 keeps everyone already in a room at full power; every join inserts 0.
   if (!(db.prepare("PRAGMA table_info(people)").all() as Array<{ name: string }>).some((column) => column.name === "works")) {
     db.exec("ALTER TABLE people ADD COLUMN works INTEGER NOT NULL DEFAULT 1");
@@ -246,9 +249,10 @@ type LogRow = {
   author_seat: string | null;
   typed: string | null;
   ask_end: AskEnd | null;
+  ask_why: AskWhy | null;
 };
 
-const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end";
+const LOG_COLUMNS = "seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end, ask_why";
 const READ_LOG_COLUMNS = `${LOG_COLUMNS}, (SELECT host_name FROM room_host_seats WHERE room_id = log.room_id AND person_id = log.author_id AND log.author_kind = 'person') AS host_name`;
 
 // An unquoted host bot answer uses the existing reply link with no ask or clean quote.
@@ -264,6 +268,7 @@ const rowToEntry = (row: LogRow): RoomEntry => ({
   ...(row.reply_to_id ? turnLink(row) ? { turnRootId: row.reply_to_id } : { replyToId: row.reply_to_id } : {}),
   ...(row.ask_id ? { askId: row.ask_id } : {}),
   ...(row.ask_end ? { askEnd: row.ask_end } : {}),
+  ...(row.ask_end && row.ask_why ? { askWhy: row.ask_why } : {}),
   ...(row.grant_kind ? { grant: row.grant_kind } : {}),
   ...(row.clean === null ? {} : { clean: row.clean === 1 }),
   ...(row.files ? { files: (JSON.parse(row.files) as RoomFile[]).map((file) => ({
@@ -347,8 +352,8 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
   const parentId = draft.turnRootId ?? draft.replyToId;
   if (parentId !== undefined && !roomEntry(roomId, parentId)) throw new RoomError(404, "no such message in this room");
   const row = db().prepare(`
-    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end)
-    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO log (room_id, seq, id, at, author_kind, author_id, author_name, text, reply_to_id, ask_id, grant_kind, clean, files, author_owner, author_seat, typed, ask_end, ask_why)
+    VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM log WHERE room_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     RETURNING ${LOG_COLUMNS}
   `).get(
     roomId, roomId, newId(), at, draft.author.kind, draft.author.id, draft.author.name, text,
@@ -356,6 +361,7 @@ export function appendRoomEntry(roomId: string, draft: RoomEntryDraft, at = Date
     draft.files?.length ? JSON.stringify(draft.files) : null, draft.author.owner ?? null, draft.seat ?? null,
     draft.typed === undefined ? null : committedRoomText(draft.seat ? "person" : draft.author.kind, draft.typed),
     draft.askEnd ?? null,
+    (draft.askEnd && draft.askWhy) ?? null,
   ) as LogRow;
   return rowToEntry(row);
 }

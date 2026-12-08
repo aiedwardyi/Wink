@@ -73,7 +73,7 @@ import { GroupArchiveBar } from "./GroupArchiveBar";
 import { PersonLabel, RoomJoinLine } from "./GroupPeople";
 import { useGroupArchive } from "@/lib/group-archive";
 import { placeJoins } from "@/lib/room-joins";
-import { hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
+import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
 import { messageVisible, roomTranscriptRows } from "@/lib/room-transcript";
 import { isShownMessage } from "@/lib/shown-message";
@@ -1159,6 +1159,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       : transcriptWindow.start, windowSize, transcriptWindow.end),
     [shown, follow, jump.messages, renders, transcriptWindow, windowSize],
   );
+  // SAFETY: hostAskEnds returns the rows it was given, only with an end line's text reworded.
+  const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group, t) as Message[] : windowedMessages), [hosted, windowedMessages, group, t]);
 
   const setBottomFollow = useCallback((next: boolean) => {
     followRef.current = next;
@@ -1571,7 +1573,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             key={`${transcriptKey}:${jump.messages ? `jump:${jump.messages.at(-1)?.id}` : "live"}`}
             group={group}
             members={members}
-            messages={windowedMessages}
+            messages={windowRows}
             transcript={shown}
             streamingMessage={listedStreaming}
             onLiveText={followTail}
