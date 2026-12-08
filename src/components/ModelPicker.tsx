@@ -147,8 +147,8 @@ export function ModelPickerControl({
   const blocked = Boolean(instance && (engineOffline(instance) || (!isCustom && needsSignIn(instance))));
   const canCommit = (candidate: ModelSelection) => {
     const target = rows.find((item) => item.instance.instanceId === candidate.instanceId)?.instance;
+    if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) return !engineOffline(target ?? active);
     if (!target || engineOffline(target)) return false;
-    if (candidate.instanceId === selection.instanceId && candidate.model === selection.model) return true;
     const customOption = target.models.options.some((option) => option.id === candidate.model && option.custom);
     if (!customOption && needsSignIn(target)) return false;
     return target.models.options.some((option) => option.id === candidate.model);
