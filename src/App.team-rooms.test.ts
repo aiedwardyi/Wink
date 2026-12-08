@@ -43,7 +43,7 @@ const line = (id: string, author: { kind: "host" | "person"; id: string; name: s
   ({ id, role: "user", kind: "text", text, at: Date.UTC(2026, 10, 11, 9, 0), author, roomEntryId: `e-${id}`, roomFiles });
 
 const teamRoom = (people: Array<{ id: string; name: string }> = [], messages: Message[] = []) =>
-  ({ id: "g1", threadId: "g1-thread", name: "Design team", memberIds: [], bulletin: "", messages, hosted: { roomId: "r1" }, room: { name: "Design team", people } }) as unknown as Group;
+  ({ id: "g1", threadId: "g1-thread", name: "Design team", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", messages, hosted: { roomId: "r1" }, room: { name: "Design team", people } }) as unknown as Group;
 
 const joinedView = (status: "joined" | "removed" | "left", link: "connecting" | "live" | "offline" | null) => ({
   roomId: "r9",

@@ -324,7 +324,7 @@ it("says so when there are no files yet, in English and Korean", async () => {
   await render({ threadId: "t9", messages: [] });
   await settle();
   expect(host.querySelector("[data-show-media]")?.textContent).toBe("No files yet");
-  expect([...host.querySelectorAll(".show-pane-tabs [role=tab]")].map((each) => each.textContent)).toEqual(["Media"]);
+  expect([...host.querySelectorAll("[data-pane-tab] [role=tab]")].map((each) => each.textContent)).toEqual(["Media"]);
   applyLocale("ko");
   await render({ threadId: "t9", roomId: "r1", messages: [] });
   await settle();

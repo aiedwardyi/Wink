@@ -1,16 +1,9 @@
 .show-pane { --head: 43px; flex-direction: column; align-items: stretch; }
 .show-pane-head { display: flex; flex-shrink: 0; align-items: center; gap: 4px; height: var(--head); padding: 10px 6px 3px 12px; }
-/* Tabs that do not fit scroll and fade at the edge like Segmented, so the Maximize and Close buttons stay in the pane. */
+/* Tabs that do not fit scroll, so the head's buttons stay in the pane. */
 .show-pane-tabs { position: relative; display: flex; min-width: 0; padding: 2px; border-radius: 8px; background: var(--color-inset); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 /* The row starts 4px in, clear of the frame's round corner, and gives them back on its right: its tabs keep the room the drag measures and + stays put. */
 .show-pane-row { position: relative; display: flex; align-self: flex-start; min-width: 0; margin: -5px -4px 0 4px; }
-/* Over a faded edge, a hover shows a chevron that nudges once toward the hidden tabs; it takes no pointer, so a close x under it still gets the click. */
-.show-pane-more { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; width: 24px; color: var(--color-ink-secondary); pointer-events: none; }
-.show-pane-more[data-tab-edge="left"] { left: 0; --nudge: -3px; }
-.show-pane-more[data-tab-edge="right"] { right: 0; --nudge: 3px; }
-.show-pane-more > svg { animation: show-pane-nudge var(--motion-large) var(--ease-standard); }
-@keyframes show-pane-nudge { from { opacity: 0; } 45% { opacity: 1; translate: var(--nudge) 0; } }
-@media (prefers-reduced-motion: reduce) { .show-pane-more > svg { animation: none; } }
 /* A tab keeps room for its close x, so the x showing on hover never moves the row. */
 .show-pane-tab { --tab-label-inset: 10px; position: relative; display: flex; flex-shrink: 0; align-items: center; height: 36px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 @media (hover: hover) { .show-pane-tab:hover { color: var(--color-ink); } }
@@ -23,19 +16,19 @@
   .show-pane-tab:hover { --tab-close-visible: 1; }
   .show-pane-tab-close:hover { background: var(--color-control); color: var(--color-ink); }
 }
-.show-pane-tab[data-slot] { visibility: hidden; }
-.show-pane-tab[data-ghost] { position: fixed; z-index: 60; background: var(--color-raised); color: var(--color-ink); scale: 1.03; box-shadow: 0 8px 24px rgb(0 0 0 / .35); pointer-events: none; will-change: translate; }
+.show-pane-tab[data-slot], .pane-rail-item[data-slot] { visibility: hidden; }
+.show-pane-tab[data-ghost], .pane-rail-item[data-ghost] { position: fixed; z-index: 60; background: var(--color-raised); color: var(--color-ink); scale: 1.03; box-shadow: 0 8px 24px rgb(0 0 0 / .35); pointer-events: none; will-change: translate; }
 .verify-watch-icon[aria-expanded="true"] { background: var(--color-control); color: var(--color-ink); }
 /* The row and the frame end right at the head buttons' edges; the buttons stay on top so every pixel of them still takes the click. */
 .show-pane-head .verify-watch-icon { position: relative; z-index: 2; }
 /* The head's buttons are the chat header's icon buttons on a panel: one box, hover and focus ring. */
 @media (min-width: 768px) {
-  .show-pane-head .verify-watch-icon { width: 30px; height: 30px; cursor: default; }
-  .show-pane-head .verify-watch-icon:focus-visible { background: none; color: var(--color-ink-secondary); }
-  .show-pane-head .verify-watch-icon[aria-expanded="true"] { background: var(--color-raised); color: var(--color-ink); }
+  :is(.show-pane-head, .pane-rail-add) .verify-watch-icon { width: 30px; height: 30px; cursor: default; }
+  :is(.show-pane-head, .pane-rail-add) .verify-watch-icon:focus-visible { background: none; color: var(--color-ink-secondary); }
+  :is(.show-pane-head, .pane-rail-add) .verify-watch-icon[aria-expanded="true"] { background: var(--color-raised); color: var(--color-ink); }
 }
 @media (min-width: 768px) and (hover: hover) {
-  .show-pane-head .verify-watch-icon:hover { background: var(--color-raised); color: var(--color-ink); }
+  :is(.show-pane-head, .pane-rail-add) .verify-watch-icon:hover { background: var(--color-raised); color: var(--color-ink); }
 }
 .show-pane-tools { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 10px; padding-top: 16vh; }
 .show-pane-tools > p { color: var(--color-ink-secondary); font-size: 12px; }

@@ -117,7 +117,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     heard: entries?.at(-1)?.at,
   }), [entries, bots, people, host, meId, meHost, room?.working, myBots, room?.online, room?.waiting, phase]);
   const picture = roomPictureUrl(base, room?.state?.picture);
-  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture, retry: room?.link } : undefined }), [name, readJobs, picture, room?.link]);
+  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture, retry: room?.link } : undefined, people: true }), [name, readJobs, picture, room?.link]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);

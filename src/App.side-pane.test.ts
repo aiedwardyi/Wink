@@ -343,6 +343,31 @@ describe("side pane", () => {
     ]);
   });
 
+  it("adds People to a group's rail: you, then its bots with the Lead first, each a flat row with its status; another tab takes over, and a 1:1 chat has none", async () => {
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, groups: [{ ...chats.groups[0], memberIds: ["b1", "b2"], defaultResponder: { kind: "member", botId: "b2" }, busyBotId: "b1" }], selectedId: "g1" }));
+    await act(async () => root.render(createElement(App)));
+    await toggle();
+    expect(await onTab("workers")).toBeTruthy();
+    const people = watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!;
+    expect(people.title).toBe("People");
+    await act(async () => people.click());
+    const list = await until(() => watchPanel()?.querySelector("[data-people-list]"));
+    const rows = [...list!.querySelectorAll<HTMLElement>("[data-member]")];
+    expect(rows.map((row) => [row.dataset.member, row.querySelector(".truncate.font-medium")?.textContent, row.querySelector("[data-worker-state]")?.textContent])).toEqual([["person", "You", "Online"], ["bot", "Juno", "Idle"], ["bot", "Scout", "Working"]]);
+    expect(rows.map((row) => row.textContent!.includes("Lead"))).toEqual([false, true, false]);
+    // PaneTray draws the list's dividers on each row's only child, as in the worker list.
+    expect(rows.map((row) => row.children.length)).toEqual([1, 1, 1]);
+    expect(rows.filter((row) => /(^|\s)(bg-|rounded|shadow)/.test(row.firstElementChild!.className))).toEqual([]);
+    expect(people.getAttribute("aria-selected")).toBe("true");
+    expect(watchPanel()!.querySelector(".pane-rail-title")?.textContent).toBe("People");
+    await act(async () => watchPanel()!.querySelector<HTMLButtonElement>('[data-pane-tab="workers"] > [role=tab]')!.click());
+    expect(watchPanel()!.querySelector("[data-people-list]")).toBeNull();
+    expect(openTab()).toBe("workers");
+    await pick("b2");
+    expect(await until(() => watchPanel()?.querySelector(".pane-rail"))).toBeTruthy();
+    expect(watchPanel()!.querySelector("[data-pane-people]")).toBeNull();
+  });
+
   it("opens a file a bot hands over as a tab named after it, and leaves the keyboard in the chat box", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
