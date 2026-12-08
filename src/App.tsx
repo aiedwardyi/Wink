@@ -400,7 +400,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     else closePane();
   }, [state.selectedId]);
   useAutoShow(room ? undefined : watchChat?.threadId, chatMessages, !phoneMenuVisible && !watch && slotPanels.every((panel) => panel === "show"));
-  const slotShown = !phoneMenuVisible && Boolean(watchShown.value && !watchShown.closing || state.settingsOpen && Boolean(bot || group || joinedId) || bot && state.inspectorOpen || terminalOpen);
+  const paneOpen = watchShown.mounted && !watchShown.closing;
+  const slotShown = !phoneMenuVisible && Boolean(paneOpen || state.settingsOpen && Boolean(bot || group || joinedId) || bot && state.inspectorOpen || terminalOpen);
   const watchPanel = (hidden: boolean) => watchShown.value && (
     <LazyView fallback={watchShown.value.workers && !phoneMenuVisible && !watchShown.closing ? <div className="verify-watch invisible" data-wide="" aria-hidden /> : null}>
       <ShowPane {...watchShown.value} hidden={hidden} closing={watchShown.closing} />
@@ -880,6 +881,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   useEffect(() => {
     window.dispatchEvent(new Event("orbit:close-model-picker"));
   }, [terminalOpen, state.selectedId]);
+  useEffect(() => {
+    window.dispatchEvent(new Event("orbit:close-usage-quick"));
+  }, [paneOpen, state.selectedId]);
 
   const phoneMenu = (preview = false) => (
     <button

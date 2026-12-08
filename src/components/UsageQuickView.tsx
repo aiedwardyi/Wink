@@ -177,11 +177,14 @@ export function UsageQuickView({ engine, account, board, state, anchor, onClose,
       closeRef.current();
     };
     const cancelled = () => { pressedClose = false; };
+    const layoutChanged = () => closeRef.current(false);
+    window.addEventListener("orbit:close-usage-quick", layoutChanged);
     document.addEventListener("pointerdown", away, true);
     document.addEventListener("pointercancel", cancelled, true);
     document.addEventListener("click", tapped, true);
     document.addEventListener("keydown", key);
     return () => {
+      window.removeEventListener("orbit:close-usage-quick", layoutChanged);
       document.removeEventListener("pointerdown", away, true);
       document.removeEventListener("pointercancel", cancelled, true);
       document.removeEventListener("click", tapped, true);
