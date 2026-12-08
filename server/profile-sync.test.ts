@@ -21,6 +21,7 @@ import {
   localIdForSyncId,
   markImported,
   markSynced,
+  mergeCreatedSections,
   mergeSyncedModelSelection,
   ownOpSyncChanges,
   planProfileImport,
@@ -71,6 +72,20 @@ function operation(input: Partial<Parameters<typeof createSyncOperation>[0]> = {
 }
 
 describe("profile sync operations", () => {
+  it("imports only explicitly created section names and keeps the newest at the cap", () => {
+    const assigned = operation({ entity: "section", entityId: "assigned", changes: { name: "Assigned", order: 0 } });
+    const parts = ownOpSyncChanges({ entity: "section", entityId: "empty", changes: { name: "Empty", createdAt: 101 } });
+    expect(parts.map(({ changes }) => changes)).toEqual([{ name: "Empty" }, { createdAt: 101 }]);
+    const state = applySyncOperations(emptyProfileSyncState(), [assigned, ...parts.map((part, i) => operation({
+      ...part, operationId: `section-${i}`, sequence: i + 2,
+    }))]);
+    const saved = Array.from({ length: 100 }, (_, i) => ({ name: `Section ${i}`, createdAt: i + 1 }));
+    const merged = mergeCreatedSections(saved, Object.values(state.sections));
+    expect(merged).toHaveLength(100);
+    expect(merged[0]).toEqual({ name: "Empty", createdAt: 101 });
+    expect(merged.some(({ name }) => name === "Assigned" || name === "Section 0")).toBe(false);
+  });
+
   it("keeps the original bot publisher across delayed and out-of-order edits", () => {
     const original = operation({ changes: { name: "Tutor", title: "", description: "", color: "blue" } });
     const peer = operation({ operationId: "peer", deviceId: "device-b", recordedAt: original.recordedAt + 1,

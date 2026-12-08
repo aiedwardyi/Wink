@@ -106,6 +106,7 @@ import {
 } from "@/lib/sidebar-order";
 import { useTouchDrag, type TouchDropMark } from "@/lib/use-touch-drag";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
+import { CREATED_SECTION_LIMIT } from "../../shared/section-names";
 import { Presence, usePresence } from "@/lib/use-presence";
 import { phoneSettingsAction, SidebarPhoneButton } from "./SidebarPhoneButton";
 import { SidebarSectionHeader } from "./SidebarSectionHeader";
@@ -361,6 +362,7 @@ function RoomContextMenu({
  * context menu's fixed positioning + dismiss-on-outside-click contract. */
 function SectionPicker({
   current,
+  extraSections,
   anchor,
   closing,
   onClose,
@@ -368,10 +370,11 @@ function SectionPicker({
 }: {
   /** the target's current section; undefined = none */
   current: string | undefined;
+  extraSections: string[];
   anchor: { x: number; y: number };
   closing: boolean;
   onClose: () => void;
-  /** "" clears — the server drops an empty section */
+  /** "" clears the assignment. */
   onAssign: (section: string) => void;
 }) {
   const { t } = useI18n();
@@ -392,6 +395,7 @@ function SectionPicker({
     ...new Set([
       ...state.bots.filter((b) => !b.hidden && b.section).map((b) => b.section!),
       ...listedGroups(state.groups).filter((g) => g.section).map((g) => g.section!),
+      ...extraSections,
     ]),
   ].filter((section) => sectionIdFor(section) !== UNASSIGNED_SECTION_ID);
 
@@ -408,20 +412,20 @@ function SectionPicker({
       data-section-picker
       data-closing={closing || undefined}
       inert={closing}
-      style={{ top, left }}
-      className="animate-pop-in fixed z-40 w-[236px] overflow-hidden rounded-xl border border-hairline/50 bg-card py-2 shadow-2xl shadow-black/60"
+      style={{ top, left, maxHeight: window.innerHeight - top - 8 }}
+      className="animate-pop-in fixed z-40 flex w-[236px] flex-col overflow-hidden rounded-xl border border-hairline/50 bg-card py-2 shadow-2xl shadow-black/60"
     >
       <div className="px-3.5 pb-1 text-[10px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
         {t("chrome.moveToContext")}
       </div>
       {sections.length > 0 && (
-        <div className="flex flex-col gap-0.5 px-1.5 py-1">
+        <div className="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-1.5 py-1">
           {sections.map((section) => (
             <button
               key={section}
               onClick={() => assign(section)}
               className={cn(
-                "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
+                "flex w-full shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
                 section === current ? "bg-raised text-ink" : cn("text-ink", MENU_ITEM_HOVER),
               )}
             >
@@ -636,9 +640,19 @@ export function Sidebar({
   const [roomSectionPicker, setRoomSectionPicker] = useState<{ groupId: string; x: number; y: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   useEffect(() => { if (plusOpen) trackScreen("new-menu"); }, [plusOpen]);
-  // Sections created from the + menu before any bot moves in. They render
-  // empty (bots alone would drop the name) until collapsing one dismisses it.
-  const [extraSections, setExtraSections] = useState<string[]>(() => loadExtraSections());
+  const [pendingSections, setPendingSections] = useState(loadExtraSections);
+  const { createdSections, hydrated, snapshots } = state;
+  const extraSections = [...new Set([...pendingSections, ...createdSections])].slice(0, CREATED_SECTION_LIMIT);
+  useEffect(() => {
+    if (!hydrated || !pendingSections.length) return;
+    const pending = pendingSections.filter((name) => !createdSections.includes(name));
+    if (pending.length !== pendingSections.length) {
+      saveExtraSections(pending);
+      setPendingSections(pending);
+      return;
+    }
+    void api("/api/bots/sections", { method: "POST", body: JSON.stringify({ names: pending }) }).catch(() => {});
+  }, [createdSections, hydrated, pendingSections, snapshots]);
   const [newSectionOpen, setNewSectionOpen] = useState(false);
   const [newSectionName, setNewSectionName] = useState("");
   const newSectionRef = useRef<HTMLInputElement>(null);
@@ -1255,7 +1269,7 @@ export function Sidebar({
   const sectionIds = sectionOrder.filter((id) =>
     (orderedItemsBySection.get(id)?.length ?? 0) > 0 ||
     (id === UNASSIGNED_SECTION_ID && showEmptyUnassignedDropTarget) ||
-    extraSectionIds.includes(id),
+    (q.length === 0 && extraSectionIds.includes(id)),
   );
   const sectionsReorderable = density !== "icons" && q.length === 0 && sectionIds.length > 1;
   const rowsReorderable = q.length === 0;
@@ -1281,19 +1295,6 @@ export function Sidebar({
     { enabled: sidebarCollapsed, asking: Boolean(collapsedAsking) },
   );
   const toggleSection = (id: string) => {
-    // Collapsing an empty created section dismisses it again: the name only
-    // survives while the person still wants the empty shelf around.
-    if (extraSectionIds.includes(id) && (orderedItemsBySection.get(id)?.length ?? 0) === 0) {
-      const nextExtra = extraSections.filter((name) => userSectionId(name.trim()) !== id);
-      setExtraSections(nextExtra);
-      saveExtraSections(nextExtra);
-      if (collapsedSections.has(id)) {
-        const next = [...collapsedSections].filter((candidate) => candidate !== id);
-        setCollapsedSections(new Set(next));
-        saveCollapsedSections(next);
-      }
-      return;
-    }
     const next = collapsedSections.has(id)
       ? [...collapsedSections].filter((candidate) => candidate !== id)
       : [...collapsedSections, id];
@@ -1319,9 +1320,9 @@ export function Sidebar({
     if (!name || sectionIdFor(name) === UNASSIGNED_SECTION_ID) return;
     const id = userSectionId(name);
     if (!allSectionIds.includes(id)) {
-      const nextExtra = [...extraSections, name];
-      setExtraSections(nextExtra);
-      saveExtraSections(nextExtra);
+      const pending = [name, ...pendingSections].slice(0, CREATED_SECTION_LIMIT);
+      setPendingSections(pending);
+      saveExtraSections(pending);
     }
     const present = [...new Set([...allSectionIds, id])];
     commitSidebarOrder(
@@ -1843,7 +1844,7 @@ export function Sidebar({
                         }}
                         placeholder={t("chrome.newContextName")}
                         aria-label={t("chrome.newContextName")}
-                        className="w-full rounded-lg bg-raised/70 px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
+                        className="w-full rounded-lg bg-raised/70 px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none max-md:text-[16px]"
                       />
                       <button
                         type="submit"
@@ -2112,6 +2113,7 @@ export function Sidebar({
       )}
       {sectionPickerPresence.value && (
         <SectionPicker
+          extraSections={extraSections}
           current={state.bots.find((b) => b.id === sectionPickerPresence.value?.botId)?.section}
           anchor={sectionPickerPresence.value}
           closing={sectionPickerPresence.closing}
@@ -2130,6 +2132,7 @@ export function Sidebar({
       )}
       {roomSectionPickerPresence.value && (
         <SectionPicker
+          extraSections={extraSections}
           current={state.groups.find((g) => g.id === roomSectionPickerPresence.value?.groupId)?.section}
           anchor={roomSectionPickerPresence.value}
           closing={roomSectionPickerPresence.closing}

@@ -1,6 +1,7 @@
 import type { Message } from "@/state/store";
 import { chatNeedsYou, isSentByPerson } from "./open-question";
 import { userSectionId } from "./sidebar-layout";
+import { isUnassignedSection } from "../../shared/section-names";
 
 export type SidebarItemKind = "bot" | "group";
 export type SidebarItemOrder = Record<string, string[]>;
@@ -49,8 +50,7 @@ export const UNASSIGNED_SECTION_ID = "unassigned";
 
 export function sectionIdFor(section?: string): string {
   const name = section?.trim() ?? "";
-  const reserved = ["", "others", "기타", "unassigned", "미분류"].includes(name.replace(/\s/g, "").toLowerCase());
-  return reserved ? UNASSIGNED_SECTION_ID : userSectionId(name);
+  return isUnassignedSection(name) ? UNASSIGNED_SECTION_ID : userSectionId(name);
 }
 
 export function sidebarPriorityFor(value: { chiefOfStaff?: boolean; pinned?: boolean }): SidebarPriority | null {

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { UNASSIGNED_SECTION_ID, type SidebarOrder } from "./sidebar-order";
 import { trackSetting } from "./usage-stats";
+import { CREATED_SECTION_LIMIT, isUnassignedSection } from "../../shared/section-names";
 
 export type SidebarDensity = "comfortable" | "compact" | "icons";
 export type SidebarSide = "left" | "right";
@@ -166,8 +167,6 @@ export function saveCollapsedSections(
   }
 }
 
-/** Display names of sections the person created from the + menu. They render
- * even while empty, until collapsing the empty header dismisses them. */
 export function loadExtraSections(storage?: Pick<Storage, "getItem"> | null): string[] {
   try {
     const target = storage === undefined ? (globalThis.localStorage ?? null) : storage;
@@ -183,7 +182,7 @@ export function saveExtraSections(
 ): void {
   try {
     const target = storage === undefined ? (globalThis.localStorage ?? null) : storage;
-    const safe = [...new Set(names.map((name) => name.trim()).filter((name) => name.length > 0))].slice(0, 100);
+    const safe = [...new Set(names.map((name) => name.trim()).filter((name) => !isUnassignedSection(name)))].slice(0, CREATED_SECTION_LIMIT);
     target?.setItem(SIDEBAR_EXTRA_SECTIONS_KEY, JSON.stringify(safe));
   } catch {
     // Same localStorage failure mode as collapsed - sections still show this session.
@@ -243,7 +242,7 @@ function parseSectionNames(raw: string | null): string[] {
   if (!raw) return [];
   try {
     const parsed = z.array(z.string().min(1).max(60)).safeParse(JSON.parse(raw));
-    return parsed.success ? [...new Set(parsed.data.map((name) => name.trim()).filter((name) => name.length > 0))].slice(0, 100) : [];
+    return parsed.success ? [...new Set(parsed.data.map((name) => name.trim()).filter((name) => !isUnassignedSection(name)))].slice(0, CREATED_SECTION_LIMIT) : [];
   } catch {
     return [];
   }

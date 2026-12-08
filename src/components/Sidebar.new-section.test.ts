@@ -43,13 +43,18 @@ const typeInto = (input: HTMLInputElement, value: string) => {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 };
 
-function stubFetch(patchCalls: Array<{ path: string; body: unknown }>, bots: ReturnType<typeof bot>[]) {
+function stubFetch(patchCalls: Array<{ path: string; body: unknown }>, bots: ReturnType<typeof bot>[], syncedSections?: string[]) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal(
     "fetch",
     vi.fn(async (path: string, init?: RequestInit) => {
       if (path === "/api/bots?messages=200") {
-        return new Response(JSON.stringify({ bots, groups: [] }));
+        return new Response(JSON.stringify({ bots, groups: [], createdSections: syncedSections }));
+      }
+      if (path === "/api/bots/sections" && init?.method === "POST" && syncedSections) {
+        const { names } = JSON.parse(String(init.body));
+        syncedSections.splice(0, syncedSections.length, ...new Set<string>([...names, ...syncedSections]));
+        return new Response(JSON.stringify({ createdSections: syncedSections }));
       }
       if (path === "/api/bots/a" && init?.method === "PATCH") {
         const body = JSON.parse(String(init.body));
@@ -86,6 +91,15 @@ async function renderSidebar() {
 const plusButton = (host: HTMLElement) => host.querySelector('[aria-label="New or share"]') as HTMLElement;
 const sectionIds = (host: HTMLElement) =>
   [...host.querySelectorAll("[data-sidebar-section-id]")].map((section) => section.getAttribute("data-sidebar-section-id"));
+
+async function createSection(host: HTMLElement, name: string) {
+  await act(async () => plusButton(host).click());
+  const item = [...host.querySelectorAll<HTMLButtonElement>("[data-new-menu] button")].find((node) => node.textContent === "New section")!;
+  await act(async () => item.click());
+  const input = host.querySelector<HTMLInputElement>("[data-new-menu] input")!;
+  await act(async () => typeInto(input, name));
+  await act(async () => input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -144,7 +158,7 @@ describe("bot list new section", () => {
     }
   });
 
-  it("keeps an empty created section across reloads until its header is collapsed", async () => {
+  it("keeps an empty created section across reloads and toggles its collapse state", async () => {
     stubFetch([], [bot("a")]);
     window.localStorage.setItem(SIDEBAR_EXTRA_SECTIONS_KEY, JSON.stringify(["Fresh"]));
     const { host, root } = await renderSidebar();
@@ -161,11 +175,100 @@ describe("bot list new section", () => {
       // SAFETY: the section header always renders its toggle button when collapsible.
       const header = rerender.host.querySelector('[data-sidebar-section-id="section:Fresh"] button') as HTMLElement;
       await act(async () => header.click());
-      await vi.waitFor(() => expect(rerender.host.querySelector('[data-sidebar-section-id="section:Fresh"]')).toBeNull());
-      expect(JSON.parse(window.localStorage.getItem(SIDEBAR_EXTRA_SECTIONS_KEY) ?? "[]")).toEqual([]);
+      expect(sectionIds(rerender.host)).toContain("section:Fresh");
+      expect(header.getAttribute("aria-expanded")).toBe("false");
+      expect(JSON.parse(window.localStorage.getItem(SIDEBAR_EXTRA_SECTIONS_KEY) ?? "[]")).toEqual(["Fresh"]);
+      await act(async () => header.click());
+      expect(header.getAttribute("aria-expanded")).toBe("true");
     } finally {
       await act(async () => rerender.root.unmount());
       rerender.host.remove();
+    }
+  });
+
+  it("shows a created section on a fresh client and applies live section updates", async () => {
+    const syncedSections: string[] = [];
+    stubFetch([], [bot("a")], syncedSections);
+    const first = await renderSidebar();
+    try {
+      await createSection(first.host, "Fresh");
+    } finally {
+      await act(async () => first.root.unmount());
+      first.host.remove();
+    }
+    window.localStorage.removeItem(SIDEBAR_EXTRA_SECTIONS_KEY);
+    window.localStorage.removeItem(SIDEBAR_ORDER_KEY);
+    const second = await renderSidebar();
+    try {
+      expect(sectionIds(second.host)).toContain("section:Fresh");
+      await act(async () => FakeEventSource.current!.onmessage?.({
+        data: JSON.stringify({ kind: "bots.sections", createdSections: ["Other PC", "Fresh"] }),
+        lastEventId: "",
+      }));
+      expect(sectionIds(second.host)).toContain("section:Other PC");
+    } finally {
+      await act(async () => second.root.unmount());
+      second.host.remove();
+    }
+  });
+
+  it("offers empty created sections in the phone's Move to section picker", async () => {
+    const patches: Array<{ path: string; body: unknown }> = [];
+    stubFetch(patches, [bot("a")]);
+    window.localStorage.setItem(SIDEBAR_EXTRA_SECTIONS_KEY, JSON.stringify(["Fresh"]));
+    const { host, root } = await renderSidebar();
+    try {
+      const row = host.querySelector('[data-sidebar-row-id="a"] [role="button"]')!;
+      await act(async () => row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+      const move = [...document.querySelectorAll<HTMLButtonElement>("[data-bot-menu] button")]
+        .find((button) => button.textContent === "Move to section")!;
+      await act(async () => move.click());
+      const fresh = [...document.querySelectorAll<HTMLButtonElement>("[data-section-picker] button")]
+        .find((button) => button.textContent === "Fresh");
+      expect(fresh).toBeDefined();
+      await act(async () => fresh!.click());
+      await vi.waitFor(() => expect(patches).toContainEqual({ path: "/api/bots/a", body: { section: "Fresh" } }));
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("keeps the newest section across reloads at the 100-name limit", async () => {
+    stubFetch([], [bot("a")]);
+    window.localStorage.setItem(SIDEBAR_EXTRA_SECTIONS_KEY, JSON.stringify(Array.from({ length: 100 }, (_, i) => `Saved ${i}`)));
+    const first = await renderSidebar();
+    try {
+      await createSection(first.host, "Newest");
+      expect(sectionIds(first.host)[0]).toBe("section:Newest");
+    } finally {
+      await act(async () => first.root.unmount());
+      first.host.remove();
+    }
+    const second = await renderSidebar();
+    try {
+      expect(sectionIds(second.host)[0]).toBe("section:Newest");
+      expect(sectionIds(second.host)).not.toContain("section:Saved 99");
+    } finally {
+      await act(async () => second.root.unmount());
+      second.host.remove();
+    }
+  });
+
+  it("hides a created section when search finds no rows inside it", async () => {
+    const bots = [bot("target"), { ...bot("other"), section: "Fresh" }];
+    stubFetch([], bots);
+    window.localStorage.setItem(SIDEBAR_EXTRA_SECTIONS_KEY, JSON.stringify(["Fresh"]));
+    const { host, root } = await renderSidebar();
+    try {
+      expect(sectionIds(host)).toContain("section:Fresh");
+      const search = host.querySelector<HTMLInputElement>('input[placeholder="Search"]')!;
+      await act(async () => typeInto(search, "target"));
+      expect(host.querySelector('[data-sidebar-row-id="target"]')).not.toBeNull();
+      expect(sectionIds(host)).not.toContain("section:Fresh");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
     }
   });
 

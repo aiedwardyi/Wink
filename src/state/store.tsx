@@ -300,6 +300,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ...holdStopping({ ...hydrated, bots: applyOptimisticBusy(hydrated.bots, acceptedSends) }, action.bots),
         hydrated: true,
         botsUnreadable: Boolean(action.botsUnreadable),
+        createdSections: action.createdSections ?? [],
         acceptedSends,
         dismissedTaskRecovery: {
           ...hydrated.dismissedTaskRecovery,
@@ -307,6 +308,8 @@ export function reducer(state: AppState, action: Action): AppState {
         },
       };
     }
+    case "createdSections":
+      return { ...state, createdSections: action.names };
     case "olderMessages": {
       const focus = state.focusMessage;
       if (action.focusNonce !== undefined && (focus?.nonce !== action.focusNonce || focus.consumed || focus.threadId !== action.threadId)) return state;
@@ -1127,6 +1130,7 @@ export const initialState: AppState = {
   hasConnected: false,
   hydrated: false,
   botsUnreadable: false,
+  createdSections: [],
   error: null,
   mascotMotion: null,
   pendingQueued: {},
@@ -2433,6 +2437,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           bots,
           groups: groups ?? [],
           botsUnreadable: snapshot.botsUnreadable,
+          createdSections: snapshot.createdSections,
           queued: snapshot.queued,
           sidebarOrder: loadSidebarOrder(),
         });
@@ -2757,6 +2762,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           botPatchQueue.cancel(frame.botId);
           forgetMemory(frame.botId);
           rawDispatch({ type: "deleteBot", botId: frame.botId });
+          break;
+        case "bots.sections":
+          rawDispatch({ type: "createdSections", names: frame.createdSections });
           break;
         case "bots.order":
           // A saved order is the truth: a failure handler or refetch still in flight is now stale.
