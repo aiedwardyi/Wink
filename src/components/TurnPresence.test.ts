@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { liveActivityLabel } from "@/lib/live-activity";
 import { turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import type { Message } from "@/state/store";
+import { BotAvatar, RoomBotAvatar } from "./Avatar";
 import { DockedPresence, TurnPresence } from "./TurnPresence";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -263,5 +264,23 @@ describe("the stage label in a fast tool loop", () => {
     expect(label()).toBe("Thinking");
     await advance(HOLD);
     expect(label()).toBe("Waiting for the model");
+  });
+});
+
+describe("working ring", () => {
+  const rows = {
+    row: (avatar: ReactNode) => renderToStaticMarkup(createElement(TurnPresence, { avatar, visible: true, label: "Thinking" })),
+    docked: (avatar: ReactNode) => renderToStaticMarkup(createElement(DockedPresence, { avatar, label: "Thinking", live: true })),
+  };
+
+  it.each([
+    ["row", { name: "Marketing", color: "white", mascotStyle: "icon-11" }],
+    ["row", { name: "Marketing", color: "white" }],
+    ["docked", { name: "Marketing", color: "white", mascotStyle: "icon-11" }],
+  ] as const)("%s: a room bot's ring hugs its face like a 1:1 bot's", (spot, bot) => {
+    const room = rows[spot](createElement(RoomBotAvatar, { bot, size: 36 }));
+    expect(room).toContain("data-orbit-ring");
+    expect(room).not.toContain("orbit-ring--hole");
+    expect(room).toBe(rows[spot](createElement(BotAvatar, { bot, size: 36 })));
   });
 });
