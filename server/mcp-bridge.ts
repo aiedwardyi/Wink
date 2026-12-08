@@ -31,7 +31,7 @@ import { augmentedPath } from "./env-path.ts";
 // of seconds, so silence alone never kills anything — it only triggers a
 // liveness probe, and only a probe that FAILS ends the bridge. Any byte on
 // stdin/stdout/stderr resets the window.
-const BRIDGE_INACTIVITY_MS = 45_000;
+export const BRIDGE_INACTIVITY_MS = 45_000;
 const PROBE_TIMEOUT_MS = 10_000;
 
 export interface BridgeLiveness {

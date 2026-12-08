@@ -68,6 +68,22 @@
     ],
     "src/lib/mascot.ts": [
       "types"
+    ],
+    "server/drivers/acp/connection.ts": [
+      "exports",
+      "types"
+    ],
+    "server/drivers/local-inject.ts": [
+      "exports",
+      "types"
+    ],
+    "server/mcp-bridge.ts": [
+      "exports",
+      "types"
+    ],
+    "server/auto-review.ts": [
+      "exports",
+      "types"
     ]
   },
   "paths": {
