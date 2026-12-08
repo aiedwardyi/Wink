@@ -52,6 +52,12 @@ export function PaneToolMenu({ rows, onPick }: { rows: readonly ToolRow[]; onPic
     if (!at || !box) return;
     const over = box.getBoundingClientRect().right - (window.innerWidth - 8);
     if (over > 0) box.style.left = `${at.left - over}px`;
+    // Below space can run out on a short window: open above the opener, clamped on screen.
+    const below = box.getBoundingClientRect().bottom - (window.innerHeight - 8);
+    if (below > 0) {
+      const openerTop = opener.current?.getBoundingClientRect().top ?? at.top;
+      box.style.top = `${Math.max(8, openerTop - box.getBoundingClientRect().height - 6)}px`;
+    }
     box.querySelector<HTMLElement>("button:not([aria-disabled])")?.focus();
   }, [at]);
   useBackLayer(Boolean(at), () => {

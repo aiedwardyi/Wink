@@ -3,21 +3,22 @@ import { createPortal } from "react-dom";
 import { AlertTriangle, Bot, Check, ChevronDown, ScrollText, TerminalSquare, Users, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
-import { useI18n } from "@/lib/i18n";
-import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
+import { useI18n, type Translate } from "@/lib/i18n";
+import { chipEffortLabel, chipEffortShortLabel, modelChipText, modelFamilyAccent } from "@/lib/model-chip";
 import { NOTE_STATUS_KEY, noteText } from "@/lib/pane-note";
 import { lateReportText } from "@/lib/late-report";
 import { isPhone, PHONE_QUERY, PHONE_SHEET_MAX } from "@/lib/phone-swipe";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
-import { useStore, type Message } from "@/state/store";
+import { shownModelSelection, type Bot as DirectoryBot, type Message } from "@/state/store";
 import type { PaneNote } from "../../shared/pane-note";
-import { groupJobs, type GroupJob, type GroupJobState, type GroupJobsSource } from "@/lib/group-jobs";
+import type { BotAvatarCrop } from "../../shared/bot-avatar";
+import { groupJobs, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource } from "@/lib/group-jobs";
 import { termElapsed } from "@/lib/terminal-skin";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
 import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
-import { BotModelLine } from "./BotModelLine";
+import { compactSidebarModelLabel } from "./BotModelLine";
 import { DEMO_CHIP } from "@/lib/chip-style";
 import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
@@ -331,7 +332,7 @@ function WorkerList({ title, runs, livePanes, onClose, onOpenTerminalPane, onOpe
 export type WorkerFace = { bot: BotAvatarProps["bot"] } | { picture: string; retry?: unknown };
 
 /** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs. */
-export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; face?: WorkerFace; people?: boolean; lead?: string };
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; face?: WorkerFace; people?: boolean; lead?: string; roster?: PeopleRoster | null };
 
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
@@ -350,10 +351,10 @@ const emitSources = () => { for (const listener of sourceListeners) listener(); 
 /** The pane renders in App, away from the chat that owns the runs and terminal callbacks, so the chat shares them by thread. */
 export function useShareWorkers(threadId: string, source: WorkerSource | undefined) {
   const on = source !== undefined;
-  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead } = source ?? {};
+  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead, roster } = source ?? {};
   useEffect(() => {
     if (!on) return;
-    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead };
+    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead, roster };
     sources.set(threadId, shared);
     emitSources();
     return () => {
@@ -361,7 +362,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
       sources.delete(threadId);
       emitSources();
     };
-  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead]);
+  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead, roster]);
 }
 
 export function useSharedWorkers(threadId: string | undefined): WorkerSource | undefined {
@@ -412,33 +413,75 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   );
 }
 
-/** The side pane's People tab: everyone in a group, from the members its chat hands the Workers tab; people first, then bots with the lead on top. */
-export function PeoplePage({ source, maximized }: { source: WorkerSource | undefined; maximized: boolean }) {
-  const { t } = useI18n();
-  const { state } = useStore();
-  const read = source?.jobs?.read;
-  const room = useMemo(() => read?.(), [read]);
-  if (!source || !room) return null;
-  const online = new Set(room.online);
+/** A People row's bot, frozen: the avatar and title the directory names at snapshot time. */
+export interface PeopleRosterAvatar { name: string; color?: string | null; mascotStyle?: string | null; avatarUrl?: string | null; avatarCrop?: BotAvatarCrop | null }
+export interface PeopleRosterPerson { id: string; name: string; role?: string; here: boolean }
+export interface PeopleRosterBot {
+  id: string; name: string; avatar: PeopleRosterAvatar;
+  title?: string | null; modelText?: string | null; modelAccent?: string;
+  busy: boolean; isLead: boolean; listed: boolean;
+}
+/** Everything the People tab shows, snapshotted when it opens. Plain data, no store reads. */
+export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleRosterPerson[]; bots: PeopleRosterBot[] }
+
+type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "title" | "modelSelection" | "pendingModelSelection">;
+
+/** The People tab's roster from a group's members: people first, then its bots with the lead on top. Archived bots stay listed; they are still members. Resolves titles and model lines up front, so the tab never reads the store while open. */
+export function buildPeopleRoster(input: {
+  name: string; face?: WorkerFace; leadId?: string; room: GroupJobsInput;
+  directory: ReadonlyArray<RosterBot>;
+  instances: ReadonlyArray<{ instanceId: string; displayName: string; driverKind?: string; models: { options: ReadonlyArray<{ id: string; label: string }> } }>;
+  t: Translate;
+}): PeopleRoster {
+  const { room, directory, instances, t } = input;
+  const online = new Set(room.online ?? []);
   const working = new Set(room.working.map((bot) => bot.id));
-  const people = [
+  const people: PeopleRosterPerson[] = [
     { id: room.me.id, name: t("chrome.you"), role: undefined, here: true },
     ...(room.me.host ? [] : [{ id: "host", name: room.host, role: t("teamRoom.host"), here: room.live === true }]),
     ...room.people.filter((person) => person.id !== room.me.id).map((person) => ({ id: person.id, name: person.name, role: undefined, here: online.has(person.id) })),
   ];
-  const bots = room.bots.filter((bot) => !bot.hidden).sort((a, b) => Number(b.id === source.lead) - Number(a.id === source.lead));
+  const bots: PeopleRosterBot[] = room.bots.map((bot) => {
+    const known = directory.find((candidate) => candidate.id === bot.id);
+    const face = known ?? bot;
+    // Same text BotModelLine shows, resolved here: the tab must not subscribe to the store.
+    const shown = known ? shownModelSelection(known) : null;
+    const engine = shown ? instances.find((instance) => instance.instanceId === shown.instanceId) : undefined;
+    const label = shown && engine ? modelChipText({ instance: engine, model: shown.model, effort: shown.effort }, t) : null;
+    return {
+      id: bot.id, name: bot.name,
+      avatar: { name: face.name, color: face.color ?? null, mascotStyle: face.mascotStyle ?? null, avatarUrl: known?.avatarUrl ?? null, avatarCrop: known?.avatarCrop ?? null },
+      title: known?.title ?? null,
+      modelText: label && compactSidebarModelLabel(label),
+      modelAccent: label && engine ? modelFamilyAccent(engine.driverKind) : undefined,
+      busy: working.has(bot.id), isLead: bot.id === input.leadId, listed: Boolean(known),
+    };
+  }).sort((a, b) => Number(b.isLead) - Number(a.isLead));
+  return { name: input.name, face: input.face, people, bots };
+}
+
+/** Whether a rebuilt roster shows the same tab, so worker traffic keeps the frozen one. */
+export function samePeopleRoster(a: PeopleRoster | null | undefined, b: PeopleRoster | null | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** The side pane's People tab: everyone in a group, from a frozen roster its chat hands over. Frozen while open, so worker updates never redraw it; closing and reopening shows it fresh. */
+export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { roster: PeopleRoster; maximized: boolean }) {
+  const { t } = useI18n();
   const entry = cn(ENTRY_CLASS, "px-3");
   return (
     <div data-people-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined}>
       <div className="verify-watch-bar show-frame-bar">
-        {source.face ? <WorkerCrest face={source.face} size={38} /> : <span aria-hidden className="show-workers-crest"><Users size={20} /></span>}
+        {roster.face ? <WorkerCrest face={roster.face} size={38} /> : <span aria-hidden className="show-workers-crest"><Users size={20} /></span>}
         <div className="show-workers-title">
-          <h2 className="show-frame-name">{source.name}</h2>
-          <p>{t("show.peopleHere", { count: people.length + bots.length })}</p>
+          <h2 className="show-frame-name">{roster.name}</h2>
+          <p>{t("show.peopleHere", { count: roster.people.length + roster.bots.length })}</p>
         </div>
       </div>
       <ul className="min-h-0 overflow-y-auto">
-        {people.map((person) => (
+        {roster.people.map((person) => (
           <li key={`person:${person.id}`} data-member="person">
             <div className={entry}>
               <InitialsAvatar initials={profileInitials({ name: person.name })} size={28} tone="bg-control" />
@@ -450,34 +493,35 @@ export function PeoplePage({ source, maximized }: { source: WorkerSource | undef
             </div>
           </li>
         ))}
-        {bots.map((bot) => {
-          const own = state.bots.find((candidate) => candidate.id === bot.id);
-          const busy = working.has(bot.id);
-          return (
-            <li key={`bot:${bot.id}`} data-member="bot">
-              <div className={entry}>
-                <RoomBotAvatar bot={own ?? bot} state="happy" size={28} />
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate font-medium text-ink">{bot.name}</span>
-                    {bot.id === source.lead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
-                  </span>
-                  {own && (
-                    <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-ink-secondary">
-                      {own.title && <span className="shrink-0">{own.title}</span>}
-                      <BotModelLine bot={own} />
-                    </span>
-                  )}
+        {roster.bots.map((bot) => (
+          <li key={`bot:${bot.id}`} data-member="bot">
+            <div className={entry}>
+              <RoomBotAvatar bot={bot.avatar} state="happy" size={28} />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate font-medium text-ink">{bot.name}</span>
+                  {bot.isLead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
                 </span>
-                <WorkerStatus state={busy ? "working" : "ended"} label={busy ? undefined : t("show.idle")} />
-              </div>
-            </li>
-          );
-        })}
+                {bot.listed && (
+                  <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-ink-secondary">
+                    {bot.title && <span className="shrink-0">{bot.title}</span>}
+                    {bot.modelText && (
+                      <span data-bot-model-line className="flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
+                        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: bot.modelAccent }} />
+                        <span className="min-w-0 flex-1 truncate">{bot.modelText}</span>
+                      </span>
+                    )}
+                  </span>
+                )}
+              </span>
+              <WorkerStatus state={bot.busy ? "working" : "ended"} label={bot.busy ? undefined : t("show.idle")} />
+            </div>
+          </li>
+        ))}
       </ul>
     </div>
   );
-}
+});
 
 const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", cancelled: "ended", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
 const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", waiting: "groupJobs.needsSomeone", done: "workers.done", failed: "groupJobs.couldntFinish", cancelled: "groupJobs.cancelled", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;

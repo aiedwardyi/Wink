@@ -23,6 +23,7 @@ import {
 } from "@/state/store";
 import type { RoomJoin, TeamBot } from "@/state/store-types";
 import { BotAvatar, RoomBotAvatar } from "./Avatar";
+import { buildPeopleRoster, samePeopleRoster, type PeopleRoster } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
 import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
@@ -1205,6 +1206,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     };
   }, [group, members, room, hostName, since]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
+  const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
+  // The People tab's snapshot, frozen while open: a rebuild that shows the same tab keeps its object, so worker traffic never redraws it.
+  const rosterRef = useRef<PeopleRoster | null>(null);
+  if (!group.dm) {
+    const fresh = buildPeopleRoster({ name: group.name, face, leadId: peopleLead, room: readJobs(), directory: state.bots, instances: state.instances, t });
+    if (!samePeopleRoster(rosterRef.current, fresh)) rosterRef.current = fresh;
+  } else if (rosterRef.current) rosterRef.current = null;
+  const roster = rosterRef.current;
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
@@ -1424,7 +1433,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face, people: !group.dm, lead: group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face, people: !group.dm, lead: peopleLead, roster }} />
         </div>
       </div>
 

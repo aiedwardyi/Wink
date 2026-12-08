@@ -60,7 +60,7 @@
 /* The desktop pane's tabs run down a rail on its right edge. The open one keeps the deep cut on its side, so its face must match the card where they join. */
 .show-pane[data-rail] { --rail: 42px; }
 .show-pane[data-rail] > :not(.show-pane-head, .show-pane-edge, .pane-rail) { margin-right: var(--rail); }
-.pane-rail { position: absolute; z-index: 2; top: var(--head); right: 0; bottom: 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: var(--rail); padding-top: 18px; }
+.pane-rail { position: absolute; z-index: 2; top: var(--head); right: 0; bottom: 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: var(--rail); padding-top: 18px; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; }
 .pane-rail-title { display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 4px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
 .pane-rail-title > svg { flex-shrink: 0; color: var(--color-accent-text); }
 .pane-rail-item { position: relative; display: grid; flex-shrink: 0; width: 35px; height: 34px; color: var(--color-ink-secondary); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }

@@ -25,6 +25,7 @@ import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
 import { ShowPaneButton } from "./ShowPaneButton";
+import { buildPeopleRoster, samePeopleRoster, type PeopleRoster } from "./WorkerRows";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import { TurnPresence } from "./TurnPresence";
@@ -117,7 +118,14 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     heard: entries?.at(-1)?.at,
   }), [entries, bots, people, host, meId, meHost, room?.working, myBots, room?.online, room?.waiting, phase]);
   const picture = roomPictureUrl(base, room?.state?.picture);
-  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture, retry: room?.link } : undefined, people: true }), [name, readJobs, picture, room?.link]);
+  // The host's Lead answers for the room, so its row sorts first with the badge; everyone else keeps every member.
+  const leadId = room?.state?.answers?.kind === "member" ? room.state.answers.botId : undefined;
+  // The People tab's snapshot, frozen while open: a rebuild that shows the same tab keeps its object.
+  const rosterRef = useRef<PeopleRoster | null>(null);
+  const freshRoster = room ? buildPeopleRoster({ name, face: picture ? { picture, retry: room.link } : undefined, leadId, room: readJobs(), directory: state.bots, instances: state.instances, t }) : null;
+  if (!samePeopleRoster(rosterRef.current, freshRoster)) rosterRef.current = freshRoster;
+  const roster = rosterRef.current;
+  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture, retry: room?.link } : undefined, people: true, lead: leadId, roster }), [name, readJobs, picture, room?.link, leadId, roster]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);

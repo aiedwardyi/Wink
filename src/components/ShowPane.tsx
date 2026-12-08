@@ -8,7 +8,7 @@ import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, tabKey, takeFolder, usePanePulse, usePaneTabs, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showPeople, tabKey, takeFolder, usePanePulse, usePaneTabs, usePeopleThread, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
@@ -21,7 +21,7 @@ import { TimelinePane } from "./TimelinePane";
 import { VerifyDocWatchFrame } from "./VerifyDocWatch";
 import { VerifyWatchFrame } from "./VerifyWatch";
 import { ShowPaneButton } from "./ShowPaneButton";
-import { listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRows";
+import { buildPeopleRoster, listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRows";
 import "./VerifyWatch.css";
 import "./ShowPane.css";
 import "./PaneTray.css";
@@ -78,10 +78,9 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   // The desktop pane's tabs run down a rail; a group's chat adds People.
   const rail = !phone && Boolean(threadId);
   const people = rail && Boolean(crew?.jobs && crew.people);
-  // People covers the open tab until another opens or the chat changes.
-  const [peopleOver, setPeopleOver] = useState<string | null>(null);
-  const here = `${threadId}\n${active}`;
-  const onPeople = people && peopleOver === here;
+  // People covers the open tab until another tab opens; the store lifts it on any open.
+  const peopleHere = usePeopleThread();
+  const onPeople = people && peopleHere === threadId;
   // Today's rules for when a tool is there: Workers with helpers, Check with a check, Map and Timeline in a bot chat.
   const there = (entry: PaneEntry) => joined ? entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
@@ -164,6 +163,23 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
   }, [tab, order, phone]);
 
+  // A crowded rail scrolls, so the open tab (or People) stays in view like on the phone strip.
+  useLayoutEffect(() => {
+    const railList = column.current;
+    if (!rail || !railList) return;
+    const place = () => {
+      const on = railList.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!on || railList.scrollHeight <= railList.clientHeight) return;
+      const box = railList.getBoundingClientRect();
+      const pick = (on.closest("[data-pane-tab], [data-pane-people]") ?? on).getBoundingClientRect();
+      if (pick.top < box.top || pick.bottom > box.bottom) railList.scrollBy({ top: pick.height > box.height ? pick.top - box.top : (pick.top + pick.bottom - box.top - box.bottom) / 2, behavior: "instant" });
+    };
+    place();
+    const observer = window.ResizeObserver ? new ResizeObserver(place) : undefined;
+    observer?.observe(railList);
+    return () => observer?.disconnect();
+  }, [rail, tab, order, active, onPeople]);
+
   const slide = (row: HTMLDivElement, by: number) => {
     const from = aim.current ?? row.scrollLeft;
     const to = Math.max(0, Math.min(row.scrollWidth - row.clientWidth, from + by));
@@ -198,6 +214,14 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
 
   const menuRows = rows.map((row) => views.some((view) => view.key === row.tool) ? { ...row, open: true } : row);
   const title = onPeople ? { name: t("teamRoom.people"), icon: Users } : views.find((view) => view.key === active);
+  // The roster freezes while People covers the tab, so worker traffic never redraws it; reopening shows it fresh.
+  const fallbackRoster = useMemo(
+    () => (onPeople && crew && !crew.roster && crew.jobs ? buildPeopleRoster({ name: crew.name, face: crew.face, leadId: crew.lead, room: crew.jobs.read(), directory: [], instances: [], t }) : null),
+    // Frozen while open: a worker update must not rebuild it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onPeople],
+  );
+  const roster = crew?.roster ?? fallbackRoster;
   const pane = (
     <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-rail={rail || undefined} data-people={onPeople || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
@@ -228,15 +252,15 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !onPeople && !hidden && !closing} kept={hides("map")} /></Suspense>}
       {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
-      {onPeople && <PeoplePage source={crew} maximized={expanded} />}
+      {onPeople && roster && <PeoplePage roster={roster} maximized={expanded} />}
       {rail && threadId && (
         <div ref={column} role="tablist" aria-orientation="vertical" className="pane-rail" onKeyDown={railKeyDown}>
-          <PaneTabs rail row={column} threadId={threadId} tabs={views} active={onPeople ? null : active} onOpen={(entry) => { setPeopleOver(null); open(entry); }} onClose={close} onSay={setSaid} />
-          <span className="pane-rail-add"><PaneToolMenu rows={menuRows} onPick={(tool) => { setPeopleOver(null); open(tool); }} /></span>
+          <PaneTabs rail row={column} threadId={threadId} tabs={views} active={onPeople ? null : active} onOpen={open} onClose={close} onSay={setSaid} />
+          <span className="pane-rail-add"><PaneToolMenu rows={menuRows} onPick={open} /></span>
           {people && <i aria-hidden className="pane-rail-rule" />}
           {people && (
             <div data-pane-people className="pane-rail-item" data-selected={onPeople || undefined}>
-              <button type="button" role="tab" aria-selected={onPeople} title={t("teamRoom.people")} onClick={() => setPeopleOver(here)}><Users size={17} aria-hidden /><span className="sr-only">{t("teamRoom.people")}</span></button>
+              <button type="button" role="tab" aria-selected={onPeople} title={t("teamRoom.people")} onClick={() => showPeople(threadId)}><Users size={17} aria-hidden /><span className="sr-only">{t("teamRoom.people")}</span></button>
             </div>
           )}
         </div>

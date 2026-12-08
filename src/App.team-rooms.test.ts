@@ -1084,4 +1084,31 @@ describe("Group Workers tab", () => {
     expect($("[data-mid=m2]")!.textContent).toContain("You stopped this.");
     expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish: it couldn't start. Ask again to retry.");
   });
+
+  it("sorts a joined room's Lead first with its badge in People", async () => {
+    const view = {
+      roomId: "r9", status: "joined", link: "live", me: { id: "p-ben", name: "Ben" },
+      state: {
+        roomName: "Design team", host: "Ada", people: [{ id: "p-ben", name: "Ben" }],
+        answers: { kind: "member", botId: "captain" },
+        bots: [{ id: "first", name: "First", color: "blue" }, { id: "captain", name: "Captain", color: "pink" }],
+        teamBots: [],
+      },
+      myBots: [], working: [], online: ["p-ben"],
+    };
+    await boot({ route: (call) => {
+      if (call.path === "/api/joined/rooms") return reply({ rooms: [view] });
+      if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...view, entries: [] } });
+      return undefined;
+    } });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+    await vi.waitFor(() => expect($("main [data-show-pane-button]")).not.toBeNull());
+    await click($("main [data-show-pane-button]"));
+    await vi.waitFor(() => expect($("[data-side-panel]")).not.toBeNull());
+    await click($("[data-pane-people] > [role=tab]"));
+    const list = await found(() => $("[data-people-list]"));
+    const bots = [...list.querySelectorAll<HTMLElement>('[data-member="bot"]')];
+    expect(bots.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Captain", "First"]);
+    expect(bots.map((row) => row.textContent!.includes("Lead"))).toEqual([true, false]);
+  });
 });
