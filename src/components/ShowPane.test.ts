@@ -539,10 +539,12 @@ it("a phone tap near an unselected tab's x opens the tab: its x takes no tap and
   expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\]::after \{[^}]*inset: -6px -24px -6px 0/);
 });
 
-it("phone tabs keep their full names and only show the selected tab's x", () => {
+it("phone tabs show full names on one line at a fixed height", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  expect(phone).toMatch(/\.show-pane-tab \{[^}]*; height: 40px;/);
+  expect(phone).not.toMatch(/\.show-pane-tab \{[^}]*max-width:/);
   expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*overflow: visible[^}]*text-overflow: clip/);
-  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*white-space: normal[^}]*overflow-wrap: anywhere/);
+  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*white-space: nowrap/);
   expect(phone).not.toMatch(/\[role="tab"\][^{}]*> span \{[^}]*display:\s*none/);
   expect(phone).toMatch(/\[role="tab"\] > svg \{ display: none; \}/);
   expect(phone).toMatch(/\.show-pane-tab\[data-selected\] \{ --tab-close-visible: 1; \}/);
@@ -1633,6 +1635,17 @@ it("scrolls the whole selected phone tab into view, including its x", async () =
   await lay.scrolled(186);
   await render({ timeline: true, source, botId: "b1", hidden: false });
   expect(scroll).toHaveBeenCalledWith({ left: 66, behavior: "instant" });
+});
+
+it("starts at the beginning of a selected phone tab wider than the strip", async () => {
+  phoneMotion();
+  await openTabs();
+  await render({ media: true, source, botId: "b1", hidden: false });
+  const lay = layTabs(80);
+  const scroll = vi.spyOn(lay.row, "scrollBy");
+  await lay.scrolled(186);
+  await render({ timeline: true, source, botId: "b1", hidden: false });
+  expect(scroll).toHaveBeenCalledWith({ left: 116, behavior: "instant" });
 });
 
 it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {

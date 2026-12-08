@@ -145,7 +145,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   if (!closing) dock.current = undefined;
   else dock.current ??= ref.current?.getBoundingClientRect().width;
 
-  // Keep the open tab clear of the desktop fade or fully inside the phone strip.
+  // Keep the open tab in view on phones, with its starting edge shown if it is too wide.
   useLayoutEffect(() => {
     const row = strip.current;
     if (!row) return;
@@ -157,7 +157,8 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
         const inset = phone ? 0 : TAB_FADE;
         if (pick.left < box.left + inset || pick.right > box.right - inset) {
           const glide = !phone && placed.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-          row.scrollBy({ left: (pick.left + pick.right - box.left - box.right) / 2, behavior: glide ? "smooth" : "instant" });
+          const left = phone && pick.width > box.width ? pick.left - box.left : (pick.left + pick.right - box.left - box.right) / 2;
+          row.scrollBy({ left, behavior: glide ? "smooth" : "instant" });
         }
       }
       placed.current = true;

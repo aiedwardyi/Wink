@@ -88,11 +88,11 @@
   .verify-watch.show-pane { position: fixed; inset: 0; z-index: 50; width: 100%; margin: 0; padding-top: env(safe-area-inset-top); border-left-width: 0; box-shadow: none; }
   .show-pane-head { height: auto; padding: 6px 0 0 12px; }
   .show-pane-row { margin: 2px 0 -2px 4px; }
-  .show-pane-tab { --tab-label-inset: 11px; max-width: calc(100% - 4px); min-height: 40px; height: auto; }
+  .show-pane-tab { --tab-label-inset: 11px; height: 40px; }
   .show-media-kinds button { height: 32px; }
-  .show-pane-tab > [role="tab"] { position: relative; max-width: none; min-height: 40px; }
+  .show-pane-tab > [role="tab"] { position: relative; max-width: none; }
   .show-pane-tab > [role="tab"] > svg { display: none; }
-  .show-pane-tab > [role="tab"] > span { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+  .show-pane-tab > [role="tab"] > span { overflow: visible; text-overflow: clip; white-space: nowrap; }
   /* The label's tap area runs under its hidden x, so a tap there opens the tab. */
   .show-pane-tab > [role="tab"]::after { content: ""; position: absolute; inset: -6px -24px -6px 0; }
   /* No hover on touch, so the open tab keeps its x. */
