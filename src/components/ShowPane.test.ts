@@ -1686,6 +1686,19 @@ it("scrolls the whole selected phone tab into view, including its x", async () =
   expect(scroll).toHaveBeenCalledWith({ left: 66, behavior: "instant" });
 });
 
+it.each([true, false])("keeps observing the same tab list when selection changes (phone: %s)", async (phone) => {
+  if (phone) phoneMotion();
+  const observe = vi.fn();
+  vi.stubGlobal("ResizeObserver", class { observe = observe; disconnect() {} });
+  await openTabs();
+  await render({ media: true, source, botId: "b1", hidden: false });
+  const list = document.querySelector('[role="tablist"]');
+  expect(list).not.toBeNull();
+  expect(observe.mock.calls.filter(([element]) => element === list)).toHaveLength(1);
+  await render({ timeline: true, source, botId: "b1", hidden: false });
+  expect(observe.mock.calls.filter(([element]) => element === list)).toHaveLength(1);
+});
+
 it("starts at the beginning of a selected phone tab wider than the strip", async () => {
   phoneMotion();
   await openTabs();
