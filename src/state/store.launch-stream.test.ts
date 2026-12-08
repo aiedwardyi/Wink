@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buffersForTurn } from "@/lib/turn-stage";
+import { buffersForTurn, liveReply } from "@/lib/turn-stage";
 import { StoreProvider, useStore, useStreaming, type Bot } from "./store";
 
 class FakeEventSource {
@@ -321,5 +321,13 @@ describe("launch rows while streaming", () => {
     expect(buffersForTurn(stream, "t1").streaming).toBe("Opening ");
     await delta("more");
     expect(buffersForTurn(stream, "t1").streaming).toBe("Opening more");
+    const staleReplyId = stream.turn?.t1;
+    expect(liveReply(stream, "t1", staleReplyId)?.text).toBe("Opening more");
+    await emit({ kind: "message", threadId: "t1", message: {
+      id: "a1", parentId: "r1", at: 3, role: "bot", kind: "text", text: "Opening more",
+    } });
+    await delta("Next reply");
+    expect(liveReply(stream, "t1", stream.turn?.t1)?.text).toBe("Next reply");
+    expect(liveReply(stream, "t1", staleReplyId)).toBeNull();
   });
 });

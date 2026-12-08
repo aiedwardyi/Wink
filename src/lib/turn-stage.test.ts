@@ -8,6 +8,7 @@ import { liveActivityLabel } from "./live-activity";
 import {
   applyStreamDelta,
   buffersForTurn,
+  currentTurnId,
   hydrationTurnThread,
   isCurrentTurnCompletion,
   isCurrentTurnEvent,
@@ -17,6 +18,7 @@ import {
   nextStreamState,
   nextTurnSignals,
   streamResetFor,
+  threadTurn,
   turnPhase,
   turnStageLabel,
   writeStreamDelta,
@@ -246,9 +248,8 @@ const streamOf = (partial: Partial<TurnStreamState>): TurnStreamState => ({
 
 const phaseOn = (state: TurnStreamState, last: Message) =>
   turnPhase({
-    signal: state.signal["t1"],
     lastMessage: last,
-    ...buffersForTurn(state, "t1"),
+    ...threadTurn(state, "t1", last.id),
   });
 
 describe("turn-scoped buffers", () => {
@@ -274,8 +275,10 @@ describe("turn-scoped buffers", () => {
       turn: { t1: `0:${user.id}` },
     });
     expect(phaseOn(duringReasoning, user)).toBe("reasoning");
-    expect(streamResetFor(requestCard)).toBe("stream");
-    const interrupted = nextStreamState(duringReasoning, "t1", "settled-message");
+    const interrupted = streamResetFor(requestCard) === "stream"
+      ? nextStreamState(duringReasoning, "t1", "settled-message")
+      : duringReasoning;
+    expect(interrupted.reasoning.t1).toBeUndefined();
     expect(phaseOn(interrupted, requestCard)).toBe("waiting");
     expect(phaseOn(interrupted, resolvedCard)).toBe("waiting");
   });
@@ -349,12 +352,16 @@ describe("turn-scoped buffers", () => {
   });
 
   it("appends to the same reply when another row becomes the tail", () => {
-    const before = writeStreamDelta(streamOf({}), "t1", { streaming: "The" }, "reply");
-    const after = writeStreamDelta(before, "t1", { streaming: " next" }, "reply");
+    const idle = streamOf({});
+    const replyId = currentTurnId(idle, "t1", user.id);
+    const before = writeStreamDelta(idle, "t1", { streaming: "The" }, replyId);
     expect(phaseOn(before, user)).toBe("responding");
-    expect(phaseOn(after, { ...user, id: "another" })).toBe("responding");
+    const note: Message = { id: "note", at: user.at + 1, role: "bot", kind: "note", text: "Worker note" };
+    expect(phaseOn(before, note)).toBe("responding");
+    const after = writeStreamDelta(before, "t1", { streaming: " next" }, replyId);
+    expect(phaseOn(after, note)).toBe("responding");
     expect(buffersForTurn(after, "t1").streaming).toBe("The next");
-    expect(after.turn?.t1).toBe("reply");
+    expect(after.turn?.t1).toBe(replyId);
   });
 
   it("keeps B's signal when A's completion arrives after B started", () => {

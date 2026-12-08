@@ -2304,7 +2304,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let alive = true;
     const prefetchAbort = new AbortController();
     // Other chats come back as a short tail; ChatView pages the rest in when one opens.
-    const chatSnapshot = (signal?: AbortSignal) =>
+    const chatSnapshot = (signal?: AbortSignal): Promise<{
+      bots: Bot[]; groups?: Group[] | null; botsUnreadable?: boolean; queued?: AppState["pendingQueued"]; cursor?: string;
+    }> =>
       api(`/api/bots?messages=${MESSAGE_PAGE}`, { signal, headers: { "x-open-chat": stateRef.current.selectedId, ...firstBotsHeader() } });
     const snapshots = createChatSnapshotLoad(() => chatSnapshot(prefetchAbort.signal), () => alive);
     let prefetchStarted = false;
@@ -2402,18 +2404,53 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!alive) return;
         rehydrateRequested = false;
         if (!snapshot) throw new Error("Chat snapshot unavailable");
-        appliedSnapshot = { ...snapshot, groups: snapshot.groups ?? [] };
-        const { bots, groups } = snapshot;
+        const { bots } = snapshot;
+        const groups = snapshot.groups ?? [];
+        appliedSnapshot = { ...snapshot, groups };
+        const previous = new Map([...stateRef.current.bots, ...stateRef.current.groups].map((chat) => [chat.threadId, chat.messages]));
+        const restoreReplies = <T extends Bot | Group>(chat: T, idle: boolean): T => {
+          const { threadId, messages } = chat;
+          const active = activeReplies.current.get(threadId);
+          const before = previous.get(threadId);
+          if (!active && !before?.some((message) => message.streamId !== undefined)) return chat;
+
+          const known = new Map(before?.map((message) => [message.id, message]));
+          let saved: Message | undefined;
+          if (active) {
+            const prefix = ((streamRef.current.streaming[threadId] ?? "") + (deltaBuffer.current.get(threadId)?.streaming ?? "")).trim();
+            if (prefix && messages) {
+              const room = "memberIds" in chat;
+              const visible = room ? messages : visibleMessages(chat);
+              // A snapshot can page in older replies that happen to start with the same text.
+              const tail = visible.findLastIndex((message) => known.has(message.id));
+              saved = visible.slice(tail + 1).find((message) =>
+                message.kind === "text" && streamResetFor(message) === "stream" &&
+                (!room || (active.botId !== undefined && message.from?.botId === active.botId)) &&
+                message.text?.trimStart().startsWith(prefix),
+              );
+            }
+            if (idle || saved) clearStream(threadId, idle ? "completed" : "settled-message");
+          }
+          if (!messages) return chat;
+          return {
+            ...chat,
+            messages: messages.map((message) => {
+              const prior = known.get(message.id);
+              if (prior) return retainReplyIdentity(prior, message);
+              return active && message.id === saved?.id ? { ...message, streamId: active.id } : message;
+            }),
+          };
+        };
         rawDispatch({
           type: "hydrate",
-          bots,
-          groups: groups ?? [],
+          bots: bots.map((bot) => restoreReplies(bot, hydrationTurnThread(bot, groups) !== bot.threadId)),
+          groups: groups.map((group) => restoreReplies(group, !group.busyBotId)),
           botsUnreadable: snapshot.botsUnreadable,
           queued: snapshot.queued,
           sidebarOrder: loadSidebarOrder(),
         });
         retryAvatars();
-        roomSpeakers.current = new Map((groups ?? []).map((group: Group) => [group.threadId, group.busyBotId ?? null]));
+        roomSpeakers.current = new Map(groups.map((group) => [group.threadId, group.busyBotId ?? null]));
         // Snapshot has busy, not StreamState.signal. Without SSE replay a
         // dispatched turn would otherwise read Preparing for the whole wait.
         // workingThreadId is the thread startTurn actually claimed.
@@ -2423,13 +2460,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             activeLeafId: bot.activeLeafId,
           });
           const last = messages.at(-1)?.id;
-          const threadId = hydrationTurnThread(bot, groups ?? []);
+          const threadId = hydrationTurnThread(bot, groups);
           if (threadId) {
             clearStream(threadId, "hydrated");
             updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row: threadId === bot.threadId ? turnOriginRow(messages) : undefined, now: Date.now() } });
           } else updateOrigin({ threadId: bot.threadId, event: { type: "completed" } });
         }
-        for (const group of groups ?? []) {
+        for (const group of groups) {
           updateOrigin({ threadId: group.threadId, event: group.busyBotId
             ? { type: "hydrated", turnKey: group.messages?.at(-1)?.id ?? group.threadId, row: turnOriginRow(group.messages ?? []), now: Date.now() }
             : { type: "completed" } });

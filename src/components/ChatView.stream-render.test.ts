@@ -118,7 +118,9 @@ describe("open chat while replies stream", () => {
     const a = bot("a", true);
     const host = await mount([a], [], createElement(ChatView, { bot: a }));
     const counts = await streamInto("thread-a");
-    expect(host.querySelector('[data-mid^="stream:thread-a:"]')?.textContent).toContain("word word");
+    const replyId = stream.turn?.["thread-a"];
+    expect(replyId).toBeTruthy();
+    expect(host.querySelector(`[data-mid="stream:thread-a:${replyId}"]`)?.textContent).toContain("word word");
     expect(counts.composer).toBeLessThanOrEqual(4);
     expect(counts.picker).toBeLessThanOrEqual(4);
   });
@@ -136,7 +138,9 @@ describe("open chat while replies stream", () => {
     const group = room(member);
     const host = await mount([member], [group], createElement(GroupView, { group }));
     const counts = await streamInto("thread-g");
-    expect(host.querySelector('[data-mid^="stream:thread-g:"]')?.textContent).toContain("word word");
+    const replyId = stream.turn?.["thread-g"];
+    expect(replyId).toBeTruthy();
+    expect(host.querySelector(`[data-mid="stream:thread-g:${replyId}"]`)?.textContent).toContain("word word");
     expect(counts.composer).toBeLessThanOrEqual(4);
   });
 });

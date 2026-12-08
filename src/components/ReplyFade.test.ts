@@ -69,10 +69,19 @@ async function delta(text: string, lastEventId = "") {
 const started = { kind: "runtime", event: { type: "turn.started", threadId: "t1", turnId: "turn1" } };
 const reply = (text: string): Message => ({ id: "a1", parentId: "u1", at: user.at + 1, role: "bot", kind: "text", text, from: { botId: "b1", name: "Helper", color: "blue" } });
 
+function snapshot(room: boolean, messages: Message[], busy: boolean) {
+  vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/bots?messages=200"
+    ? Response.json({
+      bots: [{ ...bot, threadId: room ? "bot-thread" : "t1", busy, activity: busy ? "working" : "idle", messages: room ? [] : messages }],
+      groups: room ? [{ ...group, busyBotId: busy ? "b1" : null, messages }] : [],
+      computerControl: {},
+    })
+    : Response.json({}, { status: 404 }));
+}
+
 async function mount(room = false, history: Message[] = [user]) {
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url) === "/api/bots?messages=200"
-    ? Response.json({ bots: [{ ...bot, threadId: room ? "bot-thread" : "t1", messages: room ? [] : history }], groups: room ? [{ ...group, messages: history }] : [], computerControl: {} })
-    : Response.json({}, { status: 404 })));
+  vi.stubGlobal("fetch", vi.fn());
+  snapshot(room, history, true);
   function View() {
     store = useStore();
     const current = room ? store.state.groups[0] : store.state.bots[0];
@@ -87,6 +96,14 @@ async function mount(room = false, history: Message[] = [user]) {
   for (let i = 0; i < 20 && !store.state.hydrated; i++) await act(async () => {});
   expect(store.state.hydrated).toBe(true);
   return host;
+}
+
+async function reconnect(room: boolean, messages: Message[], busy = false) {
+  const before = store.state.snapshots;
+  snapshot(room, messages, busy);
+  await emit({ kind: "hello", resumed: false, cursor: "new:4" });
+  for (let i = 0; i < 20 && store.state.snapshots === before; i++) await act(async () => {});
+  expect(store.state.snapshots).toBe(before + 1);
 }
 
 describe("paragraph reply reveal", () => {
@@ -228,6 +245,51 @@ describe("paragraph reply reveal", () => {
     await delta("Complete.\n\nUnfinished");
     await emit({ kind: "runtime", event: { type: "turn.completed", threadId: "t1", turnId: "turn1" } });
     expect(host.querySelector(".chat-md")?.textContent).toBe("Complete.Unfinished");
+  });
+
+  it.each([false, true])("shows a finished reply once when reconnect replaces a missed save, room=%s", async (room) => {
+    const host = await mount(room);
+    const text = "The answer.";
+    await emit(started);
+    await delta(text);
+    await emit({ kind: "runtime", event: { type: "turn.completed", threadId: "t1", turnId: "turn1" } });
+    expect(host.querySelector(".chat-md")?.textContent).toBe(text);
+    await reconnect(room, [user, reply(text)]);
+    expect(host.querySelector('[data-mid="a1"] .chat-md')?.textContent).toBe(text);
+    expect([...host.querySelectorAll(".chat-md")].map((row) => row.textContent)).toEqual([text]);
+  });
+
+  it.each([false, true])("keeps focus on a settled reply link after reconnect, room=%s", async (room) => {
+    const host = await mount(room);
+    const saved = reply("See [the guide](https://example.com/guide).");
+    await emit(started);
+    await delta(saved.text ?? "");
+    await emit({ kind: "message", threadId: "t1", message: saved });
+    await emit({ kind: "runtime", event: { type: "turn.completed", threadId: "t1", turnId: "turn1" } });
+    const link = host.querySelector<HTMLAnchorElement>('[data-mid="a1"] .chat-md a');
+    link?.focus();
+    expect(document.activeElement).toBe(link);
+    await reconnect(room, [user, saved]);
+    expect(host.querySelector('[data-mid="a1"] .chat-md a')).toBe(link);
+    expect(document.activeElement).toBe(link);
+  });
+
+  it.each([false, true])("keeps the live reply node when reconnect delivers its saved row, room=%s", async (room) => {
+    localStorage.setItem(REPLY_STYLE_KEY, "live");
+    const host = await mount(room);
+    await emit(started);
+    await delta("The partial");
+    const live = host.querySelector('[data-mid^="stream:"]');
+    const visible = live?.querySelector(".chat-md")?.textContent;
+    expect(visible).toMatch(/^T/);
+    expect("The partial".startsWith(visible ?? "")).toBe(true);
+    expect(visible).not.toBe("The partial");
+    const saved = reply("The partial becomes final.");
+    const peer = { ...saved, id: "peer", from: { botId: "b2", name: "Peer", color: "blue" as const } };
+    await reconnect(room, room ? [user, peer, saved] : [user, saved], true);
+    const row = host.querySelector('[data-mid="a1"]');
+    expect(row?.textContent).toContain(saved.text);
+    expect(row).toBe(live);
   });
 
   it.each([false, true])("clears an unsettled stream after terminal failure, room=%s", async (room) => {
