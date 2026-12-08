@@ -212,12 +212,16 @@ export function createWorkerLaunch(options: {
       const accounts = candidates();
       const exact = accounts.filter((account) => canonicalAccountHome(account.home) === home
         || deps.nameOf?.(account.id, command.name).normalize("NFC").toLowerCase() === selector);
-      const prefixCandidates = accounts.filter((account) => account.state === undefined || account.state === "ready");
-      const available = prefixCandidates.filter((account) => deps.available(account.id, account.generation));
-      const matches = exact.length || !selector ? exact : prefixCandidates.filter((account) =>
+      const matches = exact.length || !selector ? exact : accounts.filter((account) =>
         account.id.toLowerCase().startsWith(selector) || basename(account.home).normalize("NFC").toLowerCase().startsWith(selector));
-      if (matches.length !== 1 || !available.includes(matches[0])) throw new Error(`Unknown or unavailable worker account; choose ${available.map((account) => deps.nameOf?.(account.id, command.name) ?? command.name).join(", ") || "a signed-in account in Usage"}`);
-      selected = matches[0];
+      const isAvailable = (account: WorkerAccount) => (account.state === undefined || account.state === "ready")
+        && deps.available(account.id, account.generation);
+      const [match] = matches;
+      if (matches.length !== 1 || !isAvailable(match)) {
+        const available = accounts.filter(isAvailable);
+        throw new Error(`Unknown or unavailable worker account; choose ${available.map((account) => deps.nameOf?.(account.id, command.name) ?? command.name).join(", ") || "a signed-in account in Usage"}`);
+      }
+      selected = match;
     }
     const baseId = selected?.of ?? (sameEngine ? turn.account?.of ?? turn.instanceId : command.base);
     const base = Object.hasOwn(bases, baseId) ? bases[baseId] : undefined;

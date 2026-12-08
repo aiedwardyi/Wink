@@ -328,7 +328,8 @@ describe("terminal proxy", () => {
     expect(await launch("Fix the header.")).toContain("Fill ## Already built");
 
     const quoted = (line: string) => [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
-    const [scope, fixes, reviews] = rules.split("\n").map(quoted);
+    const lines = rules.split("\n");
+    const [scope, fixes, reviews] = lines.map(quoted);
     const [instruction, built] = scope;
     const words = fixes.slice(0, -3);
     const undo = fixes.slice(-3);
@@ -339,7 +340,9 @@ describe("terminal proxy", () => {
     expect(openings).toEqual(["read-only", "read only", "review-only", "review only"]);
     expect(exemptions).toEqual(["audit", "gate", "review", "vote", "triage", "take", "check", "critique", "consult", "opinion", "talk"]);
 
-    const prior = `## Already built\n${built}`;
+    const priorHeading = lines[0].match(/\bfill (## .+?) with /i)?.[1];
+    const undoHeading = lines[1].match(/\bfill (## .+?) with /i)?.[1];
+    const prior = `${priorHeading}\n${built}`;
     expect(await launch("Read-only review of the fix.", "", "TASK", instruction)).toContain("Fill ## Already built");
     for (const opening of openings) {
       expect(await launch("Review the bug.", prior, `TASK | ${opening}`)).toContain("Opened pane");
@@ -357,7 +360,7 @@ describe("terminal proxy", () => {
     expect(await launch("Read-only. Review the fix.", prior, "Read-only | TASK")).toContain("Fill ## Undo first");
     for (const form of undo) {
       const evidence = form.replace("<sha or PR>", "PR #123").replace("<terms>", "header").replace("<user's words>", "Build the header").replace("<date>", "12-08");
-      expect(await launch("Fix the header.", `${prior}\n## Undo first\n${evidence}`), form).toContain("Opened pane");
+      expect(await launch("Fix the header.", `${prior}\n${undoHeading}\n${evidence}`), form).toContain("Opened pane");
     }
   });
 

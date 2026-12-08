@@ -129,18 +129,26 @@ describe("trusted worker accounts", () => {
 
   it("accepts unique worker account id and folder prefixes and refuses ambiguous ones", async () => {
     const f = await fixture();
-    const selected = { ...f.third, id: "acct_fixture_one", home: join(DATA_DIR, "worker-prefix-first") };
-    const other = { ...f.third, id: "acct_fixture_two", home: join(DATA_DIR, "worker-prefix-second") };
+    const selected = { ...f.third, id: "acct_fb_one", home: join(DATA_DIR, "worker-prefix-first") };
+    const other = { ...f.third, id: "acct_fb_two", home: join(DATA_DIR, "worker-prefix-second") };
+    const usage = vi.fn(async () => ({}));
     const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
-      available: f.available, usage: vi.fn(async () => ({})), accounts: () => [selected, other],
+      available: (id) => id !== other.id || other.state === "ready", usage, accounts: () => [selected, other],
       nameOf: (id) => id === selected.id ? "Codex 3" : id === other.id ? "Codex 4" : "Codex 1" });
     const launch = (value: string) => prepare({ ...f.input, command: `$env:CODEX_HOME='${value}'; codex 'task'` });
-    for (const value of ["acct_fixture_o", "worker-prefix-fi"]) {
+    for (const value of ["acct_fb_o", "worker-prefix-fi"]) {
       expect(await launch(value)).toMatchObject({ account: { id: selected.id }, environment: { CODEX_HOME: selected.home } });
     }
-    for (const value of ["acct_fixture_", "worker-prefix-"]) {
+    const ambiguous = ["acct_fb", "worker-prefix-"];
+    for (const value of ambiguous) {
       await expect(launch(value)).rejects.toThrow("Unknown or unavailable worker account; choose Codex 1, Codex 3, Codex 4");
     }
+    usage.mockClear();
+    other.state = "stopped";
+    for (const value of ambiguous) {
+      await expect(launch(value)).rejects.toThrow("Unknown or unavailable worker account; choose Codex 1, Codex 3");
+    }
+    expect(usage).not.toHaveBeenCalled();
   });
 
   it("refuses an unavailable exact worker nickname before trying available prefixes", async () => {
