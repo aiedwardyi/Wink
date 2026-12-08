@@ -32,6 +32,7 @@ import {
   moveSection,
   placeSection,
   sameSectionOrder,
+  userSectionId,
   userSectionName,
   type SectionDropPlace,
 } from "@/lib/sidebar-layout";
@@ -67,10 +68,12 @@ import {
   dockedDetailsWidth,
   fitSidebarWidth,
   loadCollapsedSections,
+  loadExtraSections,
   loadSidebarCollapsed,
   loadSidebarOrder,
   loadSidebarWidth,
   saveCollapsedSections,
+  saveExtraSections,
   saveSidebarCollapsed,
   saveSidebarOrder,
   saveSidebarWidth,
@@ -633,6 +636,20 @@ export function Sidebar({
   const [roomSectionPicker, setRoomSectionPicker] = useState<{ groupId: string; x: number; y: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   useEffect(() => { if (plusOpen) trackScreen("new-menu"); }, [plusOpen]);
+  // Sections created from the + menu before any bot moves in. They render
+  // empty (bots alone would drop the name) until collapsing one dismisses it.
+  const [extraSections, setExtraSections] = useState<string[]>(() => loadExtraSections());
+  const [newSectionOpen, setNewSectionOpen] = useState(false);
+  const [newSectionName, setNewSectionName] = useState("");
+  const newSectionRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (plusOpen) return;
+    setNewSectionOpen(false);
+    setNewSectionName("");
+  }, [plusOpen]);
+  useEffect(() => {
+    if (newSectionOpen) newSectionRef.current?.focus();
+  }, [newSectionOpen]);
   const [wizard, setWizard] = useState(false);
   useEffect(() => { if (wizard) trackScreen("new-room"); }, [wizard]);
   const [teamLibraryOpen, setTeamLibraryOpen] = useState(false);
@@ -1185,8 +1202,13 @@ export function Sidebar({
   const naturalItemsBySection: Record<string, string[]> = {};
   for (const item of items) (naturalItemsBySection[item.sectionId] ??= []).push(item.key);
   const naturalSectionIds = Object.keys(naturalItemsBySection);
+  const extraSectionIds = extraSections
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0 && sectionIdFor(name) !== UNASSIGNED_SECTION_ID)
+    .map((name) => userSectionId(name));
   const allSectionIds = [
     UNASSIGNED_SECTION_ID,
+    ...extraSectionIds.filter((id) => !naturalSectionIds.includes(id)),
     ...naturalSectionIds.filter((id) => id !== UNASSIGNED_SECTION_ID),
   ];
   const currentSidebarOrder = normalizeSidebarOrder(sidebarOrder, allSectionIds, naturalItemsBySection);
@@ -1232,7 +1254,8 @@ export function Sidebar({
   );
   const sectionIds = sectionOrder.filter((id) =>
     (orderedItemsBySection.get(id)?.length ?? 0) > 0 ||
-    (id === UNASSIGNED_SECTION_ID && showEmptyUnassignedDropTarget),
+    (id === UNASSIGNED_SECTION_ID && showEmptyUnassignedDropTarget) ||
+    extraSectionIds.includes(id),
   );
   const sectionsReorderable = density !== "icons" && q.length === 0 && sectionIds.length > 1;
   const rowsReorderable = q.length === 0;
@@ -1258,6 +1281,19 @@ export function Sidebar({
     { enabled: sidebarCollapsed, asking: Boolean(collapsedAsking) },
   );
   const toggleSection = (id: string) => {
+    // Collapsing an empty created section dismisses it again: the name only
+    // survives while the person still wants the empty shelf around.
+    if (extraSectionIds.includes(id) && (orderedItemsBySection.get(id)?.length ?? 0) === 0) {
+      const nextExtra = extraSections.filter((name) => userSectionId(name.trim()) !== id);
+      setExtraSections(nextExtra);
+      saveExtraSections(nextExtra);
+      if (collapsedSections.has(id)) {
+        const next = [...collapsedSections].filter((candidate) => candidate !== id);
+        setCollapsedSections(new Set(next));
+        saveCollapsedSections(next);
+      }
+      return;
+    }
     const next = collapsedSections.has(id)
       ? [...collapsedSections].filter((candidate) => candidate !== id)
       : [...collapsedSections, id];
@@ -1270,12 +1306,32 @@ export function Sidebar({
   const commitSidebarOrder = (
     candidate: SidebarOrder,
     presentItems: Readonly<Record<string, readonly string[]>> = naturalItemsBySection,
+    presentSections: readonly string[] = allSectionIds,
   ) => {
-    const next = normalizeSidebarOrder(candidate, allSectionIds, presentItems);
+    const next = normalizeSidebarOrder(candidate, presentSections, presentItems);
     if (sameSidebarOrder(next, sidebarOrderRef.current)) return;
     sidebarOrderRef.current = next;
     setSidebarOrder(next);
     saveSidebarOrder(next);
+  };
+  const createSection = (rawName: string) => {
+    const name = rawName.trim();
+    if (!name || sectionIdFor(name) === UNASSIGNED_SECTION_ID) return;
+    const id = userSectionId(name);
+    if (!allSectionIds.includes(id)) {
+      const nextExtra = [...extraSections, name];
+      setExtraSections(nextExtra);
+      saveExtraSections(nextExtra);
+    }
+    const present = [...new Set([...allSectionIds, id])];
+    commitSidebarOrder(
+      { ...sidebarOrderRef.current, sectionOrder: [id, ...currentSidebarOrder.sectionOrder.filter((candidate) => candidate !== id)] },
+      naturalItemsBySection,
+      present,
+    );
+    setNewSectionOpen(false);
+    setNewSectionName("");
+    setPlusOpen(false);
   };
   const sectionLabel = (id: string) => id === UNASSIGNED_SECTION_ID ? t("chrome.unassigned") : userSectionName(id) ?? id;
   const commitSectionOrder = (visibleOrder: string[]) => {
@@ -1764,6 +1820,51 @@ export function Sidebar({
                     <Users size={16} className="text-ink-secondary" />
                     {t("chrome.newChannel")}
                   </button>
+                  {newSectionOpen ? (
+                    <form
+                      className="flex items-center gap-1.5 px-2.5 py-1"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        createSection(newSectionName);
+                      }}
+                    >
+                      <input
+                        ref={newSectionRef}
+                        autoFocus
+                        maxLength={60}
+                        value={newSectionName}
+                        onChange={(e) => setNewSectionName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setNewSectionOpen(false);
+                            setNewSectionName("");
+                          }
+                        }}
+                        placeholder={t("chrome.newContextName")}
+                        aria-label={t("chrome.newContextName")}
+                        className="w-full rounded-lg bg-raised/70 px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-secondary focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!newSectionName.trim()}
+                        className={cn(
+                          "shrink-0 rounded-lg px-2.5 py-1.5 text-[12px] font-medium",
+                          newSectionName.trim() ? "bg-accent text-panel" : "bg-raised/70 text-ink-secondary",
+                        )}
+                      >
+                        {t("chrome.add")}
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      onClick={() => setNewSectionOpen(true)}
+                      className={cn("flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink", MENU_ITEM_HOVER)}
+                    >
+                      <FolderPlus size={16} className="text-ink-secondary" />
+                      {t("chrome.newSection")}
+                    </button>
+                  )}
                   <TeamRoomMenuItems onPick={() => setPlusOpen(false)} />
                   {showNewMenuExport() && <button
                     onClick={() => {
