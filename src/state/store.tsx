@@ -1289,7 +1289,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [stream]);
   const deltaBuffer = useRef(new Map<string, PendingDeltas>());
   const deltaFlush = useRef<number | null>(null);
-  const activeReplies = useRef(new Map<string, { id: string; botId?: string }>());
+  const activeReplies = useRef(new Map<string, { id: string; botId?: string; joinedMidTurn: boolean; ended?: boolean }>());
   // A group frame can name the speaker before React commits the group update.
   const roomSpeakers = useRef(new Map<string, string | null>());
   // A settled reply waits for its live text to finish typing; the thread's
@@ -1314,7 +1314,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // duplicated tail instead of starting a fresh bubble.
     deltaBuffer.current.delete(threadId);
     const keepParagraphs = reason === "completed" && keepReply && loadReplyStyle() === "paragraphs";
-    if (!keepParagraphs) activeReplies.current.delete(threadId);
+    const active = activeReplies.current.get(threadId);
+    if (keepParagraphs && active) active.ended = true;
+    else activeReplies.current.delete(threadId);
     setStream((prev) => {
       const next = nextStreamState(prev, threadId, reason);
       const replyId = prev.turn?.[threadId];
@@ -2407,6 +2409,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const { bots } = snapshot;
         const groups = snapshot.groups ?? [];
         appliedSnapshot = { ...snapshot, groups };
+        const snapshotThreads = new Set([...bots, ...groups].map((chat) => chat.threadId));
+        for (const [threadId, reply] of activeReplies.current) {
+          if (reply.ended && !snapshotThreads.has(threadId)) clearStream(threadId, "completed");
+        }
         const previous = new Map([...stateRef.current.bots, ...stateRef.current.groups].map((chat) => [chat.threadId, chat.messages]));
         const restoreReplies = <T extends Bot | Group>(chat: T, idle: boolean): T => {
           const { threadId, messages } = chat;
@@ -2417,17 +2423,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const known = new Map(before?.map((message) => [message.id, message]));
           let saved: Message | undefined;
           if (active) {
-            const prefix = ((streamRef.current.streaming[threadId] ?? "") + (deltaBuffer.current.get(threadId)?.streaming ?? "")).trim();
-            if (prefix && messages) {
+            const streamed = ((streamRef.current.streaming[threadId] ?? "") + (deltaBuffer.current.get(threadId)?.streaming ?? "")).trim();
+            if (streamed && messages) {
               const room = "memberIds" in chat;
               const visible = room ? messages : visibleMessages(chat);
               // A snapshot can page in older replies that happen to start with the same text.
               const tail = visible.findLastIndex((message) => known.has(message.id));
-              saved = visible.slice(tail + 1).find((message) =>
-                message.kind === "text" && streamResetFor(message) === "stream" &&
-                (!room || (active.botId !== undefined && message.from?.botId === active.botId)) &&
-                message.text?.trimStart().startsWith(prefix),
-              );
+              saved = visible.slice(tail + 1).find((message) => {
+                if (message.kind !== "text" || streamResetFor(message) !== "stream") return false;
+                if (room && (active.botId === undefined || message.from?.botId !== active.botId)) return false;
+                const text = message.text?.trim();
+                return text?.startsWith(streamed) || (active.joinedMidTurn && text?.endsWith(streamed));
+              });
             }
             if (idle || saved) clearStream(threadId, idle ? "completed" : "settled-message");
           }
@@ -2731,6 +2738,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   activeReplies.current.set(event.threadId, {
                     id: crypto.randomUUID(),
                     botId: roomSpeakers.current.get(event.threadId) ?? undefined,
+                    joinedMidTurn: !(event.threadId in liveTurns.current),
                   });
                 }
                 trackReplyText(event.threadId);

@@ -69,10 +69,10 @@ async function delta(text: string, lastEventId = "") {
 const started = { kind: "runtime", event: { type: "turn.started", threadId: "t1", turnId: "turn1" } };
 const reply = (text: string): Message => ({ id: "a1", parentId: "u1", at: user.at + 1, role: "bot", kind: "text", text, from: { botId: "b1", name: "Helper", color: "blue" } });
 
-function snapshot(room: boolean, messages: Message[], busy: boolean) {
+function snapshot(room: boolean, messages: Message[], busy: boolean, threadId = "t1") {
   vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/bots?messages=200"
     ? Response.json({
-      bots: [{ ...bot, threadId: room ? "bot-thread" : "t1", busy, activity: busy ? "working" : "idle", messages: room ? [] : messages }],
+      bots: [{ ...bot, threadId: room ? "bot-thread" : threadId, busy, activity: busy ? "working" : "idle", messages: room ? [] : messages }],
       groups: room ? [{ ...group, busyBotId: busy ? "b1" : null, messages }] : [],
       computerControl: {},
     })
@@ -98,9 +98,9 @@ async function mount(room = false, history: Message[] = [user]) {
   return host;
 }
 
-async function reconnect(room: boolean, messages: Message[], busy = false) {
+async function reconnect(room: boolean, messages: Message[], busy = false, threadId = "t1") {
   const before = store.state.snapshots;
-  snapshot(room, messages, busy);
+  snapshot(room, messages, busy, threadId);
   await emit({ kind: "hello", resumed: false, cursor: "new:4" });
   for (let i = 0; i < 20 && store.state.snapshots === before; i++) await act(async () => {});
   expect(store.state.snapshots).toBe(before + 1);
@@ -259,6 +259,25 @@ describe("paragraph reply reveal", () => {
     expect([...host.querySelectorAll(".chat-md")].map((row) => row.textContent)).toEqual([text]);
   });
 
+  it("shows a finished reply once when reopening a task missing from the reconnect snapshot", async () => {
+    const host = await mount();
+    const text = "Answer for the first task.";
+    const saved = reply(text);
+    await emit(started);
+    await delta(text);
+    await emit({ kind: "runtime", event: { type: "turn.completed", threadId: "t1", turnId: "turn1" } });
+    expect(host.querySelector(".chat-md")?.textContent).toBe(text);
+
+    await reconnect(false, [{ ...user, id: "other-user", text: "Other task" }], false, "other-task");
+    expect(store.state.bots[0].threadId).toBe("other-task");
+    expect(host.textContent).not.toContain(text);
+
+    await emit({ kind: "bot", bot: { ...bot, busy: false, activity: "idle", activeLeafId: saved.id, messages: [user, saved] } });
+    expect(store.state.bots[0].threadId).toBe("t1");
+    expect(host.querySelector('[data-mid="a1"] .chat-md')?.textContent).toBe(text);
+    expect([...host.querySelectorAll(".chat-md")].map((row) => row.textContent)).toEqual([text]);
+  });
+
   it.each([false, true])("keeps focus on a settled reply link after reconnect, room=%s", async (room) => {
     const host = await mount(room);
     const saved = reply("See [the guide](https://example.com/guide).");
@@ -272,6 +291,26 @@ describe("paragraph reply reveal", () => {
     await reconnect(room, [user, saved]);
     expect(host.querySelector('[data-mid="a1"] .chat-md a')).toBe(link);
     expect(document.activeElement).toBe(link);
+  });
+
+  it.each([false, true])("keeps focus when reconnect saves a reply received only as a suffix, room=%s", async (room) => {
+    localStorage.setItem(REPLY_STYLE_KEY, "live");
+    const host = await mount(room);
+    const suffix = "See [the guide](https://example.com/guide).";
+    await delta(suffix);
+    const live = host.querySelector('[data-mid^="stream:"]');
+    const link = live?.querySelector<HTMLAnchorElement>(".chat-md a");
+    expect(link?.textContent).toBe("the guide");
+    link?.focus();
+    expect(document.activeElement).toBe(link);
+
+    await reconnect(room, [user, reply(`First part. ${suffix}`)]);
+    const row = host.querySelector('[data-mid="a1"]');
+    expect(row?.querySelector(".chat-md")?.textContent).toBe("First part. See the guide.");
+    expect(row).toBe(live);
+    expect(row?.querySelector(".chat-md a")).toBe(link);
+    expect(document.activeElement).toBe(link);
+    expect(host.querySelectorAll(".chat-md")).toHaveLength(1);
   });
 
   it.each([false, true])("keeps the live reply node when reconnect delivers its saved row, room=%s", async (room) => {
