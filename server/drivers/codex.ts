@@ -973,6 +973,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           send({ jsonrpc: "2.0", method: "initialized", params: {} });
         }
         initialized = true;
+        if (!warm && !turn.readOnly) {
+          try {
+            await request("plugin/reconcile", {});
+            await request("skills/list", { cwds: [cwd] });
+          } catch {}
+          if (state.settled || stopRequested) return;
+        }
         const cursor = typeof turn.resumeCursor === "string" ? turn.resumeCursor : null;
         // a warm app-server already holds this thread, loaded under the same policy
         let codexThreadId: string | null = warm ? cursor : null;

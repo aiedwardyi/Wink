@@ -144,6 +144,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     delete process.env.FAKE_CODEX_USAGE_TURNS;
     delete process.env.FAKE_CODEX_MESSAGES;
     delete process.env.FAKE_CODEX_NO_INJECT;
+    delete process.env.FAKE_CODEX_RECONCILE_ERROR;
     delete process.env.FAKE_CODEX_ELICIT;
     delete process.env.OPENAI_API_KEY;
     delete process.env.BOX_TOKEN;
@@ -404,7 +405,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(seen.env.BOX_TOKEN).toBeUndefined();
     expect(seen.env.OMB_TTS_KEY).toBeUndefined();
     const methods = seen.calls.map((c: { method: string }) => c.method);
-    expect(methods).toEqual(["initialize", "initialized", "thread/start", "turn/start"]);
+    expect(methods).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/start", "turn/start"]);
     const turnStart = seen.calls.at(-1);
     expect(turnStart.params.input[0].text).toBe("list files");
     const threadStart = seen.calls.find((c: { method: string }) => c.method === "thread/start");
@@ -834,24 +835,72 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(await turn()).toMatchObject({ ok: true });
     expect(await turn({ resumeCursor: "codex-thread-1" })).toMatchObject({ ok: true });
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(methods()).toEqual(["initialize", "initialized", "thread/start", "turn/start", "turn/start"]);
+    expect(methods()).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/start", "turn/start", "turn/start"]);
+    expect(sentCalls(dump).find((call) => call.method === "skills/list")?.params).toEqual({ cwds: [scratch] });
 
     const warm = spawn.mock.results[0]!.value as ChildProcess;
     expect(await turn({ resumeCursor: "codex-thread-1", model: "gpt-6-luna" })).toMatchObject({ ok: true });
     expect(spawn).toHaveBeenCalledTimes(2);
-    expect(methods()).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    expect(methods()).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/resume", "turn/start"]);
     expect(await turn({ resumeCursor: "codex-thread-1", model: "gpt-6-luna", cwd: tmpdir() })).toMatchObject({ ok: true });
     expect(spawn).toHaveBeenCalledTimes(3);
-    expect(methods()).toEqual(["initialize", "initialized", "thread/resume", "turn/start"]);
+    expect(methods()).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/resume", "turn/start"]);
+    expect(sentCalls(dump).find((call) => call.method === "skills/list")?.params).toEqual({ cwds: [tmpdir()] });
     // a compacted thread comes back without a cursor: fresh process, fresh thread
     expect(await turn({ model: "gpt-6-luna", cwd: tmpdir() })).toMatchObject({ ok: true });
     expect(spawn).toHaveBeenCalledTimes(4);
-    expect(methods()).toEqual(["initialize", "initialized", "thread/start", "turn/start"]);
+    expect(methods()).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/start", "turn/start"]);
 
     const last = spawn.mock.results[3]!.value as ChildProcess;
     await instance.dispose();
     // no app-server outlives its instance: the stale one died at the first respawn, the idle one on dispose
     await Promise.all([warm, last].map((child) => (child.exitCode !== null || child.signalCode !== null ? undefined : once(child, "close"))));
+  });
+
+  it.each([-32601, -32603])("starts the turn when plugin/reconcile returns %s", async (code) => {
+    await create();
+    const dump = join(scratch, "reconcile-error.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    process.env.FAKE_CODEX_RECONCILE_ERROR = String(code);
+    await instance.adapter.sendTurn({ threadId: "t-reconcile-error", text: "go", cwd: scratch });
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(sentCalls(dump).map((call) => call.method)).toEqual(["initialize", "initialized", "plugin/reconcile", "thread/start", "turn/start"]);
+  });
+
+  it("starts the turn when plugin/reconcile is never answered", async () => {
+    await create();
+    let onReconcile!: () => void;
+    const reconcile = new Promise<void>((resolve) => { onReconcile = resolve; });
+    let threadStarted = false;
+    const spawn = procs.spawnCli;
+    vi.spyOn(procs, "spawnCli").mockImplementation((...args) => {
+      const child = spawn(...args);
+      const stdin = child.stdin!;
+      const write = stdin.write;
+      vi.spyOn(stdin, "write").mockImplementation((chunk, ...args) => {
+        const { method } = JSON.parse(String(chunk));
+        if (method === "plugin/reconcile") {
+          onReconcile();
+          return true;
+        }
+        if (method === "thread/start") threadStarted = true;
+        return Reflect.apply(write, stdin, [chunk, ...args]);
+      });
+      return child;
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await instance.adapter.sendTurn({ threadId: "t-reconcile-silent", text: "go", cwd: scratch });
+      await reconcile;
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(threadStarted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(threadStarted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
   });
 
   it("never hands a reader turn the warm app-server a full-access turn left on the thread", async () => {
@@ -1076,12 +1125,12 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn(input);
     await recorder.until((e) => e.type === "turn.completed");
     const calls = sentCalls(dump);
-    expect(calls.map((call) => call.method)).toEqual(["initialize", "initialized", "thread/start", "thread/inject_items", "turn/start"]);
-    expect(calls[3].params).toEqual({
+    expect(calls.map((call) => call.method)).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/start", "thread/inject_items", "turn/start"]);
+    expect(calls.find((call) => call.method === "thread/inject_items")?.params).toEqual({
       threadId: "codex-thread-1",
       items: [{ type: "message", role: "user", content: [{ type: "input_text", text: nativeReplayPrefix.trimEnd() }] }],
     });
-    expect(calls[4].params.input).toEqual([{ type: "text", text: "go" }]);
+    expect(calls.at(-1)?.params.input).toEqual([{ type: "text", text: "go" }]);
   });
 
   it.each(["-32601", "-32603"])("delivers the first reply inline when history injection returns %s", async (code) => {
@@ -1117,12 +1166,12 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-inject", text, system: changed, systemUpdate, resumeCursor: "codex-thread-9" });
     await recorder.until((e) => e.type === "turn.completed");
     const calls = sentCalls(dump);
-    expect(calls.map((call) => call.method)).toEqual(["initialize", "initialized", "thread/resume", "thread/inject_items", "turn/start"]);
-    expect(calls[3].params).toEqual({
+    expect(calls.map((call) => call.method)).toEqual(["initialize", "initialized", "plugin/reconcile", "skills/list", "thread/resume", "thread/inject_items", "turn/start"]);
+    expect(calls.find((call) => call.method === "thread/inject_items")?.params).toEqual({
       threadId: "codex-thread-9",
       items: [{ type: "message", role: "developer", content: [{ type: "input_text", text: diffed.slice(0, -"\n\nagain".length) }] }],
     });
-    expect(calls[4].params.input).toEqual([{ type: "text", text }]);
+    expect(calls.at(-1)?.params.input).toEqual([{ type: "text", text }]);
   });
 
   it.each([-32601, -32603])("keeps the diff in the prompt when inject_items fails with %s", async (code) => {

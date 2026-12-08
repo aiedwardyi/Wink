@@ -153,6 +153,14 @@ process.stdin.on("data", (chunk) => {
       case "initialize":
         out({ jsonrpc: "2.0", id: msg.id, result: { ok: true } });
         break;
+      case "plugin/reconcile":
+        out(process.env.FAKE_CODEX_RECONCILE_ERROR
+          ? { jsonrpc: "2.0", id: msg.id, error: { code: Number(process.env.FAKE_CODEX_RECONCILE_ERROR), message: "reconcile failed" } }
+          : { jsonrpc: "2.0", id: msg.id, result: { changedPlugins: [], failedRemotePluginIds: [], failedMaterializationRemotePluginIds: [] } });
+        break;
+      case "skills/list":
+        out({ jsonrpc: "2.0", id: msg.id, result: { data: [] } });
+        break;
       case "model/list":
         if (process.env.FAKE_CODEX_MODEL_PAGES) {
           const pages: Array<{ nextCursor: string | null }> = JSON.parse(process.env.FAKE_CODEX_MODEL_PAGES);
