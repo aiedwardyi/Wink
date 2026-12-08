@@ -133,7 +133,6 @@ const visible: Array<[string, Omit<Message, "id" | "at">]> = [
   ["turn error", { role: "bot", kind: "activity", tool: { name: "error: turn failed", ok: false } }],
   ["permission control failure", { role: "bot", kind: "activity", tool: { name: "Auto mode couldn't answer: missing request ID", ok: false } }],
   ["peer reply", { role: "bot", kind: "activity", text: "The peer replied.", tool: { name: "Reply from @Peer" }, comm: { groupId: "peer-room", withBotId: "peer", withName: "Peer", withColor: "blue", peer: "reply" } }],
-  ["memory confirmation", { role: "bot", kind: "activity", tool: { name: "memory.save", spoken: "Saved your preference.", ok: true } }],
 ];
 
 describe.each(["bot", "group"] as const)("%s turn unread", (target) => {
@@ -172,6 +171,22 @@ describe.each(["bot", "group"] as const)("%s turn unread", (target) => {
     r.start();
     r.settle();
     expect(r.state.unread).toBe(false);
+  });
+
+  it.each([
+    ["Auto Notes", { memoryBotId: "bot-1" }],
+    ["in-turn", {}],
+  ])("keeps a turn whose only new row is an %s memory save read", (_label, extra) => {
+    const r = rig(target);
+    r.start();
+    r.append({ role: "bot", kind: "activity", tool: { name: "memory.save", spoken: "Saved your preference.", ok: true, ...extra } });
+    r.settle();
+    expect(r.state.unread).toBe(false);
+    r.start();
+    r.append({ role: "bot", kind: "activity", tool: { name: "memory.save", spoken: "Saved your preference.", ok: true, ...extra } });
+    r.append({ role: "bot", kind: "text", text: "Done." });
+    r.settle();
+    expect(r.state.unread).toBe(true);
   });
 
   it("keeps a pane-note turn with only an engine summary hidden and read", () => {
