@@ -240,6 +240,7 @@ function RoomReplyQuote({ group, replyToId, transcript, fallbackName }: { group:
 }
 
 const NO_JOINS: RoomJoin[] = [];
+const NO_ONLINE: readonly string[] = [];
 
 export const Transcript = memo(function Transcript({
   group,
@@ -1204,14 +1205,15 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   });
   const hostName = state.config?.profile?.name ?? "";
   const busyBotId = group.busyBotId;
+  const online = room ? room.online ?? NO_ONLINE : undefined;
   const readMembers = useCallback(() => ({
     bots: [...members, ...(room?.teamBots ?? [])],
     people: room?.people ?? [],
     host: hostName,
     me: { id: "host", host: true },
     working: [...(busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])],
-    online: room ? room.online ?? [] : undefined,
-  }), [members, room, hostName, busyBotId, since]);
+    online,
+  }), [members, room, hostName, busyBotId, since, online]);
   const readJobs = useCallback((): GroupJobsInput => {
     const open = needsYou(group.messages);
     return {
@@ -1225,8 +1227,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
-    name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, directory: state.bots, instances: state.instances, t,
-  }), [groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, state.bots, state.instances, t]);
+    name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, online, directory: state.bots, instances: state.instances, t,
+  }), [groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;

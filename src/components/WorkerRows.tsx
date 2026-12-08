@@ -15,7 +15,7 @@ import { shownModelSelection, type Bot as DirectoryBot, type Message } from "@/s
 import type { PaneNote } from "../../shared/pane-note";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import { sameModelSelection } from "../../shared/model-selection";
-import { groupJobs, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot } from "@/lib/group-jobs";
+import { groupJobs, roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot } from "@/lib/group-jobs";
 import { termElapsed } from "@/lib/terminal-skin";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
 import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
@@ -432,12 +432,12 @@ export interface PeopleRosterPerson { id: string; name: string; role?: string; h
 export interface PeopleRosterBot {
   id: string; name: string; avatar: PeopleRosterAvatar;
   title?: string | null; modelText?: string | null; modelAccent?: string;
-  busy: boolean; isLead: boolean; listed: boolean;
+  busy: boolean; unreachablePc?: string; isLead: boolean; listed: boolean;
 }
 export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleRosterPerson[]; bots: PeopleRosterBot[] }
 
 type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "title" | "modelSelection" | "pendingModelSelection" | "hidden">;
-type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "working" | "online" | "live">;
+type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live">;
 
 type RosterInputs = {
   name: string; face?: WorkerFace; leadId?: string;
@@ -448,7 +448,7 @@ type RosterInputs = {
 
 export type PeopleRosterIdentity = RosterInputs & {
   members?: RosterRoom["bots"]; teamBots?: RosterRoom["bots"]; people?: RosterRoom["people"];
-  host?: string; meId?: string; meHost?: boolean;
+  host?: string; meId?: string; meHost?: boolean; live?: boolean; online?: RosterRoom["online"]; localBots?: readonly { id: string }[];
 };
 
 function sameRows<T>(a: readonly T[] | undefined, b: readonly T[] | undefined, same: (a: T, b: T) => boolean): boolean {
@@ -457,7 +457,9 @@ function sameRows<T>(a: readonly T[] | undefined, b: readonly T[] | undefined, s
   return a.length === b.length && a.every((row, index) => same(row, b[index]!));
 }
 
-const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name === b.name && a.color === b.color && a.mascotStyle === b.mascotStyle && Boolean(a.hidden) === Boolean(b.hidden));
+const sameOnline = (a: RosterRoom["online"], b: RosterRoom["online"]) => a === b || Boolean(a && b && a.length === b.length && a.every((id, i) => id === b[i] || b.includes(id)));
+
+const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name === b.name && a.owner === b.owner && a.color === b.color && a.mascotStyle === b.mascotStyle && Boolean(a.hidden) === Boolean(b.hidden));
 
 function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): boolean {
   if (a === b) return true;
@@ -470,6 +472,7 @@ function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): b
 function sameRosterIdentity(a: PeopleRosterIdentity | undefined, b: PeopleRosterIdentity | undefined): boolean {
   if (a === b) return true;
   if (!a || !b || a.name !== b.name || a.face !== b.face || a.leadId !== b.leadId || a.host !== b.host || a.meId !== b.meId || a.meHost !== b.meHost || a.t !== b.t) return false;
+  if (a.live !== b.live || !sameOnline(a.online, b.online) || !sameRows(a.localBots, b.localBots, (left, right) => left.id === right.id)) return false;
   if (!sameRows(a.members, b.members, sameMember) || !sameRows(a.teamBots, b.teamBots, sameMember)) return false;
   if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name)) return false;
   if (a.directory === b.directory && a.instances === b.instances) return true;
@@ -509,6 +512,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
       title: known?.title ?? null,
       modelText: label && compactSidebarModelLabel(label),
       modelAccent: label && engine ? modelFamilyAccent(engine.driverKind) : undefined,
+      unreachablePc: roomBotReachable(bot, room) ? undefined : roomBotPc(bot, room) ?? "",
       busy: working.has(bot.id), isLead: bot.id === input.leadId, listed: Boolean(known),
     };
   }).sort((a, b) => Number(b.isLead) - Number(a.isLead));
@@ -562,7 +566,9 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
                   </span>
                 )}
               </span>
-              <WorkerStatus state={bot.busy ? "working" : "ended"} label={bot.busy ? undefined : t("show.idle")} />
+              {bot.unreachablePc !== undefined
+                ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
+                : <WorkerStatus state={bot.busy ? "working" : "ended"} label={bot.busy ? undefined : t("show.idle")} />}
             </div>
           </li>
         ))}

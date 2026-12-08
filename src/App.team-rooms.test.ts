@@ -295,6 +295,55 @@ it("updates joined People in place when the host replaces the Lead", async () =>
   expect(peopleBots()).toEqual([["Extra", true], ["First", false]]);
 });
 
+it("shows unreachable bots in joined People and keeps their status current while open", async () => {
+  let link: "live" | "offline" = "live";
+  let online = ["p-mina", "p-ben"];
+  const summary = joinedView("joined", "live");
+  const state = {
+    ...summary.state,
+    host: "Ada",
+    people: [...summary.state.people, { id: "p-ben", name: "Ben" }],
+    bots: [{ id: "captain", name: "Captain", color: "blue" }],
+    teamBots: [{ id: "scout", name: "Scout", color: "pink", owner: "p-ben" }, { id: "local", name: "Local", color: "green", owner: "p-mina" }],
+  };
+  const myBots = [{ id: "local", botId: "nova", working: true }];
+  await boot({ route: call => {
+    if (call.path === "/api/joined/rooms") return reply({ rooms: [{ ...summary, link, state }] });
+    if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...summary, link, state, online, myBots, entries: [], working: link === "live" ? [{ id: "captain" }, { id: "scout" }] : [] } });
+    return undefined;
+  } });
+  await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
+  await click(await found(() => $("main [data-show-pane-button]")));
+  const activeJob = await found(() => $('[data-group-job="live:captain"] [data-worker-state="working"]'));
+  expect(activeJob.textContent).toBe("Working");
+
+  link = "offline";
+  await joinedFrame("r9");
+  await vi.waitFor(() => expect($("main [role=status]")?.textContent).toBe("Unavailable. Ada is offline."));
+  await click(await found(() => $("[data-pane-people] > [role=tab]")));
+  const list = await found(() => $("[data-people-list]"));
+  const statuses = () => [...list.querySelectorAll("[data-member=bot]")].map(row => {
+    const status = row.querySelector("[data-worker-state]");
+    return [row.querySelector(".font-medium")?.textContent, status?.getAttribute("data-worker-state"), status?.textContent];
+  });
+  const offline = [["Captain", "failed", "Can't reach Ada's PC"], ["Scout", "failed", "Can't reach Ben's PC"], ["Local", "working", "Working"]];
+  expect(statuses()).toEqual(offline);
+
+  link = "live";
+  await joinedFrame("r9");
+  await vi.waitFor(() => expect(statuses()).toEqual(["Captain", "Scout", "Local"].map(name => [name, "working", "Working"])));
+
+  online = ["p-mina"];
+  await joinedFrame("r9");
+  await vi.waitFor(() => expect(statuses()).toEqual([["Captain", "working", "Working"], offline[1], ["Local", "working", "Working"]]));
+  const worker = $('[data-group-job="live:scout"] [data-worker-state="failed"]');
+  expect(worker?.textContent).toBe(offline[1]?.[2]);
+
+  link = "offline";
+  await joinedFrame("r9");
+  await vi.waitFor(() => expect(statuses()).toEqual(offline));
+});
+
 describe.each(["host", "joined"] as const)("Team room message menu on %s", (side) => {
   async function openRoom(locale: "en" | "ko" = "en") {
     const original = line("original", { kind: "person", id: "p-mina", name: "Mina Park" }, "PR #1304 머지했어요");

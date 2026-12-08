@@ -103,30 +103,32 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   });
   const chain = status === null ? room?.botChain : undefined;
   const jumpRef = useRef<((id: string) => void) | null>(null);
+  const live = phase === "live";
+  // An older host sends no list, and an offline one says nothing about who is here.
+  const online = live && room?.online?.length ? room.online : undefined;
   const readMembers = useCallback(() => ({
     bots: bots ?? [],
     people: people ?? [],
     host: host ?? "",
     me: { id: meId ?? "", host: meHost },
+    here: new Set((myBots ?? []).map((bot) => bot.id)),
     working: [...(room?.working ?? []), ...(myBots ?? []).filter((bot) => bot.working)],
-    // an older host sends no list, and an offline one says nothing about who is here
-    online: phase === "live" && room?.online?.length ? room.online : undefined,
-    live: phase === "live",
-  }), [bots, people, host, meId, meHost, room?.working, myBots, room?.online, phase]);
+    online,
+    live,
+  }), [bots, people, host, meId, meHost, room?.working, myBots, online, live]);
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
     lines: joinedJobLines(entries ?? []),
-    here: new Set((myBots ?? []).map((bot) => bot.id)),
     needs: new Set(room?.waiting),
     heard: entries?.at(-1)?.at,
-  }), [readMembers, entries, myBots, room?.waiting]);
+  }), [readMembers, entries, room?.waiting]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
   const leadId = room?.state?.answers?.kind === "member" ? room.state.answers.botId : undefined;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
-    name, face, leadId, members: bots, people, host, meId, meHost, directory: state.bots, instances: state.instances, t,
-  }), [name, face, leadId, bots, people, host, meId, meHost, state.bots, state.instances, t]);
+    name, face, leadId, members: bots, people, host, meId, meHost, live, online, localBots: myBots, directory: state.bots, instances: state.instances, t,
+  }), [name, face, leadId, bots, people, host, meId, meHost, live, online, myBots, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const hasRoom = Boolean(room);
   const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs, face, readRoster: hasRoom ? readRoster : undefined, rosterIdentity: hasRoom ? rosterIdentity : undefined }), [name, jobs, face, hasRoom, readRoster, rosterIdentity]);
