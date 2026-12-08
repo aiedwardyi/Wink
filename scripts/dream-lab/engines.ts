@@ -8,7 +8,7 @@ import { sha8 } from "../../server/memory-clean.ts";
 import { isMemoryTopicName, loadedMemory, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, PARKED_COPY } from "../../server/workspace.ts";
 import { DREAMED_FILE, DREAMED_HEAD } from "../../server/dream-archive.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
-import { atoms, isPointer, isRule, keepLineEndings, keepsAtoms, parseLines, SAYS_WHEN, size, splitLines, staysLoaded, subsequence, type Files } from "./notes.ts";
+import { atoms, isPointer, isRule, keepLineEndings, keepsAtoms, parseLines, SAYS_WHEN, size, staysLoaded, subsequence, type Files } from "./notes.ts";
 
 export type Kind = "file_note" | "file_clause" | "slim_pointer" | "merge" | "trim" | "fix" | "rewrite";
 /** Changes that move words out of MEMORY.md into a side file: recall must still find them there. */
@@ -550,10 +550,15 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
   }
   reasons.proposed = asked.length;
   reasons.valid = changes.length;
-  const apply = (keep: ReadonlySet<string>): Files => applyEdits(files, changes.filter((change) => keep.has(change.id)).map((change) => {
-    const pointer = change.kind === "file_note" ? newPointers.get(change.topic!) : undefined;
-    return pointer && !change.pointer ? { ...change, pointer } : change;
-  }), runId, today);
+  const apply = (keep: ReadonlySet<string>): Files => {
+    const kept = changes.filter((change) => keep.has(change.id));
+    const unplaced = new Map(newPointers);
+    for (const change of kept) if (change.pointer) unplaced.delete(change.topic!);
+    return applyEdits(files, kept.map((change) => {
+      const pointer = change.kind === "file_note" && unplaced.get(change.topic!);
+      return pointer ? { ...change, pointer } : change;
+    }), runId, today);
+  };
   return { changes, apply, reasons, usage, due: true };
 }
 
@@ -561,8 +566,7 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
 export function applyEdits(files: Files, changes: readonly Change[], runId: string, today: string): Files {
   if (!changes.length) return files;
   const raw = files["MEMORY.md"] ?? "";
-  const lines = splitLines(raw.replaceAll("\r\n", "\n"));
-  const ending = (index: number) => lines[index]!.endsWith("\n") ? "\n" : "";
+  const lines = raw.split(/\r?\n/);
   const replace = new Map<number, string[]>();
   const append = new Map<string, string[]>();
   const archive: string[] = [];
@@ -572,22 +576,22 @@ export function applyEdits(files: Files, changes: readonly Change[], runId: stri
     if (change.kind === "file_note") {
       change.lines.forEach((index) => replace.set(index, []));
       if (change.pointer && !pointedNow.has(change.topic!)) {
-        replace.set(first, [`${change.pointer}${ending(first)}`]);
+        replace.set(first, [change.pointer]);
         pointedNow.add(change.topic!);
       }
       append.set(change.topic!, [...(append.get(change.topic!) ?? []), ...change.text.split("\n")]);
     } else if (change.kind === "file_clause" || change.kind === "slim_pointer") {
-      replace.set(first, [`${change.next}${ending(first)}`]);
+      replace.set(first, [change.next!]);
       append.set(change.topic!, [...(append.get(change.topic!) ?? []), change.text]);
     } else {
       change.lines.forEach((index) => replace.set(index, []));
-      replace.set(first, [`${change.next}${ending(first)}`]);
+      replace.set(first, [change.next!]);
       const reason = change.kind === "merge" ? "merged into one line" : change.kind === "trim" ? "trimmed, words only" : `corrected by MEMORY.md:${(change.by ?? 0) + 1}`;
       // a corrected value is struck, so recall never serves it as current (DREAM-REVIEW-FABLE example 3)
       for (const [k, text] of change.text.split("\n").entries()) archive.push(change.kind === "fix" ? `- ~~${text.replace(/^\s*[-*+]\s+/, "")}~~` : text, `  - from MEMORY.md:${change.lines[k]! + 1} on ${today}: ${reason}`);
     }
   }
-  const memory = lines.flatMap((line, index) => replace.get(index) ?? [line]).join("");
+  const memory = lines.flatMap((line, index) => replace.get(index) ?? [line]).join("\n");
   const out: Files = { ...files, "MEMORY.md": keepLineEndings(raw, memory) };
   for (const [topic, added] of append) {
     const have = files[topic] ?? "";

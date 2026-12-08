@@ -12,7 +12,6 @@ export function eolOf(text: string): "\r\n" | "\n" {
   return crlf * 2 > total ? "\r\n" : "\n";
 }
 
-export const splitLines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 export const keepLineEndings = (before: string, after: string) => after.replace(/\r?\n/g, eolOf(before));
 export const changedLineEndings = (before: string, after: string) =>
   before.includes("\n") && after.includes("\n") && eolOf(before) !== eolOf(after);

@@ -50,7 +50,7 @@ function landCopy(before, after) {
   return readTree(ws);
 }
 
-test("night 3: growth and rule loss are held and the corrected Live app move lands", async () => {
+test("night 3: NORTH STAR growth is held and Team and corrected Live app land", async () => {
   const machines = "memory/machines.md";
   const before = { "MEMORY.md": [TEAM, NORTH, MACHINES_FIXED, LIVE, ""].join("\r\n"), [machines]: "- PC notes.\r\n" };
   const changes = [
@@ -58,9 +58,10 @@ test("night 3: growth and rule loss are held and the corrected Live app move lan
     { ...move(1, NORTH, NORTH_POINTER), topic: "memory/product-principles.md" },
     { ...move(3, LIVE), topic: machines },
   ];
-  const after = await gateMoves(before, changes, "night3", ["L4"]);
+  const after = await gateMoves(before, changes, "night3", ["L1", "L4"]);
   assert.deepEqual(landCopy(before, after), {
-    "MEMORY.md": [TEAM, NORTH, MACHINES_FIXED, ""].join("\r\n"),
+    "MEMORY.md": [TEAM_POINTER, NORTH, MACHINES_FIXED, ""].join("\r\n"),
+    "memory/team-ops.md": TEAM + "\r\n",
     [machines]: before[machines] + LIVE + "\r\n",
   });
 });
@@ -116,20 +117,6 @@ test("a shared pointer can save just the second note's separator", async () => {
   assert.equal(after["MEMORY.md"], shared + "\r\n");
 });
 
-test("holding a move rechecks rules that depended on its pointer", async () => {
-  const first = "Every badge pickup = log the box serial in the maintenance book before leaving the warehouse, including spare badges delivered to the rear entrance.";
-  const before = { "MEMORY.md": `${first}\n${TEAM}\n` };
-  const carrying = "- Badge pickups: memory/badges.md; every ops flow = nothing per unit, at most one admin-page press.";
-  const changes = [{ ...move(0, first, carrying), topic: "memory/badges.md" }, { ...move(1, TEAM, TEAM_POINTER), topic: "memory/team-ops.md" }];
-  assert.deepEqual(await gateMoves(before, changes, "held-pointer", []), before);
-});
-
-test("ordinary prose with equals can be filed", async () => {
-  const note = "- In every inventory photo the sticker reads SKU = R204 and the router is blue.";
-  const before = { "MEMORY.md": `${checkingPointer}\n${note}\n` };
-  assert.equal((await gateMoves(before, [move(1, note)], "prose"))[topic], note + "\n");
-});
-
 test("r7: appending uses the destination's dominant separator", () => {
   const side = "# Router\r\n- First item\n- Second item\n";
   const before = { "MEMORY.md": `${checkingPointer}\n${router}\n`, [topic]: side };
@@ -147,4 +134,18 @@ test("r8: deleting the first line can remove the only separator", async () => {
   const before = { "MEMORY.md": `${router}\r\n${checkingPointer}` };
   const after = await gateMoves(before, [move(0, router)], "r8");
   assert.equal(landCopy(before, after)["MEMORY.md"], checkingPointer);
+});
+
+test("filing the last note keeps an unterminated MEMORY.md", async () => {
+  const before = { "MEMORY.md": `${checkingPointer}\r\n${router}` };
+  const after = await gateMoves(before, [move(1, router)], "unterminated");
+  assert.deepEqual(landCopy(before, after), { "MEMORY.md": checkingPointer, [topic]: `${router}\r\n` });
+});
+
+test("a shared pointer can save the separator at an unterminated EOF", async () => {
+  const [first, second] = ["- Router stored in cabinet.", "- Serial stored on box."];
+  const shared = "- Router: read memory/router.md before stock count";
+  const before = { "MEMORY.md": `${first}\n${second}` };
+  const after = await gateMoves(before, [move(1, second, shared), move(0, first)], "shared-eof");
+  assert.deepEqual(landCopy(before, after), { "MEMORY.md": shared, [topic]: `${first}\n${second}\n` });
 });

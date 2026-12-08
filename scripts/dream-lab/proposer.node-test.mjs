@@ -88,3 +88,17 @@ test("a second filing still writes its shared pointer if the first filing is hel
   const keep = new Set([proposal.changes[1].id]);
   assert.deepEqual(proposal.apply(keep), { "MEMORY.md": `${first}\n${pointer}\n`, [topic]: `${second}\n` });
 });
+
+test("a shared pointer stays under its retained owner's heading", async () => {
+  const topic = "memory/router.md";
+  const pointer = "- Router: read memory/router.md before checking its serial.";
+  const first = "- The network inventory lists the router serial under the old access point.";
+  const owner = "- The router serial is on a label inside the battery compartment.";
+  const files = { "MEMORY.md": `## Receipts\n${first}\n## Router repair\n${owner}\n` };
+  writer.propose([{ kind: "file_note", line: 4, topic, pointer }, { kind: "file_note", line: 2, topic }]);
+  const proposal = await editProposal(files, { ...byName.get("r11-blind-cut30-gs-a"), minBytes: 0 }, "test", "test", "2026-12-08");
+  assert.equal(proposal.changes.length, 2);
+  assert.deepEqual(proposal.apply(new Set(proposal.changes.map(({ id }) => id))), {
+    "MEMORY.md": `## Receipts\n## Router repair\n${pointer}\n`, [topic]: `${first}\n${owner}\n`,
+  });
+});

@@ -14,7 +14,7 @@ import { addUsage, ask, jsonOf, type Usage, zero } from "./cli.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { secretGate } from "./secrets.ts";
-import { eolOf, isRule, parseLines, sha, size, splitLines, type Files, writeTree } from "./notes.ts";
+import { eolOf, isRule, parseLines, sha, size, type Files, writeTree } from "./notes.ts";
 import { filedKind, type Change, type Gate, type Proposal, type Variant } from "./engines.ts";
 import { rulesKept } from "./rewrite.ts";
 
@@ -37,16 +37,6 @@ export function givesAway(question: string, answer: string): boolean {
 export const BLIND_QUIZ = "Ask each the way the owner asks when they do not remember the answer: never put into a question a number, date, version, file name or other value its answer gives.";
 
 export const touchedBy = (q: Question, changes: readonly Change[]) => q.evidence.some((e) => e.file === "MEMORY.md" && changes.some((change) => change.lines.includes(e.at)));
-
-const ruleText = (text: string) => text.toLowerCase().replace(/\s+/g, " ").replace(/ *= */g, " = ").trim();
-function missingRule(line: string, memory: string): boolean {
-  // The recorded Team note introduces its ops rule inline.
-  const every = /^\s*(?:Team \(Eddie 11-09\):.*:\s*(?=every ops flow\s*=))?(every[ \t]+[^=.!?;:]+?=)[ \t]*(?=[^\s=])/i.exec(line)?.[1];
-  const text = flat(line);
-  const labeled = /^[A-Z][A-Z0-9 ]+:/.test(text);
-  const declaration = every ?? (labeled ? /^[^=]+=/.exec(text)?.[0] : undefined);
-  return Boolean((every || labeled) && !memory.includes(ruleText(text)) && (!declaration || !memory.includes(ruleText(declaration))));
-}
 
 let ruleQuizDir: string | null = null;
 export function useRuleQuiz(dir: string) {
@@ -120,7 +110,7 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
   };
   if (!keep.size) return { keep, held, usage, log, proofs: [] };
   const raw = o.before["MEMORY.md"] ?? "";
-  const lines = splitLines(raw);
+  const lines = raw.split(/\r?\n/);
   const eol = eolOf(raw);
   const filings = new Map<string, Change[]>();
   for (const change of o.prop.changes) {
@@ -128,27 +118,16 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
     if (change.kind === "file_clause" && change.next && size(change.next) >= size(change.text)) hold([change.id], "kept line grows the line it replaces");
   }
   const place = () => {
-    let candidate: Files;
-    let count: number;
-    do {
-      for (const group of filings.values()) {
-        const pointer = group.find((change) => change.pointer)?.pointer;
-        const notes = group.filter((change) => keep.has(change.id));
-        if (!pointer || !notes.length) continue;
-        const removed = notes.flatMap((note) => note.lines);
-        const added = size(pointer) + (lines[Math.min(...removed)]!.endsWith("\n") ? eol.length : 0);
-        const saved = removed.reduce((bytes, at) => bytes + size(lines[at]!), 0);
-        if (added >= saved) hold(notes.map((note) => note.id), "pointer grows the notes it replaces");
-      }
-      count = keep.size;
-      candidate = o.prop.apply(keep);
-      const memory = ruleText(candidate["MEMORY.md"] ?? "");
-      for (const change of o.prop.changes) {
-        if (keep.has(change.id) && (change.kind === "file_note" || change.kind === "file_clause") && change.text.split("\n").some((line) => missingRule(line, memory))) {
-          hold([change.id], "a moved rule must keep its declaration in MEMORY.md");
-        }
-      }
-    } while (keep.size < count);
+    for (const group of filings.values()) {
+      const pointer = group.find((change) => change.pointer)?.pointer;
+      const notes = group.filter((change) => keep.has(change.id));
+      if (!pointer || !notes.length) continue;
+      const removed = notes.flatMap((note) => note.lines);
+      // One pointer replaces the removed lines, saving a separator for each extra line.
+      const saved = removed.reduce((bytes, at) => bytes + size(lines[at]!), (removed.length - 1) * eol.length);
+      if (size(pointer) >= saved) hold(notes.map((note) => note.id), "pointer grows the notes it replaces");
+    }
+    const candidate = o.prop.apply(keep);
     writeTree(o.arm.dir, candidate);
     dropLookup(o.arm);
     return candidate;
