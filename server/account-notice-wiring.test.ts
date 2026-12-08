@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { createAccountNotices } from "./account-notice.ts";
 import { rootForStart } from "./comms-root.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
+import { GROUP_REPLY_LINE } from "./rooms/multiplayer.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 function section(from: string, to: string): string {
@@ -88,7 +89,7 @@ it("delivers a pending note on a room-member turn", async () => {
     dispatchAdapterTurn: (_threadId: string, send: () => Promise<unknown>) => Promise.resolve().then(send),
     isUnattended: () => false, turnCwdByThread: new Map(), memberTurnSelection: () => ({}), bindInterruptedTurn: vi.fn(), markMailRead: vi.fn(),
     store: {}, liveTurnIdByThread: new Map(), reply: { claim: () => false }, finish: vi.fn(), usageStats: { capturing: () => false },
-    askPrs: { closing: vi.fn() }, closes: { ids: [] }, guestTurnInput, stampShownAsks: vi.fn(), roomContext: "",
+    askPrs: { closing: vi.fn() }, closes: { ids: [] }, guestTurnInput, stampShownAsks: vi.fn(), roomContext: "", GROUP_REPLY_LINE, cfg: {}, detailedRepliesEnabled: () => false,
   };
   await runRoom(scope);
   await settle();
@@ -97,10 +98,10 @@ it("delivers a pending note on a room-member turn", async () => {
   epoch = 1;
   await runRoom(scope);
   await settle();
-  expect(sent).toEqual(["Account note: Claude Main is now Claude 2 (was Claude 1). Replies already resolved keep their account. Still on Claude 1: ATLAS-1.\n\nRoom message"]);
+  expect(sent).toEqual(["Account note: Claude Main is now Claude 2 (was Claude 1). Replies already resolved keep their account. Still on Claude 1: ATLAS-1.\n\nRoom message\n\n" + GROUP_REPLY_LINE]);
   await runRoom(scope);
   await settle();
-  expect(sent.at(-1)).toBe("Room message");
+  expect(sent.at(-1)).toBe(`Room message\n\n${GROUP_REPLY_LINE}`);
 });
 
 it("adds no await to the send path", () => {
