@@ -66,16 +66,24 @@ export function roomRespondersForComposer<T extends { id: string; name: string; 
   return roomResponders(text, [...members, ...teamBots], rule, replyTo, picked, people).filter((member): member is T => members.includes(member as T));
 }
 
-export function groupPresenceResponder<T extends { id: string; name: string; hidden?: boolean }>(
-  send: Pick<AcceptedSend, "sendId" | "text" | "replyToId" | "answersCard" | "mentionIds"> | undefined,
+type GroupPresenceMember = { id: string; name: string; hidden?: boolean; busy?: boolean; workingThreadId?: string | null };
+type GroupPresenceSend = Pick<AcceptedSend, "sendId" | "text" | "replyToId" | "answersCard" | "mentionIds" | "waitForRoomSpeaker">;
+
+export function groupPresenceResponder<T extends GroupPresenceMember>(send: GroupPresenceSend | undefined, group: Group, members: T[]) {
+  return groupPresencePrediction(send, group, members).responder;
+}
+
+export function groupPresencePrediction<T extends GroupPresenceMember>(
+  send: GroupPresenceSend | undefined,
   group: Group,
   members: T[],
-) {
-  if (!send?.text) return undefined;
+): { responder?: T | TeamBot; waitForRoomSpeaker?: true } {
+  if (!send?.text) return {};
+  if (send.waitForRoomSpeaker) return { waitForRoomSpeaker: true };
   const hosts = group.hosted ? [roomHost(group) ?? "The host", ...HOST_LABELS].map((name) => ({ id: "host", name })) : [];
   const people = [...hosts, ...roomPeople(group)];
   const teamBots = roomTeamBots(group);
-  if (group.dm) return groupLineResponders(send.text, members, teamBots, people, { kind: "mentions" }, null, send.mentionIds)[0];
+  if (group.dm) return { responder: groupLineResponders(send.text, members, teamBots, people, { kind: "mentions" }, null, send.mentionIds)[0] };
 
   // An echoed send can close the question it is still waiting to dispatch to.
   const landed = group.messages.findIndex((row) => row.sendId === send.sendId);
@@ -87,5 +95,8 @@ export function groupPresenceResponder<T extends { id: string; name: string; hid
   const unresolved = Boolean(send.replyToId) && !replyTo;
   const rule = unresolved ? { kind: "mentions" as const } : asker ? { kind: "member" as const, botId: asker.id } : effectiveDefaultResponder(group, members);
   const responders = groupLineResponders(send.text, members, teamBots, people, rule, replyTo, send.mentionIds);
-  return responders.find((bot) => members.some((member) => member === bot)) ?? responders[0];
+  const first = responders.find((bot) => members.some((member) => member === bot)) ?? responders[0];
+  // the server queues a member busy elsewhere and starts the next one, unless its engine takes a room lane the client can't see
+  const queued = send.waitForRoomSpeaker ?? (responders.length > 1 && members.some((member) => member === first && member.busy && member.workingThreadId !== group.threadId));
+  return queued ? { waitForRoomSpeaker: true } : { responder: first };
 }

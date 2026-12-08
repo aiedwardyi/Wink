@@ -54,7 +54,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-type Frame = { kind: "hello"; resumed: boolean; cursor: string } | { kind: "message"; threadId: string; message: Message } | { kind: "group"; group: Partial<Group> } | { kind: "group.send.idle"; threadId: string; sendId: string } | { kind: "runtime"; event: { type: "turn.started" | "turn.completed"; threadId: string; turnId: string } };
+type Frame = { kind: "hello"; resumed: boolean; cursor: string } | { kind: "message"; threadId: string; message: Message } | { kind: "bot"; bot: Pick<Bot, "id" | "busy" | "workingThreadId"> } | { kind: "group"; group: Partial<Group> } | { kind: "group.send.idle"; threadId: string; sendId: string } | { kind: "runtime"; event: { type: "turn.started" | "turn.completed"; threadId: string; turnId: string } };
 const frame = (value: Frame) => act(async () => FakeEventSource.last.onmessage?.({ data: JSON.stringify(value), lastEventId: "" }));
 async function mount(group: Group = room, roster: Bot[] = bots) {
   // the send POST never answers, so the room waits to hear who took the turn
@@ -137,6 +137,52 @@ describe("GroupView working indicator before the room names who answers", () => 
       await runtime("turn.completed", "b2");
       await busy(null);
     }
+  });
+
+  it("shows the room, not a first member busy in its own chat, until the room names who answers", async () => {
+    const roster = [{ ...bots[0]!, busy: true, workingThreadId: "t-b1" }, bots[1]!];
+    await mount({ ...room, defaultResponder: { kind: "everyone" } }, roster);
+    await send("Check the dates");
+    await frame({ kind: "message", threadId: room.threadId, message: line("u2", "Check the dates", `s${sends}`) });
+    record();
+    expect(faces).toEqual(["Room avatar"]);
+    await frame({ kind: "group", group: { id: room.id, busyBotId: "b2", working: true } });
+    record();
+    expect(faces).toEqual(["Room avatar", "NBS avatar"]);
+  });
+
+  it("keeps the room avatar when the first member's personal chat goes idle before the claim", async () => {
+    const roster = [{ ...bots[0]!, busy: true, workingThreadId: "t-b1" }, bots[1]!];
+    await mount({ ...room, defaultResponder: { kind: "everyone" } }, roster);
+    await send("Check the dates");
+    await frame({ kind: "message", threadId: room.threadId, message: line("u2", "Check the dates", `s${sends}`) });
+    await frame({ kind: "group", group: { id: room.id, working: true } });
+    record();
+    expect(faces).toEqual(["Room avatar"]);
+    await frame({ kind: "bot", bot: { id: "b1", busy: false, workingThreadId: null } });
+    record();
+    await frame({ kind: "group", group: { id: room.id, busyBotId: "b2", working: true } });
+    record();
+    expect(faces).toEqual(["Room avatar", "NBS avatar"]);
+
+    await frame({ kind: "group", group: { id: room.id, busyBotId: null, working: false } });
+    await send("Check the title");
+    expect(faces).toEqual(["Wink avatar"]);
+  });
+
+  it.each([
+    ["parallel room lane", { kind: "everyone" } as const, "Check the dates", ["Room avatar", "Wink avatar"]],
+    ["single responder", { kind: "member", botId: "b1" } as const, "Check the dates", ["Wink avatar"]],
+    ["one tagged responder", { kind: "everyone" } as const, "@Wink check the dates", ["Wink avatar"]],
+  ])("preserves the avatar order with a busy first member and %s", async (_scenario, defaultResponder, text, expected) => {
+    const roster = [{ ...bots[0]!, busy: true, workingThreadId: "t-b1" }, bots[1]!];
+    await mount({ ...room, defaultResponder }, roster);
+    await send(text);
+    await frame({ kind: "message", threadId: room.threadId, message: line("u2", text, `s${sends}`) });
+    await frame({ kind: "group", group: { id: room.id, working: true } });
+    await frame({ kind: "group", group: { id: room.id, busyBotId: "b1", working: true } });
+    record();
+    expect(faces).toEqual(expected);
   });
 
   it("keeps the asker on the working row when the server echoes the answer", async () => {

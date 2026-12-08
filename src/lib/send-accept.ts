@@ -22,6 +22,7 @@ export type AcceptedSend = {
   replyToId?: string;
   answersCard?: string;
   mentionIds?: string[];
+  waitForRoomSpeaker?: boolean;
   /** The POST has not answered: an idle snapshot cannot say whether the server has this send yet. */
   posting?: true;
 };
