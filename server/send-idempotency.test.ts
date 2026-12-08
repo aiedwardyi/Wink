@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { acceptedSendMatch, parseSendId, sendFingerprint, SendSequencer } from "./send-idempotency.ts";
+import { acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, SendSequencer } from "./send-idempotency.ts";
 import type { Message } from "./store.ts";
 
 function userMessage(overrides: Partial<Message> = {}): Message {
@@ -16,6 +16,11 @@ function userMessage(overrides: Partial<Message> = {}): Message {
 }
 
 describe("send idempotency", () => {
+  it("takes paste marks only as spans inside the text, never refusing the send", () => {
+    expect(parsePasted([[0, 5], [6, 9]], "hello you")).toEqual([[0, 5], [6, 9]]);
+    for (const bad of [undefined, [], "0,5", [[0, 10]], [[3, 3]], [[-1, 2]], [[0.5, 2]], [[0, 2, 3]]]) expect(parsePasted(bad, "hello you")).toBeUndefined();
+  });
+
   it("accepts bounded client ids and rejects malformed input", () => {
     expect(parseSendId(undefined)).toBeUndefined();
     expect(parseSendId("send_1234567890123456")).toBe("send_1234567890123456");

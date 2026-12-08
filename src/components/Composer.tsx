@@ -45,7 +45,9 @@ import {
   intakeFiles,
   isImageFile,
   isLongPaste,
+  markPastes,
   movePasteAnchors,
+  notePaste,
   pasteAttachment,
   rereadEmptyImages,
   roomCopyPath,
@@ -937,6 +939,7 @@ export function Composer({
       mentionIds: group ? mentionPicks(draftId) : undefined,
     };
     setMentionPicks(draftId, undefined);
+    markPastes(draftId, sentDraft.sendId, t);
     if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
     // Clear the live box before React re-renders so a second Enter in this
     // tick cannot resend the same line, and the next fill+Enter reads the
@@ -1485,7 +1488,10 @@ export function Composer({
             // a wall of text becomes a chip instead of burying the input
             const pasted = e.clipboardData.getData("text/plain");
             // A pasted-text chip reaches people as raw markup.
-            if (room || !isLongPaste(pasted)) return;
+            if (room || !isLongPaste(pasted)) {
+              if (!room) notePaste(draftId, pasted);
+              return;
+            }
             e.preventDefault();
             // Preserve native paste replacement semantics: if text was
             // selected, the attachment replaces that selection.

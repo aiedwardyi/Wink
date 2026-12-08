@@ -17,12 +17,14 @@ import {
   notePrompt,
   noteSummary,
   parseFacts,
+  pastedParts,
   pendingRows,
   secretLike,
   secretValue,
   userTyping,
   type MemoryPass,
   type NoteGenerator,
+  type UserLine,
 } from "./memory-pass.ts";
 import * as atomic from "./atomic.ts";
 import { memoryNotesEnabled } from "./config.ts";
@@ -177,6 +179,19 @@ describe("memory pass", () => {
     await pass.idle();
     expect(generate).toHaveBeenCalledTimes(1);
     expect(generate.mock.calls[0]![0]).toContain("i'm 38");
+  });
+
+  it("reads a long paragraph the composer marked as pasted as someone else's, and the same words typed as the owner's", async () => {
+    const message = "Hey Edward, quick heads up from my side. I'm moving to the Berlin office in March and I'll be on Pacific time until then. I prefer async updates in Notion over calls, and I never check Slack after 6pm. Also please remember that the vendor contract renews on the 15th, so we need the signed copy by Friday. I think we should drop the old CRM entirely and I already told finance. Thanks so much for covering my shift last week, Mina";
+    generate.mockResolvedValue(facts(["Moving to the Berlin office in March", "I'm moving to the Berlin office in March"]));
+    say("t1", `this okay?\n\n${message}`, { pasted: [[12, 12 + message.length]] });
+    await settle("t1", 3 * MINUTE);
+    expect(generate.mock.calls[0]![0]).toContain("this okay?");
+    expect(generate.mock.calls[0]![0]).not.toContain("Berlin");
+    expect(memoryFileRaw("bot-t1")).not.toMatch(/Berlin|vendor contract/);
+    say("t1", message);
+    await settle("t1", 3 * MINUTE);
+    expect(generate.mock.calls.at(-1)![0]).toContain("I'm moving to the Berlin office in March");
   });
 
   it("does no group lookup on a bot text append", () => {
@@ -2475,8 +2490,150 @@ describe("memory pass", () => {
 });
 
 describe("memory pass filters", () => {
+  const asked = (said: string | UserLine[], noted: Parameters<typeof acceptFacts>[0] = [], notes = "") =>
+    acceptFacts(noted, typeof said === "string" ? [{ text: said, id: "m1" }] : said, notes).map(({ line }) => line);
+
+  it("writes no ask to remember that holds a code, card, login or value", () => {
+    for (const said of [
+      "remember the door code is 4821",
+      "don't forget the gate code is #4455",
+      "remember my card 4111 1111 1111 1111",
+      "remember my bank login is edward / Hunter22x",
+      "remember the wifi is Blue-Horse-Staple",
+      "remember my recovery phrase is apple river stone cloud",
+      "도어락 번호 4821 기억해줘",
+      "와이파이는 BlueHorse77 이야 기억해둬",
+      "remember 4821 is the door code",
+      "4821 is the door code remember that",
+      "The alarm at home changed. It is 5510 now, please remember it.",
+      "remember the wifi is blue horse staple",
+      "the wifi at the office is bluegiraffe dont forget",
+      "sunflower-tractor-nine is what gets u on the home wifi, remember it",
+      "remember my netflix login is sam@example.com / sunshine",
+      "remember the router login is admin admin",
+      "remember my netflix is hunter22",
+      "와이파이는 bluehorse 야 기억해둬",
+      "주차장 차단기는 3 3 7 7 이야 remember",
+      "remember the building code is 2580#",
+      "remember my social is 123-45-6789",
+      "remember my seed phrase is wolf candle orbit maple frost lemon",
+      "the lockbox has 3319 in it, remember",
+      "remember the keypad at the office is 5 5 2 1",
+    ]) expect(asked(said), said).toEqual([]);
+  });
+
+  it("takes no quote, signed message, question, memory of the past or computer memory for an ask to remember", () => {
+    for (const said of [
+      'my boss said "don\'t forget the report is due friday"',
+      "the linter prints `remember to run migrations` every time",
+      "Hey team, don't forget the standup moved to 10am tomorrow. - Mina",
+      "Can you remember the name of that restaurant?",
+      "I just remember that it was blue last time",
+      "I will never forget that launch day",
+      "did you save that to memory?",
+      "store the sessions in memory instead of redis",
+      "add 16GB to the memory of that VM",
+      "혹시 지난번에 말씀드린 거 기억하세요?",
+      "어제 한 말 기억해",
+      "나 그거 기억해",
+      "그건 내가 이미 메모해 뒀어",
+    ]) expect(asked(said), said).toEqual([]);
+    for (const said of [
+      "could you remember that I'm vegan",
+      "can you save this to memory? the demo moved to friday",
+      "add the staging url to your memory",
+      "기억하세요, 회의는 오전에만 잡아요",
+    ]) expect(asked(said), said).toEqual([`Asked to remember: "${said}"`]);
+  });
+
+  it("keeps what a bare ask to remember points at, and nothing more when a note took it", () => {
+    const twoParagraphs = "Remember this.\n\nThe staging server is the blue box under the desk.";
+    expect(asked(twoParagraphs, [{ fact: "Staging server is the blue box under the desk", quote: "The staging server is the blue box under the desk" }])).toEqual(["Staging server is the blue box under the desk"]);
+    expect(asked(twoParagraphs)).toEqual(['Asked to remember: "The staging server is the blue box under the desk."']);
+    expect(asked("when I say ship it I mean merge to main and tag a release\n\nok remember this for next time")).toEqual(['Asked to remember: "when I say ship it I mean merge to main and tag a release"']);
+    expect(asked("이거 기억해줘\n\n나는 회의를 오전에만 잡아")).toEqual(['Asked to remember: "나는 회의를 오전에만 잡아"']);
+    expect(asked([{ id: "m1", text: "remember this", pasted: ["Release checklist: tag, build, notarize, upload, announce."] }])).toEqual(['Asked to remember: "Release checklist: tag, build, notarize, upload, announce."']);
+    for (const said of ["remember this", "please remember:\n\nthe garage code is 4821"]) expect(asked(said), said).toEqual([]);
+  });
+
+  it("reads a pasted paragraph as someone else's: no sentences of a long one, no ask to remember", () => {
+    const brief = "For the glasses app the header shows the person brief first. Put the top three competitors under it, never more than three. Keep one news line at the bottom of the card. Dark theme always, with large type so I can read it while walking. Ship the first version before the CEO meeting on Friday and skip the settings page for now. Use the same font as the website, and show the date in the corner of every card.";
+    const text = `this okay?\n\n${brief}\n\n<pasted-text index="1">\nlog line\n</pasted-text>`;
+    expect(pastedParts({ text, pasted: [[12, 12 + brief.length]] })).toEqual([brief, "log line"]);
+    expect(userTyping(text, true, false, undefined, [brief])).toBe("this okay?");
+    expect(userTyping(brief, true, false, undefined, ["Dark theme always"])).toBe(brief);
+    const line = "Hey team, don't forget the standup moved to 10am tomorrow";
+    expect(asked([{ id: "m1", text: line, pasted: [line] }])).toEqual([]);
+    expect(asked([{ id: "m1", text: `remember this link ${"https://example.com/staging"}`, pasted: ["https://example.com/staging"] }])).toEqual(['Asked to remember: "remember this link https://example.com/staging"']);
+  });
+  it("reads no ask to remember anywhere in a marked paste of several paragraphs", () => {
+    const letter = "Hey Edward, quick heads up from my side.\n\nPlease remember that the vendor contract renews on the 15th.\n\nThanks so much for covering my shift last week";
+    const text = `can you check this for me\n\n${letter}`;
+    expect(asked([{ id: "m1", text, pasted: pastedParts({ text, pasted: [[27, 27 + letter.length]] }) }])).toEqual([]);
+    expect(asked([{ id: "m1", text: `${text}\n\nalso remember I only deploy on Tuesdays`, pasted: [letter] }])).toEqual(['Asked to remember: "also remember I only deploy on Tuesdays"']);
+  });
+
+  it("still saves an ask beside a pasted log of thousands of words", () => {
+    const log = Array.from({ length: 400 }, (_, at) => `[12:00:${at}] worker ${at} finished job build-${at} in 120ms ok`).join("\n");
+    expect(asked([{ id: "m1", text: "remember I only deploy on Tuesdays", pasted: [log] }])).toEqual(['Asked to remember: "remember I only deploy on Tuesdays"']);
+  });
+
+  it("saves the owner's ask to remember however it is put, never one with a login word or a value in it", () => {
+    for (const said of [
+      "btw if u dont know, ask me. update memory so u follow this rule",
+      "codex dies tomorrow, we need to burn that account first. Update memory on this",
+      "okay update memory so that we know to only use the work account for now",
+      "we decided to drop grok from the frontier list update memory",
+      "neon is back so use it for audits, update docs and memory",
+      "always check finished work before launching workers do u get what im saying? update memory",
+      "i want all commits squashed before merge remember that",
+      "okay great thank u so much save in memory so we know what to do if this issue arises",
+      "remember when i say frontier models i mean opus sol astra and fable",
+      "난 채식주의자야 기억해",
+    ]) expect(asked(said), said).toEqual([`Asked to remember: "${said}"`]);
+    for (const said of [
+      "dont update memory about burning out, just know the timeframe",
+      "did you update memory?",
+      "i asked for you to save them to memory so load it and tell me",
+      "so update the memory limit to 4GB on the worker",
+      "keep the cache in memory, do not write it to disk",
+      "remember my locker combo 24-7-13",
+      "please remember the alarm code 9912",
+      "remember the wifi is HomeNet",
+      "remember the safe code is 4821 and the gate one is the same",
+      // the note-taker can still keep these; the fallback never writes a login word or a value as said
+      "use fable5.2 for audits too dont forget",
+      "remember the gate review has to pass before we merge",
+      "remember the admin dashboard is the first thing clients see",
+      "remember the wifi at the office is slow so I upload from home",
+      "remember the release is v1.0.317 and the model id is claude-opus-5-5",
+      "remember to never pass null into that helper",
+    ]) expect(asked(said), said).toEqual([]);
+    const runOn = "make sure you check against work we already did so it doesnt conflict and we are not redoing work and always check this every time we do these huge list checks and you launch a bunch of workers, do u get what im saying? update memory and docs";
+    expect(asked(runOn)).toEqual([expect.stringMatching(/^Asked to remember: "….*launch a bunch of workers, do u get what im saying\? update memory and docs"$/)]);
+    expect(asked("the staging server is the blue box\n\nremember that\n\nanyway what's the weather like today")).toEqual(['Asked to remember: "the staging server is the blue box"']);
+  });
+
   it("asks the note-taker to keep the user's certainty words", () => {
     expect(notePrompt("", [{ text: "I think I'll move to bun" }])).toContain("- Keep the user's certainty words. \"I think I'll move to bun\" is \"Thinks of moving to bun\", never \"Uses bun\". A guess, a plan or someone else's claim stays one.");
+  });
+
+  it("saves an owner's ask to remember in their words when no note took it", () => {
+    const saved = (text: string, notes = "", facts: Parameters<typeof acceptFacts>[0] = []) => acceptFacts(facts, [{ text, id: "m1" }], notes).map(({ line }) => line);
+    for (const said of [
+      "Can you remember this? The staging server is the blue box under the desk.",
+      "remember you're supposed to add the rating and a link for each movie",
+      "ok and dont forget the dentist moved to thursdays",
+      "please keep in mind that my sister reads these reports too",
+      "the blue box is the staging server, update memory",
+      "금요일까지 끝내야 하는 프로젝트야, 기억해 둬",
+    ]) expect(saved(said)).toEqual([`Asked to remember: "${said}"`]);
+    for (const said of ["do you remember what I said yesterday?", "i dont remember the name", "remember our post last night?", "어제 한 말 기억해?", "so i dont forget"]) expect(saved(said)).toEqual([]);
+    // a note that quotes the ask, an ask already noted, and a long one cut at its own sentences
+    expect(saved("ok and dont forget the dentist moved to thursdays", "", [{ fact: "Dentist is on Thursdays", quote: "the dentist moved to thursdays" }])).toEqual(["Dentist is on Thursdays"]);
+    expect(saved("ok and dont forget the dentist moved to thursdays", '- Asked to remember: "dont forget the dentist moved to thursdays" (noted 2026-12-01)\n')).toEqual([]);
+    const long = `We went over the release plan for a long time today. ${"The beta goes to the twelve testers first and they get a week. ".repeat(2)}Please remember the store page waits for the new screenshots. Then the launch post goes up on Tuesday.`;
+    expect(saved(long)).toEqual(['Asked to remember: "Please remember the store page waits for the new screenshots. Then the launch post goes up on Tuesday."']);
   });
 
   it("keeps the fact rule right before the quote rule, so the reply keys stay fact and quote", () => {
@@ -2515,6 +2672,13 @@ describe("memory pass filters", () => {
       "1\n2\n3\n4\n5\n6\n7",
     ].join("\n\n");
     expect(userTyping(text)).toBe("i'm 38\n\nhe said  ok");
+  });
+
+  it("keeps the sentences of a long typed paragraph, dropping only a run with no sentence end", () => {
+    const brief = "For the glasses app the header shows the person brief first. Put the top three competitors under it, never more than three. Keep one news line at the bottom of the card. Dark theme always, with large type so I can read it while walking. Ship the first version before the CEO meeting on Friday and skip the settings page for now. Use the same font as the website, and show the date in the corner of every card.";
+    expect(brief.length).toBeGreaterThan(400);
+    expect(userTyping(brief)).toBe(brief);
+    expect(userTyping(`${brief} ${"x".repeat(401)}`)).toBe(brief);
   });
 
   it("keeps a message whose only secret word is token talk, unless it hints at a value", () => {
