@@ -2,22 +2,25 @@
   --prompt-chevron: #ff4d9d;
   --prompt-cursor: #ffd447;
   --prompt-strength: 0.55;
+  --prompt-grid: var(--color-ink-secondary);
   --prompt-grid-opacity: 0.2;
 }
 
 [data-skin="precision-arcade-light"] [data-prompt-banner] {
-  --prompt-chevron: #aa185e;
-  --prompt-cursor: #795000;
-  --prompt-strength: 1;
-  --prompt-grid-opacity: 0.16;
+  --prompt-chevron: #8f0d48;
+  --prompt-cursor: #873d00;
+  --prompt-strength: 0.96;
+  --prompt-grid: #51539a;
+  --prompt-grid-opacity: 0.065;
 }
 
-[data-prompt-banner] svg {
+.prompt-banner-grid,
+.prompt-banner-mark {
   opacity: var(--prompt-strength);
 }
 
 .prompt-banner-grid {
-  fill: var(--color-ink-secondary);
+  fill: var(--prompt-grid);
   fill-opacity: var(--prompt-grid-opacity);
 }
 
@@ -30,18 +33,15 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .prompt-banner-stars {
-    animation: prompt-banner-twinkle 900ms ease-out backwards;
-  }
-
-  .prompt-banner-stars + .prompt-banner-stars {
-    animation-delay: 100ms;
+  .prompt-banner-mark {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: prompt-banner-twinkle calc(var(--motion-large) + var(--motion-moderate)) var(--ease-standard) backwards;
   }
 }
 
 @keyframes prompt-banner-twinkle {
-  0% { opacity: 0; }
-  40% { opacity: 0.9; }
-  60% { opacity: 0.55; }
-  100% { opacity: 1; }
+  0% { opacity: 0; transform: scale(0.65); }
+  32% { opacity: 1; transform: scale(1.7); }
+  100% { opacity: var(--prompt-strength); transform: none; }
 }

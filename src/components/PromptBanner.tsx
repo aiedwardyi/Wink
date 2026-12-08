@@ -25,6 +25,13 @@ export function PromptBanner({ cell, bottom }: { cell: number; bottom: number })
   const run = (row: number, from: number, to: number) => (
     <text key={`${row}:${from}`} x={xs(from, to)} y={row * cell + cell * 0.72}>{">.".repeat(to - from + 1)}</text>
   );
+  const mark = (row: number, col: number) => {
+    const delay = Math.max(0, Math.min(1120, (col - 42) * 32 + row * 6));
+    return (
+      <text key={`${row}:${col}`} className="prompt-banner-mark" x={xs(col, col)} y={row * cell + cell * 0.72} style={{ animationDelay: `${delay}ms` }}>{">."}</text>
+    );
+  };
+  const stroke = ([row, from, to]: number[]) => Array.from({ length: to - from + 1 }, (_, offset) => mark(row, from + offset));
   const w = COLS * cell;
   const h = ROWS * cell;
   return (
@@ -53,11 +60,11 @@ export function PromptBanner({ cell, bottom }: { cell: number; bottom: number })
           {Array.from({ length: ROWS }, (_, row) => run(row, 0, COLS - 1))}
         </g>
         <g fill="var(--prompt-chevron)">
-          <g className="prompt-banner-stars" fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => run(row, col, col))}</g>
-          <g className="prompt-banner-stars">{STARS.map(([row, col]) => run(row, col, col))}</g>
-          <g>{CHEVRON.map(([row, from, to]) => run(row, from, to))}</g>
+          <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => mark(row, col))}</g>
+          <g>{STARS.map(([row, col]) => mark(row, col))}</g>
+          <g>{CHEVRON.flatMap(stroke)}</g>
         </g>
-        <g fill="var(--prompt-cursor)">{CURSOR.map(([row, from, to]) => run(row, from, to))}</g>
+        <g fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>
       </svg>
     </div>
   );
