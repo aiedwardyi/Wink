@@ -35,7 +35,7 @@ const fleet = () => [
   ["grok", "grokAgent", "Grok"], ["antigravity", "antigravityAgent", "Gemini (Antigravity)"],
   ["muse", "museAgent", "Meta Muse"],
 ].map(([instanceId, driverKind, displayName]): InstanceInfo => ({
-  instanceId, driverKind, displayName, snapshot: { state: "unavailable" }, models: { default: "", options: [] },
+  instanceId, driverKind, displayName, snapshot: { state: "unavailable", cliMissing: true }, models: { default: "", options: [] },
   install: { command: { win32: `install-${instanceId}`, linux: `install-${instanceId}` },
     signInCommand: `${instanceId} login`, docsUrl: `https://example.com/${instanceId}` },
 }));
@@ -607,7 +607,7 @@ describe("first engine connection", () => {
     const button = host.querySelector('[data-engine-connect="claude"] button')!;
     expect(button.textContent).toBe(locale === "en" ? "ClaudeSign In" : "Claude로그인");
     expect(button.querySelector(".lucide-download")).toBeNull();
-    instances[0]!.snapshot = { state: "unavailable" };
+    instances[0]!.snapshot = { state: "unavailable", cliMissing: true };
     await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
     expect(host.querySelector('[data-engine-connect="claude"] button')!.textContent).toBe(locale === "en" ? "ClaudeInstall" : "Claude설치");
   });

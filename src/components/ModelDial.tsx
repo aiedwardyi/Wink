@@ -11,7 +11,7 @@ import { PHONE_QUERY, hapticTick, reducedMotion } from "@/lib/phone-swipe";
 import { useDialTouch } from "@/lib/use-dial-touch";
 import { useI18n } from "@/lib/i18n";
 import { ProviderMark } from "./ProviderIcons";
-import { EngineSetup, EngineSignIn, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineBadge, engineChecking, engineOffline, needsCli, needsSignIn } from "./EngineSetup";
 import { shortcutKeys } from "@/lib/shortcuts";
 import "./ModelDial.css";
 
@@ -202,7 +202,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
   const level = efforts.findIndex((option) => option.model ? option.model === draft.model : option.effort === draft.effort);
   const effort = efforts[level];
   const max = effort?.label === "max";
-  const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
+  const locked = (row: PickerRow) => !engineChecking(row.instance) && (engineOffline(row.instance) || needsSignIn(row.instance));
   const labLocked = rows[lab] ? locked(rows[lab]!) : false;
   const pickable = canCommit(draft);
   const accent = modelFamilyAccent(item?.instance.driverKind);
@@ -334,7 +334,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
       const text = barText.current!;
       const word = document.createElement("b");
       word.textContent = effort ? modelEffortLabel(effort.label, t) : "-";
-      const tail = labLocked && item ? engineBadgeText(item.instance.snapshot, needsCli(item.instance) ? "not-installed" : "sign-in", t)
+      const tail = labLocked && item ? engineBadgeText(item.instance.snapshot, engineBadge(item.instance), t)
         : price ? t("model.dial.price", { input: formatUsd(price.input), output: formatUsd(price.output) }) : "";
       text.replaceChildren(`${t("model.dial.effort")} `, word, tail ? ` · ${tail}` : "");
     };
@@ -627,7 +627,7 @@ export function ModelDial({ rows, draft, canCommit, onDraft, onSave, handle, sta
         <section className="dial-stats">
           {labLocked && needsCli(rows[lab]!.instance)
             ? <div data-dial-setup><EngineSetup instance={rows[lab]!.instance} /></div>
-            : labLocked
+            : labLocked && needsSignIn(rows[lab]!.instance)
             ? <div data-dial-sign-in><EngineSignIn instance={rows[lab]!.instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName="dial-cta" /></div>
             : <button type="button" className="dial-cta" data-dial-pick disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}>{t("model.dial.pick")} <kbd>Enter</kbd></button>}
           <div className="dial-stat">

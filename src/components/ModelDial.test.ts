@@ -369,13 +369,23 @@ describe("ModelDial", () => {
 
   it("offers setup in place of a disabled Pick for an engine that is not installed", async () => {
     media();
-    await mount({ grokLogin: { snapshot: { state: "unavailable" } } });
+    await mount({ grokLogin: { snapshot: { state: "unavailable", cliMissing: true } } });
     await key("ArrowUp");
     expect(selected()).toBe("grok-4.7");
     expect(document.querySelector(".dial-stats [data-dial-setup]")?.textContent).toContain("grok is not ready");
     expect(document.querySelector("[data-dial-pick]")).toBeNull();
     await key("ArrowDown");
     expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
+  });
+
+  it("keeps a disabled Pick, not Install, for an installed engine that did not answer", async () => {
+    media();
+    await mount({ grokLogin: { snapshot: { state: "unavailable", reason: "`grok` did not answer --version" } } });
+    await key("ArrowUp");
+    expect(selected()).toBe("grok-4.7");
+    expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
+    expect(document.querySelector(".dial-stats [data-sign-in]")).toBeNull();
+    expect((document.querySelector("[data-dial-pick]") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("gives the setup card the phone grid's full second row, as sign-in has", () => {

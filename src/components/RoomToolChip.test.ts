@@ -261,7 +261,7 @@ describe("RoomToolChip", () => {
       install: {
         command: { win32: "npm install -g @anthropic-ai/claude-code", darwin: "npm i", linux: "npm i" },
       },
-      snapshot: { state: "unavailable", reason: "`claude` CLI not found" },
+      snapshot: { state: "unavailable", reason: "`claude` CLI not found", cliMissing: true },
     } as unknown as InstanceInfo;
     mockState = {
       bots: [botAlice],

@@ -21,7 +21,7 @@ import {
   QUICK_MAX_SPARK_STAGGER_MS, QUICK_MAX_SWEEP_MS, QUICK_OPEN_MS, QUICK_OUT_EASE, QUICK_POP_MS,
   QUICK_SPRING, QUICK_THUMB_MS,
 } from "@/lib/motion-character";
-import { EngineSetup, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, engineChecking, engineOffline, needsCli, needsSignIn } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { PickerStyleButton } from "./PickerStyleStrip";
 import { shortcutCode } from "@/lib/shortcuts";
@@ -297,7 +297,7 @@ export function QuickModelPicker({
   const activeAccent = modelFamilyAccent(selectedRow?.instance.driverKind);
   const viewedAccent = modelFamilyAccent(viewedRow?.instance.driverKind);
 
-  const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
+  const locked = (row: PickerRow) => !engineChecking(row.instance) && (engineOffline(row.instance) || needsSignIn(row.instance));
 
   const previewCell = hoverIdx !== null && viewedRow?.cells[hoverIdx] ? viewedRow.cells[hoverIdx] : selectedCell;
   const previewRow = hoverIdx !== null && viewedRow?.cells[hoverIdx] ? viewedRow : selectedRow;
@@ -635,7 +635,7 @@ export function QuickModelPicker({
             })}
           </div>
         )}
-        {viewedBlocked && viewedRow && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" /></div>}
+        {viewedBlocked && viewedRow && (needsCli(viewedRow.instance) || needsSignIn(viewedRow.instance)) && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" /></div>}
       </div>
 
       <div
