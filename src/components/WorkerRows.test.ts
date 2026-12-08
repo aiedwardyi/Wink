@@ -47,8 +47,9 @@ describe("useShareWorkers", () => {
   it("keeps one shared source while the chat re-renders with the same workers", async () => {
     const runs: ShownRun[] = [];
     const seen = new Set<WorkerSource | undefined>();
+    const readRoster = vi.fn((tick: number) => ({ name: `Crew ${tick}`, people: [], bots: [] }));
     function Host({ tick }: { tick: number }) {
-      useShareWorkers("t-share", { name: "Scout", runs });
+      useShareWorkers("t-share", { name: "Scout", runs, readRoster: () => readRoster(tick) });
       seen.add(useSharedWorkers("t-share"));
       return createElement("i", null, tick);
     }
@@ -57,6 +58,8 @@ describe("useShareWorkers", () => {
       for (const tick of [1, 2, 3]) await act(async () => root.render(createElement(Host, { tick })));
       seen.delete(undefined);
       expect(seen.size).toBe(1);
+      expect(readRoster).not.toHaveBeenCalled();
+      expect([...seen][0]?.readRoster?.()?.name).toBe("Crew 3");
     } finally {
       await act(async () => root.unmount());
     }
@@ -284,7 +287,7 @@ describe("WorkerPage", () => {
   it("hands a joined room's header picture to the crest", () => {
     const view = readFileSync(new URL("./JoinedRoomView.tsx", import.meta.url), "utf8");
     expect(view).toContain("<RoomPicture src={picture} retry={room?.link} />");
-    expect(view).toContain("face: picture ? { picture, retry: room?.link } : undefined");
+    expect(view).toContain("picture ? { picture, retry: room?.link } : undefined");
   });
 
   it("draws the crest once, not again on each unrelated store update or pane render", async () => {

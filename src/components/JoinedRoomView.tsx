@@ -25,7 +25,7 @@ import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
 import { ShowPaneButton } from "./ShowPaneButton";
-import { buildPeopleRoster, samePeopleRoster, type PeopleRoster } from "./WorkerRows";
+import { buildPeopleRoster } from "./WorkerRows";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import { TurnPresence } from "./TurnPresence";
@@ -103,29 +103,29 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   });
   const chain = status === null ? room?.botChain : undefined;
   const jumpRef = useRef<((id: string) => void) | null>(null);
-  const readJobs = useCallback((): GroupJobsInput => ({
-    lines: joinedJobLines(entries ?? []),
+  const readMembers = useCallback(() => ({
     bots: bots ?? [],
     people: people ?? [],
     host: host ?? "",
     me: { id: meId ?? "", host: meHost },
-    here: new Set((myBots ?? []).map((bot) => bot.id)),
     working: [...(room?.working ?? []), ...(myBots ?? []).filter((bot) => bot.working)],
     // an older host sends no list, and an offline one says nothing about who is here
     online: phase === "live" && room?.online?.length ? room.online : undefined,
     live: phase === "live",
+  }), [bots, people, host, meId, meHost, room?.working, myBots, room?.online, phase]);
+  const readJobs = useCallback((): GroupJobsInput => ({
+    ...readMembers(),
+    lines: joinedJobLines(entries ?? []),
+    here: new Set((myBots ?? []).map((bot) => bot.id)),
     needs: new Set(room?.waiting),
     heard: entries?.at(-1)?.at,
-  }), [entries, bots, people, host, meId, meHost, room?.working, myBots, room?.online, room?.waiting, phase]);
+  }), [readMembers, entries, myBots, room?.waiting]);
   const picture = roomPictureUrl(base, room?.state?.picture);
-  // The host's Lead answers for the room, so its row sorts first with the badge; everyone else keeps every member.
+  const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
   const leadId = room?.state?.answers?.kind === "member" ? room.state.answers.botId : undefined;
-  // The People tab's snapshot, frozen while open: a rebuild that shows the same tab keeps its object.
-  const rosterRef = useRef<PeopleRoster | null>(null);
-  const freshRoster = room ? buildPeopleRoster({ name, face: picture ? { picture, retry: room.link } : undefined, leadId, room: readJobs(), directory: state.bots, instances: state.instances, t }) : null;
-  if (!samePeopleRoster(rosterRef.current, freshRoster)) rosterRef.current = freshRoster;
-  const roster = rosterRef.current;
-  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture, retry: room?.link } : undefined, people: true, lead: leadId, roster }), [name, readJobs, picture, room?.link, leadId, roster]);
+  const readRoster = useCallback(() => buildPeopleRoster({ name, face, leadId, room: readMembers(), directory: state.bots, instances: state.instances, t }), [name, face, leadId, readMembers, state.bots, state.instances, t]);
+  const hasRoom = Boolean(room);
+  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face, readRoster: hasRoom ? readRoster : undefined }), [name, readJobs, face, hasRoom, readRoster]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);

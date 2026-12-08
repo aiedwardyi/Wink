@@ -332,7 +332,7 @@ function WorkerList({ title, runs, livePanes, onClose, onOpenTerminalPane, onOpe
 export type WorkerFace = { bot: BotAvatarProps["bot"] } | { picture: string; retry?: unknown };
 
 /** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs. */
-export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; face?: WorkerFace; people?: boolean; lead?: string; roster?: PeopleRoster | null };
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined };
 
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
@@ -351,10 +351,17 @@ const emitSources = () => { for (const listener of sourceListeners) listener(); 
 /** The pane renders in App, away from the chat that owns the runs and terminal callbacks, so the chat shares them by thread. */
 export function useShareWorkers(threadId: string, source: WorkerSource | undefined) {
   const on = source !== undefined;
-  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead, roster } = source ?? {};
+  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, readRoster } = source ?? {};
+  const hasRoster = Boolean(readRoster);
+  const latestRoster = useRef({ threadId, readRoster });
+  // Refresh the reader without publishing a new Workers source.
+  useLayoutEffect(() => { latestRoster.current = { threadId, readRoster }; }, [threadId, readRoster]);
   useEffect(() => {
     if (!on) return;
-    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead, roster };
+    const readSharedRoster = () => {
+      if (latestRoster.current.threadId === threadId) return latestRoster.current.readRoster?.();
+    };
+    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, readRoster: hasRoster ? readSharedRoster : undefined };
     sources.set(threadId, shared);
     emitSources();
     return () => {
@@ -362,7 +369,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
       sources.delete(threadId);
       emitSources();
     };
-  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, people, lead, roster]);
+  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, hasRoster]);
 }
 
 export function useSharedWorkers(threadId: string | undefined): WorkerSource | undefined {
@@ -428,7 +435,7 @@ type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "a
 
 /** The People tab's roster from a group's members: people first, then its bots with the lead on top. Archived bots stay listed; they are still members. Resolves titles and model lines up front, so the tab never reads the store while open. */
 export function buildPeopleRoster(input: {
-  name: string; face?: WorkerFace; leadId?: string; room: GroupJobsInput;
+  name: string; face?: WorkerFace; leadId?: string; room: Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "working" | "online" | "live">;
   directory: ReadonlyArray<RosterBot>;
   instances: ReadonlyArray<{ instanceId: string; displayName: string; driverKind?: string; models: { options: ReadonlyArray<{ id: string; label: string }> } }>;
   t: Translate;
@@ -458,13 +465,6 @@ export function buildPeopleRoster(input: {
     };
   }).sort((a, b) => Number(b.isLead) - Number(a.isLead));
   return { name: input.name, face: input.face, people, bots };
-}
-
-/** Whether a rebuilt roster shows the same tab, so worker traffic keeps the frozen one. */
-export function samePeopleRoster(a: PeopleRoster | null | undefined, b: PeopleRoster | null | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** The side pane's People tab: everyone in a group, from a frozen roster its chat hands over. Frozen while open, so worker updates never redraw it; closing and reopening shows it fresh. */

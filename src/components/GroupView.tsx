@@ -23,7 +23,7 @@ import {
 } from "@/state/store";
 import type { RoomJoin, TeamBot } from "@/state/store-types";
 import { BotAvatar, RoomBotAvatar } from "./Avatar";
-import { buildPeopleRoster, samePeopleRoster, type PeopleRoster } from "./WorkerRows";
+import { buildPeopleRoster } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
 import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
@@ -1203,29 +1203,28 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     return bot ? [{ ...work, bot }] : [];
   });
   const hostName = state.config?.profile?.name ?? "";
+  const busyBotId = group.busyBotId;
+  const readMembers = useCallback(() => ({
+    bots: [...members, ...(room?.teamBots ?? [])],
+    people: room?.people ?? [],
+    host: hostName,
+    me: { id: "host", host: true },
+    working: [...(busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])],
+    online: room ? room.online ?? [] : undefined,
+  }), [members, room, hostName, busyBotId, since]);
   const readJobs = useCallback((): GroupJobsInput => {
     const open = needsYou(group.messages);
     return {
+      ...readMembers(),
       lines: hostJobLines(group.messages, hostName),
-      bots: [...members, ...(room?.teamBots ?? [])],
-      people: room?.people ?? [],
-      host: hostName,
-      me: { id: "host", host: true },
-      working: [...(group.busyBotId ? [{ id: group.busyBotId, since }] : []), ...(room?.working ?? [])],
       queued: group.waitingBotIds,
-      online: room ? room.online ?? [] : undefined,
       needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
     };
-  }, [group, members, room, hostName, since]);
+  }, [group, hostName, readMembers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
+  const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
-  // The People tab's snapshot, frozen while open: a rebuild that shows the same tab keeps its object, so worker traffic never redraws it.
-  const rosterRef = useRef<PeopleRoster | null>(null);
-  if (!group.dm) {
-    const fresh = buildPeopleRoster({ name: group.name, face, leadId: peopleLead, room: readJobs(), directory: state.bots, instances: state.instances, t });
-    if (!samePeopleRoster(rosterRef.current, fresh)) rosterRef.current = fresh;
-  } else if (rosterRef.current) rosterRef.current = null;
-  const roster = rosterRef.current;
+  const readRoster = useCallback(() => buildPeopleRoster({ name: groupName, face, leadId: peopleLead, room: readMembers(), directory: state.bots, instances: state.instances, t }), [groupName, face, peopleLead, readMembers, state.bots, state.instances, t]);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
@@ -1447,7 +1446,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face, people: !group.dm, lead: peopleLead, roster }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face, readRoster: group.dm ? undefined : readRoster }} />
         </div>
       </div>
 

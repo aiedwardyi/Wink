@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as groupJobs from "@/lib/group-jobs";
 import type { useStore } from "@/state/store";
 import type { Group, Message } from "@/state/store-types";
 
@@ -159,6 +160,58 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   localStorage.clear();
   store.dispatch = null;
+});
+
+describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
+  it.each(["Workers", "People"])("reads history on the Workers schedule with %s visible", async (tab) => {
+    const history = vi.spyOn(groupJobs, side === "group" ? "hostJobLines" : "joinedJobLines");
+    const author = { kind: "host", id: "host", name: "Ada" } as const;
+    const messages = Array.from({ length: 160 }, (_, i) => line(`msg-${i}`, author, `Message ${i}`));
+    let entries = messages.map((message, i) => ({ seq: i + 1, id: message.id, at: message.at, author, text: message.text, files: [] }));
+    const view = { ...joinedView("joined", "live"), working: [], myBots: [], online: [] };
+    const groups = side === "group" ? [{ ...teamRoom([], messages), hosted: undefined, room: undefined, memberIds: ["nova"] }] : [];
+    await boot({
+      groups,
+      route: (call) => {
+        if (call.path === "/api/bots?messages=200") return reply({ bots: [nova], groups });
+        if (call.path === "/api/joined/rooms") return reply({ rooms: [view] });
+        if (call.path === "/api/joined/rooms/r9") return reply({ room: { ...view, entries } });
+        return undefined;
+      },
+    });
+    const send = (frame: unknown) => act(async () => joinedSource()!.onmessage?.({ data: JSON.stringify(frame), lastEventId: "" }));
+    await send({ kind: "hello", resumed: false, cursor: "c0" });
+    await act(async () => store.dispatch!({ type: "select", id: side === "group" ? "g1" : "joined:r9" }));
+    await found(() => $("[data-mid=msg-159]"));
+    const key = () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true }));
+    await act(async () => { key(); });
+    await found(() => $("[data-worker-list]"));
+    if (tab === "People") {
+      await click($("[data-pane-people] > [role=tab]"));
+      await found(() => $("[data-people-list]"));
+    }
+
+    const counts = () => [history.mock.calls.length, history.mock.calls.reduce((sum, [rows]) => sum + rows.length, 0)];
+    history.mockClear();
+    for (let i = 0; i < 8; i++) {
+      await send({ kind: "task.packet", threadId: "g1-thread", packet: { goal: `Task ${i}` } });
+    }
+    const packets = counts();
+    history.mockClear();
+    for (let i = 0; i < 8; i++) {
+      const note = line(`note-${i}`, author, `Worker note ${i}`);
+      if (side === "group") {
+        await send({ kind: "message", threadId: "g1-thread", message: { ...note, role: "bot", kind: "note" } });
+      } else {
+        entries = [...entries, { seq: entries.length + 1, id: note.id, at: note.at, author, text: note.text, files: [] }];
+        await joinedFrame("r9");
+        await found(() => $(`[data-mid=${note.id}]`));
+      }
+    }
+    expect({ packets, notes: counts() }).toEqual(side === "group"
+      ? { packets: [8, 1280], notes: [8, 1316] }
+      : { packets: [0, 0], notes: [8, 1316] });
+  });
 });
 
 describe.each(["host", "joined"] as const)("Team room message menu on %s", (side) => {

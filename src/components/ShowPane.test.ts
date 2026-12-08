@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { VerifyCardData } from "../../shared/live-verify";
-import { applyLocale } from "@/lib/i18n";
+import { applyLocale, translate } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
 import { closeShow, closeTab, onTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
@@ -12,10 +12,10 @@ import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
 import { ShowPane } from "./ShowPane";
-import { buildPeopleRoster, samePeopleRoster, useShareWorkers, type PeopleRoster, type WorkerSource } from "./WorkerRows";
+import { buildPeopleRoster, useShareWorkers, type PeopleRoster, type WorkerSource } from "./WorkerRows";
 import type { Translate } from "@/lib/i18n";
 
-// Every People render hands its roster here, so the freeze tests can tell a redraw from a frozen tab.
+// Track the roster identity handed to the memoized People page.
 const seenRosters = vi.hoisted<unknown[]>(() => []);
 vi.mock("./WorkerRows", async (importOriginal) => {
   const mod = await importOriginal<typeof import("./WorkerRows")>();
@@ -1727,6 +1727,8 @@ function Crew({ team }: { team: WorkerSource }) {
   return null;
 }
 const crew = (extra: Partial<WorkerSource> = {}): WorkerSource => ({ name: "Crew", runs: [], jobs: { read: () => ({ lines: [], bots: [], people: [], host: "", me: { id: "host", host: true }, working: [] }), onJump() {} }, ...extra });
+const rosterRoom = { bots: [], people: [], host: "", me: { id: "host", host: true }, working: [] };
+const readCrew = () => buildPeopleRoster({ name: "Crew", room: rosterRoom, directory: [], instances: [], t: fakeT });
 
 it("lists the same tabs in the same order down the desktop rail as across the phone strip", async () => {
   await openTabs();
@@ -1783,10 +1785,10 @@ it("lights the open rail item on its outer edge, as the top tab is lit on top, s
 });
 
 it.each<[string, boolean, boolean, WorkerSource]>([
-  ["a group's chat", true, false, crew({ people: true, lead: "b1" })],
-  ["a bot-to-bot channel", false, false, crew({ people: false })],
+  ["a group's chat", true, false, crew({ readRoster: readCrew })],
+  ["a bot-to-bot channel", false, false, crew()],
   ["a 1:1 chat", false, false, { name: "Atlas", runs: [] }],
-  ["a group's chat on a phone", false, true, crew({ people: true })],
+  ["a group's chat on a phone", false, true, crew({ readRoster: readCrew })],
 ])("%s gets People: %s", async (_, shown, phone, team) => {
   vi.stubGlobal("matchMedia", () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
   await openTabs();
@@ -1912,6 +1914,13 @@ it("scrolls a clipped rail tab into view and keeps the add button reachable", as
   expect(document.elementFromPoint(addBox.x + 4, addBox.y + 4)?.closest(".pane-rail-add")).toBe(add);
 });
 
+it("leaves room inside the scroller for the selected tab to overlap the frame", () => {
+  const css = readFileSync("src/components/PaneTray.css", "utf8");
+  const rail = css.match(/\.pane-rail \{[^}]*\}/)![0];
+  expect(rail).toContain("width: calc(var(--rail) + 1px)");
+  expect(rail).toContain("padding-left: 1px");
+});
+
 it("opens the add menu above its button when below space runs out", async () => {
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
@@ -1947,7 +1956,7 @@ const showWithCrew = (team: WorkerSource, props: Parameters<typeof ShowPane>[0])
 it("opens Workers from People with Alt+W instead of shutting the pane", async () => {
   seenRosters.length = 0;
   await openTabs();
-  await showWithCrew(crew({ people: true }), { workers: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readCrew }), { workers: true, source, hidden: false });
   await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
   await act(async () => togglePaneTool("workers", "t1", undefined));
@@ -1959,7 +1968,7 @@ it("opens Workers from People with Alt+W instead of shutting the pane", async ()
 it("does not bring People back after Alt+P then Alt+W", async () => {
   seenRosters.length = 0;
   await openTabs();
-  const team = crew({ people: true });
+  const team = crew({ readRoster: readCrew });
   await showWithCrew(team, { workers: true, source, hidden: false });
   await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
@@ -1976,11 +1985,10 @@ it("lists archived members in People exactly like Group Details", async () => {
   seenRosters.length = 0;
   await openTabs();
   const team = crew({
-    people: true,
-    jobs: {
-      read: () => ({ lines: [], bots: [{ id: "b1", name: "Juno" }, { id: "b2", name: "Scout" }, { id: "b9", name: "Archive", hidden: true }], people: [], host: "", me: { id: "host", host: true }, working: [] }),
-      onJump() {},
-    },
+    readRoster: () => buildPeopleRoster({
+      name: "Crew", directory: [], instances: [], t: (key, vars) => translate("en", key, vars),
+      room: { ...rosterRoom, bots: [{ id: "b1", name: "Juno" }, { id: "b2", name: "Scout" }, { id: "b9", name: "Archive", hidden: true }] },
+    }),
   });
   await showWithCrew(team, { workers: true, source, hidden: false });
   await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
@@ -1988,45 +1996,25 @@ it("lists archived members in People exactly like Group Details", async () => {
   expect(names).toEqual(["You", "Juno", "Scout", "Archive"]);
 });
 
-it("keeps the rebuilt roster identical when only worker traffic changes", () => {
-  const room = { lines: [], bots: [{ id: "b1", name: "Juno" }, { id: "b9", name: "Archive", hidden: true }], people: [], host: "", me: { id: "host", host: true }, working: [] };
-  const a = buildPeopleRoster({ name: "Crew", room, directory: [], instances: [], t: fakeT });
-  expect(a.bots.map((bot) => bot.name)).toEqual(["Juno", "Archive"]);
-  // a task packet lands in the transcript: the tab it shows does not change
-  const packet = { id: "m1", at: 1, author: { kind: "bot" as const, id: "b1", name: "Juno" } };
-  const b = buildPeopleRoster({ name: "Crew", room: { ...room, lines: [packet] }, directory: [], instances: [], t: fakeT });
-  expect(samePeopleRoster(a, b)).toBe(true);
-  // a member joining does change it
-  const c = buildPeopleRoster({ name: "Crew", room: { ...room, bots: [...room.bots, { id: "b2", name: "Scout" }] }, directory: [], instances: [], t: fakeT });
-  expect(samePeopleRoster(a, c)).toBe(false);
-});
-
-it("does not redraw People while worker traffic lands around it", async () => {
+it("reads People only on open and refreshes its roster on reopen", async () => {
   seenRosters.length = 0;
   await openTabs();
-  const room = { lines: [], bots: [{ id: "b1", name: "Juno" }], people: [], host: "", me: { id: "host", host: true }, working: [] };
-  const roster = buildPeopleRoster({ name: "Crew", room, directory: [], instances: [], t: fakeT });
-  await showWithCrew(crew({ people: true, roster }), { workers: true, source, hidden: false });
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  const readFirst = vi.fn(readCrew);
+  const readLatest = vi.fn(() => buildPeopleRoster({ name: "Crew", room: { ...rosterRoom, bots: [{ id: "b1", name: "Juno" }] }, directory: [], instances: [], t: fakeT }));
+  const openPeople = () => act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  await showWithCrew(crew({ readRoster: readFirst }), { workers: true, source, hidden: false });
+  expect(readFirst).not.toHaveBeenCalled();
+  await openPeople();
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
-  // worker traffic: the chat hands over a new source object, the open tab untouched
-  await showWithCrew(crew({ people: true, roster }), { workers: true, source, hidden: false });
-  await showWithCrew(crew({ people: true, roster }), { workers: true, source, hidden: false });
+  expect(readFirst).toHaveBeenCalledTimes(1);
+  await showWithCrew(crew({ readRoster: readLatest }), { workers: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readLatest }), { workers: true, source, hidden: false });
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  expect(readLatest).not.toHaveBeenCalled();
   expect(seenRosters.length).toBeGreaterThan(1);
   expect(new Set(seenRosters).size).toBe(1);
-  expect(seenRosters[0]).toBe(roster);
-});
-
-it("freezes the fallback roster while worker traffic lands around it", async () => {
-  seenRosters.length = 0;
-  await openTabs();
-  await showWithCrew(crew({ people: true }), { workers: true, source, hidden: false });
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
-  expect(host.querySelector("[data-people-list]")).not.toBeNull();
-  await showWithCrew(crew({ people: true }), { workers: true, source, hidden: false });
-  await showWithCrew(crew({ people: true }), { workers: true, source, hidden: false });
-  expect(host.querySelector("[data-people-list]")).not.toBeNull();
-  expect(seenRosters.length).toBeGreaterThan(1);
-  expect(new Set(seenRosters).size).toBe(1);
+  await act(async () => togglePaneTool("workers", "t1", undefined));
+  await openPeople();
+  expect(readLatest).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('[data-member="bot"]')?.textContent).toContain("Juno");
 });

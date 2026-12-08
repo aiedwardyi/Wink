@@ -21,7 +21,7 @@ import { TimelinePane } from "./TimelinePane";
 import { VerifyDocWatchFrame } from "./VerifyDocWatch";
 import { VerifyWatchFrame } from "./VerifyWatch";
 import { ShowPaneButton } from "./ShowPaneButton";
-import { buildPeopleRoster, listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRows";
+import { listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRows";
 import "./VerifyWatch.css";
 import "./ShowPane.css";
 import "./PaneTray.css";
@@ -77,7 +77,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const active = activeEntry && tabKey(activeEntry);
   // The desktop pane's tabs run down a rail; a group's chat adds People.
   const rail = !phone && Boolean(threadId);
-  const people = rail && Boolean(crew?.jobs && crew.people);
+  const people = rail && Boolean(crew?.readRoster);
   // People covers the open tab until another tab opens; the store lifts it on any open.
   const peopleHere = usePeopleThread();
   const onPeople = people && peopleHere === threadId;
@@ -214,14 +214,12 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
 
   const menuRows = rows.map((row) => views.some((view) => view.key === row.tool) ? { ...row, open: true } : row);
   const title = onPeople ? { name: t("teamRoom.people"), icon: Users } : views.find((view) => view.key === active);
-  // The roster freezes while People covers the tab, so worker traffic never redraws it; reopening shows it fresh.
-  const fallbackRoster = useMemo(
-    () => (onPeople && crew && !crew.roster && crew.jobs ? buildPeopleRoster({ name: crew.name, face: crew.face, leadId: crew.lead, room: crew.jobs.read(), directory: [], instances: [], t }) : null),
-    // Frozen while open: a worker update must not rebuild it.
+  const roster = useMemo(
+    () => onPeople ? crew?.readRoster?.() : undefined,
+    // Take a new snapshot only when opening People or changing chats.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [onPeople],
+    [onPeople, threadId],
   );
-  const roster = crew?.roster ?? fallbackRoster;
   const pane = (
     <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-rail={rail || undefined} data-people={onPeople || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
