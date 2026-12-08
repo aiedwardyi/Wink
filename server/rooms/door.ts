@@ -6,6 +6,7 @@ import type { Duplex } from "node:stream";
 
 import { askStates, isOpenRequest } from "../../shared/open-question.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
+import { toolStep } from "../../shared/tool-step.ts";
 import { RateLimiter, rateKey } from "../phone-auth.ts";
 import { parseSendId } from "../send-idempotency.ts";
 import type { Message, Store } from "../store.ts";
@@ -71,6 +72,8 @@ const JOIN_STATUS = {
 export interface RoomDoorDeps {
   store: Pick<Store, "groups" | "messagesFor" | "onChange" | "emit" | "bot" | "toggleReaction" | "patchGroup" | "patchMessage">;
   hostName(): string;
+  /** The bot answering on a thread now, and the line it answers. */
+  turnLine?(threadId: string): { from: { botId: string }; turnLineId?: string } | undefined;
   onPeopleChanged?(group: HostedGroup): void;
 }
 
@@ -115,8 +118,8 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     watched: new Map(),
     status: new Map(),
     unsubscribe: deps.store.onChange((change) => {
-      // a question or approval opening or closing changes who waits on a person
-      if ((change.type === "message" || change.type === "message.patch") && (change.message.kind === "options" || change.message.role === "user") && anyDoorStreams()) {
+      // a question or approval opening or closing changes who waits on a person; a tool starting or ending, the step
+      if ((change.type === "message" || change.type === "message.patch") && (change.message.kind === "options" || change.message.kind === "activity" || change.message.role === "user") && anyDoorStreams()) {
         const group = deps.store.groups.find((candidate) => candidate.hosted && candidate.threadId === change.threadId) as HostedGroup | undefined;
         if (group && door?.watched.has(group.id)) pushRoomStatus(group.hosted.roomId);
       }
@@ -156,10 +159,21 @@ function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: strin
   const last = door!.status.get(roomId)?.speaking;
   const busy = group.busyBotId && group.memberIds.includes(group.busyBotId) ? group.busyBotId : undefined;
   const messages = door!.deps.store.messagesFor(group.threadId);
-  const speaking = busy ? (last?.id === busy ? last : { id: busy, since: Date.now() }) : undefined;
+  const speaking = busy ? { id: busy, since: last?.id === busy ? last.since : Date.now(), ...busyTurn(group, busy, messages) } : undefined;
   const open = [...askStates(messages)].flatMap(([card, ask]) => (ask.state === "waiting" ? [card] : [])).concat(messages.filter(isOpenRequest));
   const waiting = [...new Set(open.flatMap((message) => (message.from && group.memberIds.includes(message.from.botId) ? [message.from.botId] : [])))];
   return { working: [...(speaking ? [speaking] : []), ...teamBotsWorking(roomId)], online: onlinePeople(roomId), ...(waiting.length ? { waiting } : {}) };
+}
+
+/** Whose ask the host's busy bot answers, and the step it is on: the host's own step line, as a fixed word. */
+function busyTurn(group: HostedGroup, busy: string, messages: readonly Message[]): Pick<RoomWorking, "asker" | "step"> {
+  const turn = door!.deps.turnLine?.(group.threadId);
+  const line = turn?.from.botId === busy && turn.turnLineId ? messages.findLast((message) => message.id === turn.turnLineId) : undefined;
+  const author = line?.role === "user" ? line.author : undefined;
+  const asker = line?.role !== "user" ? undefined : !author || author.kind === "host" ? "host" : author.kind === "person" ? `person:${author.id}` : undefined;
+  const tail = messages.at(-1);
+  const step = tail?.kind === "activity" && tail.from?.botId === busy && tail.tool && tail.tool.ok === undefined && !tail.comm ? toolStep(tail.tool.name) : undefined;
+  return { ...(asker ? { asker } : {}), ...(step ? { step } : {}) };
 }
 
 function pushRoomStatus(roomId: string): void {

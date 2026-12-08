@@ -7407,13 +7407,13 @@ configureRoomAsks({
     groupId: store.groupByThread(ask.threadId)?.id ?? "",
     hop: 0,
     askId: ask.id,
-    onDispatchError: () => void endAsk(ask.id, "failed"),
+    onDispatchError: () => void endAsk(ask.id, "failed", undefined, "start"),
   }),
   stopTurn: (ask, ended) => groupRoutes.stopMember(ask.threadId, ask.botId, ended),
   endSession: async (ask) => { const bot = store.bot(ask.botId); await (bot && botAccounts.instance(bot, ask.threadId)?.adapter.endSession?.(ask.threadId)); },
   alert: roomAlert,
 });
-configureRoomDoor({ store, hostName: () => cfg.profile?.name?.trim() || "The host", onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
+configureRoomDoor({ store, hostName: () => cfg.profile?.name?.trim() || "The host", turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
 sweepRoomFiles(store.groups);
 const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
   client: { botSend: (...args) => guestClient.botSend(...args), botPicture: (...args) => guestClient.botPicture(...args), file: (...args) => guestClient.file(...args) },
@@ -7909,7 +7909,7 @@ async function runClaimedGroupMemberTurn(
     let unsub = () => {};
     let unregisterStall = () => {};
     const deadline = new RoomTurnDeadline(timeoutMinutes, () => {
-      if (authority) void endAsk(authority, "failed");
+      if (authority) void endAsk(authority, "failed", undefined, "timeout");
       else void instance.adapter.interruptTurn(slot).catch(() => {});
       store.appendMessage(threadId, {
         role: "bot",
@@ -8009,7 +8009,7 @@ async function runClaimedGroupMemberTurn(
   // A timed-out provider still owns the room thread until its interrupt
   // produces turn.completed (or the stall watchdog's grace fallback runs).
   // Do not clear busy or start the next member on that same thread early.
-  if (outcome === "stalled" && authority) void endAsk(authority, "failed");
+  if (outcome === "stalled" && authority) void endAsk(authority, "failed", undefined, "stalled");
   // the run's rows land in the room as one block, and the steps below read that block
   if (run && runMark) {
     messagesAtStart = store.messagesFor(threadId).length;

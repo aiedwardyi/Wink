@@ -4,7 +4,7 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { askEndLine, cantWorkLine, restartLine, type AskEnd } from "../../shared/ask-end.ts";
+import { askEndLine, cantWorkLine, restartLine, type AskEnd, type AskWhy } from "../../shared/ask-end.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId, type ProviderInstance } from "../contracts.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
@@ -320,7 +320,7 @@ export function failTeammateAskTurn(roomId: string, threadId: string, botId: str
   for (const ask of teammateAsks(roomId, threadId, botId)) void endAsk(ask.id, "failed");
 }
 
-function writeEnd(ask: RoomAsk, end: AskEnd, text: string): void {
+function writeEnd(ask: RoomAsk, end: AskEnd, text: string, why?: AskWhy): void {
   if (peopleOnlyRoom(ask.roomId)) return;
   const { store } = need();
   const group = store.groupByThread(ask.threadId);
@@ -330,6 +330,7 @@ function writeEnd(ask: RoomAsk, end: AskEnd, text: string): void {
     replyToId: ask.entryId,
     askId: ask.id,
     askEnd: end,
+    ...(why ? { askWhy: why } : {}),
     ...(ask.grant ? { grant: ask.grant } : {}),
     clean: ask.clean,
   };
@@ -353,21 +354,23 @@ export function settleAsk(id: string, answered: boolean): RoomAsk | null {
 }
 
 /** The synchronous half of ending: held and queued end now, running takes stopping. */
-export function beginEnd(id: string, end: AskEnd, line?: string): "ended" | "stopping" | null {
+export function beginEnd(id: string, end: AskEnd, line?: string, why?: AskWhy): "ended" | "stopping" | null {
   const ask = askById(id);
   if (!ask) return null;
   if (ask.state === "held" || ask.state === "queued") {
     if (!moveAsk(id, ask.state, end, line)) return null;
     if (ask.state === "queued") cancelQueuedAsk(id);
-    writeEnd(ask, end, line ?? endLine(ask, end));
+    writeEnd(ask, end, line ?? endLine(ask, end), why);
     return "ended";
   }
-  if (ask.state !== "running" || !moveAsk(id, "running", "stopping", line ? `${end}:${line}` : end)) return null;
+  // a why holds ":" ("person:<id>"), so a stopping ask with one keeps its end as JSON
+  const reason = why ? JSON.stringify({ end, why, ...(line ? { line } : {}) }) : line ? `${end}:${line}` : end;
+  if (ask.state !== "running" || !moveAsk(id, "running", "stopping", reason)) return null;
   // A rider ends alone; the turn goes on for its lead ask.
   const lead = [...riding].find(([, riders]) => riders.includes(id));
   if (!lead) return "stopping";
   riding.set(lead[0], lead[1].filter((rider) => rider !== id));
-  if (moveAsk(id, "stopping", end)) writeEnd(ask, end, line ?? endLine(ask, end));
+  if (moveAsk(id, "stopping", end)) writeEnd(ask, end, line ?? endLine(ask, end), why);
   return "ended";
 }
 
@@ -376,25 +379,31 @@ export async function finishEnd(id: string): Promise<boolean> {
   const ask = askById(id);
   if (ask?.state !== "stopping") return false;
   await need().endSession(ask).catch(() => {});
-  const [end, ...line] = (ask.reason ?? "failed").split(":") as [AskEnd, ...string[]];
+  const { end, line, why } = stoppingReason(ask.reason);
   if (!moveAsk(id, "stopping", end)) return false;
-  writeEnd(ask, end, line.length ? line.join(":") : endLine(ask, end));
+  writeEnd(ask, end, line ?? endLine(ask, end), why);
   endRiders(id, false);
   return true;
 }
 
+function stoppingReason(reason = "failed"): { end: AskEnd; line?: string; why?: AskWhy } {
+  if (reason.startsWith("{")) return JSON.parse(reason) as { end: AskEnd; line?: string; why?: AskWhy };
+  const [end, ...line] = reason.split(":") as [AskEnd, ...string[]];
+  return { end, ...(line.length ? { line: line.join(":") } : {}) };
+}
+
 /** Every ending of a live ask: Cancel, Leave, Remove, the deadline, room Stop. */
-export async function endAsk(id: string, end: AskEnd, line?: string): Promise<boolean> {
-  const first = beginEnd(id, end, line);
+export async function endAsk(id: string, end: AskEnd, line?: string, why?: AskWhy): Promise<boolean> {
+  const first = beginEnd(id, end, line, why);
   if (first !== "stopping") return first === "ended";
   let ended: Promise<boolean> | undefined;
   await need().stopTurn(askById(id)!, () => (ended = finishEnd(id))).catch(() => {});
   return ended ?? finishEnd(id);
 }
 
-/** Room Stop: queued asks end now; running ones take stopping before the interrupt. */
-export function stopRoomAsks(roomId: string): string[] {
-  return roomAsks(roomId, ["queued", "running"]).filter((ask) => beginEnd(ask.id, "cancelled") === "stopping").map((ask) => ask.id);
+/** Room Stop: queued asks end now; running ones take stopping before the interrupt. `by` pressed it. */
+export function stopRoomAsks(roomId: string, by: AskWhy = "host"): string[] {
+  return roomAsks(roomId, ["queued", "running"]).filter((ask) => beginEnd(ask.id, "cancelled", undefined, by) === "stopping").map((ask) => ask.id);
 }
 
 /** Remove or Leave: end the person's asks once they are out of the room. */

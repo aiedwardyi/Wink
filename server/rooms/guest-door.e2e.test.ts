@@ -1050,6 +1050,42 @@ describe("bots in two homes hand work to each other", () => {
     hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando deploy");
     await until(() => joinedEntries(home.roomId, 100).some((entry) => entry.askEnd === "failed"));
     expect(joinedEntries(home.roomId, 100).at(-1)).toMatchObject({ text: "Rando couldn't finish this.", askEnd: "failed" });
+    expect(joinedEntries(home.roomId, 100).at(-1)).not.toHaveProperty("askWhy");
+    home.c.stop();
+  });
+
+  it("tells a teammate's PC who stopped an ask, as a field beside today's words", async () => {
+    const home = await homes(() => "", () => "Done.");
+    hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando deploy");
+    stopRoomAsks(home.roomId);
+    await until(() => joinedEntries(home.roomId, 100).some((entry) => entry.askEnd === "cancelled"));
+    expect(joinedEntries(home.roomId, 100).at(-1)).toMatchObject({ text: "Cancelled.", askEnd: "cancelled", askWhy: "host" });
+    home.c.stop();
+  });
+
+  it("tells a teammate's PC whose ask a host bot works on and its step as a fixed word, never the tool's own words", async () => {
+    let turn: { from: { botId: string }; turnLineId?: string } | undefined;
+    configureRoomDoor({ store, hostName: () => "Ada", turnLine: () => turn });
+    const home = await homes(() => "", () => "Done.");
+    const rando = home.group.memberIds[0]!;
+    const jj = roomPeople(home.roomId)[0]!.id;
+    const joined = () => home.c.rooms().find((room) => room.roomId === home.roomId)!;
+    const asked = store.appendMessage(home.group.threadId, { role: "user", kind: "text", text: "@Rando check the deploy logs", author: { kind: "person", id: jj, name: "JJ" } });
+    turn = { from: { botId: rando }, turnLineId: asked.id };
+    store.patchGroup(home.group.id, { busyBotId: rando });
+    await until(() => joined().working?.some((bot) => bot.id === rando && bot.asker === `person:${jj}`) === true);
+    expect(joined().working).toEqual([{ id: rando, since: expect.any(Number), asker: `person:${jj}` }]);
+    const from = { botId: rando, name: "Rando", color: "blue" };
+    const read = store.appendMessage(home.group.threadId, { role: "bot", kind: "activity", from, tool: { name: "Read C:\\Users\\ada\\secret-plan.md" } });
+    await until(() => joined().working?.[0]?.step === "readingFile");
+    store.patchMessage(home.group.threadId, read.id, { tool: { name: read.tool!.name, ok: true } });
+    await until(() => joined().working?.[0]?.step === undefined);
+    store.appendMessage(home.group.threadId, { role: "bot", kind: "activity", from, tool: { name: "deploy_prod.sh --token s3cr3t" } });
+    store.appendMessage(home.group.threadId, { role: "bot", kind: "activity", from, tool: { name: "Bash" } });
+    await until(() => joined().working?.[0]?.step === "runningCommand");
+    expect(JSON.stringify(home.c.rooms())).not.toMatch(/secret-plan|deploy_prod|s3cr3t|Users/);
+    store.patchGroup(home.group.id, { busyBotId: null });
+    await until(() => joined().working?.length === 0);
     home.c.stop();
   });
 

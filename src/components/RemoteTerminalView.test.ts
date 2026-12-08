@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Bot, ScrollText } from "lucide-react";
@@ -20,6 +21,7 @@ import { ConnectionError } from "@/lib/error-text";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import * as usageStats from "@/lib/usage-stats";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
+import { paintRun, runPaint } from "@/lib/ansi-palette";
 import { RemoteTerminalView, snapshotText } from "./RemoteTerminalView";
 import { ProviderMark } from "./ProviderIcons";
 
@@ -94,6 +96,43 @@ const typingSnapshot = async (path: string) =>
   path.endsWith("/send") ? { screenText: "$ sent", sessionId: "s1", generation: 2 } : { screenText: "$", sessionId: "s1", generation: 2 };
 
 describe("RemoteTerminalView", () => {
+  it("paints the first phone snapshot with the active skin when the portal starts detached", async () => {
+    const portal = document.createElement("div");
+    const host = document.createElement("div");
+    const style = document.createElement("style");
+    style.textContent = ":root { color-scheme: light; --color-inset: #e3e6ec; --color-ink: #1b1d22; }";
+    document.head.append(style);
+    document.body.append(host);
+    const runs: TerminalRun[] = [
+      { t: "Levitating…", fg: "#ffe64b" },
+      { t: "Read 2 files", fg: "#999999" },
+      { t: "Working…", fg: "#999999", d: 1 },
+      { t: "○", fg: "#eeeeee" },
+      { t: "main | ctx 2k/200k", fg: "#999999" },
+    ];
+    store.api.mockResolvedValue({ screenText: runs.map((run) => run.t).join("\n"), screenRuns: runs.map((run) => [run]) });
+    const root = createRoot(host);
+    try {
+      await act(async () =>
+        root.render(createElement(I18nProvider, null, createElement("div", {
+          ref: (element: HTMLDivElement | null) => { if (element && !portal.isConnected) element.append(portal); },
+        }, createPortal(createElement(RemoteTerminalView, {
+          bot: { id: "bot-1", name: "Ada" }, visible: true, onClose: vi.fn(),
+        }), portal)))),
+      );
+      const palette = runPaint((name) => getComputedStyle(document.documentElement).getPropertyValue(`--color-${name}`).trim());
+      const expected = document.createElement("span");
+      const colors = runs.map((run) => {
+        expected.style.color = paintRun(run, palette).color!;
+        return expected.style.color;
+      });
+      expect([...host.querySelectorAll<HTMLSpanElement>("pre > span")].map((span) => span.style.color)).toEqual(colors);
+    } finally {
+      await act(async () => root.unmount());
+      style.remove();
+    }
+  });
+
   it.each([true, false])("counts remote-terminal only when visible (%s)", async (visible) => {
     const track = vi.spyOn(usageStats, "trackScreen").mockImplementation(() => {});
     store.api.mockResolvedValue({ screenText: "$" });

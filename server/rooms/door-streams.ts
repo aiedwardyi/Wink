@@ -3,8 +3,9 @@
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
-import type { AskEnd } from "../../shared/ask-end.ts";
+import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
+import type { ToolStep } from "../../shared/tool-step.ts";
 import type { RoomNotice } from "../store.ts";
 import type { RoomAuthor, RoomEntry, RoomFile } from "./db.ts";
 
@@ -26,6 +27,7 @@ export interface DoorEntry {
   files?: RoomFile[];
   typed?: string;
   askEnd?: AskEnd;
+  askWhy?: AskWhy;
 }
 
 export interface DoorState {
@@ -52,10 +54,12 @@ export interface LineReactions {
   marks: Array<{ emoji: string; by: string }>;
 }
 
-/** A bot answering now, on any PC in the room; `since` is when the host first saw it. */
+/** A bot answering now, on any PC in the room; `since` is when the host first saw it. A host bot also says whose ask ("host" or "person:<id>") and its step; older hosts send neither. */
 export interface RoomWorking {
   id: string;
   since: number;
+  asker?: string;
+  step?: ToolStep;
 }
 
 /** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. `status` is who is on now and which bots are answering. */
@@ -108,6 +112,7 @@ export const doorEntry = (entry: RoomEntry, bots = true): DoorEntry => ({
   ...(entry.files ? { files: entry.files } : {}),
   ...(entry.typed === undefined ? {} : { typed: entry.typed }),
   ...(entry.askEnd ? { askEnd: entry.askEnd } : {}),
+  ...(entry.askWhy ? { askWhy: entry.askWhy } : {}),
 });
 
 /** The only types builds before video and audio parse; any other fails their whole line or snapshot. */
