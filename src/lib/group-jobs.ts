@@ -93,14 +93,23 @@ export function askEndWhy(end: AskEnd, why: string | undefined, view: Parameters
 const FINISHED_MAX = 20;
 const ENDED: ReadonlySet<GroupJobState> = new Set(["done", "failed", "cancelled"]);
 
+function roomBotHere(bot: JobBot, { here, me }: Pick<GroupJobsInput, "here" | "me">): boolean {
+  return here?.has(bot.id) ?? (me.host ? !bot.owner : bot.owner === me.id);
+}
+
+export function roomBotPc(bot: JobBot, room: Pick<GroupJobsInput, "here" | "me" | "people" | "host">): string | null {
+  return roomBotHere(bot, room) ? null : bot.owner ? room.people.find(person => person.id === bot.owner)?.name ?? "" : room.host;
+}
+
+export function roomBotReachable(bot: JobBot, room: Pick<GroupJobsInput, "here" | "me" | "live" | "online">): boolean {
+  return roomBotHere(bot, room) || (room.live !== false && !(bot.owner && room.online && !room.online.includes(bot.owner)));
+}
+
 export function groupJobs(input: GroupJobsInput): GroupJob[] {
-  const { lines, bots, people, host, me, working, queued = [], online, live = true, needs, heard } = input;
-  const here = input.here ?? new Set(bots.filter((bot) => (me.host ? !bot.owner : bot.owner === me.id)).map((bot) => bot.id));
+  const { lines, bots, people, host, me, working, queued = [], needs, heard } = input;
   const index = new Map(lines.map((line, at) => [line.id, at]));
   const botOf = new Map(bots.map((bot) => [bot.id, bot]));
   const nameOf = (author: JobLine["author"]) => author.kind === "host" ? host || author.name : people.find((person) => person.id === author.id)?.name ?? author.name;
-  const pcOf = (bot: JobBot) => here.has(bot.id) ? null : bot.owner ? people.find((person) => person.id === bot.owner)?.name ?? "" : host;
-  const reachable = (bot: JobBot) => here.has(bot.id) || (live && !(bot.owner && online && !online.includes(bot.owner)));
   const jobs = new Map<string, GroupJob & { askId: string; line: number }>();
   const rowJob = new Map<string, GroupJob>();
   const newest = new Map<string, GroupJob>();
@@ -109,7 +118,7 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     : line.author.kind === "host" ? (me.host ? null : nameOf(line.author)) : line.author.id === me.id ? null : nameOf(line.author);
   const job = (at: number, bot: JobBot, state: GroupJobState) => {
     const ask = lines[at]!;
-    return { id: `${ask.id}:${bot.id}`, askId: ask.id, botId: bot.id, bot: bot.name, asker: askerOf(ask), pc: pcOf(bot), state, since: ask.at, line: at };
+    return { id: `${ask.id}:${bot.id}`, askId: ask.id, botId: bot.id, bot: bot.name, asker: askerOf(ask), pc: roomBotPc(bot, input), state, since: ask.at, line: at };
   };
   lines.forEach((row, at) => {
     const bot = row.author.kind === "bot" ? botOf.get(row.author.id) : undefined;
@@ -129,9 +138,9 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     const bot = botOf.get(entry.id);
     if (!bot || now.some((each) => each.botId === bot.id)) return;
     const asker = entry.asker === undefined ? undefined : roomByName(entry.asker, { me, host, people });
-    const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, ...(asker === undefined ? {} : { asker }), pc: pcOf(bot), state, since: entry.since ?? 0, ...(entry.step ? { step: entry.step } : {}) };
+    const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, ...(asker === undefined ? {} : { asker }), pc: roomBotPc(bot, input), state, since: entry.since ?? 0, ...(entry.step ? { step: entry.step } : {}) };
     if (needs?.has(bot.id)) made.state = "waiting";
-    else if (!reachable(bot)) Object.assign(made, { state: "unreachable", since: Math.max(made.since, heard ?? 0) });
+    else if (!roomBotReachable(bot, input)) Object.assign(made, { state: "unreachable", since: Math.max(made.since, heard ?? 0) });
     now.push(made);
   };
   for (const entry of working) add(entry, "working");
