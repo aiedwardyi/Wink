@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import { ensureMemorySyncDevice, loadMemorySyncLedger, pinMemoryJobOwner, saveMemorySyncLedger, tidiesHere, type MemorySyncLedger } from "./memory-sync.ts";
 import {
@@ -73,17 +74,34 @@ function operation(input: Partial<Parameters<typeof createSyncOperation>[0]> = {
 
 describe("profile sync operations", () => {
   it("imports only explicitly created section names and keeps the newest at the cap", () => {
+    const folder = mkdtempSync(join(tmpdir(), "orbit-profile-sync-section-"));
+    roots.push(folder);
     const assigned = operation({ entity: "section", entityId: "assigned", changes: { name: "Assigned", order: 0 } });
     const parts = ownOpSyncChanges({ entity: "section", entityId: "empty", changes: { name: "Empty", createdAt: 101 } });
-    expect(parts.map(({ changes }) => changes)).toEqual([{ name: "Empty" }, { createdAt: 101 }]);
-    const state = applySyncOperations(emptyProfileSyncState(), [assigned, ...parts.map((part, i) => operation({
-      ...part, operationId: `section-${i}`, sequence: i + 2,
-    }))]);
+    const paths = parts.map((part, i) => writeSyncOperation(folder, operation({ ...part, operationId: `section-${i}`, sequence: i + 2 })));
+    const legacySectionChanges = z.object({
+      name: z.string().trim().min(1).max(100).optional(),
+      order: z.number().int().min(0).max(10_000).optional(),
+    }).strict();
+    const legacyChanges = paths.map((path) => legacySectionChanges.parse(JSON.parse(readFileSync(path, "utf8")).changes));
+    expect(legacyChanges).toEqual([{ name: "Empty" }]);
+    const read = readSyncOperations(folder);
+    expect(read.invalidFiles).toEqual([]);
+    const state = applySyncOperations(emptyProfileSyncState(), [assigned, ...read.operations]);
     const saved = Array.from({ length: 100 }, (_, i) => ({ name: `Section ${i}`, createdAt: i + 1 }));
     const merged = mergeCreatedSections(saved, Object.values(state.sections));
     expect(merged).toHaveLength(100);
     expect(merged[0]).toEqual({ name: "Empty", createdAt: 101 });
     expect(merged.some(({ name }) => name === "Assigned" || name === "Section 0")).toBe(false);
+  });
+
+  it("still reads a section timestamp written as a separate op", () => {
+    const name = operation({ entity: "section", entityId: "empty", changes: { name: "Empty" } });
+    const timestamp = parseSyncOperationText(JSON.stringify({
+      ...name, operationId: "old-timestamp", sequence: 2, changes: { createdAt: 101 },
+    }));
+    const state = applySyncOperations(emptyProfileSyncState(), [name, timestamp]);
+    expect(mergeCreatedSections([], Object.values(state.sections))).toEqual([{ name: "Empty", createdAt: 101 }]);
   });
 
   it("keeps the original bot publisher across delayed and out-of-order edits", () => {

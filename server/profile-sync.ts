@@ -251,7 +251,11 @@ const CHANGE_SCHEMAS = { bot: portableBotChanges, section: sectionChanges, order
 
 function validateChanges(operation: ProfileSyncOperation): Record<string, unknown> | undefined {
   if (!operation.changes) return undefined;
-  const parsed = CHANGE_SCHEMAS[operation.entity].safeParse(operation.changes);
+  const createdAt = operation.entity === "section" && operation.changes.createdAt === undefined
+    ? /\.section-created-(\d+)$/.exec(operation.operationId)?.[1]
+    : undefined;
+  const changes = createdAt === undefined ? operation.changes : { ...operation.changes, createdAt: Number(createdAt) };
+  const parsed = CHANGE_SCHEMAS[operation.entity].safeParse(changes);
   if (!parsed.success) throw new Error(`Invalid ${operation.entity} sync changes`);
   return parsed.data as Record<string, unknown>;
 }
@@ -266,6 +270,11 @@ export function parseSyncOperation(value: unknown): ProfileSyncOperation {
 }
 
 export function createSyncOperation(input: Omit<ProfileSyncOperation, "format" | "version">): ProfileSyncOperation {
+  if (input.entity === "section" && input.changes?.createdAt !== undefined) {
+    const { createdAt, ...changes } = sectionChanges.parse(input.changes);
+    // Older readers reject new section fields but treat operation IDs as opaque.
+    input = { ...input, operationId: `${input.operationId}.section-created-${createdAt}`, changes };
+  }
   return parseSyncOperation({ format: PROFILE_SYNC_FORMAT, version: PROFILE_SYNC_VERSION, ...input });
 }
 
@@ -776,8 +785,7 @@ export function compatibleSyncChanges(synced: Record<string, string>, item: Sync
 
 /** Fields older builds reject travel separately so those builds can still read the rest. */
 export function ownOpSyncChanges(item: SyncEntityValues): SyncEntityValues[] {
-  const own = item.entity === "bot" ? ownOpFields(item.changes).map(([field]) => field)
-    : item.entity === "section" && "createdAt" in item.changes ? ["createdAt"] : [];
+  const own = item.entity === "bot" ? ownOpFields(item.changes).map(([field]) => field) : [];
   const rest = Object.fromEntries(Object.entries(item.changes).filter(([field]) => !own.includes(field)));
   return [rest, ...own.map((field) => ({ [field]: item.changes[field] }))]
     .filter((changes) => Object.keys(changes).length)
