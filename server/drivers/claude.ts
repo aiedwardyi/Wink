@@ -47,7 +47,7 @@ import type {
   SendTurnInput,
 } from "../contracts.ts";
 import { computerProxyEnv } from "../container-computer.ts";
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { cliNotAnswering, cliNotFound, newEventId, newId } from "../contracts.ts";
 import {
   classifyError,
   computeBackoff,
@@ -2350,8 +2350,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       });
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
       const env = claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account);
-      const version = await new Promise<string | null>((resolve) => cliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, resolve));
-      if (!version) return cliNotFound(config.cli);
+      const { version, absent } = await new Promise<{ version: string | null; absent: boolean }>((resolve) =>
+        cliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, (version, absent) => resolve({ version, absent })));
+      if (!version) return absent ? cliNotFound(config.cli) : cliNotAnswering(config.cli);
       const { signedIn: authenticated, account, identity, engineSignedIn } = await authStatus(opts?.rescan || opts?.refresh);
       if (input.account) admitted = authenticated === true;
       // claudeEnvironment strips ANTHROPIC_API_KEY, so turns run on the

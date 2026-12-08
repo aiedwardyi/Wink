@@ -59,7 +59,7 @@ beforeEach(() => {
   isAuthenticated = vi.fn(() => true);
   vi.spyOn(procs, "execCli").mockImplementation((cli, _args, _opts, cb) => {
     execCalls.push(cli);
-    cb(new Error("spawn ENOENT"), "");
+    cb(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }), "");
   });
   setWslGateForTests({ platform: "win32", env: {}, listRunning });
 });

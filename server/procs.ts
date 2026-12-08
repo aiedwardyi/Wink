@@ -23,6 +23,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { findCliCandidates, preferCli, resolveCliSpawn, type ResolvedSpawn } from "./env-path.ts";
 import { accountLaunch, type AccountContext } from "./account-policy.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
+import { isWslCommand } from "./wsl-gate.ts";
 
 export { killCliTree } from "./kill-cli-tree.ts";
 
@@ -124,6 +125,13 @@ export function cliRevision(cli: string): string | null {
   try { return binaryKey(cli, resolveCli(cli), undefined); } catch { return null; }
 }
 
+/** Only a launch with nothing runnable means the CLI is missing: no file, a file Windows can't start (npm's
+ * placeholder claude.exe), or 127 from WSL's shell. A slow or failing CLI is installed. */
+export function cliAbsent(err: Error | null, cli = ""): boolean {
+  const { code, syscall } = (err ?? {}) as { code?: unknown; syscall?: string };
+  return code === "ENOENT" || (code === "UNKNOWN" && syscall === "spawn") || (code === 127 && isWslCommand(cli));
+}
+
 export function execCli(
   cli: string,
   args: string[],
@@ -154,21 +162,26 @@ export function execCli(
   }
 }
 
-/** `cli --version`, else the first later `cli` on PATH that answers, which every later spawn of `cli` then runs. */
-export function cliVersion(cli: string, opts: ExecFileOptions & AccountLaunchOptions, cb: (version: string | null) => void): void {
+/** `cli --version`, else the first later `cli` on PATH that answers, which every later spawn of `cli` then runs.
+ * absent: no attempt found a file, so the CLI is missing rather than slow. */
+export function cliVersion(cli: string, opts: ExecFileOptions & AccountLaunchOptions, cb: (version: string | null, absent: boolean) => void): void {
   execCli(cli, ["--version"], opts, (err, stdout) => {
-    if (!err) return cb(stdout.trim());
+    if (!err) return cb(stdout.trim(), false);
+    let absent = cliAbsent(err);
     // Two npm shims can both run node.exe; only the whole launch tells them apart.
     const launch = (file: string) => JSON.stringify(resolveCli(file));
     const failed = launch(cli);
     preferCli(cli, null);
     const rest = findCliCandidates(cli).filter((file) => file !== cli && launch(file) !== failed);
     const next = (i: number): void => {
-      if (i === rest.length) return cb(null);
+      if (i === rest.length) return cb(null, absent);
       execCli(rest[i], ["--version"], opts, (err, stdout) => {
-        if (err) return next(i + 1);
+        if (err) {
+          absent &&= cliAbsent(err, rest[i]);
+          return next(i + 1);
+        }
         preferCli(cli, rest[i]);
-        cb(stdout.trim());
+        cb(stdout.trim(), false);
       });
     };
     next(0);

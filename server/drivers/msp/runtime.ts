@@ -24,12 +24,12 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../../contracts.ts";
+import { cliNotAnswering, cliNotFound, newEventId, newId } from "../../contracts.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { guardInput } from "../../auto-approve.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
-import { execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
+import { cliAbsent, execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
@@ -285,19 +285,21 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       const effectiveCli = () => wslCli ?? baseCli;
       let cliVersion: string | null = null;
       const isWslCli = () => /^\s*wsl(\.exe)?(\s|$)/i.test(effectiveCli());
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> =>
+      // onMiss hears whether each failed target was absent, so one slow route keeps the CLI installed.
+      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (absent: boolean) => void): Promise<string | null> =>
         new Promise((resolve) => {
           if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
           execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
+            if (err) onMiss?.(cliAbsent(err, target));
             if (!err) cliVersion = stdout.trim();
             resolve(err ? null : stdout.trim());
           });
         });
       // Same 3-step fallback as the ACP core: bare, wrapped, resolved — one
       // resolution steers snapshot probes and every turn alike.
-      const resolveCli = async (probeEnv: NodeJS.ProcessEnv) => {
+      const resolveCli = async (probeEnv: NodeJS.ProcessEnv, onMiss?: (absent: boolean) => void) => {
         const tried = new Set([baseCli]);
-        if (await probe(baseCli, probeEnv)) {
+        if (await probe(baseCli, probeEnv, onMiss)) {
           wslCli = null;
           return true;
         }
@@ -305,14 +307,14 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           const wrapped = support.wslProbeWrapper?.(baseCli) ?? null;
           if (wrapped && !tried.has(wrapped)) {
             tried.add(wrapped);
-            if (await probe(wrapped, probeEnv)) {
+            if (await probe(wrapped, probeEnv, onMiss)) {
               wslCli = wrapped;
               return true;
             }
           }
           if (!wslProbeAllowed()) return false;
           const resolved = await support.wslResolveCli?.(baseCli, probeEnv);
-          if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv))) {
+          if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv, onMiss))) {
             wslCli = resolved;
             return true;
           }
@@ -1527,11 +1529,12 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           withWslProbeReason(opts?.rescan ? "rescan" : "passive", async (): Promise<ProviderSnapshot> => {
             const env = childEnv();
             const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
-            const resolved = await resolveCli(env);
+            let absent = true;
+            const resolved = await resolveCli(env, (miss) => { absent &&= miss; });
             cliResolved = resolved ? Promise.resolve(true) : null;
             if (!resolved) {
               if (gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName) };
-              return cliNotFound(effectiveCli());
+              return absent ? cliNotFound(effectiveCli()) : cliNotAnswering(effectiveCli());
             }
             const version = await probe(effectiveCli(), env);
             const authenticated = await support.isAuthenticated(env, config);

@@ -23,7 +23,7 @@ import { applyCredentialAllowlist } from "../../config.ts";
 import { accountLaunch } from "../../account-policy.ts";
 import { shareUserSetup } from "../../account-shared-setup.ts";
 import { baseAccount } from "../../worker-resume.ts";
-import { describeSpawnFailure, execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
+import { cliAbsent, describeSpawnFailure, execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { captureToolDetail } from "../../tool-detail.ts";
 import { decodeInjectId, LOCAL_HOSTS } from "../local-inject.ts";
 import { experimentalAgents } from "../tool-catalog.ts";
@@ -124,7 +124,7 @@ import type {
   PrepareTurn,
   ProviderErrorCode,
 } from "../../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../../contracts.ts";
+import { cliNotAnswering, cliNotFound, newEventId, newId } from "../../contracts.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
 
@@ -382,12 +382,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // A later bare success clears it, so a native install always wins.
       let wslCli: string | null = null;
       const effectiveCli = () => wslCli ?? config.cli;
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> =>
+      // onMiss hears whether each failed target was absent, so one slow route keeps the CLI installed.
+      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (absent: boolean) => void): Promise<string | null> =>
         new Promise((resolve) => {
           if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
-          execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) =>
-            resolve(err ? null : stdout.trim()),
-          );
+          execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
+            if (err) onMiss?.(cliAbsent(err, target));
+            resolve(err ? null : stdout.trim());
+          });
         });
       const childEnv = (extraAllowed: readonly string[] = []) => {
         const source = { ...process.env, ...input.environment, PATH: augmentedPath() };
@@ -411,9 +413,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // probes fresh and refreshes the memo; turns reuse the memo.
       let cliProbe: Promise<{ cli: string; version: string } | null> | null = null;
       let cliProbeSawWsl = true;
-      const resolveCli = (probeEnv: NodeJS.ProcessEnv) => {
+      const resolveCli = (probeEnv: NodeJS.ProcessEnv, onMiss?: (absent: boolean) => void) => {
         const allowWsl = support.wslProbeWrapper === undefined || wslProbeAllowed();
-        const started = probeCliVersion(config.cli, probeEnv, process.platform, support.wslProbeWrapper, probe, allowWsl ? support.wslResolveCli : undefined).then(
+        const started = probeCliVersion(config.cli, probeEnv, process.platform, support.wslProbeWrapper, (target, env) => probe(target, env, onMiss), allowWsl ? support.wslResolveCli : undefined).then(
           (probed) => {
             // Side-effect, not a pure read: steers effectiveCli() for all
             // later spawns until the next rescan clears or replaces it.
@@ -1508,9 +1510,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
           const env = childEnv();
           const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
-          const probed = await resolveCli(env);
+          let absent = true;
+          const probed = await resolveCli(env, (miss) => { absent &&= miss; });
           if (!probed && gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName) };
-          if (!probed) return cliNotFound(effectiveCli());
+          if (!probed) return absent ? cliNotFound(effectiveCli()) : cliNotAnswering(effectiveCli());
           const authenticated = await support.isAuthenticated(env, config);
           lastCapture = authenticated ? capture() : null;
           if (input.account) admitted = authenticated === true;

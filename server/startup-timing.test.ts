@@ -29,7 +29,7 @@ describe("startup timing", () => {
     const auth = vi.spyOn(procs, "execCli").mockImplementation((_cli, _args, options, callback) => {
       answers.push(() => callback(null, JSON.stringify({ loggedIn: true, email: "startup@example.test", authMethod: "claude.ai", configDirectory: options.account?.home })));
     });
-    const version = vi.spyOn(procs, "cliVersion").mockImplementation((_cli, _options, callback) => callback("1.0.0"));
+    const version = vi.spyOn(procs, "cliVersion").mockImplementation((_cli, _options, callback) => callback("1.0.0", false));
     const serving = vi.fn();
     const loaded = (runInNewContext(`(async () => { ${load} })()`, {
       startupTiming: createStartupTiming({ write: () => {} }), registry, instanceConfigs: () => configs, cfg: {}, accounts: { snapshot: [] },

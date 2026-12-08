@@ -37,6 +37,7 @@ import { removeTestData } from "../testing/test-home.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "slow-version-cli.ts");
 
 /** Every credential this process could be holding, plus two nobody has heard
  * of yet — the allowlist has to exclude those for the same reason, under
@@ -3507,8 +3508,26 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: false, stopReason: "spawn_error" });
 
-    expect(await instance.snapshot()).toMatchObject({ state: "unavailable" });
+    expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
   });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    try {
+      instance = await ClaudeDriver.create({
+        instanceId: "claude-slow",
+        displayName: undefined,
+        environment: { SLOW_VERSION_DELAY_MS: "20000" },
+        enabled: true,
+        config: { cli: SLOW_CLI, permissionMode: "acceptEdits" },
+      });
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBeUndefined();
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+    }
+  }, 20_000);
 
   it("a missing project folder is named in the spawn error", async () => {
     await create();
