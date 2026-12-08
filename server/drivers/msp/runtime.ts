@@ -1533,7 +1533,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             const resolved = await resolveCli(env, (miss) => { absent &&= miss; });
             cliResolved = resolved ? Promise.resolve(true) : null;
             if (!resolved) {
-              if (gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName) };
+              if (gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName), ...(absent ? {} : { cliMissing: false }) };
               return absent ? cliNotFound(effectiveCli()) : cliNotAnswering(effectiveCli());
             }
             const version = await probe(effectiveCli(), env);

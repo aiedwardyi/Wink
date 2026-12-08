@@ -53,7 +53,7 @@ describe("needsCli / needsSignIn", () => {
 });
 
 describe("slow, checking and missing engines", () => {
-  const slow = instance({ state: "unavailable", reason: "`grok` did not answer --version" });
+  const slow = { ...instance({ state: "unavailable", reason: "`grok` did not answer --version", cliMissing: false }), install: { command: { win32: "install grok" } } };
   const checking = instance({ state: "checking" });
   const missing = instance({ state: "unavailable", reason: "`grok` CLI not found", cliMissing: true });
 

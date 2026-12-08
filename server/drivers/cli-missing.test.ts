@@ -67,7 +67,17 @@ describe("missing engine CLI", () => {
     try {
       const snapshot = await instance.snapshot();
       expect(snapshot.state).toBe("unavailable");
-      expect(snapshot.cliMissing).toBeUndefined();
+      expect(snapshot.cliMissing).toBe(false);
+    } finally { await instance.dispose(); }
+  });
+
+  it.skipIf(process.platform !== "win32")("reports an unlaunchable agy executable as not answering", async () => {
+    const cli = join(testHome(), "unlaunchable-agy.exe");
+    writeFileSync(cli, "invalid executable image");
+    const config = AntigravityDriver.decodeConfig({ cli });
+    const instance = await AntigravityDriver.create({ instanceId: "unlaunchable", displayName: "Unlaunchable", environment: {}, enabled: true, config });
+    try {
+      expect(await instance.snapshot()).toMatchObject({ state: "unavailable", reason: `\`${cli}\` did not answer --version`, cliMissing: false });
     } finally { await instance.dispose(); }
   });
 });

@@ -55,11 +55,9 @@ export function engineOffline(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state !== "available";
 }
 
-/** The agent CLI itself is absent. A slow or failing CLI is installed, so only
- * the server's cliMissing means Install. Local-model injection needs the CLI but
- * does not need its cloud account to be signed in. */
+/** Older snapshots can lack the flag and still need setup. */
 export function needsCli(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.cliMissing === true;
+  return instance?.snapshot.cliMissing ?? (instance?.snapshot.state === "unavailable" && Boolean(instance.install));
 }
 
 export type EngineBadge = "checking" | "not-installed" | "unavailable" | "sign-in" | "ready";

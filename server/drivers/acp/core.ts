@@ -1512,7 +1512,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
           let absent = true;
           const probed = await resolveCli(env, (miss) => { absent &&= miss; });
-          if (!probed && gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName) };
+          if (!probed && gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName), ...(absent ? {} : { cliMissing: false }) };
           if (!probed) return absent ? cliNotFound(effectiveCli()) : cliNotAnswering(effectiveCli());
           const authenticated = await support.isAuthenticated(env, config);
           lastCapture = authenticated ? capture() : null;

@@ -125,11 +125,11 @@ export function cliRevision(cli: string): string | null {
   try { return binaryKey(cli, resolveCli(cli), undefined); } catch { return null; }
 }
 
-/** Only a launch with nothing runnable means the CLI is missing: no file, a file Windows can't start (npm's
- * placeholder claude.exe), or 127 from WSL's shell. A slow or failing CLI is installed. */
-export function cliAbsent(err: Error | null, cli = ""): boolean {
-  const { code, syscall } = (err ?? {}) as { code?: unknown; syscall?: string };
-  return code === "ENOENT" || (code === "UNKNOWN" && syscall === "spawn") || (code === 127 && isWslCommand(cli));
+export function cliAbsent(err: Error | null, cli: string): boolean {
+  if (!err) return false;
+  const { code } = err as Error & { code?: string | number };
+  return code === "ENOENT" || (code === 127 && isWslCommand(cli))
+    || (process.platform === "win32" && code === 1 && /is not recognized as (?:an internal or external command|the name of a cmdlet)\b/i.test(err.message));
 }
 
 export function execCli(
@@ -167,7 +167,7 @@ export function execCli(
 export function cliVersion(cli: string, opts: ExecFileOptions & AccountLaunchOptions, cb: (version: string | null, absent: boolean) => void): void {
   execCli(cli, ["--version"], opts, (err, stdout) => {
     if (!err) return cb(stdout.trim(), false);
-    let absent = cliAbsent(err);
+    let absent = cliAbsent(err, cli);
     // Two npm shims can both run node.exe; only the whole launch tells them apart.
     const launch = (file: string) => JSON.stringify(resolveCli(file));
     const failed = launch(cli);

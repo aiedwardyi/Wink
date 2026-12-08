@@ -3523,7 +3523,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       const snap = await instance.snapshot();
       expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
-      expect(snap.cliMissing).toBeUndefined();
+      expect(snap.cliMissing).toBe(false);
     } finally {
       delete process.env.SLOW_VERSION_DELAY_MS;
     }
@@ -4686,9 +4686,9 @@ CALL :find_dp0
     expect(await (await create()).snapshot()).toMatchObject({ state: "available", version: "2.1.232 (Claude Code)" });
   });
 
-  it("reads Not installed, not signed out, when the placeholder is the only claude", async () => {
+  it("reports a Claude placeholder that fails to launch as not answering", async () => {
     install(false);
-    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", reason: "`claude` did not answer --version", cliMissing: false });
   });
 });
 

@@ -415,7 +415,7 @@ export interface ProviderSnapshot {
   /** "checking": the first probe has not answered yet; never saved. */
   state: "available" | "unavailable" | "checking";
   reason?: string;
-  /** `--version` did not answer: the CLI is missing, broken or too slow, so sign-in state is unknown. */
+  /** True for a failed CLI lookup, false when the CLI failed to answer. */
   cliMissing?: boolean;
   authenticated?: boolean;
   authChecked?: boolean;
@@ -589,6 +589,6 @@ let eventCounter = 0;
 // Usage reads cliMissing as Not Installed, so every driver builds this one snapshot.
 export const cliNotFound = (cli: string): ProviderSnapshot => ({ state: "unavailable", reason: `\`${cli}\` CLI not found`, cliMissing: true });
 // An installed CLI that is slow or failing; only cliNotFound means Install.
-export const cliNotAnswering = (cli: string): ProviderSnapshot => ({ state: "unavailable", reason: `\`${cli}\` did not answer --version` });
+export const cliNotAnswering = (cli: string): ProviderSnapshot => ({ state: "unavailable", reason: `\`${cli}\` did not answer --version`, cliMissing: false });
 export const newEventId = () => `ev-${Date.now().toString(36)}-${(eventCounter++).toString(36)}`;
 export const newId = () => crypto.randomUUID();

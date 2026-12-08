@@ -1150,7 +1150,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const env = childEnv();
     const { version, absent } = await new Promise<{ version: string | null; absent: boolean }>((resolve) => {
       execCli(config.cli, ["--version"], { timeout: 8000, env, ...launchPolicy }, (err, stdout) =>
-        resolve({ version: err ? null : stdout.trim(), absent: cliAbsent(err) }),
+        resolve({ version: err ? null : stdout.trim(), absent: cliAbsent(err, config.cli) }),
       );
     });
     if (!version) return absent ? cliNotFound(config.cli) : cliNotAnswering(config.cli);

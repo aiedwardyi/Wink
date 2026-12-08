@@ -1646,7 +1646,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
       const { version, missing } = await new Promise<{ version: string | null; missing: boolean }>((resolve) => {
         execCli(config.cli, ["--version"], { timeout: 8000, env: env() }, (err, stdout) =>
-          resolve({ version: err ? null : stdout.trim(), missing: cliAbsent(err) }),
+          resolve({ version: err ? null : stdout.trim(), missing: cliAbsent(err, config.cli) }),
         );
       });
       if (!version) return missing ? cliNotFound(config.cli) : cliNotAnswering(config.cli);

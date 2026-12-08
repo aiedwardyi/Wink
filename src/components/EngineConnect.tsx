@@ -85,7 +85,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     const installed = instance.snapshot.state === "available";
     const ready = engineReady(instance);
     const checking = engineChecking(instance);
-    const featured = recommended && !ready && !checking;
+    const unavailable = !installed && !checking && !needsCli(instance);
+    const featured = recommended && !ready && !checking && !unavailable;
     const attempt = attempts[instance.instanceId];
     const working = installing(instance);
     const failed = !installed && attempt?.failed;
@@ -110,7 +111,8 @@ export function EngineConnect({ instances, onRefresh, recheckOnFocus = true, til
     </div>;
     const help = featured && t(installed ? "chat.signInHelp" : "engineConnect.note", { name: instance.displayName });
     const helpClassName = "break-keep text-center text-[12px] leading-relaxed text-ink-secondary";
-    const button = installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
+    const button = unavailable ? named(t("engines.unavailable"))
+      : installed && !ready ? <EngineSignIn instance={signInAs(instance)} buttonLabel={content} buttonClassName={buttonClassName} row={named}
       note={help && <p className={`mt-1 ${helpClassName}`}>{help}</p>}
       onUpdated={(next) => { if (next.snapshot.authenticated === true) void onRefresh(); }} />
       // Launchers report spawn, not the window's end, so an open window never locks the button.

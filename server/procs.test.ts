@@ -174,10 +174,15 @@ describe("cliAbsent", () => {
   it("is missing only when nothing was found to run", () => {
     expect(cliAbsent(failed({ code: "ENOENT" }), "claude")).toBe(true);
     expect(cliAbsent(failed({ code: 127 }), "wsl muse")).toBe(true);
-    expect(cliAbsent(failed({ code: "UNKNOWN", syscall: "spawn" }), "claude")).toBe(true);
+  });
+
+  it.skipIf(process.platform !== "win32")("recognizes the Windows shell's command lookup failure", () => {
+    const err = Object.assign(new Error("'claude' is not recognized as an internal or external command,\r\noperable program or batch file."), { code: 1 });
+    expect(cliAbsent(err, "claude")).toBe(true);
   });
 
   it("keeps a slow, failing or unanswered CLI installed", () => {
+    expect(cliAbsent(failed({ code: "UNKNOWN", syscall: "spawn" }), "claude")).toBe(false);
     expect(cliAbsent(failed({ code: null, killed: true, signal: "SIGTERM" }), "claude")).toBe(false);
     expect(cliAbsent(failed({ code: 1 }), "codex")).toBe(false);
     expect(cliAbsent(failed({ code: 127 }), "muse")).toBe(false);

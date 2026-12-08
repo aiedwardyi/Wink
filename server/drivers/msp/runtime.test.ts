@@ -2103,7 +2103,7 @@ describe("MSP snapshot", () => {
     try {
       const snap = await instance.snapshot();
       expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
-      expect(snap.cliMissing).toBeUndefined();
+      expect(snap.cliMissing).toBe(false);
     } finally {
       delete process.env.SLOW_VERSION_DELAY_MS;
       await instance.dispose();

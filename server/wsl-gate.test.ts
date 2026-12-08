@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 
 import { createAcpDriver, type AcpSupport } from "./drivers/acp/core.ts";
 import { museIsAuthenticated, museWslFallbackCli } from "./drivers/acp/muse.ts";
+import { createMspDriver } from "./drivers/msp/runtime.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { recordEvents } from "./testing/events.ts";
 import * as procs from "./procs.ts";
@@ -23,7 +24,7 @@ let instance: ProviderInstance | null = null;
 
 /** A WSL-backed harness with the same three-step fallback as Meta Muse, so
  * the gate is exercised without depending on a real CLI being installed. */
-function gateDriver() {
+function gateDriver(runtime: "acp" | "msp") {
   const support: AcpSupport = {
     driverKind: "wslGateTest",
     displayName: "Gate Test",
@@ -38,16 +39,17 @@ function gateDriver() {
     wslResolveCli,
     isAuthenticated,
   };
-  return createAcpDriver(support);
+  return runtime === "msp" ? createMspDriver(support) : createAcpDriver(support);
 }
 
-async function createInstance() {
-  instance = await gateDriver().create({
+async function createInstance(runtime: "acp" | "msp" = "acp") {
+  const config = { cli: "gate-test-cli", fullAuto: false, prewarm: false };
+  instance = await gateDriver(runtime).create({
     instanceId: "wsl-gate",
     displayName: "Gate Test",
     environment: {},
     enabled: true,
-    config: { cli: "gate-test-cli", fullAuto: false, prewarm: false },
+    config,
   });
   return instance;
 }
@@ -112,6 +114,16 @@ describe("snapshot() under the gate", () => {
       state: "unavailable",
       reason: "Gate Test runs in WSL. Send it a message or press Check again to start WSL.",
     });
+  });
+
+  it.each(["acp", "msp"] as const)("keeps native timeout evidence while WSL is down in %s", async (runtime) => {
+    vi.mocked(procs.execCli).mockImplementation((cli, _args, _opts, cb) => {
+      execCalls.push(cli);
+      cb(Object.assign(new Error("probe timed out"), { killed: true }), "");
+    });
+    const inst = await createInstance(runtime);
+    expect(await inst.snapshot()).toMatchObject({ state: "unavailable", cliMissing: false });
+    expect(execCalls).toEqual(["gate-test-cli"]);
   });
 
   it("probes WSL exactly as before once a distro is running", async () => {

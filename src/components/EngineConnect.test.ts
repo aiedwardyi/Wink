@@ -91,6 +91,19 @@ afterEach(async () => {
   Object.assign(window, { ogb: undefined });
 });
 
+it.each([false, true])("keeps a slow first-run engine unavailable with install bridge: %s", async (bridge) => {
+  const openEngineInstall = vi.fn(async () => "running");
+  Object.assign(window, { ogb: bridge ? { platform: "win32", openEngineInstall } : undefined });
+  instances = [{ ...instances[0]!, snapshot: { state: "unavailable", cliMissing: false } }];
+  await render(createElement(EngineConnect, { instances, onRefresh: refreshInstances }));
+  const row = host.querySelector('[data-engine-connect="claude"]')!;
+  expect(row.textContent).toContain("Unavailable");
+  expect(row.textContent).not.toContain("Install");
+  await act(async () => row.querySelector("button")?.click());
+  expect(openEngineInstall).not.toHaveBeenCalled();
+  expect(host.querySelector("[data-engine-connect-commands]")).toBeNull();
+});
+
 describe("first engine connection", () => {
   it.each(["en", "ko"] as const)("keeps installed CLI sign-in when Main is signed out in %s", async (locale) => {
     persistPreference(locale);
