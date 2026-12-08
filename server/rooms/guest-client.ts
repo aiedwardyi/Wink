@@ -146,7 +146,7 @@ export interface JoinedView {
   /** This PC's own bots the room still lists, by the host's id. */
   myBots: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: string }>;
   /** Other bots answering now, on the host's PC or a teammate's; only while live. */
-  working: Array<{ id: string; since: number }>;
+  working: Array<{ id: string; since: number; asker?: string; step?: ToolStep }>;
   /** People with the room open now; empty from a host that does not say. */
   online: string[];
   /** Host bots waiting on a person's answer or approval; only while live. */
