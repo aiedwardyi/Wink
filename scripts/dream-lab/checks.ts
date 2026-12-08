@@ -8,7 +8,7 @@ import { askAll, memoryBlock, recallRows, type Arm, type Question, type Verdict 
 import { type ModelName, addUsage, type Usage, zero } from "./cli.ts";
 import { rowsHold, touchedBy } from "./gates.ts";
 import { BACKUP_TOPIC } from "./secrets.ts";
-import { hunks, journalOf, lineDiff, rulesLeft, sameFiles, size, treeBytes, undoAfterEdit, undoJournal, type Files } from "./notes.ts";
+import { hunks, journalOf, lineDiff, rulesLeft, sameFiles, size, treeBytes, treeSha, undoAfterEdit, undoJournal, type Files } from "./notes.ts";
 import { filedKind, type Change } from "./engines.ts";
 
 const loaded = (raw: string) => loadedMemory(raw).text;
@@ -180,6 +180,7 @@ export async function measure(o: {
       loadedAfter: size(loaded(memAfter)),
       totalBefore: treeBytes(o.before),
       totalAfter: treeBytes(o.final),
+      treeAfter: treeSha(o.final),
       linesRemoved: diff.removed,
       linesAdded: diff.added,
       kept: o.kept.length,

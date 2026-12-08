@@ -45,7 +45,7 @@ export function appendLines(path: string, text: string): void {
   try {
     const { size } = fstatSync(fd);
     const last = Buffer.alloc(1);
-    const lead = size > 0 && !text.startsWith("\n") && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a ? "\n" : "";
+    const lead = size > 0 && !/^\r?\n/.test(text) && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a ? "\n" : "";
     writeFileSync(fd, `${lead}${text}`);
     fsyncSync(fd);
   } finally {

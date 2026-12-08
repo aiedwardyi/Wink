@@ -95,13 +95,13 @@ function readable(arm: Arm, path: string, seen: string): string | null {
 }
 
 /** One fresh session: answer, or READ a named file and then answer. */
-export async function answerOnce(arm: Arm, q: Question, given: { system: string; turn: string }, kind: string, model: ModelName = "haiku"): Promise<{ answer: string; from: string; reads: string[]; usage: Usage }> {
+export async function answerOnce(arm: Arm, q: Question, given: { system: string; turn: string }, kind: string, model: ModelName = "haiku", onError?: () => void): Promise<{ answer: string; from: string; reads: string[]; usage: Usage }> {
   const usage = zero();
   const system = `${RULES}\n\n${given.system}`;
   let prompt = given.turn;
   const reads: string[] = [];
   for (let step = 0; step < 3; step++) {
-    const reply = await ask({ model, system, prompt, kind, tag: `${arm.id}:${q.id}` });
+    const reply = await ask({ model, system, prompt, kind, tag: `${arm.id}:${q.id}`, onError });
     addUsage(usage, reply.usage);
     if (reply.error) return { answer: `[error] ${reply.error.slice(0, 80)}`, from: "error", reads, usage };
     const read = /^\s*READ\s+(\S+)\s*$/m.exec(reply.text);
@@ -176,13 +176,13 @@ export function useStrictGrades(file: string) {
   }
 }
 const strictKey = (q: Question, answer: string) => sha(`${q.id}\0${q.expected}\0${answer}`);
-export async function strictGrade(items: Array<{ q: Question; answer: string }>, kind: string): Promise<boolean[]> {
+export async function strictGrade(items: Array<{ q: Question; answer: string }>, kind: string, onError?: () => void): Promise<boolean[]> {
   const out = items.map(({ q, answer }) => strictMemo.get(strictKey(q, answer)) ?? false);
   const missing = items.map((item, index) => (strictMemo.has(strictKey(item.q, item.answer)) || item.answer.startsWith("[error]") ? -1 : index)).filter((index) => index >= 0);
   const slices: number[][] = [];
   for (let start = 0; start < missing.length; start += 25) slices.push(missing.slice(start, start + 25));
   await Promise.all(slices.map(async (slice) => {
-    const reply = await ask({ model: "sonnet", system: GRADE_RULES, prompt: gradePrompt(slice.map((index) => items[index]!)), kind: `${kind}-strict` });
+    const reply = await ask({ model: "sonnet", system: GRADE_RULES, prompt: gradePrompt(slice.map((index) => items[index]!)), kind: `${kind}-strict`, onError });
     const parsed = jsonOf<Record<string, string>>(reply.text) ?? {};
     slice.forEach((index, k) => {
       const said = parsed[`I${k + 1}`];
@@ -215,7 +215,7 @@ const remember = (key: string, runs: Run[]) => {
 };
 
 let thread = 0;
-export type AskPlan = { first: (q: Question) => number; fresh?: boolean; max?: number; kind: string; strict?: (q: Question) => boolean; reader?: ModelName; system?: (arm: Arm) => string; turn?: (arm: Arm, q: Question, given: { system: string; turn: string; rows: string[] }) => string };
+export type AskPlan = { first: (q: Question) => number; fresh?: boolean; max?: number; kind: string; strict?: (q: Question) => boolean; reader?: ModelName; system?: (arm: Arm) => string; turn?: (arm: Arm, q: Question, given: { system: string; turn: string; rows: string[] }) => string; onError?: () => void };
 
 /**
  * Every question on one arm. A question asked 3 times starts at afterVerdict; asked once, a right answer passes and a wrong one
@@ -235,12 +235,13 @@ export async function askAll(arm: Arm, questions: readonly Question[], plan: Ask
   }));
   const state = new Map<string, { runs: Run[]; target: number; cached: boolean }>();
   for (const { q, key } of inputs) {
-    const old = (plan.fresh ? [] : cache.get(key) ?? []).map((run) => checked(q, run));
+    const saved = plan.fresh ? [] : cache.get(key) ?? [];
+    const old = saved.filter((run) => !plan.onError || !run.answer.startsWith("[error]")).map((run) => checked(q, run));
     state.set(q.id, { runs: [...old], target: Math.max(plan.first(q), old.length ? 0 : 1), cached: old.length > 0 });
   }
   const regrade = inputs.flatMap(({ q }) => (plan.strict?.(q) ? state.get(q.id)!.runs.map((run, at) => ({ q, at, answer: run.answer })) : []));
   if (regrade.length) {
-    const rights = await strictGrade(regrade, `${plan.kind}-grade`);
+    const rights = await strictGrade(regrade, `${plan.kind}-grade`, plan.onError);
     regrade.forEach(({ q, at }, index) => {
       const s = state.get(q.id)!;
       s.runs[at] = checked(q, { ...s.runs[at]!, right: rights[index]! });
@@ -270,9 +271,9 @@ export async function askAll(arm: Arm, questions: readonly Question[], plan: Ask
     if (!work.length) break;
     if (!warm && work.length > 1) {
       const head = work[0]!;
-      const one = await answerOnce(arm, head.q, head.given, plan.kind, plan.reader);
+      const one = await answerOnce(arm, head.q, head.given, plan.kind, plan.reader, plan.onError);
       addUsage(usage, one.usage);
-      const [right] = plan.strict?.(head.q) ? await strictGrade([{ q: head.q, answer: one.answer }], `${plan.kind}-grade`) : await grade([{ q: head.q, answer: one.answer }], `${plan.kind}-grade`);
+      const [right] = plan.strict?.(head.q) ? await strictGrade([{ q: head.q, answer: one.answer }], `${plan.kind}-grade`, plan.onError) : await grade([{ q: head.q, answer: one.answer }], `${plan.kind}-grade`);
       const run = checked(head.q, { right: right!, answer: one.answer, from: one.from, reads: one.reads });
       state.get(head.q.id)!.runs.push(run);
       remember(head.key, [run]);
@@ -280,12 +281,12 @@ export async function askAll(arm: Arm, questions: readonly Question[], plan: Ask
     }
     warm = true;
     const jobs = work.flatMap((item) => Array.from({ length: Math.max(0, item.n) }, () => item));
-    const answers = await Promise.all(jobs.map((item) => answerOnce(arm, item.q, item.given, plan.kind, plan.reader)));
+    const answers = await Promise.all(jobs.map((item) => answerOnce(arm, item.q, item.given, plan.kind, plan.reader, plan.onError)));
     answers.forEach((one) => addUsage(usage, one.usage));
     const items = jobs.map((item, index) => ({ q: item.q, answer: answers[index]!.answer }));
     const strictAt = items.map((item, index) => (plan.strict?.(item.q) ? index : -1)).filter((index) => index >= 0);
     const looseAt = items.map((item, index) => (plan.strict?.(item.q) ? -1 : index)).filter((index) => index >= 0);
-    const [loose, tight] = await Promise.all([grade(looseAt.map((index) => items[index]!), `${plan.kind}-grade`), strictGrade(strictAt.map((index) => items[index]!), `${plan.kind}-grade`)]);
+    const [loose, tight] = await Promise.all([grade(looseAt.map((index) => items[index]!), `${plan.kind}-grade`), strictGrade(strictAt.map((index) => items[index]!), `${plan.kind}-grade`, plan.onError)]);
     const rights: boolean[] = new Array(items.length).fill(false);
     looseAt.forEach((index, k) => (rights[index] = loose[k]!));
     strictAt.forEach((index, k) => (rights[index] = tight[k]!));

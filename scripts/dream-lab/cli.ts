@@ -84,7 +84,7 @@ export class EngineQuotaError extends Error {
 let quotaError: EngineQuotaError | undefined;
 
 /** One fresh headless session: no tools, no settings, no MCP, no session file. kind tags the ledger row. */
-export async function ask(o: { model: ModelName; system: string; prompt: string; kind: string; tag?: string; timeoutMs?: number; effort?: string }): Promise<Reply> {
+export async function ask(o: { model: ModelName; system: string; prompt: string; kind: string; tag?: string; timeoutMs?: number; effort?: string; onError?: () => void }): Promise<Reply> {
   if (!scratch) throw new Error("useScratch first");
   if (quotaError) throw quotaError;
   let last: Reply = { text: "", usage: zero(), error: "not run" };
@@ -92,10 +92,11 @@ export async function ask(o: { model: ModelName; system: string; prompt: string;
     last = await pool.run(async () => {
       if (quotaError) throw quotaError;
       const reply = await once(o);
+      if (reply.error !== null) o.onError?.();
       if (reply.error && ACCOUNT_LIMIT.test(reply.error)) quotaError ??= new EngineQuotaError(reply.error);
       return reply;
     });
-    if (quotaError || !last.error || !TRANSIENT.test(last.error)) break;
+    if (quotaError || o.onError || !last.error || !TRANSIENT.test(last.error)) break;
     await new Promise((done) => setTimeout(done, 3_000 * 2 ** attempt));
   }
   const row = totals.get(o.kind) ?? zero();
@@ -137,7 +138,7 @@ function once(o: { model: ModelName; system: string; prompt: string; timeoutMs?:
         usage.cacheWrite = used.cache_creation_input_tokens ?? 0;
         usage.output = used.output_tokens ?? 0;
         usage.usd = parsed.total_cost_usd ?? 0;
-        if (parsed.is_error || code !== 0) return finish({ text: "", usage, error: String(parsed.result ?? parsed.api_error_status ?? `exited ${code}`) });
+        if (parsed.is_error || code !== 0) return finish({ text: "", usage, error: String(parsed.result || parsed.api_error_status || `exited ${code}`) });
         return finish({ text: String(parsed.result ?? ""), usage, error: null });
       } catch {
         return finish({ text: "", usage, error: stderr.trim().slice(0, 300) || `exited ${code}` });

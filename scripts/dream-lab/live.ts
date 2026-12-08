@@ -1,6 +1,6 @@
 // Dreaming on a bot's own notes. Only the test bots below are ever written, and only their MEMORY.md and memory/*.md under
-// <root>/workspaces/<id>. Every file read is backed up with its sha-256 before any write; a file that changed since the read stops
-// the bot's whole write; Undo puts the backup's bytes back, keeping lines the bot added since.
+// <root>/workspaces/<id>. Every file read is backed up with its sha-256 before any write. Appended lines survive landing and Undo.
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -52,6 +52,11 @@ export function backUp(dir: string, o: { root: string; bot: string; files: Files
 }
 
 const shaOf = (text: string | undefined) => (text === undefined ? null : sha(text));
+const startsLine = (text: string) => /^\r?\n/.test(text);
+function lineAppend(before: string, after: string): string | undefined {
+  const tail = appendedLines(before, after);
+  if (!tail || !before || before.endsWith("\n") || startsLine(tail)) return tail;
+}
 type Carried = { before: string; after: string; length: number };
 type Night = { bot: string; at: number; journal: Record<string, { before: string | null; after: string | null; carried?: Carried }> };
 type NoteWrite = { path: string; before: string | undefined; after: string | undefined };
@@ -67,11 +72,12 @@ function readNote(path: string): string | undefined {
   }
 }
 
-function writeNote({ path, before, after }: NoteWrite, pinPath: string, written: Written[], carry?: (change: Carried) => void): void {
+function writeNote({ path, before, after }: NoteWrite, pinPath: string, written: Written[], checkWritten: () => void, carry?: (change: Carried) => void): void {
   if (before === after) return;
   const changed = () => new Error(`changed during the write: ${path}`);
   if (before === undefined) {
     mkdirSync(dirname(path), { recursive: true });
+    checkWritten();
     const fd = openSync(path, "wx", 0o600);
     const result = { path, after };
     written.push(result);
@@ -87,9 +93,10 @@ function writeNote({ path, before, after }: NoteWrite, pinPath: string, written:
     return;
   }
   const write = { path, after, pin: pinPath };
-  const swapped = swapNoteFile(path, (current) => appendedLines(before, current) !== undefined, (pin, current) => {
+  const swapped = swapNoteFile(path, (current) => lineAppend(before, current) !== undefined, (pin, current) => {
     const pinned = lstatSync(pin, { bigint: true });
     const check = () => {
+      checkWritten();
       const target = lstatSync(path, { bigint: true, throwIfNoEntry: false });
       if (target?.ino !== pinned.ino || target.dev !== pinned.dev) throw changed();
     };
@@ -105,10 +112,10 @@ function writeNote({ path, before, after }: NoteWrite, pinPath: string, written:
     }
     written.push(write);
   }, (_pin, current, late) => {
-    const tail = appendedLines(before, late);
+    const tail = lineAppend(before, late);
     if (tail === undefined || appendedLines(current, late) === undefined || (tail && after === undefined)) throw changed();
     if (tail && after !== undefined) {
-      const lead = after && !after.endsWith("\n") && !tail.startsWith("\n") ? "\n" : "";
+      const lead = after && !after.endsWith("\n") && !startsLine(tail) ? "\n" : "";
       const merged = after + lead + tail;
       if (readNote(path) !== after) throw changed();
       carry?.({ before: sha(late), after: sha(merged), length: tail.length });
@@ -132,8 +139,11 @@ function putBack({ path, after, pin }: Written): void {
     linkSync(pin, path);
     return;
   }
-  const tail = after !== undefined && now !== undefined ? appendedLines(after, now) : undefined;
-  if (tail === undefined) throw new Error(`changed before it could be put back: ${path}`);
+  const tail = after !== undefined && now !== undefined ? lineAppend(after, now) : undefined;
+  if (tail === undefined) {
+    if (pin && now !== undefined && lineAppend(readFileSync(pin, "utf8"), now) !== undefined) return;
+    throw new Error(`changed before it could be put back: ${path}`);
+  }
   if (pin) {
     if (tail) appendLines(pin, tail);
     if (readNote(path) !== now) throw new Error(`changed before it could be put back: ${path}`);
@@ -151,17 +161,33 @@ function putBack({ path, after, pin }: Written): void {
 
 function writeNotes(ws: string, id: string, changes: NoteWrite[], carry?: (path: string, change: Carried) => void): void {
   const written: Written[] = [];
+  const checkWritten = () => {
+    if (!carry) return;
+    for (const { path, after } of written) {
+      const now = readNote(path);
+      if (now !== after && (now === undefined || after === undefined || lineAppend(after, now) === undefined)) {
+        throw new Error(`changed during the write: ${path}`);
+      }
+    }
+  };
   let settled = false;
   try {
-    for (const change of changes) writeNote(change, notePin(ws, id, change.path), written, carry && ((append) => carry(change.path, append)));
+    for (const change of changes) writeNote(change, notePin(ws, id, change.path), written, checkWritten, carry && ((append) => carry(change.path, append)));
+    checkWritten();
     settled = true;
   } catch (error) {
-    try {
-      for (const result of written.reverse()) putBack(result);
-      settled = true;
-    } catch (rollback) {
-      throw new AggregateError([error, rollback], `write failed and could not put the notes back: ${String(rollback)}`);
+    const failures: unknown[] = [];
+    for (const result of written.reverse()) {
+      try {
+        putBack(result);
+      } catch (rollback) {
+        failures.push(rollback);
+      }
     }
+    if (failures.length) {
+      throw new AggregateError([error, ...failures], `${String(error)}; could not put back every note: ${failures.join(", ")}`);
+    }
+    settled = true;
     throw error;
   } finally {
     if (settled) {
@@ -171,8 +197,7 @@ function writeNotes(ws: string, id: string, changes: NoteWrite[], carry?: (path:
 }
 
 /**
- * The night's notes written over the read, when no file of the read (or one the night creates) changed since: otherwise nothing is
- * written and the changed paths come back. The night's own text is kept beside the backup for Undo.
+ * Land over the read and carry appended lines forward. Refuse rewrites, missing files or new-path collisions before writing.
  */
 export function land(o: { root: string; bot: string; read: Files; after: Files; backup: Backup }): { written: string[]; changed: string[] } {
   if (!(o.bot in LIVE_BOTS)) throw refuseBot(o.bot);
@@ -180,10 +205,19 @@ export function land(o: { root: string; bot: string; read: Files; after: Files; 
   const paths = Object.keys(journalOf(o.read, o.after)).sort();
   const targets = new Map(paths.map((path) => [path, liveFile(o.root, o.bot, path)]));
   const ws = resolve(o.root, "workspaces", o.bot);
-  const now = readTree(ws);
   const changed = [...new Set([
-    ...Object.keys(o.read).filter((path) => shaOf(now[path]) !== sha(o.read[path]!)),
-    ...paths.filter((path) => o.read[path] === undefined && now[path] !== undefined),
+    ...Object.entries(o.read).filter(([path, before]) => {
+      try {
+        const now = readFileSync(join(ws, ...path.split("/")));
+        if (!isUtf8(now)) return true;
+        const tail = lineAppend(before, now.toString("utf8"));
+        return tail === undefined || (tail !== "" && targets.has(path) && o.after[path] === undefined);
+      } catch (error) {
+        if (["ENOENT", "EISDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return true;
+        throw error;
+      }
+    }).map(([path]) => path),
+    ...paths.filter((path) => o.read[path] === undefined && lstatSync(targets.get(path)!, { throwIfNoEntry: false })),
   ])].sort();
   if (changed.length) return { written: [], changed };
   const night: Night = { bot: o.bot, at: Date.now(), journal: Object.fromEntries(paths.map((path) => [path, { before: shaOf(o.read[path]), after: shaOf(o.after[path]) }])) };

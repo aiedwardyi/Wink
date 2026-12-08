@@ -1,7 +1,7 @@
 // Zero-token checks of dreaming on real notes, on a synthetic root (no real notes).
 // node --test --experimental-strip-types scripts/dream-lab/live.node-test.mjs
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -20,12 +20,13 @@ const AFTER = {
 };
 
 function setup(bot = WINK) {
-  const root = mkdtempSync(join(tmpdir(), "dream-live-test-"));
+  const scratch = process.env.ORBIT_SCRATCH ?? tmpdir();
+  const root = mkdtempSync(join(scratch, "dream-live-test-"));
   const dir = join(root, "workspaces", bot);
   mkdirSync(join(dir, "memory"), { recursive: true });
   for (const [path, text] of Object.entries(BEFORE)) writeFileSync(join(dir, ...path.split("/")), text);
   writeFileSync(join(dir, "config.json"), "{}");
-  return { root, dir, backups: mkdtempSync(join(tmpdir(), "dream-live-backups-")) };
+  return { root, dir, backups: mkdtempSync(join(scratch, "dream-live-backups-")) };
 }
 
 test("only the named test bots' memory files can be written", () => {
@@ -50,17 +51,53 @@ test("a backup holds every read file with its sha-256 and is never reused", () =
   assert.throws(() => backUp(dir, { root, bot: WINK, files: BEFORE }), /already exists/);
 });
 
-test("a file that changed since the read stops the bot's whole write", () => {
+test("landing leaves a line appended to an untouched side file alone", () => {
   const { root, dir, backups } = setup();
   const backup = backUp(join(backups, "backup-wink-1"), { root, bot: WINK, files: BEFORE });
   const added = "- the bot wrote this during the night\n";
   writeFileSync(join(dir, "memory", "cabin.md"), BEFORE["memory/cabin.md"] + added);
+  assert.deepEqual(land({ root, bot: WINK, read: BEFORE, after: AFTER, backup }), { written: ["MEMORY.md", "memory/kiln.md"], changed: [] });
+  assert.deepEqual(readTree(dir), { ...AFTER, "memory/cabin.md": BEFORE["memory/cabin.md"] + added });
+});
+
+test("landing and undo carry lines appended to MEMORY.md since the read", () => {
+  const { root, dir, backups } = setup();
+  const backup = backUp(join(backups, "backup-wink-1"), { root, bot: WINK, files: BEFORE });
+  const tail = "\r\n- the bot wrote this during the night\r\n";
+  writeFileSync(join(dir, "MEMORY.md"), MEMORY + tail);
+  assert.deepEqual(land({ root, bot: WINK, read: BEFORE, after: AFTER, backup }), { written: ["MEMORY.md", "memory/kiln.md"], changed: [] });
+  assert.deepEqual(readTree(dir), { ...AFTER, "MEMORY.md": AFTER["MEMORY.md"] + tail });
+  assert.deepEqual(undo({ root, bot: WINK, dir: backup.dir }), { restored: ["MEMORY.md", "memory/kiln.md"], exact: false });
+  assert.deepEqual(readTree(dir), { ...BEFORE, "MEMORY.md": MEMORY + tail });
+});
+
+test("rewriting, truncating or deleting an untouched file stops the whole write", () => {
+  const { root, dir, backups } = setup();
+  const backup = backUp(join(backups, "backup-wink-1"), { root, bot: WINK, files: BEFORE });
+  const side = join(dir, "memory", "cabin.md");
+  for (const text of ["The key moved.\n", BEFORE["memory/cabin.md"].slice(0, -1), undefined]) {
+    if (text === undefined) unlinkSync(side);
+    else writeFileSync(side, text);
+    assert.deepEqual(land({ root, bot: WINK, read: BEFORE, after: AFTER, backup }), { written: [], changed: ["memory/cabin.md"] });
+    assert.equal(readFileSync(join(dir, "MEMORY.md"), "utf8"), MEMORY);
+    assert.equal(existsSync(join(dir, "memory", "kiln.md")), false);
+  }
+});
+
+test("an append that extends the last line stops the whole write", () => {
+  const { root, dir, backups } = setup();
+  const backup = backUp(join(backups, "backup-wink-1"), { root, bot: WINK, files: BEFORE });
+  const extended = MEMORY + " This changes the last line.\n";
+  writeFileSync(join(dir, "MEMORY.md"), extended);
   const out = land({ root, bot: WINK, read: BEFORE, after: AFTER, backup });
-  assert.deepEqual(out, { written: [], changed: ["memory/cabin.md"] });
-  assert.equal(readFileSync(join(dir, "MEMORY.md"), "utf8"), MEMORY);
+  assert.deepEqual(out, { written: [], changed: ["MEMORY.md"] });
+  assert.equal(readFileSync(join(dir, "MEMORY.md"), "utf8"), extended);
   assert.equal(existsSync(join(dir, "memory", "kiln.md")), false);
-  // a side file the night would create, made by the bot meanwhile, stops it too
-  writeFileSync(join(dir, "memory", "cabin.md"), BEFORE["memory/cabin.md"]);
+});
+
+test("a side file created since the read stops the whole write", () => {
+  const { root, dir, backups } = setup();
+  const backup = backUp(join(backups, "backup-wink-1"), { root, bot: WINK, files: BEFORE });
   writeFileSync(join(dir, "memory", "kiln.md"), "- the bot's own kiln note\n");
   assert.deepEqual(land({ root, bot: WINK, read: BEFORE, after: AFTER, backup }).changed, ["memory/kiln.md"]);
 });

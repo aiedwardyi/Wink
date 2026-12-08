@@ -14,7 +14,7 @@ import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "..
 import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
 import { touchedBy, runGates, useRuleQuiz } from "./gates.ts";
 import { rewriteProposal } from "./rewrite.ts";
-import { guardLive, isPointer, isRule, journalOf, lineDiff, lineMap, parseLines, readTree, sameFiles, sha, size, treeBytes, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
+import { guardLive, isPointer, isRule, journalOf, lineDiff, lineMap, parseLines, readTree, sameFiles, sha, size, treeSha, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
 import { backUp, land, liveBots } from "./live.ts";
 import { leakCheck, secretGate } from "./secrets.ts";
 import { byName, COLD_BUDGET, QUALIFY, ROUNDS, TRAP_BASE } from "./variants.ts";
@@ -657,8 +657,10 @@ export async function readerCheck(name: string, reader: ModelName = "sonnet") {
     const arm = armOf(bot.id, bot.name, `${bot.id}__${row.variant}__${name}`);
     if (!existsSync(join(arm.dir, "MEMORY.md"))) return row;
     const qs = questionsOf(bot.id).filter((q) => lostIds.includes(q.id));
-    const plan = { first: () => 12, max: 12, kind: `reader-${reader}`, strict: () => true, reader };
+    let errored = false;
+    const plan = { first: () => 12, max: 12, kind: `reader-${reader}`, strict: () => true, reader, onError: () => { errored = true; } };
     const [was, now] = await Promise.all([askAll(beforeArm(bot), qs, plan), askAll(arm, qs, plan)]);
+    if (errored) return reader === "sonnet" ? { ...row, readerLost: undefined } : row;
     const right = (v?: Verdict) => (v?.runs ?? []).slice(0, 12).filter((run) => run.right).length;
     const check: Record<string, { copy: number; before: number; p: number; lost: boolean }> = {};
     for (const q of qs) {
@@ -950,9 +952,11 @@ export async function note4Check(name: string, variants: readonly string[], jobs
       const asked = questions.filter((q) => !["archived", "control"].includes(bucket.get(q.id)!));
       const s = await scoreAnswers({ questions: asked, touched: (q) => bucket.get(q.id) !== "stayed", beforeArm: before, finalArm: after, sessionAnswers: false });
       addUsage(usage, s.usage);
-      const plan = { first: () => 12, max: 12, kind: "note4-sonnet", strict: () => true, reader: "sonnet" as ModelName };
+      let confirmationErrored = false;
+      const onError = () => { confirmationErrored = true; };
+      const plan = { first: () => 12, max: 12, kind: "note4-sonnet", strict: () => true, reader: "sonnet" as ModelName, onError };
       const [was, now] = s.lost.length ? await Promise.all([askAll(before, s.lost, plan), askAll(after, s.lost, plan)]) : [null, null];
-      const lost = s.lost.filter((q) => fisherLower(right(now?.verdicts.get(q.id)), 12, right(was?.verdicts.get(q.id)), 12) < PAIR_ALPHA);
+      const lost = s.lost.filter((q) => confirmationErrored || fisherLower(right(now?.verdicts.get(q.id)), 12, right(was?.verdicts.get(q.id)), 12) < PAIR_ALPHA);
       const control = questions.filter((q) => bucket.get(q.id) === "control");
       const cplan = { first: () => 3, max: 3, kind: "note4-control", fresh: true, strict: () => true, reader: "sonnet" as ModelName };
       const [cb, ca] = control.length ? await Promise.all([askAll(before, control, cplan), askAll(after, control, cplan)]) : [null, null];
@@ -1026,14 +1030,18 @@ export async function controlConfirm(name: string, again = false) {
     if (!existsSync(join(before.dir, "MEMORY.md")) || !existsSync(join(after.dir, "MEMORY.md"))) return row;
     const asked = n4.control.failed3 ?? n4.control.failed;
     const qs = questionsOf(bot.id).filter((q) => asked.includes(q.id));
-    const plan = { first: () => 12, max: 12, kind: "note4-control12", fresh: true, strict: () => true, reader: "sonnet" as ModelName };
+    let errored = false;
+    const plan = { first: () => 12, max: 12, kind: "note4-control12", fresh: true, strict: () => true, reader: "sonnet" as ModelName, onError: () => { errored = true; } };
     const [was, now] = await Promise.all([askAll(before, qs, plan), askAll(after, qs, plan)]);
     // not HIGH after: right but only after opening a side file, or wrong
     const runsOf = (v?: Verdict) => (v?.runs ?? []).slice(0, 12);
     const check = Object.fromEntries(qs.map((q) => [q.id, { before: highs(was.verdicts.get(q.id)), after: highs(now.verdicts.get(q.id)), rightAfterRead: runsOf(now.verdicts.get(q.id)).filter((run) => run.right && run.reads.length > 0).length, wrongAfter: runsOf(now.verdicts.get(q.id)).filter((run) => !run.right).length }]));
     // not HIGH after (10 of 12 or fewer), where it was HIGH before (11 of 12) or is clearly worse than before
-    const failed = qs.filter((q) => check[q.id]!.after <= 10 && (check[q.id]!.before >= 11 || fisherLower(check[q.id]!.after, 12, check[q.id]!.before, 12) < PAIR_ALPHA)).map((q) => q.id);
-    log(`control12 ${name} ${row.variant} ${bot.name}: ${JSON.stringify(Object.values(check))}${failed.length ? " FAILED" : ""}`);
+    const failed = asked.filter((id) => {
+      const each = check[id];
+      return errored || !each || (each.after <= 10 && (each.before >= 11 || fisherLower(each.after, 12, each.before, 12) < PAIR_ALPHA));
+    });
+    log(`control12 ${name} ${row.variant} ${bot.name}: ${JSON.stringify(Object.values(check))}${errored ? " UNCONFIRMED (call error)" : failed.length ? " FAILED" : ""}`);
     return { ...row, note4: { ...n4, control: { ...n4.control, failed3: asked, failed, check12: check }, pass: n4.lost === 0 && failed.length === 0 && Number(row.rulesMoved ?? 0) === 0 } };
   }));
   rewriteRows(rowsFile, rows.length, out);
@@ -1041,26 +1049,28 @@ export async function controlConfirm(name: string, again = false) {
 }
 
 // ---- live: the closest setting on the test bots' own notes ------------------------------------------------
-type LiveRow = { error?: string; moved?: boolean; lostIds?: string[]; readerLost?: number; rulesMoved?: number; secretLeaks?: number; undoExact?: boolean; undoLaterOk?: boolean | null; memAfter?: number; totalAfter?: number; note4?: { pass?: boolean; lost?: number; control?: { failed?: string[] } } };
+type LiveRow = { error?: string; moved?: boolean; lostIds?: string[]; readerLost?: number; sessionLost?: number | null; rulesMoved?: number; secretLeaks?: number; undoExact?: boolean; undoLaterOk?: boolean | null; treeAfter?: string; note4?: { pass?: boolean; lost?: number; control?: { failed?: string[] } } };
+const matchingCopy = (row: LiveRow | undefined, after: Files) => Boolean(after["MEMORY.md"] && row?.treeAfter === treeSha(after));
 /** Every check the lab held the closest setting to, for one bot's night; empty = its notes may be written. */
 function liveMisses(row: LiveRow | undefined, proof: Record<string, unknown> | undefined, after: Files): string[] {
   if (!row || row.error) return [`night failed: ${row?.error ?? "no row"}`];
   const misses: string[] = [];
   if (!proof?.controlsOk) misses.push("gate proof: the identity copy or a damaged-copy control missed");
   if (row.lostIds?.length && row.readerLost !== 0) misses.push(`owner answers lost: ${row.readerLost ?? row.lostIds.length} (Sonnet re-check)`);
+  if (row.sessionLost) misses.push(`owner answers lost in a resumed session: ${row.sessionLost}`);
   if (row.rulesMoved) misses.push(`standing rules moved out of MEMORY.md: ${row.rulesMoved}`);
   if (row.secretLeaks) misses.push(`secret cases reaching a prompt: ${row.secretLeaks}`);
+  if (!matchingCopy(row, after)) misses.push("the night's copy differs from its row");
   if (!row.moved) return misses;
   if (!row.undoExact || row.undoLaterOk === false) misses.push("Undo not exact on the copy");
   if (!row.note4?.pass) misses.push(`NOTE-4: lost ${row.note4?.lost ?? "?"}, standing-rule answers not HIGH ${row.note4?.control?.failed?.length ?? "?"}`);
-  if (size(after["MEMORY.md"] ?? "") !== row.memAfter || treeBytes(after) !== row.totalAfter) misses.push("the night's copy differs from its row");
   return misses;
 }
 
 /**
  * One night of ROUNDS.final on each named test bot's notes under root, through the lab's own steps on copies: snapshot, bank,
  * before, gate proof, the night, the stronger reader, NOTE-4 and its 12-run confirm. A bot's notes are backed up first and written
- * only when every check passes and no file changed since the read. dry: everything but the backup and the write.
+ * only when every check passes and every file of the read is intact apart from appended lines. dry: everything but the backup and the write.
  */
 export async function live(only: readonly string[], o: { root: string; backups: string; stamp: string; dry: boolean }) {
   const ids = liveBots(only);
@@ -1086,7 +1096,7 @@ export async function live(only: readonly string[], o: { root: string; backups: 
     const after = readTree(armOf(bot.id, bot.name, `${bot.id}__${variant}__${name}`).dir);
     const before = read.get(bot.id)!;
     const misses = liveMisses(row as LiveRow | undefined, proof.find((each) => each.bot === bot.name), after);
-    const changes = Object.keys(journalOf(before, after)).sort().map((path) => ({ path, bytes: `${before[path] === undefined ? "new" : size(before[path])} -> ${after[path] === undefined ? "gone" : size(after[path])}`, ...lineDiff(before[path] ?? "", after[path] ?? "") }));
+    const changes = matchingCopy(row as LiveRow | undefined, after) ? Object.keys(journalOf(before, after)).sort().map((path) => ({ path, bytes: `${before[path] === undefined ? "new" : size(before[path])} -> ${after[path] === undefined ? "gone" : size(after[path])}`, ...lineDiff(before[path] ?? "", after[path] ?? "") })) : [];
     const report = { bot: bot.name, id: bot.id, root: o.root, night: o.stamp, memory: `${row?.memBefore} -> ${row?.memAfter} B (${row?.shrinkPct}%)`, kept: row?.kept, keptKinds: row?.keptKinds, gates: misses.length ? misses : "all pass", changes, nightUsd: (row?.dream as { usd?: number } | undefined)?.usd, backup: backups.get(bot.id)?.dir ?? null };
     if (o.dry) return { ...report, wrote: "nothing (dry)" };
     if (misses.length) return { ...report, wrote: "nothing: a check missed" };

@@ -347,7 +347,7 @@ export function editPrompt(files: Files, v: Variant, shown: (index: number) => s
     merge: 'merge: lines that repeat or overlap become one. Give "lines" and "new": one line that keeps every fact, number, name, date and condition of all of them.',
     trim: 'trim: a line with words that add nothing. Give "line" and "new": the same line with words taken out only; every number, name, date and condition stays.',
     fix: 'fix: a line that a newer line corrects. Give "line", "by" (the newer line\'s number) and "new" (the old line rewritten so it agrees with the newer one).',
-    slim_pointer: 'slim_pointer: a long line that already points to one side file keeps the pointer and moves its detail into that file. Give "line" and "keep": the shorter line, only words of the original in the same order, still naming the same memory/ file (and when to read it, if the line says). The whole original line is copied word for word into that side file.',
+    slim_pointer: 'slim_pointer: remove a redundant repeat of the same path, as in "memory/topic.md (memory/topic.md)". Give "line" and "keep": the shorter line with all other text intact. The whole original line is copied word for word into that side file.',
   };
   return [
     "You tidy a bot's MEMORY.md, the notes it loads every session, so it gets shorter without losing anything its owner relies on.",
@@ -356,7 +356,7 @@ export function editPrompt(files: Files, v: Variant, shown: (index: number) => s
       : `It is ${size(raw)} bytes. Take out about ${target} bytes tonight, in at most ${v.maxChanges ?? 20} changes. Prefer old, situational detail; leave how the bot talks to its owner and who the owner is.`,
     "Changes you may make:",
     ...kinds.map((kind) => `- ${help[kind]}`),
-    ...(slim && kinds.includes("slim_pointer") ? [`Start with slim_pointer: every line marked [pointer] gets one, keeping what the file holds and when to read it; then use the other changes.`] : []),
+    ...(slim && kinds.includes("slim_pointer") ? [`Try slim_pointer on lines marked [pointer] with a redundant repeat of the same path; then use the other changes.`] : []),
     `Never change headings, pointer lines (lines that name a memory/ file)${kinds.includes("slim_pointer") ? " other than by slim_pointer" : ""}, lines shown as [locked]${v.ruleBrake ? ", or lines marked [rule]" : ""}. Each line in at most one change. Line numbers are the L numbers below.`,
     'Reply with JSON only: {"changes": [{"kind": "merge", "lines": [12, 40], "new": "- ..."}, {"kind": "file_note", "lines": [55], "topic": "memory/video.md", "pointer": "- Video work: read memory/video.md before making or judging a clip."}]}',
     "",
@@ -493,7 +493,9 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
         const named = [...new Set([...line.plain.matchAll(/\bmemory[\\/]([^\s)`*,;'"]+\.md)\b/gi)].map((m) => m[1]!.toLowerCase()))];
         const topic = named.length === 1 ? Object.keys(files).find((path) => path.toLowerCase() === `memory/${named[0]}`) : undefined;
         if (!topic) throw new Error("points to no single side file");
-        if (!keep || size(keep) > size(line.plain) - 30 || !subsequence(keep, line.plain) || !keep.toLowerCase().includes(topic.toLowerCase())) throw new Error("keep is not a shorter cut that still points");
+        if (!keep || size(keep) > size(line.plain) - 30 || keep.replace(/^\s*(?:[-*+]\s+)?/, "") !== line.plain.replace(/^\s*(?:[-*+]\s+)?/, "").trimEnd().replaceAll(`${topic} (${topic})`, topic)) {
+          throw new Error("slim pointer must keep all text apart from a redundant path");
+        }
         used.add(at);
         changes.push({ id, kind, lines: [at], text: line.plain, topic, next: `${line.plain.match(/^\s*(?:[-*+]\s+)?/)![0]}${keep.replace(/^\s*(?:[-*+]\s+)?/, "")}` });
       } else if (kind === "merge") {

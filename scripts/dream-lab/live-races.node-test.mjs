@@ -118,6 +118,32 @@ test("a late rewrite rolls back the night and preserves the rewritten file", (t)
   assert.deepEqual(readTree(ws), { ...BEFORE, [SECOND]: edit });
 });
 
+test("a stale owner save to an already-written side file rolls back the whole night", (t) => {
+  const { file, ws, options } = setup();
+  const edit = BEFORE[FIRST] + "- A separate owner note\n";
+  const { writeFileSync } = fs;
+  let save = true;
+  t.after(atWrite([file(MEMORY)], () => {
+    if (!save) return;
+    save = false;
+    writeFileSync(file(FIRST), edit);
+  }));
+  assert.throws(() => land(options), /changed during the write/);
+  assert.deepEqual(readTree(ws), { ...BEFORE, [FIRST]: edit });
+});
+
+test("a late same-line extension to a rewritten file refuses the night", (t) => {
+  const { file, ws, options } = setup();
+  const before = { ...BEFORE, [SECOND]: BEFORE[SECOND].trimEnd() };
+  const target = file(SECOND);
+  fs.writeFileSync(target, before[SECOND]);
+  const backup = backUp(join(options.backup.dir, "..", "no-break"), { root: options.root, bot: BOT, files: before });
+  const tail = " extended on the same line\n";
+  t.after(atWrite([target], () => fs.appendFileSync(target, tail)));
+  assert.throws(() => land({ ...options, read: before, backup }), /changed during the write/);
+  assert.deepEqual(readTree(ws), { ...before, [SECOND]: before[SECOND] + tail });
+});
+
 test("a side file created in the gap is never replaced", (t) => {
   const { file, ws, options } = setup();
   const path = "memory/new.md";
@@ -137,4 +163,14 @@ test("undo brings back a deleted side file", () => {
   assert.deepEqual(readTree(ws), after);
   assert.equal(undo({ root: options.root, bot: BOT, dir: options.backup.dir }).exact, true);
   assert.deepEqual(readTree(ws), BEFORE);
+});
+
+test("a plan to delete a side file refuses if the owner appended to it", () => {
+  const { file, ws, options } = setup();
+  const after = { ...AFTER };
+  delete after[SECOND];
+  const appended = BEFORE[SECOND] + "- The owner still needs this file\n";
+  fs.writeFileSync(file(SECOND), appended);
+  assert.deepEqual(land({ ...options, after }), { written: [], changed: [SECOND] });
+  assert.deepEqual(readTree(ws), { ...BEFORE, [SECOND]: appended });
 });
