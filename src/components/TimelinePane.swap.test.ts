@@ -48,4 +48,40 @@ describe("TimelinePane demo to first pick", () => {
 
     expect(() => callbacks.slice(0, demo).forEach((cb) => cb())).not.toThrow();
   });
+
+  it("skips ink layout while kept and draws changed picks when shown", async () => {
+    const render = (kept: boolean, closing = false) => act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(TimelinePane, { botId: "bot-1", threadId: "t1", maximized: false, closing, kept: kept || undefined })));
+    });
+    landed = true;
+    await render(false);
+    const sheet = host.querySelector<HTMLElement>(".timeline-sheet")!;
+    const ink = sheet.querySelector(".timeline-ink")!;
+    const original = ink.innerHTML;
+    const layout = vi.spyOn(sheet, "querySelectorAll");
+    const resize = callbacks.at(-1)!;
+
+    resize();
+    await render(true);
+    await render(true, true);
+    resize();
+    const next = { ...pick, id: "2026-11-19 11:00" };
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ entries: [pick, next] })));
+    await act(async () => { noteMemorySnapshot(); });
+
+    expect(layout).toHaveBeenCalledTimes(0);
+    expect(ink.innerHTML).toBe(original);
+    await render(false);
+    expect(layout).toHaveBeenCalledTimes(1);
+    expect(ink.innerHTML).not.toBe(original);
+    resize();
+    await render(true);
+    await render(false);
+    expect(layout).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(sheet, "offsetHeight", { value: 200 });
+    resize();
+    expect(layout).toHaveBeenCalledTimes(2);
+    expect(ink.getAttribute("height")).toBe("200");
+  });
 });
