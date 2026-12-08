@@ -54,7 +54,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-type Frame = { kind: "hello"; resumed: boolean; cursor: string } | { kind: "message"; threadId: string; message: Message } | { kind: "group"; group: Partial<Group> } | { kind: "group.send.idle"; threadId: string; sendId: string };
+type Frame = { kind: "hello"; resumed: boolean; cursor: string } | { kind: "message"; threadId: string; message: Message } | { kind: "group"; group: Partial<Group> } | { kind: "group.send.idle"; threadId: string; sendId: string } | { kind: "runtime"; event: { type: "turn.started" | "turn.completed"; threadId: string; turnId: string } };
 const frame = (value: Frame) => act(async () => FakeEventSource.last.onmessage?.({ data: JSON.stringify(value), lastEventId: "" }));
 async function mount(group: Group = room, roster: Bot[] = bots) {
   // the send POST never answers, so the room waits to hear who took the turn
@@ -89,6 +89,7 @@ const record = () => {
   }
 };
 const send = async (text: string, mentionIds?: string[]) => {
+  watch?.disconnect();
   faces.length = 0;
   watch = new MutationObserver(record);
   watch.observe(host, { subtree: true, childList: true, attributes: true });
@@ -105,8 +106,8 @@ describe("GroupView working indicator before the room names who answers", () => 
     expect(faces).toEqual(["NBS avatar"]);
   });
 
-  it("shows no member for an untagged line until the room names one", async () => {
-    await mount();
+  it("shows no member for an untagged line in a mentions-only room", async () => {
+    await mount({ ...room, defaultResponder: { kind: "mentions" } });
     await send("hi");
     expect(faces).toEqual(["Room avatar"]);
     await frame({ kind: "group", group: { id: "g1", threadId: "gt", busyBotId: "b1" } });
@@ -114,13 +115,53 @@ describe("GroupView working indicator before the room names who answers", () => 
     expect(faces).toEqual(["Room avatar", "Wink avatar"]);
   });
 
+  it("starts repeated everyone rounds on the first responder and changes only at the handoff", async () => {
+    await mount({ ...room, defaultResponder: { kind: "everyone" } });
+    const busy = (busyBotId: string | null) => frame({ kind: "group", group: { id: room.id, busyBotId, working: Boolean(busyBotId) } });
+    const runtime = (type: "turn.started" | "turn.completed", member: string) => frame({ kind: "runtime", event: { type, threadId: room.threadId, turnId: `${sends}-${member}` } });
+    for (const text of ["check the title", "check the date"]) {
+      await send(text);
+      expect(faces).toEqual(["Wink avatar"]);
+      await frame({ kind: "message", threadId: room.threadId, message: line(`u${sends + 1}`, text, `s${sends}`) });
+      record();
+      expect(faces).toEqual(["Wink avatar"]);
+      await busy("b1");
+      await runtime("turn.started", "b1");
+      record();
+      expect(faces).toEqual(["Wink avatar"]);
+      await runtime("turn.completed", "b1");
+      await busy("b2");
+      await runtime("turn.started", "b2");
+      record();
+      expect(faces).toEqual(["Wink avatar", "NBS avatar"]);
+      await runtime("turn.completed", "b2");
+      await busy(null);
+    }
+  });
+
+  it("keeps the asker on the working row when the server echoes the answer", async () => {
+    const question: Message = {
+      id: "question", at: 95_000, role: "bot", kind: "options",
+      from: { botId: "b2", name: "NBS", color: "green" },
+      card: { askUser: true, title: "Pick a day", subtitle: "What day?", options: [] },
+    };
+    await mount({ ...room, messages: [...room.messages, question] });
+    await send("Friday");
+    expect(faces).toEqual(["NBS avatar"]);
+    await frame({ kind: "message", threadId: room.threadId, message: { ...line("u2", "Friday", `s${sends}`), at: 100_000 } });
+    record();
+    expect(faces).toEqual(["NBS avatar"]);
+  });
+
   it("shows no bot for a person whose name starts with a bot's", async () => {
     const people = [{ id: "p1", name: "Wink Lee" }, { id: "p2", name: "Wink 2" }];
     await mount({ ...room, hosted: { roomId: "r1" }, room: { name: "Room", people, joins: [] } });
     await send("@Wink Lee hello");
     expect(faces).toEqual(["Room avatar"]);
+    await frame({ kind: "group.send.idle", threadId: room.threadId, sendId: `s${sends}` });
     await send("@Wink 2 hello");
     expect(faces).toEqual(["Room avatar"]);
+    await frame({ kind: "group.send.idle", threadId: room.threadId, sendId: `s${sends}` });
     await send("@Wink Lee @NBS hello");
     expect(faces).toEqual(["NBS avatar"]);
   });

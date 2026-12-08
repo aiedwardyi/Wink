@@ -8,7 +8,7 @@ import { roomResponders, Store } from "../../server/store.ts";
 
 import { imageSupportForTargets } from "./composer-attachments";
 import { roomLineSteers } from "./composer-busy";
-import { groupComposerHint, groupResponseHint, roomRespondersForComposer, taggedResponder } from "./group-routing";
+import { groupComposerHint, groupPresenceResponder, groupResponseHint, roomRespondersForComposer } from "./group-routing";
 import { translate } from "./i18n";
 import { roomPeople, roomTeamBots } from "./team-rooms";
 
@@ -113,7 +113,17 @@ describe("the composer routes a room line as the server does", () => {
     };
     const text = "@Scout Lee @Juno check the dates";
     expect(groupResponders(group, text, members, group.defaultResponder)).toEqual([members[1]]);
-    expect(taggedResponder({ role: "user", text }, group, members)).toEqual(members[1]);
+    expect(groupPresenceResponder({ sendId: "s1", text }, group, members)).toEqual(members[1]);
+  });
+
+  it("keeps the working indicator neutral when the reply target is not loaded", () => {
+    const members = [{ id: "atlas", name: "Atlas" }, { id: "milind", name: "Milind" }];
+    const group = {
+      id: "crew", threadId: "crew-thread", name: "Crew", memberIds: members.map((member) => member.id),
+      bulletin: "", defaultResponder: { kind: "member", botId: "atlas" } as const, unread: false, createdAt: 1, messages: [],
+    };
+    expect(groupPresenceResponder({ sendId: "s1", text: "what about this?", replyToId: "old" }, group, members)).toBeUndefined();
+    expect(groupPresenceResponder({ sendId: "s1", text: "@Milind what about this?", replyToId: "old" }, group, members)).toEqual(members[1]);
   });
 });
 
