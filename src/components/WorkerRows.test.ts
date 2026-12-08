@@ -359,14 +359,15 @@ describe("WorkerPage", () => {
     expect(row.firstElementChild!.className.split(" ")).toContain("size-5");
     expect(nick!.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "grow"]));
     expect(nick!.className.split(" ")).not.toContain("flex-1");
-    expect(model!.className.split(" ")).toEqual(expect.arrayContaining(["whitespace-nowrap", "max-w-max", "basis-0", "grow-[999]"]));
+    expect(model!.className.split(" ")).toEqual(expect.arrayContaining(["whitespace-nowrap", "max-w-max", "basis-[3ch]", "shrink-0", "grow-[999]"]));
     await unmount();
   });
 
   const PLAYWRIGHT = process.env.PLAYWRIGHT;
-  it.skipIf(!PLAYWRIGHT)("shows the whole name of two same-prefix workers on a phone, in a real browser", async () => {
+  it.skipIf(!PLAYWRIGHT)("keeps same-prefix names distinct on phones and a short model visible beside a long name", async () => {
     const astra = (nick: string, id: string): ShownRun => ({ run: { ...run(`${nick} | GPT-6.2 Astra | high`), id, nick, sessionId: id, at: 1 }, state: "working" });
-    const { host, unmount } = await page([astra("ARGON-TEST-LANE1", "s-1"), astra("ARGON-TEST-LANE2", "s-2")]);
+    const shortModel: ShownRun = { run: { ...run("ARGON-RELEASE-CANDIDATE-VALIDATION-WORKER-02 | o3 | high"), id: "s-3", sessionId: "s-3" }, state: "working" };
+    const { host, unmount } = await page([astra("ARGON-TEST-LANE1", "s-1"), astra("ARGON-TEST-LANE2", "s-2"), shortModel]);
     const html = host.innerHTML;
     await unmount();
     const require = createRequire(import.meta.url);
@@ -384,15 +385,23 @@ describe("WorkerPage", () => {
       // The app's fonts load from /fonts, so the names measure as they do in the app.
       await tab.route("http://wink.test/**", (route: { request(): { url(): string }; fulfill(response: { contentType?: string; body?: string; path?: string }): Promise<void> }) => {
         const path = new URL(route.request().url()).pathname;
-        return route.fulfill(path === "/" ? { contentType: "text/html", body: `<html data-skin="samurai-ink"><style>${css}</style><body style="margin: 0"><div class="show-pane" style="display: flex">${html}</div></body></html>` } : { path: `public${path}` });
+        return route.fulfill(path === "/" ? { contentType: "text/html", body: `<html data-skin="samurai-ink"><style>${css}</style><body style="margin: 0"><div class="show-pane" style="display: flex; max-width: 500px">${html}</div></body></html>` } : { path: `public${path}` });
       });
-      for (const width of [360, 375, 390]) {
+      const widths = [360, 375, 390, 1440];
+      const models = [];
+      for (const width of widths) {
         await tab.setViewportSize({ width, height: 800 });
         await tab.goto("http://wink.test/");
         await tab.evaluate(() => document.fonts.ready);
-        const whole = await tab.$$eval(".show-workers li span.min-w-0 > span:first-child", (nicks: HTMLElement[]) => nicks.map((nick) => nick.scrollWidth <= nick.clientWidth));
+        const whole = await tab.$$eval(".show-workers li span.min-w-0 > span:first-child", (nicks: HTMLElement[]) => nicks.slice(0, 2).map((nick) => nick.scrollWidth <= nick.clientWidth));
         expect({ width, whole }).toEqual({ width, whole: [true, true] });
+        const model = await tab.$eval(".show-workers li:last-child span.min-w-0 > span:nth-child(2)", (element: HTMLElement) => ({
+          text: element.textContent,
+          whole: element.clientWidth > 0 && element.scrollWidth <= element.clientWidth,
+        }));
+        models.push({ width, ...model });
       }
+      expect(models).toEqual(widths.map((width) => ({ width, text: "o3", whole: true })));
     } finally { await browser.close(); }
   });
 
