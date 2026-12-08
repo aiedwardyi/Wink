@@ -67,6 +67,14 @@ describe("RoomToolChip", () => {
     expect(dispatched).toEqual([{ type: "select", id: "pair" }, { type: "select", id: "pair" }, { type: "select", id: "pair" }]);
   });
 
+  it("shows a queued handoff with no room yet as a plain row with its message", async () => {
+    const queued: Message = { id: "queued", at: 1, role: "bot", kind: "activity", tool: { name: "Queued for @Atlas, sends when this reply ends" }, comm: { ...comm, groupId: "" }, text: "Check the release." };
+    await renderRows([queued]);
+    expect(host.querySelector("button")).toBeNull();
+    expect(host.querySelector("svg.lucide-chevron-right")).toBeNull();
+    expect(host.querySelector("[data-peer-body]")?.textContent).toBe("Check the release.");
+  });
+
   it("matches the conversation chip's keyboard foreground to hover", async () => {
     const [button] = await renderRows([sent]);
     const classes = new Set(button.className.split(/\s+/));

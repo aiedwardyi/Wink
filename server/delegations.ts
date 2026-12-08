@@ -283,10 +283,13 @@ function appendDelegationActivity(
   tool: NonNullable<Message["tool"]>,
   from?: BotRecord | null,
   taskId?: string,
+  channel?: GroupRecord,
+  text?: string,
 ): Message {
   const activity: Omit<Message, "id" | "at"> = { role: "bot", kind: "activity", tool };
+  if (text) activity.text = text;
   const receipt = taskId ? findDelegationReceipt(taskId) : undefined;
-  if (receipt) activity.comm = { groupId: "", withBotId: receipt.toBotId, withName: receipt.toBotName, withColor: "", taskId, mailKey: `${taskId}:status:${sourceThreadId}`, state: receipt.state, deliver: receipt.deliver };
+  if (receipt) activity.comm = { groupId: channel?.id ?? "", withBotId: receipt.toBotId, withName: receipt.toBotName, withColor: "", taskId, mailKey: `${taskId}:status:${sourceThreadId}`, state: receipt.state, deliver: receipt.deliver };
   if (from && sourceThreadId !== from.threadId) {
     activity.from = { botId: from.id, name: from.name, color: from.color };
   }
@@ -329,7 +332,10 @@ export function queueDelegation(
   pendingDelegations.set(sourceThreadId, list);
   savePending();
   const label = `Queued for @${target.name}, sends when this reply ends${item.reason ? `: ${item.reason}` : ""}`;
-  trackDelegationChip(id, sourceThreadId, appendDelegationActivity(bus, sourceThreadId, { name: label }, from, id).id);
+  // the pair room is made only once the handoff sends (an approval may deny it), so link one that already exists
+  const channel = bus.store.dmGroup(from.id, target.id);
+  const body = channel?.threadId === sourceThreadId ? undefined : queued.message;
+  trackDelegationChip(id, sourceThreadId, appendDelegationActivity(bus, sourceThreadId, { name: label }, from, id, channel, body).id);
   return { result: "ok", id };
 }
 

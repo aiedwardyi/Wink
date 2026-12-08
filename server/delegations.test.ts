@@ -117,6 +117,20 @@ describe("queueDelegation", () => {
     expect(_pendingCount(from.threadId)).toBe(0);
   });
 
+  it("shows the queued message under its chip and links an existing pair room without making one", () => {
+    const queuedChip = () => store.messagesFor(from.threadId).find((m) => m.tool?.name?.startsWith("Queued for @"));
+    queueDelegation(commsBus, from, { toBotId: target.id, message: "do this whole task", depth: 0 }, 1);
+    expect(queuedChip()?.text).toBe("do this whole task");
+    expect(queuedChip()?.comm?.groupId).toBe("");
+    expect(store.dmGroup(from.id, target.id)).toBeUndefined();
+
+    const channel = getOrCreateChannel(store, from, target);
+    queueDelegation(commsBus, from, { toBotId: target.id, message: "and this one", depth: 0 }, 1);
+    const chips = store.messagesFor(from.threadId).filter((m) => m.tool?.name?.startsWith("Queued for @"));
+    expect(chips.at(-1)?.text).toBe("and this one");
+    expect(chips.at(-1)?.comm?.groupId).toBe(channel.id);
+  });
+
   it("queues, broadcasts, and drops a 'Queued for @Target' chip on the source thread", () => {
     const result = queueDelegation(commsBus, from, {
       toBotId: target.id,
