@@ -429,7 +429,9 @@ import {
   ownOpSyncChanges,
   publishableSyncChanges,
   createSyncOperation,
+  createdSectionNames,
   emptyProfileSyncState,
+  loadCreatedSections,
   loadOrCreateSyncWorkspace,
   loadProfileSyncSettings,
   bindSyncId,
@@ -439,6 +441,7 @@ import {
   importedSyncAvatarCrop,
   markImported,
   markSynced,
+  mergeCreatedSections,
   mergeSyncedModelSelection,
   planProfileImport,
   profileImportDue,
@@ -449,6 +452,7 @@ import {
   readSyncOperationsFor,
   syncAvatarMatches,
   saveProfileSyncSettings,
+  saveCreatedSections,
   syncOperationsSignature,
   syncOperationsStatus,
   unsyncedChanges,
@@ -569,6 +573,7 @@ const googleEnv = takeGoogleEnv(process.env);
 const crashOrigin = process.env.WINK_CRASH_REPORTS?.trim() || null;
 const crashCount = crashCounter({ origin: crashOrigin, project: process.env.WINK_CRASH_PROJECT?.trim() || null, key: () => (crashOrigin ? cfg.customKeys?.[new URL(crashOrigin).host] : null) });
 let profileSyncSettings: ProfileSyncSettings = loadProfileSyncSettings(DATA_DIR);
+let createdSections = loadCreatedSections(DATA_DIR);
 const board = createBoard({
   dir: join(DATA_DIR, BOARD_DIR),
   pcId: () => profileSyncSettings.deviceId,
@@ -1544,8 +1549,9 @@ const STORED_AVATAR = /^\/api\/attachments\/([A-Za-z0-9-]+\.(png|jpg|gif|webp))$
 function syncSectionId(section: string | undefined): string | null {
   const key = sectionKey(section);
   if (!key) return null;
-  const existing = profileSyncSettings.sectionMap[key];
-  if (existing) return existing;
+  // The settings record drops __proto__ keys when parsed.
+  if (key === "__proto__") return "section-__proto__";
+  if (Object.hasOwn(profileSyncSettings.sectionMap, key)) return profileSyncSettings.sectionMap[key]!;
   const id = randomUUID();
   profileSyncSettings.sectionMap[key] = id;
   return id;
@@ -1553,6 +1559,7 @@ function syncSectionId(section: string | undefined): string | null {
 
 function pruneProfileSyncSectionAliases(): void {
   const live = new Set(store.bots.map((bot) => sectionKey(bot.section)).filter(Boolean));
+  for (const { name } of createdSections) live.add(name);
   for (const key of Object.keys(profileSyncSettings.sectionMap)) {
     if (!live.has(key)) delete profileSyncSettings.sectionMap[key];
   }
@@ -1668,7 +1675,22 @@ function localSectionChanges(): SyncEntityValues[] {
     if (!id || sections.some((section) => section.entityId === id)) continue;
     sections.push({ entity: "section", entityId: id, changes: { name: bot.section, order: sections.length } });
   }
+  for (const { name, createdAt } of createdSections) {
+    const id = syncSectionId(name)!;
+    const assigned = sections.find((section) => section.entityId === id);
+    if (assigned) assigned.changes.createdAt = createdAt;
+    else sections.push({ entity: "section", entityId: id, changes: { name, createdAt } });
+  }
   return sections;
+}
+
+function updateCreatedSections(incoming: Iterable<unknown>): boolean {
+  const next = mergeCreatedSections(createdSections, incoming);
+  if (JSON.stringify(next) === JSON.stringify(createdSections)) return false;
+  saveCreatedSections(DATA_DIR, next);
+  createdSections = next;
+  broadcast({ kind: "bots.sections", createdSections: next.map(({ name }) => name) });
+  return true;
 }
 
 /** `assign` false leaves unpublished bots out instead of minting their sync ids. */
@@ -1853,6 +1875,7 @@ async function importProfileChanges(): Promise<void> {
     console.warn(`bot sync: skipped unreadable files [${remote.invalidFiles.slice(0, 5).join(", ")}]`);
   }
   const state = applySyncOperations(emptyProfileSyncState(), remote.operations, Date.now());
+  updateCreatedSections(Object.values(state.sections));
   for (const section of Object.values(state.sections)) {
     if (typeof section.name === "string" && section.name) bindSyncId(profileSyncSettings.sectionMap, section.name, section.id);
   }
@@ -9454,6 +9477,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       // taken before the cold pages are read off this thread: an event meanwhile replays, and the client folds repeats by id
       const cursor = `${STREAM_ID}:${lastSeq}`;
+      const sectionNames = createdSections.map(({ name }) => name);
       const [bots, groups] = await Promise.all([
         Promise.all(store.bots.map(async (bot) => ({ ...publicBotRecord(bot), ...(await page(bot)) }))),
         Promise.all(store.groups.map(async (g) => ({ ...publicGroupState(g), ...(await page(g)) }))),
@@ -9461,6 +9485,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, {
         bots,
         groups,
+        createdSections: sectionNames,
         computerControl: Object.fromEntries(
           store.bots.map((bot) => {
             const snapshot = computerControl.snapshot(bot.id);
@@ -9471,6 +9496,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         cursor,
         ...(store.botsFile === "unreadable" ? { botsUnreadable: true } : {}),
       });
+    }
+    if (method === "POST" && path === "/api/bots/sections") {
+      const body = await readBody(req, 64 * 1024);
+      const names = createdSectionNames.safeParse(body?.names);
+      if (!names.success) return json(res, 400, { error: "Invalid section names" });
+      const newest = Math.max(Date.now(), (createdSections[0]?.createdAt ?? 0) + names.data.length);
+      const added = [...new Set(names.data)].filter((name) => !createdSections.some((section) => section.name === name));
+      if (updateCreatedSections(added.map((name, index) => ({ name, createdAt: newest - index })))) scheduleProfilePublish();
+      return json(res, 200, { ok: true });
     }
     if (method === "PUT" && path === "/api/bots/order") {
       return await botRoutes.order(req, res);

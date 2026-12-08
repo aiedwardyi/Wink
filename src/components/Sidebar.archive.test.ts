@@ -94,6 +94,7 @@ vi.mock("@/state/store", async (importOriginal) => {
       state: {
         bots,
         groups,
+        createdSections: [],
         selectedId: "ada",
         instances: [],
         routineRuns: [],

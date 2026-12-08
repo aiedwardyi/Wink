@@ -35,7 +35,7 @@ export function createChatSnapshotLoad<T extends { cursor?: string }>(fetchSnaps
   };
 }
 
-const SNAPSHOT_FRAME_KINDS = new Set(["bot", "group", "thread", "message", "message.patch", "bot.deleted", "group.deleted", "bots.order", "groups.order", "task.packet"]);
+const SNAPSHOT_FRAME_KINDS = new Set(["bot", "group", "thread", "message", "message.patch", "bot.deleted", "group.deleted", "bots.order", "bots.sections", "groups.order", "task.packet"]);
 
 export function chatFrameAfterSnapshot(frame: { kind: string; seq?: number }, cursor?: string): boolean {
   if (!cursor || !Number.isSafeInteger(frame.seq) || !SNAPSHOT_FRAME_KINDS.has(frame.kind)) return true;
