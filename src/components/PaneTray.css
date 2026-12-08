@@ -67,10 +67,12 @@
 .pane-rail-item > [role="tab"] { display: grid; place-items: center; border-radius: 0 9px 9px 0; outline-offset: -2px; cursor: default; }
 .pane-rail-item > [role="tab"] > svg { opacity: .85; }
 .pane-rail-item > .show-pane-tab-close { position: absolute; top: -3px; right: -4px; width: 16px; height: 16px; margin: 0; border-radius: 50%; background: var(--color-raised); box-shadow: 0 0 0 1px var(--tray-edge); }
-.pane-rail-item:not(:hover, :focus-within) > .show-pane-tab-close { pointer-events: none; }
+.pane-rail-item > .show-pane-tab-close { pointer-events: none; }
 .pane-rail-item:focus-within { --tab-close-visible: 1; }
+.pane-rail-item:focus-within > .show-pane-tab-close { pointer-events: auto; }
 @media (hover: hover) {
   .pane-rail-item:hover { --tab-close-visible: 1; }
+  .pane-rail-item:hover > .show-pane-tab-close { pointer-events: auto; }
   .pane-rail-item:not([data-selected]):hover { color: var(--color-ink); }
   .pane-rail-item:not([data-selected]):hover > [role="tab"] { background: color-mix(in oklab, var(--color-raised) 70%, transparent); }
 }
