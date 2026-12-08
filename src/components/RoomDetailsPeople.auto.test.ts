@@ -7,7 +7,8 @@ import { I18nProvider } from "@/lib/i18n";
 import { setCanWork, setJoinedCanWork, type JoinedView } from "@/lib/team-rooms";
 import type { Bot, Group } from "@/state/store";
 
-const mock = vi.hoisted(() => ({ bots: [] as unknown[], dispatch: vi.fn() }));
+const mock = vi.hoisted(() => ({ bots: [] as unknown[], dispatch: vi.fn(), phone: false }));
+vi.mock("@/lib/use-phone-swipe", async (original) => ({ ...await original<typeof import("@/lib/use-phone-swipe")>(), useIsPhone: () => mock.phone }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   useStore: () => ({ state: { config: { profile: { name: "Me" } }, bots: mock.bots }, dispatch: mock.dispatch }),
@@ -60,6 +61,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mock.bots = [ask, askLocal, auto, elsewhere];
   mock.dispatch.mockClear();
+  mock.phone = false;
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -77,10 +79,10 @@ for (const [where, panel] of Object.entries(panels)) {
   it(`${where}: turning Can make bots work on asks to switch my Ask bots there, and the tap makes exactly them Auto`, async () => {
     await render(panel(["ask", "ask-local", "auto"]));
     await flipMina();
-    expect(dialog()?.textContent).toContain("Some of your bots here are on Ask, so they'll skip steps that need approval while you're away.");
+    expect(dialog()?.textContent).toContain("Let your bots work while you're away?");
     expect(dialog()?.textContent).toContain("Not now");
     expect(modes()).toEqual([]);
-    await tap("Switch to Auto");
+    await tap("Set to Auto");
     expect(modes()).toEqual([
       { type: "updateBot", botId: "ask", patch: { autoApprove: true } },
       { type: "updateBot", botId: "ask-local", patch: { autoApprove: true, acknowledgeLocalAuto: true } },
@@ -134,4 +136,26 @@ it("joined: Not now leaves the switch on", async () => {
   const toggle = await flipMina();
   await tap("Not now");
   expect(toggle.getAttribute("aria-checked")).toBe("true");
+});
+
+it("phone: the info icon toggles one short line; desktop shows it as the hover tip", async () => {
+  const line = "Bots with Approval set to Ask skip steps that need your OK while you're away. Auto lets them finish.";
+  const info = () => dialog()!.querySelector<HTMLButtonElement>('button[aria-label="What Auto changes"]')!;
+  await render(panels.joined(["ask"]));
+  await flipMina();
+  expect(info().getAttribute("title")).toBe(line);
+  expect(dialog()?.textContent).not.toContain(line);
+  await tap("Not now");
+  mock.phone = true;
+  await render(panels.joined(["ask"], true));
+  await render(panels.joined(["ask"]));
+  await flipMina();
+  expect(info().hasAttribute("title")).toBe(false);
+  expect(info().getAttribute("aria-expanded")).toBe("false");
+  expect(dialog()?.textContent).not.toContain(line);
+  await act(async () => info().click());
+  expect(info().getAttribute("aria-expanded")).toBe("true");
+  expect(dialog()?.textContent).toContain(line);
+  await act(async () => info().click());
+  expect(dialog()?.textContent).not.toContain(line);
 });
