@@ -2239,7 +2239,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "updateBot": {
           if (botBeforeUpdate) {
-            botPatchQueue.enqueue(action.botId, action.patch, botBeforeUpdate);
+            botPatchQueue.enqueue(action.botId, action.patch, botBeforeUpdate, action.onError);
           }
           break;
         }

@@ -46,6 +46,7 @@ interface BotPatchQueueEntry {
   botId: string;
   fallback: BotAnnouncement;
   pending: BotUpdatePatch;
+  pendingErrors: Array<() => void>;
   inFlight: BotUpdatePatch;
   timer: ReturnType<typeof setTimeout> | null;
   running: boolean;
@@ -67,7 +68,8 @@ export interface BotPatchQueueOptions {
 }
 
 export interface BotPatchQueue {
-  enqueue: (botId: string, patch: BotUpdatePatch, fallback: BotAnnouncement) => void;
+  /** `onError` runs after the queue's own onError if the request carrying this patch fails. */
+  enqueue: (botId: string, patch: BotUpdatePatch, fallback: BotAnnouncement, onError?: () => void) => void;
   flush: (botId: string) => Promise<void>;
   overlayFor: (botId: string) => BotUpdatePatch;
   cancel: (botId: string) => void;
@@ -107,6 +109,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
     if (disposed || entry.running || entry.timer !== null || !hasFields(entry.pending)) return;
     entry.running = true;
     const patch = entry.pending;
+    const failed = entry.pendingErrors.splice(0);
     entry.pending = {};
     entry.inFlight = patch;
     const controller = new AbortController();
@@ -136,6 +139,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         if (disposed || entry.cancelled) return;
         if (bot) options.onAuthoritative(bot, stateOverlay(entry.pending));
         options.onError(caught instanceof Error ? caught : new Error(String(caught)));
+        for (const onError of failed) onError();
         setDescriptionSaveStatus(entry.botId, patch, "idle", entry.pending);
       }
     } finally {
@@ -158,12 +162,13 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
   };
 
   return {
-    enqueue(botId, patch, fallback) {
+    enqueue(botId, patch, fallback, onError) {
       if (disposed || !hasFields(patch)) return;
       const entry = entries.get(botId) ?? {
         botId,
         fallback,
         pending: {},
+        pendingErrors: [],
         inFlight: {},
         timer: null,
         running: false,
@@ -173,6 +178,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
       };
       entries.set(botId, entry);
       entry.pending = { ...entry.pending, ...patch };
+      if (onError) entry.pendingErrors.push(onError);
       schedule(entry);
       setDescriptionSaveStatus(botId, patch, "saving");
     },
