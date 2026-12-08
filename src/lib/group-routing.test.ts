@@ -8,7 +8,7 @@ import { roomResponders, Store } from "../../server/store.ts";
 
 import { imageSupportForTargets } from "./composer-attachments";
 import { roomLineSteers } from "./composer-busy";
-import { groupComposerHint, groupResponseHint, roomRespondersForComposer, taggedResponder } from "./group-routing";
+import { groupComposerHint, groupPresenceResponder, groupResponseHint, roomRespondersForComposer } from "./group-routing";
 import { translate } from "./i18n";
 import { roomPeople, roomTeamBots } from "./team-rooms";
 
@@ -113,7 +113,7 @@ describe("the composer routes a room line as the server does", () => {
     };
     const text = "@Scout Lee @Juno check the dates";
     expect(groupResponders(group, text, members, group.defaultResponder)).toEqual([members[1]]);
-    expect(taggedResponder({ role: "user", text }, group, members)).toEqual(members[1]);
+    expect(groupPresenceResponder({ sendId: "s1", text }, group, members)).toEqual(members[1]);
   });
 });
 
