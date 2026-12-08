@@ -8,7 +8,7 @@ import { sha8 } from "../../server/memory-clean.ts";
 import { isMemoryTopicName, loadedMemory, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, PARKED_COPY } from "../../server/workspace.ts";
 import { DREAMED_FILE, DREAMED_HEAD } from "../../server/dream-archive.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
-import { atoms, isPointer, isRule, keepsAtoms, parseLines, size, subsequence, type Files } from "./notes.ts";
+import { atoms, isPointer, isRule, keepsAtoms, parseLines, SAYS_WHEN, size, staysLoaded, subsequence, type Files } from "./notes.ts";
 
 export type Kind = "file_note" | "file_clause" | "slim_pointer" | "merge" | "trim" | "fix" | "rewrite";
 /** Changes that move words out of MEMORY.md into a side file: recall must still find them there. */
@@ -337,7 +337,7 @@ export function editPrompt(files: Files, v: Variant, shown: (index: number) => s
   const kinds = v.kinds ?? ["file_note", "file_clause", "merge", "trim", "fix"];
   const target = Math.max(0, size(raw) - goalBytes(raw, v));
   const side = reachedFiles(files);
-  const slim = Boolean(v.slimAll || (v.slimAllAt !== undefined && ruleShare(raw, ruleAt) >= v.slimAllAt));
+  const slim = slimsFirst(raw, v);
   const help: Record<Kind, string> = {
     rewrite: "rewrite: the whole MEMORY.md written anew (round 13); not an edit kind",
     file_note: 'file_note: move whole notes (a line and its indented lines) word for word into a side file. Give "lines" (each note\'s first line number) and "topic" (memory/<name>.md, lowercase letters, digits, dashes). For a topic no line points to yet also give "pointer": one line "- <what it holds>: read memory/<name>.md when <the situation>."' +
@@ -396,7 +396,7 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
   };
   const ruleAt = (index: number) => {
     const line = parsed[index];
-    return Boolean(line && (line.kind === "note" || line.kind === "more") && isRule(line.plain, line.headings));
+    return Boolean(line && (line.kind === "note" || line.kind === "more") && staysLoaded(line.plain, line.headings));
   };
   const shown = (index: number) => (locked(index) ? null : gate.show(parsed[index]!.plain));
   const reply = await ask({ model: v.writer, effort: v.effort, system: "You edit a bot's notes with care. Reply with JSON only.", prompt: editPrompt(files, v, shown, ruleAt), kind: "dream-write", tag, timeoutMs: 600_000 });
@@ -459,7 +459,7 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
         let pointer: string | null = null;
         if (!pointed.has(topic) && !changes.some((change) => change.topic === topic && change.pointer)) {
           pointer = String(item.pointer ?? "").trim();
-          if (!pointer.startsWith("- ") || !pointer.includes(topic) || !/\b(?:when|whenever|before|after|if|while|during)\b/i.test(pointer) || /[\r\n]/.test(pointer) || size(pointer) > MEMORY_LINE_MAX_BYTES) throw new Error("pointer refused");
+          if (!pointer.startsWith("- ") || !pointer.includes(topic) || !SAYS_WHEN.test(pointer) || /[\r\n]/.test(pointer) || size(pointer) > MEMORY_LINE_MAX_BYTES) throw new Error("pointer refused");
         }
         indexes.forEach((index) => used.add(index));
         // one change per note, so a gate holds only the note it failed on; the pointer rides on each and is written once

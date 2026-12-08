@@ -102,12 +102,14 @@ const RULE_CAPS = /\b(?:NEVER|ALWAYS|MUST|ONLY|DON['’]?T|NO)\b/;
 /** A rule, permission or preference: a note under a kept heading, or one worded like a rule. A false hit only keeps a note where it is. */
 export const isRule = (text: string, headings: readonly string[]) => headings.slice(1).some((heading) => KEPT_SECTION.test(heading)) || RULE_WORDS.test(text) || RULE_CAPS.test(text);
 export const isPointer = (text: string) => /\bmemory[\\/][^\s)]+\.md\b/i.test(text);
+export const SAYS_WHEN = /\b(?:when|whenever|before|after|if|while|during)\b/i;
+export const staysLoaded = (text: string, headings: readonly string[]) => isRule(text, headings) || (!isPointer(text) && SAYS_WHEN.test(text));
 
-/** Rule notes that sat in the loaded part before and are not there, byte for byte, after. */
+/** Rules and action triggers missing from the rendered memory after an edit. */
 export function rulesLeft(before: string, after: string, loaded: (raw: string) => string): { rules: number; missing: string[] } {
   const was = new Set(loaded(before).split("\n").map((line) => line.replace(/\r$/, "").trimEnd()));
   const now = new Set(loaded(after).split("\n").map((line) => line.replace(/\r$/, "").trimEnd()));
-  const rules = parseLines(before).filter((line) => (line.kind === "note" || line.kind === "more") && was.has(line.plain.trimEnd()) && isRule(line.plain, line.headings));
+  const rules = parseLines(before).filter((line) => (line.kind === "note" || line.kind === "more") && was.has(line.plain.trimEnd()) && staysLoaded(line.plain, line.headings));
   return { rules: rules.length, missing: rules.filter((line) => !now.has(line.plain.trimEnd())).map((line) => sha(line.plain.trimEnd()).slice(0, 8)) };
 }
 

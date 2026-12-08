@@ -111,6 +111,16 @@ test("rules stay loaded: moving a rule line is caught", () => {
   assert.equal(rulesLeft(RAW, withoutRule, loaded).missing.length, 1);
 });
 
+test("a note that says when to act stays loaded", () => {
+  const NIGHT1 = "Game creep check before building: does it make you touch, carry, show off or buy a plushie? Same without one = say so plainly, before building (Eddie 10-07, 11-07).";
+  const before = ["# Pokkey memory", "## North star", NIGHT1, "Games + worlds: memory/games.md, read before any new game or world."].join("\n");
+  const loaded = (raw) => loadedMemory(raw).text;
+  const after = before.split("\n").filter((line) => line !== NIGHT1).join("\n");
+  const left = rulesLeft(before, after, loaded);
+  assert.equal(left.rules, 1);
+  assert.equal(left.missing.length, 1);
+});
+
 test("no synthetic secret reaches a prompt under the shipped or the mask filter", () => {
   assert.equal(leakCheck("ship").leaked, 0);
   assert.equal(leakCheck("mask").leaked, 0);
