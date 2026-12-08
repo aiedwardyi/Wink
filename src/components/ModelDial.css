@@ -253,6 +253,9 @@
 .dial-stats { position: absolute; left: var(--m); right: var(--m); top: var(--stats); display: flex; align-items: center; gap: clamp(20px, var(--m) * .6, 56px); }
 .dial-cta { display: flex; height: 56px; align-items: center; gap: 14px; padding: 0 18px 0 20px; border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--accent) 9%, #0b0d11); box-shadow: 0 0 calc(22px * var(--glow)) color-mix(in srgb, var(--accent) 16%, transparent); font-size: max(16px, var(--floor)); font-weight: 500; white-space: nowrap; }
 .dial-cta:disabled { cursor: default; opacity: .5; }
+/* The setup card is taller than the stats row: it grows up from the footer, so it never pushes the stats down or covers the keys. */
+.dial-stage:not([data-phone]) [data-dial-setup] { flex: none; width: 420px; align-self: stretch; }
+.dial-stage:not([data-phone]) [data-dial-setup] > * { position: absolute; left: 0; bottom: calc(100% - var(--ph) + var(--stats) + 64px); width: 420px; max-height: calc(var(--ph) - var(--stats) + 8px); overflow-y: auto; }
 .dial-stage :is([data-pick], [data-dial-pick]) { position: relative; transition: transform 90ms var(--spring), filter 90ms linear; }
 .dial-stage :is([data-pick], [data-dial-pick]):enabled:active { transform: scale(.94); filter: brightness(.9); }
 .dial-stage :is([data-pick], [data-dial-pick])::after { content: ""; position: absolute; inset: -1px; border: 1px solid var(--accent); border-radius: inherit; opacity: 0; pointer-events: none; }
