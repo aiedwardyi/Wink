@@ -7,12 +7,18 @@
 //   | fullreader <round> --variants a,b [--reader sonnet|opus]
 //   | board [round] | perbot <round> <variant> | leaks | selftest
 // Data stays in $ORBIT_SCRATCH/lab (LAB_DIR overrides). The live ~/.orbit is only read: bots.json, the notes, messages.db (mode=ro).
+//
+// On real notes (only the test bots in live.ts; data in $ORBIT_SCRATCH/lab-live):
+//   live --bots <id,id> [--dry] [--root <dir>] [--backups <dir>]   one night of ROUNDS.final; backup, then a write only if every check passes
+//   undo --bots <id> --night <stamp> [--root <dir>] [--backups <dir>]
+// --root (or DREAM_LIVE_ROOT) is the folder holding workspaces/<id>, ~/.orbit by default; point it at a copy to try it.
 import { mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const realHome = process.env.LAB_REAL_HOME ?? homedir();
-const lab = resolve(process.env.LAB_DIR ?? join(process.env.ORBIT_SCRATCH ?? join(tmpdir(), "wink-DREAM-LAB"), "lab"));
+const onNotes = ["live", "undo"].includes(process.argv[2] ?? "");
+const lab = resolve(process.env.LAB_DIR ?? join(process.env.ORBIT_SCRATCH ?? join(tmpdir(), "wink-DREAM-LAB"), onNotes ? "lab-live" : "lab"));
 // every server module this process loads sees the lab's data dir and home, never the live ones
 Object.assign(process.env, {
   LAB_DIR: lab,
@@ -35,6 +41,11 @@ const list = (name: string) => flag(name)?.split(",").map((each) => each.trim())
 const bots = list("bots");
 const variants = list("variants");
 const jobs = Number(flag("jobs")) || undefined;
+const root = resolve(flag("root") ?? process.env.DREAM_LIVE_ROOT ?? process.env.LAB_ORBIT!);
+const day = new Date();
+const pad = (n: number) => String(n).padStart(2, "0");
+const backups = resolve(flag("backups") ?? process.env.DREAM_LIVE_BACKUPS ?? join(process.env.LAB_REAL_USERPROFILE!, "Desktop", "Orbit-extras", "Orbit-cards", `day-${pad(day.getMonth() + 1)}${pad(day.getDate())}`, "dream-live"));
+const stamp = `${day.getFullYear()}${pad(day.getMonth() + 1)}${pad(day.getDate())}-${pad(day.getHours())}${pad(day.getMinutes())}`;
 
 const run = await import("./run.ts");
 const { ROUNDS } = await import("./variants.ts");
@@ -59,6 +70,11 @@ else if (step === "board") show(run.leaderboard(args[1] && !args[1].startsWith("
 else if (step === "perbot") show(run.perBot(args[1]!, args[2]!));
 else if (step === "leaks") show(run.leaks());
 else if (step === "selftest") show(run.selftest());
+else if (step === "live") show(await run.live(bots ?? [], { root, backups, stamp, dry: args.includes("--dry") }));
+else if (step === "undo") {
+  const { findNight, liveBots, undo } = await import("./live.ts");
+  show(liveBots(bots ?? []).map((bot) => ({ bot, ...undo({ root, bot, dir: findNight(backups, bot, flag("night")!) }) })));
+}
 else if (step === "all") {
   if (args.includes("--fresh") || !run.hasSnapshot()) run.snapshot();
   show(await run.bank(bots));

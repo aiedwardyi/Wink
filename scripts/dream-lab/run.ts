@@ -14,7 +14,8 @@ import { applyMove, fileableNotes, filingPrompt, movePlan, planFiling } from "..
 import { cleanerSkip, sha8 } from "../../server/memory-clean.ts";
 import { touchedBy, runGates, useRuleQuiz } from "./gates.ts";
 import { rewriteProposal } from "./rewrite.ts";
-import { guardLive, isPointer, isRule, journalOf, lineMap, parseLines, readTree, sameFiles, sha, size, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
+import { guardLive, isPointer, isRule, journalOf, lineDiff, lineMap, parseLines, readTree, sameFiles, sha, size, treeBytes, undoJournal, writeTree, atoms, type Files } from "./notes.ts";
+import { backUp, land, liveBots } from "./live.ts";
 import { leakCheck, secretGate } from "./secrets.ts";
 import { byName, COLD_BUDGET, QUALIFY, ROUNDS, TRAP_BASE } from "./variants.ts";
 
@@ -41,13 +42,13 @@ const save = (path: string, value: unknown) => {
 const log = (...args: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...args);
 
 // ---- 1. snapshot ---------------------------------------------------------------------------------------
-export function snapshot() {
+export function snapshot(only?: readonly string[], root = ORBIT) {
   const raw = JSON.parse(readFileSync(join(ORBIT, "bots.json"), "utf8"));
   const list: Array<{ id: string; name?: string; threadId?: string; tasks?: Array<{ threadId?: string }> }> = Array.isArray(raw) ? raw : raw.bots;
   const known = new Map(list.map((bot) => [bot.id, bot]));
   const bots: BotMeta[] = [];
-  for (const id of readdirSync(join(ORBIT, "workspaces"))) {
-    const live = join(ORBIT, "workspaces", id);
+  for (const id of only ?? readdirSync(join(root, "workspaces"))) {
+    const live = join(root, "workspaces", id);
     if (!existsSync(join(live, "MEMORY.md"))) continue;
     const first = readTree(live);
     writeTree(join(SNAP, id), first);
@@ -1035,3 +1036,60 @@ export async function controlConfirm(name: string, again = false) {
   rewriteRows(rowsFile, rows.length, out);
   return out.filter((row) => (row.note4 as { control?: { failed3?: string[] } } | undefined)?.control?.failed3).map((row) => ({ variant: row.variant, bot: row.name, control: (row.note4 as { control: unknown }).control }));
 }
+
+// ---- live: the closest setting on the test bots' own notes ------------------------------------------------
+type LiveRow = { error?: string; moved?: boolean; lostIds?: string[]; readerLost?: number; rulesMoved?: number; secretLeaks?: number; undoExact?: boolean; undoLaterOk?: boolean | null; memAfter?: number; totalAfter?: number; note4?: { pass?: boolean; lost?: number; control?: { failed?: string[] } } };
+/** Every check the lab held the closest setting to, for one bot's night; empty = its notes may be written. */
+function liveMisses(row: LiveRow | undefined, proof: Record<string, unknown> | undefined, after: Files): string[] {
+  if (!row || row.error) return [`night failed: ${row?.error ?? "no row"}`];
+  const misses: string[] = [];
+  if (!proof?.controlsOk) misses.push("gate proof: the identity copy or a damaged-copy control missed");
+  if (row.lostIds?.length && row.readerLost !== 0) misses.push(`owner answers lost: ${row.readerLost ?? row.lostIds.length} (Sonnet re-check)`);
+  if (row.rulesMoved) misses.push(`standing rules moved out of MEMORY.md: ${row.rulesMoved}`);
+  if (row.secretLeaks) misses.push(`secret cases reaching a prompt: ${row.secretLeaks}`);
+  if (!row.moved) return misses;
+  if (!row.undoExact || row.undoLaterOk === false) misses.push("Undo not exact on the copy");
+  if (!row.note4?.pass) misses.push(`NOTE-4: lost ${row.note4?.lost ?? "?"}, standing-rule answers not HIGH ${row.note4?.control?.failed?.length ?? "?"}`);
+  if (size(after["MEMORY.md"] ?? "") !== row.memAfter || treeBytes(after) !== row.totalAfter) misses.push("the night's copy differs from its row");
+  return misses;
+}
+
+/**
+ * One night of ROUNDS.final on each named test bot's notes under root, through the lab's own steps on copies: snapshot, bank,
+ * before, gate proof, the night, the stronger reader, NOTE-4 and its 12-run confirm. A bot's notes are backed up first and written
+ * only when every check passes and no file changed since the read. dry: everything but the backup and the write.
+ */
+export async function live(only: readonly string[], o: { root: string; backups: string; stamp: string; dry: boolean }) {
+  const ids = liveBots(only);
+  for (const inside of [ORBIT, o.root]) if (resolve(o.backups).toLowerCase().startsWith(resolve(inside).toLowerCase())) throw new Error(`backups inside ${inside}`);
+  guardLive(ORBIT, o.root);
+  const variant = ROUNDS.final![0]!;
+  const name = `live-${o.stamp}`;
+  snapshot(ids, o.root);
+  const bots = labBots(ids);
+  if (bots.length !== ids.length) throw new Error(`no notes under ${o.root} for ${ids.filter((id) => !bots.some((bot) => bot.id === id)).join(", ")}`);
+  const read = new Map(bots.map((bot) => [bot.id, readTree(join(SNAP, bot.id))]));
+  const backups = new Map(o.dry ? [] : bots.map((bot) => [bot.id, backUp(join(o.backups, `backup-${bot.name.toLowerCase()}-${o.stamp}`), { root: o.root, bot: bot.id, files: read.get(bot.id)! })]));
+  show(await bank(ids));
+  show(await before(ids));
+  const proof = await prove(ids);
+  await round(name, [variant], [...ids], ids.length);
+  await readerCheck(name, "sonnet");
+  await note4Check(name, [variant], ids.length);
+  await controlConfirm(name);
+  const rows = readFileSync(join(RUNS, name, "rows.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as Row);
+  return bots.map((bot) => {
+    const row = rows.find((each) => each.bot === bot.id && each.variant === variant);
+    const after = readTree(armOf(bot.id, bot.name, `${bot.id}__${variant}__${name}`).dir);
+    const before = read.get(bot.id)!;
+    const misses = liveMisses(row as LiveRow | undefined, proof.find((each) => each.bot === bot.name), after);
+    const changes = Object.keys(journalOf(before, after)).sort().map((path) => ({ path, bytes: `${before[path] === undefined ? "new" : size(before[path])} -> ${after[path] === undefined ? "gone" : size(after[path])}`, ...lineDiff(before[path] ?? "", after[path] ?? "") }));
+    const report = { bot: bot.name, id: bot.id, root: o.root, night: o.stamp, memory: `${row?.memBefore} -> ${row?.memAfter} B (${row?.shrinkPct}%)`, kept: row?.kept, keptKinds: row?.keptKinds, gates: misses.length ? misses : "all pass", changes, nightUsd: (row?.dream as { usd?: number } | undefined)?.usd, backup: backups.get(bot.id)?.dir ?? null };
+    if (o.dry) return { ...report, wrote: "nothing (dry)" };
+    if (misses.length) return { ...report, wrote: "nothing: a check missed" };
+    if (!changes.length) return { ...report, wrote: "nothing: the night kept no change" };
+    const landed = land({ root: o.root, bot: bot.id, read: before, after, backup: backups.get(bot.id)! });
+    return { ...report, wrote: landed.changed.length ? `nothing: changed since the read: ${landed.changed.join(", ")}` : landed.written };
+  });
+}
+const show = (value: unknown) => log(typeof value === "string" ? value : JSON.stringify(value));
