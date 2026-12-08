@@ -129,6 +129,8 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
     const on = !person.works;
     patchPeople(person.id, on);
     const offer = autoAsk.flipped(person.id);
+    // a flip clears the line naming bots left on Ask, as in joined groups; other problems stay
+    setProblem((current) => (typeof current === "object" ? null : current));
     try {
       await setCanWork(group.hosted.roomId, person.id, on);
     } catch {

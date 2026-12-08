@@ -261,3 +261,46 @@ for (const [where, panel] of Object.entries(panels)) {
     queue.dispose();
   });
 }
+
+for (const [where, panel] of Object.entries(panels)) {
+  const failAuto = async () => {
+    const queue = createBotPatchQueue({
+      delayMs: 0,
+      send: async (id, patch) => {
+        if (id === "ask-local") throw new ConnectionError();
+        return { ...ask, ...patch } as BotAnnouncement;
+      },
+      reconcile: async (id) => (id === "ask" ? ask : askLocal) as BotAnnouncement,
+      onAuthoritative: () => {},
+      onError: () => {},
+    });
+    await render(panel(["ask", "ask-local"]));
+    await flipMina();
+    await tap("Set to Auto");
+    const sent = updates();
+    for (const action of sent) queue.enqueue(action.botId, action.patch, (mock.bots as Bot[]).find((each) => each.id === action.botId)! as BotAnnouncement, action.onError);
+    await act(async () => void (await Promise.all(sent.map((action) => queue.flush(action.botId)))));
+    queue.dispose();
+    await render(panel(["ask", "ask-local"], true));
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn't set ask-local to Auto.");
+  };
+
+  it(`${where}: switching Can make bots work off clears the line naming the bot left on Ask`, async () => {
+    await failAuto();
+    await flipMina();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it(`${where}: a Set to Auto that works on the next try leaves no line saying a bot is on Ask`, async () => {
+    await failAuto();
+    await flipMina();
+    await render(panel(["ask", "ask-local"]));
+    mock.dispatch.mockClear();
+    await flipMina();
+    await tap("Set to Auto");
+    expect(modes().map((action) => action.botId)).toEqual(["ask", "ask-local"]);
+    mock.bots = [{ ...ask, autoApprove: true }, { ...askLocal, autoApprove: true }, auto, elsewhere];
+    await render(panel(["ask", "ask-local"], true));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+}
