@@ -48,7 +48,8 @@ export function replayMessageText(message: ReplayMessage, driverKind: string, bo
 }
 
 function replayLine(message: ReplayMessage, driverKind?: string, model?: string): string {
-  return `${message.role === "user" ? "User" : `Assistant${replayEngineTag(message.engine, driverKind, model)}`}: ${message.text}`;
+  const day = DAY_LINE.exec(message.text)?.[0] ?? "";
+  return `${day}${message.role === "user" ? "User" : `Assistant${replayEngineTag(message.engine, driverKind, model)}`}: ${message.text.slice(day.length)}`;
 }
 
 // Building the text a driver actually receives. Three situations force an
