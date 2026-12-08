@@ -106,12 +106,12 @@
       "model": "claude-fake",
       "resumeCursor": "<id3>",
       "resumeFallback": {
-        "text": "[Wink task record - saved locally. The conversation is authoritative; verify against it.]\nGoal: second message\nPlan: 0/1 done; active: second message; steps: 1. active: second message\nNext action: second message\nDone recently: 0 total; none recorded\nEvidence: 4 total; tool: <id5> (Bash) | message: <id6> (Settled reply) | message: <id7> (Task instruction)\nArtifacts: 0 total; none\nBlockers: 0 total; none\n\n[The provider session could not be resumed. Continue from this durable Wink context:]\n\n-- <day> --\nUser: first message\nAssistant: hello from fake claude\nAssistant: [1 tool call: Bash 1]\n\n[Now reply to the user's latest message:]\n\nsecond message"
+        "text": "[Wink task record - saved locally. The conversation is authoritative; verify against it.]\nGoal: second message\nPlan: 0/1 done; active: second message; steps: 1. active: second message\nNext action: second message\nDone recently: 0 total; none recorded\nEvidence: 4 total; tool: <id5> (Bash) | message: <id6> (Settled reply) | message: <id7> (Task instruction)\nArtifacts: 0 total; none\nBlockers: 0 total; none\n\n[The provider session could not be resumed. Continue from this durable Wink context:]\n\nUser: first message\nAssistant: hello from fake claude\nAssistant: [1 tool call: Bash 1]\n\n[Now reply to the user's latest message:]\n\nsecond message"
       },
       "transcript": [
         {
           "role": "user",
-          "text": "-- <day> --\nfirst message"
+          "text": "first message"
         },
         {
           "role": "assistant",

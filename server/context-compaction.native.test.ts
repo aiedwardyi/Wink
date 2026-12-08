@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildCompaction, codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay } from "./context-compaction.ts";
 import { ownerTopics } from "./one-mind.ts";
 import type { Message } from "./store.ts";
-import { buildTurnContext, replayDayLine, reportedWindow } from "./turn-context.ts";
+import { buildTurnContext, reportedWindow } from "./turn-context.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
 
 const message = (id: string, text: string, patch: Partial<Message> = {}): Message => ({
@@ -168,7 +168,7 @@ describe("native compaction plan", () => {
       expect(ids(plan.tail)).toEqual(["fill-u", "fill-b"]);
     });
 
-    it("fits a last turn that fits without its day line", async () => {
+    it("fits a last turn near the budget on both compaction paths", async () => {
       const tuesday = new Date(2026, 2, 3, 9).getTime();
       const rows = [
         message("u1", "start the harbor log", { at: tuesday - 86_400_000 }),
@@ -251,7 +251,7 @@ describe("native compaction plan", () => {
     const plan = planCompaction({ ...input, resumeNativeReplay: { compactionId: "saved", budgetTokens: 90_000 } });
     expect(plan).toMatchObject({ needed: false, status: "fits", nativeReplay: true });
     expect(await prepareModelContext({ ...input, plan, taskRecordText: "Goal: keep going" })).toMatchObject({
-      status: "ready", transcript: expect.arrayContaining([{ role: "user", text: `${replayDayLine(1_000)}request 0`, day: replayDayLine(1_000) }]),
+      status: "ready", transcript: expect.arrayContaining([{ role: "user", text: "request 0" }]),
     });
     expect(planCompaction({ ...input, resumeNativeReplay: { compactionId: "stale", budgetTokens: 90_000 } }).needed).toBe(true);
   });

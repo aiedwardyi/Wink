@@ -33,9 +33,10 @@ export function replayEngineTag(engine?: string, driverKind?: string, model?: st
 const DAY_FORMAT = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 
 // A finite number can still be past the Date range, so the Date itself is checked.
-export function replayDayLine(at: number | undefined): string | undefined {
-  const date = new Date(at ?? Number.NaN);
-  return Number.isFinite(at) && !Number.isNaN(date.getTime()) ? `-- ${DAY_FORMAT.format(date)} --\n` : undefined;
+export function replayDayLine(at: unknown): string | undefined {
+  if (typeof at !== "number" || !Number.isFinite(at)) return undefined;
+  const date = new Date(at);
+  return Number.isNaN(date.getTime()) ? undefined : `-- ${DAY_FORMAT.format(date)} --\n`;
 }
 
 export function replayLabeled(message: { text: string; day?: string }, label: string): string {

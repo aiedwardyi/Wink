@@ -9,7 +9,6 @@ import { _resetPending, finishDelegatedTurn, queueDelegation, recordDelegationRe
 import { createInternalRoutes } from "./internal-routes.ts";
 import { markMailRead } from "./mail.ts";
 import { Store, type Message } from "./store.ts";
-import { replayDayLine } from "./turn-context.ts";
 import { turnRegistry } from "./turn-registry.ts";
 
 let store: Store;
@@ -42,8 +41,6 @@ async function replay(messages = store.activePath(bot.threadId)) {
   if (result.status !== "ready") throw new Error(result.status);
   return result.transcript;
 }
-
-const firstDay = () => replayDayLine(store.activePath(bot.threadId)[0]!.at);
 
 function routes(askBotAndWait?: Parameters<typeof createInternalRoutes>[0]["askBotAndWait"]) {
   const deps: Partial<Parameters<typeof createInternalRoutes>[0]> = {
@@ -85,7 +82,7 @@ it("carries two delegation ids and bounded reply gists without changing other ro
 
 it("keeps a queued id when tool detail capture is disabled", async () => {
   const task = delegate();
-  expect(await replay()).toEqual([{ role: "assistant", text: `${firstDay()}[1 tool call: delegate_bot 1 (task ${task.id.slice(0, 8)} -> @Pokkey)]`, day: firstDay() }]);
+  expect(await replay()).toEqual([{ role: "assistant", text: `[1 tool call: delegate_bot 1 (task ${task.id.slice(0, 8)} -> @Pokkey)]` }]);
 });
 
 it("keeps only the five newest delegations in a tool rollup", async () => {
@@ -213,14 +210,14 @@ it("carries a timed-out ask_bot id before and after its reply settles", async ()
 it("keeps an earlier synchronous ask out of a later delegation's annotation", async () => {
   store.appendMessage(bot.threadId, { role: "bot", kind: "activity", tool: { name: "ask_bot", ok: true } });
   const task = delegate();
-  expect((await replay())[0].text).toBe(`${firstDay()}[2 tool calls: ask_bot 1, delegate_bot 1 (task ${task.id.slice(0, 8)} -> @Pokkey)]`);
+  expect((await replay())[0].text).toBe(`[2 tool calls: ask_bot 1, delegate_bot 1 (task ${task.id.slice(0, 8)} -> @Pokkey)]`);
 });
 
 it("carries an id captured from an older ask's tool output", async () => {
   const id = "12345678-full-task-id";
   recordDelegationReceipt({ id, sourceThreadId: bot.threadId, toBotId: peer.id, toBotName: peer.name, status: "done", result: 'Verified "release".\r\nDo not include this line.' });
   store.appendMessage(bot.threadId, { role: "bot", kind: "activity", tool: { name: "mcp__agents__ask_bot", ok: true, detail: { output: [`@Pokkey is still working. Task id: ${id}.`] } } });
-  expect((await replay())[0].text).toBe(`${firstDay()}[1 tool call: ask_bot 1 (task 12345678 -> @Pokkey: ${JSON.stringify('Verified "release".')})]`);
+  expect((await replay())[0].text).toBe(`[1 tool call: ask_bot 1 (task 12345678 -> @Pokkey: ${JSON.stringify('Verified "release".')})]`);
 });
 
 it("orders by delegation creation when an older task settles last", async () => {

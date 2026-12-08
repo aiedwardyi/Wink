@@ -157,7 +157,7 @@ describe("native send path", () => {
     expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
     const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
     const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
-    expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"28d9e5756b97a563398b5a5d82206ed0b99a4cfc4fb2549ed15e7329efe4f557"`);
+    expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"a8f021bb10dfcd158e80ba8a49840dd851d1d4317f8ea2efd120511a50fb1efa"`);
   });
 
   it.each([false, true])("shares a projection per send revision (mid-send edit: %s)", async (edit) => {
@@ -176,7 +176,7 @@ describe("native send path", () => {
     settle(0);
     const { prepared } = await sending;
 
-    expect(prepared.transcript.map((row: Message) => row.text)).toEqual([`${turnContext.replayDayLine(previous.at)}${edit ? "updated reply" : "previous reply"}`]);
+    expect(prepared.transcript.map((row: Message) => row.text)).toEqual([edit ? "updated reply" : "previous reply"]);
     expect(paths.mock.results).toHaveLength(2);
     const [before, after] = paths.mock.results.map(({ value }) => value);
     expect(before[0]).toBe(previous);
