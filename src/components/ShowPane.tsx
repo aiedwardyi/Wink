@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
-import { openOutside, saveFile } from "@/lib/open-file";
+import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
 import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, tabKey, takeFolder, usePanePulse, usePaneTabs, watchFolder, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
@@ -298,8 +298,7 @@ function TerminalSlot({ shell, maximized, kept }: { shell: { box: HTMLElement; p
 function ShowFrame({ item, maximized, kept }: { item: ShowItem; maximized: boolean; kept?: boolean }) {
   const { t } = useI18n();
   const src = item.src ?? linkedFileSrc(item.threadId, item.path);
-  // The desktop hands Open to the system browser, which has no sign-in for a Code file's own address.
-  const opens = !(window.ogb && src.startsWith("/api/bots/"));
+  const opens = !openLosesSignIn(src, item.src ? undefined : item.path);
   const name = showName(item.path);
   const Icon = FILE_ICON[item.kind];
   const [loads, setLoads] = useState(0);

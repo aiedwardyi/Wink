@@ -110,6 +110,9 @@ export function openInApp(path: string, base?: string): Promise<void> {
 /** The desktop app opens a file another PC holds; null in a browser. */
 export const openOnPc = (host: string, threadId: string, path: string): Promise<void> | null => window.ogb?.openPeerFile?.(host, threadId, path) ?? null;
 
+/** Whether openOutside would hand a signed-in Wink address to the system browser, which has no Wink session: the desktop app and its windows on other PCs. */
+export const openLosesSignIn = (src: string, path?: string) => !path && src.startsWith("/api/") && (Boolean(window.ogb) || /\bElectron\//.test(navigator.userAgent));
+
 /** The pane's Open: the desktop hands its own file to its app, anything else opens in a new tab. */
 export function openOutside(src: string, path?: string, page?: string, onError?: (message: string) => void) {
   const open = window.ogb?.openFile;

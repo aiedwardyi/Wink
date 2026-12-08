@@ -730,6 +730,36 @@ it("drops Open from a Code file on the desktop, where the browser can't sign in,
   expect(open).toHaveBeenCalledWith(code.src, "_blank", "noopener,noreferrer");
 });
 
+it("drops Open from a Code file in a desktop window on another PC, and keeps it on that PC's linked file", async () => {
+  const code: ShowItem = { threadId: "t1", path: "src/a.ts", kind: "text", src: "/api/bots/b1/map/raw?worker=w1&path=src%2Fa.ts" };
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Wink/1.0.0 Chrome/138.0.0.0 Electron/37.2.0 Safari/537.36");
+  await render({ item: code, hidden: false });
+  await until(() => Boolean(host.querySelector('[role="status"]')));
+  expect(button("Open")).toBeNull();
+  expect(host.querySelector("[data-show-fallback]")).toBeNull();
+  await render({ item: item("C:\\w\\notes.pdf", "pdf"), hidden: false });
+  await act(async () => button("Open")!.click());
+  expect(open).toHaveBeenCalledWith(src("C:\\w\\notes.pdf"), "_blank", "noopener,noreferrer");
+});
+
+it("drops Open from a hosted room's file on the desktop and keeps it in a browser", async () => {
+  const file: ShowItem = { threadId: "t1", path: "brief.txt", kind: "text", src: "/api/rooms/r1/files/f1" };
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  Object.defineProperty(window, "ogb", { configurable: true, value: { openFile: vi.fn() } });
+  try {
+    await render({ item: file, hidden: false });
+    await until(() => Boolean(host.querySelector('[role="status"]')));
+    expect(button("Open")).toBeNull();
+    expect(host.querySelector("[data-show-fallback]")).toBeNull();
+  } finally {
+    Reflect.deleteProperty(window, "ogb");
+  }
+  await render({ item: file, hidden: false });
+  await act(async () => button("Open")!.click());
+  expect(open).toHaveBeenCalledWith(file.src, "_blank", "noopener,noreferrer");
+});
+
 const settle = (name: string) => act(async () => { host.querySelector("aside")!.dispatchEvent(Object.assign(new Event("animationend", { bubbles: true }), { animationName: name })); });
 const lit = () => host.querySelector("aside")!.classList.contains("arrival-glow");
 
