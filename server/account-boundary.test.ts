@@ -107,6 +107,8 @@ function fixture(kind: "claudeAgent" | "codex") {
             if (msg.method === "account/rateLimits/read") send({ id: msg.id, result: { rateLimits: { primary: { usedPercent: 42, windowDurationMins: 300 } } } });
             if (msg.method === "model/list") send({ id: msg.id, result: { data: [{ id: "gpt-6.1-sol", isDefault: true }] } });
             if (msg.method === "config/read") send({ id: msg.id, result: { config: { mcp_servers: {} } } });
+            if (msg.method === "plugin/reconcile") send({ id: msg.id, result: { changedPlugins: [], failedRemotePluginIds: [], failedMaterializationRemotePluginIds: [] } });
+            if (msg.method === "skills/list") send({ id: msg.id, result: { data: [] } });
             if (msg.method === "thread/start") send({ id: msg.id, result: { thread: { id: "fixture-thread" } } });
             if (msg.method === "turn/start") {
               send({ id: msg.id, result: { turn: { id: "fixture-turn" } } });
