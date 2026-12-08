@@ -2,6 +2,12 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.323] - 2026-12-08
+
+### Fixed
+- On a Mac, Wink copied from the download opens the first time even without an internet connection.
+- On a PC set up with its own name and .ico icon, the main window's taskbar button now shows that icon instead of Wink's.
+
 ## [1.0.322] - 2026-12-07
 
 ### Added
