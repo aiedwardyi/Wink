@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AskHold } from "./ask-hold.ts";
 import { askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, type AskUserDeps } from "./ask-user.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
+import { ruleText } from "./drivers/tool-catalog.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { Store, type BotRecord } from "./store.ts";
 import { answerPrefix, askStates, scanQuestion } from "../shared/open-question.ts";
@@ -245,7 +246,7 @@ describe("default report and question rules", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const start = source.indexOf("const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =");
     const constants = source.slice(start, source.indexOf("const CORPUS_SEARCH_INSTRUCTIONS =", start));
-    const prompt = runInNewContext(`${constants}\n${name}`) as string;
+    const prompt = runInNewContext(`${constants}\n${name}`, { ruleText }) as string;
     expect(prompt).toContain("every finished deliverable and every item waiting on the user");
     expect(prompt).toContain("picture or clickable link");
     expect(prompt).toContain("skipped, cut, left for them to do by hand, or failed");

@@ -4,6 +4,7 @@ import { isAbsolute, join, win32 } from "node:path";
 import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 import { worktreeRoot as defaultWorktreeRoot } from "./auto-approve.ts";
 import { findCliCandidates } from "./env-path.ts";
+import { MEMORY_WORDS, ruleOff } from "./drivers/tool-catalog.ts";
 import { PACKAGED_FILES } from "./proxy-paths.ts";
 import { revertHoldRow, revertHoldText, type RevertHit } from "./revert-index.ts";
 
@@ -41,12 +42,17 @@ export function loadHarnessPlaybook(
 
 const HARNESS_PLAYBOOK = loadHarnessPlaybook();
 const ON_DEMAND = "<!-- on demand -->";
+const OPEN = "\n<harness_playbook>\n";
 const CLOSE = "\n</harness_playbook>";
 
 /** Only a bot with the shared terminal mounted gets the worker playbook, and only the part above the on-demand line. */
 export function harnessPlaybookPrompt(terminalShared: boolean, playbook = HARNESS_PLAYBOOK): string {
   if (!terminalShared || !playbook.includes(ON_DEMAND)) return terminalShared ? playbook : "";
-  return `${playbook.slice(0, playbook.indexOf(ON_DEMAND)).trimEnd()}${CLOSE}`;
+  const always = playbook.slice(0, playbook.indexOf(ON_DEMAND)).trimEnd();
+  if (!ruleOff("playbook")) return `${always}${CLOSE}`;
+  // an eval arm without the playbook still keeps its notes and memory sections
+  const kept = always.slice(OPEN.length).split(/\n(?=## )/).filter((part) => MEMORY_WORDS.test(part));
+  return kept.length ? `${OPEN}${kept.join("\n")}${CLOSE}` : "";
 }
 
 const MODEL_PICKS = /^- (Match the model to the job[^\n]*(?:\r?\n {2}[^\n]*)*)/m;

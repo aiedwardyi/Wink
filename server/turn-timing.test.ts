@@ -3,7 +3,7 @@ import { readFileSync, unlinkSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import ts from "typescript";
-import { experimentalAgents, slimStaticText } from "./drivers/tool-catalog.ts";
+import { experimentalAgents, ruleText, slimStaticText } from "./drivers/tool-catalog.ts";
 import { collectTurnTraces } from "../scripts/turn-trace-collector.mjs";
 import { currentTurnTrace, holdTurnTrace, observeTraceEvent, recordToolSchemas, startTurnTimer, startTurnTrace, traceClaimedTurn, traceHelperCall, tracePart, traceRuntimeEvent } from "./turn-timing.ts";
 
@@ -291,7 +291,7 @@ describe("flags off", () => {
     if (start < 0 || end < start) throw new Error(`Missing section: ${from}`);
     return source.slice(start, end);
   };
-  const names = ["ORBIT_TURN_TIMING", "ORBIT_WINK_TOOL_CATALOG", "ORBIT_WINK_STATIC_SLIM"];
+  const names = ["ORBIT_TURN_TIMING", "ORBIT_WINK_TOOL_CATALOG", "ORBIT_WINK_STATIC_SLIM", "ORBIT_WINK_RULES_OFF"];
   const saved = names.map((name) => process.env[name]);
 
   beforeEach(() => { for (const name of names) delete process.env[name]; });
@@ -302,7 +302,7 @@ describe("flags off", () => {
     apply: () => name,
   });
   const scope = {
-    tracePart, slimStaticText, privateWorkspace: true, canMessage: true, tagged: [], opts: {}, cfg: {},
+    tracePart, slimStaticText, ruleText, privateWorkspace: true, canMessage: true, tagged: [], opts: {}, cfg: {},
     integrations: {}, instance: { driverKind: "claudeAgent" }, SHOW_IMAGE_GUIDANCE: "show. To create a new image, call generate_image.", roomTaskThreads: () => new Set(),
   } as Record<string | symbol, unknown>;
   const build = (body: string) => {
@@ -324,6 +324,8 @@ describe("flags off", () => {
     const wrapped = build(`${image}\nconst system = ${system};\nreturn system;`);
     expect(wrapped).toBe(build(`${untraced(image)}\nconst system = ${untraced(system)};\nreturn system;`));
     expect(wrapped).toContain("call generate_image.");
+    process.env.ORBIT_WINK_RULES_OFF = "showImage";
+    expect(build(`${image}\nconst system = ${system};\nreturn system;`)).toBe(wrapped.replace(" show. To create a new image, call generate_image.", ""));
   });
 
   it("leaves the turn flow, mount and static text alone", async () => {

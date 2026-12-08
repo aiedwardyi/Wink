@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CATALOG_TOOLS, createToolCatalog, experimentalAgents, originalCatalogCall, slimStaticText } from "./tool-catalog.ts";
+import { CODE_FIX_INSTRUCTIONS } from "../code-fix-rules.ts";
+import { TASK_ASKS_PROMPT } from "../task-asks.ts";
+import { CATALOG_TOOLS, createToolCatalog, experimentalAgents, MEMORY_WORDS, NEVER_OFF, originalCatalogCall, ruleOff, RULES_OFF_NAMES, ruleText, slimStaticText } from "./tool-catalog.ts";
 
 const core = ["update_task_state", "ask_user", "list_bots", "ask_bot", "delegate_bot", "check_delegation", "wait_delegation", "set_keep_going", "react", "show_image", "list_routines", "propose_routine", "propose_routine_action"];
 const optional = ["create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status"];
@@ -94,5 +97,55 @@ describe("tool catalog", () => {
     // Gemini may prefix an MCP tool with its server; the row keeps the prefix a direct call shows
     expect(originalCatalogCall("openmausbot-agents/call_wink_tool", input, "agents")).toEqual({ name: "openmausbot-agents/generate_image", input: input.arguments });
     expect(originalCatalogCall("call_wink_tool", { name: "react", arguments: {} }, "agents")).toEqual({ name: "call_wink_tool", input: { name: "react", arguments: {} } });
+  });
+});
+
+describe("rules off", () => {
+  const index = readFileSync(new URL("../index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const declared = (name: string) => {
+    const at = index.indexOf(`\nconst ${name} =`);
+    return at < 0 ? "" : index.slice(at, index.indexOf(";\n", at));
+  };
+  // each ruleText call in index.ts: its rule name and the source of what it drops
+  const calls = (() => {
+    const found: { name: string; dropped: string }[] = [];
+    for (let at = index.indexOf("ruleText("); at >= 0; at = index.indexOf("ruleText(", at + 1)) {
+      let depth = 0, quote = "", i = at + "ruleText".length;
+      for (; i < index.length; i++) {
+        const c = index[i];
+        if (quote) { if (c === "\\") i++; else if (c === quote) quote = ""; continue; }
+        if (c === '"' || c === "'" || c === "`") quote = c;
+        else if (c === "(") depth++;
+        else if (c === ")" && --depth === 0) break;
+      }
+      const args = index.slice(at + "ruleText(".length, i);
+      const body = args.replace(/^\s*"\w+",\s*/, "");
+      const names: string[] = body.match(/\b[A-Z][A-Z_]{3,}\b/g) ?? [];
+      found.push({ name: /^\s*"(\w+)"/.exec(args)?.[1] ?? "", dropped: [body, ...names.map(declared), names.includes("CODE_FIX_INSTRUCTIONS") ? CODE_FIX_INSTRUCTIONS : ""].join("\n") });
+    }
+    return found;
+  })();
+
+  it("is off by default and leaves every block as it is", () => {
+    vi.stubEnv("ORBIT_WINK_RULES_OFF", "");
+    for (const name of RULES_OFF_NAMES) expect(ruleText(name, " block.")).toBe(" block.");
+  });
+
+  it("drops only the blocks it names", () => {
+    vi.stubEnv("ORBIT_WINK_RULES_OFF", "showImage, replyVoice");
+    for (const name of RULES_OFF_NAMES) expect(ruleText(name, " block.")).toBe(["showImage", "replyVoice"].includes(name) ? "" : " block.");
+  });
+
+  it("never offers notes, memory, asks, lessons or the owner's rules", () => {
+    expect(RULES_OFF_NAMES.filter((name) => new Set<string>(NEVER_OFF).has(name))).toEqual([]);
+    vi.stubEnv("ORBIT_WINK_RULES_OFF", NEVER_OFF.join(","));
+    for (const name of RULES_OFF_NAMES) expect(ruleOff(name)).toBe(false);
+    for (const kept of [declared("ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS"), declared("REPEAT_MISTAKES_INSTRUCTIONS"), TASK_ASKS_PROMPT]) expect(kept).toMatch(MEMORY_WORDS);
+    expect(calls.map((call) => call.name).sort()).toEqual(["alwaysReply", "alwaysReply", "codeFix", "forum", "plainWords", "replyVoice", "search", "showImage"]);
+    for (const { name, dropped } of calls) {
+      expect(RULES_OFF_NAMES).toContain(name);
+      expect(dropped, name).not.toMatch(MEMORY_WORDS);
+      expect(dropped, name).not.toMatch(/memorySystemPrompt|aboutYouPrompt|picksPrompt|keepGoing|REPEAT_MISTAKES|TASK_ASKS|LESSON_RULE/);
+    }
   });
 });

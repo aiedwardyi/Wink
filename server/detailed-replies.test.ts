@@ -3,6 +3,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import * as config from "./config.ts";
+import { ruleText } from "./drivers/tool-catalog.ts";
 import * as flags from "../src/lib/feature-flags.ts";
 import { systemTurnInput, withSystemChanges } from "./turn-context.ts";
 
@@ -31,7 +32,7 @@ describe("detailed replies", () => {
     for (const [expression] of callSites) {
       for (const on of [false, true, false]) {
         const prompt = runInNewContext(constants + expression.slice(0, -2), {
-          cfg: { features: { detailedReplies: on } }, detailedRepliesEnabled: config.detailedRepliesEnabled,
+          cfg: { features: { detailedReplies: on } }, detailedRepliesEnabled: config.detailedRepliesEnabled, ruleText,
         });
         expect(prompt).toContain("for a question, the short answer");
         expect(prompt.slice(prompt.indexOf(" Always give"))).toBe(on ? original.slice(0, original.indexOf(" Default voice (")) : original);
@@ -54,7 +55,7 @@ describe("detailed replies", () => {
     for (const [expression] of callSites) {
       for (const on of [false, true]) {
         const prompt = runInNewContext(constants + expression.slice(0, -2), {
-          cfg: { features: { detailedReplies: on } }, detailedRepliesEnabled: config.detailedRepliesEnabled,
+          cfg: { features: { detailedReplies: on } }, detailedRepliesEnabled: config.detailedRepliesEnabled, ruleText,
         });
         expect(prompt).toContain("something live changed for them. On a turn woken by an automated message, skip progress lines and send only a final message when due, unless a person writes mid-turn and needs a reply. If the user writes");
         expect(prompt).toContain("Before then, give at most one short activity line, never the answer, so the final reply does not repeat it.");
@@ -66,7 +67,7 @@ describe("detailed replies", () => {
     for (const [expression] of callSites) {
       for (const on of [false, true]) {
         const system: string = runInNewContext(constants + expression.slice(0, -2), {
-          cfg: { features: { detailedReplies: on } }, detailedRepliesEnabled: config.detailedRepliesEnabled,
+          cfg: { features: { detailedReplies: on } }, detailedRepliesEnabled: config.detailedRepliesEnabled, ruleText,
         });
         // The session started before the sentence after this anchor existed.
         const delivered = system.replace(/(something live changed for them\.).*?(?= If the user writes while you work)/, "$1");

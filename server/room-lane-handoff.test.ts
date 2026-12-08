@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ruleText } from "./drivers/tool-catalog.ts";
 import { createLaneHandoffs, LANE_HANDOFF_LINE, laneHandoff, laneHandoffNote } from "./room-lane.ts";
 import { _resetSteerQueue, cancelQueuedRoomParticipations, drainSteeredMessages, queueRoomParticipation, type SteerStore } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
@@ -104,7 +105,7 @@ describe("lane hand-off", () => {
 
   it("speaks of helpers, never workers, in the always-reply rules", () => {
     const constants = section("const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =", "const CORPUS_SEARCH_INSTRUCTIONS =");
-    const rules = runInNewContext(`${constants}ALWAYS_REPLY_INSTRUCTIONS`) as string;
+    const rules = runInNewContext(`${constants}ALWAYS_REPLY_INSTRUCTIONS`, { ruleText }) as string;
     expect(rules).not.toMatch(/worker/i);
     expect(rules).toContain("(you, a helper, CI, the user)");
   });

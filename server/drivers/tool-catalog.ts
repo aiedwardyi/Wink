@@ -25,6 +25,22 @@ export function experimentalAgents(integration: Integration, byDefault = false):
     : integration;
 }
 
+/** ORBIT_WINK_RULES_OFF=showImage,replyVoice drops those built-in rule blocks for an eval arm; unset leaves the system text as is. */
+export const RULES_OFF_NAMES = ["alwaysReply", "replyVoice", "showImage", "search", "codeFix", "plainWords", "forum", "playbook"] as const;
+export type RuleName = (typeof RULES_OFF_NAMES)[number];
+// Never offered: dropping any of these changes what a bot remembers or what its owner told it.
+export const NEVER_OFF = ["memory", "memoryGuidance", "notes", "asks", "lessons", "repeatMistakes", "aboutYou", "pinnedRules"] as const;
+// Text that reads or writes notes or memory; it stays even inside a dropped block.
+export const MEMORY_WORDS = /memory|lesson|asks list|repeat-mistakes|project notes|decision notes|old note/i;
+
+export function ruleOff(name: RuleName): boolean {
+  return (process.env.ORBIT_WINK_RULES_OFF ?? "").split(",").some((part) => part.trim() === name);
+}
+
+export function ruleText(name: RuleName, text: string): string {
+  return ruleOff(name) ? "" : text;
+}
+
 export function slimStaticText(text: string, driverKind: string): string {
   if (process.env.ORBIT_WINK_STATIC_SLIM !== "1" || !["claudeAgent", "codex"].includes(driverKind)) return text;
   return text.replace(" To create a new image, call generate_image.", "");
