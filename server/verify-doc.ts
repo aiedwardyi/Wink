@@ -29,6 +29,7 @@ const DEV = /^(?:readme|changelog|changes|contributing|licen[cs]e|copying|code_o
 const PROJECT = ["package.json", "pyproject.toml", "Cargo.toml", "go.mod", ".git"];
 
 export interface DocStart { botId: string; threadId: string; runThreadId?: string; roots: string[]; paths: string[]; scanned?: string[]; humanId?: string }
+export interface DocFixOrigin { runThreadId: string; humanId: string }
 export interface VerifyDocDeps {
   store: Pick<Store, "bot" | "conversationForBot" | "appendMessage" | "patchMessage" | "messagesFor">;
   instanceFor: (botId: string, threadId: string) => Pick<ProviderInstance, "generateText"> | null | undefined;
@@ -371,13 +372,14 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
       return fx.token;
     },
     /** Any turn that ended; the fix turn ending rechecks its file. */
-    ended(turn: { threadId: string; roomThreadId?: string; docFix?: string }) {
+    ended(turn: { threadId: string; roomThreadId?: string; docFix?: string }): DocFixOrigin | undefined {
       if (!turn.docFix) return;
       const threadId = turn.roomThreadId ?? turn.threadId;
       const fx = [...fixes.values()].find(fx => fx.threadId === threadId && turn.docFix === fx.token);
       if (!fx) return;
       fx.token = undefined;
       recheck(fx);
+      if (fx.runThreadId) return { runThreadId: fx.runThreadId, humanId: fx.humanId };
     },
     dispose() {
       disposed = true;

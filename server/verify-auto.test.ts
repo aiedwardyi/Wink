@@ -54,6 +54,26 @@ it("does no filesystem work for a chat-only turn", async () => {
   expect(opendir).not.toHaveBeenCalled();
 });
 
+it("checks each parallel writer's page in a shared output folder", async () => {
+  const older = new Date(turn.startedAt - 1_000);
+  await utimes(join(root, "index.html"), older, older);
+  for (const [threadId, written, mtime] of [["scout", "scout", older], ["pixel", "pixel", new Date(turn.startedAt)]] as const) {
+    await mkdir(join(root, written));
+    await writeFile(join(root, written, "index.html"), "<h1>Page</h1>");
+    await utimes(join(root, written, "index.html"), mtime, mtime);
+    auto.event(event({ type: "item.completed", itemType: "tool", threadId, ok: true, writes: [`${written}/index.html`] }));
+    auto.event(event({ type: "item.completed", itemType: "tool", threadId, ok: true }));
+  }
+  const parallel = { ...turn, roomThreadId: "room", peerRoots: [root] };
+  await auto.settled({ ...parallel, botId: "scout", threadId: "scout" });
+  await auto.settled({ ...parallel, botId: "pixel", threadId: "pixel" });
+  expect(start.mock.calls.map(([input]) => [input.botId, input.entry])).toEqual([
+    ["scout", join(root, "scout", "index.html")],
+    ["pixel", join(root, "pixel", "index.html")],
+  ]);
+  expect(scan).not.toHaveBeenCalled();
+});
+
 it.each(["don't check", "do not verify", "don't test", "skip verification", "확인하지 마", "검사 빼고", "테스트 없이", "Make the page but don't check it", "build it and do not verify", "확인 안 해도 돼", "No testing please", "don't check this"])("skips task opt-out: %s", async humanText => {
   shell();
   await auto.settled({ ...turn, humanText });

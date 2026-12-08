@@ -4955,7 +4955,11 @@ bus.subscribe((event: RuntimeEvent) => {
       const human = store.findLastOnPath(cardThread, message => (!lineId || message.id === lineId) && message.role === "user" && message.kind === "text" && !message.steered && !message.quick && !message.from?.botId && Boolean(message.text?.trim()));
       setImmediate(() => {
         const owner = verifyOwner && store.bot(verifyOwner.botId);
-        void verifyAuto.settled({ botId: owner?.id ?? "", threadId: event.threadId, roomThreadId: run && cardThread, turnId: event.turnId, startedAt: verifyStartedAt, roots: owner ? botOutputRoots(owner, cardThread, group?.id) : [], depth: verifyOwner?.depth ?? 1, docFix: verifyOwner?.docFix, ok: event.ok, routine: verifyRoutine, ...verifyDisposition, humanId: human?.id ?? "", humanText: human?.text ?? "", reply });
+        const peerRoots = run && group?.memberIds.flatMap(id => {
+          const peer = id !== run.botId && store.bot(id);
+          return peer ? botOutputRoots(peer, cardThread, group.id) : [];
+        });
+        void verifyAuto.settled({ botId: owner?.id ?? "", threadId: event.threadId, roomThreadId: run && cardThread, turnId: event.turnId, startedAt: verifyStartedAt, roots: owner ? botOutputRoots(owner, cardThread, group?.id) : [], peerRoots, depth: verifyOwner?.depth ?? 1, docFix: verifyOwner?.docFix, ok: event.ok, routine: verifyRoutine, ...verifyDisposition, humanId: human?.id ?? "", humanText: human?.text ?? "", reply });
       });
       // A delegated turn's terminal state belongs in the A⇄B channel:
       // the request was mirrored there when the delegation drained, and a
