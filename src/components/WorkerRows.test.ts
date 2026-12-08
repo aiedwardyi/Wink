@@ -12,7 +12,7 @@ import type { GroupJobsInput, JobLine } from "@/lib/group-jobs";
 import { ProviderMark } from "./ProviderIcons";
 import { applyLocale } from "@/lib/i18n";
 import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
-import { contrast } from "@/lib/terminal-appearance";
+import { contrast, hex } from "@/lib/terminal-appearance";
 import { WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
 import { MediaViewer } from "./MediaViewer";
 import { hostRoomBase, joinedRoomBase, roomPictureUrl } from "@/lib/team-rooms";
@@ -307,10 +307,10 @@ describe("WorkerPage", () => {
     await act(async () => root.unmount());
   });
 
-  const page = async (runs: ShownRun[]) => {
+  const page = async (runs: ShownRun[], onOpenTerminalPane?: (sessionId: string) => void) => {
     const host = document.createElement("div");
     const root = createRoot(host);
-    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Scout", runs, livePanes: new Set(runs.map((each) => each.run.sessionId!)) }, maximized: false, onClose() {} })));
+    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Scout", runs, livePanes: new Set(runs.map((each) => each.run.sessionId!)), onOpenTerminalPane }, maximized: false, onClose() {} })));
     return { host, unmount: () => act(async () => root.unmount()) };
   };
 
@@ -407,7 +407,12 @@ describe("WorkerPage", () => {
     ["messenger", "working", "#e8eaef"],
     ["messenger", "done", "#e8eaef"],
     ["code-review", "waiting", "#f1f3f6"],
-  ] as const)("keeps %s's %s label at 4.5:1 on the flat worker list", async (skin, state, surface) => {
+    ["code-review", "done", "#f1f3f6"],
+    ["midnight", "working", "#161616"],
+    ["blueprint-gray", "working", "#373e47"],
+    ["github-dimmed", "working", "#232830"],
+    ["github-dimmed", "waiting", "#232830"],
+  ] as const)("keeps %s's %s label at 4.5:1 on the flat worker list, at rest and under the hover fill", async (skin, state, surface) => {
     const palettes = ["src/styles.css", "src/skins/fresh-dark.css"].map((file) => readFileSync(file, "utf8")).join("\n");
     const palette = palettes.match(new RegExp(`\\[data-skin="${skin}"\\]\\s*\\{([^}]*)\\}`))?.[1];
     expect(palette).toBeDefined();
@@ -415,12 +420,17 @@ describe("WorkerPage", () => {
     const style = document.createElement("style");
     style.textContent = `[data-skin="${skin}"] { ${palette} } .${text} { color: var(--color-${text.slice(5)}); }\n${readFileSync("src/components/PaneTray.css", "utf8")}`;
     document.head.append(style);
-    const { host, unmount } = await page([shown("MOCHI", state, "s-1", 1)]);
+    const { host, unmount } = await page([shown("MOCHI", state, "s-1", 1)], () => {});
     host.dataset.skin = skin;
     document.body.append(host);
     try {
       const fg = getComputedStyle(host.querySelector("[data-tag-fit]")!).color;
       expect(contrast(fg, surface), fg).toBeGreaterThanOrEqual(4.5);
+      const alpha = Number(host.querySelector(".show-workers > ul > li > button")!.className.match(/(^|\s)hover:bg-raised\/(\d+)(\s|$)/)?.[2]) / 100;
+      const raised = hex(palette!.match(/--color-raised:\s*(#[0-9a-f]{6})/i)![1]!)!;
+      const hover = `#${hex(surface)!.map((channel, i) => Math.round(channel + (raised[i]! - channel) * alpha).toString(16).padStart(2, "0")).join("")}`;
+      expect(alpha).toBeGreaterThan(0);
+      expect(contrast(fg, hover), `${fg} on ${hover}`).toBeGreaterThanOrEqual(4.5);
     } finally {
       await unmount();
       host.remove();

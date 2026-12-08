@@ -77,9 +77,11 @@
 .show-workers [data-tag-fit] { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0; }
 .show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 16px; overflow: hidden; white-space: pre; visibility: hidden; }
 .show-workers [data-tag-fit] > [data-worker-mark] { margin-right: 4px; }
-:is([data-skin="atelier"], [data-skin="dim-sand"], [data-skin="merlot"], [data-skin="vscode-dark"], [data-skin="messenger"]) .show-workers [data-tag-fit][data-worker-state="working"] { color: var(--color-accent-text); }
+:is([data-skin="atelier"], [data-skin="dim-sand"], [data-skin="merlot"], [data-skin="vscode-dark"], [data-skin="messenger"], [data-skin="midnight"], [data-skin="blueprint-gray"], [data-skin="github-dimmed"]) .show-workers [data-tag-fit][data-worker-state="working"] { color: var(--color-accent-text); }
 [data-skin="messenger"] .show-workers [data-tag-fit][data-worker-state="done"] { color: #266f41; }
 [data-skin="code-review"] .show-workers [data-tag-fit][data-worker-state="waiting"] { color: #885d04; }
+[data-skin="code-review"] .show-workers [data-tag-fit][data-worker-state="done"] { color: #187733; }
+[data-skin="github-dimmed"] .show-workers [data-tag-fit][data-worker-state="waiting"] { color: #cc952b; }
 @media (prefers-reduced-motion: no-preference) { .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] > * { animation: worker-breathe 2.4s ease-in-out infinite; } }
 @keyframes worker-breathe { 50% { opacity: .4; } }
 
