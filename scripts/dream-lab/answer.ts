@@ -37,15 +37,20 @@ export function armOf(bot: string, name: string, id: string): Arm {
   return { id, bot, name, dir: workspaceDir(id) };
 }
 
-const lookups = new Map<string, { lookup: MemoryLookup; files: string }>();
+const lookups = new Map<string, { lookup: Promise<MemoryLookup>; files: string }>();
 async function lookupFor(arm: Arm): Promise<MemoryLookup> {
   const files = treeSha(readTree(arm.dir));
   const have = lookups.get(arm.id);
-  if (have && have.files === files) return have.lookup;
+  if (have?.files === files) return have.lookup;
   const lookup = createMemoryLookup({ dataDir: join(WORKSPACES_DIR, ".."), notesPath: () => undefined, now: () => NOW });
-  await lookup.refresh(arm.id);
-  lookups.set(arm.id, { lookup, files });
-  return lookup;
+  const pending = { lookup: lookup.refresh(arm.id).then(() => lookup), files };
+  lookups.set(arm.id, pending);
+  try {
+    return await pending.lookup;
+  } catch (error) {
+    if (lookups.get(arm.id) === pending) lookups.delete(arm.id);
+    throw error;
+  }
 }
 export const dropLookup = (arm: Arm) => lookups.delete(arm.id);
 
