@@ -62,9 +62,9 @@ export function PromptBanner({ cell, bottom }: { cell: number; bottom: number })
         <g fill="var(--prompt-chevron)">
           <g fillOpacity={0.6}>{SOFT_STARS.map(([row, col]) => mark(row, col))}</g>
           <g>{STARS.map(([row, col]) => mark(row, col))}</g>
-          <g>{CHEVRON.flatMap(stroke)}</g>
+          <g className="prompt-banner-stroke">{CHEVRON.flatMap(stroke)}</g>
         </g>
-        <g fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>
+        <g className="prompt-banner-stroke" fill="var(--prompt-cursor)">{CURSOR.flatMap(stroke)}</g>
       </svg>
     </div>
   );

@@ -265,6 +265,13 @@ describe("skins", () => {
     }
   });
 
+  it("gives the light banner strokes enough size and weight to read on white", () => {
+    const banner = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../skins/precision-arcade.css"), "utf8");
+    const stroke = banner.match(/\[data-skin="precision-arcade-light"\] \.prompt-banner-stroke \{([^}]*)\}/)?.[1] ?? "";
+    expect(Number(stroke.match(/font-size:\s*([\d.]+)em;/)?.[1])).toBeGreaterThanOrEqual(1.4);
+    expect(Number(stroke.match(/font-weight:\s*(\d+);/)?.[1])).toBeGreaterThan(700);
+  });
+
   it("keeps Precision's periwinkle signal and its accent-filled limit bars", () => {
     const signal = { "--color-accent": "#929fff", "--color-accent-border": "#a9b3ff", "--color-accent-text": "#b5bdff", "--color-focus": "#a9b3ff" };
     for (const [name, value] of Object.entries(signal)) expect(cssToken("precision", name), name).toBe(value);
