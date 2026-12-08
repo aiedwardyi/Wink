@@ -1,9 +1,12 @@
 // Dreaming on a bot's own notes. Only the test bots below are ever written, and only their MEMORY.md and memory/*.md under
 // <root>/workspaces/<id>. Every file read is backed up with its sha-256 before any write; a file that changed since the read stops
-// the bot's whole write; Undo puts the backup's bytes back, keeping lines the bot added since (the lab journal's undoAfterEdit).
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+// the bot's whole write; Undo puts the backup's bytes back, keeping lines the bot added since.
+import { randomUUID } from "node:crypto";
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 
+import { writeFileAtomic } from "../../server/atomic.ts";
+import { appendedLines, appendLines, swapNoteFile } from "../../server/note-file-write.ts";
 import { journalOf, readTree, sha, size, undoAfterEdit, undoJournal, type Files, type Journal } from "./notes.ts";
 
 export const LIVE_BOTS: Readonly<Record<string, string>> = {
@@ -49,7 +52,123 @@ export function backUp(dir: string, o: { root: string; bot: string; files: Files
 }
 
 const shaOf = (text: string | undefined) => (text === undefined ? null : sha(text));
-type Night = { bot: string; at: number; journal: Record<string, { before: string | null; after: string | null }> };
+type Carried = { before: string; after: string; length: number };
+type Night = { bot: string; at: number; journal: Record<string, { before: string | null; after: string | null; carried?: Carried }> };
+type NoteWrite = { path: string; before: string | undefined; after: string | undefined };
+type Written = { path: string; after: string | undefined; pin?: string };
+// A crash can leave the hard link live before the journal records a carried line.
+const notePin = (ws: string, id: string, path: string) => join(ws, `.dream-${sha(`${id}\n${path}`)}.tmp`);
+
+function readNote(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+function writeNote({ path, before, after }: NoteWrite, pinPath: string, written: Written[], carry?: (change: Carried) => void): void {
+  if (before === after) return;
+  const changed = () => new Error(`changed during the write: ${path}`);
+  if (before === undefined) {
+    mkdirSync(dirname(path), { recursive: true });
+    const fd = openSync(path, "wx", 0o600);
+    const result = { path, after };
+    written.push(result);
+    try {
+      writeFileSync(fd, after!, { flush: true });
+    } catch (error) {
+      const partial = readNote(path);
+      if (partial !== undefined && after!.startsWith(partial)) result.after = partial;
+      throw error;
+    } finally {
+      closeSync(fd);
+    }
+    return;
+  }
+  const write = { path, after, pin: pinPath };
+  const swapped = swapNoteFile(path, (current) => appendedLines(before, current) !== undefined, (pin, current) => {
+    const pinned = lstatSync(pin, { bigint: true });
+    const check = () => {
+      const target = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (target?.ino !== pinned.ino || target.dev !== pinned.dev) throw changed();
+    };
+    if (after === undefined) {
+      if (current !== before) throw changed();
+      check();
+      unlinkSync(path);
+    } else {
+      writeFileAtomic(path, after, { mode: 0o600, rename: (from, to) => {
+        check();
+        renameSync(from, to);
+      } });
+    }
+    written.push(write);
+  }, (_pin, current, late) => {
+    const tail = appendedLines(before, late);
+    if (tail === undefined || appendedLines(current, late) === undefined || (tail && after === undefined)) throw changed();
+    if (tail && after !== undefined) {
+      const lead = after && !after.endsWith("\n") && !tail.startsWith("\n") ? "\n" : "";
+      const merged = after + lead + tail;
+      if (readNote(path) !== after) throw changed();
+      carry?.({ before: sha(late), after: sha(merged), length: tail.length });
+      try {
+        appendLines(path, tail);
+        write.after = merged;
+      } catch (error) {
+        const partial = readNote(path);
+        if (partial?.startsWith(after) && merged.startsWith(partial)) write.after = partial;
+        throw error;
+      }
+    }
+    return true;
+  }, pinPath);
+  if (!swapped) throw changed();
+}
+
+function putBack({ path, after, pin }: Written): void {
+  const now = readNote(path);
+  if (pin && now === undefined && after === undefined) {
+    linkSync(pin, path);
+    return;
+  }
+  const tail = after !== undefined && now !== undefined ? appendedLines(after, now) : undefined;
+  if (tail === undefined) throw new Error(`changed before it could be put back: ${path}`);
+  if (pin) {
+    if (tail) appendLines(pin, tail);
+    if (readNote(path) !== now) throw new Error(`changed before it could be put back: ${path}`);
+    renameSync(pin, path);
+  } else if (tail) {
+    writeFileAtomic(path, tail, { mode: 0o600, rename: (from, to) => {
+      if (readNote(path) !== now) throw new Error(`changed before it could be put back: ${path}`);
+      renameSync(from, to);
+    } });
+  } else {
+    if (readNote(path) !== now) throw new Error(`changed before it could be put back: ${path}`);
+    unlinkSync(path);
+  }
+}
+
+function writeNotes(ws: string, id: string, changes: NoteWrite[], carry?: (path: string, change: Carried) => void): void {
+  const written: Written[] = [];
+  let settled = false;
+  try {
+    for (const change of changes) writeNote(change, notePin(ws, id, change.path), written, carry && ((append) => carry(change.path, append)));
+    settled = true;
+  } catch (error) {
+    try {
+      for (const result of written.reverse()) putBack(result);
+      settled = true;
+    } catch (rollback) {
+      throw new AggregateError([error, rollback], `write failed and could not put the notes back: ${String(rollback)}`);
+    }
+    throw error;
+  } finally {
+    if (settled) {
+      for (const { pin } of written) if (pin) rmSync(pin, { force: true });
+    }
+  }
+}
 
 /**
  * The night's notes written over the read, when no file of the read (or one the night creates) changed since: otherwise nothing is
@@ -60,7 +179,8 @@ export function land(o: { root: string; bot: string; read: Files; after: Files; 
   if (o.backup.bot !== o.bot) throw new Error(`backup of ${o.backup.bot}, not ${o.bot}`);
   const paths = Object.keys(journalOf(o.read, o.after)).sort();
   const targets = new Map(paths.map((path) => [path, liveFile(o.root, o.bot, path)]));
-  const now = readTree(resolve(o.root, "workspaces", o.bot));
+  const ws = resolve(o.root, "workspaces", o.bot);
+  const now = readTree(ws);
   const changed = [...new Set([
     ...Object.keys(o.read).filter((path) => shaOf(now[path]) !== sha(o.read[path]!)),
     ...paths.filter((path) => o.read[path] === undefined && now[path] !== undefined),
@@ -73,18 +193,19 @@ export function land(o: { root: string; bot: string; read: Files; after: Files; 
     mkdirSync(dirname(to), { recursive: true });
     writeFileSync(to, o.after[path]!);
   }
-  writeFileSync(join(o.backup.dir, "night.json"), `${JSON.stringify(night, null, 1)}\n`);
-  for (const path of paths) {
-    const to = targets.get(path)!;
-    if (o.after[path] === undefined) rmSync(to, { force: true });
-    else {
-      mkdirSync(dirname(to), { recursive: true });
-      writeFileSync(to, o.after[path]!);
-    }
-  }
-  const wrote = readTree(resolve(o.root, "workspaces", o.bot));
-  const off = paths.filter((path) => shaOf(wrote[path]) !== shaOf(o.after[path]));
-  if (off.length) throw new Error(`written notes differ from the night: ${off.join(", ")}`);
+  const nightPath = join(o.backup.dir, "night.json");
+  const saveNight = () => writeFileAtomic(nightPath, `${JSON.stringify(night, null, 1)}\n`);
+  saveNight();
+  const order = [...paths].sort((a, b) => Number(a === "MEMORY.md") - Number(b === "MEMORY.md"));
+  const names = new Map(paths.map((path) => [targets.get(path)!, path]));
+  writeNotes(ws, o.backup.dir, order.map((path) => {
+    const before = o.read[path] === undefined ? undefined : readFileSync(join(o.backup.dir, "before", ...path.split("/")), "utf8");
+    if (shaOf(before) !== night.journal[path]!.before) throw new Error(`backup of ${path} differs from its record`);
+    return { path: targets.get(path)!, before, after: o.after[path] };
+  }), (target, append) => {
+    night.journal[names.get(target)!]!.carried = append;
+    saveNight();
+  });
   return { written: paths, changed: [] };
 }
 
@@ -110,13 +231,32 @@ export function undo(o: { root: string; bot: string; dir: string }): { restored:
   const targets = new Map(paths.map((path) => [path, liveFile(o.root, o.bot, path)]));
   const read = (sub: string, path: string) => (existsSync(join(o.dir, sub, ...path.split("/"))) ? readFileSync(join(o.dir, sub, ...path.split("/")), "utf8") : undefined);
   const journal: Journal = Object.fromEntries(paths.map((path) => [path, read("before", path) ?? null]));
-  const after: Files = Object.fromEntries(paths.flatMap((path) => (read("after", path) === undefined ? [] : [[path, read("after", path)!]])));
+  const after: Files = {};
   for (const path of paths) {
+    const text = read("after", path);
+    if (text !== undefined) after[path] = text;
     if (shaOf(journal[path] ?? undefined) !== night.journal[path]!.before || shaOf(after[path]) !== night.journal[path]!.after) throw new Error(`backup of ${path} differs from its record`);
   }
   const ws = resolve(o.root, "workspaces", o.bot);
   const now = readTree(ws);
-  const since = paths.filter((path) => shaOf(now[path]) !== night.journal[path]!.after);
+  const held: string[] = [];
+  const active: string[] = [];
+  const since: string[] = [];
+  for (const path of paths) {
+    const entry = night.journal[path]!;
+    const present = shaOf(now[path]);
+    const pin = notePin(ws, backup.dir, targets.get(path)!);
+    const pinned = readNote(pin);
+    if (pinned !== undefined) held.push(pin);
+    if (present === entry.before || present === entry.carried?.before || (pinned !== undefined && now[path] === pinned)) {
+      delete journal[path];
+      continue;
+    }
+    active.push(path);
+    if (present !== entry.after && present !== entry.carried?.after) since.push(path);
+    else if (pinned !== undefined) journal[path] = pinned;
+    else if (entry.carried && present === entry.carried.after) journal[path] = journal[path]! + now[path]!.slice(-entry.carried.length);
+  }
   const sideSince = since.filter((path) => path !== "MEMORY.md" || now[path] === undefined || journal[path] === null);
   if (sideSince.length) return { restored: [], exact: false, refused: `changed since the night: ${sideSince.join(", ")}` };
   let out: Files;
@@ -129,15 +269,9 @@ export function undo(o: { root: string; bot: string; dir: string }): { restored:
   const again = readTree(ws);
   const moving = paths.filter((path) => shaOf(again[path]) !== shaOf(now[path]));
   if (moving.length) return { restored: [], exact: false, refused: `changed during the Undo: ${moving.join(", ")}` };
-  for (const path of paths) {
-    const to = targets.get(path)!;
-    if (out[path] === undefined) rmSync(to, { force: true });
-    else {
-      mkdirSync(dirname(to), { recursive: true });
-      writeFileSync(to, out[path]!);
-    }
-  }
+  writeNotes(ws, randomUUID(), active.map((path) => ({ path: targets.get(path)!, before: now[path], after: out[path] })));
+  for (const pin of held) rmSync(pin, { force: true });
   const back = readTree(ws);
-  const exact = backup.files.every((each) => shaOf(back[each.path]) === each.sha256) && paths.every((path) => shaOf(back[path]) === shaOf(journal[path] ?? undefined));
-  return { restored: paths, exact };
+  const exact = backup.files.every((each) => shaOf(back[each.path]) === each.sha256) && paths.every((path) => shaOf(back[path]) === night.journal[path]!.before);
+  return { restored: active, exact };
 }

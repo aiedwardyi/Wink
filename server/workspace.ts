@@ -9,15 +9,17 @@
 // file tools. Plain markdown on purpose — the user can open, edit, or
 // delete anything the bot believes.
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
+import { appendedLines, appendLines, swapNoteFile } from "./note-file-write.ts";
 import { applyPicks, PICKS_FILE, picksBlock, pinnedGoals, timelineHolds, type PinnedGoal } from "./picks.ts";
 import { currentTurnTrace } from "./turn-timing.ts";
 
 export const WORKSPACES_DIR = join(DATA_DIR, "workspaces");
+export { appendLines } from "./note-file-write.ts";
 
 /** Only engines with a local file workspace receive file-backed memory. */
 export function supportsWorkspaceFiles(driverKind: string): boolean {
@@ -235,54 +237,23 @@ type Swap = { landed: boolean; late?: string };
  * or off Windows, where that writer may not be done, the pinned file itself is parked as `<stem>.conflict-<id>.md`.
  * Null when the file cannot be pinned. */
 function swapPinned(path: string, next: string, holds: (current: string) => boolean, stem: string): Swap | null {
-  const id = randomUUID();
-  const pin = `${path}.${process.pid}.${id}.tmp`;
-  try {
-    linkSync(path, pin);
-  } catch {
-    return null;
-  }
-  try {
-    const current = readFileSync(pin, "utf8");
-    if (!holds(current)) return { landed: false };
-    writeFileAtomic(path, next, { mode: 0o600 });
-    const late = readFileSync(pin, "utf8");
+  const swapped = swapNoteFile<Swap>(path, holds, () => writeFileAtomic(path, next, { mode: 0o600 }), (pin, current, late) => {
     if (late === current) return { landed: true };
-    // only Windows refuses a rename over a file another process has open, so elsewhere `late` can be cut mid-write
-    const whole = process.platform === "win32";
-    if (late.startsWith(current) && (whole || late.endsWith("\n"))) {
+    const tail = appendedLines(current, late);
+    if (tail !== undefined) {
       try {
-        appendLines(path, late.slice(current.length));
+        appendLines(path, tail);
         return { landed: true };
       } catch {
         /* kept below like any other change */
       }
     }
-    if (whole) return { landed: true, late };
+    if (process.platform === "win32") return { landed: true, late };
     // the file itself, never its bytes, so a writer still writing finishes into the copy
-    linkSync(pin, `${stem}.conflict-${id.slice(0, 8)}.md`);
+    linkSync(pin, `${stem}.conflict-${randomUUID().slice(0, 8)}.md`);
     return { landed: true };
-  } finally {
-    try {
-      rmSync(pin, { force: true });
-    } catch {
-      /* best-effort cleanup: MEMORY.md or a parked copy holds its bytes */
-    }
-  }
-}
-
-/** Appends durably, on a line of its own even when the file's last line has no break. */
-export function appendLines(path: string, text: string): void {
-  const fd = openSync(path, "a+", 0o600);
-  try {
-    const { size } = fstatSync(fd);
-    const last = Buffer.alloc(1);
-    const lead = size > 0 && !text.startsWith("\n") && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a ? "\n" : "";
-    writeFileSync(fd, `${lead}${text}`);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
+  });
+  return swapped === false ? { landed: false } : swapped;
 }
 
 /** Raw MEMORY.md bytes, including seed. Missing file is empty. */

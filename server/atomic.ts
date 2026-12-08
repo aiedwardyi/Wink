@@ -22,8 +22,9 @@ export function renameRetrying(from: string, to: string): void {
 }
 
 /** keep: the file this replaces stays there, linked just before the rename, so the caller can see a save that landed in it; none to replace throws. */
-export function writeFileAtomic(path: string, data: string, options: { mode?: number; keep?: string } = {}): void {
+export function writeFileAtomic(path: string, data: string, options: { mode?: number; keep?: string; rename?: typeof renameSync } = {}): void {
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const rename = options.rename ?? renameRetrying;
   let fd: number | null = null;
   try {
     // Apply sensitive-file permissions to the temporary inode itself. The
@@ -35,7 +36,7 @@ export function writeFileAtomic(path: string, data: string, options: { mode?: nu
     closeSync(fd);
     fd = null;
     if (options.keep) linkSync(path, options.keep);
-    renameRetrying(tmp, path);
+    rename(tmp, path);
   } catch (e) {
     if (fd !== null) {
       try {
