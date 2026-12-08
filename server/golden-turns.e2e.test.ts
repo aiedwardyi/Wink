@@ -49,7 +49,14 @@ function normalize(lines: Array<Record<string, any>>, home: string, port: number
       .replace(/(<tmp>(?:\\\\|\/)[\w-]+-)[A-Za-z0-9]{6}\b/g, "$1XXXXXX")
       .replace(/\b(?=[\w-]*\d)(?=[\w-]*[a-z])[\w-]{32,}\b/g, "<token>");
   };
+  let ordinaryRoomTurn = false;
   return lines.map((line) => {
+    if (line.kind === "fixture") ordinaryRoomTurn = line.name === "ordinary group";
+    if (ordinaryRoomTurn && line.kind === "sendTurn") {
+      ordinaryRoomTurn = false;
+      const text = line.input.text.replace(/^-- \w{3}, \w{3} \d{1,2}, \d{4} --\n/, "-- <day> --\n");
+      line = { ...line, input: { ...line.input, text } };
+    }
     if (line.kind === "spawn") {
       line.env = Object.fromEntries(Object.entries(line.env as Record<string, string | null>)
         .map(([key, value]) => [key, value === null ? null : key === "PATH" ? "<path>" : SECRET_ENV.test(key) ? "<masked>" : value]));
@@ -57,6 +64,14 @@ function normalize(lines: Array<Record<string, any>>, home: string, port: number
     return JSON.parse(scrub(JSON.stringify(line)));
   });
 }
+
+it("preserves distinct authored dates in 1:1 inputs", () => {
+  const monday = { kind: "sendTurn", input: { text: "-- Mon, Mar 2, 2026 --\nMeeting at noon." } };
+  const tuesday = { kind: "sendTurn", input: { text: "-- Tue, Mar 3, 2026 --\nMeeting at noon." } };
+  const [, first, second] = normalize([{ kind: "fixture", name: "1:1 cold" }, monday, tuesday], tmpdir(), FIRST_PORT);
+
+  expect(first).not.toEqual(second);
+});
 
 const WORLDS = ["no team room", "a plain room", "an active team room"] as const;
 const captured = new Map<string, string>();

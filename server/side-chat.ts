@@ -10,6 +10,7 @@ import { prepareModelContext } from "./context-compaction.ts";
 import type { ProviderInstance, SideEvent, SideHandle } from "./contracts.ts";
 import { liveBlock, quotesUnread } from "./side-live-state.ts";
 import type { Message } from "./store.ts";
+import { replayLabeled } from "./turn-context.ts";
 
 const PREAMBLE =
   "[Quick helper. The person sent the message below while you are busy on the main task. You are a read-only copy of yourself answering beside that work: the main task keeps running, and it only learns this exchange later as a short note. If the message is a question you can fully answer from this conversation, or with at most 3 Read, Glob or Grep lookups in this project folder, answer it in 1 to 4 short lines under 400 characters (a longer answer is dropped), stating only what this conversation or your lookups show, naming only the files the question needs, never what a file you have not seen does or does not contain, with no extra tips, guesses, or commands and code you composed yourself. Otherwise reply with exactly HANDOFF and nothing else. HANDOFF whenever answering needs editing or creating files, running commands, the web, other computers, workers or other bots, or whenever the message asks for, approves, corrects, pauses or changes work, even when it is phrased as a question. Your latest step may show here as interrupted or without a result; the main task is still running it, so call it in progress. A file being written now: don't state what it says, answer the rest. For anything a file says now, read it; the chat may be behind.]";
@@ -196,7 +197,7 @@ async function viaText(bot: QuickBot, threadId: string, ask: string, started: nu
   let usage: Usage;
   try {
     const prepared = await prepareModelContext({ messages: bot.messages, contextWindow: FALLBACK_WINDOW, taskRecordText: "", userName: bot.userName });
-    const transcript = prepared.status === "ready" ? prepared.transcript.map((line) => `${line.role === "user" ? "User" : "You"}: ${line.text}`).join("\n\n") : "";
+    const transcript = prepared.status === "ready" ? prepared.transcript.map((line) => replayLabeled(line, line.role === "user" ? "User: " : "You: ")).join("\n\n") : "";
     const prompt = [transcript && `[Conversation so far]\n${transcript}`, ask].filter(Boolean).join("\n\n");
     const answer = (
       await bot.instance.generateText(prompt, {
