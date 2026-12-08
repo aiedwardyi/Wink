@@ -24,7 +24,7 @@
   fill-opacity: var(--prompt-grid-opacity);
 }
 
-:has(> [data-prompt-banner]) [data-day-separator] {
+[data-arcade-banner] [data-day-separator] {
   width: fit-content;
   margin: 10px auto;
   padding: 2px 10px;
