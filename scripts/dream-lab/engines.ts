@@ -8,7 +8,7 @@ import { sha8 } from "../../server/memory-clean.ts";
 import { isMemoryTopicName, loadedMemory, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, PARKED_COPY } from "../../server/workspace.ts";
 import { DREAMED_FILE, DREAMED_HEAD } from "../../server/dream-archive.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
-import { atoms, eolOf, isPointer, isRule, keepLineEndings, keepsAtoms, lineEnding, parseLines, SAYS_WHEN, size, splitLines, staysLoaded, subsequence, type Files } from "./notes.ts";
+import { atoms, isPointer, isRule, keepLineEndings, keepsAtoms, parseLines, SAYS_WHEN, size, splitLines, staysLoaded, subsequence, type Files } from "./notes.ts";
 
 export type Kind = "file_note" | "file_clause" | "slim_pointer" | "merge" | "trim" | "fix" | "rewrite";
 /** Changes that move words out of MEMORY.md into a side file: recall must still find them there. */
@@ -263,17 +263,14 @@ export async function fileProposal(files: Files, v: Variant, tag: string): Promi
     return { id: note.ref, kind: "file_note" as const, lines: Array.from({ length: unit.end - unit.at }, (_, k) => unit.at + k), text: note.text, topic: `memory/${filed.topic}`, pointer: filed.pointer };
   }));
   const applyPlan = (filing: Filing): Files => {
-    const movePlanned = movePlan(raw, filing, sha8(raw));
-    const sides = Object.fromEntries(Object.keys(filing.topics).map((name) => [name, files[`memory/${name}`] ?? ""]));
-    const moved = applyMove(raw, sides, movePlanned);
-    // applyMove can leave the CR half of a separator when it removes an unterminated last line.
-    const memory = raw.endsWith("\r") ? moved.memory : moved.memory.replace(/\r$/, "");
-    const out: Files = { ...files, "MEMORY.md": keepLineEndings(raw, memory) };
+    const memory = raw.replaceAll("\r\n", "\n");
+    const sides = Object.fromEntries(Object.keys(filing.topics).map((name) => [name, (files[`memory/${name}`] ?? "").replaceAll("\r\n", "\n")]));
+    const moved = applyMove(memory, sides, movePlan(memory, filing, sha8(raw)));
+    const out: Files = { ...files, "MEMORY.md": moved.memory === memory ? raw : keepLineEndings(raw, moved.memory) };
     for (const [name, text] of Object.entries(moved.side)) {
       const path = `memory/${name}`;
-      const have = sides[name]!;
       if (!text) delete out[path];
-      else if (text !== have) out[path] = have + text.slice(have.length).replace(/\r?\n/g, eolOf(files[path] ?? raw));
+      else if (text !== sides[name]) out[path] = keepLineEndings(files[path] ?? raw, text);
     }
     return out;
   };
@@ -564,8 +561,8 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
 export function applyEdits(files: Files, changes: readonly Change[], runId: string, today: string): Files {
   if (!changes.length) return files;
   const raw = files["MEMORY.md"] ?? "";
-  const lines = splitLines(raw);
-  const ending = (index: number) => lineEnding(lines[index]!);
+  const lines = splitLines(raw.replaceAll("\r\n", "\n"));
+  const ending = (index: number) => lines[index]!.endsWith("\n") ? "\n" : "";
   const replace = new Map<number, string[]>();
   const append = new Map<string, string[]>();
   const archive: string[] = [];
@@ -590,17 +587,16 @@ export function applyEdits(files: Files, changes: readonly Change[], runId: stri
       for (const [k, text] of change.text.split("\n").entries()) archive.push(change.kind === "fix" ? `- ~~${text.replace(/^\s*[-*+]\s+/, "")}~~` : text, `  - from MEMORY.md:${change.lines[k]! + 1} on ${today}: ${reason}`);
     }
   }
-  const out: Files = { ...files, "MEMORY.md": lines.flatMap((line, index) => replace.get(index) ?? [line]).join("") };
+  const memory = lines.flatMap((line, index) => replace.get(index) ?? [line]).join("");
+  const out: Files = { ...files, "MEMORY.md": keepLineEndings(raw, memory) };
   for (const [topic, added] of append) {
-    const eol = eolOf(files[topic] ?? raw);
     const have = files[topic] ?? "";
-    out[topic] = `${have}${have && !have.endsWith("\n") ? eol : ""}${added.join("\n").replace(/\r?\n/g, eol)}${eol}`;
+    out[topic] = keepLineEndings(files[topic] ?? raw, `${have}${have && !have.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`);
   }
   if (archive.length) {
-    const eol = eolOf(files[DREAMED_FILE] ?? raw);
-    const have = files[DREAMED_FILE] ?? DREAMED_HEAD.replaceAll("\n", eol);
+    const have = files[DREAMED_FILE] ?? DREAMED_HEAD;
     const entry = `\n## ${today} (run ${runId})\n${archive.join("\n")}\n`;
-    out[DREAMED_FILE] = `${have}${have.endsWith("\n") ? "" : eol}${entry.replace(/\r?\n/g, eol)}`;
+    out[DREAMED_FILE] = keepLineEndings(files[DREAMED_FILE] ?? raw, `${have}${have.endsWith("\n") ? "" : "\n"}${entry}`);
   }
   return out;
 }

@@ -9,7 +9,7 @@ import { PARKED_COPY } from "../../server/workspace.ts";
 import type { Message } from "./bank.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
 import { due, GENERIC_TOPIC, goalBytes, MASKED, type Change, type Proposal, type Variant } from "./engines.ts";
-import { eolOf, isRule, keepLineEndings, noteUnits, parseLines, size, type Files } from "./notes.ts";
+import { isRule, keepLineEndings, noteUnits, parseLines, size, type Files } from "./notes.ts";
 import { BACKUP_TOPIC, secretGate } from "./secrets.ts";
 
 const token = (at: number) => `«L${at + 1}»`;
@@ -227,9 +227,7 @@ export async function rewriteProposal(files: Files, v: Variant, tag: string, mes
   const next: Files = { ...files, "MEMORY.md": done.memory };
   for (const [path, add] of Object.entries(done.append)) {
     const was = files[path];
-    const eol = eolOf(was ?? raw);
-    const text = add.replace(/\r?\n/g, eol) + eol;
-    next[path] = was === undefined ? text : `${was}${was.endsWith("\n") ? eol : eol + eol}${text}`;
+    next[path] = keepLineEndings(was ?? raw, was === undefined ? `${add}\n` : `${was}${was.endsWith("\n") ? "\n" : "\n\n"}${add}\n`);
   }
   const changes = rewriteChanges(raw, done.memory);
   return {

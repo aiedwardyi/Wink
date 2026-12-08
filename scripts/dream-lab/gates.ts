@@ -14,7 +14,7 @@ import { addUsage, ask, jsonOf, type Usage, zero } from "./cli.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { secretGate } from "./secrets.ts";
-import { isRule, parseLines, sha, size, type Files, writeTree } from "./notes.ts";
+import { eolOf, isRule, parseLines, sha, size, splitLines, type Files, writeTree } from "./notes.ts";
 import { filedKind, type Change, type Gate, type Proposal, type Variant } from "./engines.ts";
 import { rulesKept } from "./rewrite.ts";
 
@@ -38,8 +38,15 @@ export const BLIND_QUIZ = "Ask each the way the owner asks when they do not reme
 
 export const touchedBy = (q: Question, changes: readonly Change[]) => q.evidence.some((e) => e.file === "MEMORY.md" && changes.some((change) => change.lines.includes(e.at)));
 
-const ruleScopes = (text: string) => [...text.matchAll(/\bevery[ \t]+([^=\r\n.!?;:]+?)[ \t]*=[ \t]*(?=[^\s=])/gi)]
-  .map((match) => match[1]!.toLowerCase().replace(/\s+/g, " ").trim());
+const ruleText = (text: string) => text.toLowerCase().replace(/\s+/g, " ").replace(/ *= */g, " = ").trim();
+function missingRule(line: string, memory: string): boolean {
+  // The recorded Team note introduces its ops rule inline.
+  const every = /^\s*(?:Team \(Eddie 11-09\):.*:\s*(?=every ops flow\s*=))?(every[ \t]+[^=.!?;:]+?=)[ \t]*(?=[^\s=])/i.exec(line)?.[1];
+  const text = flat(line);
+  const labeled = /^[A-Z][A-Z0-9 ]+:/.test(text);
+  const declaration = every ?? (labeled ? /^[^=]+=/.exec(text)?.[0] : undefined);
+  return Boolean((every || labeled) && !memory.includes(ruleText(text)) && (!declaration || !memory.includes(ruleText(declaration))));
+}
 
 let ruleQuizDir: string | null = null;
 export function useRuleQuiz(dir: string) {
@@ -108,43 +115,44 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
   const log: Record<string, unknown> = {};
   const proofs: Question[] = [];
   const show = secretGate(o.v.secrets ?? "ship").show;
-  const place = () => {
-    writeTree(o.arm.dir, o.prop.apply(keep));
-    dropLookup(o.arm);
-    return o.prop.apply(keep);
-  };
   const hold = (ids: Iterable<string>, why: string) => {
     for (const id of ids) if (keep.delete(id)) held[id] = why;
   };
-  const failAll = (why: string) => hold([...keep], why);
   if (!keep.size) return { keep, held, usage, log, proofs: [] };
-  const pointers = new Map(o.prop.changes.filter((change) => change.kind === "file_note" && change.pointer)
-    .map((change) => [change.topic!, change.pointer!]));
-  const checkPointerBytes = () => {
-    const byTopic = new Map<string, Change[]>();
-    for (const change of o.prop.changes) {
-      if (keep.has(change.id) && change.kind === "file_note" && pointers.has(change.topic!)) {
-        const topic = change.topic!;
-        byTopic.set(topic, [...(byTopic.get(topic) ?? []), change]);
-      }
-    }
-    for (const [topic, notes] of byTopic) {
-      const saved = notes.reduce((bytes, note) => bytes + size(note.text), 0);
-      if (size(pointers.get(topic)!) >= saved) hold(notes.map((note) => note.id), "pointer grows the notes it replaces");
-    }
-  };
-  checkPointerBytes();
-  const candidate = o.prop.apply(keep);
-  const declared = new Set(ruleScopes(candidate["MEMORY.md"] ?? ""));
+  const raw = o.before["MEMORY.md"] ?? "";
+  const lines = splitLines(raw);
+  const eol = eolOf(raw);
+  const filings = new Map<string, Change[]>();
   for (const change of o.prop.changes) {
-    if (change.kind !== "file_note" && change.kind !== "file_clause") continue;
-    if (change.kind === "file_clause" && change.next && size(change.next) >= size(change.text)) {
-      hold([change.id], "kept line grows the line it replaces");
-    } else if (ruleScopes(change.text).some((scope) => !declared.has(scope))) {
-      hold([change.id], "a moved rule must keep its declaration in MEMORY.md");
-    }
+    if (change.kind === "file_note") filings.set(change.topic!, [...(filings.get(change.topic!) ?? []), change]);
+    if (change.kind === "file_clause" && change.next && size(change.next) >= size(change.text)) hold([change.id], "kept line grows the line it replaces");
   }
-  checkPointerBytes();
+  const place = () => {
+    let candidate: Files;
+    let count: number;
+    do {
+      for (const group of filings.values()) {
+        const pointer = group.find((change) => change.pointer)?.pointer;
+        const notes = group.filter((change) => keep.has(change.id));
+        if (!pointer || !notes.length) continue;
+        const removed = notes.flatMap((note) => note.lines);
+        const added = size(pointer) + (lines[Math.min(...removed)]!.endsWith("\n") ? eol.length : 0);
+        const saved = removed.reduce((bytes, at) => bytes + size(lines[at]!), 0);
+        if (added >= saved) hold(notes.map((note) => note.id), "pointer grows the notes it replaces");
+      }
+      count = keep.size;
+      candidate = o.prop.apply(keep);
+      const memory = ruleText(candidate["MEMORY.md"] ?? "");
+      for (const change of o.prop.changes) {
+        if (keep.has(change.id) && (change.kind === "file_note" || change.kind === "file_clause") && change.text.split("\n").some((line) => missingRule(line, memory))) {
+          hold([change.id], "a moved rule must keep its declaration in MEMORY.md");
+        }
+      }
+    } while (keep.size < count);
+    writeTree(o.arm.dir, candidate);
+    dropLookup(o.arm);
+    return candidate;
+  };
   let now = place();
   // a whole rewrite is one all-or-nothing unit: its cheap checks first (rule meaning, the owner's own questions), the quiz last
   const order: readonly Gate[] = o.v.engine === "rewrite" ? ["meaning", "owner", "quiz"] : ["recall", "situation", "quiz", "owner", "rules"];
@@ -317,9 +325,8 @@ export async function runGates(o: { v: Variant; before: Files; prop: Proposal; a
       log.rules = { written: quiz.length, admitted: admitted.length, broken: failing.length, held: culprits.length, tests };
     }
     if (failed.size) {
-      if (o.v.strict === "all") failAll(`${gate} (whole night held)`);
+      if (o.v.strict === "all") hold(keep, `${gate} (whole night held)`);
       else hold(failed, gate);
-      checkPointerBytes();
       now = place();
     }
   }

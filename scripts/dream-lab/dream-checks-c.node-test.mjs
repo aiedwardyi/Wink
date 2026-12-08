@@ -108,14 +108,36 @@ test("r6: two notes in one proposal pay for their pointer once", async () => {
   assert.equal(after[topic], `${first}\n${second}\n`);
 });
 
-test("r7: appending preserves each existing separator and uses the dominant one", () => {
+test("a shared pointer can save just the second note's separator", async () => {
+  const [first, second] = ["- Router stored in cabinet.", "- Serial stored on box."];
+  const shared = "- Router: read memory/router.md before stock count";
+  const before = { "MEMORY.md": `${first}\r\n${second}\r\n` };
+  const after = await gateMoves(before, [move(0, first, shared), move(1, second, shared)], "shared-bytes");
+  assert.equal(after["MEMORY.md"], shared + "\r\n");
+});
+
+test("holding a move rechecks rules that depended on its pointer", async () => {
+  const first = "Every badge pickup = log the box serial in the maintenance book before leaving the warehouse, including spare badges delivered to the rear entrance.";
+  const before = { "MEMORY.md": `${first}\n${TEAM}\n` };
+  const carrying = "- Badge pickups: memory/badges.md; every ops flow = nothing per unit, at most one admin-page press.";
+  const changes = [{ ...move(0, first, carrying), topic: "memory/badges.md" }, { ...move(1, TEAM, TEAM_POINTER), topic: "memory/team-ops.md" }];
+  assert.deepEqual(await gateMoves(before, changes, "held-pointer", []), before);
+});
+
+test("ordinary prose with equals can be filed", async () => {
+  const note = "- In every inventory photo the sticker reads SKU = R204 and the router is blue.";
+  const before = { "MEMORY.md": `${checkingPointer}\n${note}\n` };
+  assert.equal((await gateMoves(before, [move(1, note)], "prose"))[topic], note + "\n");
+});
+
+test("r7: appending uses the destination's dominant separator", () => {
   const side = "# Router\r\n- First item\n- Second item\n";
   const before = { "MEMORY.md": `${checkingPointer}\n${router}\n`, [topic]: side };
   const after = applyEdits(before, [move(1, router)], "r7", "2026-12-08");
-  assert.equal(landCopy(before, after)[topic], side + router + "\n");
+  assert.equal(landCopy(before, after)[topic], side.replaceAll("\r\n", "\n") + router + "\n");
 });
 
-test("landing rejects a changed separator even when CRLF is still present", () => {
+test("landing rejects a change in the dominant separator", () => {
   const before = { [topic]: "# Router\r\n- First item\n- Second item\n" };
   const after = { [topic]: before[topic].replaceAll(/(?<!\r)\n/g, "\r\n") };
   assert.throws(() => landCopy(before, after), /line endings changed/);
