@@ -192,6 +192,61 @@ it("keeps the last diff up under a failed label with Retry once the stream drops
   expect(host.querySelector(".code-pane [role=status]")).toBeNull();
 });
 
+it("loads the queued All changes diffs when Code comes back", async () => {
+  const files = [...Array.from({ length: 24 }, (_, i) => `file-${i}.ts`), "workspace.ts"].map(path => ({ path, added: 1, removed: 0 }));
+  const snapshot = [{ ...workers[0], files }];
+  let release!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  const reads: AbortSignal[] = [];
+  const offline: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const at = new URL(String(url), "http://x");
+    if (at.pathname.endsWith("/flow")) return Response.json(flow);
+    const path = at.searchParams.get("path")!;
+    if (!streamed) {
+      offline.push(path);
+      return Response.json({ error: "No such changed file" }, { status: 404 });
+    }
+    reads.push(init!.signal!);
+    await held;
+    return Response.json({ lines: [{ kind: "add", text: `edited ${path}`, line: 1 }] });
+  });
+  const render = (active: boolean) => act(async () => root.render(createElement(CodePane, { botId: "queued", active })));
+  await render(true);
+  await emit(snapshot);
+  await click(filesToggle());
+  await click(named(".code-commit-subject", "All changes"));
+  const pending = reads.slice();
+  expect(pending.length).toBeGreaterThan(0);
+  expect(pending.length).toBeLessThan(files.length);
+  await render(false);
+  await act(async () => release());
+  await render(true);
+  await emit(snapshot);
+  const target = host.querySelector<HTMLElement>('.code-rail-file[title="workspace.ts"]');
+  await click(target);
+  expect(host.querySelector('.code-stream-file[data-path="workspace.ts"] .code-diff')?.textContent).toContain("edited workspace.ts");
+  expect(offline).toEqual([]);
+  expect(pending.every(signal => signal.aborted)).toBe(true);
+});
+
+it("keeps a failed diff available to retry", async () => {
+  let down = true;
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    if (String(url).includes("/flow?")) return Response.json(null);
+    return down ? Response.json({ error: "Service unavailable" }, { status: 503 })
+      : Response.json({ lines: [{ kind: "add", text: "changes after retry", line: 1 }] });
+  });
+  await act(async () => root.render(createElement(CodePane, { botId: "retry" })));
+  await emit([{ ...workers[0], files: [{ path: "retry.ts", added: 1, removed: 0 }] }]);
+  const diff = host.querySelector(".code-diff");
+  expect(diff?.textContent).toBe("Could not load changes Retry");
+  down = false;
+  await click(named(".code-diff button", "Retry"));
+  expect(diff?.textContent).toContain("changes after retry");
+  expect(asked().filter(url => url.includes("/file?"))).toHaveLength(2);
+});
+
 it("says a failed worker list failed, not that there are no helpers", async () => {
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   streamed = true;

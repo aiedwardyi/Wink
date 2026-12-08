@@ -240,7 +240,7 @@ export function CodePane({ botId, threadId, maximized, active = true, kept }: { 
       <div className="code-body">
         {!(phone && files) && (
           <div ref={stream} className="code-stream" onScroll={follow}>
-            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} onOpen={path => tap(path, sha)} />}
+            {note ? <p className="code-empty">{note}</p> : <Stream files={listed} active={reading} onOpen={path => tap(path, sha)} />}
           </div>
         )}
         {files && (
