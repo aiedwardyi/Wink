@@ -7,16 +7,11 @@
 }
 
 [data-skin="precision-arcade-light"] [data-prompt-banner] {
-  --prompt-chevron: #8f0d48;
-  --prompt-cursor: #873d00;
+  --prompt-chevron: #59217e;
+  --prompt-cursor: #9a4e00;
   --prompt-strength: 0.96;
   --prompt-grid: #51539a;
-  --prompt-grid-opacity: 0.04;
-}
-
-[data-skin="precision-arcade-light"] .prompt-banner-stroke {
-  font-size: 1.55em;
-  font-weight: 800;
+  --prompt-grid-opacity: 0.065;
 }
 
 .prompt-banner-grid,

@@ -259,17 +259,17 @@ describe("skins", () => {
     const light = banner.match(/\[data-skin="precision-arcade-light"\] \[data-prompt-banner\] \{([^}]*)\}/)![1];
     const app = cssToken("precision-arcade-light", "--color-app")!;
     const strength = Number(light.match(/--prompt-strength:\s*([\d.]+)/)![1]);
-    for (const mark of ["chevron", "cursor"]) {
+    expect(light).toMatch(/--prompt-grid-opacity:\s*0\.065;/);
+    for (const [mark, color] of [["chevron", "#59217e"], ["cursor", "#9a4e00"]]) {
       const fill = light.match(new RegExp(`--prompt-${mark}:\\s*(#[a-f0-9]{6})`))![1];
+      expect(fill).toBe(color);
       expect(contrast(blend(fill, app, strength), app)).toBeGreaterThanOrEqual(4.5);
     }
   });
 
-  it("gives the light banner strokes enough size and weight to read on white", () => {
+  it("uses the shared mark size and weight for the light banner strokes", () => {
     const banner = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../skins/precision-arcade.css"), "utf8");
-    const stroke = banner.match(/\[data-skin="precision-arcade-light"\] \.prompt-banner-stroke \{([^}]*)\}/)?.[1] ?? "";
-    expect(Number(stroke.match(/font-size:\s*([\d.]+)em;/)?.[1])).toBeGreaterThanOrEqual(1.4);
-    expect(Number(stroke.match(/font-weight:\s*(\d+);/)?.[1])).toBeGreaterThan(700);
+    expect(banner).not.toMatch(/\[data-skin="precision-arcade-light"\][^{}]*\.prompt-banner-stroke[^{}]*\{[^}]*(?:font-size|font-weight)\s*:/);
   });
 
   it("keeps Precision's periwinkle signal and its accent-filled limit bars", () => {
