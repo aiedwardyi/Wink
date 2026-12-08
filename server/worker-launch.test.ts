@@ -143,6 +143,23 @@ describe("trusted worker accounts", () => {
     }
   });
 
+  it("refuses an unavailable exact worker nickname before trying available prefixes", async () => {
+    const f = await fixture();
+    f.bases.codex.environment!.CODEX_HOME = join(DATA_DIR, "work-main");
+    const usage = vi.fn(async () => ({}));
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: (id) => id === "codex", usage, accounts: () => f.accounts.snapshot, nameOf: (id) => id === f.third.id ? "work" : "Codex 1" });
+    const launch = async (value: string) => {
+      const result = await prepare({ ...f.input, command: `$env:CODEX_HOME='${value}'; codex 'task'` });
+      return result?.kind === "managed" ? result.account : result?.kind;
+    };
+    await expect(launch("work")).rejects.toThrow("Unknown or unavailable worker account; choose Codex 1");
+    await f.accounts.stop(f.third.id);
+    await expect(launch("work")).rejects.toThrow("Unknown or unavailable worker account; choose Codex 1");
+    expect(usage).not.toHaveBeenCalled();
+    await expect(launch("work-m")).resolves.toMatchObject({ id: "codex" });
+  });
+
   it("uses a renamed Usage account through the private worker route", async () => {
     const f = await fixture();
     const names = createAccountNames(join(DATA_DIR, `names-${++serial}`));

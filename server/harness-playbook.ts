@@ -3,7 +3,7 @@ import { isAbsolute, join, win32 } from "node:path";
 
 import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 import { worktreeRoot as defaultWorktreeRoot } from "./auto-approve.ts";
-import { EMPTY_PRIOR_WORK, UNDO_FORMS } from "./card-rules.ts";
+import { EMPTY_PRIOR_WORK, FIX_CARD, REVIEW_ONLY, REVIEW_PURPOSE, UNDO_FORMS } from "./card-rules.ts";
 import { findCliCandidates } from "./env-path.ts";
 import { PACKAGED_FILES } from "./proxy-paths.ts";
 import { revertHoldRow, revertHoldText, type RevertHit } from "./revert-index.ts";
@@ -76,11 +76,6 @@ function readCardFile(path: string): string | undefined {
   }
 }
 
-// Loose on purpose: a build card held by mistake costs one line under ## Undo first.
-const FIX_CARD = /\b(?:fix(?:e[sd]|ing)?|bugs?|broke|broken|regression|regressed)\b/i;
-// A review says read-only after its title's first | or opens its Purpose with a read-only review; a fix card may still name a read-only feature.
-const REVIEW_ONLY = /\b(?:read|review)[- ]only\b/i;
-const REVIEW_PURPOSE = /^(?:read|review)[- ]only\b[^.!?\n]*?\b(?:audit|gate|review|vote|triage|take|check|critique|consult|opinion|talk)s?\b/i;
 const UNDONE = /\brevert\s+(?:PR\s*#?\d+|#\d+|[0-9a-f]{7,40})\b|\bno earlier change caused this \(searched: [^)\s][^)]*\)|\bnew code: ["“][^"”]+["”] \([^)\s][^)]*\)/i;
 
 function cardSection(lines: string[], heading: string): string {

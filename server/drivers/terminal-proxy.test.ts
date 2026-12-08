@@ -303,37 +303,61 @@ describe("terminal proxy", () => {
   });
 
   it("publishes the same card rules the launch gate enforces", async () => {
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ text: "## Cards" })));
-    const result = await callTool("terminal_playbook", fetchImpl, { ...CONFIG, harness: "http://fixture", commsToken: "comms" });
+    let card = "";
+    const gate = createPlaybookGate("## Cards", () => card, undefined, () => false);
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
+      if (path.endsWith("/spawn-usage")) {
+        const { fromBotId, command } = JSON.parse(String(init?.body));
+        return Response.json({ hold: await gate.hold(fromBotId, command) });
+      }
+      return Response.json({ sessionId: "p1", generation: 1 });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const result = await callTool("terminal_playbook", fetchImpl, config);
     const rules = TOOLS[2].description.split("\n").slice(1).join("\n");
-    expect(rules).toContain("Every card is checked before launch, including reviews and votes");
     expect(result.content[0].text?.endsWith(rules)).toBe(true);
 
-    const built = /## Already built.*?`(none found \(searched: [^)]+\))`/.exec(rules)?.[1];
-    const undo = /## Undo first.*?`([^`]+)`.*?`([^`]+)`.*?`([^`]+)`/.exec(rules)?.slice(1);
-    expect(built).toBeDefined();
-    expect(undo).toHaveLength(3);
-    const launch = String.raw`codex "Read C:\cards\TASK.md and do it."`;
-    const held = (purpose: string, sections = "", title = "TASK | FRESH") => {
-      const gate = createPlaybookGate("BODY", () => `# ${title}\n## Purpose\n${purpose}\n${sections}`, undefined, () => false);
-      gate.read("s1");
-      return gate.hold("s1", launch);
+    const launch = async (purpose: string, sections = "", title = "TASK | FRESH", instruction = "Read <path>.md and do it.") => {
+      card = `# ${title}\n## Purpose\n${purpose}\n${sections}`;
+      const command = `codex "${instruction.replace("<path>.md", "C:/cards/TASK.md")}"`;
+      return (await callTool("terminal_spawn", fetchImpl, config, { label: "worker", command })).content[0].text;
     };
+    expect(await launch("Fix the header.", "", "TASK | FRESH", "CARD: Fix the header.")).toContain("Opened pane");
+    expect(await launch("Fix the header.")).toContain("Fill ## Already built");
+
+    const quoted = (line: string) => [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+    const [scope, fixes, reviews] = rules.split("\n").map(quoted);
+    const [instruction, built] = scope;
+    const words = fixes.slice(0, -3);
+    const undo = fixes.slice(-3);
+    const openings = reviews.slice(0, 4);
+    const exemptions = reviews.slice(4);
+    expect(scope).toEqual(["Read <path>.md and do it.", "none found (searched: <terms>)"]);
+    expect(words).toEqual(["fix", "fixed", "fixes", "fixing", "bug", "bugs", "broke", "broken", "regression", "regressed"]);
+    expect(openings).toEqual(["read-only", "read only", "review-only", "review only"]);
+    expect(exemptions).toEqual(["audit", "gate", "review", "vote", "triage", "take", "check", "critique", "consult", "opinion", "talk"]);
+
     const prior = `## Already built\n${built}`;
-    for (const purpose of ["Read-only review of the fix.", "Read-only vote on the fix."]) {
-      expect(await held(purpose)).toContain("Fill ## Already built");
-      expect(await held(purpose, prior)).toBeUndefined();
+    expect(await launch("Read-only review of the fix.", "", "TASK", instruction)).toContain("Fill ## Already built");
+    for (const opening of openings) {
+      expect(await launch("Review the bug.", prior, `TASK | ${opening}`)).toContain("Opened pane");
+      for (const noun of exemptions) {
+        for (const suffix of ["", "s"]) {
+          const purpose = `${opening} ${noun}${suffix} of the fix.`;
+          expect(await launch(purpose, prior), purpose).toContain("Opened pane");
+        }
+      }
     }
-    expect(rules).toContain('Purpose opens with "Read-only review"');
-    expect(rules).toContain("title after its first |");
-    expect(await held("Review the bug.", prior, "TASK | read-only | FRESH")).toBeUndefined();
-    for (const word of ["fix", "bug", "broke", "regression"]) {
-      expect(rules).toContain(word);
-      expect(await held(`Check what ${word} means.`, prior)).toContain("Fill ## Undo first");
+    for (const word of words) {
+      expect(await launch(`Check what ${word} means.`, prior), word).toContain("Fill ## Undo first");
     }
-    for (const form of undo ?? []) {
+    expect(await launch("Prevent regressions.", prior)).toContain("Opened pane");
+    expect(await launch("Read-only. Review the fix.", prior, "Read-only | TASK")).toContain("Fill ## Undo first");
+    for (const form of undo) {
       const evidence = form.replace("<sha or PR>", "PR #123").replace("<terms>", "header").replace("<user's words>", "Build the header").replace("<date>", "12-08");
-      expect(await held("Fix the header.", `${prior}\n## Undo first\n${evidence}`), form).toBeUndefined();
+      expect(await launch("Fix the header.", `${prior}\n## Undo first\n${evidence}`), form).toContain("Opened pane");
     }
   });
 

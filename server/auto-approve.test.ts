@@ -286,6 +286,18 @@ describe("unattended turns", () => {
     expect(autoVerdict(bot, "Bash", "rm ../blocked-fixture.txt", { ...away, unattended: false }).approve).toBeTruthy();
   });
 
+  it("distinguishes missing delete targets from confirmed outside paths", () => {
+    const missing = autoVerdict(bot, "Bash", "rm optional.log", away);
+    expect(missing).toMatchObject({ approve: null, source: "unattended-deny", rule: "optional.log" });
+    expect(missing.note).toContain('"optional.log"');
+    expect(missing.note).toContain("couldn't resolve this path");
+    expect(missing.note).not.toContain("outside the project");
+
+    const outside = autoVerdict(bot, "Bash", "rm ..", away);
+    expect(outside).toMatchObject({ approve: null, source: "unattended-deny", rule: ".." });
+    expect(outside.note).toContain('".." outside the project folder');
+  });
+
   beforeAll(() => {
     for (const path of ["build/output.js", "tmp/out.log", "build/out.js", "my notes/old.md", "src/old.ts", "notes.md", "sub/deeper/keep"]) {
       const file = join(workspace, path);

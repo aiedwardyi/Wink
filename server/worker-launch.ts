@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 
 import { currentModel } from "../shared/replaced-models.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
-import { ACCOUNT_DRIVERS } from "./accounts.ts";
+import { ACCOUNT_DRIVERS, type AccountRecord } from "./accounts.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
 import { CODEX_CREDIT_ENV, CODEX_CREDIT_NAME, isCodexCredit, withCodexCredit, type CodexCredit } from "./codex-credit.ts";
 import type { InstanceConfigMap } from "./contracts.ts";
@@ -153,13 +153,15 @@ function unroutedLaunch(command: ReturnType<typeof workerCommand> | undefined) {
   return { kind: "unrouted" as const, account: { id: command.base, generation: 0 }, args: [], session: undefined, ...capture, command: command.rewritten };
 }
 
+type WorkerAccount = AccountContext & Partial<Pick<AccountRecord, "state">>;
+
 export function createWorkerLaunch(options: {
   enabled(): boolean; resolveWorkerTurn: WorkerTurnResolver; bases(): InstanceConfigMap;
   available(id: string, generation: number): boolean; usage: ReturnType<typeof createSpawnUsage>;
   resumeAccount?(id: string, generation: number): AccountContext | undefined | Promise<AccountContext | undefined>;
   mainAccount?(of: string): AccountContext | undefined | null;
   nameOf?(id: string, engine: string): string;
-  accounts?(): readonly AccountContext[];
+  accounts?(): readonly WorkerAccount[];
   credit?(): CodexCredit | undefined;
 }) {
   const deps = withCodexCredit(options);
@@ -197,7 +199,7 @@ export function createWorkerLaunch(options: {
     if (!turn) throw new Error("No captured active turn for this worker launch");
     const bases = deps.bases();
     const sameEngine = turn.driverKind === command.driver;
-    const candidates = () => [
+    const candidates = (): WorkerAccount[] => [
       ...Object.entries(deps.bases()).filter(([, base]) => base.enabled !== false && base.driver === command.driver)
         .map(([id, base]) => baseAccount(id, command.driver, { ...process.env, ...base.environment })),
       ...(deps.accounts?.() ?? []).filter((account) => bases[account.of]?.enabled !== false && bases[account.of]?.driver === command.driver),
@@ -208,10 +210,11 @@ export function createWorkerLaunch(options: {
       const selector = value.trim().normalize("NFC").toLowerCase();
       const home = canonicalAccountHome(value);
       const accounts = candidates();
-      const available = accounts.filter((account) => deps.available(account.id, account.generation));
-      const exact = available.filter((account) => canonicalAccountHome(account.home) === home
+      const exact = accounts.filter((account) => canonicalAccountHome(account.home) === home
         || deps.nameOf?.(account.id, command.name).normalize("NFC").toLowerCase() === selector);
-      const matches = exact.length || !selector ? exact : accounts.filter((account) =>
+      const prefixCandidates = accounts.filter((account) => account.state === undefined || account.state === "ready");
+      const available = prefixCandidates.filter((account) => deps.available(account.id, account.generation));
+      const matches = exact.length || !selector ? exact : prefixCandidates.filter((account) =>
         account.id.toLowerCase().startsWith(selector) || basename(account.home).normalize("NFC").toLowerCase().startsWith(selector));
       if (matches.length !== 1 || !available.includes(matches[0])) throw new Error(`Unknown or unavailable worker account; choose ${available.map((account) => deps.nameOf?.(account.id, command.name) ?? command.name).join(", ") || "a signed-in account in Usage"}`);
       selected = matches[0];
