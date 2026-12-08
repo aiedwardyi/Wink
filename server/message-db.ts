@@ -17,6 +17,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { termVerb } from "../shared/tool-verb.ts";
 
 import { DATA_DIR } from "./config.ts";
+import { isRunThread } from "./rooms/run-thread.ts";
 import type { Message } from "./store.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 
@@ -633,6 +634,12 @@ export function botRepliesByEngine(): Array<{ threadId: string; botId: string | 
   ).all() as Array<{ threadId: string; botId: string | null; engine: string | null; count: number }>;
 }
 
+/** Stored thread ids that start with `prefix`, read off the thread index. */
+export function threadIdsFrom(prefix: string): string[] {
+  const rows = db().prepare("SELECT DISTINCT thread_id AS id FROM messages WHERE thread_id >= ? AND thread_id < ?").all(prefix, `${prefix}\uffff`) as Array<{ id: string }>;
+  return rows.map((row) => row.id);
+}
+
 export function deleteThread(threadId: string): void {
   db().prepare("DELETE FROM messages WHERE thread_id = ?").run(threadId);
   db().prepare("DELETE FROM thread_state WHERE thread_id = ?").run(threadId);
@@ -813,7 +820,8 @@ export function searchMessagesOn(
   const args = [pattern, like(fragment), ...(threadId ? [threadId] : []), ...(cursor ? [cursor.at, cursor.row] : []), ...(threadId && ids ? [JSON.stringify(ids)] : [])];
   const rows = ordered.iterate(...args);
   for (const { row: rowid, thread_id } of rows) {
-    if (skip?.has(String(thread_id))) continue;
+    // a member's run rows show once they land in the room
+    if (skip?.has(String(thread_id)) || isRunThread(thread_id)) continue;
     // SAFETY: This SELECT list is thread_id, id, at, role, kind, text, tool_json, from_name.
     const row = fetch.get(rowid) as Row;
     const haystack = row.kind === "activity" ? activityHaystack(row.tool_json, row.text, chips) : (row.text ?? "");

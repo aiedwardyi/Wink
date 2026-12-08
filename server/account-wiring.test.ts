@@ -146,7 +146,7 @@ it("keeps account updates running when saving names fails", async () => {
 it("settles a stalled board turn when the watchdog releases it", async () => {
   const s = await wired();
   s.usageBoard.turnStarted({ turnId: "stalled", botId: "atlas", accountId: "claude", generation: 0 });
-  const release = section("      providerReload.settled(turn.threadId);", "\n      const group = store.groupByThread(turn.threadId);");
+  const release = section("      providerReload.settled(turn.threadId);", "\n      const group = turnGroup(turn.threadId);");
   const turnRegistry = { get: () => ({}), settle: vi.fn() };
   const scope = { ...s, turn: { threadId: "thread", botId: "atlas" }, stalledTurnId: "stalled", turnRegistry,
     providerReload: { settled() {} }, workerTurns: { settled() {} }, settleMail: () => false,

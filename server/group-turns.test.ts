@@ -10,6 +10,7 @@ import { composeMessage, pasteAttachment } from "../src/lib/composer-attachments
 import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { SendSequencer } from "./send-idempotency.ts";
+import { explicitlyTaggedMembers } from "./rooms/member-runs.ts";
 import { mentionedBots, roomResponders, Store, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 import { owedRoomResponders, packetAfterInterruption, roomRepliers, TaskResumeScheduler } from "./task-recovery-flush.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
@@ -57,6 +58,7 @@ const groupTurn = (overrides: Record<string, unknown> = {}) => {
     mentionedBots,
     roomResponders,
     groupResponders,
+    explicitlyTaggedMembers,
     resumePaneWakes: vi.fn(),
     taskPacketForWrite: () => null,
     seedTaskResumePacket: () => ({ instructionId: "i1" }),
@@ -168,6 +170,7 @@ describe("a host's line to a person in a shared group", () => {
       noteTalked: vi.fn(),
       mentionedBots,
       roomResponders,
+      explicitlyTaggedMembers,
       groupResponders: (_group: unknown, text: string, members: BotRecord[], rule: GroupRecord["defaultResponder"], replyTo?: Parameters<typeof roomResponders>[3], picked?: readonly string[]) =>
         roomResponders(text, members, rule, replyTo, picked, [{ id: "mina", name: "Mina" }, { id: "bolt", name: "Bolt" }]),
       resumePaneWakes: vi.fn(),

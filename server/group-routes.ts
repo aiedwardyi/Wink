@@ -46,7 +46,7 @@ type GroupRouteDeps = {
   lastReply: Map<string, { text: string; messageId: string }>;
   sendSequencer: SendSequencer;
   resolveReplyTarget: (threadId: string, value: unknown) => Message | undefined;
-  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds?: readonly string[], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[]) => Message;
+  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds?: readonly string[], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[], human?: boolean) => Message;
   /** A bot's own call: its line keeps file names, never the host's files, as on the host's room file routes. */
   botCaller?: (req: IncomingMessage) => boolean;
   userName: () => string;
@@ -55,8 +55,11 @@ type GroupRouteDeps = {
   bumpTurnEpoch: (botId: string) => number;
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => void;
-  closeOpenApprovals: (threadId: string) => void;
+  closeOpenApprovals: (threadId: string, botId?: string) => void;
   releaseInterruptedBot: (botId: string, threadId: string, lane?: boolean) => void;
+  /** The room's open member runs: each turn runs on its own thread. */
+  memberRunsIn?: (roomThreadId: string) => Array<{ threadId: string; botId: string }>;
+  memberRunThread?: (roomThreadId: string, botId: string) => string | undefined;
   /** Profile sync hears each user edit; `edited` runs before the patch lands. */
   rooms?: {
     created: () => void;
@@ -103,22 +106,22 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   // a Stop that lands while a room send awaits its steer
   const roomStops = new Map<string, number>();
   const roomBots = (memberIds: string[], people: readonly string[] = []) => roomBotsRefusal(memberIds.map((id) => store.bot(id)!), people);
-  /** Stop one member's turn and leave the rest of the room's queue alone; `ended` runs before the bot is free. */
-  const stopMember = async (threadId: string, botId: string, ended?: () => Promise<unknown>) => {
+  /** Stop one member's turn and leave the rest of the room's queue alone; `ended` runs before the bot is free. `slot`: the run thread the turn runs on. */
+  const stopMember = async (threadId: string, botId: string, ended?: () => Promise<unknown>, slot = threadId) => {
     const busy = store.bot(botId);
-    const instance = busy ? (deps.instanceForBot ? deps.instanceForBot(busy, threadId) : registry.get(busy.modelSelection.instanceId)) : undefined;
+    const instance = busy ? (deps.instanceForBot ? deps.instanceForBot(busy, slot) : registry.get(busy.modelSelection.instanceId)) : undefined;
     // read before the interrupt: the lane lets go of the thread when the turn ends
-    const lane = deps.roomLaneThread?.(botId) === threadId;
+    const lane = deps.roomLaneThread?.(botId) === slot;
     if (busy) {
       const key = lane ? laneKey(busy.id) : busy.id;
       const epoch = bumpTurnEpoch(key) - 1;
-      markThreadInterrupted(threadId, key, epoch);
-      flushInterruptedTask(threadId, busy.id, "stop");
+      markThreadInterrupted(slot, key, epoch);
+      if (slot === threadId || store.groupByThread(threadId)?.busyBotId === busy.id) flushInterruptedTask(threadId, busy.id, "stop");
     }
-    await instance?.adapter.interruptTurn(threadId).catch(() => {});
-    closeOpenApprovals(threadId);
+    await instance?.adapter.interruptTurn(slot).catch(() => {});
+    closeOpenApprovals(threadId, slot === threadId ? undefined : botId);
     if (ended) await ended().catch(() => {});
-    if (busy) releaseInterruptedBot(busy.id, threadId, lane);
+    if (busy && slot === threadId) releaseInterruptedBot(busy.id, threadId, lane);
   };
   const channelTaskBlocked = (group: GroupRecord) =>
     groupIsWorking(group) ||
@@ -400,7 +403,12 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         patch.pinned = body.pinned;
       }
       const leaving = existing.busyBotId;
-      if (leaving && Array.isArray(patch.memberIds) && !patch.memberIds.includes(leaving)) await stopMember(existing.threadId, leaving);
+      if (Array.isArray(patch.memberIds)) {
+        const members = patch.memberIds;
+        const runs = deps.memberRunsIn?.(existing.threadId) ?? [];
+        await Promise.all(runs.filter((run) => !members.includes(run.botId)).map((run) => stopMember(existing.threadId, run.botId, undefined, run.threadId)));
+        if (leaving && !members.includes(leaving) && !runs.some((run) => run.botId === leaving)) await stopMember(existing.threadId, leaving);
+      }
       if (body.cwd !== undefined) repinRoomCwd(store, existing, patch.cwd as string | undefined);
       if (existing.hosted && Array.isArray(patch.memberIds)) setPeopleOnly(existing.hosted.roomId, !patch.memberIds.length);
       rooms?.edited(existing, patch);
@@ -486,7 +494,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           }
           const stops = roomStops.get(group.id);
           await deps.syncSettled?.(threadId);
-          const roomFileIds = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, !deps.botCaller?.(req)) : [];
+          const human = !deps.botCaller?.(req);
+          const roomFileIds = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, human) : [];
           const current = store.group(group.id);
           if (!current) throw Object.assign(new Error("no such group"), { status: 404 });
           if (current.threadId !== threadId) {
@@ -494,11 +503,11 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
               status: 409,
             });
           }
-          const steered = askerId && askerId !== current.busyBotId ? null : await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName }, current, text, replyTo, sendId, answersCard, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds);
+          const steered = askerId && askerId !== current.busyBotId ? null : await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName, memberRunThread: deps.memberRunThread }, current, text, replyTo, sendId, answersCard, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds);
           // a Stop during the steer await hands the line back, as a 1:1 Send now
           if (!steered && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
           // a typed line answers the open question, so its asker takes it; a mention still wins
-          const message = steered ?? startGroupTurn(current.id, text, replyTo, sendId, askerId ?? scanQuestion(store.messagesFor(threadId))?.from?.botId, answersCard, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds);
+          const message = steered ?? startGroupTurn(current.id, text, replyTo, sendId, askerId ?? scanQuestion(store.messagesFor(threadId))?.from?.botId, answersCard, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, ...(human ? [] : [false] as const));
           const roomIdle = idle();
           if (sendId && roomIdle) broadcast({ kind: "group.send.idle", threadId, sendId });
           return { ok: true as const, threadId, message, idle: roomIdle };
@@ -539,7 +548,10 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const stopping = group.hosted ? stopRoomAsks(group.hosted.roomId) : [];
       const busy = group.busyBotId ? store.bot(group.busyBotId) : undefined;
       const ended = stopping.length ? () => Promise.all(stopping.map((askId) => finishEnd(askId))) : undefined;
-      if (busy) await stopMember(group.threadId, busy.id, ended);
+      // each member's run stops on its own thread, so the engine that asked is the one interrupted
+      const runs = deps.memberRunsIn?.(group.threadId) ?? [];
+      await Promise.all(runs.map((run) => stopMember(group.threadId, run.botId, undefined, run.threadId)));
+      if (busy && !runs.some((run) => run.botId === busy.id)) await stopMember(group.threadId, busy.id, ended);
       else {
         closeOpenApprovals(group.threadId);
         void ended?.();

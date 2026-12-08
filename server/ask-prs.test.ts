@@ -480,7 +480,7 @@ describe("a closing turn in index.ts", () => {
     const save = source.slice(source.indexOf("function saveLandedCloses("), source.indexOf("function closeMergedAsks("));
     expect(save).toContain("askPrs.landed(");
     expect(save).toContain("persistTaskPacket(");
-    for (const bound of ["bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);", "bindInterruptedTurn(threadId, started.turnId, turnKey, epoch);"]) {
+    for (const bound of ["bindInterruptedTurn(threadId, started.turnId, bot.id, epoch);", "bindInterruptedTurn(slot, started.turnId, turnKey, epoch);"]) {
       const at = source.indexOf(bound);
       expect(at, bound).toBeGreaterThan(0);
       expect(source.slice(at, at + 300)).toContain("askPrs.closing(threadId, started.turnId");

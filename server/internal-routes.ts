@@ -65,7 +65,7 @@ type InternalRouteDeps = {
   persistTaskPacket: (packet: TaskResumePacket, opts?: { staged?: boolean }, seen?: readonly TaskAsk[]) => TaskResumePacket | null;
   readOnlyTurn: (botId: string, threadId: string) => boolean;
   /** The user line a running room turn was dispatched to answer. */
-  answeredLine: (threadId: string) => string | undefined;
+  answeredLine: (threadId: string, botId: string) => string | undefined;
   /** The last text the bot's current turn in that thread wrote. */
   turnText?: (botId: string, threadId: string) => string | undefined;
   notify: (notification: Notification | null, turnMs?: number, routineRun?: RoutineRun | null) => void;
@@ -114,7 +114,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
   const caller = (req: IncomingMessage | undefined, botId: string, threadId: string) => deps.resolveCommsCaller
     ? deps.resolveCommsCaller(req?.headers?.authorization) : { botId, threadId };
   const handReply = (botId: string, threadId: string, taskId: string, turnId?: string) => {
-    const turn = turnRegistry.current(threadId);
+    const turn = turnRegistry.current(threadId, botId);
     if (turn?.botId === botId && turn.turnId === turnId) handMail(deps.store, threadId, taskId, turn.turnId, randomUUID());
   };
   const {
@@ -152,7 +152,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
   } = deps;
   const hinted = new Map<string, string>();
   const planHint = async (botId: string, threadId: string, plan: ReadonlyArray<{ status: string }>) => {
-    const turn = turnRegistry.current(threadId);
+    const turn = turnRegistry.current(threadId, botId);
     if (!deps.planHint || !turn?.helperHint || turn.botId !== botId || hinted.get(threadId) === turn.turnId) return "";
     if (plan.filter((step) => step.status === "pending" || step.status === "active").length < 3) return "";
     if (deps.planHint.room(threadId) || !deps.planHint.workerReady()) return "";
@@ -474,7 +474,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
       const lines = store.activePath(fromThreadId).filter((m) => m.role === "user" && m.kind === "text");
-      const answered = deps.answeredLine(fromThreadId);
+      const answered = deps.answeredLine(fromThreadId, fromBotId);
       const target = lines.find((m) => m.id === answered) ?? lines.at(-1);
       if (!target) return json(res, 200, { error: "no user message to react to yet" });
       if (!(EXTENDED_REACTIONS as readonly string[]).includes(emoji) && !target.reactions?.some((reaction) => reaction.emoji === emoji && reaction.by === fromBotId)) {
@@ -672,7 +672,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       const taskId = resolved.id;
       const waitMs = Math.min(Math.max(Number(url.searchParams.get("wait_ms")) || 0, 0), 240_000);
-      const requestingTurn = turnRegistry.current(fromThreadId)?.turnId;
+      const requestingTurn = turnRegistry.current(fromThreadId, fromBotId)?.turnId;
       const polled = await pollDelegation(
         taskId,
         from.id,
@@ -682,7 +682,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         (botId) => store.bot(botId)?.name ?? botId,
       );
       if (polled.code === 200 && "result" in polled.body) {
-        const turn = turnRegistry.current(fromThreadId);
+        const turn = turnRegistry.current(fromThreadId, fromBotId);
         polled.body.result = toolMailResult(store, fromThreadId, taskId, polled.body.result, turn?.botId === fromBotId && turn.turnId === requestingTurn ? { turnId: turn.turnId, requestId: randomUUID() } : undefined);
       }
       return json(res, polled.code, polled.body);
@@ -753,7 +753,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const chief = store.bot(source.botId);
       if (!chief) return json(res, 403, { error: "unknown sender" });
       const fromThreadId = source.threadId || chief.threadId;
-      const depth = Math.max(Number(body.depth) || 0, turnRegistry.current(fromThreadId)?.depth ?? 0);
+      const depth = Math.max(Number(body.depth) || 0, turnRegistry.current(fromThreadId, chief.id)?.depth ?? 0);
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
       if (!connectorThread(chief.id, fromThreadId)) {
         return json(res, 403, { error: "source conversation does not belong to sender" });
@@ -819,7 +819,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const sender = store.bot(source.botId);
       if (!sender) return json(res, 403, { error: "unknown sender" });
       const fromThreadId = source.threadId || sender.threadId;
-      const depth = Math.max(Number(body.depth) || 0, turnRegistry.current(fromThreadId)?.depth ?? 0);
+      const depth = Math.max(Number(body.depth) || 0, turnRegistry.current(fromThreadId, sender.id)?.depth ?? 0);
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
       if (!connectorThread(sender.id, fromThreadId)) {
         return json(res, 403, { error: "source conversation does not belong to sender" });

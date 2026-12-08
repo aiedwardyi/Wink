@@ -58,6 +58,7 @@ interface RoomItem {
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
   hands?: Hands;
+  parallelPeers?: readonly string[];
 }
 
 type QueueItem = SteerItem | RoomItem;
@@ -221,6 +222,7 @@ export interface RoomDrain {
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
   hands?: Hands;
+  parallelPeers?: readonly string[];
 }
 
 export type DrainRun = (
@@ -306,11 +308,12 @@ export function queueRoomParticipation(
     ready?: () => Promise<boolean>;
     spoken?: Set<string>;
     hands?: Hands | false;
+    parallelPeers?: readonly string[];
   },
 ): QueuedSteer {
   const entry = entryFor(botId, threadId);
   // a chain hop folds only into its own ask's chain: a teammate's limits never ride on another's
-  const existing = options.askId ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId &&
+  const existing = options.askId || options.parallelPeers ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId && !item.parallelPeers &&
     item.hands === (options.hands || undefined) && item.chainAsk === options.chainAsk && item.turnRootId === options.turnRootId &&
     (!options.turnRootId || item.hop === (options.hop ?? 0)));
   if (existing) {
@@ -346,6 +349,7 @@ export function queueRoomParticipation(
     ...(options.askId ? { askId: options.askId } : {}),
     ...(options.hands ? { hands: options.hands } : {}),
     ...(options.chainAsk ? { chainAsk: options.chainAsk } : {}),
+    ...(options.parallelPeers ? { parallelPeers: options.parallelPeers } : {}),
   });
   queues.set(entryKey(botId, threadId), entry);
   return { id };
@@ -464,6 +468,7 @@ export function drainSteeredMessages(
     if (room.ready) roomDrain.ready = room.ready;
     if (room.spoken) roomDrain.spoken = room.spoken;
     if (room.hands) roomDrain.hands = room.hands;
+    if (room.parallelPeers) roomDrain.parallelPeers = room.parallelPeers;
     void run(entry.botId, entry.threadId, "", null, [], roomDrain);
   }
 }

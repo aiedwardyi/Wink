@@ -14,6 +14,7 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderOpen, Loader2, M
 import { isVoiceLine } from "../../shared/live-call";
 import {
   api,
+  useStreamSelect,
   useStore,
   openNotificationTarget,
   type Bot,
@@ -99,6 +100,7 @@ import { picturedReplies } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
 import { useRoomTurnStage } from "@/lib/room-turn";
 import { useLiveReply, useThreadTurn } from "@/lib/thread-stream";
+import { liveReply, sameLiveReply } from "@/lib/turn-stage";
 import { splitAttachedImages } from "@/lib/composer-attachments";
 import { usePresence } from "@/lib/use-presence";
 import {
@@ -229,6 +231,7 @@ function RoomReplyQuote({ group, replyToId, transcript, fallbackName }: { group:
 }
 
 const NO_JOINS: RoomJoin[] = [];
+const NO_RUNNING: NonNullable<Group["running"]> = [];
 
 export const Transcript = memo(function Transcript({
   group,
@@ -236,6 +239,7 @@ export const Transcript = memo(function Transcript({
   messages: listed,
   transcript,
   streamingMessage: streamingRow,
+  showParallelReplies = false,
   onLiveText,
   dock,
   onReply,
@@ -251,6 +255,7 @@ export const Transcript = memo(function Transcript({
   /** Full room transcript, used to resolve quoted messages outside the mounted window. */
   transcript: Message[];
   streamingMessage: Message | null;
+  showParallelReplies?: boolean;
   /** Live reply text changed: GroupView keeps a following list at its end. */
   onLiveText?: () => void;
   dock: ReplyDock | null;
@@ -272,8 +277,27 @@ export const Transcript = memo(function Transcript({
   const shownRows = useChatPeekRows();
   const messages = useMemo(() => peekRows(listed, shownRows), [listed, shownRows]);
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, group.threadId);
-  useEffect(() => onLiveText?.(), [streamingMessage?.text, onLiveText]);
   const memberOf = (id?: string) => members.find((b) => b.id === id);
+  const running = shownRows && showParallelReplies ? group.running ?? NO_RUNNING : NO_RUNNING;
+  const streams = useStreamSelect(
+    (state) => running.map((run) => liveReply(state, run.threadId)),
+    (a, b) => a.length === b.length && a.every((reply, i) => sameLiveReply(reply, b[i] ?? null)),
+  );
+  const liveRows = useMemo(() => running.flatMap((run, i): Message[] => {
+    const bot = members.find(({ id }) => id === run.botId);
+    const reply = streams[i];
+    return bot && reply ? [{
+      id: `stream:${run.threadId}`,
+      role: "bot",
+      kind: "text",
+      at: run.since,
+      text: reply.text,
+      streamWhole: reply.whole,
+      placeholder: true,
+      from: { botId: bot.id, name: bot.name, color: bot.color },
+    }] : [];
+  }), [members, running, streams]);
+  useEffect(() => onLiveText?.(), [streamingMessage?.text, streams, onLiveText]);
   const teamBotOf = (id?: string) => roomTeamBots(group).find((b) => b.id === id);
   const people = useMemo(() => {
     if (!group.hosted) return undefined;
@@ -286,11 +310,11 @@ export const Transcript = memo(function Transcript({
   const { workerAt, open, toggle } = useWorkerRows(workers, messages);
   const items = useMemo(
     () => groupActivityRuns(
-      streamingMessage ? [...messages, streamingMessage] : messages,
+      streamingMessage || liveRows.length ? [...messages, ...(streamingMessage ? [streamingMessage] : []), ...liveRows] : messages,
       terminal,
       (m) => workerAt.has(m.id) ? Boolean(workerAt.get(m.id)) : messageVisible(m, showToolCalls, showActivities),
     ),
-    [messages, streamingMessage, terminal, showToolCalls, showActivities, workerAt],
+    [messages, streamingMessage, liveRows, terminal, showToolCalls, showActivities, workerAt],
   );
   const rows = useMemo(
     () => roomTranscriptRows(items, { showToolCalls, showActivities, workers: workerAt }),
@@ -388,9 +412,10 @@ export const Transcript = memo(function Transcript({
         const user = m.role === "user";
         const person = user && m.author?.kind === "person" ? m.author : null;
         const mine = user && !person;
-        const streaming = m === streamingMessage;
+        const parallel = liveRows.includes(m);
+        const streaming = m === streamingMessage || parallel;
         // rooms ship every branch, so two replies can share a parent
-        const slot = !user && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
+        const slot = !user && !parallel && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
         const key = slot && !slots.has(slot) ? slot : m.id;
         slots.add(key);
         const docked = dock && dock.slot === slot && m.id === dockTargetId ? dock : null;
@@ -1041,7 +1066,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     () => group.memberIds.map((id) => state.bots.find((b) => b.id === id)).filter((b): b is Bot => Boolean(b)),
     [group.memberIds, state.bots],
   );
-  const speaker = members.find((b) => b.id === group.busyBotId);
+  const speaker = group.running?.length ? undefined : members.find((b) => b.id === group.busyBotId);
   const recoveryPacket = roomRecoveryPacket(group);
   const recoveryBot = recoveryPacket
     ? members.find((b) => b.id === recoveryPacket.botId) ?? members[0]
@@ -1183,8 +1208,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
   const room = group.room && "teamBots" in group.room ? group.room : undefined;
-  const teamWorking = (room?.working ?? []).flatMap((work) => {
-    const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
+  const localWorking = useMemo(() => (group.running ?? []).map((run) => ({ id: run.botId, since: run.since })), [group.running]);
+  const workingRows = [...localWorking, ...(room?.working ?? [])].flatMap((work) => {
+    const bot = members.find((candidate) => candidate.id === work.id) ?? room?.teamBots?.find((candidate) => candidate.id === work.id);
     return bot ? [{ ...work, bot }] : [];
   });
   const hostName = state.config?.profile?.name ?? "";
@@ -1196,12 +1222,12 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
       people: room?.people ?? [],
       host: hostName,
       me: { id: "host", host: true },
-      working: [...(group.busyBotId ? [{ id: group.busyBotId, since }] : []), ...(room?.working ?? [])],
+      working: [...(localWorking.length ? localWorking : group.busyBotId ? [{ id: group.busyBotId, since }] : []), ...(room?.working ?? [])],
       queued: group.waitingBotIds,
       online: room ? room.online ?? [] : undefined,
       needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
     };
-  }, [group, members, room, hostName, since]);
+  }, [group, members, room, hostName, since, localWorking]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
@@ -1574,6 +1600,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             messages={windowedMessages}
             transcript={shown}
             streamingMessage={listedStreaming}
+            showParallelReplies={liveTail && !archive}
             onLiveText={followTail}
             dock={dock}
             onReply={selectReply}
@@ -1613,7 +1640,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               since={noReply ? undefined : since}
             />
           )}
-          {!jump.messages && teamWorking.map(({ id, since: started, bot }) => (
+          {!jump.messages && workingRows.map(({ id, since: started, bot }) => (
             <TurnPresence
               key={id}
               avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}

@@ -26,6 +26,8 @@ type ThreadRouteDeps = {
   threadSyncGate: ReturnType<typeof createThreadSyncV2Gate>;
   store: Store;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
+  /** The bot's open member run in that room: its cards ask from there. */
+  memberRunThread?: (roomThreadId: string, botId: string) => string | undefined;
   pullSyncedThread: (threadId: string) => void | Promise<void>;
   dataDir: string;
   DEFAULT_PAGE: number;
@@ -295,12 +297,15 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       // answerRequest closes an unreachable card, and a pending approval owns
       // the composer, so a dead end here locks the room for good.
       const pending = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId);
+      // a member's run asked on its own thread: answer that run, whoever else is busy
+      const runThreadId = group && pending?.from ? deps.memberRunThread?.(threadId, pending.from.botId) : undefined;
       const owner = group
-        ? (group.busyBotId ? store.bot(group.busyBotId) : undefined) ??
+        ? (runThreadId && pending?.from ? store.bot(pending.from.botId) : undefined) ??
+          (group.busyBotId ? store.bot(group.busyBotId) : undefined) ??
           (pending?.from ? store.bot(pending.from.botId) : undefined)
         : store.botByThread(threadId);
       if (!owner && !pending) return json(res, 404, { error: "nothing is waiting on an answer in this conversation" });
-      const instanceId = owner && deps.instanceForBot ? deps.instanceForBot(owner, threadId)?.instanceId ?? "" : owner?.modelSelection.instanceId ?? "";
+      const instanceId = owner && deps.instanceForBot ? deps.instanceForBot(owner, runThreadId ?? threadId)?.instanceId ?? "" : owner?.modelSelection.instanceId ?? "";
       const outcome = await answerRequest(threadId, instanceId, requestId, behavior, body.message, owner ? { id: owner.id, name: owner.name } : undefined);
       return json(res, 200, { ok: true, outcome });
     },

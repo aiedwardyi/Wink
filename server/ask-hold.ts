@@ -71,8 +71,10 @@ export function watchAskHold(
   store: Pick<Store, "bot" | "onChange" | "groupByThread">,
   bus: Pick<EventBus, "subscribe">,
   capMs = ASK_HOLD_CAP_MS,
+  // a member's run is still running until its rows land in the room, after its bot went idle
+  runOpen: (botId: string, threadId: string) => boolean = () => false,
 ): AskHold {
-  const hold = new AskHold((botId, threadId) => turnRunsIn(store.bot(botId), threadId), capMs);
+  const hold = new AskHold((botId, threadId) => turnRunsIn(store.bot(botId), threadId) || runOpen(botId, threadId), capMs);
   store.onChange((change) => {
     if (change.type === "bot" || change.type === "bot.deleted") hold.settled(change.botId);
   });

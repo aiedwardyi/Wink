@@ -7,6 +7,7 @@ import { DATA_DIR } from "../config.ts";
 import { Store, type GroupRecord } from "../store.ts";
 import { closeRoomsDb } from "./db.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed } from "./guards.ts";
+import { isRunThread } from "./run-thread.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { turnCompletionDisposition } from "../task-recovery-flush.ts";
 
@@ -102,7 +103,7 @@ describe("team rooms on the phone", () => {
   it("sends no phone push for a hosted room", () => {
     const broadcast = vi.fn();
     const phonePing = vi.fn();
-    const notify = load("notify", { broadcast, phonePing, pingForNotification: () => ({}), routineTriggerIsUnattended: () => false, isHostedThread, store });
+    const notify = load("notify", { broadcast, phonePing, pingForNotification: () => ({}), routineTriggerIsUnattended: () => false, isHostedThread, isRunThread, store });
     notify({ botId: "bot", threadId: hosted.threadId });
     notify({ botId: "bot", threadId: plain.threadId });
     expect(broadcast).toHaveBeenCalledTimes(2);
@@ -164,6 +165,7 @@ describe("hosted thread seams", () => {
     const state = load("publicGroupState", {
       store, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
       roomAskDeps: () => ({ hostName: () => "Edward" }),
+      memberRuns: { in: () => [] },
     });
     expect(state(hosted).room).toEqual({ missing: true });
     expect("room" in state(plain)).toBe(false);

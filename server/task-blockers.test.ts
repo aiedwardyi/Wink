@@ -16,7 +16,7 @@ import { readTaskResumePacket, writeTaskResumePacket, type TaskResumePacket } fr
 
 // Run the production request.resolved block without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-const resolvedStart = source.indexOf("      const packet = turnOwnerId ? taskPacketForWrite(event.threadId) : null;", source.indexOf('    case "request.resolved": {'));
+const resolvedStart = source.indexOf("      const packet = turnOwnerId ? taskPacketForWrite(cardThread) : null;", source.indexOf('    case "request.resolved": {'));
 const resolvedEnd = source.indexOf("      break;", resolvedStart);
 if (resolvedStart < 0 || resolvedEnd < resolvedStart) throw new Error("Missing request.resolved section");
 const onResolved = new Function(`${ts.transpileModule(`function run(scope) { with (scope) {
@@ -103,6 +103,7 @@ describe("task blockers", () => {
     onResolved({
       turnOwnerId: "scout",
       event: { threadId: "t1", eventId: "e2", requestId: "r1", behavior: "allow", source: "auto" },
+      cardThread: "t1",
       taskPacketForWrite: () => saved(),
       persistTaskPacket: persist,
       clearTaskBlockers,
