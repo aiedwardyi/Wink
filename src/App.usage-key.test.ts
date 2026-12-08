@@ -117,6 +117,23 @@ describe("Alt+U", () => {
     expect(quick()).toBeNull();
   });
 
+  it.each(["opens", "closes"])("dismisses the quick view when the Workers pane %s", async (action) => {
+    await mount(botOn("claude"), instancesFor(usageBoardFixture));
+    const toggleWorkers = () => press({ code: "KeyW", key: "w" });
+    const paneOpen = () => document.querySelector("[data-show-pane-button]")?.getAttribute("aria-pressed");
+    if (action === "closes") {
+      await toggleWorkers();
+      expect(paneOpen()).toBe("true");
+    }
+    await press();
+    expect(quick()).toBeTruthy();
+    await toggleWorkers();
+    expect(paneOpen()).toBe(action === "opens" ? "true" : "false");
+    expect(quick()).toBeNull();
+    await toggleWorkers();
+    expect(quick()).toBeNull();
+  });
+
   it("opens all Usage on Alt+U with no eligible meter", async () => {
     await mount(botOn("muse"), [...instancesFor(usageBoardFixture), muse]);
     expect(document.body.querySelector("[data-usage-meter]")).toBeNull();
