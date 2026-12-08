@@ -1490,7 +1490,7 @@ describe("open window and jump pill", () => {
     applySkin("terminal");
     const threadId = view === "chat" ? "thread-a" : "thread-g";
     const thread = [{ ...say("prompt", null, "user", "fixture prompt;"), at: Date.now() - 125_000 }];
-    live.current = { streaming: { [threadId]: "typing;" }, reasoning: {}, signal: {}, gen: {}, turn: { [threadId]: "0:prompt" } };
+    live.current = { streaming: { [threadId]: "typing;" }, reasoning: {}, signal: {}, gen: {}, turn: { [threadId]: "prompt" } };
     try {
       const member = { ...bot([], false), busy: true };
       pagedServer(threadId, thread, view === "chat"

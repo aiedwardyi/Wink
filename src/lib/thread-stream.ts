@@ -9,6 +9,6 @@ export function useThreadTurn(threadId: string, lastMessageId?: string): ThreadT
 
 // The row carries no text: only the transcript that draws it re-renders per typed frame.
 export function useLiveReply(row: Message | null, threadId: string): Message | null {
-  const reply = useStreamSelect((stream) => (row ? liveReply(stream, threadId, row.parentId ?? undefined) : null), sameLiveReply);
+  const reply = useStreamSelect((stream) => (row ? liveReply(stream, threadId, row.streamId) : null), sameLiveReply);
   return useMemo(() => (row && reply ? { ...row, text: reply.text, streamWhole: reply.whole } : null), [row, reply]);
 }

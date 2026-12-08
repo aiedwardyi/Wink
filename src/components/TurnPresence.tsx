@@ -42,8 +42,8 @@ export type ReplyDock = { slot: string; live: boolean; avatar: ReactNode; label:
 
 const legacyParents = new WeakMap<Message[], Map<Message, string>>();
 
-// The parent identifies a reply slot before the server assigns its message id.
 export function replySlot(threadId: string, message: Message, transcript: Message[]) {
+  if (message.streamId !== undefined) return `stream:${threadId}:${message.streamId}`;
   // null is a chat's first row: the row drawn above it may be a line sorted there, whose reply owns that slot
   if (message.parentId !== undefined) return `reply:${threadId}:${message.parentId ?? ""}`;
   let parents = legacyParents.get(transcript);

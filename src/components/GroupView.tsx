@@ -1072,16 +1072,16 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     speakerBotId: speaker?.id,
     accepted,
   }));
-  const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended) && turn.replying ? {
-    id: `stream:${group.threadId}:${lastGroupMessage?.id ?? ""}`,
-    parentId: lastGroupMessage?.id,
+  const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended) && turn.replying && turn.replyId !== undefined ? {
+    id: `stream:${group.threadId}:${turn.replyId}`,
+    streamId: turn.replyId,
     role: "bot",
     kind: "text",
     text: "",
     at: lastGroupMessage?.at ?? 0,
     placeholder: true,
     from: speaker ? { botId: speaker.id, name: speaker.name, color: speaker.color } : undefined,
-  } : null, [waiting, turn.ended, turn.replying, group.threadId, lastGroupMessage?.id, lastGroupMessage?.at, speaker]);
+  } : null, [waiting, turn.ended, turn.replying, turn.replyId, group.threadId, lastGroupMessage?.at, speaker]);
 
   // Windowed transcript, mirroring ChatView: only a tail of the room mounts;
   // the anchored boundary re-tails on a render-phase reset when the room (or

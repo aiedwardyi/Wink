@@ -45,7 +45,7 @@ export type TurnStreamState = {
   reveal?: Record<string, { whole: number; ended?: boolean }>;
   /** Client wait generation. Bumped when a turn starts before the tail moves. */
   gen?: Record<string, number>;
-  /** Identity the current buffers were written under, per thread. */
+  /** Identity of the active reply segment, per thread. */
   turn?: Record<string, string>;
   /** Engine events seen per thread; each one restarts the no-reply wait. Only grows: the turn id keeps each wait key unique. */
   heard?: Record<string, number>;
@@ -64,13 +64,10 @@ export function heardEngine(prev: TurnStreamState, threadId: string): TurnStream
   return { ...prev, heard: { ...prev.heard, [threadId]: (prev.heard?.[threadId] ?? 0) + 1 } };
 }
 
-/** Discard buffers that do not belong to this thread's current wait. */
 export function buffersForTurn(
-  state: Pick<TurnStreamState, "streaming" | "reasoning" | "gen" | "turn">,
+  state: Pick<TurnStreamState, "streaming" | "reasoning">,
   threadId: string,
-  lastMessageId?: string,
 ): StreamBuffers {
-  if ((state.turn?.[threadId] ?? "") !== currentTurnId(state, threadId, lastMessageId)) return {};
   return { streaming: state.streaming[threadId], reasoning: state.reasoning[threadId] };
 }
 
@@ -78,6 +75,7 @@ export function buffersForTurn(
 export type ThreadTurn = {
   signal?: TurnSignal;
   turnId: string;
+  replyId?: string;
   heard: number;
   /** "" once that stream kind arrived, as turnPhase reads it. */
   streaming?: "";
@@ -87,10 +85,11 @@ export type ThreadTurn = {
 };
 
 export function threadTurn(state: TurnStreamState, threadId: string, lastMessageId?: string): ThreadTurn {
-  const live = buffersForTurn(state, threadId, lastMessageId);
+  const live = buffersForTurn(state, threadId);
   return {
     signal: state.signal[threadId],
     turnId: currentTurnId(state, threadId, lastMessageId),
+    replyId: state.turn?.[threadId],
     heard: state.heard?.[threadId] ?? 0,
     streaming: live.streaming === undefined ? undefined : "",
     reasoning: live.reasoning === undefined ? undefined : "",
@@ -100,14 +99,15 @@ export function threadTurn(state: TurnStreamState, threadId: string, lastMessage
 }
 
 export function sameThreadTurn(a: ThreadTurn, b: ThreadTurn): boolean {
-  return a.signal === b.signal && a.turnId === b.turnId && a.heard === b.heard && a.streaming === b.streaming
+  return a.signal === b.signal && a.turnId === b.turnId && a.replyId === b.replyId && a.heard === b.heard && a.streaming === b.streaming
     && a.reasoning === b.reasoning && a.replying === b.replying && a.ended === b.ended;
 }
 
 export type LiveReply = { text: string; whole?: number };
 
-export function liveReply(state: TurnStreamState, threadId: string, lastMessageId?: string): LiveReply | null {
-  const text = buffersForTurn(state, threadId, lastMessageId).streaming;
+export function liveReply(state: TurnStreamState, threadId: string, replyId?: string): LiveReply | null {
+  if (state.turn?.[threadId] !== replyId) return null;
+  const text = state.streaming[threadId];
   return text ? { text, whole: state.reveal?.[threadId]?.whole } : null;
 }
 
@@ -147,12 +147,6 @@ export function turnElsewhere(
   // A joined room's turn runs in a hidden task, so only the room's own flag names it.
   const room = joined.find((candidate) => candidate.myBots?.some((mine) => mine.botId === bot.id && mine.working));
   return room?.state ? { kind: "room", name: room.state.roomName } : null;
-}
-
-/** Last visible message id as frames fold, including before React commits. */
-export function rememberStreamTail(tails: Record<string, string>, threadId: string, messageId: string) {
-  if (tails[threadId] === messageId) return tails;
-  return { ...tails, [threadId]: messageId };
 }
 
 const DISPATCH_PENDING = "\u0000dispatch-pending:";
@@ -311,6 +305,7 @@ export function nextTurnSignals(signals: TurnSignals, threadId: string, event: T
 export function streamResetFor(message: { role?: string; kind?: string; call?: CallTag; quick?: Message["quick"] }): "stream" | "reasoning" | null {
   if (isVoiceLine(message) || message.quick?.state === "answer") return null;
   if (message.role === "bot" && message.kind === "text") return "stream";
+  if (message.kind === "options" || message.kind === "connector" || message.kind === "secret") return "stream";
   if (message.kind === "activity") return "reasoning";
   return null;
 }
@@ -509,39 +504,20 @@ export function nextStreamState(prev: TurnStreamState, threadId: string, event: 
   }
 }
 
-/** Write a delta into the current wait; a different wait starts a fresh buffer. */
+/** A reply can span many transcript rows before its saved text arrives. */
 export function writeStreamDelta(
   prev: TurnStreamState,
   threadId: string,
   delta: StreamBuffers,
-  currentTurn: string,
+  replyId?: string,
 ): TurnStreamState {
-  const same = prev.turn?.[threadId] === currentTurn;
-  const streaming = { ...prev.streaming };
-  const reasoning = { ...prev.reasoning };
-  if (delta.streaming !== undefined) {
-    streaming[threadId] = (same ? (streaming[threadId] ?? "") : "") + delta.streaming;
-  } else if (!same) {
-    delete streaming[threadId];
-  }
-  if (delta.reasoning !== undefined) {
-    reasoning[threadId] = (same ? (reasoning[threadId] ?? "") : "") + delta.reasoning;
-  } else if (!same) {
-    delete reasoning[threadId];
-  }
-  const { [threadId]: _v, ...reveal } = prev.reveal ?? {};
-  return { ...prev, streaming, reasoning, turn: { ...prev.turn, [threadId]: currentTurn }, ...(!same && prev.reveal ? { reveal } : {}) };
-}
-
-/** Move the current wait onto a new tail without dropping its buffers. */
-export function retargetStreamTurn(
-  prev: TurnStreamState,
-  threadId: string,
-  fromTail: string,
-  toTail: string,
-): TurnStreamState {
-  if (prev.turn?.[threadId] !== currentTurnId(prev, threadId, fromTail)) return prev;
-  return { ...prev, turn: { ...prev.turn, [threadId]: currentTurnId(prev, threadId, toTail) } };
+  const { streaming, reasoning } = prev;
+  return {
+    ...prev,
+    streaming: delta.streaming === undefined ? streaming : { ...streaming, [threadId]: (streaming[threadId] ?? "") + delta.streaming },
+    reasoning: delta.reasoning === undefined ? reasoning : { ...reasoning, [threadId]: (reasoning[threadId] ?? "") + delta.reasoning },
+    turn: replyId === undefined || prev.turn?.[threadId] === replyId ? prev.turn : { ...prev.turn, [threadId]: replyId },
+  };
 }
 
 /** `toolLabel` stays authoritative for tools: it honours Show tool calls. */

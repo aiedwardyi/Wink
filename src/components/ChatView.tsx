@@ -1367,15 +1367,15 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     lastMessage,
     accepted: state.acceptedSends[bot.threadId],
   });
-  const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended) && turn.replying ? {
-    id: `stream:${bot.threadId}:${lastMessage?.id ?? ""}`,
-    parentId: lastMessage?.id,
+  const streamingMessage = useMemo<Message | null>(() => (waiting || turn.ended) && turn.replying && turn.replyId !== undefined ? {
+    id: `stream:${bot.threadId}:${turn.replyId}`,
+    streamId: turn.replyId,
     role: "bot",
     kind: "text",
     text: "",
     at: lastMessage?.at ?? 0,
     placeholder: true,
-  } : null, [waiting, turn.ended, turn.replying, bot.threadId, lastMessage?.id, lastMessage?.at]);
+  } : null, [waiting, turn.ended, turn.replying, turn.replyId, bot.threadId, lastMessage?.at]);
   const liveTail = laterCount === 0 && !jump.messages;
   const listedStreaming = liveTail ? streamingMessage : null;
 

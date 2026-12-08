@@ -80,7 +80,6 @@ import {
 } from "@/lib/send-accept";
 import {
   applyStreamDelta,
-  currentTurnId,
   heardEngine,
   hydrationTurnThread,
   isCurrentTurnCompletion,
@@ -90,8 +89,6 @@ import {
   liveTurnIdAfterDispatch,
   nextStreamState,
   rampStream,
-  rememberStreamTail,
-  retargetStreamTurn,
   revealStream,
   streamResetFor,
   writeStreamDelta,
@@ -254,6 +251,10 @@ function stampGroupSend(state: AppState, send: Extract<Action, { type: "sendGrou
     waited,
     sentAfterId: group?.hosted ? undefined : !releasingHold && send.sentAfterId !== undefined ? send.sentAfterId : messages?.at(-1)?.id ?? null,
   };
+}
+
+function retainReplyIdentity(previous: Message, message: Message): Message {
+  return previous.streamId === undefined ? message : { ...message, streamId: previous.streamId };
 }
 
 export function reducer(state: AppState, action: Action): AppState {
@@ -631,7 +632,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ...holdOlderPatch(state, group, action.message),
           groups: state.groups.map((g) =>
             g.id === group.id
-              ? { ...g, messages: g.messages.map((m) => (m.id === action.message.id ? action.message : m)) }
+              ? { ...g, messages: g.messages.map((m) => (m.id === action.message.id ? retainReplyIdentity(m, action.message) : m)) }
               : g,
           ),
         };
@@ -648,7 +649,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const next = motion ? withMascotMotion(held, bot.id, motion) : held;
       return updateBot(next, bot.id, (b) => ({
         ...b,
-        messages: b.messages.map((m) => (m.id === action.message.id ? action.message : m)),
+        messages: b.messages.map((m) => (m.id === action.message.id ? retainReplyIdentity(m, action.message) : m)),
       }));
     }
     case "screenFrame":
@@ -1288,6 +1289,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [stream]);
   const deltaBuffer = useRef(new Map<string, PendingDeltas>());
   const deltaFlush = useRef<number | null>(null);
+  const activeReplies = useRef(new Map<string, { id: string; botId?: string }>());
+  // A group frame can name the speaker before React commits the group update.
+  const roomSpeakers = useRef(new Map<string, string | null>());
   // A settled reply waits for its live text to finish typing; the thread's
   // later frames queue behind it so nothing lands out of order.
   const settling = useRef(new Map<string, (() => void)[]>());
@@ -1309,13 +1313,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // is actually waiting, and the next block's deltas append onto the
     // duplicated tail instead of starting a fresh bubble.
     deltaBuffer.current.delete(threadId);
+    const keepParagraphs = reason === "completed" && keepReply && loadReplyStyle() === "paragraphs";
+    if (!keepParagraphs) activeReplies.current.delete(threadId);
     setStream((prev) => {
       const next = nextStreamState(prev, threadId, reason);
-      if (reason === "completed" && keepReply && loadReplyStyle() === "paragraphs" && prev.streaming[threadId]) {
+      const replyId = prev.turn?.[threadId];
+      if (keepParagraphs && replyId !== undefined && prev.streaming[threadId]) {
         return {
           ...next,
           streaming: { ...next.streaming, [threadId]: prev.streaming[threadId] },
-          turn: { ...next.turn, [threadId]: prev.turn?.[threadId] ?? "" },
+          turn: { ...next.turn, [threadId]: replyId },
           reveal: { ...next.reveal, [threadId]: { whole: prev.streaming[threadId].length, ended: true } },
         };
       }
@@ -1335,42 +1342,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { ...prev, reasoning };
     });
   };
-  // Launch rows are display-only: the in-flight reply follows them to the new tail.
-  const retargetStream = (threadId: string, fromTail: string, toTail: string) => {
-    const pending = deltaBuffer.current.get(threadId);
-    if (pending?.tail === fromTail) pending.tail = toTail;
-    setStream((prev) => retargetStreamTurn(prev, threadId, fromTail, toTail));
-  };
   const markTurnSignal = (threadId: string, event: TurnEvent) => {
     setStream((prev) => {
       const next = nextStreamState(prev, threadId, event);
       return next === prev ? prev : next;
     });
   };
-  const streamTails = useRef<Record<string, string>>({});
   const liveTurns = useRef<Record<string, string>>({});
   const [origins, updateOrigin] = useReducer(nextTurnOrigins, {});
   // a finished turn's origin is not the next send's; that one counts from its own dispatch
   const turnOrigin = useCallback((threadId: string) => origins[threadId]?.active ? origins[threadId].origin?.originMs : undefined, [origins]);
-  const lastMessageIdFor = (threadId: string): string => {
-    if (streamTails.current[threadId]) return streamTails.current[threadId];
-    const bot = stateRef.current.bots.find((candidate) => candidate.threadId === threadId);
-    if (bot) return visibleMessages(bot).at(-1)?.id ?? "";
-    const group = stateRef.current.groups.find((candidate) => candidate.threadId === threadId);
-    return group?.messages.at(-1)?.id ?? "";
-  };
-  const noteStreamTail = (threadId: string, messageId?: string) => {
-    if (!threadId || !messageId) return;
-    streamTails.current = rememberStreamTail(streamTails.current, threadId, messageId);
-  };
-  const appendStreamRow = (threadId: string, message: Message) => {
-    const carriesStream = message.kind === "launch" || message.quick?.state === "answer" ||
-      (message.role === "user" && (message.steered || message.quick?.state === "asked"));
-    const fromTail = carriesStream ? lastMessageIdFor(threadId) : undefined;
-    rawDispatch({ type: "messageAdded", threadId, message });
-    noteStreamTail(threadId, message.id);
-    if (fromTail !== undefined && fromTail !== message.id) retargetStream(threadId, fromTail, message.id);
-  };
   // With a frame time, live text types out; without one (turn end, a window
   // shown again, history, replays) everything buffered lands at once.
   const flushDeltas = (now?: number) => {
@@ -1380,25 +1361,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     const buf = deltaBuffer.current;
     if (buf.size === 0) return;
-    const entries: [string, PendingDeltas][] = [];
+    const entries: [string, PendingDeltas, string | undefined][] = [];
     const paragraphs = loadReplyStyle() === "paragraphs";
     for (const [threadId, d] of buf) {
+      const replyId = activeReplies.current.get(threadId)?.id;
       const step = paragraphs || now === undefined || !d.streaming || !d.ramps ? null : revealStream(d.streaming, d.ramps, now);
       if (step?.rest) {
-        buf.set(threadId, { tail: d.tail, streaming: step.rest, ramps: step.ramps });
-        if (step.shown || d.reasoning !== undefined) entries.push([threadId, { ...d, streaming: step.shown }]);
+        buf.set(threadId, { streaming: step.rest, ramps: step.ramps });
+        if (step.shown || d.reasoning !== undefined) entries.push([threadId, { ...d, streaming: step.shown }, replyId]);
       } else {
         buf.delete(threadId);
-        entries.push([threadId, d]);
+        entries.push([threadId, d, replyId]);
       }
     }
     if (entries.length) {
       setStream((prev) => {
         let next = prev;
-        for (const [threadId, d] of entries) {
-          const tail = lastMessageIdFor(threadId);
-          if (d.tail !== tail) continue;
-          next = writeStreamDelta(next, threadId, d, currentTurnId(next, threadId, tail));
+        for (const [threadId, d, replyId] of entries) {
+          next = writeStreamDelta(next, threadId, d, replyId);
           if (paragraphs && d.streaming !== undefined) {
             const whole = now === undefined || document.visibilityState !== "visible" || !(threadId in liveTurns.current);
             next = {
@@ -1658,11 +1638,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const settledThread =
               typeof body?.threadId === "string" ? body.threadId : threadId;
             if (body?.message && typeof body.threadId === "string") {
-              if (body.message.quick?.state === "asked" && lastMessageIdFor(body.threadId) === (body.message.parentId ?? "")) {
-                appendStreamRow(body.threadId, body.message);
-              } else {
-                rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
-              }
+              rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
             }
             if (
               body?.queued &&
@@ -2437,6 +2413,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           sidebarOrder: loadSidebarOrder(),
         });
         retryAvatars();
+        roomSpeakers.current = new Map((groups ?? []).map((group: Group) => [group.threadId, group.busyBotId ?? null]));
         // Snapshot has busy, not StreamState.signal. Without SSE replay a
         // dispatched turn would otherwise read Preparing for the whole wait.
         // workingThreadId is the thread startTurn actually claimed.
@@ -2446,15 +2423,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             activeLeafId: bot.activeLeafId,
           });
           const last = messages.at(-1)?.id;
-          noteStreamTail(bot.threadId, last);
           const threadId = hydrationTurnThread(bot, groups ?? []);
           if (threadId) {
-            markTurnSignal(threadId, "hydrated");
+            clearStream(threadId, "hydrated");
             updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row: threadId === bot.threadId ? turnOriginRow(messages) : undefined, now: Date.now() } });
           } else updateOrigin({ threadId: bot.threadId, event: { type: "completed" } });
         }
         for (const group of groups ?? []) {
-          noteStreamTail(group.threadId, group.messages?.at(-1)?.id);
           updateOrigin({ threadId: group.threadId, event: group.busyBotId
             ? { type: "hydrated", turnKey: group.messages?.at(-1)?.id ?? group.threadId, row: turnOriginRow(group.messages ?? []), now: Date.now() }
             : { type: "completed" } });
@@ -2526,10 +2501,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         held.push(() => handleFrame(frame));
         return;
       }
+      const message = frame.kind === "message" ? frame.message as Message | undefined : undefined;
+      const activeReply = message && activeReplies.current.get(frame.threadId);
+      let reset = message && streamResetFor(message);
+      const settledText = reset === "stream" && message?.kind === "text";
+      if (settledText) {
+        const room = roomSpeakers.current.has(frame.threadId);
+        const author = message.from?.botId;
+        const speaker = activeReply?.botId ?? roomSpeakers.current.get(frame.threadId);
+        if (frame.imported || (room && (!author || author !== speaker))) reset = null;
+      }
       // At most STREAM_PACE_MS: the tail types out, then the settled reply takes over.
       if (
-        frame.kind === "message" &&
-        frame.message?.role === "bot" && frame.message.kind === "text" && frame.message.quick?.state !== "answer" &&
+        settledText && reset === "stream" &&
         deltaBuffer.current.get(frame.threadId)?.ramps?.length &&
         document.visibilityState === "visible" &&
         !reducedMotion()
@@ -2558,9 +2542,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "message": {
           viewedReplies.current.note(stateRef.current, frame.threadId, frame.message, document.visibilityState === "visible" && document.hasFocus());
-          if (frame.message) {
-            appendStreamRow(frame.threadId, frame.message);
-            updateOrigin({ threadId: frame.threadId, event: { type: "row", row: frame.message, now } });
+          if (message) {
+            const streamId = settledText && reset === "stream" ? activeReply?.id : undefined;
+            rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: streamId === undefined ? message : { ...message, streamId } });
+            updateOrigin({ threadId: frame.threadId, event: { type: "row", row: message, now } });
           }
           // the sidebar's one-shot arrival glow; per-chat, store state untouched
           const arrivalId = arrivalChatForFrame(frame, stateRef.current);
@@ -2572,8 +2557,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               queueId: frame.message.queueId,
             });
           }
-          // a settled assistant bubble replaces the in-flight stream
-          const reset = frame.message && streamResetFor(frame.message);
           if (reset === "reasoning") clearReasoning(frame.threadId);
           if (reset === "stream") clearStream(frame.threadId);
           if (frame.message?.role === "bot" && frame.message?.kind === "text" && !isVoiceLine(frame.message)) {
@@ -2605,7 +2588,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId });
           // a rewind also invalidates any half-streamed text from the old branch
           clearStream(frame.threadId, "rewound");
-          if (frame.activeLeafId) noteStreamTail(frame.threadId, frame.activeLeafId);
           break;
         case "task.packet":
           rawDispatch({ type: "taskPacket", threadId: frame.threadId, packet: frame.packet });
@@ -2633,6 +2615,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "group": {
           const group = frame.group as Partial<Group> & { id: string };
+          const threadId = group.threadId ?? stateRef.current.groups.find((candidate) => candidate.id === group.id)?.threadId;
+          if (threadId) roomSpeakers.current.set(threadId, group.busyBotId ?? null);
           // reading the selected room clears its badge immediately - but only
           // on the window actually being looked at right now
           const readPatch = viewedReplies.current.patch(group, shouldClearSelectedUnread(stateRef.current, group, document.visibilityState === "visible" && document.hasFocus()));
@@ -2672,9 +2656,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           break;
         }
-        case "group.deleted":
+        case "group.deleted": {
+          const threadId = stateRef.current.groups.find((group) => group.id === frame.groupId)?.threadId;
+          if (threadId) {
+            roomSpeakers.current.delete(threadId);
+            clearStream(threadId, "rewound");
+          }
           rawDispatch({ type: "groupDeleted", groupId: frame.groupId });
           break;
+        }
         case "routine":
           rawDispatch({ type: "routinePatched", routine: frame.routine });
           break;
@@ -2696,12 +2686,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // the app tree re-renders at most ~60x/s while streaming.
             const buf = deltaBuffer.current;
             if (event.streamKind === "assistant_text" || event.streamKind === "reasoning_text") {
-              const tail = lastMessageIdFor(event.threadId);
-              const pending = buf.get(event.threadId);
-              const base: PendingDeltas = pending?.tail === tail ? pending : { tail };
-              const next: PendingDeltas = { ...applyStreamDelta(base, event.streamKind, event.delta), tail };
+              const base: PendingDeltas = buf.get(event.threadId) ?? {};
+              const next: PendingDeltas = applyStreamDelta(base, event.streamKind, event.delta);
               // Only a live turn's reply types out; text after the turn ended lands whole.
               if (event.streamKind === "assistant_text") {
+                if (event.delta && !activeReplies.current.has(event.threadId)) {
+                  activeReplies.current.set(event.threadId, {
+                    id: crypto.randomUUID(),
+                    botId: roomSpeakers.current.get(event.threadId) ?? undefined,
+                  });
+                }
                 trackReplyText(event.threadId);
                 next.ramps = loadReplyStyle() === "live" && event.threadId in liveTurns.current
                   ? rampStream(base.ramps ?? [], event.delta.length, next.streaming?.length ?? 0, streamRef.current.streaming[event.threadId]?.length ?? 0, performance.now())
@@ -2720,6 +2714,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             turnCompleted(event.threadId);
           } else if (event.type === "turn.started" || event.type === "turn.retrying") {
             if (!isReplacementTurnStart(liveTurns.current, event.threadId, event.turnId, event.createdAt)) break;
+            if (event.type === "turn.started" && !isCurrentTurnEvent(liveTurns.current, event.threadId, event.turnId)) {
+              clearStream(event.threadId, "rewound");
+            }
             liveTurns.current = liveTurnIdAfter(liveTurns.current, event.threadId, event);
             const owner = stateRef.current.bots.find((bot) => bot.threadId === event.threadId);
             const messages = owner ? visibleMessages(owner) : stateRef.current.groups.find((group) => group.threadId === event.threadId)?.messages ?? [];

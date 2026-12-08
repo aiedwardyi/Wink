@@ -136,6 +136,21 @@ async function delta(text: string) {
 }
 
 describe("launch rows while streaming", () => {
+  it("keeps pending tokens when a worker note arrives before the next frame", async () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1; }));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    await mountOriginStore([{ id: "u1", at: 1, role: "user", kind: "text", text: "Start a long task" }], true);
+    await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
+    await delta("Opening ");
+    const replyId = stream.turn?.t1;
+    expect(replyId).toBeDefined();
+    await emit({ kind: "runtime", event: { type: "content.delta", threadId: "t1", streamKind: "assistant_text", delta: "pending " } });
+    await emit({ kind: "message", threadId: "t1", message: { id: "note", parentId: "u1", at: 2, role: "bot", kind: "note", text: "Worker finished" } });
+    await delta("more");
+    expect(stream.streaming.t1).toBe("Opening pending more");
+    expect(stream.turn?.t1).toBe(replyId);
+  });
+
   it.each(["question", "remark", "receipt-first question"])("keeps the live reply through a fast %s reply", async (kind) => {
     vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1; }));
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
@@ -143,7 +158,7 @@ describe("launch rows while streaming", () => {
     await mountOriginStore([{ id: "u1", at: 1, role: "user", kind: "text", text: "Start a long task" }], true);
     await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
     await delta("Opening ");
-    expect(buffersForTurn(stream, "t1", "u1").streaming).toBe("Opening ");
+    expect(buffersForTurn(stream, "t1").streaming).toBe("Opening ");
     const followUp = {
       id: "u2", parentId: "u1", at: 2, role: "user", kind: "text", text: question ? "How long?" : "Thanks", sendId: "s2",
       ...(question ? { quick: { state: "asked" } } : { steered: true }),
@@ -154,17 +169,17 @@ describe("launch rows while streaming", () => {
         ? Response.json({ threadId: "t1", message: followUp })
         : previousFetch(...args)));
       await act(async () => store.dispatch({ type: "send", botId: "b1", threadId: "t1", sendId: "s2", text: followUp.text }));
-      expect.soft(buffersForTurn(stream, "t1", "u2").streaming).toBe("Opening ");
+      expect.soft(buffersForTurn(stream, "t1").streaming).toBe("Opening ");
     }
     await emit({ kind: "message", threadId: "t1", message: followUp });
-    expect.soft(buffersForTurn(stream, "t1", "u2").streaming).toBe("Opening ");
+    expect.soft(buffersForTurn(stream, "t1").streaming).toBe("Opening ");
     await emit({ kind: "message", threadId: "t1", message: {
       id: "quick", parentId: "u2", at: 3, role: "bot", kind: "text", text: "A minute", quick: { state: "answer", askId: "u2" },
     } });
-    expect.soft(buffersForTurn(stream, "t1", "quick").streaming).toBe("Opening ");
+    expect.soft(buffersForTurn(stream, "t1").streaming).toBe("Opening ");
     expect(store.state.bots[0]!.messages.map((message) => message.id)).toEqual(["u1", "u2", "quick"]);
     await delta("more");
-    expect.soft(buffersForTurn(stream, "t1", "quick").streaming).toBe("Opening more");
+    expect.soft(buffersForTurn(stream, "t1").streaming).toBe("Opening more");
     await emit({ kind: "message", threadId: "t1", message: {
       id: "reply", parentId: "quick", at: 4, role: "bot", kind: "text", text: "Opening more",
     } });
@@ -206,7 +221,7 @@ describe("launch rows while streaming", () => {
       await emit({ kind: "message", threadId: "t1", message: {
         id: `l${i}`, parentId: i === 1 ? "u1" : `l${i - 1}`, at: i + 1, role: "bot", kind: "launch", text: `Launched worker ${i}`,
       } });
-      expect.soft(buffersForTurn(stream, "t1", `l${i}`).streaming).toBe(`Opening ${"worker ".repeat(i - 1)}`);
+      expect.soft(buffersForTurn(stream, "t1").streaming).toBe(`Opening ${"worker ".repeat(i - 1)}`);
       await delta("worker ");
     }
     await act(async () => store.dispatch({ type: "select", id: "b2" }));
@@ -256,9 +271,9 @@ describe("launch rows while streaming", () => {
     await emit({ kind: "message", threadId: "t1", message: {
       id: "s1", parentId: "u1", at: 2, role: "user", kind: "text", text: "edit it and write test 2", steered: true,
     } });
-    expect(buffersForTurn(stream, "t1", "s1").streaming).toBe("I'll change your Desktop ");
+    expect(buffersForTurn(stream, "t1").streaming).toBe("I'll change your Desktop ");
     await typed("test.txt to test 2.");
-    expect(buffersForTurn(stream, "t1", "s1").streaming).toBe("I'll change your Desktop test.txt to test 2.");
+    expect(buffersForTurn(stream, "t1").streaming).toBe("I'll change your Desktop test.txt to test 2.");
     await emit({ kind: "message", threadId: "t1", message: {
       id: "r1", parentId: "s1", at: 3, role: "bot", kind: "text", text: "I'll change your Desktop test.txt to test 2.",
     } });
@@ -303,9 +318,8 @@ describe("launch rows while streaming", () => {
     } });
     const ids = store.state.bots[0]!.messages.map((message) => message.id);
     expect(ids).toEqual(["u1", "r1"]);
-    expect(buffersForTurn(stream, "t1", "r1").streaming).toBe("Opening ");
+    expect(buffersForTurn(stream, "t1").streaming).toBe("Opening ");
     await delta("more");
-    expect(buffersForTurn(stream, "t1", "r1").streaming).toBe("Opening more");
-    expect(buffersForTurn(stream, "t1", "u1").streaming).toBeUndefined();
+    expect(buffersForTurn(stream, "t1").streaming).toBe("Opening more");
   });
 });

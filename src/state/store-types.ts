@@ -123,6 +123,8 @@ export interface Message {
   call?: import("../../shared/live-call").CallTag;
   /** Client-only accepted send; replaced by the canonical transcript row. */
   placeholder?: true;
+  /** Client-only key shared by live text and the message that saves it. */
+  streamId?: string;
   streamWhole?: number;
   /** screen messages: a frame of the bot's computer (base64) */
   png?: string;
@@ -820,6 +822,6 @@ export interface PeripheralSnapshotLoad<Key extends string = string> {
   load: () => Promise<void>;
 }
 
-type PendingDeltas = StreamBuffers & { tail: string; ramps?: StreamRamp[] };
+type PendingDeltas = StreamBuffers & { ramps?: StreamRamp[] };
 
 export type { StopHold, QueueReceiptSnapshot, NotificationRoutingState, PendingDeltas };

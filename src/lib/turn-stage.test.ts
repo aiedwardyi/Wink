@@ -16,7 +16,6 @@ import {
   liveTurnIdAfterDispatch,
   nextStreamState,
   nextTurnSignals,
-  rememberStreamTail,
   streamResetFor,
   turnPhase,
   turnStageLabel,
@@ -249,7 +248,7 @@ const phaseOn = (state: TurnStreamState, last: Message) =>
   turnPhase({
     signal: state.signal["t1"],
     lastMessage: last,
-    ...buffersForTurn(state, "t1", last.id),
+    ...buffersForTurn(state, "t1"),
   });
 
 describe("turn-scoped buffers", () => {
@@ -269,16 +268,16 @@ describe("turn-scoped buffers", () => {
   });
 
   it("returns Waiting after a request card interrupts reasoning and is resolved", () => {
-    // request.opened appends an options message; request.resolved only
-    // patches the card. The pre-card reasoning is not this wait's.
     const duringReasoning = streamOf({
       reasoning: { t1: "hmm" },
       signal: { t1: "started" },
       turn: { t1: `0:${user.id}` },
     });
     expect(phaseOn(duringReasoning, user)).toBe("reasoning");
-    expect(phaseOn(duringReasoning, requestCard)).toBe("waiting");
-    expect(phaseOn(duringReasoning, resolvedCard)).toBe("waiting");
+    expect(streamResetFor(requestCard)).toBe("stream");
+    const interrupted = nextStreamState(duringReasoning, "t1", "settled-message");
+    expect(phaseOn(interrupted, requestCard)).toBe("waiting");
+    expect(phaseOn(interrupted, resolvedCard)).toBe("waiting");
   });
 
   it("lets a running tool win after a non-resumable busy snapshot follows a delta", () => {
@@ -349,17 +348,13 @@ describe("turn-scoped buffers", () => {
     expect(phaseOn(next, user)).toBe("preparing");
   });
 
-  it("assigns a delta to the message that preceded it in the same fold", () => {
-    const tails = rememberStreamTail({ t1: "old" }, "t1", "new");
-    expect(tails.t1).toBe("new");
-    const stamped = writeStreamDelta(
-      streamOf({ turn: { t1: "0:old" }, streaming: { t1: "The" }, signal: { t1: "started" } }),
-      "t1",
-      { streaming: " next" },
-      `0:${tails.t1}`,
-    );
-    expect(stamped.streaming.t1).toBe(" next");
-    expect(stamped.turn?.t1).toBe("0:new");
+  it("appends to the same reply when another row becomes the tail", () => {
+    const before = writeStreamDelta(streamOf({}), "t1", { streaming: "The" }, "reply");
+    const after = writeStreamDelta(before, "t1", { streaming: " next" }, "reply");
+    expect(phaseOn(before, user)).toBe("responding");
+    expect(phaseOn(after, { ...user, id: "another" })).toBe("responding");
+    expect(buffersForTurn(after, "t1").streaming).toBe("The next");
+    expect(after.turn?.t1).toBe("reply");
   });
 
   it("keeps B's signal when A's completion arrives after B started", () => {

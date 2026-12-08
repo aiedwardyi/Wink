@@ -122,13 +122,13 @@ describe("ChatView reply settle", () => {
     ] : botA.messages;
     const current = { ...botA, messages };
     const parentId = messages.at(-1)!.id;
-    const reply: Message = { id: "reply-a", parentId: tail === "legacy" ? undefined : parentId, at: 2, role: "bot", kind: "text", text };
+    const reply: Message = { id: "reply-a", streamId: parentId, parentId: tail === "legacy" ? undefined : parentId, at: 2, role: "bot", kind: "text", text };
     const completed = { ...current, messages: [...messages, reply], activeLeafId: tail === "legacy" ? undefined : reply.id };
     const render = async (bot: Bot) => {
       await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot }))));
     };
     try {
-      live.current = { streaming: { "thread-a": text }, reasoning: {}, signal: {}, turn: { "thread-a": `0:${parentId}` } };
+      live.current = { streaming: { "thread-a": text }, reasoning: {}, signal: {}, turn: { "thread-a": parentId } };
       await render(current);
       await act(async () => { await sleep(300); });
       const user = host.querySelector('[data-orbit-message="user"]');
@@ -163,7 +163,7 @@ describe("ChatView reply settle", () => {
         settled?.querySelector("[data-orbit-message-content]")?.className,
       ]).toEqual(widths);
       const followup = { ...userMsg("followup", "Next question"), parentId: reply.id, at: 3 };
-      live.current = { streaming: { "thread-a": "Second reply" }, reasoning: {}, signal: {}, turn: { "thread-a": "0:followup" } };
+      live.current = { streaming: { "thread-a": "Second reply" }, reasoning: {}, signal: {}, turn: { "thread-a": "followup" } };
       await render({ ...completed, messages: [...completed.messages, followup], activeLeafId: tail === "legacy" ? undefined : followup.id });
       expect(host.querySelectorAll('[data-orbit-message="bot"]')).toHaveLength(2);
       expect(host.querySelector('[data-orbit-message="bot"]')).toBe(row);
@@ -1498,7 +1498,7 @@ describe("ChatView queued sends", () => {
       expect(row("q1")?.textContent).toContain("Sends next");
       const waiting = row("q1");
 
-      live.current = { streaming: { "thread-a": "answer for A" }, reasoning: {}, signal: { "thread-a": "started" }, turn: { "thread-a": "0:ua" } };
+      live.current = { streaming: { "thread-a": "answer for A" }, reasoning: {}, signal: { "thread-a": "started" }, turn: { "thread-a": "ua" } };
       await act(async () => show({ ...botA }));
       expect(order()).toEqual(["ua", "stream:thread-a:ua", "thinking", "q1"]);
       expect(row("q1")).toBe(waiting);
@@ -1581,7 +1581,7 @@ describe("docked reply mascot", () => {
     streaming: streaming ? { [thread]: streaming } : {},
     reasoning: {},
     signal: { [thread]: "started" },
-    turn: streaming ? { [thread]: `0:${tail}` } : {},
+    turn: streaming ? { [thread]: tail } : {},
   });
 
   it.each(["direct", "room"])("does not scan older %s history on each streamed text update", async (kind) => {
@@ -1662,7 +1662,7 @@ describe("docked reply mascot", () => {
 
   it("leaves the strip in place with the reply actions at turn end", async () => {
     const { host, render, mascots, unmount } = await mount();
-    const reply: Message = { id: "reply-a", parentId: "ua", at: 2, role: "bot", kind: "text", text: "Shoelaces were patented in 1790." };
+    const reply: Message = { id: "reply-a", streamId: "ua", parentId: "ua", at: 2, role: "bot", kind: "text", text: "Shoelaces were patented in 1790." };
     try {
       live.current = working("thread-a", "Shoelaces were patented in 1790.");
       await render(botA);
@@ -1771,7 +1771,7 @@ describe("docked reply mascot", () => {
       expect(row?.querySelector("[data-turn-mascot]")).not.toBeNull();
       expect(host.querySelector(".turn-presence")).toBeNull();
 
-      const reply: Message = { id: "reply-g", parentId: "ug", at: 2, role: "bot", kind: "text", text: "Room answer so far, done.", from };
+      const reply: Message = { id: "reply-g", streamId: "ug", parentId: "ug", at: 2, role: "bot", kind: "text", text: "Room answer so far, done.", from };
       live.current = { streaming: {}, reasoning: {}, signal: {}, turn: {} };
       await act(async () => show({ ...group, busyBotId: undefined, messages: [...group.messages, reply] }));
       const settled = host.querySelector('[data-mid="reply-g"]');

@@ -120,6 +120,62 @@ describe("paragraph reply reveal", () => {
     expect(animate).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])("keeps the live reply through incoming notes and chips, room=%s", async (room) => {
+    const host = await mount(room);
+    await emit(started);
+    await delta("Opening.");
+    const first = host.querySelector(".chat-md > :first-child");
+    expect(first?.textContent).toBe("Opening.");
+    const note: Message = { id: "note", parentId: "u1", at: user.at + 1, role: "bot", kind: "note", text: "Worker note" };
+    const chip: Message = {
+      id: "chip", parentId: note.id, at: user.at + 2, role: "bot", kind: "activity", tool: { name: "Delegated to @Peer" },
+      comm: { groupId: "pair", withBotId: "b2", withName: "Peer", withColor: "blue" },
+    };
+    for (const message of [note, chip]) {
+      await emit({ kind: "message", threadId: "t1", message });
+      expect(host.querySelector(".chat-md > :first-child")).toBe(first);
+    }
+    await delta("\n\nMore.\n\nTail");
+    expect(host.querySelector(".chat-md")?.textContent).toBe("Opening.More.");
+    expect(animate).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("keeps the same live node through a mid-turn send and settlement, room=%s", async (room) => {
+    const host = await mount(room);
+    await emit(started);
+    await delta("Opening.\n\nMore.\n\nTail");
+    const live = host.querySelector('[data-mid^="stream:"]');
+    const first = live?.querySelector(".chat-md > :first-child");
+    expect(first?.textContent).toBe("Opening.");
+    animate.mockClear();
+    const followUp: Message = { ...user, id: "u2", parentId: "u1", at: user.at + 1, text: "Keep going", steered: true };
+    await emit({ kind: "message", threadId: "t1", message: followUp });
+    expect(host.querySelector('[data-mid^="stream:"]')).toBe(live);
+    expect(live?.querySelector(".chat-md > :first-child")).toBe(first);
+    expect(animate).not.toHaveBeenCalled();
+    await emit({ kind: "message", threadId: "t1", message: { ...reply("Opening.\n\nMore.\n\nTail"), parentId: "u2", at: user.at + 2 } });
+    expect(host.querySelector('[data-mid="a1"]')).toBe(live);
+    expect(live?.querySelector(".chat-md > :first-child")).toBe(first);
+    expect(animate).not.toHaveBeenCalled();
+  });
+
+  it("keeps the room speaker's live text when another member's text lands", async () => {
+    const host = await mount(true);
+    await emit(started);
+    await delta("Opening.");
+    const live = host.querySelector('[data-mid^="stream:"]');
+    expect(live?.textContent).toContain("Opening.");
+    const peer: Message = { ...reply("Peer's update"), id: "peer", from: { botId: "b2", name: "Peer", color: "blue" } };
+    await emit({ kind: "message", threadId: "t1", message: peer });
+    expect(host.querySelector('[data-mid="peer"]')?.textContent).toContain("Peer's update");
+    expect(host.querySelector('[data-mid^="stream:"]')).toBe(live);
+    await delta("\n\nMore.\n\nTail");
+    expect(live?.querySelector(".chat-md")?.textContent).toBe("Opening.More.");
+    await emit({ kind: "message", threadId: "t1", message: { ...reply("Opening.\n\nMore.\n\nTail"), parentId: "peer", at: user.at + 2 } });
+    expect(host.querySelector('[data-mid="a1"]')).toBe(live);
+    expect(host.querySelector('[data-mid^="stream:"]')).toBeNull();
+  });
+
   it("lands history and synced replies without a fade", async () => {
     const host = await mount(false, [user, reply("Saved.\n\nHistory.")]);
     expect(host.querySelector(".chat-md")?.textContent).toContain("Saved.");
