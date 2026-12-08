@@ -4213,7 +4213,7 @@ bus.subscribe((event: RuntimeEvent) => {
   }
   const memberRun = group ? memberRuns.get(event.threadId) : undefined;
   // a run's cards wait on a person, so they show in the room now
-  const cardThread = memberRun?.roomThreadId ?? event.threadId;
+  const cardThread = memberRuns.roomThread(event.threadId);
   const speaker = group ? groupSpeakers.get(event.threadId) : undefined;
   // Who this turn belongs to. Room evidence and blockers fold once the
   // speaking member is named. Completion stays 1:1-only.
@@ -4936,7 +4936,7 @@ bus.subscribe((event: RuntimeEvent) => {
       const live = run ? liveTurnIdByThread.get(event.threadId) : undefined;
       const superseded = Boolean(event.turnId && live && live !== event.turnId);
       if (speaker && !superseded && (group?.busyBotId === speaker.botId || run?.botId === speaker.botId)) {
-        memoryPass.onSettled(speaker.botId, run?.roomThreadId ?? event.threadId);
+        memoryPass.onSettled(speaker.botId, cardThread);
         settledGroupSpeakers.set(event.threadId, speaker.botId);
         memorySleep.onSettled(speaker.botId);
         void knownRepos.refresh(speaker.botId);
@@ -4951,10 +4951,12 @@ bus.subscribe((event: RuntimeEvent) => {
       // after a Stop already cleared the speaker too
       roomLanes.settle(event.threadId);
       // Before the queue drain subscribers append the next send.
-      const human = store.findLastOnPath(event.threadId, message => message.role === "user" && message.kind === "text" && !message.steered && !message.quick && !message.from?.botId && Boolean(message.text?.trim()));
+      const human = run && groupTurn?.turnLineId
+        ? store.row(cardThread, groupTurn.turnLineId)
+        : store.findLastOnPath(cardThread, message => message.role === "user" && message.kind === "text" && !message.steered && !message.quick && !message.from?.botId && Boolean(message.text?.trim()));
       setImmediate(() => {
         const owner = verifyOwner && store.bot(verifyOwner.botId);
-        void verifyAuto.settled({ botId: owner?.id ?? "", threadId: event.threadId, turnId: event.turnId, startedAt: verifyStartedAt, roots: owner ? botOutputRoots(owner, event.threadId, group?.id) : [], depth: verifyOwner?.depth ?? 1, docFix: verifyOwner?.docFix, ok: event.ok, routine: verifyRoutine, ...verifyDisposition, humanId: human?.id ?? "", humanText: human?.text ?? "", reply });
+        void verifyAuto.settled({ botId: owner?.id ?? "", threadId: event.threadId, roomThreadId: run && cardThread, turnId: event.turnId, startedAt: verifyStartedAt, roots: owner ? botOutputRoots(owner, cardThread, group?.id) : [], depth: verifyOwner?.depth ?? 1, docFix: verifyOwner?.docFix, ok: event.ok, routine: verifyRoutine, ...verifyDisposition, humanId: human?.id ?? "", humanText: human?.text ?? "", reply });
       });
       // A delegated turn's terminal state belongs in the A⇄B channel:
       // the request was mirrored there when the delegation drained, and a
@@ -5104,7 +5106,7 @@ bus.subscribe((event: RuntimeEvent) => {
   settlePeerUserReplies(event.threadId, event.turnId);
   // a member's run lands after this, so it still names its room: the handoffs and mail its turn took are the room's
   const run = memberRuns.get(event.threadId);
-  const sourceThreadId = run?.roomThreadId ?? event.threadId;
+  const sourceThreadId = memberRuns.roomThread(event.threadId);
   const sourceBotId = store.botByThread(event.threadId)?.id ?? settledGroupSpeakers.get(event.threadId) ?? run?.botId;
   if (event.turnId) {
     if (settleMail(store, sourceThreadId, event.turnId, event.ok, event.stopReason ?? undefined)) paneWake.noteArrived(sourceBotId ?? "", sourceThreadId);
@@ -8835,12 +8837,12 @@ const verifySite = createVerifySite({
   deviceId: () => profileSyncSettings.deviceId,
   appToken: bootToken,
   remoteClient: (req) => hostMatchesRemote(req.headers.host, REMOTE_HOST) || remoteCookieAuthorized(req.headers.cookie, REMOTE_KEY),
-  toolCheckStarted: (threadId, turnId) => verifyAuto.checkStarted(threadId, turnId),
+  toolCheckStarted: (threadId, turnId, botId) => verifyAuto.checkStarted(memberRuns.runThread(threadId, botId) ?? threadId, turnId),
   docRun: runId => verifyDoc.run(runId),
 });
 const verifyAuto = createVerifyAuto({
   enabled: verifyAutoOn,
-  skip: threadId => isHostedThread(store, threadId),
+  skip: threadId => isHostedThread(store, memberRuns.roomThread(threadId)),
   startAuto: input => verifySite.startAuto(input),
   cancelQueued: threadId => verifySite.cancelAuto(threadId),
   startDocs: input => verifyDoc.schedule(input),

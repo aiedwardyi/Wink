@@ -145,6 +145,10 @@ export class MemberRuns {
     return this.runs.get(threadId);
   }
 
+  roomThread(threadId: string): string {
+    return this.get(threadId)?.roomThreadId ?? threadId;
+  }
+
   cardRequest(threadId: string, requestId: string): string {
     if (!this.runs.has(threadId)) return requestId;
     const key = `room-request-${randomUUID()}`;

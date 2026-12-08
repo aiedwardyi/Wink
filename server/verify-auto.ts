@@ -7,7 +7,8 @@ import { DATA_DIR } from "./config.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { appEntry, type AppOptions } from "./verify-app.ts";
 import { DOC_EXTS } from "./verify-doc-text.ts";
-import { resolveVerifySite } from "./verify-site.ts";
+import type { DocStart } from "./verify-doc.ts";
+import { resolveVerifySite, type AutoStart } from "./verify-site.ts";
 import { WORKSPACES_DIR } from "./workspace.ts";
 
 const WEB = new Set([".html", ".htm", ".css", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".astro", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico"]);
@@ -19,6 +20,7 @@ const DOC_ASK = /\b(?:translat|proofread)\w*|번역|교정|맞춤법|\b(?:write|
 export interface VerifyAutoTurn {
   botId: string;
   threadId: string;
+  roomThreadId?: string;
   turnId?: string;
   startedAt: number;
   roots: string[];
@@ -33,13 +35,12 @@ export interface VerifyAutoTurn {
   reply: string;
 }
 
-interface AutoStart { botId: string; threadId: string; entry: string; episode: string }
 interface VerifyAutoDeps {
   enabled(): boolean;
   skip?(threadId: string): boolean;
   startAuto(input: AutoStart): Promise<boolean | void>;
   cancelQueued?(threadId: string): void;
-  startDocs?(input: { botId: string; threadId: string; roots: string[]; paths: string[]; scanned?: string[]; humanId: string }): void;
+  startDocs?(input: DocStart): void;
   docTurnEnded?(input: VerifyAutoTurn): void;
   log(line: string): void;
   freeMemory?(): number;
@@ -152,7 +153,8 @@ export function createVerifyAuto(deps: VerifyAutoDeps) {
     return () => { if (turn && turns.get(id) === turn) turn.checked = sequence; };
   };
   const settled = async (input: VerifyAutoTurn) => {
-    if (deps.skip?.(input.threadId)) return;
+    const threadId = input.roomThreadId ?? input.threadId;
+    if (deps.skip?.(threadId)) return;
     const id = key(input.threadId, input.turnId), turn = turns.get(id);
     turns.delete(id);
     deps.docTurnEnded?.(input);
@@ -178,9 +180,10 @@ export function createVerifyAuto(deps: VerifyAutoDeps) {
       if (latest.get(input.threadId) !== token) return;
       // A file only the mtime scan found may be the user's own: checked, never fixed, unless the reply names it.
       const unnamed = docs.filter(path => scanned.includes(path) && !named(input.reply, path, found));
-      if (docs.length && deps.startDocs) { deps.startDocs({ botId: input.botId, threadId: input.threadId, roots: input.roots, paths: docs, ...(unnamed.length ? { scanned: unnamed } : {}), humanId: input.humanId }); return; }
+      const runThread = input.roomThreadId ? { runThreadId: input.threadId } : {};
+      if (docs.length && deps.startDocs) { deps.startDocs({ botId: input.botId, threadId, ...runThread, roots: input.roots, paths: docs, ...(unnamed.length ? { scanned: unnamed } : {}), humanId: input.humanId }); return; }
       if (!entry) { deps.log(`Live Verify: no entry for ${input.threadId}`); return; }
-      if (await deps.startAuto({ botId: input.botId, threadId: input.threadId, entry, episode: JSON.stringify([input.botId, input.threadId, input.humanId, entry]) }) === false) deps.log(`Live Verify: skipped ${input.threadId}`);
+      if (await deps.startAuto({ botId: input.botId, threadId, ...runThread, entry, episode: JSON.stringify([input.botId, threadId, input.humanId, entry]) }) === false) deps.log(`Live Verify: skipped ${input.threadId}`);
     } catch { deps.log(`Live Verify: skipped ${input.threadId}`); }
     finally { if (latest.get(input.threadId) === token) latest.delete(input.threadId); }
   };
