@@ -1160,7 +1160,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     [shown, follow, jump.messages, renders, transcriptWindow, windowSize],
   );
   // SAFETY: hostAskEnds returns the rows it was given, only with an end line's text reworded.
-  const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group) as Message[] : windowedMessages), [hosted, windowedMessages, group]);
+  const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group, t) as Message[] : windowedMessages), [hosted, windowedMessages, group, t]);
 
   const setBottomFollow = useCallback((next: boolean) => {
     followRef.current = next;

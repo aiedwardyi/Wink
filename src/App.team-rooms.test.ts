@@ -1036,6 +1036,43 @@ describe("Group Workers tab", () => {
     expect($("[data-mid=j4]")!.textContent).toContain("Scout 끝내지 못함: 시간이 다 됐어요. 다시 요청하면 다시 시도해요.");
   });
 
+  async function switchToEnglish() {
+    await click(button("앱 설정"));
+    await click(await found(() => button("일반")));
+    await click(await found(() => button("English")));
+    expect($("[role=radiogroup][aria-label=Language] [aria-checked=true]")?.textContent).toBe("English");
+    await click(button("Close Settings"));
+  }
+
+  it("joined shows an English stop line after switching from Korean to English", async () => {
+    await joinedFeedback(feedbackView([]), [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the notes" },
+      { seq: 2, id: "j2", at: minute + 1_000, author: scout, text: "Cancelled.", replyToId: "j1", askEnd: "cancelled", askWhy: "host" },
+      { seq: 3, id: "j3", at: minute + 2_000, author: ben, text: "@Scout try again" },
+      { seq: 4, id: "j4", at: minute + 3_000, author: scout, text: "Scout couldn't finish this.", replyToId: "j3", askEnd: "failed", askWhy: "timeout" },
+    ], "ko");
+    expect($("[data-mid=j2]")!.textContent).toContain("Ada 님이 멈췄어요.");
+    expect($("[data-mid=j4]")!.textContent).toContain("시간이 다 됐어요.");
+    await switchToEnglish();
+    expect($("[data-mid=j2]")!.textContent).toContain("Ada stopped this.");
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout couldn't finish: it ran out of time. Ask again to retry.");
+  });
+
+  it("host shows an English stop line after switching from Korean to English", async () => {
+    const ask = line("m1", mina, "@Scout check the notes");
+    const stopped = { ...line("m2", scout as never, "Cancelled."), role: "bot" as const, replyToId: "m1", askEnd: "cancelled" as const, askWhy: "host", at: minute + 1_000 };
+    const retry = { ...line("m3", mina, "@Scout try again"), at: minute + 2_000 };
+    const failed = { ...line("m4", scout as never, "Scout couldn't finish this."), role: "bot" as const, replyToId: "m3", askEnd: "failed" as const, askWhy: "timeout", at: minute + 3_000 };
+    await boot({ groups: [{ ...teamRoom([{ id: "p-mina", name: "Mina" }], [ask, stopped, retry, failed]), memberIds: ["nova"] }], locale: "ko" });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    await found(() => $("[data-mid=m4]"));
+    expect($("[data-mid=m2]")!.textContent).toContain("내가 멈췄어요.");
+    expect($("[data-mid=m4]")!.textContent).toContain("시간이 다 됐어요.");
+    await switchToEnglish();
+    expect($("[data-mid=m2]")!.textContent).toContain("You stopped this.");
+    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish: it ran out of time. Ask again to retry.");
+  });
+
   it("tells the host who stopped an ask in the host's own words", async () => {
     const ask = line("m1", { kind: "person", id: "p-ada", name: "Ada" }, "@Scout open a PR");
     const stopped = { ...line("m2", scout as never, "Cancelled."), role: "bot" as const, replyToId: "m1", askEnd: "cancelled" as const, askWhy: "host", at: minute + 1_000 };

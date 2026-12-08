@@ -9,7 +9,7 @@ import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 import { fetchResponse, request, responseBody } from "./api-request";
 import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
 import { askEndWhy, type roomByName } from "./group-jobs";
-import { t, type MessageKey } from "./i18n";
+import { t, type MessageKey, type Translate } from "./i18n";
 import { phoneAccessSignInAccount } from "./phone-access-sign-in";
 
 export type RoomFile = NonNullable<Message["roomFiles"]>[number];
@@ -41,12 +41,12 @@ export const roomHost = (group: Group) => (group.room && "people" in group.room 
 export const roomHostSeats = (group: Group) => (group.room && "people" in group.room ? group.room.hostSeats : undefined);
 
 /** The host's thread with each ask's end line in the host's words: "You stopped this." */
-export function hostAskEnds(messages: readonly Message[], group: Group): readonly Message[] {
+export function hostAskEnds(messages: readonly Message[], group: Group, translate: Translate): readonly Message[] {
   if (!messages.some((message) => message.askWhy)) return messages;
   const names = { me: { id: "", host: true }, people: roomPeople(group), hostSeats: roomHostSeats(group) };
   return messages.map((message) => {
     if (!message.askWhy || message.role !== "bot" || !message.text) return message;
-    const text = askEndText(message.text, message.from?.name ?? message.author?.name ?? "", message.askEnd, message.askWhy, names);
+    const text = askEndText(message.text, message.from?.name ?? message.author?.name ?? "", message.askEnd, message.askWhy, names, translate);
     return text === message.text ? message : { ...message, text };
   });
 }
@@ -147,12 +147,12 @@ export function workingLine(name: string, asker: string | null | undefined, step
 }
 
 /** An ask's end line in this reader's words: who stopped it, or why it failed. An older host sends neither, and its line stands. */
-export function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names): string {
+export function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names, translate: Translate = t): string {
   if (!end) return text;
   const { stoppedBy, failReason } = askEndWhy(end, why, names);
-  if (failReason) return t("askEnd.failedWhy", { name: bot, reason: t(`askEnd.reason.${failReason}`) });
+  if (failReason) return translate("askEnd.failedWhy", { name: bot, reason: translate(`askEnd.reason.${failReason}`) });
   if (stoppedBy === undefined) return text;
-  return stoppedBy === null ? t("askEnd.youStopped") : t("askEnd.stoppedBy", { name: stoppedBy });
+  return stoppedBy === null ? translate("askEnd.youStopped") : translate("askEnd.stoppedBy", { name: stoppedBy });
 }
 
 export type JoinedPhase = "connecting" | "live" | "offline" | "removed" | "left";
@@ -161,11 +161,11 @@ export const joinedPhase = (view: JoinedView): JoinedPhase =>
   view.status !== "joined" ? view.status : view.link === "live" ? "live" : view.link === "offline" ? "offline" : "connecting";
 
 /** Own marks read as "user", like the bot chat's. */
-export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly JoinedBot[] = [], meId?: string, host = false, names: Omit<Names, "me"> = {}): RoomLine[] =>
+export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly JoinedBot[] = [], meId?: string, host = false, names: Omit<Names, "me"> = {}, translate: Translate = t): RoomLine[] =>
   entries.map((entry) => {
     const bot = entry.author.kind === "bot" ? bots.find((candidate) => candidate.id === entry.author.id) : undefined;
     const reactions = entry.reactions?.map((mark) => (mark.by === (host ? "host" : `person:${meId}`) ? { ...mark, by: "user" } : mark));
-    const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }) : entry.text;
+    const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }, translate) : entry.text;
     return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}) };
   });
 

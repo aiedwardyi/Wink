@@ -66,7 +66,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const people = room?.state?.people;
   const host = room?.state?.host;
   const hostSeats = room?.state?.hostSeats;
-  const lines = useMemo(() => joinedLines(entries ?? [], bots, meId, meHost, { host, people, hostSeats }), [entries, bots, meId, meHost, host, people, hostSeats]);
+  const lines = useMemo(() => joinedLines(entries ?? [], bots, meId, meHost, { host, people, hostSeats }, t), [entries, bots, meId, meHost, host, people, hostSeats, t]);
   const names = useMemo(() => reactionNames(people ?? [], host, bots), [people, host, bots]);
   const notice = room?.state?.notice;
   const base = joinedRoomBase(roomId);
