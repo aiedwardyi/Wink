@@ -4936,7 +4936,7 @@ bus.subscribe((event: RuntimeEvent) => {
       const live = run ? liveTurnIdByThread.get(event.threadId) : undefined;
       const superseded = Boolean(event.turnId && live && live !== event.turnId);
       if (speaker && !superseded && (group?.busyBotId === speaker.botId || run?.botId === speaker.botId)) {
-        memoryPass.onSettled(speaker.botId, cardThread);
+        memoryPass.onSettled(speaker.botId, run?.roomThreadId ?? event.threadId);
         settledGroupSpeakers.set(event.threadId, speaker.botId);
         memorySleep.onSettled(speaker.botId);
         void knownRepos.refresh(speaker.botId);
@@ -4951,9 +4951,8 @@ bus.subscribe((event: RuntimeEvent) => {
       // after a Stop already cleared the speaker too
       roomLanes.settle(event.threadId);
       // Before the queue drain subscribers append the next send.
-      const human = run && groupTurn?.turnLineId
-        ? store.row(cardThread, groupTurn.turnLineId)
-        : store.findLastOnPath(cardThread, message => message.role === "user" && message.kind === "text" && !message.steered && !message.quick && !message.from?.botId && Boolean(message.text?.trim()));
+      const lineId = run && groupTurn?.turnLineId;
+      const human = store.findLastOnPath(cardThread, message => (!lineId || message.id === lineId) && message.role === "user" && message.kind === "text" && !message.steered && !message.quick && !message.from?.botId && Boolean(message.text?.trim()));
       setImmediate(() => {
         const owner = verifyOwner && store.bot(verifyOwner.botId);
         void verifyAuto.settled({ botId: owner?.id ?? "", threadId: event.threadId, roomThreadId: run && cardThread, turnId: event.turnId, startedAt: verifyStartedAt, roots: owner ? botOutputRoots(owner, cardThread, group?.id) : [], depth: verifyOwner?.depth ?? 1, docFix: verifyOwner?.docFix, ok: event.ok, routine: verifyRoutine, ...verifyDisposition, humanId: human?.id ?? "", humanText: human?.text ?? "", reply });
