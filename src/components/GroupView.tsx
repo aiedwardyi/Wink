@@ -73,7 +73,7 @@ import { GroupArchiveBar } from "./GroupArchiveBar";
 import { PersonLabel, RoomJoinLine } from "./GroupPeople";
 import { useGroupArchive } from "@/lib/group-archive";
 import { placeJoins } from "@/lib/room-joins";
-import { hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
+import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
 import { messageVisible, roomTranscriptRows } from "@/lib/room-transcript";
 import { isShownMessage } from "@/lib/shown-message";
@@ -1092,7 +1092,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
   const presenceSpeaker = speaker ?? taggedResponder(messages.at(-1), group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
-  const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
+  const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : hostAskEnds(jump.messages ?? messages, group)) as Message[], [hosted, jump.messages, messages, group]);
   // rooms have no pane liveness, so a run without a report stays Working
   const workers = useMemo(() => workerRuns(group.messages).map((run) => ({ run, state: shownState(run, null) })), [group.messages]);
   const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);

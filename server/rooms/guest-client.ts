@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import { handsOff } from "../../shared/bot-chain.ts";
 import { hostFor, LABEL_RE, labelFromHost, ROOM_CODE_RE } from "../../shared/relay-protocol.ts";
+import { TOOL_STEPS, type ToolStep } from "../../shared/tool-step.ts";
 import { cleanRoomText, roomAuthorIsMine, roomMentionsHost } from "../../shared/room-routing.ts";
 import { HttpsError, httpsRequest, type HttpsDeps } from "../phone-relay/https.ts";
 import { DOCUMENT_MAX_BYTES, IMAGE_MAX_BYTES, MAX_MESSAGE_FILES, ROOM_FILE_TYPES } from "./files.ts";
@@ -96,6 +97,7 @@ const entrySchema = z.object({
   files: z.array(fileSchema).max(MAX_FILES).optional(),
   typed: z.string().max(20_000).optional(),
   askEnd: z.enum(["failed", "cancelled"]).optional().catch(undefined),
+  askWhy: z.string().max(80).optional().catch(undefined),
 });
 const marksSchema = z.array(z.object({ emoji: z.string().max(16), by: z.string().max(80) })).max(2_000);
 const stateSchema = z.object({
@@ -122,7 +124,8 @@ const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("reset") }),
   z.object({ kind: z.literal("stop") }),
   z.object({ kind: z.literal("ended") }),
-  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number() })).max(200), online: z.array(id).max(1_000), waiting: z.array(id).max(200).optional() }),
+  // whose ask and the step are fixed words; anything else drops, so no tool name or path ever shows
+  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number(), asker: z.string().regex(/^(?:host|person:[\w-]{1,64})$/).optional().catch(undefined), step: z.enum(TOOL_STEPS).optional().catch(undefined) })).max(200), online: z.array(id).max(1_000), waiting: z.array(id).max(200).optional() }),
 ]);
 
 /** `offline` covers a host that is off, unreachable or answering with errors. */
@@ -218,7 +221,7 @@ interface Sync {
   /** Set per live stream when a deleted file's copy stays, so the count holds and the next stream sends it again. */
   undropped: boolean;
   /** The host's last status frame on this stream. */
-  status?: { working: Array<{ id: string; since: number }>; online: string[]; waiting?: string[] };
+  status?: { working: Array<{ id: string; since: number; asker?: string; step?: ToolStep }>; online: string[]; waiting?: string[] };
   statusConfirmed?: { stream: ClientRequest; working: string };
   statusQueued?: string;
 }

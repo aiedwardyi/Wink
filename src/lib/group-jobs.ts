@@ -1,6 +1,7 @@
 // A group's bot jobs, read only from what the server did: the frame names the bots running or queued now, one row each,
 // and each bot row names the line its turn answered. A person's line never makes a job, and a row with no tie is not one.
-import { legacyAskEnd, type AskEnd } from "../../shared/ask-end";
+import { askWhyFits, legacyAskEnd, type AskEnd, type AskFailReason } from "../../shared/ask-end";
+import type { ToolStep } from "../../shared/tool-step";
 import type { Message } from "@/state/store";
 import type { JoinedEntry } from "./team-rooms";
 
@@ -16,12 +17,14 @@ export interface JobLine {
   /** Part of a turn whose answer is another row: never an answer of its own. */
   progress?: true;
   end?: AskEnd;
+  /** Beside `end`: who stopped it, or why it failed. */
+  why?: string;
 }
 
 export interface JobBot { id: string; name: string; owner?: string; hidden?: boolean }
 
-/** A bot the frame lists as answering now. */
-export interface LiveBot { id: string; since?: number }
+/** A bot the frame lists as answering now; a newer host says whose ask ("host" or "person:<id>") and its step. */
+export interface LiveBot { id: string; since?: number; asker?: string; step?: ToolStep }
 
 export interface GroupJobsInput {
   lines: readonly JobLine[];
@@ -63,6 +66,28 @@ export interface GroupJob {
   /** Working: when it started; done: how long it took; unreachable: the last update. */
   since: number;
   took?: number;
+  /** Working: the step it is on. */
+  step?: ToolStep;
+  /** Cancelled: who pressed Stop; null is you. */
+  stoppedBy?: string | null;
+  /** Failed: why, when the host could tell. */
+  failReason?: AskFailReason;
+}
+
+/** "host" or "person:<id>" as this PC names them: null is you, undefined someone it can't name. */
+export function roomByName(by: string, view: { me?: { id: string; host?: boolean }; host?: string; people?: ReadonlyArray<{ id: string; name: string }>; hostSeats?: readonly string[] }): string | null | undefined {
+  const id = by.startsWith("person:") ? by.slice("person:".length) : undefined;
+  if (by === "host" || (id && view.hostSeats?.includes(id))) return view.me?.host ? null : view.host || undefined;
+  if (!id) return undefined;
+  return id === view.me?.id ? null : view.people?.find((person) => person.id === id)?.name || undefined;
+}
+
+/** How an ask's end reads, from the fields a newer host sends: who stopped it, or why it failed. */
+export function askEndWhy(end: AskEnd, why: string | undefined, view: Parameters<typeof roomByName>[1]): Pick<GroupJob, "stoppedBy" | "failReason"> {
+  if (!why || !askWhyFits(end, why)) return {};
+  if (end === "failed") return { failReason: why as AskFailReason };
+  const by = roomByName(why, view);
+  return by === undefined ? {} : { stoppedBy: by };
 }
 
 const FINISHED_MAX = 20;
@@ -95,14 +120,16 @@ export function groupJobs(input: GroupJobsInput): GroupJob[] {
     rowJob.set(row.id, made);
     newest.set(bot.id, made);
     // the turn's last row says how it ended
-    if (row.end) Object.assign(made, { state: row.end, answerId: undefined, took: undefined });
-    else Object.assign(made, { state: "done", answerId: row.id, took: Math.max(0, row.at - made.since) });
+    const ended = { stoppedBy: undefined, failReason: undefined };
+    if (row.end) Object.assign(made, ended, { state: row.end, answerId: undefined, took: undefined, ...askEndWhy(row.end, row.why, { me, host, people }) });
+    else Object.assign(made, ended, { state: "done", answerId: row.id, took: Math.max(0, row.at - made.since) });
   });
   const now: GroupJob[] = [];
   const add = (entry: LiveBot, state: "working" | "queued") => {
     const bot = botOf.get(entry.id);
     if (!bot || now.some((each) => each.botId === bot.id)) return;
-    const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, pc: pcOf(bot), state, since: entry.since ?? 0 };
+    const asker = entry.asker === undefined ? undefined : roomByName(entry.asker, { me, host, people });
+    const made: GroupJob = { id: `live:${bot.id}`, botId: bot.id, bot: bot.name, ...(asker === undefined ? {} : { asker }), pc: pcOf(bot), state, since: entry.since ?? 0, ...(entry.step ? { step: entry.step } : {}) };
     if (needs?.has(bot.id)) made.state = "waiting";
     else if (!reachable(bot)) Object.assign(made, { state: "unreachable", since: Math.max(made.since, heard ?? 0) });
     now.push(made);
@@ -127,7 +154,7 @@ export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
     if (entry.author.kind !== "bot") return { id: entry.id, at: entry.at, author: entry.author };
     const tie = entry.turnRootId ?? entry.replyToId;
     const end = entry.askEnd ?? legacyAskEnd(entry.text, entry.author.name);
-    return { id: entry.id, at: entry.at, author: entry.author, ...(tie ? { tie } : {}), ...(end ? { end } : {}) };
+    return { id: entry.id, at: entry.at, author: entry.author, ...(tie ? { tie } : {}), ...(end ? { end } : {}), ...(entry.askEnd && entry.askWhy ? { why: entry.askWhy } : {}) };
   });
 
 /** The host's thread as log lines. A turn's answer is the row it ended on, or posted to the room; its rows before are progress. */
@@ -159,6 +186,7 @@ export function hostJobLines(messages: readonly Message[], hostName: string): Jo
       id: message.id, at: message.at, author, ...tie,
       ...(own && author.id && !ended && !end ? { progress: true as const } : {}),
       ...(end ? { end } : {}),
+      ...(message.askEnd && message.askWhy ? { why: message.askWhy } : {}),
     });
   }
   return out;

@@ -13,8 +13,8 @@ import { takeNoteHome } from "@/lib/notes-home";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
-import { joinedJobLines, type GroupJobsInput } from "@/lib/group-jobs";
-import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPictureUrl, setJoinedNotice } from "@/lib/team-rooms";
+import { joinedJobLines, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
+import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPictureUrl, setJoinedNotice, workingLine } from "@/lib/team-rooms";
 import { shouldClearSelectedUnread, useStore } from "@/state/store";
 
 import { AppErrorBanner } from "./AppErrorBanner";
@@ -63,9 +63,10 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   }, [roomId, first]);
   const meId = room?.me.id;
   const meHost = room?.me.host;
-  const lines = useMemo(() => joinedLines(entries ?? [], bots, meId, meHost), [entries, bots, meId, meHost]);
   const people = room?.state?.people;
   const host = room?.state?.host;
+  const hostSeats = room?.state?.hostSeats;
+  const lines = useMemo(() => joinedLines(entries ?? [], bots, meId, meHost, { host, people, hostSeats }), [entries, bots, meId, meHost, host, people, hostSeats]);
   const names = useMemo(() => reactionNames(people ?? [], host, bots), [people, host, bots]);
   const notice = room?.state?.notice;
   const base = joinedRoomBase(roomId);
@@ -96,7 +97,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
   const others = (status === null ? room?.working ?? [] : []).flatMap((work) => {
     const bot = bots?.find((candidate) => candidate.id === work.id);
-    return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle }] : [];
+    const asker = work.asker === undefined ? undefined : roomByName(work.asker, { me: room?.me, host, people, hostSeats });
+    return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, label: workingLine(bot.name, asker, work.step) }] : [];
   });
   const chain = status === null ? room?.botChain : undefined;
   const jumpRef = useRef<((id: string) => void) | null>(null);
@@ -183,7 +185,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
             key={bot.id}
             avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
             visible
-            label={t("teamRoom.botWorking", { name: bot.name })}
+            label={bot.label}
             since={bot.since}
           />
         )))}

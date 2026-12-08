@@ -435,8 +435,10 @@ function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: 
           job.asker === undefined ? "" : job.asker === null ? t("groupJobs.forYou") : t("groupJobs.for", { name: job.asker }),
           // the status already names the PC it can't reach, and a phone row has no room for both
           job.state === "unreachable" ? "" : job.pc === null ? t("groupJobs.onYourPc") : t("groupJobs.onPc", { name: job.pc }),
-          job.state === "working" ? termElapsed(now - job.since)
+          job.state === "working" ? (job.step ? t(`activity.${job.step}`) : termElapsed(now - job.since))
             : job.state === "done" && job.took !== undefined ? termElapsed(job.took)
+            : job.state === "cancelled" && job.stoppedBy !== undefined ? (job.stoppedBy === null ? t("askEnd.youStopped") : t("askEnd.stoppedBy", { name: job.stoppedBy }))
+            : job.state === "failed" && job.failReason ? t(`askEnd.reason.${job.failReason}`)
             : job.state === "unreachable" ? (minutes ? t("groupJobs.lastUpdate", { count: minutes }) : t("groupJobs.lastUpdateNow"))
             : "",
           job.state === "done" && !job.answerId ? t("groupJobs.noAnswer") : "",
