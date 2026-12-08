@@ -3,7 +3,7 @@
 // Every new label costs a public certificate under the base, so new labels are capped
 // per Google account, per account per day and relay-wide per rolling week. A known key re-enrolls for free.
 
-import { sign, verify, type KeyObject } from "node:crypto";
+import { verify, type KeyObject } from "node:crypto";
 import { mkdir, open, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -21,18 +21,15 @@ import type { Accounts } from "./accounts.ts";
 import { TICKET_TTL_SEC } from "./enroll.ts";
 import type { RelayLimits } from "./limits.ts";
 
+/** @public */
 export const GOOGLE_ENROLL_CONTEXT = "wink-relay-enroll-google/1";
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 
 /** Bytes the enrollment signature covers. */
+/** @public */
 export function googleEnrollPayload(idToken: string, pk: string): Buffer {
   return Buffer.from(JSON.stringify([GOOGLE_ENROLL_CONTEXT, idToken, pk]), "utf8");
-}
-
-/** PC side: signs a /v1/enroll/google request with the PC identity key. */
-export function signGoogleEnrollment(privateKey: KeyObject, idToken: string, pk: string): string {
-  return sign(null, googleEnrollPayload(idToken, pk), privateKey).toString("base64url");
 }
 
 const B64URL = /^[A-Za-z0-9_-]+$/;

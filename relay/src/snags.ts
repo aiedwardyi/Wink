@@ -12,6 +12,7 @@ const FILE = "team-snags";
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const SNAG_KEEP_MS = 14 * DAY_MS;
 export const SNAG_LEASE_MS = 10 * 60_000;
+/** @public */
 export const SNAG_STORE_BYTES = 4 * 1024 * 1024;
 /** Per claim, and per ack. */
 export const SNAG_CLAIM_MAX = 256;

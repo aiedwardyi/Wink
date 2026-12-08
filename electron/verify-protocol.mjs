@@ -46,7 +46,9 @@ export const VERIFY_IPC = {
 };
 
 /** 174 BPM, 16 bars: Scan 1-2, Read 3-6, Use 7-10, Fit 11-12, Converge 13-14, Result 15-16. */
+/** @public */
 export const VERIFY_BPM = 174;
+/** @public */
 export const VERIFY_BEAT_MS = 60_000 / VERIFY_BPM;
 export const VERIFY_BAR_MS = VERIFY_BEAT_MS * 4;
 export const VERIFY_BARS = 16;
@@ -66,6 +68,7 @@ export const VERIFY_GEOMETRY = {
 };
 
 /** Letterbox the 1280x720 design space into a w x h DIP window: one uniform scale, centered. */
+/** @public */
 export function fitDesign(w, h) {
   const { design } = VERIFY_GEOMETRY;
   const s = Math.min(w / design.w, h / design.h);

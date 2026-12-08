@@ -32,6 +32,7 @@ function codexModel(instance: TextEngine): string | undefined {
     ?? options.find((option) => option.id === instance.models?.default)?.id ?? options[0]?.id;
 }
 
+/** @public */
 export function translationGenerator(key: string | undefined, instances: readonly TextEngine[], fetchFn: typeof fetch = fetch): Generator | null {
   if (key?.trim()) return async (prompt, signal) => {
     const response = await fetchFn(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {

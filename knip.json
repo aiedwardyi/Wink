@@ -1,16 +1,10 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "include": [
-    "files",
-    "exports",
-    "types"
-  ],
   "entry": [
     "src/main.tsx",
     "electron/main.mjs",
     "electron/verify-child.mjs",
     "electron/preload.cjs",
-    "scripts/**/*.{mjs,cjs,mts,ts}",
     "tools/**/*",
     "test/**/*",
     "**/*.node-test.mjs",
@@ -35,60 +29,99 @@
     "server/testing/main-sql-spy.ts",
     "server/testing/roomy-host.cjs",
     "server/testing/slow-version-cli.ts",
-    "server/testing/spawn-log-hook.ts"
-  ],
-  "project": [
-    "**/*.{ts,tsx,mts,cts,js,mjs,cjs}"
-  ],
-  "ignore": [
-    "relay/**",
-    "site/**"
+    "server/testing/spawn-log-hook.ts",
+    "site/signin/signin.js",
+    "relay/src/main.ts",
+    "relay/scripts/mint-invite.ts",
+    "relay/scripts/build.mjs",
+    "relay/scripts/gen-operator-key.ts",
+    "relay/deploy/cli.ts",
+    "relay/vitest.config.ts",
+    "scripts/dead-code-probe.mjs",
+    "scripts/after-pack.mjs",
+    "scripts/bench-late-reports.mjs",
+    "scripts/bench-observation.ts",
+    "scripts/bench-thread-sync-v2.ts",
+    "scripts/bench-thread-sync-v2-split.ts",
+    "scripts/bench-thread-sync-v2-migration.ts",
+    "scripts/bench/turn-latency.mjs",
+    "scripts/bench/orbit-driver-b.ts",
+    "scripts/bench/orbit-driver-claude.ts",
+    "scripts/bundle-server.mjs",
+    "scripts/bundle-updater.mjs",
+    "scripts/capture-companion-fixtures.mjs",
+    "scripts/check-contrast.mjs",
+    "scripts/check-electron.mjs",
+    "scripts/check-fixture-dates.mjs",
+    "scripts/check-gemini-links.mjs",
+    "scripts/check-glyphs.mjs",
+    "scripts/check-hidden-starts.mjs",
+    "scripts/check-ko-keys.mjs",
+    "scripts/check-packaged-assets.mjs",
+    "scripts/check-real-fixtures.mjs",
+    "scripts/check-skin-contrast.mjs",
+    "scripts/check-stats-relay.mjs",
+    "scripts/check-test-profile-paths.mjs",
+    "scripts/check-test-sleeps.mjs",
+    "scripts/check-ui-kit.mjs",
+    "scripts/check-whats-new.mjs",
+    "scripts/clean.mjs",
+    "scripts/dev-build.mjs",
+    "scripts/dev.mjs",
+    "scripts/dream-engine-env.cjs",
+    "scripts/forum-recall-replay.ts",
+    "scripts/forum-replay.ts",
+    "scripts/generate-cua-sbom.mjs",
+    "scripts/make-app-icon.mjs",
+    "scripts/mcp-server.ts",
+    "scripts/model-index/refresh.mjs",
+    "scripts/model-index/build-data.mjs",
+    "scripts/prepare-android-tools.mjs",
+    "scripts/prepare-cloudflared.mjs",
+    "scripts/prepare-cua-linux.mjs",
+    "scripts/prepare-cua.mjs",
+    "scripts/regenerate-blockmaps.mjs",
+    "scripts/regenerate-mac-feed.mjs",
+    "scripts/run-linux-package-smoke.mjs",
+    "scripts/smoke-cua.mjs",
+    "scripts/smoke-cua-container.mjs",
+    "scripts/smoke-cua-x11-input.mjs",
+    "scripts/smoke-deb-upgrade.mjs",
+    "scripts/smoke-linux-package.mjs",
+    "scripts/smoke-packaged-relay.mjs",
+    "scripts/smoke-packaged-server.mjs",
+    "scripts/test-floor.mjs",
+    "scripts/turn-latency-baseline.ts",
+    "scripts/verify-done-probe.mjs",
+    "scripts/verify-engine-probe.mjs",
+    "scripts/verify-watch-probe.mjs",
+    "scripts/verify-isolation-probe.mjs",
+    "scripts/verify-render-gate.mjs",
+    "scripts/verify-prompt-banner.mjs",
+    "scripts/verify-linux-package.mjs",
+    "scripts/vitest-shards.mjs",
+    "scripts/write-error-report-config.mjs",
+    "scripts/write-google-client.mjs",
+    "scripts/measure-phone-backdrops.mjs",
+    "scripts/measure-tile-stills.mjs",
+    "scripts/make-notify-icons.mjs",
+    "scripts/knip-seam-exceptions.mjs"
   ],
   "ignoreFiles": [
     "**/*.d.mts"
   ],
-  "ignoreIssues": {
-    "server/rooms/translate.ts": [
-      "exports"
-    ],
-    "src/lib/room-translate.ts": [
-      "exports"
-    ],
-    "companion/src/control.ts": [
-      "exports"
-    ],
-    "electron/codex-promo.mjs": [
-      "exports"
-    ],
-    "electron/verify-protocol.mjs": [
-      "exports"
-    ],
-    "shared/claude-launch-env.mjs": [
-      "exports"
-    ],
-    "src/lib/mascot.ts": [
-      "types"
-    ],
-    "server/drivers/acp/connection.ts": [
-      "exports",
-      "types"
-    ],
-    "server/drivers/local-inject.ts": [
-      "exports",
-      "types"
-    ],
-    "server/mcp-bridge.ts": [
-      "exports",
-      "types"
-    ],
-    "server/auto-review.ts": [
-      "exports",
-      "types"
-    ]
-  },
+  "include": [
+    "files",
+    "exports",
+    "types"
+  ],
   "paths": {
     "@/*": [
       "src/*"
     ]
-  }
+  },
+  "project": [
+    "**/*.{ts,tsx,mts,cts,js,mjs,cjs}"
+  ],
+  "preprocessor": "./scripts/knip-seam-exceptions.mjs"
 }

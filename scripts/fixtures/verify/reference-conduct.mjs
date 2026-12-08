@@ -1,6 +1,8 @@
 // Conductor: quantizes this run's real checks onto the 174 BPM grid. Order and values come from the checks; only timing is the beat's.
 // Live hops (clicks, typing) are planned here and stamped when their real result lands in the show.
+/** @public */
 export const BPM = 174, B = 60000 / BPM, E = B / 2, S = B / 4, BAR = 4 * B;
+/** @public */
 export const at = (bar, beat = 0, s16 = 0) => (bar - 1) * BAR + beat * B + s16 * S;
 const up16 = (t) => Math.ceil(t / S - 1e-6) * S;
 const META = new Set(["MAP", "PLAN", "VIEW"]);
@@ -46,19 +48,6 @@ function groupValue(c, g) {
   if (c.startsWith("TEXT")) return `${g.length} blocks · ${g.reduce((n, e) => n + (parseInt(e.value) || 0), 0)} ch`;
   if (c === "FONT") return `${g[0].value} x${g.length}`;
   return `${g.length} ok`;
-}
-
-// Clicker work picked from the page itself: in-page nav jumps, one button, one text field.
-export function pickLive(p) {
-  const inView = (b) => b.box.x >= 0 && b.box.y >= 0 && (b.pin || b.box.y + b.box.h <= 700);
-  // Jumps that visibly go somewhere: on screen (not a skip link) and landing below the first screen's nav.
-  const jumps = p.links.filter((l) => l.href.startsWith("#") && l.href.length > 1 && l.target?.unique && l.box.w > 0 && inView(l) && l.target.box.y > 360);
-  const seen = new Set();
-  let nav = jumps.filter((l) => l.pin && !seen.has(l.target.path) && seen.add(l.target.path)).slice(0, 3);
-  if (!nav.length) nav = jumps.filter(inView).slice(0, 1);
-  const button = p.btns.find((b) => !b.form && !b.href && !b.disabled && inView(b) && b.w >= 8) ?? null;
-  const input = p.inputs[0] ?? null;
-  return { nav, button, input, docH: p.docH, navBottom: p.navBottom };
 }
 
 const scanOf = (map) => [...map].sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x).map((m, i, a) => ({ t: S + (i * (at(2, 3) - S)) / a.length, box: m.box, pin: m.pin, label: m.tag }));

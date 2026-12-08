@@ -8,9 +8,11 @@ import { parseSource, readSource, walk } from "./repo-check.mjs";
 
 const LIST_TIMEOUT_MS = 60_000;
 const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+/** @public */
 export const WATCH_DIR = path.join(homedir(), ".orbit", "model-watch");
 
 // Everything Wink offers per engine: driver catalogs, picker rows and background job models.
+/** @public */
 export const WINK_SOURCES = {
   antigravity: [
     ["server/drivers/antigravity.ts", "STATIC_ANTIGRAVITY_MODELS"],
@@ -87,6 +89,7 @@ function evaluate(file, text, name) {
 }
 
 /** Models one declaration names: a string id, a catalog's options and default, or the array under one key. */
+/** @public */
 export function sourceModels(file, text, name, key) {
   const init = initializer(file, text, name);
   if (isText(init)) return [{ id: init.text }];
@@ -108,6 +111,7 @@ const effortOrder = (efforts) => [...new Set(efforts.map((e) => e.toLowerCase())
 const baseName = (label = "") => label.replace(new RegExp(` \\((${EFFORTS.join("|")})\\)$`, "i"), "");
 
 /** One row per base model, its efforts folded in; split reads the effort off the id. */
+/** @public */
 export function groupModels(models, split) {
   const out = new Map();
   for (const { label, ...model } of models) {
@@ -266,6 +270,7 @@ export function mspCall(name, method, params, { env = process.env, timeoutMs = L
 }
 
 // Auto-update and sign-in are switched off: a list check must not change the install or start a login.
+/** @public */
 export const LISTERS = {
   antigravity: async (tools) => parseAgy(await tools.run("agy", ["models"], { AGY_CLI_DISABLE_AUTO_UPDATE: "true" })),
   codex: async (tools) => parseCodex(await tools.run("codex", ["debug", "models"])),
@@ -273,6 +278,7 @@ export const LISTERS = {
   muse: async (tools) => parseMuse(await tools.msp("muse", "model/list", {}, { MUSE_NO_AUTO_UPDATE: "1", MUSE_LOGIN: "0" })),
 };
 
+/** @public */
 export function realTools(env = process.env) {
   return {
     run: (name, args, extra = {}) => runTool(name, args, { env: { ...env, ...extra } }),
@@ -280,6 +286,7 @@ export function realTools(env = process.env) {
   };
 }
 
+/** @public */
 export function diffModels(listed, wink) {
   const tool = new Map(listed.map((model) => [model.id, model]));
   const out = Object.fromEntries(KINDS.map((kind) => [kind, []]));
@@ -311,6 +318,7 @@ async function checkEngine(engine, tools, wink) {
 const drifted = (result) => result.status === "checked" && KINDS.some((kind) => result[kind]?.length > 0);
 const driftOf = (engines) => JSON.stringify(Object.entries(engines ?? {}).filter(([, r]) => drifted(r)).map(([e, r]) => [e, ...KINDS.map((kind) => r[kind].map((m) => `${m.id}:${m.efforts.join("/")}`))]));
 
+/** @public */
 export function summaryLine(report, driftFile) {
   const parts = Object.entries(report.engines).map(([engine, r]) => {
     if (r.status === "not checked") return `${engine} not checked`;

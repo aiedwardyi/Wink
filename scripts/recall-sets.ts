@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const MANIFEST = fileURLToPath(new URL("./recall-sets.json", import.meta.url));
+/** @public */
 export const ANCHOR = "2026-11-27";
 const DAY = 86_400_000;
 

@@ -10,6 +10,7 @@ import { readText, writeAtomic } from "./team.ts";
 
 const FILE = "room-codes";
 export const ROOM_CODES_PER_LABEL = 64;
+/** @public */
 export const ROOM_CODES_MAX = 50_000;
 
 const heldSchema = z.strictObject({ code: z.string().regex(ROOM_CODE_RE), label: z.string().regex(LABEL_RE), exp: z.int().nonnegative() });

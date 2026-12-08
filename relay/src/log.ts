@@ -5,6 +5,7 @@
 import { LABEL_RE } from "../../shared/relay-protocol.ts";
 
 export type LogSink = (line: string) => void;
+/** @public */
 export type LogValue = string | number | boolean | null | undefined;
 export type LogFields = Partial<Record<LogKey, LogValue>>;
 
@@ -33,6 +34,7 @@ const CHECKS = {
   subHash: (v: string) => /^[A-Za-z0-9_-]{43}$/.test(v),
 } satisfies Record<string, ((v: string) => boolean) | null>;
 
+/** @public */
 export type LogKey = keyof typeof CHECKS;
 
 const REDACTED = "[redacted]";

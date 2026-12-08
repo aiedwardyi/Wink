@@ -2,6 +2,7 @@
 import { pathToFileURL } from "node:url";
 import { get, pageText, readModels, readSnapshot, saveRaw, sortRows, sourceIds, Unverifiable, writeSnapshot } from "./lib.mjs";
 
+/** @public */
 export const PAGES = {
   anthropic: "https://platform.claude.com/docs/en/about-claude/pricing",
   google: "https://ai.google.dev/gemini-api/docs/pricing",
@@ -181,6 +182,7 @@ export function parseXai(html, names) {
 
 const PARSERS = { anthropic: parseAnthropic, google: parseGoogle, meta: parseMeta, openai: parseOpenAI, xai: parseXai };
 
+/** @public */
 export function buildSnapshot({ pages, models, previous }) {
   const ids = sourceIds(models, "list-prices");
   const rows = [];
@@ -196,6 +198,7 @@ export function buildSnapshot({ pages, models, previous }) {
   return { snapshot: { ...previous, rows: sortRows(rows, models) }, unmapped: [] };
 }
 
+/** @public */
 export async function fetchSnapshot() {
   const pages = {};
   for (const [vendor, url] of Object.entries(PAGES)) {

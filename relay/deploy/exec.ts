@@ -32,6 +32,7 @@ import {
   type Step,
 } from "./plan.ts";
 
+/** @public */
 export interface RunResult {
   code: number;
   stdout: string;

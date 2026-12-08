@@ -40,6 +40,7 @@ export function requireCodexPromoAccount(home, generation) {
   if (codexPromoBlocked(home, generation)) throw new Error(CODEX_PROMO_MESSAGE);
 }
 
+/** @public */
 export function codexPromoScreen(text, cols = 80) {
   const lines = [];
   let wrapped = false;

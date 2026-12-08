@@ -2,6 +2,7 @@
 // options and discovered state, returns ordered steps. Nothing here talks to
 // a cloud API. Runs on plain Node 24 (type stripping), so no dependencies.
 
+/** @public */
 export const NODE_VERSION = "24.21.0";
 /** sha256 of node-v24.21.0-linux-x64.tar.xz from nodejs.org SHASUMS256.txt. */
 export const NODE_SHA256 = "fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6";
@@ -9,7 +10,9 @@ export const NODE_TARBALL = `node-v${NODE_VERSION}-linux-x64.tar.xz`;
 export const NODE_URL = `https://nodejs.org/dist/v${NODE_VERSION}/${NODE_TARBALL}`;
 
 /** Google IAP TCP forwarding source range, the only allowed SSH source. */
+/** @public */
 export const IAP_RANGE = "35.235.240.0/20";
+/** @public */
 export const DNS_TTL = 300;
 
 export type Tier = "STANDARD" | "PREMIUM";
@@ -202,6 +205,7 @@ export const firewallNames = (opts: Pick<DeployOptions, "prefix">) => {
 /** Placeholder for the operator key path: expanded only at apply time, never printed. */
 export const OPERATOR_KEY_ARG = "@operator-key";
 /** Upload name in the deploying user's home; the installer shreds it. */
+/** @public */
 export const KEY_UPLOAD = "operator.key.upload";
 
 /** Marker in the description of every resource this service creates. */
@@ -237,6 +241,7 @@ const scp = (opts: DeployOptions, files: string[], target: string, note: string)
   g(["compute", "scp", ...where(opts, "zone"), "--tunnel-through-iap", ...files, `${names(opts).vm}:${target}`], true, note);
 
 /** Throws unless an existing address can be reused for this deployment. */
+/** @public */
 export function checkReusableAddress(opts: DeployOptions, address: AddressState): void {
   if (address.project !== opts.project) throw new PlanError(`address ${address.name} is in project ${address.project}`);
   if (address.region !== opts.region) throw new PlanError(`address ${address.name} is in region ${address.region}`);
@@ -509,6 +514,7 @@ export function describeStep(step: Step): string {
   }
 }
 
+/** @public */
 export function ipText(ref: IpRef): string {
   return "ip" in ref ? ref.ip : `[address ${ref.addressOf.name} in ${ref.addressOf.project}/${ref.addressOf.region}]`;
 }
