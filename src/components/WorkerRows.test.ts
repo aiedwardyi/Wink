@@ -1,5 +1,7 @@
 import "@/components/ProfileFields.test-dom.ts";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -348,18 +350,59 @@ describe("WorkerPage", () => {
     expect(boxed).toEqual([]);
   });
 
-  it("keeps one short line per worker: a smaller mark, and the name cuts before the model", async () => {
+  it("keeps one short line per worker: a smaller mark, and the model cuts before the name", async () => {
     const { host, unmount } = await page([shown("ARGON-TEST-LANE1", "working", "s-1", 1)]);
     const row = host.querySelector("li > *")!;
     const [nick, model] = row.querySelectorAll("span.min-w-0 > span");
     expect(row.className.split(" ")).toEqual(expect.arrayContaining(["py-2", "items-center"]));
     expect(row.className).not.toMatch(/(^|\s)py-2\.5(\s|$)/);
     expect(row.firstElementChild!.className.split(" ")).toContain("size-5");
-    expect(nick!.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "flex-1"]));
-    expect(nick!.className.split(" ")).not.toContain("max-w-max");
-    expect(model!.className.split(" ")).toContain("whitespace-nowrap");
-    expect(model!.className).not.toMatch(/(^|\s)flex-1(\s|$)/);
+    expect(nick!.className.split(" ")).toEqual(expect.arrayContaining(["truncate", "grow"]));
+    expect(nick!.className.split(" ")).not.toContain("flex-1");
+    expect(model!.className.split(" ")).toEqual(expect.arrayContaining(["whitespace-nowrap", "max-w-max", "basis-[3ch]", "shrink-0", "grow-[999]"]));
     await unmount();
+  });
+
+  const PLAYWRIGHT = process.env.PLAYWRIGHT;
+  it.skipIf(!PLAYWRIGHT)("keeps same-prefix names distinct on phones and a short model visible beside a long name", async () => {
+    const astra = (nick: string, id: string): ShownRun => ({ run: { ...run(`${nick} | GPT-6.2 Astra | high`), id, nick, sessionId: id, at: 1 }, state: "working" });
+    const shortModel: ShownRun = { run: { ...run("ARGON-RELEASE-CANDIDATE-VALIDATION-WORKER-02 | o3 | high"), id: "s-3", sessionId: "s-3" }, state: "working" };
+    const { host, unmount } = await page([astra("ARGON-TEST-LANE1", "s-1"), astra("ARGON-TEST-LANE2", "s-2"), shortModel]);
+    const html = host.innerHTML;
+    await unmount();
+    const require = createRequire(import.meta.url);
+    const { compile } = await import("tailwindcss");
+    const sheet = (path: string) => ({ path, base: dirname(path), content: readFileSync(path, "utf8") });
+    const compiler = await compile(["styles.css", "components/VerifyWatch.css", "components/ShowPane.css", "components/PaneTray.css"].map((css) => `@import "./src/${css}";`).join("\n"), {
+      base: process.cwd(),
+      loadStylesheet: async (id, base) => sheet(id === "tailwindcss" ? resolve(dirname(require.resolve("tailwindcss")), "../index.css") : resolve(base, id)),
+    });
+    const css = compiler.build([...html.matchAll(/class="([^"]*)"/g)].flatMap(([, names]) => names!.split(" ")));
+    const { chromium } = require(PLAYWRIGHT!);
+    const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+    try {
+      const tab = await browser.newPage();
+      // The app's fonts load from /fonts, so the names measure as they do in the app.
+      await tab.route("http://wink.test/**", (route: { request(): { url(): string }; fulfill(response: { contentType?: string; body?: string; path?: string }): Promise<void> }) => {
+        const path = new URL(route.request().url()).pathname;
+        return route.fulfill(path === "/" ? { contentType: "text/html", body: `<html data-skin="samurai-ink"><style>${css}</style><body style="margin: 0"><div class="show-pane" style="display: flex; max-width: 500px">${html}</div></body></html>` } : { path: `public${path}` });
+      });
+      const widths = [360, 375, 390, 1440];
+      const models = [];
+      for (const width of widths) {
+        await tab.setViewportSize({ width, height: 800 });
+        await tab.goto("http://wink.test/");
+        await tab.evaluate(() => document.fonts.ready);
+        const whole = await tab.$$eval(".show-workers li span.min-w-0 > span:first-child", (nicks: HTMLElement[]) => nicks.slice(0, 2).map((nick) => nick.scrollWidth <= nick.clientWidth));
+        expect({ width, whole }).toEqual({ width, whole: [true, true] });
+        const model = await tab.$eval(".show-workers li:last-child span.min-w-0 > span:nth-child(2)", (element: HTMLElement) => ({
+          text: element.textContent,
+          whole: element.clientWidth > 0 && element.scrollWidth <= element.clientWidth,
+        }));
+        models.push({ width, ...model });
+      }
+      expect(models).toEqual(widths.map((width) => ({ width, text: "o3", whole: true })));
+    } finally { await browser.close(); }
   });
 
   it.each(["chat", "group"] as const)("lists a %s's workers as flat rows with a hairline between them, not in slots", async (kind) => {
