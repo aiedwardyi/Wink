@@ -235,3 +235,29 @@ it("a failed Auto save names the bot still on Ask in the error banner", async ()
   expect(mock.dispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "error")).toEqual([{ type: "error", message: "Couldn't set ask-local to Auto." }]);
   queue.dispose();
 });
+
+for (const [where, panel] of Object.entries(panels)) {
+  it(`${where} phone: a failed Auto save names the bot still on Ask in Group details too, where the banner is covered`, async () => {
+    mock.phone = true;
+    const queue = createBotPatchQueue({
+      delayMs: 0,
+      send: async (id, patch) => {
+        if (id === "ask-local") throw new ConnectionError();
+        return { ...ask, ...patch } as BotAnnouncement;
+      },
+      reconcile: async (id) => (id === "ask" ? ask : askLocal) as BotAnnouncement,
+      onAuthoritative: () => {},
+      onError: () => {},
+    });
+    await render(panel(["ask", "ask-local"]));
+    await flipMina();
+    await tap("Set to Auto");
+    const sent = updates();
+    for (const action of sent) queue.enqueue(action.botId, action.patch, (mock.bots as Bot[]).find((each) => each.id === action.botId)! as BotAnnouncement, action.onError);
+    await act(async () => void (await Promise.all(sent.map((action) => queue.flush(action.botId)))));
+    await render(panel(["ask", "ask-local"], true));
+    expect(dialog()).toBeNull();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Couldn't set ask-local to Auto.");
+    queue.dispose();
+  });
+}

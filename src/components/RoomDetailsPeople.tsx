@@ -21,6 +21,8 @@ import { BotsToggle, RosterBots, StrayBots, useFolds, useHeldOrder } from "./Roo
 import { BotRow, JoinedBots } from "./RoomTeamBots";
 
 type Coded = RoomInviteCode | { problem: MessageKey };
+/** a message key, or a failure already worded with the bots it names */
+type Problem = MessageKey | { said: string };
 
 /** `nested`: one roster, each person's bots under them, your Add bot on the panel's draft. */
 export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft }) {
@@ -30,7 +32,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
   const shared = Boolean(group.hosted && group.room && "people" in group.room);
   const [code, setCode] = useState<RoomInviteCode | null>(null);
   const [busy, setBusy] = useState(shared);
-  const [problem, setProblem] = useState<MessageKey | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [codeChanged, setCodeChanged] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const confirm = usePresence(removing);
@@ -51,7 +53,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
   const yourFaces = nested ? [...state.bots.filter((bot) => group.memberIds.includes(bot.id)), ...yours] : [];
   const yourName = state.config?.profile?.name || t("teamRoom.host");
   const botRemove = useRemoveBotConfirm();
-  const autoAsk = useSwitchToAutoConfirm(group.memberIds);
+  const autoAsk = useSwitchToAutoConfirm(group.memberIds, (said) => setProblem({ said }));
   const removeBot = (bot: TeamBot) => botRemove.ask(bot.name, () => void (group.hosted && removeTeamBot(group.hosted.roomId, bot.id).catch(() => setProblem("errors.request"))));
 
   const fetchCode = async (): Promise<Coded> => {
@@ -216,7 +218,7 @@ export function HostPeople({ group, nested }: { group: Group; nested?: BotsDraft
       </ul>
       {code && <div className="mt-3"><RoomCode key={code.code} {...code} /></div>}
       {codeChanged && <p role="status" className="mt-1 px-3 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
-      {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t(problem)}</p>}
+      {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{typeof problem === "string" ? t(problem) : problem.said}</p>}
       {problem === "teamRoom.phoneOff" && <button type="button" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "companion" })} className="mt-1 px-3 text-[12.5px] font-medium text-accent hover:underline">{t("teamRoom.openPhoneAccess")}</button>}
       {turnOn.mounted && (
         <ConfirmDialog
@@ -254,8 +256,8 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
   const foldId = useId();
   const people = room.state?.people ?? [];
   const [works, setWorks] = useState(() => new Set(room.works));
-  const [problem, setProblem] = useState(false);
-  const autoAsk = useSwitchToAutoConfirm(room.myBots?.map((bot) => bot.botId) ?? []);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const autoAsk = useSwitchToAutoConfirm(room.myBots?.map((bot) => bot.botId) ?? [], (said) => setProblem({ said }));
   useEffect(() => setWorks(new Set(room.works)), [room.works]);
   // only this PC's bots are switched, so the switch shows once one of them is in the room
   const mine = room.status === "joined" && Boolean(room.myBots?.length);
@@ -269,12 +271,12 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
     });
     flip(on);
     const offer = autoAsk.flipped(id);
-    setProblem(false);
+    setProblem(null);
     try {
       await setJoinedCanWork(room.roomId, id, on);
     } catch {
       flip(!on);
-      return setProblem(true);
+      return setProblem("errors.request");
     }
     if (on) offer();
   };
@@ -312,7 +314,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
           })}
           {roster.strays.length > 0 && <StrayBots>{roster.strays.map((bot) => <BotRow key={bot.id} bot={bot} label={bot.name} sub />)}</StrayBots>}
         </ul>
-        {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
+        {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{typeof problem === "string" ? t(problem) : problem.said}</p>}
         {autoAsk.dialog}
       </>
     );
@@ -325,7 +327,7 @@ export function JoinedPeople({ room, nested }: { room: JoinedView; nested?: Bots
         </PersonRow>
         {people.map((person) => person.id === room.me.id ? <RoomOwnName key={person.id} name={person.name} /> : <PersonRow key={person.id} name={person.name} online={room.online?.includes(person.id)} below={canWork(person.id, person.name)} />)}
       </ul>
-      {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{t("errors.request")}</p>}
+      {problem && <p role="alert" className="mt-1 px-3 text-[12.5px] text-danger">{typeof problem === "string" ? t(problem) : problem.said}</p>}
       {autoAsk.dialog}
     </>
   );

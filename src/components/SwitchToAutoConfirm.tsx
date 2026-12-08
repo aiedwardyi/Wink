@@ -9,8 +9,8 @@ import { useStore } from "@/state/store";
 
 import { ConfirmDialog } from "./ConfirmDialog";
 
-/** `flipped` when a switch moves returns that request's offer, called once its On is saved; only the latest request per switch can open it. `state.bots` holds only this PC's bots, so a teammate's bot never switches. */
-export function useSwitchToAutoConfirm(ids: readonly string[]) {
+/** `flipped` when a switch moves returns that request's offer, called once its On is saved; only the latest request per switch can open it. `state.bots` holds only this PC's bots, so a teammate's bot never switches. `onFailed` gets the message naming the bots a failed save left on Ask, for the panel's own error line: on a phone Group details covers the banner. */
+export function useSwitchToAutoConfirm(ids: readonly string[], onFailed: (message: string) => void) {
   const { t, locale } = useI18n();
   const { state, dispatch } = useStore();
   const phone = useIsPhone();
@@ -65,7 +65,9 @@ export function useSwitchToAutoConfirm(ids: readonly string[]) {
         for (const bot of onAsk()) {
           const onError = () => {
             failed.push(bot.name);
-            dispatch({ type: "error", message: t("teamRoom.autoFailedNamed", { name: names(failed) }) });
+            const message = t("teamRoom.autoFailedNamed", { name: names(failed) });
+            dispatch({ type: "error", message });
+            onFailed(message);
           };
           dispatch({ type: "updateBot", botId: bot.id, patch: { autoApprove: true, ...(bot.computer === "local" && { acknowledgeLocalAuto: true }) }, onError });
         }
