@@ -43,6 +43,7 @@ it("releases a reply handed to a turn the watchdog stopped", async () => {
     drainQueuedSends() {}, drainConnectorResumes() {}, drainSecretResumes() {},
     workerTurns: { capture() {}, settled() {} },
     usageBoard: { turnSettled() {} }, roomLanes: { thread: () => undefined, settle() {} },
+    turnGroup: (threadId: string) => store.groupByThread(threadId), isRunThread: () => false,
   };
   new Function(...Object.keys(deps), `${javascript}\nreturn onStall;`)(...Object.values(deps))({ botId: bot.id, threadId: bot.threadId });
   await vi.advanceTimersByTimeAsync(6_000);

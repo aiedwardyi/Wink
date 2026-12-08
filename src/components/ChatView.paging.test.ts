@@ -18,7 +18,16 @@ import { ShowPane } from "./ShowPane";
 const live = vi.hoisted(() => ({ current: { streaming: {}, reasoning: {}, signal: {}, gen: {}, turn: {} } as TurnStreamState }));
 vi.mock("@/state/store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/state/store")>();
-  return { ...actual, formatTime: vi.fn(actual.formatTime), useStreamSelect: <T>(select: (stream: TurnStreamState) => T) => select(live.current) };
+  const { useRef } = await import("react");
+  // as the real hook: an equal selection hands back the last value, so effects keyed on it stay put
+  const useStreamSelect = <T>(select: (stream: TurnStreamState) => T, equal: (a: T, b: T) => boolean = Object.is): T => {
+    const last = useRef<{ value: T } | null>(null);
+    const value = select(live.current);
+    if (last.current && equal(last.current.value, value)) return last.current.value;
+    last.current = { value };
+    return value;
+  };
+  return { ...actual, formatTime: vi.fn(actual.formatTime), useStreamSelect };
 });
 vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code}</code></pre>` }));
 // These scenarios page from a tail one whole window long; the short switch tail has its own suite.

@@ -15,19 +15,20 @@ export interface LiveTurn {
 type TurnStart = Omit<LiveTurn, "nowWatch" | "rootId"> & { rootId?: string | null };
 
 export class TurnRegistry {
-  private readonly turns = new Map<string, LiveTurn>();
+  private readonly turns = new Map<string, LiveTurn & { slot?: string }>();
   private readonly threads = new Map<string, string>();
   private readonly starting = new Map<string, Omit<LiveTurn, "nowWatch">>();
 
-  prepare(turn: TurnStart): void {
-    this.starting.set(turn.threadId, { ...turn, rootId: turn.rootId ?? null });
+  /** `startKey`: the thread the engine runs on, when it is not the thread the turn answers in. */
+  prepare(turn: TurnStart, startKey = turn.threadId): void {
+    this.starting.set(startKey, { ...turn, rootId: turn.rootId ?? null });
   }
 
   started(turnId: string, threadId: string): void {
     const turn = this.starting.get(threadId);
     if (turn) {
       this.starting.delete(threadId);
-      this.start(turnId, turn);
+      this.start(turnId, turn, threadId);
     }
   }
 
@@ -35,21 +36,24 @@ export class TurnRegistry {
     this.starting.delete(threadId);
   }
 
-  start(turnId: string, turn: TurnStart): void {
-    const previous = this.threads.get(turn.threadId);
+  start(turnId: string, turn: TurnStart, slot = turn.threadId): void {
+    const previous = this.threads.get(slot);
     if (previous && previous !== turnId) this.turns.delete(previous);
-    this.turns.set(turnId, { ...turn, rootId: turn.rootId ?? null, nowWatch: [] });
-    this.threads.set(turn.threadId, turnId);
+    this.turns.set(turnId, { ...turn, rootId: turn.rootId ?? null, nowWatch: [], ...(slot === turn.threadId ? {} : { slot }) });
+    this.threads.set(slot, turnId);
   }
 
   get(turnId: string): LiveTurn | undefined {
     return this.turns.get(turnId);
   }
 
-  current(threadId: string): { turnId: string } & LiveTurn | undefined {
+  current(threadId: string, botId?: string): { turnId: string } & LiveTurn | undefined {
     const turnId = this.threads.get(threadId);
     const turn = turnId ? this.turns.get(turnId) : undefined;
-    return turnId && turn ? { turnId, ...turn } : undefined;
+    if (turnId && turn && (!botId || turn.botId === botId)) return { turnId, ...turn };
+    if (botId) {
+      for (const [id, live] of this.turns) if (live.threadId === threadId && live.botId === botId) return { ...live, turnId: id };
+    }
   }
 
   adoptRoot(threadId: string, rootId: string): void {
@@ -62,7 +66,8 @@ export class TurnRegistry {
 
   settle(turnId: string): void {
     const turn = this.turns.get(turnId);
-    if (turn && this.threads.get(turn.threadId) === turnId) this.threads.delete(turn.threadId);
+    const slot = turn?.slot ?? turn?.threadId;
+    if (slot && this.threads.get(slot) === turnId) this.threads.delete(slot);
     this.turns.delete(turnId);
   }
 }

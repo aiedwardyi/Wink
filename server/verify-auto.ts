@@ -7,7 +7,8 @@ import { DATA_DIR } from "./config.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { appEntry, type AppOptions } from "./verify-app.ts";
 import { DOC_EXTS } from "./verify-doc-text.ts";
-import { resolveVerifySite } from "./verify-site.ts";
+import type { DocFixOrigin, DocStart } from "./verify-doc.ts";
+import { resolveVerifySite, type AutoStart } from "./verify-site.ts";
 import { WORKSPACES_DIR } from "./workspace.ts";
 
 const WEB = new Set([".html", ".htm", ".css", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".astro", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico"]);
@@ -19,9 +20,11 @@ const DOC_ASK = /\b(?:translat|proofread)\w*|번역|교정|맞춤법|\b(?:write|
 export interface VerifyAutoTurn {
   botId: string;
   threadId: string;
+  roomThreadId?: string;
   turnId?: string;
   startedAt: number;
   roots: string[];
+  peerRoots?: string[];
   depth: number;
   docFix?: string;
   ok: boolean;
@@ -33,14 +36,13 @@ export interface VerifyAutoTurn {
   reply: string;
 }
 
-interface AutoStart { botId: string; threadId: string; entry: string; episode: string }
 interface VerifyAutoDeps {
   enabled(): boolean;
   skip?(threadId: string): boolean;
   startAuto(input: AutoStart): Promise<boolean | void>;
   cancelQueued?(threadId: string): void;
-  startDocs?(input: { botId: string; threadId: string; roots: string[]; paths: string[]; scanned?: string[]; humanId: string }): void;
-  docTurnEnded?(input: VerifyAutoTurn): void;
+  startDocs?(input: DocStart): void;
+  docTurnEnded?(input: VerifyAutoTurn): DocFixOrigin | void;
   log(line: string): void;
   freeMemory?(): number;
   scan?: typeof scanVerifyWrites;
@@ -123,6 +125,17 @@ async function entryFor(paths: string[], turn: VerifyAutoTurn): Promise<string |
   }
 }
 
+export async function sharesScanRoot(root: string, peers: string[]): Promise<boolean> {
+  if (!peers.length) return false;
+  const canonical = (path: string) => realpath(path).catch(() => resolve(path));
+  const [folder, others] = await Promise.all([canonical(root), Promise.all([...new Set(peers)].map(canonical))]);
+  const contains = (from: string, to: string) => {
+    const rel = relative(from, to);
+    return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
+  };
+  return others.some(other => contains(folder, other) || contains(other, folder));
+}
+
 export function createVerifyAuto(deps: VerifyAutoDeps) {
   const turns = new Map<string, ToolTurn>();
   const latest = new Map<string, object>();
@@ -152,10 +165,11 @@ export function createVerifyAuto(deps: VerifyAutoDeps) {
     return () => { if (turn && turns.get(id) === turn) turn.checked = sequence; };
   };
   const settled = async (input: VerifyAutoTurn) => {
-    if (deps.skip?.(input.threadId)) return;
+    const threadId = input.roomThreadId ?? input.threadId;
+    if (deps.skip?.(threadId)) return;
     const id = key(input.threadId, input.turnId), turn = turns.get(id);
     turns.delete(id);
-    deps.docTurnEnded?.(input);
+    const docFixOrigin = deps.docTurnEnded?.(input);
     if (!turn?.tools || !turn.writes.size && !turn.opaque) return;
     latest.delete(input.threadId);
     deps.cancelQueued?.(input.threadId);
@@ -165,7 +179,9 @@ export function createVerifyAuto(deps: VerifyAutoDeps) {
     const token = {};
     latest.set(input.threadId, token);
     try {
-      const paths = [...turn.writes], scanned = turn.opaque ? (await (deps.scan ?? scanVerifyWrites)(input.roots[0], input.startedAt)).filter(path => !turn.writes.has(path)) : [];
+      // In a shared folder the mtime scan cannot tell which parallel writer made a change.
+      const canScan = turn.opaque && !await sharesScanRoot(input.roots[0], input.peerRoots ?? []);
+      const paths = [...turn.writes], scanned = canScan ? (await (deps.scan ?? scanVerifyWrites)(input.roots[0], input.startedAt)).filter(path => !turn.writes.has(path)) : [];
       paths.push(...scanned);
       const entry = await appEntry(`${input.reply}\n${input.humanText}`, deps.app) ?? await entryFor([...new Set(paths)], input);
       if (latest.get(input.threadId) !== token) return;
@@ -178,9 +194,16 @@ export function createVerifyAuto(deps: VerifyAutoDeps) {
       if (latest.get(input.threadId) !== token) return;
       // A file only the mtime scan found may be the user's own: checked, never fixed, unless the reply names it.
       const unnamed = docs.filter(path => scanned.includes(path) && !named(input.reply, path, found));
-      if (docs.length && deps.startDocs) { deps.startDocs({ botId: input.botId, threadId: input.threadId, roots: input.roots, paths: docs, ...(unnamed.length ? { scanned: unnamed } : {}), humanId: input.humanId }); return; }
+      const runThread = input.roomThreadId ? { runThreadId: input.threadId } : {};
+      if (docs.length && deps.startDocs) {
+        const docInput: DocStart = { botId: input.botId, threadId, ...runThread, roots: input.roots, paths: docs, humanId: input.humanId };
+        if (docFixOrigin) Object.assign(docInput, docFixOrigin);
+        if (unnamed.length) docInput.scanned = unnamed;
+        deps.startDocs(docInput);
+        return;
+      }
       if (!entry) { deps.log(`Live Verify: no entry for ${input.threadId}`); return; }
-      if (await deps.startAuto({ botId: input.botId, threadId: input.threadId, entry, episode: JSON.stringify([input.botId, input.threadId, input.humanId, entry]) }) === false) deps.log(`Live Verify: skipped ${input.threadId}`);
+      if (await deps.startAuto({ botId: input.botId, threadId, ...runThread, entry, episode: JSON.stringify([input.botId, threadId, input.humanId, entry]) }) === false) deps.log(`Live Verify: skipped ${input.threadId}`);
     } catch { deps.log(`Live Verify: skipped ${input.threadId}`); }
     finally { if (latest.get(input.threadId) === token) latest.delete(input.threadId); }
   };

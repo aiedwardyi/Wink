@@ -1230,6 +1230,11 @@ export class Store {
     return group;
   }
 
+  /** Stored threads whose id starts with `prefix`. */
+  threadIdsFrom(prefix: string): string[] {
+    return mdb.threadIdsFrom(prefix);
+  }
+
   /** A thread's durable record: DB rows plus any legacy JSON leftovers. `tell` false writes no delete for other PCs. */
   deleteThreadRecord(threadId: string, tell = true) {
     this.threads.delete(threadId);

@@ -56,12 +56,12 @@ describe("summary grace dispatch", () => {
     [1, undefined, false],
     [0, "resume", false],
   ])("marks room hop %s continuation %s as user-started %s", (hop, cardContinuation, byUser) => {
-    const start = source.indexOf("  const messagesAtStart", source.indexOf("async function runClaimedGroupMemberTurn("));
-    const claim = source.slice(start, source.indexOf("\n  store.patchGroup", start));
+    const start = source.indexOf("  let messagesAtStart", source.indexOf("async function runClaimedGroupMemberTurn("));
+    const claim = source.slice(start, source.indexOf("\n  groupSpeakers.set", start));
     const turnStarted = vi.fn();
     new Function("scope", `with (scope) { ${claim} }`)({
       store: { messagesFor: () => [], setActivity: () => {} },
-      bot: { id: "bot" }, threadId: "room", dispatchedThreads: new Map(), releaseTurnStart: undefined,
+      bot: { id: "bot" }, threadId: "room", slot: "room", run: undefined, dispatchedThreads: new Map(), releaseTurnStart: undefined,
       keepGoing: { turnStarted }, hop, cardContinuation, lane: false, turnKey: "bot",
       takeStartingHold: () => () => {},
     });

@@ -12,12 +12,13 @@ import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 export type RoomSteerDeps = {
   store: Pick<Store, "bot" | "group" | "appendMessage" | "patchMessage" | "activePath">;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
+  memberRunThread?: (roomThreadId: string, botId: string) => string | undefined;
   userName: () => string;
 };
 
 /** The steered row, or null when the line should start the room's next turn as before. */
 export async function steerRoomSend(
-  { store, instanceForBot, userName }: RoomSteerDeps,
+  { store, instanceForBot, memberRunThread, userName }: RoomSteerDeps,
   group: GroupRecord,
   text: string,
   replyTo?: Message,
@@ -40,10 +41,11 @@ export async function steerRoomSend(
   const asker = members.find((member) => !member.hidden && member.id === askerId) ?? busy;
   const [only, ...others] = groupResponders(group, text, members, { kind: "member", botId: asker.id }, replyTo, mentionIds);
   if (only?.id !== busy.id || others.length) return null;
-  const adapter = instanceForBot?.(busy, threadId)?.adapter;
+  const slot = memberRunThread?.(threadId, busy.id) ?? threadId;
+  const adapter = instanceForBot?.(busy, slot)?.adapter;
   if (!steersSend(adapter, busy.busy, false)) return null;
   const prompt = [...closedAskNotes(path, text, undefined, busy.id), promptWithReply(text, replyTo, userName(), true)].join("\n\n");
-  const steered = await adapter.steer(threadId, prompt, undefined, { fromUser: true }).catch(() => false);
+  const steered = await adapter.steer(slot, prompt, undefined, { fromUser: true }).catch(() => false);
   if (!steered) return null;
   const current = store.group(group.id);
   if (current?.threadId !== threadId || current.busyBotId !== busy.id) {

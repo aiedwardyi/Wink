@@ -40,6 +40,8 @@ export interface VerifyBridge {
   cast?(run: VerifyBridgeRun, signal: AbortSignal): Promise<ReadableStream<Uint8Array> | null>;
 }
 
+export interface AutoStart { botId: string; threadId: string; runThreadId?: string; entry: string; episode: string }
+
 export interface VerifySiteDeps {
   store: Store;
   resolveCommsCaller: (header: string | string[] | undefined) => { botId: string; threadId: string } | undefined;
@@ -57,7 +59,7 @@ export interface VerifySiteDeps {
   /** the tailnet remote host or its cookie */
   remoteClient: (req: IncomingMessage) => boolean;
   platform?: NodeJS.Platform;
-  toolCheckStarted?: (threadId: string, turnId: string) => () => void;
+  toolCheckStarted?: (threadId: string, turnId: string, botId: string) => () => void;
   docRun?: (runId: string) => Pick<Run, "threadId" | "recording" | "card" | "saved"> | undefined;
 }
 
@@ -267,7 +269,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
     queue.push(enter);
     signal?.addEventListener("abort", cancel, { once: true });
   });
-  const turnLive = (run: { threadId: string; turnId: string }) => turnRegistry.current(run.threadId)?.turnId === run.turnId;
+  const turnLive = (run: { threadId: string; turnId: string; botId: string }) => turnRegistry.current(run.threadId, run.botId)?.turnId === run.turnId;
   const blocked = (code: VerifyErrorCode, site: string): VerifyToolReply => ({ status: "blocked", errorCode: code, text: verifyReplyText("blocked", site, { errorCode: code }) });
   const replySent = (res: ServerResponse) => res.writableFinished || res.destroyed ? Promise.resolve() : new Promise<void>(resolve => { res.once("finish", () => resolve()); res.once("close", () => resolve()); });
 
@@ -459,7 +461,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
       ...site, runId, botId: captured.botId, threadId: captured.threadId, turnId: captured.turnId, nonce, expiresAt: 0, toolDeadline, replySent: replySent(res),
       card: { v: 1, runId, owner: captured.botId, site: site.site, entry: verifyLoopbackUrl(site.root) ? site.root : join(site.root, site.entry), status: "preparing", mode: "auto", decisionNonce: nonce, offeredAt: Date.now() },
     };
-    const checked = deps.toolCheckStarted?.(run.threadId, run.turnId);
+    const checked = deps.toolCheckStarted?.(run.threadId, run.turnId, run.botId);
     runs.set(runId, run);
     if (slot !== null) writeCard(run, { status: "waiting" });
     const refused = await acquire(runId, caller.signal, toolDeadline);
@@ -470,13 +472,14 @@ export function createVerifySite(deps: VerifySiteDeps) {
     return send(reply);
   }
 
-  async function startAuto(input: { botId: string; threadId: string; entry: string; episode: string }): Promise<boolean> {
+  async function startAuto(input: AutoStart): Promise<boolean> {
     if (!enabled()) return false;
     const conversation = store.conversationForBot(input.botId, input.threadId), bridge = deps.bridge();
     if (!conversation || !bridge) return false;
-    pending.get(input.threadId)?.abort();
+    const pendingThread = input.runThreadId ?? input.threadId;
+    pending.get(pendingThread)?.abort();
     const controller = new AbortController();
-    pending.set(input.threadId, controller);
+    pending.set(pendingThread, controller);
     const runId = randomUUID(), toolDeadline = Date.now() + VERIFY_LIMITS.runMs;
     try {
       const roots = deps.botOutputRoots(conversation.bot, input.threadId, conversation.group?.id);
@@ -485,7 +488,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
       if (!verifyLoopbackUrl(site.root) && !(await Promise.all(roots.map(root => realpath(root).catch(() => null)))).some(root => root && within(root, site.root))) return false;
       if (await acquire(runId, controller.signal, toolDeadline)) return false;
       if (controller.signal.aborted) { free(runId); return false; }
-      if (pending.get(input.threadId) === controller) pending.delete(input.threadId);
+      if (pending.get(pendingThread) === controller) pending.delete(pendingThread);
       const nonce = randomBytes(16).toString("hex");
       const run: Run = {
         ...site, runId, botId: input.botId, threadId: input.threadId, turnId: "", episode: input.episode, nonce, expiresAt: 0, toolDeadline,
@@ -495,7 +498,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
       await execute(run, bridge, false, null);
       return true;
     } catch { free(runId); return false; }
-    finally { if (pending.get(input.threadId) === controller) pending.delete(input.threadId); }
+    finally { if (pending.get(pendingThread) === controller) pending.delete(pendingThread); }
   }
 
   async function handleDecision(req: IncomingMessage, res: ServerResponse, runId: string, from: { relay: boolean; phoneSession: boolean }): Promise<void> {

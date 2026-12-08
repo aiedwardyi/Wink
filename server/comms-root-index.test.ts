@@ -47,7 +47,7 @@ it("adopts direct human steers without adopting control or imported messages", (
   const onChange = new Function("change", "store", "limitWaits", "console", "adoptHumanRoot", "isVoiceLine", prelude);
   const error = vi.fn();
   const message = { id: "steered", sendId: "direct-send", role: "user", kind: "text", steered: true };
-  const change = (patch = {}, imported = false) => onChange({ type: "message", threadId, message: { ...message, ...patch }, imported }, { botByThread: () => null }, {}, { error }, adoptHumanRoot, isVoiceLine);
+  const change = (patch = {}, imported = false) => onChange({ type: "message", threadId, message: { ...message, ...patch }, imported }, { botByThread: () => null, groupByThread: () => undefined }, {}, { error }, adoptHumanRoot, isVoiceLine);
   change();
   const adopted = callerSnapshot(botId, threadId)?.rootId;
   expect(adopted).not.toBe(rootId);
@@ -103,9 +103,9 @@ it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
   const starts: Array<{ call: string; kind: RootStart["kind"]; root: string; tail?: string[] }> = [
     { call: "group.id, threadId, botId", kind: "inherit-thread", root: 'rootForStart(threadId, { kind: "inherit-thread" })' },
     { call: "source.group.id, source.threadId, source.bot.id", kind: "scheduled", root: 'rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id })' },
-    { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.hands", "room.chainAsk"] },
+    { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.hands", "room.chainAsk", "room.parallelPeers ? { peers: room.parallelPeers, followups } : undefined"] },
     { call: "groupId, threadId, next.id", kind: "inherit", root: "rootId", tail: ["undefined", "undefined", "asked"] },
-    { call: "groupId, threadId, responder.id", kind: "human", root: "rootId" },
+    { call: "groupId, threadId, responder.id", kind: "human", root: "rootId", tail: ["undefined", "undefined", "undefined", "parallel"] },
     { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
     { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
   ];
@@ -189,7 +189,7 @@ it("keeps the comms depth cap and wires captured roots into every busy room path
   const busy = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "queueBusyRoomMember");
   const busyPath = ["rootId", "authority", "hands", "chainAsk", "turnRootId"];
   // the lane's hand-off: the teammate's ask is settled, so it carries the ask only for its start recheck, plus the chain's asker
-  expect(busy.map((call) => call.arguments.slice(8).map((arg) => arg.getText(source)))).toEqual([busyPath, busyPath, busyPath, ["rootId", "undefined", "authority ?? true", "asked"]]);
+  expect(busy.map((call) => call.arguments.slice(8).map((arg) => arg.getText(source)))).toEqual([[...busyPath, "parallel?.peers"], [...busyPath, "run?.peers"], [...busyPath, "run?.peers"], ["rootId", "undefined", "authority ?? true", "asked"]]);
   const prepares = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "turnRegistry.prepare");
   expect(prepares).toHaveLength(2);
   for (const call of prepares) expect(call.arguments[0].getText(source)).toContain("rootId");

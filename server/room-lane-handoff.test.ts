@@ -65,7 +65,7 @@ describe("lane hand-off", () => {
   });
 
   it("closes the hand-off window before any outcome returns, and queues only on a call", () => {
-    const settle = section("  if (lane) roomLanes.release(bot.id, threadId, outcome", "  // turn.completed normally performs this cleanup.");
+    const settle = section("  if (lane) roomLanes.release(bot.id, slot, outcome", "  // turn.completed normally performs this cleanup.");
     expect(settle.indexOf("laneHandoffs.close(bot.id, threadId)")).toBeGreaterThan(-1);
     expect(settle.indexOf("laneHandoffs.close(bot.id, threadId)")).toBeLessThan(settle.indexOf('return false;'));
     expect(settle).toContain('if (outcome === "settled" && handedOff && !isCancelled?.())');

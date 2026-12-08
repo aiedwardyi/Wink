@@ -203,6 +203,7 @@ export interface Group {
   /** auto-created bot⇄bot channel (ask_bot exchanges mirror here) */
   dm?: boolean;
   busyBotId?: string | null;
+  running?: Array<{ threadId: string; botId: string; since: number }>;
   /** the room's shared desk - where member turns run their shell tools,
    * overriding each member's own folder; absent = each member's own */
   cwd?: string;

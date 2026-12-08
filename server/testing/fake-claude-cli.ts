@@ -110,6 +110,8 @@
 //   FAKE_CLAUDE_HOLD_DIR  path; a prompt whose last hold:<name> is that name
 //                      answers only once <dir>/<name> exists; a partial:<words>
 //                      after it streams first as one text delta, dashes as spaces
+//   FAKE_CLAUDE_REPLY_FILE  fixture file written to the cwd before playing the reply
+//   FAKE_CLAUDE_GENERATE_TEXT  reply from the one-shot text helper
 //   FAKE_CLAUDE_REJECT_FLAG  a flag the text helper rejects the way an older
 //                      CLI's Commander does: unknown option, exit 1
 //   FAKE_CLAUDE_VERBOSE  1: the json helper prints every message as one array,
@@ -128,7 +130,7 @@ import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFile
 import { execSync, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 
 const forked = process.argv.includes("--fork-session");
 const mode = (forked ? process.env.FAKE_CLAUDE_FORK_MODE : process.env.FAKE_CLAUDE_MODE) ?? "happy";
@@ -201,7 +203,7 @@ if (argAfter("--output-format") === "json") {
   if (Number.isFinite(delayMs) && delayMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
-  const result = { type: "result", subtype: "success", is_error: false, result: "fake generated text", usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
+  const result = { type: "result", subtype: "success", is_error: false, result: process.env.FAKE_CLAUDE_GENERATE_TEXT ?? "fake generated text", usage: { input_tokens: 2, cache_creation_input_tokens: 468, cache_read_input_tokens: 5718, output_tokens: 1436 } };
   const reply = process.env.FAKE_CLAUDE_VERBOSE === "1"
     ? [{ type: "system", subtype: "init", model: "claude-haiku-5-5" }, { type: "assistant", message: { content: [{ type: "text", text: "fake generated text" }] } }, result]
     : result;
@@ -782,6 +784,8 @@ const playTurn = (prompt: JsonValue, held = false) => {
   }
   const replyFixture = forked ? process.env.FAKE_CLAUDE_FORK_FIXTURE : process.env.FAKE_CLAUDE_REPLY_FIXTURE;
   if (replyFixture) {
+    const file = process.env.FAKE_CLAUDE_REPLY_FILE;
+    if (file) writeFileSync(basename(file), readFileSync(file));
     out({ type: "system", subtype: "init", session_id: sessionId, model });
     for (const message of JSON.parse(readFileSync(replyFixture, "utf8"))) out(message);
     turnRunning = false;

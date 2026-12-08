@@ -84,6 +84,6 @@ describe("Live Verify in a team room", () => {
       ts.isCallExpression(node) && node.expression.getText(file) === "createVerifyAuto" ? node : ts.forEachChild(node, walk);
     const call = walk(file)!;
     const skip = (call.arguments[0] as ts.ObjectLiteralExpression).properties.find((property) => property.name?.getText(file) === "skip");
-    expect(skip?.getText(file)).toBe("skip: threadId => isHostedThread(store, threadId)");
+    expect(skip?.getText(file)).toBe("skip: threadId => isHostedThread(store, memberRuns.roomThread(threadId))");
   });
 });

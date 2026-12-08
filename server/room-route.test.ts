@@ -12,6 +12,7 @@ import { ATTACHMENTS_DIR } from "./attachments.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ProviderInstance } from "./contracts.ts";
 import { groupResponders } from "./group-responders.ts";
+import { explicitlyTaggedMembers } from "./rooms/member-runs.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./rooms/asks.ts";
 import { addPerson, closeRoomsDb, createRoom } from "./rooms/db.ts";
@@ -74,6 +75,7 @@ function room(busy: boolean) {
     mentionedBots,
     roomResponders,
     groupResponders,
+    explicitlyTaggedMembers,
     resumePaneWakes: vi.fn(),
     taskPacketForWrite: () => null,
     seedTaskResumePacket: () => ({ instructionId: "i1" }),

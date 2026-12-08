@@ -68,7 +68,7 @@ type BotChatRouteDeps = {
   noteTalked: (botId: string) => void;
   broadcast: (payload: Record<string, unknown>) => void;
   answerRequest: (threadId: string, instanceId: string, requestId: string, behavior: "allow" | "deny" | "answer", message?: string, decidedFor?: { id: string; name: string }) => Promise<RequestOutcome>;
-  closeOpenApprovals: (threadId: string) => void;
+  closeOpenApprovals: (threadId: string, botId?: string) => void;
   requestBehavior: (value: unknown) => "allow" | "deny" | "answer" | null;
   taskPacketForWrite: (threadId: string) => TaskResumePacket | null;
   persistTaskPacket: (packet: TaskResumePacket) => TaskResumePacket | null;
@@ -78,6 +78,7 @@ type BotChatRouteDeps = {
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => TaskResumePacket | null;
   releaseInterruptedBot: (botId: string, threadId: string) => void;
   roomLaneThread?: (botId: string) => string | undefined;
+  memberRunThread?: (roomThreadId: string, botId: string) => string | undefined;
   clearUnattended: (botId: string) => void;
   routines: RoutineManager;
   busyResumeThreads: Set<string>;
@@ -666,11 +667,15 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
         return json(res, 200, { ok: true, returned });
       }
-      const instance = instanceForBot(bot);
       // a bot busy in a ROOM is running on the room's thread - stopping it
       // from its own chat must reach that turn, not just the 1:1 thread
       // a room on the bot's second lane has its own Stop
-      const busyGroup = store.groups.find((g) => g.busyBotId === bot.id && deps.roomLaneThread?.(bot.id) !== g.threadId);
+      const busyGroup = store.groups.find((g) => {
+        const run = deps.memberRunThread?.(g.threadId, bot.id);
+        return (run || g.busyBotId === bot.id) && deps.roomLaneThread?.(bot.id) !== (run ?? g.threadId);
+      });
+      const roomSlot = busyGroup && (deps.memberRunThread?.(busyGroup.threadId, bot.id) ?? busyGroup.threadId);
+      const instance = instanceForBot(bot, roomSlot);
       if (busyGroup) {
         if (expectedThreadId !== undefined && busyGroup.threadId !== expectedThreadId) {
           return json(res, 409, { error: `this bot is working in channel ${busyGroup.id}` });
@@ -692,19 +697,19 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       const stoppedThreadId = busyGroup?.threadId ?? bot.activeThreadId ?? bot.threadId;
       if (inFlight) {
         const epoch = bumpTurnEpoch(bot.id) - 1;
-        markThreadInterrupted(stoppedThreadId, bot.id, epoch);
+        markThreadInterrupted(roomSlot ?? stoppedThreadId, bot.id, epoch);
         flushInterruptedTask(stoppedThreadId, bot.id, "stop");
       }
       if (busyGroup) {
-        await instance?.adapter.interruptTurn(busyGroup.threadId).catch(() => {});
-        closeOpenApprovals(busyGroup.threadId);
+        await instance?.adapter.interruptTurn(roomSlot!).catch(() => {});
+        closeOpenApprovals(busyGroup.threadId, roomSlot === busyGroup.threadId ? undefined : bot.id);
       }
       await instance?.adapter.interruptTurn(bot.threadId).catch(() => {});
       closeOpenApprovals(bot.threadId);
       if (stoppedThreadId !== bot.threadId && stoppedThreadId !== busyGroup?.threadId) {
         await instance?.adapter.interruptTurn(stoppedThreadId).catch(() => {});
       }
-      if (inFlight) releaseInterruptedBot(bot.id, stoppedThreadId);
+      if (inFlight && (!roomSlot || roomSlot === stoppedThreadId)) releaseInterruptedBot(bot.id, stoppedThreadId);
       if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot), returned });
       return json(res, 200, { ok: true, returned });
     },

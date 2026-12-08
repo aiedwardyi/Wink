@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { VerifyCardData } from "../shared/live-verify.ts";
 import type { Message } from "./store.ts";
 import { triesPath } from "./tries.ts";
+import { createVerifyAuto } from "./verify-auto.ts";
 import { createVerifyDoc, type DocStart } from "./verify-doc.ts";
 import { readReplay } from "./verify-replay.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
@@ -550,6 +551,34 @@ it("counts a fix by its own words when nothing follows them on the line", async 
   await write({ 49: "We saw the adress" });
   fixEnded();
   await vi.waitFor(() => expect(cards()[0]).toMatchObject({ status: "completed", fixed: 1, doc: { findingTotal: 1, findings: [{ quote: "adress" }], fixedFindings: [{ quote: "teh" }] } }));
+});
+
+it.each([false, true])("keeps the document card and fix budget after a parallel fix (new slip: %s)", async freshSlip => {
+  const auto = createVerifyAuto({
+    enabled: () => true, freeMemory: () => 8 * 1024 ** 3, startAuto: async () => {},
+    startDocs: doc.schedule, docTurnEnded: doc.ended, log,
+  });
+  const settle = async (threadId: string, turnId: string, humanId: string, roomThreadId?: string, docFix?: string) => {
+    auto.event({ type: "item.completed", itemType: "tool", threadId, turnId, eventId: turnId, provider: "claudeAgent", createdAt: new Date().toISOString(), ok: true, writes: ["script.md"] });
+    await auto.settled({ botId: "bot", threadId, turnId, roomThreadId, docFix, roots: [root], startedAt: Date.now(), depth: 0, ok: true, humanId, humanText: "Write a report", reply: "Updated script.md." });
+  };
+  await write({ 49: "We saw teh adress." });
+  generate.mockResolvedValueOnce(slip(["teh", "the"], ["adress", "address"]));
+  await settle("run-thread", "answer", "human", "thread");
+  await vi.waitFor(() => expect(fix).toHaveBeenCalledOnce());
+
+  const docFix = doc.fixTurn("bot", "thread", fix.mock.calls[0]![2]);
+  expect(docFix).toBeDefined();
+  await write({ 49: freshSlip ? "We recieved the address." : "We saw the adress." });
+  generate.mockResolvedValue(slip(freshSlip ? ["recieved", "received"] : ["adress", "address"]));
+  await settle("thread", "fix", "newer-human", undefined, docFix);
+  await writeFile(join(root, "queue-marker.md"), LINES.join("\n"));
+  doc.schedule({ ...start(["queue-marker.md"]), threadId: "other-thread" });
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledWith(expect.stringContaining("Excerpt of queue-marker.md"), expect.anything()));
+  expect(cards()[0]).toMatchObject({ fixed: freshSlip ? 2 : 1, doc: { findingTotal: 1 } });
+  expect(cards()).toHaveLength(1);
+  if (freshSlip) await vi.waitFor(() => expect(fix).toHaveBeenCalledTimes(2));
+  else expect(fix).toHaveBeenCalledOnce();
 });
 
 it("counts a fix when the same words stay right elsewhere beside the same neighbors", async () => {

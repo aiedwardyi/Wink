@@ -15,9 +15,12 @@ import { DATA_DIR } from "./config.ts";
 import { paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { hasLocalUndeliveredPaneNote, isWakeNote } from "./pane-wake.ts";
+import { MemberRuns } from "./rooms/member-runs.ts";
 import { Store, type Message } from "./store.ts";
 import { triesPath } from "./tries.ts";
 import { turnRegistry } from "./turn-registry.ts";
+import { createVerifyAuto } from "./verify-auto.ts";
+import { createVerifyDoc } from "./verify-doc.ts";
 import { createVerifySite, type VerifyBridge } from "./verify-site.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
@@ -276,6 +279,23 @@ afterEach(async () => {
 });
 
 describe("verify_site caller", () => {
+  it.each([false, true])("checks the caller's room turn (parallel: %s)", async parallel => {
+    const other = store.createBot({}, { seedMessages: false });
+    const room = store.createGroup("Team", [botId, other.id]);
+    threadId = room.threadId;
+    token = callers.token(botId, threadId);
+    turnRegistry.settle("turn-1");
+    turnRegistry.start("turn-1", { botId, threadId, owner: "room", depth: 0 }, parallel ? MemberRuns.threadId(threadId, botId) : threadId);
+    if (parallel) turnRegistry.start("turn-2", { botId: other.id, threadId, owner: "room", depth: 0 }, MemberRuns.threadId(threadId, other.id));
+    bridge!.states = finalStates(result());
+    expect((await tool({ entry: "site" })).body.status).toBe("completed");
+    expect(card()?.owner).toBe(botId);
+    if (parallel) {
+      turnRegistry.settle("turn-1");
+      expect((await tool({ entry: "site" })).status).toBe(409);
+    }
+  });
+
   it("takes the caller from the bearer and ignores body ids", async () => {
     const other = store.createBot({}, { seedMessages: false });
     store.patchBot(botId, { autoApprove: true });
@@ -456,6 +476,57 @@ describe("verify_site hidden checks", () => {
 });
 
 describe("verify_site Auto", () => {
+  it.each([false, true])("posts automatic room checks for completed turns (parallel: %s)", async parallel => {
+    const other = store.createBot({}, { seedMessages: false });
+    const room = store.createGroup("Team", [botId, other.id]);
+    threadId = room.threadId;
+    const startedAt = Date.now();
+    const auto = createVerifyAuto({ enabled: () => true, freeMemory: () => 8 * 1024 ** 3, startAuto: verify.startAuto, cancelQueued: verify.cancelAuto, log: vi.fn() });
+    const turns = (parallel ? [botId, other.id] : [botId]).map((owner, index) => {
+      const runThreadId = parallel ? MemberRuns.threadId(threadId, owner) : threadId;
+      const turnId = `auto-${index}`;
+      auto.event({ eventId: turnId, threadId: runThreadId, turnId, type: "item.completed", itemType: "tool", provider: "claudeAgent", createdAt: new Date().toISOString(), ok: true, writes: [join(work, "site", "index.html")] });
+      return { botId: owner, threadId: runThreadId, roomThreadId: parallel ? threadId : undefined, turnId, startedAt, roots: [work], depth: 0, ok: true, humanId: "human", humanText: "Build a page", reply: "" };
+    });
+    bridge!.states = turns.flatMap(() => finalStates(result()));
+    await Promise.all(turns.map(auto.settled));
+    expect(store.activePath(threadId).flatMap(message => message.verify ? [message.verify.owner] : []).sort()).toEqual(turns.map(turn => turn.botId).sort());
+  });
+
+  it("posts both parallel document checks and returns each fix to the room", async () => {
+    const other = store.createBot({}, { seedMessages: false });
+    threadId = store.createGroup("Team", [botId, other.id]).threadId;
+    const typo = "A sentence with an eror.\n";
+    const content = "The rest of the document is here for the reader.\n".repeat(25);
+    const fixes: Array<{ owner: string; thread: string; prompt: string }> = [];
+    const doc = createVerifyDoc({
+      store, busy: () => false, enabled: () => true, deviceId: () => "device", log: vi.fn(), quietMs: 10,
+      instanceFor: () => ({ generateText: async prompt => JSON.stringify({ findings: prompt.includes(typo.trim()) ? [{ kind: "spelling", quote: "eror", fix: "error", note: "Spelling" }] : [], names: [], dates: [] }) }),
+      fix: async (owner, thread, prompt) => { fixes.push({ owner, thread, prompt }); return true; },
+    });
+    try {
+      const auto = createVerifyAuto({ enabled: () => true, freeMemory: () => 8 * 1024 ** 3, startAuto: verify.startAuto, startDocs: doc.schedule, docTurnEnded: doc.ended, log: vi.fn() });
+      const turns = [botId, other.id].map((owner, index) => {
+        const runThreadId = MemberRuns.threadId(threadId, owner), turnId = `doc-${index}`, file = `report-${index}.md`;
+        writeFileSync(join(work, file), typo + content);
+        auto.event({ eventId: turnId, threadId: runThreadId, turnId, type: "item.completed", itemType: "tool", provider: "claudeAgent", createdAt: new Date().toISOString(), ok: true, writes: [file] });
+        return { botId: owner, threadId: runThreadId, roomThreadId: threadId, turnId, startedAt: Date.now(), roots: [work], depth: 0, ok: true, humanId: "human", humanText: `Write a report called ${file}`, reply: file };
+      });
+      await Promise.all(turns.map(auto.settled));
+      await until(() => fixes.length === 2);
+      const docCards = () => store.activePath(threadId).filter(message => message.verify?.doc);
+      expect(docCards().map(message => message.from?.botId).sort()).toEqual([botId, other.id].sort());
+      expect(fixes.map(({ thread }) => thread)).toEqual([threadId, threadId]);
+      const first = fixes.find(({ owner }) => owner === botId)!;
+      const token = doc.fixTurn(first.owner, first.thread, first.prompt);
+      expect(token).toBeDefined();
+      writeFileSync(join(work, "report-0.md"), typo.replace("eror", "error") + content);
+      doc.ended({ threadId, docFix: token });
+      await until(() => docCards().find(message => message.verify?.owner === botId)?.verify?.fixed === 1);
+      expect(docCards()).toHaveLength(2);
+    } finally { doc.dispose(); }
+  });
+
   it("does not check or save a replay for a static site outside owned roots", async () => {
     bridge!.states = finalStates(result());
     await verify.startAuto({ botId, threadId, entry: join(tmp, "outside"), episode: "outside" });
