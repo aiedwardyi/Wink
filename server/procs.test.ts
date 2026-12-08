@@ -171,22 +171,18 @@ describe("spawnCli direct start", () => {
 describe("cliAbsent", () => {
   const failed = (fields: object) => Object.assign(new Error("failed"), fields);
 
-  it("is missing only when nothing was found to run", () => {
-    expect(cliAbsent(failed({ code: "ENOENT" }), "claude")).toBe(true);
-    expect(cliAbsent(failed({ code: 127 }), "wsl muse")).toBe(true);
+  it("looks up the configured native launcher on an ENOENT failure", async () => {
+    const error = failed({ code: "ENOENT" });
+    expect(await cliAbsent(error, join(dir, "missing.exe"))).toBe(true);
+    expect(await cliAbsent(error, cli)).toBe(false);
   });
 
-  it.skipIf(process.platform !== "win32")("recognizes the Windows shell's command lookup failure", () => {
-    const err = Object.assign(new Error("'claude' is not recognized as an internal or external command,\r\noperable program or batch file."), { code: 1 });
-    expect(cliAbsent(err, "claude")).toBe(true);
-  });
-
-  it("keeps a slow, failing or unanswered CLI installed", () => {
-    expect(cliAbsent(failed({ code: "UNKNOWN", syscall: "spawn" }), "claude")).toBe(false);
-    expect(cliAbsent(failed({ code: null, killed: true, signal: "SIGTERM" }), "claude")).toBe(false);
-    expect(cliAbsent(failed({ code: 1 }), "codex")).toBe(false);
-    expect(cliAbsent(failed({ code: 127 }), "muse")).toBe(false);
-    expect(cliAbsent(null, "claude")).toBe(false);
+  it("keeps a slow, failing or unanswered CLI installed", async () => {
+    expect(await cliAbsent(failed({ code: "UNKNOWN", syscall: "spawn" }), "claude")).toBe(false);
+    expect(await cliAbsent(failed({ code: null, killed: true, signal: "SIGTERM" }), "claude")).toBe(false);
+    expect(await cliAbsent(failed({ code: 1 }), "codex")).toBe(false);
+    expect(await cliAbsent(failed({ code: 127 }), "muse")).toBe(false);
+    expect(await cliAbsent(null, "claude")).toBe(false);
   });
 });
 

@@ -4,6 +4,7 @@
 //
 // No test here spawns a real wsl.exe: the gate's distro listing is injected
 // and procs.execCli is mocked, so the assertions are exact call counts.
+import * as childProcess from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { createAcpDriver, type AcpSupport } from "./drivers/acp/core.ts";
@@ -13,6 +14,8 @@ import type { ProviderInstance } from "./contracts.ts";
 import { recordEvents } from "./testing/events.ts";
 import * as procs from "./procs.ts";
 import { isWslCommand, setWslGateForTests, wslProbeAllowed } from "./wsl-gate.ts";
+
+vi.mock("node:child_process", async (original) => ({ ...await original<typeof childProcess>() }));
 
 const isWsl = (cli: string) => isWslCommand(cli);
 
@@ -61,7 +64,11 @@ beforeEach(() => {
   isAuthenticated = vi.fn(() => true);
   vi.spyOn(procs, "execCli").mockImplementation((cli, _args, _opts, cb) => {
     execCalls.push(cli);
-    cb(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }), "");
+    cb(Object.assign(new Error("unavailable"), { code: isWsl(cli) ? 127 : "ENOENT" }), "");
+  });
+  vi.spyOn(childProcess, "execFile").mockImplementation((_file, _args, _opts, cb) => {
+    cb!(null, "wink-cli-target-missing\n", "");
+    return {} as childProcess.ChildProcess;
   });
   setWslGateForTests({ platform: "win32", env: {}, listRunning });
 });
@@ -108,6 +115,7 @@ describe("snapshot() under the gate", () => {
     const inst = await createInstance();
     const snapshot = await inst.snapshot();
     expect(execCalls.filter(isWsl)).toEqual([]);
+    expect(childProcess.execFile).not.toHaveBeenCalled();
     expect(wslResolveCli).not.toHaveBeenCalled();
     expect(isAuthenticated).not.toHaveBeenCalled();
     expect(snapshot).toEqual({
@@ -131,6 +139,7 @@ describe("snapshot() under the gate", () => {
     const inst = await createInstance();
     const snapshot = await inst.snapshot();
     expect(execCalls).toEqual(["gate-test-cli", "wsl gate-test-cli", "wsl /home/u/.local/bin/gate-test-cli"]);
+    expect(childProcess.execFile).toHaveBeenCalledTimes(2);
     expect(wslResolveCli).toHaveBeenCalledTimes(1);
     expect(snapshot).toEqual({ state: "unavailable", reason: "`gate-test-cli` CLI not found", cliMissing: true });
   });
@@ -190,6 +199,7 @@ describe("turns under the gate", () => {
     });
     await expect(inst.adapter.sendTurn({ threadId: "t-gate", text: "hi" })).rejects.toThrow("ENOENT");
     expect(execCalls.filter(isWsl)).toEqual(["wsl gate-test-cli", "wsl /home/u/.local/bin/gate-test-cli"]);
+    expect(childProcess.execFile).not.toHaveBeenCalled();
   });
 
   it("tells the user WSL is off rather than spawning it under ORBIT_NO_WSL=1", async () => {

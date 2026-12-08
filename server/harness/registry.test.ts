@@ -733,13 +733,13 @@ describe("ProviderRegistry", () => {
     await recovered.disposeAll();
   });
 
-  it("discards a cached missing flag written before CLI timeouts were distinguished", async () => {
+  it.each([2, 3])("discards a cached missing flag from probe revision %s", async (revision) => {
     const cacheDir = mkdtempSync(join(testHome(), "probe-cache-"));
     const { driver } = makeFakeDriver();
     const registry = new ProviderRegistry([driver], { cacheDir });
     try {
       const config = { driver: "fake" };
-      const key = createHash("sha256").update(JSON.stringify([2, process.platform, config, driver.defaultConfig(), driver.models, null])).digest("hex");
+      const key = createHash("sha256").update(JSON.stringify([revision, process.platform, config, driver.defaultConfig(), driver.models, null])).digest("hex");
       const snapshot = { state: "unavailable", reason: "`fake` CLI not found", cliMissing: true };
       writeFileSync(join(cacheDir, "provider-probes.json"), JSON.stringify({ a: { key, snapshot, cliCandidates: [], models: driver.models } }));
       await registry.load({ a: config });

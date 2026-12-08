@@ -8,7 +8,8 @@
 // the engine reads as asleep until the user wakes it.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync } from "node:child_process";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
+import { splitCliString } from "./env-path.ts";
 
 export type WslProbeReason = "turn" | "rescan" | "passive";
 
@@ -21,7 +22,7 @@ export function withWslProbeReason<T>(reason: WslProbeReason, fn: () => T): T {
 }
 
 export function isWslCommand(cli: string): boolean {
-  return /^\s*wsl(\.exe)?(\s|$)/i.test(cli);
+  return /^wsl(\.exe)?$/i.test(win32.basename(splitCliString(cli)[0] ?? ""));
 }
 
 /** Verified on Windows 11 with WSL shut down: this starts wslservice.exe

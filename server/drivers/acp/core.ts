@@ -382,12 +382,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // A later bare success clears it, so a native install always wins.
       let wslCli: string | null = null;
       const effectiveCli = () => wslCli ?? config.cli;
-      // onMiss hears whether each failed target was absent, so one slow route keeps the CLI installed.
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (absent: boolean) => void): Promise<string | null> =>
+      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void): Promise<string | null> =>
         new Promise((resolve) => {
           if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
           execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
-            if (err) onMiss?.(cliAbsent(err, target));
+            if (err) onMiss?.(err, target);
             resolve(err ? null : stdout.trim());
           });
         });
@@ -413,8 +412,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // probes fresh and refreshes the memo; turns reuse the memo.
       let cliProbe: Promise<{ cli: string; version: string } | null> | null = null;
       let cliProbeSawWsl = true;
-      const resolveCli = (probeEnv: NodeJS.ProcessEnv, onMiss?: (absent: boolean) => void) => {
-        const allowWsl = support.wslProbeWrapper === undefined || wslProbeAllowed();
+      const usesWsl = support.wslProbeWrapper !== undefined || isWslCommand(config.cli);
+      const resolveCli = (probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void) => {
+        const allowWsl = !usesWsl || wslProbeAllowed();
         const started = probeCliVersion(config.cli, probeEnv, process.platform, support.wslProbeWrapper, (target, env) => probe(target, env, onMiss), allowWsl ? support.wslResolveCli : undefined).then(
           (probed) => {
             // Side-effect, not a pure read: steers effectiveCli() for all
@@ -1509,11 +1509,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const snapshot = async (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
         withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
           const env = childEnv();
-          const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
-          let absent = true;
-          const probed = await resolveCli(env, (miss) => { absent &&= miss; });
-          if (!probed && gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName), ...(absent ? {} : { cliMissing: false }) };
-          if (!probed) return absent ? cliNotFound(effectiveCli()) : cliNotAnswering(effectiveCli());
+          const gated = usesWsl && !wslProbeAllowed();
+          const misses: { err: Error; cli: string }[] = [];
+          const probed = await resolveCli(env, (err, cli) => misses.push({ err, cli }));
+          if (!probed) {
+            const absent = (await Promise.all(misses.map(({ err, cli }) => cliAbsent(err, cli, { env })))).every(Boolean);
+            if (gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName), ...(absent && !isWslCommand(config.cli) ? {} : { cliMissing: false }) };
+            return absent ? cliNotFound(effectiveCli()) : cliNotAnswering(effectiveCli());
+          }
           const authenticated = await support.isAuthenticated(env, config);
           lastCapture = authenticated ? capture() : null;
           if (input.account) admitted = authenticated === true;

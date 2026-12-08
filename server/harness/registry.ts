@@ -44,7 +44,7 @@ export type RegistryEntry =
   | { instanceId: InstanceId; live?: undefined; shadow: ShadowInstance };
 
 const MODEL_REFRESH_TTL_MS = 5_000;
-const PROBE_REVISION = 3;
+const PROBE_REVISION = 4;
 
 /** The part of a describe() row that costs process launches. */
 interface Probe {

@@ -20,6 +20,7 @@ import { applyCredentialAllowlist } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { guardInput } from "../auto-approve.ts";
 import { cliAbsent, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
+import { withWslProbeReason } from "../wsl-gate.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { captureToolDetail } from "../tool-detail.ts";
 import { startTurnTrace, traceHelperCall, traceRuntimeEvent } from "../turn-timing.ts";
@@ -1148,12 +1149,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   }));
   const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
     const env = childEnv();
-    const { version, absent } = await new Promise<{ version: string | null; absent: boolean }>((resolve) => {
-      execCli(config.cli, ["--version"], { timeout: 8000, env, ...launchPolicy }, (err, stdout) =>
-        resolve({ version: err ? null : stdout.trim(), absent: cliAbsent(err, config.cli) }),
-      );
+    const { err, version, absent } = await withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
+      const probe = { timeout: 8000, env, ...launchPolicy };
+      const { err, stdout } = await new Promise<{ err: Error | null; stdout: string }>((resolve) =>
+        execCli(config.cli, ["--version"], probe, (err, stdout) => resolve({ err, stdout })));
+      return { err, version: stdout.trim(), absent: await cliAbsent(err, config.cli, probe) };
     });
-    if (!version) return absent ? cliNotFound(config.cli) : cliNotAnswering(config.cli);
+    if (err || !version) return absent ? cliNotFound(config.cli) : cliNotAnswering(config.cli);
     const force = opts?.rescan || opts?.refresh;
     const authenticated = input.account ? (await accountStatus(force)).authenticated && engineAccount.type === "chatgpt" : await signedIn(force);
     if (input.account) admitted = authenticated === true;
