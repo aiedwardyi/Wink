@@ -515,7 +515,7 @@ import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes, roomSetupPending } from "./group-routes.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { createVerifySite, verifyBridgeClient, verifyDecisionRunId } from "./verify-site.ts";
-import { createVerifyAuto } from "./verify-auto.ts";
+import { createVerifyAuto, sharesScanRoot } from "./verify-auto.ts";
 import { createWebReader, webReadRoute } from "./web-read.ts";
 import { createVerifyDoc } from "./verify-doc.ts";
 import { LIVE_VERIFY_V0, VERIFY_ROUTES } from "../shared/live-verify.ts";
@@ -8226,7 +8226,7 @@ function startGroupTurn(groupId: string, text: string, replyTo?: Message, sendId
       groupId, threadId, responder.id, 0, spoken, undefined, undefined, cancelled,
       parallel ? message.id : operation.instructionId, undefined, rootId, undefined, undefined, undefined, parallel,
     );
-    if (tagged.length >= 2) {
+    if (tagged.length >= 2 && current && !await roomOutputRootsOverlap(current, threadId, tagged)) {
       const followups: MemberRunTurn["followups"] = [];
       const letGo = memberRuns.hold(threadId, message.id);
       try {
@@ -8280,6 +8280,23 @@ function botOutputRoots(bot: BotRecord, threadId: string, groupId?: string): str
     bot.cwd,
     workspaceDir(bot.id),
   ].filter((root): root is string => Boolean(root));
+}
+
+async function roomOutputRootsOverlap(group: GroupRecord, threadId: string, tagged: BotRecord[]): Promise<boolean> {
+  const task = store.groupTaskByThread(group.id, threadId);
+  // A room folder applies to everyone even before dispatch records the pin.
+  if (!task || (task.pinnedCwd === undefined ? group.cwd : task.pinnedCwd)) return true;
+  const roots = new Map(group.memberIds.flatMap(id => {
+    const bot = store.bot(id);
+    return bot ? [[id, botOutputRoots(bot, threadId, group.id)] as const] : [];
+  }));
+  const overlaps = await Promise.all(tagged.map(({ id }) => {
+    const root = roots.get(id)?.[0];
+    if (!root) return false;
+    const peers = group.memberIds.flatMap(peer => peer === id ? [] : roots.get(peer) ?? []);
+    return sharesScanRoot(root, peers);
+  }));
+  return overlaps.some(Boolean);
 }
 
 function routineProposalPersistence(botId: string, threadId: string) {

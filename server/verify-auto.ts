@@ -125,7 +125,7 @@ async function entryFor(paths: string[], turn: VerifyAutoTurn): Promise<string |
   }
 }
 
-async function sharesScanRoot(root: string, peers: string[]): Promise<boolean> {
+export async function sharesScanRoot(root: string, peers: string[]): Promise<boolean> {
   if (!peers.length) return false;
   const canonical = (path: string) => realpath(path).catch(() => resolve(path));
   const [folder, others] = await Promise.all([canonical(root), Promise.all([...new Set(peers)].map(canonical))]);
