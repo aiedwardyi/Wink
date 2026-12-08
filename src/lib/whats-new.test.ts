@@ -41,6 +41,10 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.322", "1.0.321")).toBe("1.0.322");
     expect(unseenRelease("1.0.322", "1.0.320")).toBe("1.0.322");
   });
+
+  it("shows the 1.0.324 side strip tile on an upgrade from 1.0.323", () => {
+    expect(unseenRelease("1.0.324", "1.0.323")).toBe("1.0.324");
+  });
 });
 
 it("calls a worker 작업자 in Korean, as the rest of the app does", () => {

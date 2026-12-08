@@ -25,6 +25,8 @@ import workerListClip from "@/assets/whats-new/1.0.320-workers.mp4";
 import workerListLightClip from "@/assets/whats-new/1.0.320-workers-light.mp4";
 import workerSlotsClip from "@/assets/whats-new/1.0.322-workers.mp4";
 import workerSlotsLightClip from "@/assets/whats-new/1.0.322-workers-light.mp4";
+import stripClip from "@/assets/whats-new/1.0.324-strip.mp4";
+import stripLightClip from "@/assets/whats-new/1.0.324-strip-light.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -286,6 +288,19 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
   "1.0.323": { tile: "none", reason: "Fixes and polish; no feature tile this release." },
+  "1.0.324": {
+    title: { en: "New in Wink 1.0.324", ko: "Wink 1.0.324 새 기능" },
+    tiles: [
+      {
+        clip: stripClip,
+        lightClip: stripLightClip,
+        title: { en: "Side strip", ko: "사이드 스트립" },
+        line: { en: "Every tab one click away, plus People in groups.", ko: "모든 탭을 한 번에, 그룹에는 멤버 탭도." },
+        show: "pane",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */
