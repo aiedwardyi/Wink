@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { codexResumeReplayRoom, contextWindowFor, nativeCompactAt, nativeReplayBudget, nearNativeCompact, NATIVE_SUMMARY_WINDOW, planCompaction, prepareModelContext, prepareNativeReplay } from "./context-compaction.ts";
 import { ownerTopics } from "./one-mind.ts";
 import type { Message } from "./store.ts";
-import { buildTurnContext, reportedWindow } from "./turn-context.ts";
+import { buildTurnContext, replayDayLine, reportedWindow } from "./turn-context.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
 
 const message = (id: string, text: string, patch: Partial<Message> = {}): Message => ({
@@ -234,7 +234,7 @@ describe("native compaction plan", () => {
     const plan = planCompaction({ ...input, resumeNativeReplay: { compactionId: "saved", budgetTokens: 90_000 } });
     expect(plan).toMatchObject({ needed: false, status: "fits", nativeReplay: true });
     expect(await prepareModelContext({ ...input, plan, taskRecordText: "Goal: keep going" })).toMatchObject({
-      status: "ready", transcript: expect.arrayContaining([{ role: "user", text: "request 0", at: 1_000 }]),
+      status: "ready", transcript: expect.arrayContaining([{ role: "user", text: `${replayDayLine(1_000)}request 0`, at: 1_000 }]),
     });
     expect(planCompaction({ ...input, resumeNativeReplay: { compactionId: "stale", budgetTokens: 90_000 } }).needed).toBe(true);
   });

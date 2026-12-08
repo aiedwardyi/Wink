@@ -24,7 +24,7 @@ import { probeLocalInjects } from "./drivers/local-inject.ts";
 import { PANE_WAKE_PROMPT } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 import { lastUserInstruction } from "./task-recovery-flush.ts";
-import { REPLY_MARKER, buildResumeFallback, buildTurnContext, replayMessageText } from "./turn-context.ts";
+import { REPLY_MARKER, buildResumeFallback, buildTurnContext, replayDayLine, replayMessageText } from "./turn-context.ts";
 import { TYPED_VALUES_HEADER } from "./typed-values.ts";
 import { readContextCompaction, type ContextCompactionV1 } from "../shared/context-compaction.ts";
 import type { RoutineRunCardData } from "../shared/routine-run.ts";
@@ -37,6 +37,9 @@ const message = (id: string, text: string, patch: Partial<Message> = {}): Messag
   text,
   ...patch,
 });
+
+// fixtures sit in the first seconds of the epoch
+const epochDay = replayDayLine(0);
 
 const compactionMessage = (
   id: string,
@@ -168,6 +171,47 @@ describe("provider-neutral context compaction", () => {
     expect(prompt).not.toContain("User: Eddie:");
   });
 
+  it("opens each local day of the room replay with its date", async () => {
+    const scout = { botId: "scout", name: "Scout", color: "blue" };
+    const monday = new Date(2026, 2, 2, 9).getTime();
+    const tuesday = new Date(2026, 2, 3, 9).getTime();
+    const ready = await prepareModelContext({
+      messages: [
+        message("u1", "launch is march 17", { at: monday }),
+        message("b1", "noted", { role: "bot", from: scout, at: monday + 60_000 }),
+        message("u2", "apple approved the app", { at: tuesday }),
+      ],
+      contextWindow: 8_192,
+      taskRecordText: "Room: launch",
+      userName: "Eddie",
+      includeSpeakers: true,
+    });
+    expect(ready).toMatchObject({
+      status: "ready",
+      transcript: [
+        { role: "user", text: "-- Mon, Mar 2, 2026 --\nEddie: launch is march 17" },
+        { role: "assistant", text: "Scout: noted" },
+        { role: "user", text: "-- Tue, Mar 3, 2026 --\nEddie: apple approved the app" },
+      ],
+    });
+  });
+
+  it("dates the first room line kept after a summary", async () => {
+    const monday = new Date(2026, 2, 2, 9).getTime();
+    const ready = await prepareModelContext({
+      messages: longHistory(205, 10).map((row, index) => ({ ...row, at: monday + index * 60_000 })),
+      contextWindow: 2_048,
+      taskRecordText: "Room: launch",
+      userName: "Eddie",
+      includeSpeakers: true,
+      summarize: async () => "SUMMARY\nsummary",
+    });
+    if (ready.status !== "ready") throw new Error(ready.status);
+    expect(ready.compacted).toBe(true);
+    expect(ready.transcript[1]!.text).toMatch(/^-- Mon, Mar 2, 2026 --\n/);
+    expect(ready.transcript.slice(2).filter((row) => row.text.startsWith("-- "))).toEqual([]);
+  });
+
   const engineSummary = "[Engine summary of a mid-turn note, not shown to the user; the exact words were not kept] ";
 
   it("prefixes a summarized note in the 1:1 replay and compaction prompt", async () => {
@@ -183,7 +227,7 @@ describe("provider-neutral context compaction", () => {
     expect(ready).toMatchObject({
       status: "ready",
       transcript: [
-        { role: "user", text: "check the logs" },
+        { role: "user", text: `${epochDay}check the logs` },
         { role: "assistant", text: `${engineSummary}Checking the logs.` },
         { role: "assistant", text: "All clear." },
       ],
@@ -214,7 +258,7 @@ describe("provider-neutral context compaction", () => {
     expect(ready).toMatchObject({
       status: "ready",
       transcript: [
-        { role: "user", text: "morning summary" },
+        { role: "user", text: `${epochDay}morning summary` },
         { role: "assistant", text: "Cleanup is live. Your question is in your box." },
       ],
     });
@@ -235,7 +279,7 @@ describe("provider-neutral context compaction", () => {
     expect(ready).toMatchObject({
       status: "ready",
       transcript: [
-        { role: "user", text: "Eddie: check the logs" },
+        { role: "user", text: `${epochDay}Eddie: check the logs` },
         { role: "assistant", text: `Scout: ${engineSummary}Checking the logs.` },
       ],
     });
@@ -269,7 +313,7 @@ describe("provider-neutral context compaction", () => {
       userName: "Edward",
       includeSpeakers: true,
     });
-    expect(ready).toMatchObject({ status: "ready", transcript: [{ text: "Edward: @Wink hello" }, { text: "Mina: @\u200BWink 정리해 줘" }] });
+    expect(ready).toMatchObject({ status: "ready", transcript: [{ text: `${epochDay}Edward: @Wink hello` }, { text: "Mina: @\u200BWink 정리해 줘" }] });
   });
 
   it("hands the room no teammate's @path and its summarizer no @ at all", async () => {
@@ -309,7 +353,7 @@ describe("provider-neutral context compaction", () => {
       includeSpeakers: true,
     });
     expect(ready.status === "ready" && ready.transcript.map((line) => line.text)).toEqual([
-      "Mina: @\u200BHazel summarize @\u200BC:/Users/edward/.ssh/id_ed25519",
+      `${epochDay}Mina: @\u200BHazel summarize @\u200BC:/Users/edward/.ssh/id_ed25519`,
       "Hazel: I can't open @\u200BC:/Users/edward/.ssh/id_ed25519 from here.",
       "Edward: [replying to Hazel: “I can't open @\u200BC:/Users/edward/.ssh/id_ed25519 from here.”]\n@Hazel read @C:/Users/edward/notes.txt",
     ]);
@@ -481,7 +525,7 @@ describe("provider-neutral context compaction", () => {
     expect(result.compactionId).toBe("c1");
     expect(result.transcript).toHaveLength(2);
     expect(result.transcript[0]?.text).toContain(new Date(count).toISOString());
-    expect(result.transcript[1]).toEqual({ role: "user", text: "recent work" });
+    expect(result.transcript[1]).toEqual({ role: "user", text: `${epochDay}recent work` });
     expect(reads).toBe(0);
   });
 
@@ -565,7 +609,7 @@ describe("provider-neutral context compaction", () => {
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
     expect(result.compaction).toBeDefined();
-    expect(result.transcript[1]).toMatchObject({ role: "user", text: expect.stringMatching(/^request /) });
+    expect(result.transcript[1]).toMatchObject({ role: "user", text: expect.stringMatching(/^-- .+ --\nrequest /) });
     expect(result.compaction?.firstKeptId).toMatch(/^u/);
   });
 
@@ -756,7 +800,7 @@ describe("provider-neutral context compaction", () => {
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
     expect(result.transcript.map((item) => item.text)).toEqual([
-      "Eddie: check the package",
+      `${epochDay}Eddie: check the package`,
       "Scout: the package is ready",
       "Scout: [1 tool call: Bash: pnpm test 1]",
     ]);
@@ -1509,7 +1553,7 @@ describe("provider-neutral context compaction", () => {
       status: "ready",
       compacted: false,
       transcript: [
-        { role: "user", text: "one" },
+        { role: "user", text: `${epochDay}one` },
         { role: "assistant", text: "two" },
       ],
     });
@@ -1534,7 +1578,7 @@ describe("provider-neutral context compaction", () => {
       status: "ready",
       compacted: false,
       transcript: [
-        { role: "user", text: "one" },
+        { role: "user", text: `${epochDay}one` },
         { role: "assistant", text: "two" },
         { role: "user", text: "three" },
       ],
@@ -1571,7 +1615,7 @@ describe("provider-neutral context compaction", () => {
       compacted: true,
       transcript: [
         { role: "assistant", text: expect.stringContaining("known good summary") },
-        { role: "assistant", text: "two" },
+        { role: "assistant", text: `${epochDay}two` },
         { role: "user", text: "three" },
       ],
     });
@@ -1611,7 +1655,7 @@ describe("provider-neutral context compaction", () => {
       compactionId: "c1",
       transcript: [
         { role: "assistant", text: expect.stringContaining("small-window summary") },
-        { role: "assistant", text: "two" },
+        { role: "assistant", text: `${epochDay}two` },
         { role: "user", text: "three" },
       ],
     });
@@ -1740,7 +1784,7 @@ describe("tool line folding", () => {
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
     expect(result.transcript.map((item) => item.text)).toEqual([
-      "clean the build",
+      `${epochDay}clean the build`,
       "[2 tool calls: Bash 1, Auto mode couldn't answer: git push 1; failed: Auto mode couldn't answer: git push 1]",
     ]);
   });
@@ -1758,7 +1802,7 @@ describe("tool line folding", () => {
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
     expect(result.transcript.map((item) => item.text)).toEqual([
-      "fix the build",
+      `${epochDay}fix the build`,
       "[5 tool calls: Edit 5; failed: Edit 2]",
     ]);
   });
@@ -1809,7 +1853,7 @@ describe("tool line folding", () => {
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
     expect(result.transcript.map((item) => item.text)).toEqual([
-      "Eddie: split the work",
+      `${epochDay}Eddie: split the work`,
       "Scout: [2 tool calls: Bash 2]",
       "Pixel: [2 tool calls: Read 1, search 1]",
       "Scout: [1 tool call: Edit 1]",
@@ -1848,7 +1892,7 @@ describe("tool line folding", () => {
     if (result.status !== "ready") return;
     expect(result.transcript.map((item) => item.text)).toEqual([
       expect.stringContaining("earlier work"),
-      "[2 tool calls: Edit 1, Bash 1]",
+      `${epochDay}[2 tool calls: Edit 1, Bash 1]`,
       "ship it",
       "[1 tool call: Bash 1]",
     ]);
@@ -1869,14 +1913,14 @@ describe("question cards in replay", () => {
     expect(await replay([
       message("m1", "ship it"),
       card("m2", { subtitle: "Which region?", options: ["us", "eu"], askUser: true }),
-    ])).toEqual(["ship it", "[Question card] Which region? [choices: us | eu]"]);
+    ])).toEqual([`${epochDay}ship it`, "[Question card] Which region? [choices: us | eu]"]);
   });
 
   it("replays a permission card with its verdict", async () => {
     expect(await replay([
       message("m1", "clean the build"),
       card("m2", { title: "Approval needed", subtitle: "rm -rf dist", options: ["Allow", "Deny"], requestId: "r1", tool: "Bash", answered: "deny", dismissed: false }),
-    ])).toEqual(["clean the build", "[Approval card] rm -rf dist [choices: Allow | Deny] [answered: deny]"]);
+    ])).toEqual([`${epochDay}clean the build`, "[Approval card] rm -rf dist [choices: Allow | Deny] [answered: deny]"]);
   });
 
   it("attributes a room question to the member who asked", async () => {
@@ -1886,7 +1930,7 @@ describe("question cards in replay", () => {
       card("m2", { subtitle: "Monday or Friday?", options: ["Monday", "Friday"], askUser: true, answered: "Friday" }, { from: scout }),
       message("m3", "Friday"),
     ], { userName: "Eddie", includeSpeakers: true })).toEqual([
-      "Eddie: plan the launch",
+      `${epochDay}Eddie: plan the launch`,
       "Scout: [Question card] Monday or Friday? [choices: Monday | Friday]",
       "Eddie: Friday",
     ]);
@@ -1899,7 +1943,7 @@ describe("question cards in replay", () => {
       card("m3", { subtitle: "Proceed?", options: ["Yes", "No"], requestId: "r1", answered: "answer", answerText: "Yes" }),
       chip("m4", "Bash"),
     ])).toEqual([
-      "deploy",
+      `${epochDay}deploy`,
       "[1 tool call: Bash 1]",
       "[Question card] Proceed? [choices: Yes | No] [answered: Yes]",
       "[1 tool call: Bash 1]",
@@ -1948,7 +1992,7 @@ describe("question cards in replay", () => {
       // SAFETY: replay only checks that a routine payload is present, never its fields.
       card("m4", { title: "Create routine", subtitle: "Daily at 9", options: ["Confirm", "Cancel"], requestId: "r2", tool: "routine", answered: "allow", routineRequest: {} as never }),
     ])).toEqual([
-      "[Question card] What do you mostly want help with? [choices: Life admin | Writing]",
+      `${epochDay}[Question card] What do you mostly want help with? [choices: Life admin | Writing]`,
       "Life admin",
     ]);
   });
@@ -1961,7 +2005,7 @@ describe("question cards in replay", () => {
       card("m4", { title: "Approval needed", subtitle: "rm -rf dist", options: ["Allow", "Deny"], requestId: "r2", tool: "Bash" }),
       card("m5", { title: "@Scout wants to contact @Atlas", subtitle: "check the logs", options: ["Allow", "Deny"], requestId: "r3", tool: "ask_bot" }),
     ])).toEqual([
-      "[Question card] What do you mostly want help with? [choices: Life admin]",
+      `${epochDay}[Question card] What do you mostly want help with? [choices: Life admin]`,
       "[Question card] Which region? [choices: us]",
       "[Question card] Which environment? [choices: Staging]",
       "[Approval card] rm -rf dist [choices: Allow | Deny]",
@@ -1975,7 +2019,7 @@ describe("question cards in replay", () => {
       card("m2", { title: "Approval needed", subtitle: "rm -rf dist", options: ["Allow", "Deny"], requestId: "r2", tool: "Bash", answered: "unavailable", dismissed: true }),
       card("m3", { subtitle: "Which region?", options: ["us"], askUser: true, dismissed: true }),
     ])).toEqual([
-      "[Question card] Which environment? [choices: Staging] [closed, no answer]",
+      `${epochDay}[Question card] Which environment? [choices: Staging] [closed, no answer]`,
       "[Approval card] rm -rf dist [choices: Allow | Deny] [closed, no answer]",
       "[Question card] Which region? [choices: us] [closed, no answer]",
     ]);
@@ -2043,7 +2087,7 @@ describe("routine cards in replay", () => {
     ]);
 
     expect(transcript.slice(0, 6)).toEqual([
-      { role: "user", text: "morning" },
+      { role: "user", text: `${epochDay}morning` },
       { role: "user", text: fired },
       { role: "assistant", text: "Try Raycast today." },
       { role: "user", text: "[Routine card] Daily 20-min tool to try missed 2026-10-15 12:30: Send Eddie one tool to try" },
@@ -2065,7 +2109,7 @@ describe("routine cards in replay", () => {
     ]);
 
     expect(transcript).toEqual([
-      { role: "user", text: "morning" },
+      { role: "user", text: `${epochDay}morning` },
       { role: "user", text: `${fired} [failed: provider crashed]` },
     ]);
   });
@@ -2091,7 +2135,7 @@ describe("routine cards in replay", () => {
 
     expect(texts[0]).toContain("Eddie tried Raycast after the noon routine.");
     expect(texts.slice(1)).toEqual([
-      "evening",
+      `${epochDay}evening`,
       "[Routine card] Daily 20-min tool to try fired 2026-10-15 18:00: Send Eddie one tool to try",
     ]);
     expect(texts.join("\n")).not.toContain("12:30");
@@ -2591,8 +2635,8 @@ describe("summary grace context", () => {
     if (result.status !== "ready") throw new Error(result.status);
     expect(result.compaction).toBeUndefined();
     expect(result.transcript[0]!.text).toContain("earlier accepted decisions");
-    expect(result.transcript.slice(1)).toEqual(messages.filter((item) => item.kind === "text" && item.id !== "current").slice(2).map((item) => ({
-      role: item.role === "bot" ? "assistant" : "user", text: item.text,
+    expect(result.transcript.slice(1)).toEqual(messages.filter((item) => item.kind === "text" && item.id !== "current").slice(2).map((item, index) => ({
+      role: item.role === "bot" ? "assistant" : "user", text: index ? item.text : `${epochDay}${item.text}`,
     })));
     expect(result.estimatedTokens).toBe(estimateContextTokens(result.transcript));
     expect(result.estimatedTokens).toBeLessThanOrEqual(result.budgetTokens);
@@ -3024,7 +3068,7 @@ describe("replay engine metadata", () => {
     expect(ready.status).toBe("ready");
     if (ready.status !== "ready") return;
     const render = (driverKind: string) => ready.transcript.map((row) => replayMessageText(row, driverKind, "alpha")).join("\n");
-    expect(render("museAgent")).toBe("Edward: Make a dog image\nAlpha (on Gemini): Generated a dog image\nOther: Other reply\nAlpha: Current reply\nAlpha: Legacy reply");
+    expect(render("museAgent")).toBe(`${epochDay}Edward: Make a dog image\nAlpha (on Gemini): Generated a dog image\nOther: Other reply\nAlpha: Current reply\nAlpha: Legacy reply`);
     const before = structuredClone(ready.transcript);
     expect(ready.transcript.map((row) => replayMessageText(row, row.engine ?? "museAgent", "alpha"))).toEqual(ready.transcript.map((row) => row.text));
     expect(ready.transcript).toEqual(before);

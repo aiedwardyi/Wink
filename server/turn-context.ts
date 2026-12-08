@@ -28,15 +28,23 @@ export function replayEngineTag(engine?: string, driverKind?: string, model?: st
   return name && currentEngine && engine !== currentEngine ? ` (on ${name})` : "";
 }
 
+const DAY_LINE = /^-- [^\n]+ --\n/;
+
+const DAY_FORMAT = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+
+export const replayDayLine = (at: number) => `-- ${DAY_FORMAT.format(at)} --\n`;
+
 export function replayMessageText(message: ReplayMessage, driverKind: string, botId?: string, model?: string): string {
   if (message.role !== "assistant" || (botId && message.speaker?.botId !== botId)) return message.text;
   const tag = replayEngineTag(message.engine, driverKind, model);
   if (!tag) return message.text;
   const speaker = message.speaker?.name;
+  const day = DAY_LINE.exec(message.text)?.[0] ?? "";
+  const text = message.text.slice(day.length);
   const prefix = speaker ? `${speaker}: ` : "";
-  return speaker && message.text.startsWith(prefix)
-    ? `${speaker}${tag}: ${message.text.slice(prefix.length)}`
-    : `${tag.trimStart()} ${message.text}`;
+  return speaker && text.startsWith(prefix)
+    ? `${day}${speaker}${tag}: ${text.slice(prefix.length)}`
+    : `${day}${tag.trimStart()} ${text}`;
 }
 
 function replayLine(message: ReplayMessage, driverKind?: string, model?: string): string {

@@ -46,6 +46,7 @@ function normalize(lines: Array<Record<string, any>>, home: string, port: number
       })
       .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z/g, "<time>")
       .replace(/\b1\d{12}\b/g, "<ms>")
+      .replace(/-- \w{3}, \w{3} \d{1,2}, \d{4} --/g, "-- <day> --")
       .replace(/(<tmp>(?:\\\\|\/)[\w-]+-)[A-Za-z0-9]{6}\b/g, "$1XXXXXX")
       .replace(/\b(?=[\w-]*\d)(?=[\w-]*[a-z])[\w-]{32,}\b/g, "<token>");
   };

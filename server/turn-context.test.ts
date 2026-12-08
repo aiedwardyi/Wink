@@ -1263,6 +1263,11 @@ describe("replay engine provenance", () => {
     expect(replayMessageText({ ...message, engine: undefined }, driverKind)).toBe(message.text);
     expect(replayMessageText({ ...message, role: "user" }, driverKind)).toBe(message.text);
   });
+
+  it("tags a room line after its day line", () => {
+    const message = { role: "assistant" as const, text: "-- Mon, Mar 2, 2026 --\nScout: Generated a dog image", engine: "codex", speaker: { botId: "scout", name: "Scout" } };
+    expect(replayMessageText(message, "claudeAgent", "scout")).toBe("-- Mon, Mar 2, 2026 --\nScout (on Codex): Generated a dog image");
+  });
 });
 
 describe("fresh-session memory block", () => {

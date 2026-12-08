@@ -9,7 +9,7 @@ import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedVal
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
 import { STOPPED_PREFIX } from "./stopped-reply.ts";
-import type { NativePrompt, ReplayMessage, ResumeSeed, SessionPrompt } from "./turn-context.ts";
+import { replayDayLine, type NativePrompt, type ReplayMessage, type ResumeSeed, type SessionPrompt } from "./turn-context.ts";
 import {
   CONTEXT_COMPACTION_VERSION,
   readContextCompaction,
@@ -710,6 +710,17 @@ function replayMessage({ role, text, engine, speaker }: ReplayUnit): ReplayMessa
   return message;
 }
 
+function withDays(units: ReplayUnit[], messages: Message[]): ReplayUnit[] {
+  let day = "";
+  return units.map((unit) => {
+    const at = messages[unit.pathIndex]?.at;
+    const line = Number.isFinite(at) ? replayDayLine(at!) : day;
+    if (line === day) return unit;
+    day = line;
+    return { ...unit, text: line + unit.text };
+  });
+}
+
 function compactionAt(
   messages: Message[],
   pathIndex: number,
@@ -1142,7 +1153,7 @@ export function planCompaction(input: {
   );
   const currentTranscript = [
     ...(previous ? [summaryMessage(storedSummary, input.messages[previous.coveredIndex]!.at, input.includeSpeakers)] : []),
-    ...units.map(replayMessage),
+    ...withDays(units, input.messages).map(replayMessage),
   ];
   const currentTokens = estimateContextTokens(currentTranscript);
   // Counting bot bubbles made compaction a function of the bot's chattiness;
@@ -1481,7 +1492,7 @@ export async function prepareModelContext(input: {
   }
 
   const record = compactionRecord(plan, summary, input.goals);
-  const transcript = [summaryMessage(record.summary, coveredThrough.at, input.includeSpeakers), ...tail.map(replayMessage)];
+  const transcript = [summaryMessage(record.summary, coveredThrough.at, input.includeSpeakers), ...withDays(tail, input.messages).map(replayMessage)];
   const estimatedTokens = estimateContextTokens(transcript);
   if (estimatedTokens > budgetTokens) {
     return failedContext("Context summarization could not fit the selected model window.", previous);
@@ -1530,7 +1541,7 @@ export async function buildCompaction(input: {
   if (segment.status === "too-large") return { status: "failed", result: "error" };
   if (segment.status === "error") return { status: "failed", result: segment.result };
   const record = compactionRecord(plan, segment.summary, input.goals);
-  const transcript = [summaryMessage(record.summary, plan.coveredThrough.at), ...plan.tail.map(replayMessage)];
+  const transcript = [summaryMessage(record.summary, plan.coveredThrough.at), ...withDays(plan.tail, input.messages).map(replayMessage)];
   if (estimateContextTokens(transcript) > plan.budgetTokens) return { status: "failed", result: "over-budget" };
   const validated = readContextCompaction({ value: record });
   return validated.status === "valid" ? { status: "ready", compaction: validated.value } : { status: "failed", result: "error" };

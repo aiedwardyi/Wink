@@ -5,6 +5,7 @@ import { paneNotesForTurn, paneNotesSinceLastUserTurn, prepareModelContext } fro
 import { launchNoteFor, launchNoteText } from "./launch-note.ts";
 import type { Message } from "./store.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
+import { replayDayLine } from "./turn-context.ts";
 
 const ACCESS = { url: "http://127.0.0.1:52150", token: "bridge-token" };
 const LABEL = "THEME-CYCLE | Sonnet 5.5 | medium";
@@ -73,6 +74,6 @@ describe("launchNoteText", () => {
     const replay = await prepareModelContext({ messages: path, contextWindow: 8_192, taskRecordText: "Goal: run workers" });
     expect(replay.status).toBe("ready");
     if (replay.status !== "ready") return;
-    expect(replay.transcript.map((unit) => unit.text)).toEqual(["Spawn the workers", "Three workers running"]);
+    expect(replay.transcript.map((unit) => unit.text)).toEqual([`${replayDayLine(1)}Spawn the workers`, "Three workers running"]);
   });
 });

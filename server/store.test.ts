@@ -21,7 +21,7 @@ import { agentRoster, Store, titleFromMessage, type BotRecord, type StoreChange 
 import { nextWinkAvatar } from "../shared/bot-avatar.ts";
 import * as taskState from "./task-state.ts";
 import { readTaskResumePacket, type TaskResumePacket } from "./task-state.ts";
-import { buildResumeFallback, engineIsFresh } from "./turn-context.ts";
+import { buildResumeFallback, engineIsFresh, replayDayLine } from "./turn-context.ts";
 import { workspaceDir } from "./workspace.ts";
 import * as compactionSchema from "../shared/context-compaction.ts";
 import { readContextCompaction } from "../shared/context-compaction.ts";
@@ -1584,7 +1584,7 @@ describe("Store", () => {
     expect(prepared.status).toBe("ready");
     if (prepared.status !== "ready") return;
     expect(prepared.transcript).toEqual([
-      { role: "user", text: "Prepare the release" },
+      { role: "user", text: `${replayDayLine(store.activePath(bot.threadId)[0]!.at)}Prepare the release` },
       { role: "assistant", text: "[Question card] Use staging or production for the release? [choices: Staging | Production]" },
       { role: "user", text: "Staging" },
     ]);
@@ -1607,7 +1607,7 @@ describe("Store", () => {
     expect(prepared.status).toBe("ready");
     if (prepared.status !== "ready") return;
     expect(prepared.transcript.map((item) => item.text)).toEqual([
-      "Ship it",
+      `${replayDayLine(store.activePath(bot.threadId)[0]!.at)}Ship it`,
       "[Question card] Which environment? [choices: Staging | Production] [answered: Production]",
     ]);
   });
