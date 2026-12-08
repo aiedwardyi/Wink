@@ -867,6 +867,42 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(sentCalls(dump).map((call) => call.method)).toEqual(["initialize", "initialized", "plugin/reconcile", "thread/start", "turn/start"]);
   });
 
+  it("starts the turn when plugin/reconcile is never answered", async () => {
+    await create();
+    let onReconcile!: () => void;
+    const reconcile = new Promise<void>((resolve) => { onReconcile = resolve; });
+    let threadStarted = false;
+    const spawn = procs.spawnCli;
+    vi.spyOn(procs, "spawnCli").mockImplementation((...args) => {
+      const child = spawn(...args);
+      const stdin = child.stdin!;
+      const write = stdin.write;
+      vi.spyOn(stdin, "write").mockImplementation((chunk, ...args) => {
+        const { method } = JSON.parse(String(chunk));
+        if (method === "plugin/reconcile") {
+          onReconcile();
+          return true;
+        }
+        if (method === "thread/start") threadStarted = true;
+        return Reflect.apply(write, stdin, [chunk, ...args]);
+      });
+      return child;
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await instance.adapter.sendTurn({ threadId: "t-reconcile-silent", text: "go", cwd: scratch });
+      await reconcile;
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(threadStarted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(threadStarted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+  });
+
   it("never hands a reader turn the warm app-server a full-access turn left on the thread", async () => {
     await create({ mode: "resume", fullAuto: true });
     const spawn = vi.spyOn(procs, "spawnCli");

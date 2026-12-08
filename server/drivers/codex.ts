@@ -531,19 +531,19 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         } catch {}
         appendNative(threadId, { dir: "out", source: "codex.app-server", msg: obj });
       };
-      const request = (method: string, params: unknown, timeoutMs: number | null = 60_000) =>
+      const request = (method: string, params: unknown, timeoutMs = 60_000) =>
         new Promise<any>((resolve, reject) => {
           const id = server.nextId++;
           const endRequest = trace?.rpc(method, id, attempt);
           // a wedged app-server can accept stdin and never reply; without this
           // the handshake await hangs forever and the bot stays busy for good
-          const timer = timeoutMs === null ? undefined : setTimeout(() => {
+          const timer = setTimeout(() => {
             if (rpcPending.delete(id)) {
               endRequest?.("timeout");
               reject(new Error(`codex ${method} timed out after ${timeoutMs}ms`));
             }
           }, timeoutMs);
-          timer?.unref?.();
+          if (typeof timer.unref === "function") timer.unref();
           rpcPending.set(id, {
             resolve: (v) => {
               clearTimeout(timer);
@@ -975,8 +975,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         initialized = true;
         if (!warm && !turn.readOnly) {
           try {
-            // Reconciliation owns its fetch timeout.
-            await request("plugin/reconcile", {}, null);
+            await request("plugin/reconcile", {});
             await request("skills/list", { cwds: [cwd] });
           } catch {}
           if (state.settled || stopRequested) return;
