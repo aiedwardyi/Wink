@@ -8,7 +8,7 @@ import { sha8 } from "../../server/memory-clean.ts";
 import { isMemoryTopicName, loadedMemory, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, PARKED_COPY } from "../../server/workspace.ts";
 import { DREAMED_FILE, DREAMED_HEAD } from "../../server/dream-archive.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
-import { atoms, eolOf, isPointer, isRule, keepsAtoms, parseLines, SAYS_WHEN, size, staysLoaded, subsequence, type Files } from "./notes.ts";
+import { atoms, eolOf, isPointer, isRule, keepLineEndings, keepsAtoms, lineEnding, parseLines, SAYS_WHEN, size, splitLines, staysLoaded, subsequence, type Files } from "./notes.ts";
 
 export type Kind = "file_note" | "file_clause" | "slim_pointer" | "merge" | "trim" | "fix" | "rewrite";
 /** Changes that move words out of MEMORY.md into a side file: recall must still find them there. */
@@ -266,9 +266,15 @@ export async function fileProposal(files: Files, v: Variant, tag: string): Promi
     const movePlanned = movePlan(raw, filing, sha8(raw));
     const sides = Object.fromEntries(Object.keys(filing.topics).map((name) => [name, files[`memory/${name}`] ?? ""]));
     const moved = applyMove(raw, sides, movePlanned);
-    const out: Files = { ...files, "MEMORY.md": moved.memory };
-    for (const [name, text] of Object.entries(moved.side)) if (text !== sides[name] || files[`memory/${name}`] !== undefined) out[`memory/${name}`] = text;
-    for (const [name, text] of Object.entries(moved.side)) if (!text) delete out[`memory/${name}`];
+    // applyMove can leave the CR half of a separator when it removes an unterminated last line.
+    const memory = raw.endsWith("\r") ? moved.memory : moved.memory.replace(/\r$/, "");
+    const out: Files = { ...files, "MEMORY.md": keepLineEndings(raw, memory) };
+    for (const [name, text] of Object.entries(moved.side)) {
+      const path = `memory/${name}`;
+      const have = sides[name]!;
+      if (!text) delete out[path];
+      else if (text !== have) out[path] = have + text.slice(have.length).replace(/\r?\n/g, eolOf(files[path] ?? raw));
+    }
     return out;
   };
   const apply = (keep: ReadonlySet<string>): Files => {
@@ -404,6 +410,7 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
   if (reply.error) return { changes: [], apply: () => files, reasons: { "writer error": 1 }, usage, due: true };
   const asked = jsonOf<{ changes?: Raw[] }>(reply.text)?.changes ?? [];
   const pointed = new Set(reachedFiles(files).map(({ name }) => `memory/${name}`));
+  const newPointers = new Map<string, string>();
   const used = new Set<number>();
   const changes: Change[] = [];
   const editable = (index: number) => {
@@ -457,9 +464,10 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
         }
         if (!good.length) throw new Error("no note it may move");
         let pointer: string | null = null;
-        if (!pointed.has(topic) && !changes.some((change) => change.topic === topic && change.pointer)) {
+        if (!pointed.has(topic) && !newPointers.has(topic)) {
           pointer = String(item.pointer ?? "").trim();
           if (!pointer.startsWith("- ") || !pointer.includes(topic) || !SAYS_WHEN.test(pointer) || /[\r\n]/.test(pointer) || size(pointer) > MEMORY_LINE_MAX_BYTES) throw new Error("pointer refused");
+          newPointers.set(topic, pointer);
         }
         indexes.forEach((index) => used.add(index));
         // one change per note, so a gate holds only the note it failed on; the pointer rides on each and is written once
@@ -545,7 +553,10 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
   }
   reasons.proposed = asked.length;
   reasons.valid = changes.length;
-  const apply = (keep: ReadonlySet<string>): Files => applyEdits(files, changes.filter((change) => keep.has(change.id)), runId, today);
+  const apply = (keep: ReadonlySet<string>): Files => applyEdits(files, changes.filter((change) => keep.has(change.id)).map((change) => {
+    const pointer = change.kind === "file_note" ? newPointers.get(change.topic!) : undefined;
+    return pointer && !change.pointer ? { ...change, pointer } : change;
+  }), runId, today);
   return { changes, apply, reasons, usage, due: true };
 }
 
@@ -553,8 +564,8 @@ export async function editProposal(files: Files, v: Variant, tag: string, runId:
 export function applyEdits(files: Files, changes: readonly Change[], runId: string, today: string): Files {
   if (!changes.length) return files;
   const raw = files["MEMORY.md"] ?? "";
-  const lines = raw.split("\n");
-  const cr = (index: number) => (lines[index]?.endsWith("\r") ? "\r" : "");
+  const lines = splitLines(raw);
+  const ending = (index: number) => lineEnding(lines[index]!);
   const replace = new Map<number, string[]>();
   const append = new Map<string, string[]>();
   const archive: string[] = [];
@@ -564,32 +575,32 @@ export function applyEdits(files: Files, changes: readonly Change[], runId: stri
     if (change.kind === "file_note") {
       change.lines.forEach((index) => replace.set(index, []));
       if (change.pointer && !pointedNow.has(change.topic!)) {
-        replace.set(first, [`${change.pointer}${cr(first)}`]);
+        replace.set(first, [`${change.pointer}${ending(first)}`]);
         pointedNow.add(change.topic!);
       }
       append.set(change.topic!, [...(append.get(change.topic!) ?? []), ...change.text.split("\n")]);
     } else if (change.kind === "file_clause" || change.kind === "slim_pointer") {
-      replace.set(first, [`${change.next}${cr(first)}`]);
+      replace.set(first, [`${change.next}${ending(first)}`]);
       append.set(change.topic!, [...(append.get(change.topic!) ?? []), change.text]);
     } else {
       change.lines.forEach((index) => replace.set(index, []));
-      replace.set(first, [`${change.next}${cr(first)}`]);
+      replace.set(first, [`${change.next}${ending(first)}`]);
       const reason = change.kind === "merge" ? "merged into one line" : change.kind === "trim" ? "trimmed, words only" : `corrected by MEMORY.md:${(change.by ?? 0) + 1}`;
       // a corrected value is struck, so recall never serves it as current (DREAM-REVIEW-FABLE example 3)
       for (const [k, text] of change.text.split("\n").entries()) archive.push(change.kind === "fix" ? `- ~~${text.replace(/^\s*[-*+]\s+/, "")}~~` : text, `  - from MEMORY.md:${change.lines[k]! + 1} on ${today}: ${reason}`);
     }
   }
-  const out: Files = { ...files, "MEMORY.md": lines.flatMap((line, index) => (replace.has(index) ? replace.get(index)! : [line])).join("\n") };
+  const out: Files = { ...files, "MEMORY.md": lines.flatMap((line, index) => replace.get(index) ?? [line]).join("") };
   for (const [topic, added] of append) {
-    // DREAM-CHECKS-C c5: an appended side file keeps its line endings; a new one takes MEMORY.md's.
     const eol = eolOf(files[topic] ?? raw);
-    const toEol = (text: string) => text.replaceAll("\r\n", "\n").replaceAll("\r", "\n").replaceAll("\n", eol);
-    const have = toEol(files[topic] ?? "");
-    out[topic] = `${have}${have && !have.endsWith(eol) ? eol : ""}${added.map((line) => toEol(line)).join(eol)}${eol}`;
+    const have = files[topic] ?? "";
+    out[topic] = `${have}${have && !have.endsWith("\n") ? eol : ""}${added.join("\n").replace(/\r?\n/g, eol)}${eol}`;
   }
   if (archive.length) {
-    const have = files[DREAMED_FILE] ?? DREAMED_HEAD;
-    out[DREAMED_FILE] = `${have}${have.endsWith("\n") ? "" : "\n"}\n## ${today} (run ${runId})\n${archive.join("\n")}\n`;
+    const eol = eolOf(files[DREAMED_FILE] ?? raw);
+    const have = files[DREAMED_FILE] ?? DREAMED_HEAD.replaceAll("\n", eol);
+    const entry = `\n## ${today} (run ${runId})\n${archive.join("\n")}\n`;
+    out[DREAMED_FILE] = `${have}${have.endsWith("\n") ? "" : eol}${entry.replace(/\r?\n/g, eol)}`;
   }
   return out;
 }

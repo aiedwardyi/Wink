@@ -6,8 +6,15 @@ import { dirname, join, resolve, sep } from "node:path";
 
 export const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 export const size = (text: string) => Buffer.byteLength(text, "utf8");
-/** A text's line-ending style: CRLF when it holds any, else LF. */
-export const eolOf = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
+export function eolOf(text: string): "\r\n" | "\n" {
+  const crlf = text.match(/\r\n/g)?.length ?? 0;
+  const total = text.match(/\n/g)?.length ?? 0;
+  return crlf * 2 > total ? "\r\n" : "\n";
+}
+
+export const splitLines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+export const lineEnding = (line: string) => line.endsWith("\r\n") ? "\r\n" : line.endsWith("\n") ? "\n" : "";
+const lineBody = (line: string) => line.replace(/\r?\n$/, "");
 /** "MEMORY.md", "memory/a.md", "memory/sub/b.md" -> text */
 export type Files = Record<string, string>;
 
@@ -195,6 +202,30 @@ export function lineMap(a: string[], b: string[]): Map<number, number> {
   }
   while (i < a.length && j < b.length) map.set(j++, i++);
   return map;
+}
+
+export function keepLineEndings(before: string, after: string): string {
+  const [old, next] = [splitLines(before), splitLines(after)];
+  const map = lineMap(old.map(lineBody), next.map(lineBody));
+  const eol = eolOf(before);
+  return next.map((line, index) => {
+    const from = map.get(index);
+    const existing = from === undefined ? "" : lineEnding(old[from]!);
+    return lineBody(line) + (existing || (lineEnding(line) ? eol : ""));
+  }).join("");
+}
+
+export function changedLineEndings(before: string, after: string): boolean {
+  if (after.startsWith(before)) return false;
+  const old = splitLines(before);
+  // Match exact lines first so removing one of two identical lines with different endings can land.
+  return hunks(old, splitLines(after)).some(({ from, to, lines }) => {
+    const removed = old.slice(from, to);
+    return [...lineMap(removed.map(lineBody), lines.map(lineBody))].some(([next, prev]) => {
+      const ending = lineEnding(removed[prev]!);
+      return ending && ending !== lineEnding(lines[next]!);
+    });
+  });
 }
 
 /** Undo of one night on a file someone edited since: the night's own edits reversed where their context still matches, later lines kept. */

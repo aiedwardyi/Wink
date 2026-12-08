@@ -20,7 +20,7 @@ const stub = `data:text/javascript,${encodeURIComponent(`
   export async function ask(input) {
     prompt = input.prompt;
     return {
-      text: JSON.stringify({ changes: [suggestion] }),
+      text: JSON.stringify({ changes: [suggestion].flat() }),
       usage: zero(),
       error: null,
     };
@@ -70,4 +70,21 @@ test("the proposer refuses to file a note that says when to act", async () => {
   assert.equal(proposal.reasons["file_note: rule brake"], 1);
   assert.equal(proposal.apply(new Set())["MEMORY.md"], before);
   assert.match(writer.prompt, /^L3 .*\[rule\]/m);
+});
+
+test("a second filing still writes its shared pointer if the first filing is held", async () => {
+  const topic = "memory/router.md";
+  const pointer = "- Router: read memory/router.md before checking its serial.";
+  const first = "- The router serial is on a label inside the battery compartment.";
+  const second = "- The network inventory lists the router serial under the old access point.";
+  const files = { "MEMORY.md": `${first}\n${second}\n` };
+  const variant = { ...byName.get("r11-blind-cut30-gs-a"), minBytes: 0 };
+  writer.propose([
+    { kind: "file_note", line: 1, topic, pointer },
+    { kind: "file_note", line: 2, topic },
+  ]);
+  const proposal = await editProposal(files, variant, "test", "test", "2026-12-08");
+  assert.deepEqual(proposal.changes.map((change) => change.pointer), [pointer, null]);
+  const keep = new Set([proposal.changes[1].id]);
+  assert.deepEqual(proposal.apply(keep), { "MEMORY.md": `${first}\n${pointer}\n`, [topic]: `${second}\n` });
 });

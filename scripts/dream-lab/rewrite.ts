@@ -9,7 +9,7 @@ import { PARKED_COPY } from "../../server/workspace.ts";
 import type { Message } from "./bank.ts";
 import { addUsage, ask, jsonOf, type ModelName, type Usage, zero } from "./cli.ts";
 import { due, GENERIC_TOPIC, goalBytes, MASKED, type Change, type Proposal, type Variant } from "./engines.ts";
-import { isRule, noteUnits, parseLines, size, type Files } from "./notes.ts";
+import { eolOf, isRule, keepLineEndings, noteUnits, parseLines, size, type Files } from "./notes.ts";
 import { BACKUP_TOPIC, secretGate } from "./secrets.ts";
 
 const token = (at: number) => `«L${at + 1}»`;
@@ -126,8 +126,7 @@ export function readRewrite(reply: string, o: { raw: string; tokens: ReadonlyMap
     seen.add(key);
     return value;
   });
-  const eol = o.raw.includes("\r\n") ? "\r\n" : "\n";
-  const text = put(lines.join(eol) + (o.raw.endsWith("\n") ? eol : ""));
+  const text = keepLineEndings(o.raw, put(lines.join("\n") + (o.raw.endsWith("\n") ? "\n" : "")));
   const named = text.toLowerCase().replaceAll("\\", "/");
   const append: Record<string, string> = {};
   for (const block of blocks) {
@@ -228,7 +227,7 @@ export async function rewriteProposal(files: Files, v: Variant, tag: string, mes
   const next: Files = { ...files, "MEMORY.md": done.memory };
   for (const [path, add] of Object.entries(done.append)) {
     const was = files[path];
-    const eol = was?.includes("\r\n") ? "\r\n" : "\n";
+    const eol = eolOf(was ?? raw);
     const text = add.replace(/\r?\n/g, eol) + eol;
     next[path] = was === undefined ? text : `${was}${was.endsWith("\n") ? eol : eol + eol}${text}`;
   }
@@ -263,7 +262,6 @@ export async function rewriteProposal(files: Files, v: Variant, tag: string, mes
 /** Old notes put back word for word (by first line, 1-based), each under the heading it sat under (at its top), or at the end. */
 export function putNotesBack(raw: string, memory: string, at: readonly number[]): string {
   const units = noteUnits(raw).filter((unit) => at.includes(unit.at + 1)).reverse();
-  const eol = memory.includes("\r\n") ? "\r\n" : "\n";
   const lines = memory.split(/\r?\n/);
   const trailing = lines[lines.length - 1] === "";
   if (trailing) lines.pop();
@@ -274,7 +272,7 @@ export function putNotesBack(raw: string, memory: string, at: readonly number[])
     if (where >= 0) lines.splice(where + 1, 0, ...unit.text.split("\n"));
     else lines.push(...unit.text.split("\n"));
   }
-  return lines.join(eol) + (trailing ? eol : "");
+  return keepLineEndings(raw, lines.join("\n") + (trailing ? "\n" : ""));
 }
 
 export type RuleCheck = { rules: number; same: number; judged: number; flagged: number; lost: number[]; weakened: number; dropped: number; unclear: number };
