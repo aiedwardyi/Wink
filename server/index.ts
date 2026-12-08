@@ -6090,7 +6090,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // a wake or routine in it too, so its engine env matches the typed turns'
   const importOpen = importEligible && turnStartedByUser(opts) && importMemoryTool(activeMessages);
   let importMemory = importEligible && importPins.forTurn(threadId, instanceId, !rewound && !fresh && !recycled ? task.resumeCursors[instanceId] : undefined, importOpen);
-  const currentPrompt = [composeUserTurnPrompt(text, turnOpts), ...folded, ...(opts?.groupReply ? [GROUP_REPLY_LINE] : [])].join("\n\n");
+  const currentPrompt = [composeUserTurnPrompt(text, turnOpts), ...folded, ...(opts?.groupReply && !detailedRepliesEnabled(cfg) ? [GROUP_REPLY_LINE] : [])].join("\n\n");
   let { notes: paneNotes, newestId: newestPaneNoteId, ids: paneNoteIds, tokens: paneTokens } = paneNotesForTurn(
     activeMessages,
     skipTranscript,
@@ -7875,7 +7875,7 @@ async function runClaimedGroupMemberTurn(
       else turnCwdByThread.delete(threadId);
       return live.adapter.sendTurn(guestTurnInput({
         threadId,
-        text: [accountNote.text, topics, text, GROUP_REPLY_LINE].filter(Boolean).join("\n\n"),
+        text: [accountNote.text, topics, text, detailedRepliesEnabled(cfg) ? "" : GROUP_REPLY_LINE].filter(Boolean).join("\n\n"),
         system: roomSystem,
         hosted: true,
         ...access,

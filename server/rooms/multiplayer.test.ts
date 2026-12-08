@@ -10,7 +10,7 @@ import { z } from "zod";
 
 import { autoVerdict } from "../auto-approve.ts";
 import { groupResponders } from "../group-responders.ts";
-import { DATA_DIR } from "../config.ts";
+import { DATA_DIR, detailedRepliesEnabled } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { composeUserTurnPrompt } from "../replies.ts";
 import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
@@ -154,13 +154,13 @@ describe("a group turn's reply line", () => {
   const room = fn("runClaimedGroupMemberTurn");
   const sent = property("text", "accountNote.text");
   // the text a local or hosted room member's turn sends, from runClaimedGroupMemberTurn itself
-  function roomTurnText(authority?: string): string {
-    const deps = { roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE };
+  function roomTurnText(authority?: string, cfg: object = {}): string {
+    const deps = { roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
     return new Function(...Object.keys(deps), `${js(declared(room, "text").getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
   }
   // the current message a 1:1-engine turn sends, from startClaimedTurn itself
-  function currentPrompt(opts: StartOpts): string {
-    const deps = { composeUserTurnPrompt, text: "hi", turnOpts: { userName: "Edward", messages: [] }, folded: [], opts, GROUP_REPLY_LINE };
+  function currentPrompt(opts: StartOpts, cfg: object = {}): string {
+    const deps = { composeUserTurnPrompt, text: "hi", turnOpts: { userName: "Edward", messages: [] }, folded: [], opts, GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
     return new Function(...Object.keys(deps), `${js(declared(fn("startClaimedTurn"), "currentPrompt").getText(index))}\nreturn currentPrompt;`)(...Object.values(deps));
   }
   // what a room this PC joined hands startTurn
@@ -186,6 +186,14 @@ describe("a group turn's reply line", () => {
     expect(currentPrompt(joinedOpts())).toBe(`hi\n\n${GROUP_REPLY_LINE}`);
   });
 
+  it("leaves the line off every group turn when Longer Replies is on", () => {
+    const longer = { features: { detailedReplies: true } };
+    expect(roomTurnText(undefined, longer)).toBe('Edward: hi\n\n(Reply to the conversation above as "Wink".)');
+    const { ask } = hostedSend(group, said(sora), "@Wink what's left?");
+    expect(roomTurnText(ask!.id, longer)).toBe('Edward: hi\n\n("Sora" asked you: "@\u200BWink what\'s left?". Reply to them as "Wink".)');
+    expect(currentPrompt(joinedOpts(), longer)).toBe("hi");
+  });
+
   it("keeps a 1:1 turn's text as it was", () => {
     expect(currentPrompt({})).toBe(composeUserTurnPrompt("hi", { userName: "Edward", messages: [] }));
     expect(currentPrompt({ threadId: "t1", commsDepth: 1 })).toBe("hi");
@@ -202,7 +210,7 @@ describe("a group turn's reply line", () => {
   it("asks for a chat-sized answer but keeps code, paths and asked-for outputs whole", () => {
     expect(GROUP_REPLY_LINE).toContain("lead with the answer or result, keep it to a few short lines");
     expect(GROUP_REPLY_LINE).toContain("no headings or long lists unless someone asks for detail");
-    expect(GROUP_REPLY_LINE).toContain("say nothing extra when another bot already answered");
+    expect(GROUP_REPLY_LINE).toContain("don't repeat what another bot already said");
     expect(GROUP_REPLY_LINE).toContain("Code, file paths and a full output someone asked for, like a draft or a plan, stay complete.");
   });
 });
