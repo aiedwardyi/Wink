@@ -332,6 +332,45 @@ test("concurrent opens share one shell and reopening replays bounded sequenced o
   assert.equal(f.children[0].killed, false);
 });
 
+test("streaming bounded history avoids copying the retained output on every chunk", async (t) => {
+  const f = fixture();
+  t.after(() => f.host.dispose());
+  const { id } = await f.host.open(f.event, f.input);
+  const limit = 256 * 1024;
+  const alternate = "\x1b[?1049h";
+  const read = () => {
+    const { snapshot, stop } = f.host.watchBot(f.input.botId, id, {});
+    stop();
+    return snapshot.output;
+  };
+  const slice = String.prototype.slice;
+  let base = "";
+  const feed = (chunk) => {
+    base = slice.call(base + chunk, -limit);
+    f.children[0].data(chunk);
+  };
+  feed(alternate);
+  feed("\x1bP" + "x".repeat(limit - alternate.length - 4) + "\x1b\\");
+  assert.equal(read(), base);
+  let trims = 0;
+  const spy = t.mock.method(String.prototype, "slice", function (start, end) {
+    if (start === -limit && this.length > limit) trims += 1;
+    return slice.call(this, start, end);
+  });
+  try {
+    for (const chunk of ["", "한🙂", "é", "界".repeat(1024), "끝"]) feed(chunk);
+  } finally {
+    spy.mock.restore();
+  }
+  assert.equal(read(), alternate + base);
+  assert.equal((await f.host.open(f.event, f.input)).output, alternate + base);
+  const exitAlternate = "\x1b[?1049l";
+  feed("\x1bP" + "🙂" + "界".repeat(limit - exitAlternate.length - 3) + "\x1b\\" + exitAlternate);
+  assert.equal(base.charCodeAt(0), 0xde42);
+  assert.equal(read(), base);
+  assert.equal(trims, 0);
+});
+
 test("reads the parsed screen with a stable generation and no side effects", async () => {
   const f = fixture();
   const session = await f.host.open(f.event, f.input);

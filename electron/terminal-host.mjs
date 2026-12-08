@@ -21,6 +21,35 @@ import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
 
 const require = createRequire(import.meta.url);
 const OUTPUT_LIMIT = 256 * 1024;
+function createOutputHistory() {
+  let chunks = [];
+  let first = 0;
+  let length = 0;
+  let cached = "";
+  return {
+    append(data) {
+      if (!data.length) return false;
+      cached = undefined;
+      const truncated = length + data.length > OUTPUT_LIMIT;
+      const chunk = data.length > OUTPUT_LIMIT ? data.slice(-OUTPUT_LIMIT) : data;
+      chunks.push(chunk);
+      length += chunk.length;
+      while (length - chunks[first].length >= OUTPUT_LIMIT) {
+        length -= chunks[first].length;
+        chunks[first++] = undefined;
+      }
+      if (first * 2 >= chunks.length) {
+        chunks = chunks.slice(first);
+        first = 0;
+      }
+      return truncated;
+    },
+    read() {
+      return cached ??= chunks.slice(first).join("").slice(-OUTPUT_LIMIT);
+    },
+  };
+}
+
 // A live viewer this far behind is dropped and reattaches from the ring; the PTY never waits on it.
 const VIEWER_BACKLOG_LIMIT = 1024 ** 2;
 const READY_TIMEOUT_MS = 5_000;
@@ -642,6 +671,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   };
   const snapshot = (session) => {
     const screen = session.screen.snapshot();
+    const output = session.output.read();
     const result = {
       id: session.id,
       sessionId: session.id,
@@ -649,7 +679,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       cwd: session.cwd,
       shell: session.shell,
       // Trimmed history can drop a full-screen app's alt-screen switch.
-      output: session.truncated && screen.alternate ? `\x1b[?1049h${session.output}` : session.output,
+      output: session.truncated && screen.alternate ? `\x1b[?1049h${output}` : output,
       exitCode: session.exitCode,
       seq: session.seq,
       ...screen,
@@ -1177,11 +1207,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     let held = "";
     pty.onData((data) => {
       if (session.retired || (session.pty !== pty && session.replacement !== pty)) return;
-      session.output += data;
-      if (session.output.length > OUTPUT_LIMIT) {
-        session.output = session.output.slice(-OUTPUT_LIMIT);
-        session.truncated = true;
-      }
+      if (session.output.append(data)) session.truncated = true;
       let parsed = { text: "", bell: false };
       try {
         parsed = session.outputParser.consume(data);
@@ -1400,7 +1426,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   };
   const createSession = ({ id, key, event, input, folder, cwd, botPane, worker, managed, workerSession, baseHead, paneEnv, shell, pty, spawn, mail }) => {
     const session = {
-      id, key, botId: input.botId, botPane, workerSession, baseHead, owner: event.sender, cwd, tempRoot: scratchRoot ?? (paneEnv.TEMP || paneEnv.TMP || os.tmpdir()), shell, pty, spawn, startedAt: now(), respawned: false, respawn: null, replacement: null, command: null, output: "", exitCode: null, seq: 0, viewers: new Set(),
+      id, key, botId: input.botId, botPane, workerSession, baseHead, owner: event.sender, cwd, tempRoot: scratchRoot ?? (paneEnv.TEMP || paneEnv.TMP || os.tmpdir()), shell, pty, spawn, startedAt: now(), respawned: false, respawn: null, replacement: null, command: null, output: createOutputHistory(), exitCode: null, seq: 0, viewers: new Set(),
       workerAccount: managed ? Object.freeze({ id: worker.account.id, generation: worker.account.generation }) : null, workerEngine: managed ? worker.executable : null, workerAccountKnown: Boolean(worker) && worker.kind !== "unrouted", workerFinished: false, workerEnvironment: paneEnv,
       launchProject: launchProject(input, folder, cwd), retired: false, exitReported: false, errorReported: false,
       failure: null, attentionReported: false, activityArmed: false, activityCooldownUntil: 0, activityTimer: null,
