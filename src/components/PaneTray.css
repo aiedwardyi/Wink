@@ -71,11 +71,15 @@
 .show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
 /* Each row is its li's only child, so its own last:border-b-0 would hide every hairline. */
 .show-workers > ul > li:not(:last-child) > * { border-bottom-width: 1px; }
+.show-workers > ul > li > button:focus-visible { outline-offset: -2px; }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
 .show-workers [data-tag-fit] { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0; }
 .show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 16px; overflow: hidden; white-space: pre; visibility: hidden; }
 .show-workers [data-tag-fit] > [data-worker-mark] { margin-right: 4px; }
+:is([data-skin="atelier"], [data-skin="dim-sand"], [data-skin="merlot"], [data-skin="vscode-dark"], [data-skin="messenger"]) .show-workers [data-tag-fit][data-worker-state="working"] { color: var(--color-accent-text); }
+[data-skin="messenger"] .show-workers [data-tag-fit][data-worker-state="done"] { color: #266f41; }
+[data-skin="code-review"] .show-workers [data-tag-fit][data-worker-state="waiting"] { color: #885d04; }
 @media (prefers-reduced-motion: no-preference) { .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] > * { animation: worker-breathe 2.4s ease-in-out infinite; } }
 @keyframes worker-breathe { 50% { opacity: .4; } }
 

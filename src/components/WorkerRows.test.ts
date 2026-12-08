@@ -12,6 +12,7 @@ import type { GroupJobsInput, JobLine } from "@/lib/group-jobs";
 import { ProviderMark } from "./ProviderIcons";
 import { applyLocale } from "@/lib/i18n";
 import { PHONE_SHEET_MAX, SWIPE_MOTION_MS } from "@/lib/phone-swipe";
+import { contrast } from "@/lib/terminal-appearance";
 import { WORKER_STATUS, WorkerChip, WorkerPage, WorkerRow, useSharedWorkers, useShareWorkers, useWorkerRows, type ShownRun, type WorkerSource } from "./WorkerRows";
 import { MediaViewer } from "./MediaViewer";
 import { hostRoomBase, joinedRoomBase, roomPictureUrl } from "@/lib/team-rooms";
@@ -390,6 +391,41 @@ describe("WorkerPage", () => {
     expect(line!.nextElementSibling).toBe(status);
     expect(status!.getAttribute("data-worker-state")).toBe("working");
     await unmount();
+  });
+
+  it("keeps a worker button's focus outline inside the scrolling list", () => {
+    const css = readFileSync("src/components/PaneTray.css", "utf8");
+    expect(css).toMatch(/\.show-workers > ul > li > button:focus-visible\s*\{[^}]*outline-offset:\s*-2px;/);
+  });
+
+  // The backdrop samples include the tray's recess gradient behind the rendered labels.
+  it.each([
+    ["atelier", "working", "#f4eee4"],
+    ["dim-sand", "working", "#bdaf94"],
+    ["merlot", "working", "#0d0607"],
+    ["vscode-dark", "working", "#1d1d1e"],
+    ["messenger", "working", "#e8eaef"],
+    ["messenger", "done", "#e8eaef"],
+    ["code-review", "waiting", "#f1f3f6"],
+  ] as const)("keeps %s's %s label at 4.5:1 on the flat worker list", async (skin, state, surface) => {
+    const palettes = ["src/styles.css", "src/skins/fresh-dark.css"].map((file) => readFileSync(file, "utf8")).join("\n");
+    const palette = palettes.match(new RegExp(`\\[data-skin="${skin}"\\]\\s*\\{([^}]*)\\}`))?.[1];
+    expect(palette).toBeDefined();
+    const text = WORKER_STATUS[state].text;
+    const style = document.createElement("style");
+    style.textContent = `[data-skin="${skin}"] { ${palette} } .${text} { color: var(--color-${text.slice(5)}); }\n${readFileSync("src/components/PaneTray.css", "utf8")}`;
+    document.head.append(style);
+    const { host, unmount } = await page([shown("MOCHI", state, "s-1", 1)]);
+    host.dataset.skin = skin;
+    document.body.append(host);
+    try {
+      const fg = getComputedStyle(host.querySelector("[data-tag-fit]")!).color;
+      expect(contrast(fg, surface), fg).toBeGreaterThanOrEqual(4.5);
+    } finally {
+      await unmount();
+      host.remove();
+      style.remove();
+    }
   });
 
   it("draws no box behind the model or the status and no ring around the Working dot, which only breathes when motion is welcome", () => {
