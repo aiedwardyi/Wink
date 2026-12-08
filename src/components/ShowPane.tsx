@@ -131,7 +131,6 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const [said, setSaid] = useState("");
   const [paneWidth, setPaneWidth] = usePaneWidth();
   const order = views.map((view) => view.key).join("\n");
-  const labels = views.map((view) => view.name).join("\n");
   const ref = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const placed = useRef(false);
@@ -146,17 +145,11 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   if (!closing) dock.current = undefined;
   else dock.current ??= ref.current?.getBoundingClientRect().width;
 
-  // The row scrolls when its tabs do not fit: the open tab glides to the middle, clear of the edge fade, and the edge with more tabs fades.
+  // Keep the open tab clear of the desktop fade or fully inside the phone strip.
   useLayoutEffect(() => {
     const row = strip.current;
     if (!row) return;
     const place = () => {
-      if (phone) {
-        const left = row.scrollLeft;
-        row.removeAttribute("data-tab-icons");
-        row.toggleAttribute("data-tab-icons", row.scrollWidth > row.clientWidth);
-        if (row.scrollLeft !== left) row.scrollLeft = left;
-      }
       const on = row.querySelector<HTMLElement>('[aria-selected="true"]');
       if (on && row.scrollWidth > row.clientWidth) {
         const box = row.getBoundingClientRect();
@@ -175,19 +168,9 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     row.addEventListener("scrollend", settle);
     const observer = window.ResizeObserver ? new ResizeObserver(place) : undefined;
     observer?.observe(row);
-    if (phone && ref.current) {
-      const head = ref.current.querySelector(".show-pane-head");
-      if (head) observer?.observe(head);
-      document.fonts?.addEventListener("loadingdone", place);
-    }
     for (const button of row.querySelectorAll("button")) observer?.observe(button);
-    return () => {
-      observer?.disconnect();
-      row.removeEventListener("scrollend", settle);
-      row.removeAttribute("data-tab-icons");
-      if (phone) document.fonts?.removeEventListener("loadingdone", place);
-    };
-  }, [tab, order, labels, phone]);
+    return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
+  }, [tab, order, phone]);
 
   // An edge that has more tabs past it fades; a resting pointer keeps its hint only while the row still points that way under it.
   const faded = (row: HTMLDivElement) => {
