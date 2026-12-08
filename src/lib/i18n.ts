@@ -1,5 +1,5 @@
 // User messages, bot output, filenames, and transcripts never enter t().
-import { createContext, createElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { catalogs, type MessageKey } from "./i18n-catalog";
 import { trackSetting } from "./usage-stats";
 export type { MessageKey };
@@ -162,11 +162,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
 export function useI18n(): I18nValue {
   const ctx = useContext(I18nContext);
-  if (ctx) return ctx;
-  return {
-    locale: currentLocale,
+  const locale = currentLocale;
+  const fallback = useCallback<Translate>((key, vars) => translate(locale, key, vars), [locale]);
+  return ctx ?? {
+    locale,
     preference: readPreference(),
-    t: (key, vars) => translate(currentLocale, key, vars),
+    t: fallback,
     setPreference: persistPreference,
   };
 }
