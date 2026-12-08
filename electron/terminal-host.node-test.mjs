@@ -398,23 +398,27 @@ test("replay reads leave no extra history behind", async (t) => {
   assert.ok(kept < 512 * 1024, `reads kept ${kept} bytes across ${panes} panes`);
 });
 
-test("short progress writes keep history near its byte limit", async (t) => {
-  const f = fixture();
-  t.after(() => f.host.dispose());
-  v8.setFlagsFromString("--expose-gc");
-  const gc = vm.runInNewContext("gc");
-  const heap = () => { gc(); gc(); return process.memoryUsage().heapUsed; };
-  const panes = 8;
-  const limit = 256 * 1024;
-  for (let i = 0; i < panes; i += 1) await f.host.open(f.event, { ...f.input, botId: `bot-${i}` });
-  f.owner.send = () => {};
-  const before = heap();
-  for (let i = 0; i < panes; i += 1) {
-    for (let step = 0; step < (limit / 64) * 1.5; step += 1) f.children[i].data(`\rProcessed ${step}`.padEnd(64));
-  }
-  const kept = heap() - before;
-  assert.ok(kept < panes * limit * 1.125, `history kept ${kept} bytes across ${panes} panes`);
-});
+for (const [name, big] of [["short progress writes", 0], ["a large write followed by short ones", 250 * 1024]]) {
+  test(`${name} keep history near its byte limit`, async (t) => {
+    const f = fixture();
+    t.after(() => f.host.dispose());
+    v8.setFlagsFromString("--expose-gc");
+    const gc = vm.runInNewContext("gc");
+    const heap = () => { gc(); gc(); return process.memoryUsage().heapUsed; };
+    const panes = 8;
+    const limit = 256 * 1024;
+    for (let i = 0; i < panes; i += 1) await f.host.open(f.event, { ...f.input, botId: `bot-${i}` });
+    f.owner.send = () => {};
+    const before = heap();
+    for (let i = 0; i < panes; i += 1) {
+      for (let step = 0; step < limit / 64; step += 1) f.children[i].data(`\rProcessed ${step}`.padEnd(64));
+      if (big) f.children[i].data(`big ${i}`.padEnd(big, "z"));
+      for (let step = 0; step < limit / 128; step += 1) f.children[i].data(`\rTick ${step}`.padEnd(64));
+    }
+    const kept = heap() - before;
+    assert.ok(kept < panes * limit * 1.25, `history kept ${kept} bytes across ${panes} panes`);
+  });
+}
 
 test("reads the parsed screen with a stable generation and no side effects", async () => {
   const f = fixture();

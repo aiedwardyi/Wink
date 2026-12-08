@@ -41,7 +41,11 @@ function createOutputHistory() {
       const truncated = length + data.length > OUTPUT_LIMIT;
       const chunk = data.length > OUTPUT_LIMIT ? data.slice(-OUTPUT_LIMIT) : data;
       length += chunk.length;
-      if (chunk.length >= OUTPUT_BLOCK) {
+      if (chunk.length > 2 * OUTPUT_BLOCK) {
+        seal();
+        // Own copies: a slice would keep the whole write alive until its last piece ages out.
+        for (let at = 0; at < chunk.length; at += OUTPUT_BLOCK) blocks.push(Buffer.from(chunk.slice(at, at + OUTPUT_BLOCK), "utf16le").toString("utf16le"));
+      } else if (chunk.length >= OUTPUT_BLOCK) {
         seal();
         blocks.push(chunk);
       } else {
